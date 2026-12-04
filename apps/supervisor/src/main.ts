@@ -74,7 +74,7 @@ const serveHost = hostSessions({
 });
 const { original, control: deliverControl } = dispatchControls({ hosts, writers, transfers, writerCall });
 const serve = hostDispatch({
-  key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost,
+  key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, recordHost: development?.recordHost,
   handlers: new Map(Object.entries({
     approval: tools.approval,
     original,

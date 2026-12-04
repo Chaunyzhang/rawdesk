@@ -157,6 +157,7 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
     if (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2') liveControls.set(roleId, controls);
     if (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.cancelReady' || report.kind === 'driver.toolResult')
       controls.drive();
+    if (report.kind === 'driver.approvalPending') controls.permissions?.();
     if (finishing && ownsTerminal()) {
       liveControls.delete(roleId);
       context.terminalHandled = true;

@@ -1,5 +1,6 @@
 import { execFile, fork, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -15,11 +16,16 @@ export interface VendorConfig {
   account?: RegisteredAccount; driverVersion: string; executable: string; configDir: string; sharedRoot?: string;
 }
 
-function sharedProcess(versionRoot: string, hostLaunchId: string, instanceId: string) {
+type RecordHost = (pid: number, versionRoot: string) => Promise<() => Promise<void>>;
+function sharedProcess(versionRoot: string, hostLaunchId: string, instanceId: string, recordHost?: RecordHost) {
   const child = fork(join(versionRoot, 'bin/driver-host.js'), ['--shared-host', hostLaunchId], {
-    detached: true, execArgv: [], env: { PATH: process.env.PATH, RAWDESK_INSTANCE_ID: instanceId },
+    detached: true, execArgv: [], env: { PATH: process.env.PATH, TMPDIR: tmpdir(), RAWDESK_INSTANCE_ID: instanceId },
     stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
   });
+  const registered = recordHost?.(child.pid!, versionRoot).then(async forget => {
+    if (child.exitCode !== null || child.signalCode !== null) { await forget(); throw Error('Shared host exited'); }
+    child.once('exit', () => { void forget().catch(error => console.error('Shared host inventory', error)); });
+  }).catch(error => { child.kill(); throw error; });
   const sessions = new Map<string, TreePeer>();
   function closed(id: string) {
     const peer = sessions.get(id);
@@ -42,10 +48,10 @@ function sharedProcess(versionRoot: string, hostLaunchId: string, instanceId: st
     disconnect() { this.kill(); }
     kill() { if (!this.connected) return false; this.send({ method: 'releaseSession' }); return true; }
   }
-  return { child, bind(id: string) { const peer = new TreePeer(id); sessions.set(id, peer); return peer; } };
+  return { child, registered, bind(id: string) { const peer = new TreePeer(id); sessions.set(id, peer); return peer; } };
 }
 
-export function vendorHosts(instanceRoot: string, local: InstanceAddress) {
+export function vendorHosts(instanceRoot: string, local: InstanceAddress, recordHost?: RecordHost) {
   const holders = new Map<string, Promise<{ pool: HostPool; capacity: ReturnType<typeof holderCapacity> }>>();
   const children = new Map<string, ReturnType<typeof sharedProcess>>();
   async function holder(versionRoot: string) {
@@ -70,12 +76,13 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress) {
     const id = allocation.hostLaunchId;
     let shared = children.get(id);
     if (!shared?.child.connected) {
-      shared = sharedProcess(versionRoot, id, local.instanceId);
+      shared = sharedProcess(versionRoot, id, local.instanceId, recordHost);
       children.set(id, shared);
       const process = shared.child;
       process.once('exit', () => { if (children.get(id)?.child === process) children.delete(id); });
     }
     const peer = shared.bind(open.tree.launchId);
+    try { await shared.registered; } catch (error) { await pool.release(open.tree); throw error; }
     let identity: TreeIdentityReport | undefined, idle: Resources | undefined;
     const proof = { binding: { request: challenge, expectedRound: open.permit.binding.round, proxyHeader: challenge.header } };
     return { peer, hostLaunchId: id,
@@ -98,9 +105,10 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress) {
       async sample(phase: 'idle' | 'hot' | 'finished', version?: string) {
         if (phase === 'finished') { await pool.observe(open.tree.launchId, 'idle', proof); return; }
         if (!identity) throw Error('Missing verified tree for resource sample');
-        const sample = await capacity.usage(identity);
+        const sample = await capacity.usage(identity).catch(error => { console.error('Vendor tree sample', String(error)); return undefined; });
         if (phase === 'idle') idle = sample;
-        else if (version && idle) await capacity.record(request, version, idle, sample);
+        else if (sample && version && idle) await capacity.record(request, version, idle, sample)
+          .catch(error => console.error('Vendor sample persistence', String(error)));
         await pool.observe(open.tree.launchId, phase === 'idle' ? 'openingRound' : 'hot', proof);
       },
       release: () => pool.release(open.tree),

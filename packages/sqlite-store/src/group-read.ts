@@ -104,7 +104,7 @@ export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, 
         }
         if (Array.isArray(record.blindReplies) && !record.blindReplies.every(canSeeReply)) return false;
         if (typeof record.messageId === 'string' &&
-            !directMailSource(db, viewer, { holder: viewer.author, sourceId: record.messageId })) return false;
+            !directMailSource(db, viewer, { holder: evidence.holder, sourceId: record.messageId })) return false;
         if (typeof record.sourceId === 'string' && !canReadMailSource(db, viewer, { holder:
           typeof record.holder?.deviceId === 'string' && typeof record.holder?.instanceId === 'string' ? record.holder : evidence.holder,
           sourceId: record.sourceId, ...(typeof record.recordId === 'string' && { recordId: record.recordId }) }, visiting)) return false;
@@ -130,7 +130,7 @@ export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, 
     .get(source.sourceId, source.holder.deviceId, source.holder.instanceId);
   const evidence: Evidence = stored ? JSON.parse(String(stored.value_json)) : source;
   if (evidence.causeId &&
-      !directMailSource(db, viewer, { holder: evidence.holder, sourceId: evidence.causeId })) return false;
+      !canReadMailSource(db, viewer, { holder: evidence.holder, sourceId: evidence.causeId }, visiting)) return false;
   if (!visibleInput(evidence)) return false;
   const id = evidence.activity?.toolCallId, attempt = evidence.round?.attemptId;
   if (!id || !attempt || evidence.activity?.kind === 'toolCall') return true;

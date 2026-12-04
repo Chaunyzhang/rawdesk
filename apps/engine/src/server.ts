@@ -12,7 +12,7 @@ import { getValidator } from '@rawdesk/contracts/base/validate';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
 import type { OrganizationSubject } from '@rawdesk/contracts/organization';
 import { organizationObject } from '@rawdesk/organization/relations';
-import { roleAssignmentRelations } from '@rawdesk/organization/relations';
+import { validateGroupSelection } from '@rawdesk/organization/relations';
 import { hasRole } from '@rawdesk/organization/workers';
 import { workScope, workDirectory } from '@rawdesk/command-runtime/assignment-commands';
 import type { SessionToken } from '@rawdesk/contracts/work';
@@ -91,7 +91,8 @@ export function mailHandlers(directory: string, company: CompanyAddress) {
         commitSequence: tx.commitSequence,
         ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
       });
-      for (const recipient of decision.wakeRecipients.length ? decision.wakeRecipients : decision.message.recipients) roleAssignmentRelations(tx, recipient, owner, params);
+      validateGroupSelection(tx, owner, params, !membership?.value.kind && decision.message.recipients.length === 1
+        ? decision.message.recipients : decision.message.mentions ?? []);
       const wakes = decision.wakeRecipients.flatMap(recipient =>
         markMailPending(decision.message, recipient, tx.readRow(mailWakeupRef(recipient))?.version ?? 0).rows);
       return { status: 'received', result: decision.result,

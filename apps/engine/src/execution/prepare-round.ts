@@ -57,7 +57,7 @@ export function prepareRound(deps: {
       execution: options.instance, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,
       accountWindowIds: config.windows.map(window => window.windowId), model,
       driverVersion: config.driverVersion, grantVersion: 0, ruleVersion: 0,
-    }, { hotReload: false, ...(config.account && { selectedModel: model }) });
+    }, { hotReload: false, ...(config.account && !config.officialDefaultModel && { selectedModel: model }) });
     if (!holder) return;
     const round = unsent?.round ?? { role, attemptId: randomUUID(), roundId: randomUUID(),
       sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration };
@@ -70,7 +70,7 @@ export function prepareRound(deps: {
       tx.readRow(grantRef({ businessId, execution: options.instance, credentialRef }))?.version ?? 0);
     const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, scope, bound.settingsVersion,
       workspace, bound.model, config.executable, config.configDir, config.accountConfigVersion,
-      config.accountRef, config.driverVersion, credentials, grants]);
+      config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
     const previous = idle.get(role.roleId);
     const reuse = previous?.configuration === configuration ? previous : undefined;
     const request: WakeRequest = {

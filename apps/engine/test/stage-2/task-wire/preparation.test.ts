@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { expect, it } from 'vitest';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { prepareMailWake, put } from '../../../src/execution/wake.js';
@@ -63,10 +64,12 @@ it('opens separate frozen rounds for public dispatch and mail to the same role a
       accountRef: 'fixture', accountConfigVersion: 'one', driverVersion: 'fixture', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [] }));
     const deps = { options, company, db: f.db, commit: companyCommit(f.writer, company, owner), idle: new Map(), prepareWake: prepareMailWake };
     const dispatch = (id: string, selection: object) => execute(f.writer, { commandId: id, method: 'assignments.dispatch',
-      target: ceo, protocolMajor: 1, params: { ...scope, ...selection, messageId: id, workspace: repo, offeredTo: editor, conversationId: 'work', body: id } },
+      target: ceo, protocolMajor: 1, params: { ...scope, offeredTo: editor, ...selection, messageId: id, workspace: repo, conversationId: 'work', body: id } },
     owner, f.assignments['assignments.dispatch']);
     expect(dispatch('ambiguous', {})).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.groupId' } });
     expect(dispatch('A', { groupId: 'write' })).toMatchObject({ result: { assignment: { groupId: 'write' } } });
+    const openOffer = dispatch('open offer', { offeredTo: undefined, relationId: 'missing' });
+    expect(openOffer).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.relationId' } });
     const mail = mailHandlers(options.presets, company)('conversation.send');
     expect(execute(f.writer, { commandId: 'B', protocolMajor: 1, method: 'conversation.send', target: company,
       params: { ...scope, relationId: 'duty-check', recipients: [editor], mentions: [editor], workspace: repo, messageId: 'B', conversationId: 'work', body: 'check' } }, owner, mail).status).toBe('received');
@@ -88,4 +91,69 @@ it('opens separate frozen rounds for public dispatch and mail to the same role a
       }
     }
   } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+it('opens ungrouped delivery, inbox and revealed mail for a role in two groups', async () => {
+  const { editor, business, repo, studio } = await import('../task-4/fixture.js');
+  const { execute } = await import('@rawdesk/command-runtime/execute');
+  const { companyMutations } = await import('../../../src/execution/company-commands.js');
+  const { mailHandlers } = await import('../../../src/server.js');
+  const f = fixture();
+  const scope = business('a');
+  try {
+    f.write(tx => {
+      f.configure(tx, ceo, scope, 'collector', 1);
+      for (const id of ['write', 'check']) {
+        put(tx, { domain: 'organization.business', id }, { organization: { archived: false, values: { executionScope: scope,
+          relations: [{ relationId: id, kind: 'collaborates', from: { kind: 'role', id: editor.roleId },
+            to: { kind: 'node', id }, responsibility: 'group duty ' + id }] } } });
+      }
+    });
+    const handlers = { ...f.assignments, ...companyMutations(f.db, '', mailHandlers('presets', company), () => true) };
+    const cmd = (method: keyof typeof handlers, id: string, params: Record<string, unknown>, target = company, caller: AuthenticatedCaller = owner, version?: number) =>
+      execute(f.writer, { method, protocolMajor: 1, commandId: id, target, params, ...(version !== undefined && { expectedVersion: version }) },
+        caller, handlers[method]);
+    const role = (subjectId: string) => ({ ...company, subjectId, kind: 'role' as const });
+    const boss = { ...company, kind: 'owner' as const, subjectId: owner.subjectId };
+    const writer = { ...owner, principal: 'role' as const, subjectId: ceo.roleId };
+    const members = [role(editor.roleId), role(ceo.roleId), boss];
+    expect(cmd('conversation.open', 'group', { conversationId: 'group', members }).status).toBe('applied');
+    expect(cmd('conversation.send', 'quiet', { conversationId: 'group', kind: 'post', messageId: 'quiet', body: 'quiet' }, company, writer).status).toBe('received');
+    expect(cmd('conversation.open', 'blind', { conversationId: 'panel', members, collector: boss }).status).toBe('applied');
+    expect(cmd('conversation.send', 'blind-answer', { conversationId: 'panel', kind: 'blindReply', replyId: 'answer', body: 'assessment' }, company, writer).status).toBe('received');
+    expect(cmd('conversation.send', 'reveal', { conversationId: 'panel', kind: 'reveal', messageId: 'reveal',
+      replyId: 'answer', memberVersion: 1, recipients: [editor] }).status).toBe('applied');
+    const offer = f.offer(scope, 'offer', repo, ceo, editor);
+    if ('error' in offer) throw offer.error;
+    const { assignmentId } = (offer.result as { assignment: { assignmentId: string } }).assignment;
+    const working = f.open(ceo, scope, repo);
+    f.accept(working.frame);
+    expect(cmd('assignments.claim', 'claim', { assignmentId }, ceo, owner, 1)).toMatchObject({ status: 'applied' });
+    expect(cmd('assignments.transfer', 'transfer', { actionId: 'transfer', assignmentId, stateVersion: 2, toRole: editor, reason: 'review' }, ceo))
+      .toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.groupId' } });
+    f.finish(working.frame);
+    expect(cmd('assignments.deliver', 'deliver', { assignmentId, claimVersion: 2, messageId: 'delivery', body: 'done', artifacts: [] }, ceo).status).toBe('applied');
+    expect(cmd('inbox.ask', 'ask', { itemId: 'item', recipient: role(editor.roleId), conversationId: 'inbox',
+      messageId: 'question', body: 'check delivery' }, ceo).status).toBe('applied');
+    const opened = f.open(editor, scope, studio);
+    expect(opened.intent.messageIds).toEqual(expect.arrayContaining(['quiet', 'reveal', 'delivery', 'question']));
+    expect(opened.input.groupId).toBeUndefined();
+    expect(opened.input.prompt).not.toContain('group duty');
+  } finally { f.db.close(); }
+});
+
+it('resolves the selected model without requiring a holder fallback and preserves the official default', async () => {
+  const { explicitProfile } = await import('../../../src/execution/account-config.js');
+  const root = mkdtempSync(join(tmpdir(), 'wire-profile-'));
+  const file = join(root, 'execution.json');
+  const account = { accountRef: 'account', version: 2, registration: { driverId: 'test-provider', configRef: 'installed',
+    execution: host, authMode: 'subscription' as const } };
+  try {
+    writeFileSync(file, 'null');
+    expect(explicitProfile(root, account, { accountRef: account.accountRef })).toBeUndefined();
+    writeFileSync(file, JSON.stringify({ accounts: { installed: { driverId: account.registration.driverId, configDir: root,
+      executable: '/fixture', driverVersion: 'test', currency: 'USD', estimatedMicros: 0, estimateSource: 'test', windows: [] } } }));
+    expect(explicitProfile(root, account, { accountRef: account.accountRef, model: 'selected' })).toMatchObject({ model: 'selected' });
+    expect(explicitProfile(root, account, { accountRef: account.accountRef, model: null })).toMatchObject({ officialDefaultModel: true });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

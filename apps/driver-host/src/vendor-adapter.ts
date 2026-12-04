@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { HostSession } from '@rawdesk/contracts/driver';
+import type { HostSession, TerminalFailure } from '@rawdesk/contracts/driver';
 import type { AuthenticatedRoundLink, ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { AgyConnection } from '@rawdesk/driver-agy/acp';
@@ -80,7 +80,15 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         if (event.outcome === 'outcome_unknown') throw Error('Unconfirmed ACP prompt outcome: ' + event.sourceRef);
         const chunks = speech.get(event.target.round.attemptId);
         speech.delete(event.target.round.attemptId);
-        p.report({ kind: 'driver.terminal', target: event.target, header, sourceRef: event.sourceRef,
+        let error: TerminalFailure | undefined;
+        if (event.outcome === 'provider_error') {
+          const failure = fields(event.rawResponse.error);
+          const reason = String(failure.message);
+          const code = failure.code === 401 || /unauthenticated|not (?:logged|signed) in|(?:login|authentication) required/i.test(reason) ? 'ACCOUNT_LOGIN_REQUIRED' :
+            /quota[ _-](?:exhausted|exceeded)|insufficient[ _-]quota/i.test(reason) ? 'ACCOUNT_QUOTA_EXHAUSTED' : 'VENDOR_ERROR';
+          error = { code, evidenceLevel: 'direct', vendorRequestId: String(event.requestId), vendorReason: JSON.stringify(failure) };
+        }
+        p.report({ kind: 'driver.terminal', ...(error && { error }), target: event.target, header, sourceRef: event.sourceRef,
           ...(event.reason === 'end_turn' && chunks?.length && { finalText: chunks.join('') }),
           ...(event.usage && actualModel && { reading: { sourceId: event.usage.sourceId, tokens: event.usage.tokens, consumptionId: event.usage.consumptionId, model: actualModel, basis: { kind: 'reported', sourceRef: event.sourceRef,
             observedAtMs: e.observedAtMs } } }),
@@ -124,15 +132,22 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
       if (agy) { for (const event of agy.observe(output)) acpObservation(event, e); return; }
       if (output.stream !== 'stdout') return;
       partial = Buffer.concat([partial, Buffer.from(output.bytesBase64, 'base64')]);
-      if (output.continued) return;
-      const lines = partial.toString('utf8').split('\n').filter(line => line.trim());
-      partial = Buffer.alloc(0);
-      for (const [index, line] of lines.entries()) {
-        const message = fields(JSON.parse(line));
+      let start = 0;
+      while (start < partial.length) {
+        const index = start;
+        const newline = partial.indexOf(10, start);
+        if (newline < 0 && output.continued) break;
+        const end = newline < 0 ? partial.length : newline;
+        const line = partial.toString('utf8', start, end).trim();
+        start = end + 1;
+        if (!line.startsWith('{')) continue;
+        let message: Fields;
+        try { message = fields(JSON.parse(line)); } catch { continue; }
         const evidence = { ...e, sourceRef: e.sourceRef + '/' + index };
         if (message.method === undefined) complete(message.id, message, evidence);
         else if (codex) for (const report of codex.observe(message, evidence)) p.report(report);
       }
+      partial = partial.subarray(start);
     },
   };
 }

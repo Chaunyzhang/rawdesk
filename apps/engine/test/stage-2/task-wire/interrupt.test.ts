@@ -40,7 +40,7 @@ it('commits a live interrupt and its returning supervisor receipt through the sa
     f.write(tx => ingestInterventionReport(f.db, tx, f.budget, link, tree, { kind: 'driver.cancelReady', target,
       header: { ...header, requestId: 'ready' }, evidenceRef: 'ready' }));
     const schedule = () => {};
-    liveControls.set(ceo.roleId, roundControls({ options, db: f.db, commit, state, liveControls, schedule })(round, tree, link));
+    liveControls.set(ceo.roleId, roundControls({ options, db: f.db, commit, state, committed, liveControls, schedule })(round, tree, link));
     const work = workCommands({ options, company, db: f.db, writer: f.writer, liveControls, committed, commit,
       artifactStore: deliveryStore(options, company.companyId, () => Promise.reject()), schedule, decisionsChanged() {},
       mutations: new Map([['occupancy.interrupt', interruptHandler]]) });

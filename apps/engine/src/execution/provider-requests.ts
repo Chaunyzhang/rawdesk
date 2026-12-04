@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
-import { approvalFor, approvalIdFor, approvalRef, consume } from '@rawdesk/approvals/decision';
+import { approvalFor, approvalIdFor, approvalRef, consume, rules, matchesRule } from '@rawdesk/approvals/decision';
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import { currentHandoff, currentWriter } from '@rawdesk/command-runtime/activation';
@@ -27,6 +28,7 @@ type Form = Omit<D.FormPending, 'header'>;
 type RequestRow = {
   attemptId: string;
   actionId?: string;
+  permissionHeader?: D.FrameHeader;
   toolCallId?: string;
   parameterDigest?: string;
   child?: D.SubagentRef;
@@ -128,6 +130,8 @@ export function observeProviderRequest(tx: WriteTransaction, intent: MailIntent,
     case 'driver.approvalPending':
       if (entry.form || (entry.actionId && (entry.actionId !== actionId || entry.parameterDigest !== report.parameterDigest ||
           entry.toolCallId !== report.toolCallId))) throw new Error('Conflicting permission request');
+      if ((tx.readRow({ domain: 'execution.hostCommands', id: intent.tree.launchId })?.value.commandVersions as
+          Record<string, number> | undefined)?.['harness.permissionReply']) entry.permissionHeader ??= report.header;
       Object.assign(entry, { actionId, parameterDigest: report.parameterDigest, toolCallId: report.toolCallId });
       break;
     case 'driver.formPending': {
@@ -277,7 +281,10 @@ export function takePermissionReply(tx: WriteTransaction, link: AuthenticatedRou
   const approvalId = approvalIdFor(actionId);
   const lookup = (_tx: unknown, id: string) => id === actionId ? liveAction : undefined;
   if (!tx.readRow(approvalRef(approvalId))) {
-    if (nowMs >= binding.expiresAtMs) return fromRequest('expired');
+    if (nowMs >= binding.expiresAtMs) {
+      const listed = rules(tx).rules.some(rule => matchesRule(rule, binding.operation, binding.target, liveAction.parameters));
+      return fromRequest(listed ? 'expired' : 'notListed');
+    }
     const opened = interceptManagedAction(tx, liveAction, nowMs);
     if (!opened) return fromRequest('notListed');
     tx.apply(opened.changes);
@@ -299,6 +306,68 @@ export function takePermissionReply(tx: WriteTransaction, link: AuthenticatedRou
   tx.apply(used.changes);
   return claim({ ...live, permission: { ...permission, consumption: used.result },
     intent: { ...tool, basis: permission.basis, decision: 'allow', decisionId: decision.decisionId } });
+}
+
+// A negotiated native callback identifies the exact invocation and immutable parameters.
+export function nativePermission(tx: Pick<TransactionReader, 'company' | 'readRow'>, actionId: string) {
+  const source = tx.readRow({ domain: 'execution.finalEvidence', id: actionId })?.value;
+  if (source?.kind !== 'action' || typeof source.body !== 'string') return;
+  let fact: Omit<D.ApprovalPending, 'header' | 'kind'> & { kind: string };
+  try { fact = JSON.parse(source.body); } catch { return; }
+  if (fact?.kind !== 'driver.toolRequest' || !fact.toolName) return;
+  if (!fact.target?.round || !equal(fact.target.round, source.round) || typeof fact.vendorRequestId !== 'string') return;
+  const { round } = fact.target;
+  const entry = tx.readRow(requestRef(round.attemptId, fact.vendorRequestId))?.value as RequestRow | undefined;
+  if (!entry?.permissionHeader || entry.closed || entry.actionId !== actionId) return;
+  const original = tx.readRow({ domain: 'memory.roundSource', id: actionId })!.value as
+    LiveManagedAction['binding']['originalAction'];
+  const attempt = tx.readRow(attemptRef(round.attemptId))!.value as RoundAttempt<'wire'>;
+  const reconnect = tx.readRow(reconnectRef(round.attemptId))?.value;
+  if (attempt.terminalSourceId || reconnect?.hostLost || !['inRound', 'waitingOwner'].includes(attempt.state)) return;
+  const request: D.ApprovalPending = { ...fact, header: entry.permissionHeader, kind: 'driver.approvalPending' };
+  const parameters = request.input ?? {};
+  const path = parameters.file_path ?? parameters.path ?? parameters.cwd;
+  const action: LiveManagedAction = { binding: { ...readExecutionScope(tx.company.companyId, attempt.binding), actionId,
+    operation: fact.toolName, target: { kind: 'object', objectId: typeof path === 'string' && path ? path : fact.toolCallId,
+      version: fact.parameterDigest }, originalAction: original, execution: original.holder,
+    request: { kind: 'vendor', vendorRequestId: fact.vendorRequestId, toolCallId: fact.toolCallId, target: fact.target },
+    parameterDigest: fact.parameterDigest, expiresAtMs: Number(source.occurredAtMs) + 10_800_000,
+    mailbox: { role: round.role, conversationId: String(source.conversationId), messageId: 'approval.mail/' + actionId } },
+    parameters, coverage: [] };
+  return { request, action, child: entry.child };
+}
+
+export function takeNativePermissions(db: DatabaseSync, tx: WriteTransaction, round: D.RoundRef, link: AuthenticatedRoundLink) {
+  const frames: ExecutionFrame[] = [];
+  let deadline: number | undefined;
+  const session = currentProviderSession(tx, round.attemptId);
+  if (!session || !currentRoundLink(tx, round.attemptId, link) || tx.readRow(interruptRef(round.attemptId))) return { frames, deadline };
+  const pending = db.prepare(`SELECT value_json->>'$.actionId' AS action FROM current_rows
+    WHERE domain='execution.providerRequest' AND id>=? AND id<? AND json_type(value_json,'$.permissionHeader') IS NOT NULL
+    AND json_type(value_json,'$.closed') IS NULL AND (json_type(value_json,'$.answer') IS NULL OR value_json->>'$.answer.receipt.state'='notSent')`)
+    .all(...attemptKeys(round.attemptId));
+  const now = Date.now();
+  for (const row of pending) {
+    const live = nativePermission(tx, String(row.action));
+    if (!live) continue;
+    const next = takePermissionReply(tx, link, session, live.request, live.action, live.child, randomUUID(), now);
+    if (next) {
+      put(tx, { domain: 'execution.providerCommand', id: next.frame.header.requestId }, { authority: next.live, header: next.frame.header });
+      frames.push(next.frame);
+    } else if (live.action.binding.expiresAtMs > now) deadline = Math.min(deadline ?? Infinity, live.action.binding.expiresAtMs);
+  }
+  return { frames, deadline };
+}
+
+export function issuedPermission(tx: TransactionReader, id: string, round: D.RoundRef, link: AuthenticatedRoundLink) {
+  const command = tx.readRow({ domain: 'execution.providerCommand', id })?.value;
+  const live = command?.authority as LiveExecution | undefined;
+  if (!live || !equal(live.target.round, round) || !equal(live.session, currentProviderSession(tx, round.attemptId)) ||
+      tx.readRow(interruptRef(round.attemptId)) || !currentRoundLink(tx, round.attemptId, link)) return;
+  const request = tx.readRow(requestRef(round.attemptId, live.originalRequestId))?.value as RequestRow | undefined;
+  if (!request?.closed && request?.answer && equal(request.answer.header, command!.header) &&
+      request.answer.header.engineLaunchId === link.engineLaunchId && request.answer.header.connectionGeneration === link.connectionGeneration &&
+      nativePermission(tx, request.actionId!)) return live;
 }
 
 type Finding = Pick<Reconciliation, 'state' | 'sourceRef'>;

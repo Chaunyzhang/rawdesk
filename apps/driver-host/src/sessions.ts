@@ -171,6 +171,7 @@ class SessionEndpoint {
     if (!equal(connection.local, this.seat.execution) || connection.peer.deviceId !== this.seat.role.deviceId ||
         connection.peer.instanceId !== this.seat.role.instanceId) throw new Error('Engine does not own this seat');
     const versions: Record<string, number> = { 'harness.execute': 1 };
+    for (const name of Object.keys(this.protocol.encoders)) versions['harness.' + name] = 1;
     if (this.protocol.occurrenceInputs) versions['driver.openRoundV2'] = 1;
     return this.protocol.engine.handshake(connection, request, versions, () => this.protocol.engineReconnected?.());
   }

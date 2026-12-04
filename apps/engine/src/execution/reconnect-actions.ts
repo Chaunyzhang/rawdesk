@@ -30,6 +30,7 @@ export function roundWriterActions(deps: {
       const commandVersions = hostCommandVersions(link, checkpoint, report);
       commit('execution.hostCommands', tx => put(tx, { domain: 'execution.hostCommands', id: tree.launchId },
         { tree, link, driverLaunchId: checkpoint.driverLaunchId, commandVersions }));
+      liveControls.get(checkpoint.liveRound?.target.round.role.roleId ?? '')?.permissions?.();
       return {};
     }
     const budget = budgetFor(executionConfig(root));
@@ -44,6 +45,7 @@ export function roundWriterActions(deps: {
     const controls = round && liveControls.get(round.role.roleId);
     if (controls && controls.attemptId === round.attemptId) {
       if (report.kind === 'driver.terminal') liveControls.delete(round.role.roleId);
+      else if (report.kind === 'driver.approvalPending') controls.permissions?.();
       else if (['driver.roundOpened', 'driver.roundOpenedV2', 'driver.cancelReady', 'driver.toolResult'].includes(report.kind)) controls.drive();
     }
     if (report.kind === 'driver.terminal') setImmediate(schedule);

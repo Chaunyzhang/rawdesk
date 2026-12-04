@@ -26,7 +26,7 @@ export function settingsFor(tx: TransactionReader, role: RoleAddress, selection:
   if (!seat || role.companyId !== tx.company.companyId || scope.companyId !== role.companyId ||
       role.deviceId !== tx.company.deviceId || role.instanceId !== tx.company.instanceId) throw new Error('Unknown role or scope');
   const business = scope.scope === 'business' ? { kind: 'node' as const, id: scope.businessId } : undefined;
-  const chosen = roleAssignmentRelations(tx, role, scope, selection);
+  const chosen = roleAssignmentRelations(tx, role, scope, selection, 'mail');
   const { groupId, relationId, relations } = chosen;
   const selectionId = JSON.stringify([role.roleId, scope.businessId ?? null, groupId ?? null, relationId ?? null]);
   const previous = tx.readRow({ domain: 'occupancy.roleRelations', id: selectionId })?.value;

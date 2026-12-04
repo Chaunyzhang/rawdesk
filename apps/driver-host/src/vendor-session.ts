@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createConnection, type Socket } from 'node:net';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
@@ -63,6 +64,17 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     adapter?.fail(error);
     if (!closed && !lostReported) { lostReported = true; lost(error); }
   };
+  function sample(phase: 'hot' | 'idle' | 'finished') {
+    return call('resource', { phase, version: runtime?.version }).catch(error => {
+      console.error('Vendor resource sample', tree.launchId, phase, String(error));
+    });
+  }
+  let writes = Promise.resolve(), operations = Promise.resolve();
+  function io<T>(work: () => Promise<T>) {
+    const next = operations.then(work);
+    operations = next.then(() => {}, () => {});
+    return next;
+  }
   let firstResponse = true;
   let opening: { attemptId: string; vendorRequestId: string; messageIds: [string, ...string[]] } | undefined;
   function persist(reports: SessionObservation[]) {
@@ -83,7 +95,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     }
     persist([...batch, report]);
     if (!sampling && (report.kind === 'driver.cancelReady' || report.kind === 'driver.terminal')) {
-      sampling = call('resource', { phase: 'hot', version: runtime?.version }).then(() => {
+      sampling = sample('hot').then(() => {
         if (driver === 'agy' && firstResponse) {
           firstResponse = false;
           return call('resource', { milestone: { phase: 'ready',
@@ -94,7 +106,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     }
     if (report.kind === 'driver.terminal') {
       opening = undefined;
-      sampling = Promise.resolve(sampling).then(() => call('resource', { phase: 'finished' }));
+      sampling = Promise.resolve(sampling).then(() => sample('finished'));
       void sampling.catch(fail);
     }
   }
@@ -102,8 +114,9 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     const credentials = await call<Record<string, string>>('credentials');
     const args = driver === 'codex' ? await codexLaunchArgs(config.configDir, ['rawdesk']) :
       [...agyArguments, '--app-data-dir', config.configDir];
+    const { homedir, username } = userInfo();
     const url = await call<string>('launch', { command: config.executable, args, cwd: boot.cwd,
-      env: { PATH: process.env.PATH, ...(driver === 'codex' && { CODEX_HOME: config.configDir }), ...credentials } });
+      env: { PATH: process.env.PATH, ...(driver === 'codex' && { CODEX_HOME: config.configDir }), ...credentials, HOME: homedir, USER: username, LOGNAME: username, TMPDIR: tmpdir() } });
     input = createConnection(join(boot.sockets, 'input-ack.sock'));
     input.on('error', fail);
     await once(input, 'connect');
@@ -113,7 +126,12 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     adapter = vendorAdapter(driver as 'codex' | 'agy', {
       session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt: config.systemPrompt,
       ...(!config.officialDefaultModel && { model: config.model }), milestone: step => call('resource', { milestone: step }),
-      write: message => writeSdkInput({ tree, header: proxyHeader, write }, Buffer.from(JSON.stringify(message) + '\n')),
+      write(message) {
+        const bytes = Buffer.from(JSON.stringify(message) + '\n');
+        const next = writes.then(() => writeSdkInput({ tree, header: proxyHeader, write }, bytes));
+        writes = next.catch(() => {});
+        return next;
+      },
       live(frame) {
         const live = executions.get(frame.header.requestId);
         if (!live) throw Error('No issued execution on this tree');
@@ -143,34 +161,35 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     }
     void read().catch(fail);
     runtime = await adapter.initialize();
-    await call('resource', { phase: 'idle' });
+    await sample('idle');
   }
 
   const endpoint = await hosts.bind(store, { ...address, execution: binding.execution, role: binding.round.role,
     sessionId: binding.round.sessionId, occupancyGeneration: binding.round.occupancyGeneration, driverId: driver,
     driverVersion: config.driverVersion }, 1, {
-    engine, occurrenceInputs: true, io: work => work(), async releaseAtSafePoint() { input?.destroy(); output?.destroy(); },
-    encoders: { intervene: frame => adapter!.execute(frame), interrupt: frame => adapter!.execute(frame) },
+    engine, occurrenceInputs: true, io, async releaseAtSafePoint() { input?.destroy(); output?.destroy(); },
+    encoders: { ...(driver === 'codex' && { intervene: frame => adapter!.execute(frame), formReply: frame => adapter!.execute(frame) }),
+      interrupt: frame => adapter!.execute(frame), permissionReply: frame => adapter!.execute(frame) },
     async prepareOpen(frame, current) {
-      return { send: async () => {
-        if (!adapter) await start();
-        else { await sampling; await call('resume'); }
-        sampling = undefined;
-        current();
-        const observed = runtime!;
-        const target = { round: frame.permit.binding.round, vendorSessionId: observed.sessionId, vendorConnectionGeneration: 1 };
-        await store.update(next => {
-          next.vendorSessionId = observed.sessionId;
-          next.protocolRound!.target = target;
-          endpoint.observe(next, { kind: 'driver.roundOpenedV2', header: proxyHeader(frame.header.requestId),
-            openRequestId: frame.header.requestId, session: address, target, workspaceIdentity: boot.workspaceIdentity,
-            sourceRef: observed.sourceRef, ...(typeof observed.model === 'string' && { actualModel: observed.model }),
-            runtime: { execution: binding.execution, driverId: driver, authMode: config.account.registration.authMode,
-              accountRef: binding.accountRef, accountConfigVersion: binding.accountConfigVersion, platform: process.platform + '-' + process.arch,
-              ...(observed.version && { actualExecutableVersion: observed.version }),
-              configurationDigest: createHash('sha256').update(JSON.stringify(config)).digest('hex') },
-            settings: { state: 'submitted', sourceRef: observed.sourceRef, settingsVersion: frame.permit.binding.settingsVersion } });
-        });
+      if (!adapter) await start();
+      else { await sampling; await call('resume'); }
+      sampling = undefined;
+      current();
+      const observed = runtime!;
+      const target = { round: frame.permit.binding.round, vendorSessionId: observed.sessionId, vendorConnectionGeneration: 1 };
+      return { record(next, live) {
+        next.vendorSessionId = observed.sessionId;
+        live.target = target;
+        next.protocolRound = live;
+        endpoint.observe(next, { kind: 'driver.roundOpenedV2', header: proxyHeader(frame.header.requestId),
+          openRequestId: frame.header.requestId, session: address, target, workspaceIdentity: boot.workspaceIdentity,
+          sourceRef: observed.sourceRef, ...(typeof observed.model === 'string' && { actualModel: observed.model }),
+          runtime: { execution: binding.execution, driverId: driver, authMode: config.account.registration.authMode,
+            accountRef: binding.accountRef, accountConfigVersion: binding.accountConfigVersion, platform: process.platform + '-' + process.arch,
+            ...(observed.version && { actualExecutableVersion: observed.version }),
+            configurationDigest: createHash('sha256').update(JSON.stringify(config)).digest('hex') },
+          settings: { state: 'submitted', sourceRef: observed.sourceRef, settingsVersion: frame.permit.binding.settingsVersion } });
+      }, send: async () => {
         engine.flush();
         const intent = { kind: 'submit' as const, inputs: frame.inputs };
         const command = { permit: frame.permit, session: address, target, originalRequestId: frame.header.requestId, intent };

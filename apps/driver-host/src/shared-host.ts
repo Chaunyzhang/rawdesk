@@ -37,14 +37,17 @@ export function serveSharedHost(hostLaunchId: string) {
       send(treeId, { method: 'opened' });
       return;
     }
-    if (!slot) return;
     if (message.method === 'releaseSession') {
       trees.delete(treeId);
-      for (const p of slot.pending.values()) p.reject(Error('Vendor session released'));
-      try { await (await slot.session).close(); }
-      finally { process.send!({ treeId, closed: true }); }
+      try {
+        if (slot) {
+          for (const p of slot.pending.values()) p.reject(Error('Vendor session released'));
+          await (await slot.session).close();
+        }
+      } finally { if (process.connected) process.send!({ treeId, closed: true }); }
       return;
     }
+    if (!slot) return;
     const pending = slot.pending.get(message.id);
     if (pending) { if (message.error) pending.reject(Error(message.error)); else pending.resolve(message.result); return; }
     const session = await slot.session;

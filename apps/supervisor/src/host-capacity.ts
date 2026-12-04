@@ -20,7 +20,7 @@ export function holderCapacity(instanceRoot: string, versionRoot: string) {
       String(file.size), String(file.mtimeNs)]) + '.version');
   }
   const sampleFile = (driver: string, version: string) => join(directory, inventoryKey([driver, version]) + '.json');
-  async function usage(tree: TreeIdentityReport): Promise<Resources> {
+  async function usage(tree: TreeIdentityReport): Promise<Resources | undefined> {
     const { stdout } = await exec(helper, ['--usage'], { maxBuffer: Infinity });
     const rows: Sample[] = JSON.parse(stdout);
     const members = new Set<number>();
@@ -37,7 +37,7 @@ export function holderCapacity(instanceRoot: string, versionRoot: string) {
     const total = { bytes: 0, threads: 0, processes: 0, fileDescriptors: 0 };
     for (const row of rows.filter(row => members.has(row.pid))) {
       if (row.rssBytes === null || row.threads === null || row.fileDescriptors === null)
-        throw Error('Incomplete vendor tree resource snapshot');
+        return;
       total.bytes += row.rssBytes;
       total.threads += row.threads;
       total.processes++;

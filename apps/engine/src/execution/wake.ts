@@ -238,12 +238,14 @@ function nextMail(db: DatabaseSync, tx: TransactionReader, role: RoleAddress) {
   if (!first) return;
   const scope = mailScope(tx, role, first);
   const workspace = dispatchWorkspace(tx, role, first, db) ?? seatWorkspace(db, tx, role, scope);
-  return { first, selection: { scope, workspace, ...groupFields(first) } };
+  const selection = first.groupId || first.relationId ? roleAssignmentRelations(tx, role, scope, first, 'mail') : {};
+  return { first, selection: { scope, workspace, ...groupFields(selection) } };
 }
 
 export function matchesMailGroup(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope, mail: Message<'wire'>, frozen?: RoleInput) {
-  if (!mail.groupId && !mail.relationId && !frozen?.groupId && !frozen?.relationId) return true;
-  const selected = roleAssignmentRelations(tx, role, scope, mail);
+  if (!mail.groupId && !mail.relationId) return !frozen?.groupId && !frozen?.relationId;
+  const selected = roleAssignmentRelations(tx, role, scope, mail, 'mail');
+  if (selected.unresolved) return false;
   return isDeepStrictEqual(groupFields(selected), groupFields(frozen ?? {}));
 }
 
@@ -332,7 +334,8 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   let defaultWorkspace: WorkspaceRef | undefined;
   const mail = available(db, round.role).filter(message => {
     if (!isDeepStrictEqual(mailScope(tx, round.role, message), scope)) return false;
-    if (roleInput && !matchesMailGroup(tx, round.role, scope, message, roleInput)) return false;
+    // A historical selector can be archived. Its own wake uses only current non-group duties.
+    if (roleInput && message.messageId !== mailWake?.first.messageId && !matchesMailGroup(tx, round.role, scope, message, roleInput)) return false;
     const selected = dispatchWorkspace(tx, round.role, message, db) ?? (defaultWorkspace ??= seatWorkspace(db, tx, round.role, scope));
     return isDeepStrictEqual(selected, workspace);
   });

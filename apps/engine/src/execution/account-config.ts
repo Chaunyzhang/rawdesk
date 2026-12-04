@@ -56,13 +56,13 @@ export type LaunchProfile = LegacyExecutionConfig & { authMode?: RegisteredAccou
 export function explicitProfile(root: string, account: RegisteredAccount, selection: HarnessSelection,
   local?: LegacyExecutionConfig): LaunchProfile | undefined {
   const { configRef, driverId, authMode } = account.registration;
-  if (!['codex', 'agy', 'claude'].includes(driverId)) return;
   let document;
   try { document = JSON.parse(readFileSync(join(root, 'execution.json'), 'utf8')); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+  if (!document || typeof document !== 'object' || Array.isArray(document)) return;
   const entry = Object.hasOwn(document.accounts ?? {}, configRef) ? document.accounts[configRef] : undefined;
   const identity = { accountRef: account.accountRef, accountConfigVersion: String(account.version) };
-  const profile = entry?.driverId === driverId ? parseProfile({ ...entry, ...identity }) :
+  const profile = entry?.driverId === driverId ? parseProfile({ ...entry, ...identity, model: selection.model ?? entry.model ?? (selection.model === null ? 'official-default' : undefined) }) :
     driverId === 'claude' && authMode === 'subscription' && local?.configDir === configRef ? local : undefined;
   if (!profile) return;
   return { ...profile, ...identity, account, authMode, model: selection.model ?? profile.model,

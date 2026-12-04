@@ -59,13 +59,15 @@ it('uses authenticated role tools and the public engine for group mail, revision
           put(tx, { domain: 'occupancy.attempt', id: 'review' }, { binding: { ...settings, round }, state: 'terminated' });
           for (const [sourceId, activity, body] of [
             ['delivery', { kind: 'intervention' }, JSON.stringify({ messageId: 'published', body: blind.body })],
+            ['correction', { kind: 'intervention' }, blind.body],
             ['nested-output', { kind: 'toolResult', toolName: 'memory_graph' },
               JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ records: [{ holder: instance, sourceId: 'delivery', body: blind.body }] }) }] })],
             ['tool-output', { kind: 'toolResult', toolName: 'conversation_read' },
               JSON.stringify([{ type: 'text', text: JSON.stringify({ messages: [{ messageId: 'published', body: blind.body }] }) }])],
           ] as const) {
             const value = { businessId: 'business', kind: 'result', holder: instance, role: role(id), round, sourceId,
-              author: author(id), commandId: 'review', occurredAtMs: 1, body, ...(sourceId === 'delivery' && { causeId: 'published' }) };
+              author: author(id), commandId: 'review', occurredAtMs: 1, body, ...(sourceId === 'delivery' && { causeId: 'published' }),
+              ...(sourceId === 'correction' && { causeId: 'delivery' }) };
             put(tx, { domain: 'execution.finalEvidence', id: sourceId }, { ...value, activity });
             const recordId = JSON.stringify([instance.deviceId, instance.instanceId, sourceId]);
             put(tx, { domain: 'memory.original', id: recordId }, { ...value, recordId });
@@ -131,7 +133,7 @@ it('uses authenticated role tools and the public engine for group mail, revision
         const query = { query: true, role: viewer };
         const activity = await call('conversation.readRounds', role('leader'), { attemptId: 'review' }, query);
         expect(JSON.stringify(activity).includes(blind.body)).toBe(authorized);
-        for (const sourceId of ['delivery', 'tool-output', 'nested-output']) {
+        for (const sourceId of ['delivery', 'tool-output', 'nested-output', 'correction']) {
           const graph = await call('memory.graph', company, { source: { holder: instance, sourceId } }, query);
           expect(JSON.stringify(graph).includes(blind.body)).toBe(authorized);
         }

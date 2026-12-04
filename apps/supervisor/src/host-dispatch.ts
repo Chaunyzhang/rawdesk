@@ -66,10 +66,11 @@ export function hostDispatch(deps: {
   key: string; local: InstanceAddress; supervisor: Awaited<ReturnType<typeof startSupervisor>>; instanceRoot: string;
   sockets: string; hosts: Map<string, Host>; resolvingSeats: Set<WorkerSeat>; stopping(): boolean;
   releaseSeatTree: ReturnType<typeof hostTrees>['releaseSeatTree']; serveHost: ReturnType<typeof hostSessions>;
+  recordHost?: Parameters<typeof vendorHosts>[2];
   handlers: ReadonlyMap<string, DispatchHandler>;
 }) {
   const { key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, handlers } = deps;
-  const allocate = vendorHosts(instanceRoot, local);
+  const allocate = vendorHosts(instanceRoot, local, deps.recordHost);
   return async function serve(socket: Socket, versionRoot: string, engineLaunchId: string) {
     const input = createInterface({ input: socket });
     socket.once('close', () => input.close());
@@ -110,8 +111,12 @@ export function hostDispatch(deps: {
       if (cancelled()) throw localFailure('HOST_OFFLINE');
       vendor = previous?.vendor ?? await allocate(config as VendorConfig, versionRoot, open, challenge,
         () => (reserving && !resolvingSeats.has(seat)) || cancelled());
-      if (!resolvingSeats.has(seat)) throw new Error('Worker closed before host launch');
+      if (!resolvingSeats.has(seat) || cancelled()) throw new Error('Worker closed before host launch');
     } catch (error) {
+      if (!previous && vendor) {
+        try { await vendor.release(); } catch (reason) { console.error('Vendor allocation release', launchId, reason); }
+        finally { vendor.peer.kill(); }
+      }
       if (previous && isDeepStrictEqual(previous.seat, seat) && isDeepStrictEqual(previous.tree, open.tree))
         await releaseSeatTree({ ...seat, tree: open.tree });
       send({ method: 'unconfirmed', params: { reason: error instanceof Error ? error.message : String(error) } });

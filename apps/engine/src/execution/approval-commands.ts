@@ -25,6 +25,8 @@ import type { Start } from '../runtime/writer-config.js';
 import { submitApprovalReport } from './approval-request.js';
 import { failure, broker } from './broker.js';
 import { ingestInterventionReport } from './intervene.js';
+import { nativePermission } from './provider-requests.js';
+import type { LiveControl } from './round-control.js';
 import { managedToolAdmission } from './managed-tool-admission.js';
 import { attemptRef, intentRef, put, type MailIntent } from './wake.js';
 
@@ -61,7 +63,7 @@ function originalTool(tx: ApprovalReader, source: ManagedToolSource, id: string)
 
 export function lookupTool(source?: ManagedToolSource | null): LookupManagedAction {
   return (tx, id) => {
-    if (!source) return;
+    if (!source) return nativePermission(tx, id)?.action;
     const original = originalTool(tx, source, id);
     if (original) return bindManagedTool(original, source.observed);
   };
@@ -85,8 +87,9 @@ export function reportWithApprovals(...args: Parameters<typeof ingestInterventio
   }
   return ack;
 }
-export function notifyDecisions(options: Start, company: CompanyAddress) {
+export function notifyDecisions(options: Start, company: CompanyAddress, controls: ReadonlyMap<string, LiveControl>) {
   return function decisionsChanged(actionId?: string, pinBase?: boolean) {
+    for (const control of controls.values()) control.permissions?.();
     // A wake carries no authority. The original waiters re-read the writer's decision.
     void broker(options, { approval: { company, changed: true, actionId, pinBase } })
       .catch(error => console.error('Approval notification', company.companyId, error));

@@ -24,7 +24,7 @@ import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import type { EngineAssembly } from '../server.js';
 import { markUnconfirmed } from './dispatch.js';
 import { batchRef, ingestReport, InvalidDriverReport, sameVendorRound, type MailBatch } from './ingest.js';
-import { currentProviderSession, currentRoundLink } from './provider-requests.js';
+import { currentProviderSession, currentRoundLink, issuedPermission } from './provider-requests.js';
 import { attemptRef, deliveryRef, dispatchWorkspace, matchesMailGroup, mailScope, inputRef, intentRef, put, requeueUnsentMail, type MailIntent } from './wake.js';
 
 const vendorRef = (id: string) => ({ domain: 'execution.vendorRound', id });
@@ -268,6 +268,8 @@ export function issuedIntervention(tx: TransactionReader, id: string, round: Rou
   const batch = tx.readRow(batchRef(id))?.value as Batch | undefined;
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
   if (!batch && intent && currentAttempt(tx, round) && currentRoundLink(tx, round.attemptId, link)) {
+    const permission = issuedPermission(tx, id, round, link);
+    if (permission) return permission;
     const cancel = tx.readRow(cancelSendRef(round.attemptId))?.value as D.InterruptRound | undefined;
     const session = currentProviderSession(tx, round.attemptId);
     if (session && cancel?.header.requestId === id && cancel.header.connectionGeneration === link.connectionGeneration &&

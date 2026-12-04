@@ -118,8 +118,8 @@ function companyWriter(options: Start, company: CompanyAddress) {
   mutations.set('occupancy.interrupt', interruptHandler);
   const liveControls = new Map<string, LiveControl>();
   const { schedule, recover } = mailSchedule({ db, state, liveControls, wake: (role, unsent) => wake(wakeDeps, role, unsent) });
-  const decisionsChanged = notifyDecisions(options, company);
-  const controlForRound = roundControls({ options, db, commit, state, liveControls, schedule });
+  const decisionsChanged = notifyDecisions(options, company, liveControls);
+  const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
   const work = workCommands({
     options, company, db, writer, commit, mutations, artifactStore, liveControls, committed, decisionsChanged, schedule,
   });

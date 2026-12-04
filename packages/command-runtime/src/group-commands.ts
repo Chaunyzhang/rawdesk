@@ -1,4 +1,4 @@
-import { roleAssignmentRelations } from '@rawdesk/organization/relations';
+import { validateGroupSelection } from '@rawdesk/organization/relations';
 import { isDeepStrictEqual } from 'node:util';
 import type { BlindReplyView, CommandError, FailedReceipt, Message, MessageAuthor, RecordSourceRef, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot, RevealDelivery } from '@rawdesk/contracts/collaboration';
@@ -87,7 +87,7 @@ function publicMail(tx: TransactionReader, caller: AuthenticatedCaller, commandI
   const context: MailContext<'wire'> = { ...scope, workspace, occurredAtMs: now(), role,
     ...(round && attempt && { round, settingsVersion: attempt.binding.settingsVersion }),
     ...(replyTo && { replyTo: { ...replyTo, ...(causeRecord && originalId(causeRecord) === causeRecordId && { recordId: causeRecordId }) } }) };
-  for (const recipient of sent.wakeRecipients.length ? sent.wakeRecipients : sent.message.recipients) roleAssignmentRelations(tx, recipient, scope, params);
+  validateGroupSelection(tx, scope, params, sent.message.mentions ?? []);
   const wakes = sent.wakeRecipients.flatMap(recipient =>
     markMailPending(sent.message, recipient, tx.readRow(mailWakeupRef(recipient))?.version ?? 0).rows);
   const rows: NonNullable<DomainChanges['rows']>[number][] = [...sent.changes.rows, { ref: { domain: 'execution.mailContext', id: params.messageId }, expectedVersion: 0,

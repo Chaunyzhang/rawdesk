@@ -51,6 +51,7 @@ export interface DomainChanges {
 
 export interface TransactionReader {
   roleRelationNodes?(roleId: string): string[];
+  relationRoles?(relationId: string): string[];
   readonly company: CompanyAddress;
   readonly commitSequence: number;
   readRow(ref: RowRef): VersionedRow | undefined;
