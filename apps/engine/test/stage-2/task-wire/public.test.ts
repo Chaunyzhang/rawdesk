@@ -37,7 +37,7 @@ it('uses authenticated role tools and the public engine for group mail, revision
     expect(execute(writer, create, caller, mailHandlers(presets, company)('organization.create')).status).toBe('applied');
     const secrets = new Map<string, string>();
     const blind = { kind: 'blindReply', conversationId: 'jury', replyId: 'r', body: 'secret score' };
-    for (const id of ['ceo', 'pm', 'leader']) {
+    for (const id of ['ceo', 'pm', 'leader', 'worker']) {
       const token = issueSessionToken({ role: role(id), execution: instance, businessId: 'business', occupancyGeneration: 1,
         sessionId: id, tree: { treeId: id, launchId: id, treeGeneration: 1 } });
       secrets.set(id, token.secret);
@@ -53,6 +53,23 @@ it('uses authenticated role tools and the public engine for group mail, revision
           put(tx, { domain: 'execution.finalEvidence', id: 'tool-input' }, { sourceId: 'tool-input', round, holder: instance,
             kind: 'action', body: JSON.stringify({ target: company, params: blind }),
             activity: { kind: 'toolCall', toolCallId: 'tool', toolName: 'mcp__rawdesk__conversation_send' } });
+        }
+        if (id === 'leader') {
+          const round = { role: role(id), sessionId: id, occupancyGeneration: 1, roundId: 'review', attemptId: 'review' };
+          put(tx, { domain: 'occupancy.attempt', id: 'review' }, { binding: { ...settings, round }, state: 'terminated' });
+          for (const [sourceId, activity, body] of [
+            ['delivery', { kind: 'intervention' }, JSON.stringify({ messageId: 'published', body: blind.body })],
+            ['nested-output', { kind: 'toolResult', toolName: 'memory_graph' },
+              JSON.stringify({ content: [{ type: 'text', text: JSON.stringify({ records: [{ holder: instance, sourceId: 'delivery', body: blind.body }] }) }] })],
+            ['tool-output', { kind: 'toolResult', toolName: 'conversation_read' },
+              JSON.stringify([{ type: 'text', text: JSON.stringify({ messages: [{ messageId: 'published', body: blind.body }] }) }])],
+          ] as const) {
+            const value = { businessId: 'business', kind: 'result', holder: instance, role: role(id), round, sourceId,
+              author: author(id), commandId: 'review', occurredAtMs: 1, body, ...(sourceId === 'delivery' && { causeId: 'published' }) };
+            put(tx, { domain: 'execution.finalEvidence', id: sourceId }, { ...value, activity });
+            const recordId = JSON.stringify([instance.deviceId, instance.instanceId, sourceId]);
+            put(tx, { domain: 'memory.original', id: recordId }, { ...value, recordId });
+          }
         }
         return { commandId, status: 'applied', result: {}, commitSequence: tx.commitSequence };
       });
@@ -109,6 +126,16 @@ it('uses authenticated role tools and the public engine for group mail, revision
         .toMatchObject({ result: { deliveries: [{ mail: { messageId: 'published' } }] } });
       expect(await call('conversation.read', role('leader'), { conversationId: 'jury' }, { role: 'leader', query: true }))
         .toMatchObject({ messages: [{ messageId: 'published', body: 'secret score' }] });
+      for (const viewer of ['leader', 'worker']) {
+        const authorized = viewer === 'leader';
+        const query = { query: true, role: viewer };
+        const activity = await call('conversation.readRounds', role('leader'), { attemptId: 'review' }, query);
+        expect(JSON.stringify(activity).includes(blind.body)).toBe(authorized);
+        for (const sourceId of ['delivery', 'tool-output', 'nested-output']) {
+          const graph = await call('memory.graph', company, { source: { holder: instance, sourceId } }, query);
+          expect(JSON.stringify(graph).includes(blind.body)).toBe(authorized);
+        }
+      }
       const offered = await call('assignments.dispatch', role('ceo'), { workspace, businessId: 'business', conversationId: 'work',
         messageId: 'offer', body: '校对' }, { role: 'ceo' }) as { result: { assignment: { assignmentId: string } } };
       const { assignmentId } = offered.result.assignment;

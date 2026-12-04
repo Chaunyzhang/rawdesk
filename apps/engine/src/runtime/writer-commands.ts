@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Socket } from 'node:net';
-import type { BroadcastChannel } from 'node:worker_threads';
+import type { BroadcastChannel, MessagePort } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import type { RegisteredOwnerControl } from '@rawdesk/command-runtime/owner-authorize';
 import type { AuthenticatedCaller, WriteTransaction, TransactionPort } from '@rawdesk/command-runtime/ports';
@@ -49,7 +49,7 @@ export function writerControl(identity: WriterIdentity, db: DatabaseSync, action
 export function serveWriterCommands(commands: ReadonlyMap<string, CompanyCommand>,
   ownerFor: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined,
   lifetime: { state: WriterState; sockets: Set<Socket>; pending: ReadonlyMap<string, Promise<unknown>>;
-    collection: { close(): Promise<void> }; committed: BroadcastChannel; db: DatabaseSync }) {
+    collection: { close(): Promise<void> }; committed: BroadcastChannel; db: DatabaseSync }, port?: MessagePort) {
   serveCompanyThread<{ command: WireCommandEnvelope; caller: AuthenticatedCaller }, unknown>(async ({ command, caller }) => {
     try {
       const handle = commands.get(command.method);
@@ -62,5 +62,7 @@ export function serveWriterCommands(commands: ReadonlyMap<string, CompanyCommand
     await Promise.allSettled(lifetime.pending.values());
     try { await lifetime.collection.close(); }
     finally { lifetime.committed.close(); lifetime.db.close(); }
-  });
+  // SQLite commits are synchronous on this worker. Public operations (including forwarded MCP)
+  // may wait for supervisor RPCs whose durable receipts return over this same port.
+  }, port, ({ command }) => command.method !== 'runtime.writerControl' || command.params.action === 'mcp');
 }

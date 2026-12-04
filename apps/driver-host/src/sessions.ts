@@ -333,7 +333,7 @@ class SessionEndpoint {
     });
   }
 
-  private observe(state: SessionCheckpoint, report: SessionObservation) {
+  observe(state: SessionCheckpoint, report: SessionObservation) {
     const target = 'target' in report ? report.target : undefined;
     if (!Object.hasOwn(observations, report.kind) || !validReport(report) || ('session' in report && !equal(report.session, this.address)) ||
         ('tree' in report && !equal(report.tree, this.address.tree)) || (target && (!belongsToSeat(target.round, this.seat) ||

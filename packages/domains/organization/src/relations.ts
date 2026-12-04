@@ -8,6 +8,7 @@ import { presetSettings } from './settings.js';
 
 export type OrganizationRow = { version: number; value: Record<string, unknown> };
 export type OrganizationReader = {
+  roleRelationNodes?(roleId: string): string[];
   company: CompanyAddress;
   readRow(ref: { domain: string; id: string }): OrganizationRow | undefined;
 };
@@ -61,7 +62,7 @@ export function organizationObject(tx: OrganizationReader, subject: Organization
     const business = tx.readRow(organizationRef({ kind: 'node', id: String(value.businessId) }));
     const office = (value.office ?? business?.value.workspace) as WorkspaceRef | undefined;
     values = { executionScope: { scope: 'company', companyId }, ...(office && { office }),
-      relations: legacyRelations(tx, value.roleIds as string[]) };
+      relations: legacyRelations(tx, (value.roleIds ?? []) as string[]) };
   } else if (subject.kind === 'node') {
     const workspace = value.workspace as WorkspaceRef;
     values = { executionScope: { scope: 'business', companyId, businessId: subject.id },
@@ -129,3 +130,49 @@ export function organizationValue(tx: OrganizationReader, state: OrganizationObj
     ...(executionScope?.businessId !== undefined && { businessId: executionScope.businessId }) };
 }
 
+
+export type GroupSelection = { groupId?: string; relationId?: string };
+
+export function groupFields({ groupId, relationId }: GroupSelection): GroupSelection {
+  return { ...(groupId && { groupId }), ...(relationId && { relationId }) };
+}
+
+// Relations can belong to the company, business, group node or role. Only nodes
+// in the selected execution scope can supply this round's group responsibility.
+export function roleAssignmentRelations(tx: OrganizationReader, role: RoleAddress,
+  scope: NonNullable<OrganizationChanges['executionScope']>, selection: GroupSelection) {
+  const { groupId, relationId } = selection;
+  const roleSubject = { kind: 'role' as const, id: role.roleId };
+  const company = { kind: 'company' as const, id: tx.company.companyId };
+  const business = scope.businessId && { kind: 'node' as const, id: scope.businessId };
+  const subjects = [company, roleSubject, ...(business ? [business] : [])];
+  for (const id of groupId ? [groupId] : tx.roleRelationNodes?.(role.roleId) ?? []) {
+    if (id !== scope.businessId) subjects.push({ kind: 'node', id });
+  }
+  const edges = new Map<string, OrganizationRelation>();
+  const groups = new Set<string>();
+  for (const subject of subjects) {
+    const state = organizationObject(tx, subject);
+    if (subject.kind === 'node' && (!state || state.archived || !isDeepStrictEqual(state.values.executionScope, scope))) continue;
+    for (const edge of roleRelations(state?.values.relations ?? [], role.roleId)) {
+      if (relationId && relationId !== edge.relationId) continue;
+      const node = [edge.from, edge.to].find(end => end.kind === 'node') ??
+        (subject.kind === 'node' && subject.id !== scope.businessId ? subject : undefined);
+      if (groupId && node?.id !== groupId) continue;
+      if (node) {
+        const group = organizationObject(tx, node);
+        if (!group || group.archived || !isDeepStrictEqual(group.values.executionScope, scope)) continue;
+        groups.add(node.id);
+      }
+      edges.set(edge.relationId, edge);
+    }
+  }
+  if ((groupId || relationId) && !edges.size || groups.size > 1) {
+    const location = relationId ? 'params.relationId' : 'params.groupId';
+    throw Object.assign(new Error('Unknown or ambiguous role assignment: ' + location),
+      { code: 'INVALID_ARGUMENT', location, retry: 'correctInput' });
+  }
+  const selected = groupId ?? groups.values().next().value;
+  return { ...groupFields({ ...(selected && { groupId: selected }), ...(relationId && { relationId }) }),
+    relations: [...edges.values()].sort((a, b) => a.relationId.localeCompare(b.relationId)) };
+}

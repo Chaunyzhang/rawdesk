@@ -42,6 +42,12 @@ int main(int argc, char **argv) {
         capacity *= 2;
     }
 
+    if (argc == 2 && strcmp(argv[1], "--count") == 0) {
+        printf("%d\n", count);
+        free(pids);
+        return EXIT_SUCCESS;
+    }
+    int usage = argc == 2 && strcmp(argv[1], "--usage") == 0;
     const char *separator = "";
     putchar('[');
     for (int i = 0; i < count; i++) {
@@ -56,7 +62,16 @@ int main(int argc, char **argv) {
         printf("%s{\"pid\":%u,\"parentPid\":%u,\"processGroupId\":%u,"
                "\"startedAtUnixMicros\":%" PRIu64 ",\"rssBytes\":",
                separator, info.pbi_pid, info.pbi_ppid, info.pbi_pgid, started);
-        if (has_memory) printf("%" PRIu64 "}", (uint64_t)sample.ptinfo.pti_resident_size);
+        if (usage) {
+            if (has_memory) printf("%" PRIu64 ",\"threads\":%d", (uint64_t)sample.ptinfo.pti_resident_size, sample.ptinfo.pti_threadnum);
+            else fputs("null,\"threads\":null", stdout);
+            int bytes = proc_pidinfo(pids[i], PROC_PIDLISTFDS, 0, NULL, 0);
+            struct proc_fdinfo *fds = bytes > 0 ? malloc(bytes) : NULL;
+            int used = fds ? proc_pidinfo(pids[i], PROC_PIDLISTFDS, 0, fds, bytes) : -1;
+            free(fds);
+            if (used >= 0) printf(",\"fileDescriptors\":%d}", used / (int)sizeof(struct proc_fdinfo));
+            else fputs(",\"fileDescriptors\":null}", stdout);
+        } else if (has_memory) printf("%" PRIu64 "}", (uint64_t)sample.ptinfo.pti_resident_size);
         else fputs("null}", stdout);
         separator = ",";
     }

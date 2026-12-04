@@ -42,7 +42,7 @@ type FinalQuery =
   | { kind: 'graph'; request: WorkRequest<'memory.graph'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'assignment'; request: WorkRequest<'assignments.read'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'assignments'; request: WorkRequest<'assignments.list'> }
-  | { kind: 'approval'; request: WorkRequest<'approvals.read'>; caller: AuthenticatedCaller; source?: ManagedToolSource | null; stored?: boolean }
+  | { kind: 'approval'; request: WorkRequest<'approvals.read'>; caller: AuthenticatedCaller; trustedOwner?: boolean; source?: ManagedToolSource | null; stored?: boolean }
   | { kind: 'controlReadings'; request: WorkRequest<'occupancy.controlReadings'> }
   | { kind: 'status'; request: WorkRequest<'occupancy.interruptStatus'> };
 
@@ -245,8 +245,13 @@ export function serveFinalReader(options: CompanyDatabase) {
                   JOIN current_rows m ON m.domain='conversations.message' AND m.id=c.id
                   WHERE c.domain='execution.mailContext' AND c.value_json ->> '$.round.attemptId'=?
                     AND m.value_json ->> '$.sender.kind'='role' AND m.id<>?
-                ORDER BY commit_sequence DESC,id DESC LIMIT 1`).get(attemptId, attemptId, card.action.binding.mailbox.messageId);
-              if (speech) card.latestSpeech = String(speech.body);
+                ORDER BY commit_sequence DESC,id DESC`).iterate(attemptId, attemptId, card.action.binding.mailbox.messageId);
+              const viewer = conversationViewer(company, query.caller, query.trustedOwner === true);
+              for (const candidate of speech) {
+                if (canReadEvidence(db, viewer, { holder: company, sourceId: String(candidate.id) })) {
+                  card.latestSpeech = String(candidate.body); break;
+                }
+              }
             }
             return { card };
           } catch (error) {
@@ -290,7 +295,8 @@ export function serveFinalReader(options: CompanyDatabase) {
           }
           for (const item of page.rows.filter(item => item.ref.domain === 'assignments.delivery')) {
             const delivery = item.row.value as Delivery;
-            append(page, byKey.get('conversations.message', delivery.mail.messageId));
+            if (canReadEvidence(db, conversationViewer(company, query.caller, query.trustedOwner),
+              { holder: company, sourceId: delivery.mail.messageId })) append(page, byKey.get('conversations.message', delivery.mail.messageId));
             for (const ref of delivery.artifacts) {
               const artifact = byKey.get('artifacts.version', JSON.stringify([ref.holder.deviceId, ref.holder.instanceId, ref.artifactId, ref.version]));
               append(page, artifact);

@@ -28,6 +28,7 @@ export interface HostPeer extends EventEmitter {
   channel?: { unref(): void } | null | undefined;
 }
 export interface Host {
+  vendor?: import('./vendor-hosts.js').VendorAllocation;
   child: HostPeer; socket?: Socket; header: OpenRound['header']; seat: WorkerSeat;
   tree: OpenRound['tree']; registration: EngineEndpointRegistration; generation: number; verified: boolean;
   open: Pick<OpenRound, 'permit' | 'tree' | 'header'>; environment: NodeJS.ProcessEnv; credentialNames: Record<string, string>;

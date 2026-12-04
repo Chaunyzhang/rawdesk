@@ -12,7 +12,7 @@ import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attemp
 import { closeOccupant, dispatchRef, dispatchStatus, executionBusiness, occupancyOf, setDispatch } from '@rawdesk/occupancy/close-worker';
 import { archiveWorker, canReceiveOffer, hasRole, roleBusiness, spawnWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
-import { organizationObject } from '@rawdesk/organization/relations';
+import { groupFields, organizationObject, roleAssignmentRelations } from '@rawdesk/organization/relations';
 import { organizationReadPort } from './organization-commands.js';
 import { admitRound } from './admit-round.js';
 import { recordedAssignmentAction, type CollaborationRequest } from './collaboration-ports.js';
@@ -145,7 +145,7 @@ function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: Messa
   const owner = readExecutionScope(tx.company.companyId, assignment);
   const sent = sendMessage({
     protocolMajor: request.protocolMajor, commandId: request.commandId, method: 'conversation.send', target: tx.company,
-    params: { ...message, ...owner, recipients, mentions,
+    params: { ...message, ...owner, ...(request.method !== 'assignments.deliver' && groupFields(assignment)), recipients, mentions,
       ...(request.method !== 'assignments.deliver' && { workspace: assignment.workspace }), causeKind: 'assignment', causeId: assignment.assignmentId },
   }, {
     sender,
@@ -184,6 +184,11 @@ function dispatchAssignment(tx: TransactionReader, request: Omit<WorkRequest<'as
   const fields = hasOwnership(request.params) ? request.params : source.ownerFields;
   const { owner, ownership } = dispatchOwnership(tx, source.target, fields);
   workDirectory(tx, owner, source.target, request.params.workspace);
+  if (offeredTo) roleAssignmentRelations(tx, offeredTo, owner, request.params);
+  else if (request.params.groupId) {
+    const group = organizationObject(tx, { kind: 'node', id: request.params.groupId });
+    if (!group || group.archived || !isDeepStrictEqual(group.values.executionScope, owner)) throw invalid('params.groupId');
+  }
   const dispatch = work.dispatchOwned(source.target, ownership, request.commandId, request.params);
   const { origin } = dispatch.result;
   const recipients = offeredTo ? [offeredTo] : [origin.role];
@@ -330,6 +335,9 @@ export function assignmentHandlers(services: AssignmentServices) {
     }),
     'assignments.claim': handler('assignments.claim', (tx, request, caller) => {
       ownRole(caller, request.target);
+      const { assignment } = work.readAssignment(tx, request.params.assignmentId);
+      if (assignment.groupId || assignment.relationId)
+        roleAssignmentRelations(tx, request.target, readExecutionScope(tx.company.companyId, assignment), assignment);
       return work.claim(tx, request.params.assignmentId, request.expectedVersion, request.commandId, participant(tx, request.target, caller));
     }, key),
     'assignments.transfer': handler('assignments.transfer', assignmentAction),

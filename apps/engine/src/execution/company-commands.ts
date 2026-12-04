@@ -1,3 +1,4 @@
+import type { BroadcastChannel } from 'node:worker_threads';
 import type { DatabaseSync } from 'node:sqlite';
 import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
@@ -44,9 +45,13 @@ export function companyMutations(db: DatabaseSync, root: string, mail: ReturnTyp
   };
 }
 
-export function companySkillCommands(options: Start, writer: TransactionPort) {
+export function companySkillCommands(options: Start, writer: TransactionPort, committed: BroadcastChannel) {
   const packages = localSkillPackages(options.endpoint.instanceRoot, async ref => (await holder(options, 'resolve', ref)).realPath);
   const skill = skillCommands(writer, packages);
-  const perform = (wire: WireCommandEnvelope, caller: AuthenticatedCaller) => skill(wire as Parameters<typeof skill>[0], caller);
+  const perform = async (wire: WireCommandEnvelope, caller: AuthenticatedCaller) => {
+    const receipt = await skill(wire as Parameters<typeof skill>[0], caller);
+    if (!('error' in receipt)) committed.postMessage(receipt.commitSequence);
+    return receipt;
+  };
   return { 'extensions.installSkill': perform, 'extensions.updateSkill': perform, 'extensions.shareSkill': perform };
 }

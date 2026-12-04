@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PriceTable } from '@rawdesk/budget/settle';
 import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
-import type { HarnessSelection } from '@rawdesk/contracts/harness';
+import type { HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { WindowReservation } from '@rawdesk/contracts/round';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
@@ -33,16 +33,40 @@ export function readLegacyExecutionConfig(root: string): LegacyExecutionConfig |
   try {
     const document: unknown = JSON.parse(readFileSync(join(root, 'execution.json'), 'utf8'));
     if (!document || typeof document !== 'object' || Array.isArray(document)) return;
-    const { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
-      estimateSource, windows, priceTable, credentials } = document as LegacyExecutionConfig;
-    if (![executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimateSource]
-      .every(value => typeof value === 'string' && value.length > 0) ||
-      !Number.isSafeInteger(estimatedMicros) || estimatedMicros < 0 || !Array.isArray(windows)) return;
-    return { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
-      estimateSource, windows, ...(priceTable !== undefined && { priceTable }), ...(credentials !== undefined && { credentials }) };
+    return parseProfile(document);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
+}
+
+function parseProfile(document: object): LegacyExecutionConfig | undefined {
+  const { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
+    estimateSource, windows, priceTable, credentials } = document as LegacyExecutionConfig;
+  if (![executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimateSource]
+    .every(value => typeof value === 'string' && value.length > 0) ||
+    !Number.isSafeInteger(estimatedMicros) || estimatedMicros < 0 || !Array.isArray(windows)) return;
+  return { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
+    estimateSource, windows, ...(priceTable !== undefined && { priceTable }), ...(credentials !== undefined && { credentials }) };
+}
+
+export type LaunchProfile = LegacyExecutionConfig & { authMode?: RegisteredAccount['registration']['authMode'];
+  account?: RegisteredAccount; officialDefaultModel?: boolean; sharedRoot?: string };
+
+// Config refs select holder-installed profiles. Public commands never supply executable paths.
+export function explicitProfile(root: string, account: RegisteredAccount, selection: HarnessSelection,
+  local?: LegacyExecutionConfig): LaunchProfile | undefined {
+  const { configRef, driverId, authMode } = account.registration;
+  if (!['codex', 'agy', 'claude'].includes(driverId)) return;
+  let document;
+  try { document = JSON.parse(readFileSync(join(root, 'execution.json'), 'utf8')); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+  const entry = Object.hasOwn(document.accounts ?? {}, configRef) ? document.accounts[configRef] : undefined;
+  const identity = { accountRef: account.accountRef, accountConfigVersion: String(account.version) };
+  const profile = entry?.driverId === driverId ? parseProfile({ ...entry, ...identity }) :
+    driverId === 'claude' && authMode === 'subscription' && local?.configDir === configRef ? local : undefined;
+  if (!profile) return;
+  return { ...profile, ...identity, account, authMode, model: selection.model ?? profile.model,
+    ...(selection.model === null && { officialDefaultModel: true }), ...(entry?.sharedRoot && { sharedRoot: entry.sharedRoot }) };
 }
 
 function sameCompany(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {

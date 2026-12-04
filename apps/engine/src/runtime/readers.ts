@@ -190,7 +190,7 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       const request = wire as WorkRequest<'approvals.read'>;
       ctx.company(request.target.companyId);
       const reader = finalReader(options, request.target.companyId);
-      const query = { kind: 'approval' as const, request, caller: ctx.caller };
+      const query = { kind: 'approval' as const, request, caller: ctx.caller, trustedOwner: !!control.forCaller(ctx.caller) };
       let view = await reader.request(query) as ApprovalView;
       if ('observe' in view) {
         let source: ManagedToolSource | null;

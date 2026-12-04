@@ -52,7 +52,8 @@ export function hostTrees(deps: {
           !workerTrees.some(tree => isDeepStrictEqual(tree, entry.tree))) continue;
       await releaseRegisteredTree(versionRoot, entry, seat, owned.some(host => isDeepStrictEqual(host.tree, entry.tree)));
     }
-    for (const { child } of owned) {
+    for (const { child, vendor } of owned) {
+      if (vendor) await vendor.release();
       if (child instanceof RetainedHost) await child.terminate(versionRoot);
       else if (child.connected && child.kill) {
         const exited = once(child, 'exit');

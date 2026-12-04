@@ -123,7 +123,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const work = workCommands({
     options, company, db, writer, commit, mutations, artifactStore, liveControls, committed, decisionsChanged, schedule,
   });
-  const writeHandlers = new Map([...work.handlers, ...Object.entries(companySkillCommands(options, writer))]);
+  const writeHandlers = new Map([...work.handlers, ...Object.entries(companySkillCommands(options, writer, committed))]);
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, company, db, writer, committed, decisionsChanged }));
   const cliTools = createSessionTools(groups, writeHandlers);
   const readContext = sessionReadContext(company, reader.read);

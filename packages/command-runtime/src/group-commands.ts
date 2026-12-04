@@ -1,3 +1,4 @@
+import { roleAssignmentRelations } from '@rawdesk/organization/relations';
 import { isDeepStrictEqual } from 'node:util';
 import type { BlindReplyView, CommandError, FailedReceipt, Message, MessageAuthor, RecordSourceRef, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot, RevealDelivery } from '@rawdesk/contracts/collaboration';
@@ -59,7 +60,7 @@ function setMembership(tx: TransactionReader, request: CollaborationRequest<'con
 
 function publicMail(tx: TransactionReader, caller: AuthenticatedCaller, commandId: string,
   membership: MembershipSnapshot, sender: MessageAuthor, params: Pick<Message<'wire'>,
-    'messageId' | 'body' | 'recipients' | 'mentions' | 'causeKind' | 'causeId'>, now: () => number, causeRecordId?: string) {
+    'groupId' | 'relationId' | 'messageId' | 'body' | 'recipients' | 'mentions' | 'causeKind' | 'causeId'>, now: () => number, causeRecordId?: string) {
   const callerSession = (caller as AuthenticatedCaller & { session?: SessionToken<'wire'> }).session;
   const session = callerSession && memberKey(asMember(callerSession.role)) === memberKey(sender) ? callerSession : undefined;
   const role = sender.kind === 'role' ? { ...tx.company, roleId: sender.subjectId } : params.recipients[0];
@@ -86,6 +87,7 @@ function publicMail(tx: TransactionReader, caller: AuthenticatedCaller, commandI
   const context: MailContext<'wire'> = { ...scope, workspace, occurredAtMs: now(), role,
     ...(round && attempt && { round, settingsVersion: attempt.binding.settingsVersion }),
     ...(replyTo && { replyTo: { ...replyTo, ...(causeRecord && originalId(causeRecord) === causeRecordId && { recordId: causeRecordId }) } }) };
+  for (const recipient of sent.wakeRecipients.length ? sent.wakeRecipients : sent.message.recipients) roleAssignmentRelations(tx, recipient, scope, params);
   const wakes = sent.wakeRecipients.flatMap(recipient =>
     markMailPending(sent.message, recipient, tx.readRow(mailWakeupRef(recipient))?.version ?? 0).rows);
   const rows: NonNullable<DomainChanges['rows']>[number][] = [...sent.changes.rows, { ref: { domain: 'execution.mailContext', id: params.messageId }, expectedVersion: 0,

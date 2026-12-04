@@ -25,7 +25,7 @@ import type { EngineAssembly } from '../server.js';
 import { markUnconfirmed } from './dispatch.js';
 import { batchRef, ingestReport, InvalidDriverReport, sameVendorRound, type MailBatch } from './ingest.js';
 import { currentProviderSession, currentRoundLink } from './provider-requests.js';
-import { attemptRef, deliveryRef, dispatchWorkspace, mailScope, inputRef, intentRef, put, requeueUnsentMail, type MailIntent } from './wake.js';
+import { attemptRef, deliveryRef, dispatchWorkspace, matchesMailGroup, mailScope, inputRef, intentRef, put, requeueUnsentMail, type MailIntent } from './wake.js';
 
 const vendorRef = (id: string) => ({ domain: 'execution.vendorRound', id });
 const readyRef = (id: string) => ({ domain: 'execution.cancelReady', id });
@@ -144,7 +144,7 @@ export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, rou
     const queued = queuedDelivery(mail, round.role);
     const selected = dispatchWorkspace(tx, round.role, mail, db);
     if (mode === 'nextRound' || (selected && !isDeepStrictEqual(selected, intent?.workspace)) ||
-        !isDeepStrictEqual(mailScope(tx, round.role, mail, owner), owner)) {
+        !isDeepStrictEqual(mailScope(tx, round.role, mail, owner), owner) || !matchesMailGroup(tx, round.role, owner, mail, intent?.roleInput)) {
       tx.apply(recordDelivery(tx, { ...queued, state: 'nextRound' }));
     } else {
       tx.apply(recordDelivery(tx, { ...queued, round, state: 'dispatching' }));
@@ -267,6 +267,12 @@ function interventionInput(tx: TransactionReader, intent: MailIntent, session: D
 export function issuedIntervention(tx: TransactionReader, id: string, round: RoundRef, link: AuthenticatedRoundLink) {
   const batch = tx.readRow(batchRef(id))?.value as Batch | undefined;
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
+  if (!batch && intent && currentAttempt(tx, round) && currentRoundLink(tx, round.attemptId, link)) {
+    const cancel = tx.readRow(cancelSendRef(round.attemptId))?.value as D.InterruptRound | undefined;
+    const session = currentProviderSession(tx, round.attemptId);
+    if (session && cancel?.header.requestId === id && cancel.header.connectionGeneration === link.connectionGeneration &&
+        cancel.header.engineLaunchId === link.engineLaunchId) return interruptFrame(tx, intent, session, cancel);
+  }
   if (!batch?.issued || !intent || !isDeepStrictEqual(batch.target.round, round) || !currentRoundLink(tx, round.attemptId, link) ||
       !isDeepStrictEqual(batch.issued.session, currentProviderSession(tx, round.attemptId)) ||
       batch.issued.header.connectionGeneration !== link.connectionGeneration || batch.issued.header.engineLaunchId !== link.engineLaunchId)
@@ -323,6 +329,10 @@ export function takeHarnessInterrupt(tx: WriteTransaction, round: RoundRef, link
   if (!intent || !session || !currentRoundLink(tx, round.attemptId, link) || !isDeepStrictEqual(session.tree, intent.tree)) return;
   const cancel = takeInterrupt(tx, round, link);
   if (!cancel) return;
+  return interruptFrame(tx, intent, session, cancel);
+}
+
+function interruptFrame(tx: TransactionReader, intent: MailIntent, session: D.HostSession, cancel: D.InterruptRound): ExecutionFrame {
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit<'wire'>;
   const command = { session, target: cancel.target, permit, originalRequestId: intent.intentId, intent: { kind: 'interrupt' as const } };
   return { kind: 'harness.execute', header: cancel.header, ...command, parameterDigest: executionDigest(command) };

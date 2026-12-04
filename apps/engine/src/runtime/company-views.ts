@@ -4,81 +4,17 @@ import { organizationRevisionReaders } from '@rawdesk/command-runtime/organizati
 import type { OrganizationRequest } from '@rawdesk/command-runtime/organization-ports';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
-import type { CommandEnvelope, CompanyAddress, RecordSourceRef, WireCommandEnvelope } from '@rawdesk/contracts/base';
-import type { ActivityDetail } from '@rawdesk/contracts/original';
-import type { RoundRef } from '@rawdesk/contracts/round';
+import type { CommandEnvelope, CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { InboxItem, ListInboxParams } from '@rawdesk/contracts/owner';
-import { asMember, memberKey, sameCompany } from '@rawdesk/conversations/members';
-import { isTrustedOwner } from '@rawdesk/conversations/visibility';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
-import { canReadMailSource, readBlindReply, readGroupDeliveryStatus, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
+import { canReadMailSource as canReadEvidence, readGroupDeliveryStatus, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
 
 export function conversationViewer(company: CompanyAddress, caller: AuthenticatedCaller, trustedOwner: boolean) {
   return { author: { ...company, kind: caller.principal, subjectId: caller.subjectId }, trustedOwner };
 }
 
-type Evidence = RecordSourceRef & { body?: string; activity?: ActivityDetail; round?: RoundRef };
-
-// A vendor records the actual tool input separately from the reply's caller-supplied source links.
-// Apply the same reply visibility to that input and to the paired tool output.
-export function canReadEvidence(db: DatabaseSync, viewer: Parameters<typeof canReadMailSource>[1], source: Evidence) {
-  const canSeeReply = (reply: { conversationId?: unknown; replyId?: unknown }) =>
-    typeof reply?.conversationId === 'string' && typeof reply.replyId === 'string' &&
-    !!readBlindReply(db, viewer, reply.conversationId, reply.replyId);
-  function visibleInput(evidence: Evidence) {
-    if (!evidence.body) return true;
-    let tool = evidence.activity?.toolName;
-    const send = (name: unknown) => typeof name === 'string' &&
-      (name === 'conversation_send' || name === 'mcp__rawdesk__conversation_send');
-    const mailboxResult = evidence.activity?.kind === 'toolResult' &&
-      (tool === 'conversation_read' || tool === 'mcp__rawdesk__conversation_read');
-    if (!send(tool) && !mailboxResult && !evidence.body.includes('driver.toolRequest')) return true;
-    let input;
-    try { input = JSON.parse(evidence.body); } catch { return true; }
-    if (mailboxResult) {
-      for (const block of Array.isArray(input) ? input : [input]) {
-        let page = block;
-        if (block?.type === 'text') {
-          try { page = JSON.parse(block.text); } catch { continue; }
-        }
-        if (Array.isArray(page?.blindReplies) && !page.blindReplies.every(canSeeReply)) return false;
-      }
-    }
-    if (input?.kind === 'driver.toolRequest') { tool = input.toolName; input = input.input; }
-    const params = input?.params;
-    if (!send(tool) || params?.kind !== 'blindReply') return true;
-    const role = evidence.round?.role;
-    if (role && sameCompany(viewer.author, role) &&
-        (isTrustedOwner(viewer) || memberKey(viewer.author) === memberKey(asMember(role)))) return true;
-    if (typeof params.conversationId !== 'string' || typeof params.replyId !== 'string') return false;
-    const reply = readBlindReply(db, viewer, params.conversationId, params.replyId);
-    return !!reply && (!role || memberKey(reply.author) === memberKey(asMember(role)));
-  }
-  if (!canReadMailSource(db, viewer, source)) return false;
-  if (source.holder.deviceId === viewer.author.deviceId && source.holder.instanceId === viewer.author.instanceId) {
-    const published = db.prepare(`SELECT value_json ->> '$.conversationId' AS conversationId, value_json ->> '$.replyId' AS replyId,
-      value_json ->> '$.mail.role.roleId' AS recipient FROM current_rows
-      WHERE domain='conversations.revealDelivery' AND value_json ->> '$.mail.messageId'=?`).all(source.sourceId);
-    if (published.length && !(viewer.author.kind === 'role' && published.some(row => row.recipient === viewer.author.subjectId)) &&
-        !canSeeReply(published[0]!)) return false;
-  }
-  const stored = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence' AND id=?
-    AND value_json ->> '$.holder.deviceId'=? AND value_json ->> '$.holder.instanceId'=?`)
-    .get(source.sourceId, source.holder.deviceId, source.holder.instanceId);
-  const evidence: Evidence = stored ? JSON.parse(String(stored.value_json)) : source;
-  if (!visibleInput(evidence)) return false;
-  const id = evidence.activity?.toolCallId, attempt = evidence.round?.attemptId;
-  if (!id || !attempt || evidence.activity?.kind === 'toolCall') return true;
-  const calls = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence'
-    AND value_json ->> '$.round.attemptId'=? AND value_json ->> '$.activity.toolCallId'=?
-    AND value_json ->> '$.activity.kind'='toolCall'`);
-  for (const row of calls.iterate(attempt, id)) {
-    const call: Evidence = JSON.parse(String(row.value_json));
-    if (!canReadMailSource(db, viewer, call) || !visibleInput(call)) return false;
-  }
-  return true;
-}
+export { canReadEvidence };
 
 export interface PublicRead {
   request: WireCommandEnvelope; caller: AuthenticatedCaller; trustedOwner: boolean; after?: number;

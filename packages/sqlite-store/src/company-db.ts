@@ -114,23 +114,28 @@ export function companyThreadClient<Input, Output>(worker: Worker | MessagePort)
 
 export function serveCompanyThread<Input, Output>(
   handle: (input: Input) => Output | Promise<Output>, close: () => void | Promise<void>, port = parentPort,
+  waitsOutsideQueue?: (input: Input) => boolean,
 ): void {
   if (!port) throw new Error('Company worker entry requires a dedicated thread');
   let tail = Promise.resolve();
+  const pending = new Set<Promise<void>>();
   let closing = false;
   port.on('message', (message: { id: number; input: Input } | null) => {
     if (closing) return;
     if (message === null) closing = true;
     tail = tail.then(async () => {
       if (message === null) {
-        try { await close(); } finally { port.close(); }
+        try { await Promise.all(pending); await close(); } finally { port.close(); }
         return;
       }
-      try {
-        port.postMessage({ id: message.id, result: await handle(message.input) });
-      } catch (error) {
-        port.postMessage({ id: message.id, error });
-      }
+      const respond = async () => {
+        try { port.postMessage({ id: message.id, result: await handle(message.input) }); }
+        catch (error) { port.postMessage({ id: message.id, error }); }
+      };
+      const response = respond();
+      if (!waitsOutsideQueue?.(message.input)) return response;
+      pending.add(response);
+      void response.finally(() => pending.delete(response));
     });
   });
 }

@@ -1,0 +1,229 @@
+import { execFileSync, fork } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
+import type { FrameHeader } from '@rawdesk/contracts/driver';
+import { pathToFileURL } from 'node:url';
+import { macOSLayout } from '@rawdesk/contracts/base';
+import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
+import { expect, it, vi } from 'vitest';
+import { dispatchControls, hostDispatch } from '../../../src/host-dispatch.js';
+import { launchMessages, reportMessages } from '../../../src/host-messages.js';
+import { hostSessions, type Host } from '../../../src/host-session.js';
+
+// The sandbox denies the system boot UUID and global kernel limits. Substitute
+// these kernel responses only. The process count and both whole-tree samples use libproc.
+vi.mock('node:child_process', async original => {
+  const actual = await original<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  const run = promisify(actual.execFile);
+  const wrapped = (...args: Parameters<typeof actual.execFile>) => actual.execFile(...args);
+  Object.defineProperty(wrapped, promisify.custom, { value(file: string, args: string[], ...rest: unknown[]) {
+    if (file === '/usr/sbin/sysctl') return Promise.resolve({ stdout: args[1] === 'kern.bootsessionuuid' ? 'fixture-boot' : '20000\n200000\n2000' });
+    return Reflect.apply(run, undefined, [file, args, ...rest]);
+  } });
+  return { ...actual, execFile: wrapped };
+});
+
+it.each(['codex','agy','claude'])('drives %s through a public H-39 mailbox and the real engine report writer', async driver => {
+  const { claudeDriverVersion } = createRequire(resolve('apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
+  const home = mkdtempSync(join(tmpdir(), 'rd-'));
+  const root = join(home, 'instances', 'wire-' + randomUUID().slice(0, 8));
+  mkdirSync(root, { recursive: true });
+  const local = { deviceId: 'local', instanceId: basename(root) };
+  const endpoint = { instanceId: local.instanceId, instanceRoot: root };
+  const sockets = socketDirectory(endpoint), launch = 'engine';
+  const hosts = new Map<string, Host>(), connections = new Set<Socket>();
+  const key = randomUUID(), cfg = join(root, 'account'), bin = join(root, 'bin');
+  const installed = (name: string, source: string) => writeFileSync(join(bin, name), '#!' + process.execPath + '\n' + readFileSync(source, 'utf8'), { mode: 0o700 });
+  const registration = { ...local, engineLaunchId: launch };
+  const stopping = () => false;
+  const errors: unknown[] = [];
+  const onError = (error: unknown) => errors.push(String(error));
+  const services = { instanceRoot: root, local, sockets, hosts, stopping, onError, writers: new Map(), transfers: new Map(),
+    development: undefined, retire() {}, writerCall: async () => { throw Error('Unexpected handoff'); },
+    releaseSeatTree: async () => {}, tools: { forgetHost() {}, adopt() {}, closeToolReports() {} } };
+  const messages = new Map(Object.entries({ ...launchMessages(services), ...reportMessages({ ...services, closeToolReports: services.tools.closeToolReports } as any) }));
+  const originalV2 = Promise.withResolvers<Host>();
+  const waitingLookup = Promise.withResolvers<string>();
+  const terminal = Promise.withResolvers<void>();
+  const controlled = Promise.withResolvers<any>();
+  let lookup: (() => void) | undefined;
+  let reconnect: { request: any; identity: any; link: any } | undefined;
+  let privateCall: (action: string, value: object) => Promise<any>;
+  const handoffFacts: string[] = [];
+  if (driver === 'claude') {
+    const report = messages.get('report')!;
+    messages.set('report', (s, m) => {
+      if (m.params.kind !== 'driver.roundOpenedV2') return report(s, m);
+      // The real writer receives the report. Drop its ACK on the old link.
+      s.send({ ...m, id: 'lost-ack/' + m.id });
+      originalV2.resolve(s.current);
+    });
+    messages.set('handoffReport', async ({ current }, m) => {
+      try {
+        const { request, identity, link } = reconnect!;
+        const { attemptId } = current.open.permit.binding.round;
+        const frame = m.params as { kind: string; header: FrameHeader };
+        const result = frame.kind === 'driver.checkpoint'
+          ? await privateCall('reconnectCheckpoint', { attemptId, link, identity, checkpoint: frame })
+          : await privateCall('reconnectReport', { attemptId, link, tree: current.tree, report: frame });
+        handoffFacts.push(frame.kind);
+        if (frame.kind === 'driver.roundOpenedV2') {
+          expect(frame.header.connectionGeneration).toBe(request.header.connectionGeneration);
+          expect(readCheckpoint(current).extraReports.some((r: any) => r.report.kind === frame.kind)).toBe(true);
+        }
+        current.child.send({ id: m.id, result });
+        if (frame.kind === 'driver.terminal') terminal.resolve();
+      } catch (error) { onError(error); current.child.send({ id: m.id, error: String(error) }); }
+    });
+    messages.set('issuedIntervention', ({ current }, m) => {
+      waitingLookup.resolve(String(m.params));
+      lookup = () => { void privateCall('issuedIntervention', { id: m.params, round: current.open.permit.binding.round,
+        link: reconnect!.link }).then(result => current.child.send({ id: m.id, result }),
+        error => current.child.send({ id: m.id, error: String(error) })); };
+    });
+    messages.set('attached', (_s, m) => { if ('error' in m && m.error) onError(m.error); else handoffFacts.push('attached'); });
+    messages.set('controlled', (_s, m) => controlled.resolve(m));
+    messages.set('retire', ({ current }) => {
+      const checkpoint = readCheckpoint(current);
+      if (!handoffFacts.includes('attached') || checkpoint.reports.length || checkpoint.extraReports?.length)
+        onError('Retired before attachment or durable report drain');
+      handoffFacts.push('retire');
+    });
+  }
+  function readCheckpoint(host: Host) {
+    return JSON.parse(readFileSync(join(root, 'trees', host.tree.launchId, 'driver.json'), 'utf8'));
+  }
+  const serveHost = hostSessions({ ...services, messages } as any);
+  const serve = hostDispatch({ ...services, key, resolvingSeats: new Set(), serveHost, handlers: new Map(Object.entries({ ...dispatchControls(services as any),
+      approval: (_notification: unknown, socket: Socket) => { socket.end(JSON.stringify({ value: {} }) + '\n'); } })),
+    supervisor: { endpointFor: () => registration } } as any);
+  const server = createServer(socket => {
+    connections.add(socket);
+    socket.once('close', () => connections.delete(socket));
+    void serve(socket, root, launch).catch(error => { onError(error); socket.destroy(); });
+  });
+  let engine: ReturnType<typeof fork> | undefined, db: DatabaseSync | undefined;
+  const workspace = { ownerDeviceId: local.deviceId, rootId: 'office', relativePath: '.' };
+  try {
+    mkdirSync(cfg); mkdirSync(bin); mkdirSync(sockets, { recursive: true });
+    writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(resolve('apps/driver-host/target/src/main.js')).href) + ');');
+    installed('vendor', resolve(driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
+    installed('rawdesk-tree-proxy', resolve('apps/supervisor/test/stage-2/task-wire/proxy.cjs'));
+    execFileSync('/usr/bin/xcrun', ['clang', '-std=c17','packages/process-platform/native/macos/process-identity.c','-lproc','-o',join(bin,'process-identity')]);
+    writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance: local, key }));
+    writeFileSync(join(root, 'workspace-roots.json'), JSON.stringify([{ ...workspace, localPath: root }]));
+    writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: { driverId: driver, executable: join(bin, 'vendor'),
+      configDir: cfg, ...(driver === 'agy' && { sharedRoot: cfg }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: 0, estimateSource: 'local-test', windows: [] } } }));
+    server.listen(join(sockets, 'dispatch-' + launch + '.sock')); await once(server, 'listening');
+    engine = fork(resolve('apps/engine/target/src/main.js'), ['--instance=' + local.instanceId], { cwd: root, execArgv: [],
+      env: { PATH: process.env.PATH, HOME: root, RAWDESK_EXECUTION_LINK: key }, stdio: ['ignore','ignore','inherit','ipc'] });
+    const ready = once(engine, 'message');
+    engine.send({ instance: local, endpoint, launch, presets: resolve('presets'), previous: [], buildId: basename(root),
+      build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
+    await ready;
+    const client = engineAt(endpoint, launch);
+    const cmd = (method: string, target: any, params: object, version?: number) => client.command({ protocolMajor: 1,
+      commandId: randomUUID(), method, target, params, ...(version !== undefined && { expectedVersion: version }) } as any) as Promise<any>;
+    const { result: { company } } = await cmd('organization.create', local, { presetId: 'default', workspace });
+    db = new DatabaseSync(macOSLayout.companyDatabase(root, company.companyId), { readOnly: true });
+    const { result: { accountRef } } = await cmd('occupancy.registerAccount', company, { execution: local, driverId: driver,
+      configRef: 'official', authMode: 'subscription' });
+    const scope = { scope: 'business', companyId: company.companyId, businessId: 'business' };
+    privateCall = async (action, value) => {
+      const writer = { company, engineLaunchId: launch, writerEpoch: 1, build: { buildId: 'test', artifactDigest: '1'.repeat(64) } };
+      const receipt = await cmd('runtime.writerControl', company, { key, writer, action, value });
+      if (receipt.error) throw Error(JSON.stringify(receipt.error));
+      return receipt.result;
+    };
+    for (const id of driver === 'claude' ? ['pm'] : ['pm', 'leader']) {
+      const role = { ...company, roleId: id };
+      await cmd('occupancy.bindAccount', role, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role], messageId: id, conversationId: id, body: 'mail-' + id });
+    }
+    const state = () => db!.prepare("SELECT value_json FROM current_rows WHERE domain IN ('occupancy.attempt','execution.reconnect')").all().map(r => JSON.parse(String(r.value_json)));
+    if (driver === 'claude') {
+      const host = await originalV2.promise;
+      const { round } = host.open.permit.binding;
+      const row = (domain: string, id: string) => JSON.parse(String(db!.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id)?.value_json ?? 'null'));
+      await vi.waitFor(() => expect(row('execution.vendorRound', round.attemptId)).toBeTruthy());
+      const { request } = await privateCall('beginReconnect', { attemptId: round.attemptId });
+      const { identity } = row('execution.send', round.attemptId);
+      reconnect = { request, identity: { ...identity, header: request.header, challenge: request.challenge, activeRound: round },
+        link: { local, peer: local, engineLaunchId: launch, connectionGeneration: request.header.connectionGeneration } };
+      host.child.send({ method: 'reattach', registration, challenge: { ...request, kind: 'driver.handshake' } });
+      await vi.waitFor(() => {
+        expect(errors).toEqual([]);
+        expect(handoffFacts).toContain('attached');
+        expect(handoffFacts).toContain('driver.accepted');
+        expect(readCheckpoint(host).extraReports ?? []).toHaveLength(0);
+      }, { timeout: 5000 });
+      const reply = await cmd('conversation.send', company, { ...scope, workspace, recipients: [round.role], mentions: [round.role],
+        conversationId: 'pm', messageId: 'late', body: 'late intervention' });
+      expect(reply.error).toBeUndefined();
+      const requestId = await waitingLookup.promise;
+      const prompt = readFileSync(join(cfg, 'pm.ndjson'), 'utf8').trim().split('\n').map(x => JSON.parse(x)).find(r => r.prompt);
+      writeFileSync(join(cfg, 'finish-' + prompt.prompt), '');
+      await terminal.promise;
+      lookup!();
+      expect(await controlled.promise).toMatchObject({ result: { state: 'notSent', sourceRef: requestId } });
+      await vi.waitFor(() => {
+        const intents = db!.prepare("SELECT value_json FROM current_rows WHERE domain='execution.mailIntent'").all().map(r => JSON.parse(String(r.value_json)));
+        expect(intents.some(i => i.round.attemptId !== round.attemptId && i.messageIds.includes('late'))).toBe(true);
+      }, { timeout: 5000 });
+      await vi.waitFor(() => expect(handoffFacts).toContain('retire'));
+      expect(handoffFacts.filter(f => f === 'driver.roundOpenedV2')).toHaveLength(1);
+      expect(errors).toEqual([]);
+      return;
+    }
+    const sampleDir = join(root, 'host-measurements');
+    const leader = { ...company, roleId: 'leader' };
+    const cancelReady = () => db!.prepare("SELECT value_json FROM current_rows WHERE domain='execution.cancelReady' AND value_json ->> '$.target.round.role.roleId'='leader'").get();
+    await vi.waitFor(() => expect(cancelReady()).toBeDefined(), { timeout: 10000 });
+    const { target } = JSON.parse(String(cancelReady()!.value_json));
+    const interrupt = await cmd('occupancy.interrupt', leader, { round: target.round });
+    expect(interrupt.error).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(errors).toEqual([]);
+      expect(state().filter(r => r.terminalSourceId), JSON.stringify(state())).toHaveLength(2);
+      expect(existsSync(sampleDir)).toBe(true);
+      const deliveries = state().filter(r => r.binding?.round.role.roleId === 'pm');
+      expect(deliveries[0].inputState).toBe('consumed');
+      const reply = db!.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.interrupt'").get();
+      expect(JSON.parse(String(reply?.value_json)).terminal).toBeTruthy();
+    }, { timeout: 15000, interval: 100 });
+    const shared = [...hosts.values()];
+    expect(shared).toHaveLength(2);
+    expect(shared[0]!.child.pid).toBe(shared[1]!.child.pid);
+    expect(shared[0]!.vendor!.hostLaunchId).toBe(shared[1]!.vendor!.hostLaunchId);
+    const rows = readFileSync(join(root, 'vendor-inputs'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(new Set(rows.map(r => r.thread)).size).toBe(2);
+    expect(new Set(rows.map(r => r.pid)).size).toBe(2);
+    for (const r of rows) {
+      expect(r.body.inputs[0].body).toBe('mail-' + r.body.self.roleId);
+      expect(r.config).toBe(cfg);
+    }
+    const sample = JSON.parse(readFileSync(join(sampleDir, readdirSync(sampleDir).find(n => n.endsWith('.json'))!), 'utf8'));
+    expect(sample).toMatchObject({ driverId: driver, version: 'fake-' + driver, idleTree: { processes: expect.any(Number) } });
+    expect(sample.idleTree.bytes).toBeGreaterThan(0);
+    expect(sample.idleTree.processes).toBeGreaterThanOrEqual(2);
+  } finally {
+    for (const host of hosts.values()) {
+      const ready = join(sockets, host.tree.launchId, 'ready');
+      if (existsSync(ready)) {
+        const { proxy } = JSON.parse(readFileSync(ready, 'utf8'));
+        try { process.kill(proxy.pid); } catch {}
+      }
+      host.child.kill?.('SIGTERM');
+    }
+    for (const socket of connections) socket.destroy();
+    if (engine && engine.exitCode === null && engine.signalCode === null) { const done = once(engine, 'exit'); engine.kill(); await done; }
+    server.close(); db?.close(); rmSync(sockets, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true });
+  }
+}, 30000);

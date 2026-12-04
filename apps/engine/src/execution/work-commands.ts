@@ -123,7 +123,7 @@ export function workCommands(deps: {
         return { ...receipt, result, commitSequence: Math.max(receipt.commitSequence, Number(row.commit_sequence)) };
       }
       if (['conversation.send', 'assignments.dispatch', 'assignments.deliver', 'assignments.returnForRework', 'assignments.putTodo',
-        'inbox.ask', 'inbox.requestMaterial', 'inbox.reply', 'inbox.withdraw', 'occupancy.bindAccount', 'occupancy.resume']
+        'inbox.ask', 'inbox.requestMaterial', 'inbox.reply', 'inbox.withdraw', 'occupancy.bindAccount', 'occupancy.resume', 'actions.reconcile']
         .includes(command.method)) setImmediate(schedule);
     }
     return receipt;
