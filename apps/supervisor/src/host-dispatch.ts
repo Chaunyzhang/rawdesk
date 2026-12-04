@@ -1,0 +1,123 @@
+import { fork } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import type { Socket } from 'node:net';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { isDeepStrictEqual } from 'node:util';
+import type { InstanceAddress } from '@rawdesk/contracts/base';
+import type { TreeChallenge } from '@rawdesk/contracts/tree';
+import type { WriterIdentity } from '@rawdesk/contracts/update';
+import { localFailure } from '@rawdesk/device-transport/local';
+import { installManagedTools } from '@rawdesk/system-integrations/git/managed-tools';
+import type { OpenRound, WorkerSeat, Host, hostSessions } from './host-session.js';
+import type { hostTrees } from './host-trees.js';
+import type { WriterCall } from './runtime/engine-control.js';
+import { resolveWorkspace } from './start-tree.js';
+import type { startSupervisor } from './start.js';
+
+export type DispatchHandler = (request: any, socket: Socket, engineLaunchId: string) => void | Promise<void>;
+
+export function dispatchControls(deps: {
+  hosts: Map<string, Host>; writers: Map<string, WriterIdentity>;
+  transfers: Map<string, PromiseWithResolvers<WriterIdentity>>; writerCall: WriterCall;
+}) {
+  const { hosts, writers, transfers, writerCall } = deps;
+  return {
+    async original(request, socket, engineLaunchId) {
+      const { tree, action, value } = request;
+      const host = hosts.get(tree.launchId);
+      try {
+        if (!host || !isDeepStrictEqual(host.tree, tree) || host.header.engineLaunchId !== engineLaunchId ||
+            !['archive', 'mcp'].includes(action)) throw localFailure('ACCESS_DENIED');
+        if (!isDeepStrictEqual(tree, action === 'archive' ? value.tree : value.request.tree)) throw localFailure('INVALID_ARGUMENT');
+        const companyId = host.seat.role.companyId;
+        const writer = await (transfers.get(companyId)?.promise ?? writers.get(companyId));
+        if (!writer) throw localFailure('HOST_OFFLINE');
+        socket.end(JSON.stringify({ value: await writerCall(writer, action, value) }) + '\n');
+      } catch (reason) {
+        socket.end(JSON.stringify({ error: (reason as { error?: unknown })?.error ?? localFailure('EFFECT_UNKNOWN').error }) + '\n');
+      }
+    },
+    control(request, socket) {
+      const { launchId, message } = request;
+      const host = hosts.get(launchId)?.child;
+      if (!host?.connected && message.method === 'mail') {
+        socket.end(JSON.stringify({ value: { notSent: true } }) + '\n');
+        return;
+      }
+      if (!host?.connected || message.method !== 'mail') throw localFailure('EFFECT_UNKNOWN');
+      const id = randomUUID();
+      const response = (reply: { id: string; method: string; error?: string; result?: unknown }) => {
+        if (reply.method === 'controlled' && reply.id === id) socket.end(JSON.stringify({ value: reply.result, error: reply.error }) + '\n');
+      };
+      const closed = () => socket.destroy();
+      host.on('message', response);
+      host.once('exit', closed);
+      socket.once('close', () => { host.off('message', response); host.off('exit', closed); });
+      host.send({ ...message, id }, error => { if (error) closed(); });
+    },
+  } satisfies Record<string, DispatchHandler>;
+}
+
+export function hostDispatch(deps: {
+  key: string; local: InstanceAddress; supervisor: Awaited<ReturnType<typeof startSupervisor>>; instanceRoot: string;
+  sockets: string; hosts: Map<string, Host>; resolvingSeats: Set<WorkerSeat>; stopping(): boolean;
+  releaseSeatTree: ReturnType<typeof hostTrees>['releaseSeatTree']; serveHost: ReturnType<typeof hostSessions>;
+  handlers: ReadonlyMap<string, DispatchHandler>;
+}) {
+  const { key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, handlers } = deps;
+  return async function serve(socket: Socket, versionRoot: string, engineLaunchId: string) {
+    const input = createInterface({ input: socket });
+    socket.once('close', () => input.close());
+    const lines = input[Symbol.asyncIterator]();
+    const first = await lines.next();
+    if (first.done) return;
+    const initial = JSON.parse(first.value);
+    if (initial.token !== key) throw localFailure('ACCESS_DENIED');
+    for (const [field, handle] of handlers) {
+      if (initial[field]) return handle(initial[field], socket, engineLaunchId);
+    }
+    const { open, challenge, config, enginePid } = initial as {
+      token: string; open: OpenRound; challenge: TreeChallenge; config: object; enginePid: number;
+    };
+    const registration = supervisor.endpointFor(open.permit.binding.round.role.companyId);
+    if (registration?.engineLaunchId !== engineLaunchId || open.header.engineLaunchId !== engineLaunchId ||
+      !isDeepStrictEqual(open.header.sender, local) || !isDeepStrictEqual(open.header.receiver, local) ||
+      !isDeepStrictEqual(open.tree, challenge.tree) || !isDeepStrictEqual(open.permit.binding.execution, local))
+      throw localFailure('ACCESS_DENIED');
+    const { launchId } = open.tree;
+    if (!/^[0-9a-f-]{36}$/.test(launchId)) throw localFailure('INVALID_ARGUMENT');
+    const send = (message: object) => socket.write(JSON.stringify(message) + '\n');
+    const { role, occupancyGeneration } = open.permit.binding.round;
+    const seat = { role, occupancyGeneration };
+    const dir = join(sockets, launchId);
+    const previous = hosts.get(launchId);
+    resolvingSeats.add(seat);
+    let workspace: Awaited<ReturnType<typeof resolveWorkspace>>;
+    let wrapperPath: string;
+    try {
+      workspace = await resolveWorkspace(instanceRoot, local, open.workspace);
+      if (!previous) mkdirSync(dir, { mode: 0o700 });
+      wrapperPath = previous?.environment.PATH ?? await installManagedTools(join(instanceRoot, 'trees', launchId, 'bin'),
+        [process.execPath, join(versionRoot, 'bin/cli.js'), '--managed-tool', join(dir, 'git.sock')], process.env.PATH);
+      if (!resolvingSeats.has(seat)) throw new Error('Worker closed before host launch');
+    } catch (error) {
+      if (previous && isDeepStrictEqual(previous.seat, seat) && isDeepStrictEqual(previous.tree, open.tree))
+        await releaseSeatTree({ ...seat, tree: open.tree });
+      send({ method: 'unconfirmed', params: { reason: error instanceof Error ? error.message : String(error) } });
+      socket.end();
+      return;
+    } finally { resolvingSeats.delete(seat); }
+    if (stopping()) throw localFailure('HOST_OFFLINE');
+    const host = previous?.child ?? fork(join(versionRoot, 'bin/driver-host.js'), [], {
+      detached: true, execArgv: [],
+      env: { PATH: process.env.PATH, RAWDESK_INSTANCE_ID: local.instanceId }, stdio: ['ignore', 'inherit', 'inherit', 'ipc']
+    });
+    previous?.socket?.end();
+    const current: Host = { child: host, socket, header: previous?.header ?? challenge.header, seat,
+      open, credentialNames: initial.credentialNames ?? {}, environment: previous?.environment ?? {},
+      tree: open.tree, registration, generation: open.header.connectionGeneration, verified: previous?.verified ?? false };
+    return serveHost(current, previous, versionRoot, { lines, workspace, config, enginePid, challenge, wrapperPath });
+  };
+}
