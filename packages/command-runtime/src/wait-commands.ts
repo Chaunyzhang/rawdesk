@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { readExecutionScope, type ConversationSnapshot, type FailedReceipt, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
+import { readExecutionScope, type ConversationSnapshot, type FailedReceipt, type RecordSourceRef, type RoleAddress,
+  type WorkspaceRef } from '@rawdesk/contracts/base';
 import type { RevealDelivery, WaitRegistration, WakeOccurrence } from '@rawdesk/contracts/collaboration';
 import type { RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
 import type { Assignment, Delivery, SessionToken, Todo } from '@rawdesk/contracts/work';
@@ -16,10 +17,11 @@ import { sameInstance } from './session-caller.js';
 type FactRows = { 'conversations.revealDelivery': RevealDelivery; 'assignments.delivery': Delivery; 'assignments.todo': Todo };
 
 export interface WaitServices {
-  // Both reads use the active company writer connection, including changes made in this transaction.
+  // Reads use the active company writer connection, including changes made in this transaction.
   readMailbox(viewer: ConversationViewer, lookup: { role: RoleAddress; conversationId?: string; afterSequence: number }):
     ConversationSnapshot<'wire'>;
   readRows<K extends keyof FactRows>(domain: K): Iterable<{ value: FactRows[K]; commitSequence: number }>;
+  canReadMailSource(viewer: ConversationViewer, source: RecordSourceRef): boolean;
   now?: () => number;
 }
 
@@ -30,19 +32,24 @@ const roundEndRef = (attemptId: string) => ({ domain: 'wakeups.finishRound', id:
 
 function readFacts(tx: TransactionReader, services: WaitServices, role: RoleAddress, conversationId?: string) {
   // An owner can register on behalf of a role. Only evidence visible to that role may wake it.
-  const mailbox = services.readMailbox({ author: asMember(role) }, { role, afterSequence: 0,
+  const viewer = { author: asMember(role) };
+  const mailbox = services.readMailbox(viewer, { role, afterSequence: 0,
     ...(conversationId !== undefined && { conversationId }) });
   const mailIds = new Set(mailbox.messages.map(mail => mail.messageId));
   const reveals = new Map<string, RevealDelivery>();
   for (const { value } of services.readRows('conversations.revealDelivery')) {
     if (mailIds.has(value.mail.messageId)) reveals.set(value.mail.messageId, value);
   }
-  const deliveries = new Map<string, Delivery>();
-  for (const { value } of services.readRows('assignments.delivery')) {
-    if (mailIds.has(value.mail.messageId)) deliveries.set(value.mail.messageId, value);
+  const facts: WaitFact[] = [];
+  const deliveryMailIds = new Set<string>();
+  for (const { value: delivery, commitSequence: sequence } of services.readRows('assignments.delivery')) {
+    if (conversationId !== undefined && delivery.mail.conversationId !== conversationId) continue;
+    const { assignmentId, deliveryId, initiator, mail: { messageId }, sender: { role: { roleId } } } = delivery;
+    deliveryMailIds.add(messageId);
+    facts.push({ sequence, sources: [roleId, assignmentId, deliveryId, messageId],
+      keys: { authorId: initiator.subjectId, roleId, assignmentId, deliveryId, messageId, replyId: messageId, causeId: assignmentId } });
   }
 
-  const facts: WaitFact[] = [];
   function blindFact(conversationId: string, replyId: string, authorId: string, sequence: number): WaitFact {
     // A reveal can publish several letters for one answer. Keep the original identity in every view.
     const identity = JSON.stringify(['blind', conversationId, replyId]);
@@ -54,19 +61,18 @@ function readFacts(tx: TransactionReader, services: WaitServices, role: RoleAddr
   for (const mail of mailbox.messages) {
     const authorId = mail.sender.subjectId;
     const { messageId, causeId, commitSequence: sequence } = mail;
+    if (deliveryMailIds.has(messageId) || !mail.recipients.some(recipient => isDeepStrictEqual(recipient, role))) continue;
     const reveal = reveals.get(messageId);
-    const delivery = deliveries.get(messageId);
     if (reveal) {
       facts.push(blindFact(reveal.conversationId, reveal.replyId, authorId, sequence));
-    } else if (delivery && delivery.assignmentId === causeId) {
-      const { assignmentId, deliveryId, sender } = delivery;
-      const roleId = sender.role.roleId;
-      facts.push({ sequence, sources: [roleId, assignmentId, deliveryId, messageId],
-        keys: { authorId, roleId, assignmentId, deliveryId, messageId, replyId: messageId, causeId: assignmentId } });
-    } else if (mail.causeKind === 'message' && causeId) {
-      facts.push({ sequence, sources: [authorId, messageId, causeId],
-        keys: { authorId, messageId, replyId: messageId, causeId } });
+      continue;
     }
+    if (mail.causeKind === 'assignment' && causeId) {
+      const assignment = tx.readRow({ domain: 'assignments.assignment', id: causeId })?.value as Assignment<'wire'> | undefined;
+      if (assignment?.origin.messageId === messageId) continue;
+    }
+    facts.push({ sequence, sources: causeId ? [authorId, causeId] : [authorId],
+      keys: { authorId, messageId, replyId: messageId, ...(causeId && { causeId }) } });
   }
   for (const { value: todo, commitSequence: sequence } of services.readRows('assignments.todo')) {
     const { assignmentId, todoId, status } = todo;
@@ -74,7 +80,7 @@ function readFacts(tx: TransactionReader, services: WaitServices, role: RoleAddr
       const assignment = tx.readRow({ domain: 'assignments.assignment', id: assignmentId })?.value as Assignment<'wire'> | undefined;
       if ((todo.source?.conversationId ?? assignment?.origin.conversationId) !== conversationId) continue;
     }
-    if (todo.source && !mailIds.has(todo.source.messageId)) continue;
+    if (todo.source && !services.canReadMailSource(viewer, { holder: tx.company, sourceId: todo.source.messageId })) continue;
     facts.push({ sequence, sources: [todoId, JSON.stringify([assignmentId, todoId, status])], keys: { assignmentId, todoId, status } });
   }
   return facts;
@@ -116,9 +122,11 @@ export function waitHandlers(services: WaitServices) {
       const { current, attempt } = occupancyOf(tx, role);
       const round = attempt?.binding.round;
       const session = (caller as AuthenticatedCaller & { session?: SessionToken<'wire'> }).session;
+      const active = attempt?.state === 'inRound' || attempt?.state === 'waitingOwner' ||
+        (attempt?.state === 'starting' && attempt.tree !== undefined);
       if (!round || !isDeepStrictEqual(round.role, role) || round.occupancyGeneration !== current?.occupancyGeneration ||
-          round.sessionId !== current.sessionId || attempt.terminalSourceId || attempt.state === 'released' ||
-          attempt.state === 'terminated' || attempt.state === 'idle') return failed(commandId, 'WRITE_CONFLICT', 'occupancy.attempt');
+          round.sessionId !== current.sessionId || attempt.terminalSourceId || !active)
+        return failed(commandId, 'WRITE_CONFLICT', 'occupancy.attempt');
       if (caller.principal === 'role' && (caller.sourceGeneration !== round.occupancyGeneration ||
           !sameInstance(caller.source, attempt.binding.execution) ||
           (session && (session.sessionId !== round.sessionId || !isDeepStrictEqual(session.tree, attempt.tree)))))
