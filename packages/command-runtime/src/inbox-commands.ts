@@ -1,0 +1,338 @@
+import { isDeepStrictEqual } from 'node:util';
+import type {
+  CommandError, CompanyAddress, ExecutionScope, FailedReceipt, Message, MessageAuthor, RecordSourceRef, RoleAddress, WireCommandEnvelope,
+} from '@rawdesk/contracts/base';
+import type { MembershipSnapshot, NotificationIntent } from '@rawdesk/contracts/collaboration';
+import type { MailContext, OriginalRecord } from '@rawdesk/contracts/original';
+import type { InboxItem, ItemResponse, ListInboxParams } from '@rawdesk/contracts/owner';
+import type { Assignment, Delivery, SessionToken } from '@rawdesk/contracts/work';
+import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
+import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
+import { asMember, memberKey, sameCompany } from '@rawdesk/conversations/members';
+import { isTrustedOwner, type ConversationViewer } from '@rawdesk/conversations/visibility';
+import { originalId } from '@rawdesk/memory/originals';
+import { occupancyOf } from '@rawdesk/occupancy/close-worker';
+import { hasRole } from '@rawdesk/organization/workers';
+import { record } from '@rawdesk/owner-inbox/item';
+import { configureNotifications, notificationStatus, registerNotification } from '@rawdesk/owner-inbox/notifications';
+import { appendResponse, inboxItemRef, isQuestion, openQuestion } from '@rawdesk/owner-inbox/questions';
+import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
+import { workDirectory, workScope } from './assignment-commands.js';
+import { membershipVersionRef, type CollaborationRequest } from './collaboration-ports.js';
+import type { CommandDecision, CommandHandler } from './execute.js';
+import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
+
+type CanReadSource = (viewer: ConversationViewer, source: RecordSourceRef) => boolean;
+
+interface InboxServices {
+  trustedOwner(caller: AuthenticatedCaller): boolean;
+  // Bind Task-13's canReadMailSource to the database for this transaction.
+  canReadSource(tx: TransactionReader, ...args: Parameters<CanReadSource>): boolean;
+  now?: () => number;
+}
+
+type Open = CollaborationRequest<'inbox.ask' | 'inbox.requestMaterial'>;
+type Reply = CollaborationRequest<'inbox.reply' | 'inbox.withdraw'>;
+type Reference = Pick<Open['params'], 'causeKind' | 'causeId' | 'recordId'>;
+type ReadRows = Pick<TransactionReader, 'company' | 'readRow'>;
+type SessionCaller = AuthenticatedCaller & { session?: SessionToken<'wire'> };
+
+function fail(code: 'ACCESS_DENIED' | 'INVALID_ARGUMENT' | 'WRITE_CONFLICT', location: string): never {
+  throw Object.assign(new Error(location), { code, location,
+    retry: code === 'ACCESS_DENIED' ? 'none' : code === 'INVALID_ARGUMENT' ? 'correctInput' : 'reconcileFirst' });
+}
+
+function asRole(author: MessageAuthor): RoleAddress | undefined {
+  const { deviceId, instanceId, companyId, kind, subjectId } = author;
+  if (kind === 'role') return { deviceId, instanceId, companyId, roleId: subjectId };
+}
+
+function sourceRef(tx: ReadRows, sourceId: string): RecordSourceRef {
+  const { deviceId, instanceId } = tx.company;
+  return { holder: { deviceId, instanceId }, sourceId };
+}
+
+function originalRef(tx: ReadRows, recordId: string): RecordSourceRef | undefined {
+  const original = tx.readRow({ domain: 'memory.original', id: recordId })?.value as OriginalRecord<'wire'> | undefined;
+  if (original?.role && sameCompany(tx.company, original.role) && originalId(original) === recordId) {
+    const { holder, sourceId } = original;
+    return { holder, sourceId, recordId };
+  }
+}
+
+function mailById(tx: ReadRows, id: string): Message<'wire'> | undefined {
+  return tx.readRow({ domain: 'conversations.message', id })?.value as Message<'wire'> | undefined;
+}
+
+function checkPublication(tx: TransactionReader, { causeKind, causeId, recordId }: Reference, services: InboxServices) {
+  const cause = causeId === undefined ? undefined : sourceRef(tx, causeId);
+  const mail = causeKind === 'message' && cause ? mailById(tx, cause.sourceId) : undefined;
+  if (causeKind === 'message' && !mail) fail('INVALID_ARGUMENT', 'params.causeId');
+  const assignment = mail?.causeKind === 'assignment' && mail.causeId
+    ? tx.readRow({ domain: 'assignments.assignment', id: mail.causeId })?.value as Assignment<'wire'> | undefined : undefined;
+  const dispatch = mail && assignment?.origin.messageId === mail.messageId ? assignment : undefined;
+  const canonical = dispatch ? sourceRef(tx, dispatch.assignmentId) : cause;
+  const original = recordId === undefined ? undefined : originalRef(tx, recordId);
+  if (recordId !== undefined) {
+    if (!canonical || !original) fail('INVALID_ARGUMENT', 'params.recordId');
+    const delivery = mail?.causeKind === 'assignment' && !dispatch && original.sourceId !== canonical.sourceId
+      ? tx.readRow({ domain: 'assignments.delivery', id: original.sourceId })?.value as Delivery | undefined : undefined;
+    const matchesDelivery = delivery && mail && delivery.assignmentId === mail.causeId && delivery.mail.messageId === mail.messageId;
+    if (matchesDelivery ? !isDeepStrictEqual(original.holder, canonical.holder)
+      : original.sourceId !== canonical.sourceId || (mail && originalId(canonical) !== recordId)) {
+      fail('INVALID_ARGUMENT', 'params.recordId');
+    }
+  }
+  // The prior engine reads these same rows. Only put public links in ordinary
+  // mailbox, inbox, activity and command receipts, including on rollback.
+  const publicReader: ConversationViewer = { author: { ...tx.company, kind: 'system', subjectId: 'owner-inbox' } };
+  if ([cause, canonical, original].some(ref => ref && !services.canReadSource(tx, publicReader, ref))) {
+    fail('ACCESS_DENIED', 'params.source');
+  }
+  return mail ? original ?? canonical : undefined;
+}
+
+function postingMembership(tx: TransactionReader, conversationId: string, to?: RoleAddress, origin?: Message<'wire'>) {
+  const stored = tx.readRow(membershipRef(conversationId));
+  const current = stored && { version: stored.version, value: stored.value as ConversationMembership };
+  if (origin && current?.value.kind && to && !current.value.members.some(member => memberKey(member) === memberKey(asMember(to)))) {
+    const historical = tx.readRow(membershipVersionRef(conversationId, origin.memberVersion))?.value as MembershipSnapshot | undefined;
+    if (historical?.kind) return { version: historical.memberVersion, value: historical };
+  }
+  return current;
+}
+
+function post(tx: TransactionReader, commandId: string, caller: SessionCaller, sender: MessageAuthor, role: RoleAddress, recipient: MessageAuthor,
+  params: Pick<Message<'wire'>, 'messageId' | 'conversationId' | 'body' | 'causeKind' | 'causeId'>,
+  scope: ExecutionScope, directory: ReturnType<typeof workDirectory>, occurredAtMs: number,
+  replyTo?: RecordSourceRef, origin?: Message<'wire'>) {
+  const to = asRole(recipient);
+  const membership = postingMembership(tx, params.conversationId, to, origin);
+  const recipients = to ? [to] : [];
+  const { workspace, roots } = directory;
+  const sent = sendMessage({ protocolMajor: 1, method: 'conversation.send', commandId, target: tx.company,
+    params: { ...params, ...scope, workspace, recipients, mentions: recipients } },
+  { sender, workspace, roots, ...(membership && { membership }), commitSequence: tx.commitSequence,
+    hasRole: address => hasRole(tx, address) });
+  const session = caller.session;
+  const attempt = session && memberKey(sender) === memberKey(asMember(role)) && isDeepStrictEqual(session.role, role)
+    ? occupancyOf(tx, role).attempt : undefined;
+  const round = attempt && !attempt.terminalSourceId && isDeepStrictEqual(attempt.tree, session?.tree) &&
+    isDeepStrictEqual(attempt.binding.round.role, role) ? attempt.binding.round : undefined;
+  const context: MailContext<'wire'> = { ...scope, workspace, occurredAtMs, role,
+    ...(round && attempt && { round, settingsVersion: attempt.binding.settingsVersion }), ...(replyTo && { replyTo }) };
+  const wakes = sent.wakeRecipients.flatMap(address => markMailPending(sent.message, address, tx.readRow(mailWakeupRef(address))?.version ?? 0).rows);
+  const queued = sent.wakeRecipients.map(address => recordDelivery(tx, queuedDelivery(sent.message, address)));
+  const rows: NonNullable<DomainChanges['rows']> = [...sent.changes.rows, ...wakes, ...queued.flatMap(change => change.rows), {
+    ref: { domain: 'execution.mailContext', id: params.messageId }, expectedVersion: 0, next: { version: 1, value: context },
+  }];
+  return { rows, events: [...sent.changes.events, ...queued.flatMap(change => change.events)] };
+}
+
+function itemDecision(tx: TransactionReader, request: Open | Reply, item: InboxItem<'wire'>, version: number,
+  kind: string, recipient: MessageAuthor, mail: ReturnType<typeof post>, itemRows: NonNullable<DomainChanges['rows']>): CommandDecision<InboxItem<'wire'>> {
+  return { status: 'applied', result: item, changes: {
+    rows: [...itemRows, ...mail.rows, ...registerNotification(tx, item, version, recipient)],
+    events: [...mail.events, { eventId: JSON.stringify(['owner-inbox.item', item.itemId, version]),
+      kind: 'inbox.' + kind, target: item.sourceRole, commandId: request.commandId, causeId: item.sourceId,
+      data: { itemId: item.itemId, version, messageId: request.params.messageId } }],
+  } };
+}
+
+function open(tx: TransactionReader, request: Open, caller: SessionCaller, actor: MessageAuthor, services: InboxServices) {
+  const { target, params, commandId } = request;
+  const { recipient, conversationId, messageId, body, causeKind, causeId } = params;
+  if (!hasRole(tx, target)) fail('INVALID_ARGUMENT', 'target.roleId');
+  if (actor.kind === 'role' && memberKey(actor) !== memberKey(asMember(target))) fail('ACCESS_DENIED', 'target.roleId');
+  const to = asRole(recipient);
+  if (!sameCompany(tx.company, recipient) || (to ? !hasRole(tx, to) : recipient.kind !== 'owner') ||
+      ('requestKind' in params && params.requestKind === 'decision' && to)) {
+    fail('INVALID_ARGUMENT', 'params.recipient');
+  }
+  const chat = tx.readRow(membershipRef(conversationId))?.value as ConversationMembership | undefined;
+  if (chat?.kind && !chat.members.some(member => memberKey(member) === memberKey(actor))) fail('ACCESS_DENIED', 'params.conversationId');
+  const replyTo = checkPublication(tx, params, services);
+  const session = actor.kind === 'role' ? caller.session : undefined;
+  const scope = workScope(tx, session ?? {}, target);
+  const directory = workDirectory(tx, scope, target);
+  const item = openQuestion(params, { role: target, conversationId, messageId }, scope, { commandId, commitSequence: tx.commitSequence });
+  if (tx.readRow(inboxItemRef(item.itemId))) fail('WRITE_CONFLICT', 'params.itemId');
+  const mail = post(tx, commandId, caller, actor, target, recipient, {
+    conversationId, messageId, body, ...(causeKind !== undefined && { causeKind }), ...(causeId !== undefined && { causeId }),
+  }, scope, directory, (services.now ?? Date.now)(), replyTo);
+  return itemDecision(tx, request, item, item.version, 'opened', recipient, mail, record(tx, item).rows);
+}
+
+function reply(tx: TransactionReader, request: Reply, caller: SessionCaller, viewer: ConversationViewer, services: InboxServices) {
+  const { params, commandId } = request;
+  const ref = inboxItemRef(params.itemId);
+  const current = tx.readRow(ref);
+  const item = current?.value as InboxItem<'wire'> | undefined;
+  if (!current || !item || !sameCompany(tx.company, item.sourceRole) ||
+      (item.visibility === 'owner' && !isTrustedOwner(viewer)) ||
+      !services.canReadSource(tx, viewer, sourceRef(tx, item.sourceId))) fail('ACCESS_DENIED', 'params.itemId');
+  if (!isQuestion(item)) fail('INVALID_ARGUMENT', 'params.itemId');
+  if (item.status !== 'open') fail('WRITE_CONFLICT', 'params.itemId');
+  const original = mailById(tx, item.origin.messageId);
+  if (original?.conversationId !== item.conversationId) fail('INVALID_ARGUMENT', 'params.itemId');
+  if (params.causeKind !== 'message') fail('INVALID_ARGUMENT', 'params.causeKind');
+
+  const actor = viewer.author;
+  const from = asMember(item.sourceRole);
+  let to: MessageAuthor;
+  let conversationId = item.conversationId;
+  let authorRole = asRole(actor) ?? item.sourceRole;
+  let causeId = original.messageId;
+  let response: Pick<ItemResponse, 'kind' | 'body' | 'invitee' | 'option'>;
+  if (request.method === 'inbox.withdraw') {
+    if (memberKey(actor) !== memberKey(original.sender)) fail('ACCESS_DENIED', 'params.itemId');
+    to = item.recipient;
+    response = { kind: 'withdraw', ...(request.params.reason !== undefined && { body: request.params.reason }) };
+  } else {
+    const reply = request.params;
+    const ownerRecipient = item.recipient.kind === 'owner' && memberKey(item.recipient) === memberKey(actor);
+    switch (reply.kind) {
+      case 'forward':
+        if (!ownerRecipient) fail('ACCESS_DENIED', 'params.kind');
+        if (!hasRole(tx, reply.invitee)) fail('INVALID_ARGUMENT', 'params.invitee');
+        to = asMember(reply.invitee);
+        authorRole = reply.invitee;
+        conversationId = 'owner/' + reply.invitee.roleId;
+        response = { kind: 'forward', invitee: reply.invitee, ...(reply.body !== undefined && { body: reply.body }) };
+        break;
+      case 'opinion': {
+        const invitations = (item.responses ?? []).filter(response => response.kind === 'forward' && response.invitee &&
+          memberKey(asMember(response.invitee)) === memberKey(actor));
+        if (!invitations.length) fail('ACCESS_DENIED', 'params.kind');
+        const invitation = reply.causeId === original.messageId ? invitations[0] :
+          invitations.find(response => response.mail.messageId === reply.causeId);
+        if (!invitation) fail('INVALID_ARGUMENT', 'params.causeId');
+        causeId = reply.causeId;
+        to = invitation.author;
+        conversationId = invitation.mail.conversationId;
+        response = { kind: 'opinion', body: reply.body };
+        break;
+      }
+      case 'answer':
+      case 'decision':
+        if (reply.kind === 'decision' ? !isTrustedOwner(viewer) || !ownerRecipient
+          : item.kind === 'decision' || memberKey(item.recipient) !== memberKey(actor)) fail('ACCESS_DENIED', 'params.kind');
+        if (reply.option !== undefined && !item.options?.includes(reply.option)) fail('INVALID_ARGUMENT', 'params.option');
+        to = from;
+        response = { kind: reply.kind, ...(reply.body !== undefined && { body: reply.body }),
+          ...(reply.option !== undefined && { option: reply.option }) };
+        break;
+    }
+  }
+
+  if (params.causeId !== causeId) fail('INVALID_ARGUMENT', 'params.causeId');
+  const replyTo = checkPublication(tx, params, services);
+  const consult = response.kind === 'forward' || response.kind === 'opinion';
+  const scope = consult ? workScope(tx, {}, authorRole) : workScope(tx, item, item.sourceRole);
+  // The original chat's committed directory still belongs to this reply if
+  // the company later moves its preferred root.
+  const directory = consult || !original.workspace ? workDirectory(tx, scope, authorRole)
+    : { workspace: original.workspace, roots: [original.workspace] };
+  const { messageId, causeKind, recordId } = params;
+  const notice = response.kind === 'forward' ? `请就事项 ${item.itemId} 提供意见。`
+    : response.kind === 'withdraw' ? `已撤回事项 ${item.itemId}。` : undefined;
+  const body = [notice, response.option, response.body].filter(part => part !== undefined).join('\n');
+  const mail = post(tx, commandId, caller, actor, authorRole, to, {
+    conversationId, messageId, body, causeKind, causeId,
+  }, scope, directory, (services.now ?? Date.now)(), replyTo, consult ? undefined : original);
+  const next = appendResponse(item, {
+    ...response, author: actor, mail: { role: asRole(to) ?? authorRole, conversationId, messageId },
+    receipt: { commandId, commitSequence: tx.commitSequence }, causeKind, causeId, ...(recordId !== undefined && { recordId }),
+  });
+  return itemDecision(tx, request, next, next.version, response.kind, to, mail,
+    [{ ref, expectedVersion: current.version, next: { version: next.version, value: next } }]);
+}
+
+export function inboxHandlers(services: InboxServices) {
+  function handler<Result extends Record<string, unknown>>(
+    decide: (tx: TransactionReader, wire: WireCommandEnvelope, caller: SessionCaller, viewer: ConversationViewer) => CommandDecision<Result>,
+    versionedRow?: CommandHandler<Result>['versionedRow'],
+  ): CommandHandler<Result> {
+    return { ...(versionedRow && { versionedRow }), decide(tx, wire, caller): CommandDecision<Result> | FailedReceipt {
+      try {
+        if (!sameCompany(tx.company, wire.target as CompanyAddress)) fail('INVALID_ARGUMENT', 'target');
+        const viewer: ConversationViewer = { author: { ...tx.company, kind: caller.principal, subjectId: caller.subjectId },
+          trustedOwner: services.trustedOwner(caller) };
+        return decide(tx, wire, caller, viewer);
+      } catch (error) {
+        const issue = error as Partial<CommandError>;
+        if ((issue.code === 'INVALID_ARGUMENT' || issue.code === 'ACCESS_DENIED' || issue.code === 'WRITE_CONFLICT') && issue.location) {
+          return { status: 'failed', commandId: wire.commandId, error: {
+            code: issue.code, location: issue.location, retry: issue.retry ?? 'none', correlationId: wire.commandId,
+          } };
+        }
+        throw error;
+      }
+    } };
+  }
+
+  const ask = handler((tx, wire, caller, viewer) => open(tx, wire as Open, caller, viewer.author, services));
+  const respond = handler((tx, wire, caller, viewer) => reply(tx, wire as Reply, caller, viewer, services),
+    wire => inboxItemRef(String(wire.params.itemId)));
+  return {
+    'inbox.ask': ask,
+    'inbox.requestMaterial': ask,
+    'inbox.reply': respond,
+    'inbox.withdraw': respond,
+    'notifications.configure': handler((tx, wire) => {
+      const { params } = wire as CollaborationRequest<'notifications.configure'>;
+      const { result, rows } = configureNotifications(tx, params);
+      return { status: 'applied', result, changes: { rows } };
+    }),
+  };
+}
+
+export const inboxReadDomains = ['owner-inbox.item', 'memory.original', 'notifications.settings'] as const;
+
+// The chat and inbox use the same projection over the same committed item rows.
+export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], viewer: ConversationViewer, canRead: CanReadSource) {
+  if (!sameCompany(tx.company, viewer.author)) fail('ACCESS_DENIED', 'target');
+  function readableRecordId(recordId: string | undefined) {
+    const source = recordId === undefined ? undefined : originalRef(tx, recordId);
+    return source && canRead(viewer, source) ? source.recordId : undefined;
+  }
+  function visible(item: InboxItem<'wire'>): InboxItem<'wire'> | undefined {
+    if (!sameCompany(tx.company, item.sourceRole) ||
+        (item.visibility === 'owner' && !isTrustedOwner(viewer)) || !canRead(viewer, sourceRef(tx, item.sourceId))) return;
+    const { recordId, responses, ...rest } = item;
+    const itemRecord = readableRecordId(recordId);
+    return {
+      ...rest, ...(itemRecord !== undefined && { recordId: itemRecord }),
+      ...(responses && { responses: responses.flatMap(({ recordId, ...response }) => {
+        if (!canRead(viewer, sourceRef(tx, response.mail.messageId)) || !canRead(viewer, sourceRef(tx, response.causeId))) return [];
+        const visibleRecord = readableRecordId(recordId);
+        return { ...response, ...(visibleRecord !== undefined && { recordId: visibleRecord }) };
+      }) }),
+    };
+  }
+  const read = (itemId: string) => {
+    const item = items.find(item => item.itemId === itemId);
+    return item && visible(item);
+  };
+  function list(params: ListInboxParams = {}) {
+    if (params.companyId !== undefined && params.companyId !== tx.company.companyId) fail('INVALID_ARGUMENT', 'params.companyId');
+    if (params.cursor !== undefined) fail('INVALID_ARGUMENT', 'params.cursor');
+    return items.filter(item =>
+      (params.scope === undefined || params.scope === (item.scope ?? (item.businessId === undefined ? 'company' : 'business'))) &&
+      (params.businessId === undefined || params.businessId === item.businessId)).flatMap(item => visible(item) ?? []);
+  }
+  return {
+    read, list,
+    inConversation(conversationId: string) {
+      return list().filter(item => item.conversationId === conversationId ||
+        item.responses?.some(response => response.mail.conversationId === conversationId));
+    },
+    notificationStatus: () => notificationStatus(tx),
+    notification(intent: NotificationIntent) {
+      if (memberKey(intent.target) !== memberKey(viewer.author)) return;
+      const item = read(intent.itemId);
+      const { settings } = notificationStatus(tx);
+      if (item && (settings.enabled || settings.sound)) return { intent, item, settings };
+    },
+  };
+}
