@@ -35,6 +35,11 @@ export function observeAccountStatus(tx: Reader, observed: AccountState, verifie
   const previous = readAccountStatus(tx, accountRef);
   const { windows: history, ...before } = previous;
   const newer = (sample.observedAtMs ?? -1) > (before.observedAtMs ?? -1);
+  const overlappingCooldowns = sample.state === 'cooldown' && before.state === 'cooldown' &&
+    (before.retryAtMs === undefined || sample.observedAtMs! < before.retryAtMs) &&
+    (sample.retryAtMs === undefined || before.observedAtMs! < sample.retryAtMs);
+  const stricterCooldown = before.retryAtMs !== undefined &&
+    (sample.retryAtMs === undefined || sample.retryAtMs > before.retryAtMs);
   const simultaneousStop = sample.observedAtMs === before.observedAtMs &&
     (sample.state === 'loginRequired' && before.state !== 'loginRequired' ||
      sample.state === 'exhausted' && (before.state === 'available' || before.state === 'cooldown' || before.state === 'unknown') ||
@@ -43,8 +48,8 @@ export function observeAccountStatus(tx: Reader, observed: AccountState, verifie
     before.state === 'exhausted' && (sample.state === 'cooldown' || sample.state === 'available') ||
     before.state === 'cooldown' && sample.state === 'available';
   const recovering = sample.state === 'available' && verifiedRecovery;
-  const useSample = (!row || newer || simultaneousStop) &&
-    (sample.state !== 'unknown' || before.state === 'unknown' || before.state === 'available') &&
+  const useSample = (overlappingCooldowns ? stricterCooldown : !row || newer || simultaneousStop) &&
+    (sample.state !== 'unknown' || before.state === 'unknown') &&
     (!keepsStop || recovering);
   const windows = new Map(history?.map(window => [window.windowId, window]));
   for (const window of samples ?? []) {
