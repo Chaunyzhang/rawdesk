@@ -246,7 +246,8 @@ export function takePermissionReply(tx: WriteTransaction, link: AuthenticatedRou
       !equal(readExecutionScope(tx.company.companyId, binding), readExecutionScope(tx.company.companyId, permit.binding)) ||
       !equal(binding.execution, link.peer) || !equal(binding.request, { kind: 'vendor', target: request.target,
         vendorRequestId: request.vendorRequestId, toolCallId: request.toolCallId })) throw new Error('Permission differs from original action');
-  if (entry.answer && entry.answer.receipt?.state !== 'notSent') return;
+  if (tx.readRow(reconciliationRef(request.target.round.attemptId, request.vendorRequestId)) ||
+      (entry.answer && entry.answer.receipt?.state !== 'notSent')) return;
 
   const live = { header: { requestId }, permit, session, target: request.target, originalRequestId: request.vendorRequestId,
     parameterDigest: request.parameterDigest };
