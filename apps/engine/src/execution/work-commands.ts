@@ -122,7 +122,8 @@ export function workCommands(deps: {
         if (evidence && !result.treeControl) result.treeControl = evidence;
         return { ...receipt, result, commitSequence: Math.max(receipt.commitSequence, Number(row.commit_sequence)) };
       }
-      if (['conversation.send', 'assignments.dispatch', 'assignments.deliver', 'assignments.returnForRework', 'occupancy.resume']
+      if (command.method.startsWith('wakeups.') || ['conversation.send', 'assignments.dispatch', 'assignments.deliver', 'assignments.returnForRework', 'assignments.putTodo',
+        'inbox.ask', 'inbox.requestMaterial', 'inbox.reply', 'inbox.withdraw', 'occupancy.bindAccount', 'occupancy.resume', 'actions.reconcile']
         .includes(command.method)) setImmediate(schedule);
     }
     return receipt;

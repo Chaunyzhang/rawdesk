@@ -11,7 +11,7 @@ import { verifyTreeIdentity, type TreeInventoryIdentity } from '@rawdesk/process
 import type { PreToolRound } from '@rawdesk/driver-claude/pre-tool';
 import { CheckpointFile, enqueue, enqueueHarnessReport, liveRound, type ProtocolMapping, type SeatBinding, type SessionCheckpoint } from './checkpoint.js';
 import { checkHeader, EngineLink, type EngineConnection } from './engine-link.js';
-import { HostedSession, openOnce, type MailOpen, type PreparedOpen } from './session.js';
+import { HostedSession, openOnce, type PreparedOpen } from './session.js';
 
 type IssuedOpen = Parameters<typeof checkOpenRound>[2];
 type Command = Exclude<ExecutionFrame['intent']['kind'], 'submit'>;
@@ -44,20 +44,18 @@ export interface SessionProtocol {
   releaseAtSafePoint(): Promise<void>;
 }
 
-export function claudeProtocol(session: HostedSession<MailOpen>): SessionProtocol {
+export function claudeProtocol(session: HostedSession<OpenRound>): SessionProtocol {
   return {
-    engine: session.engine, occurrenceInputs: false,
-    async prepareOpen(frame, current) {
-      const [first, ...rest] = frame.inputs;
-      const mail = (input: OpenRound['inputs'][number]): input is D.RoundInput => 'messageId' in input;
-      if (!mail(first) || !rest.every(mail)) throw new Error('Occurrence input not registered for this SDK');
-      return session.prepareOpen({ kind: 'driver.openRound', header: frame.header, tree: frame.tree,
-        workspace: frame.workspace, inputs: [first, ...rest], permit: frame.permit }, current);
-    },
+    engine: session.engine, occurrenceInputs: true,
+    prepareOpen: (frame, current) => session.prepareOpen(frame, current),
     encoders: { async intervene(frame, connection) {
       if (frame.intent.kind !== 'intervene') throw new Error('Expected intervention');
       let enteredSdk = false;
-      try { await session.intervene(connection, frame.header, frame.target, frame.intent.inputs, () => { enteredSdk = true; }); }
+      const id = frame.header.requestId;
+      const uuid = (value: string): value is ReturnType<typeof randomUUID> =>
+        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+      try { await session.intervene(connection, frame.header, frame.target, frame.intent.inputs, () => { enteredSdk = true; },
+        uuid(id) ? id : undefined); }
       catch (error) {
         if (enteredSdk) throw error;
         return { state: 'notSent', sourceRef: frame.header.requestId };
@@ -167,6 +165,7 @@ class SessionEndpoint {
     if (!equal(connection.local, this.seat.execution) || connection.peer.deviceId !== this.seat.role.deviceId ||
         connection.peer.instanceId !== this.seat.role.instanceId) throw new Error('Engine does not own this seat');
     const versions: Record<string, number> = { 'harness.execute': 1 };
+    for (const name of Object.keys(this.protocol.encoders)) versions['harness.' + name] = 1;
     if (this.protocol.occurrenceInputs) versions['driver.openRoundV2'] = 1;
     return this.protocol.engine.handshake(connection, request, versions, () => this.protocol.engineReconnected?.());
   }
@@ -329,7 +328,7 @@ class SessionEndpoint {
     });
   }
 
-  private observe(state: SessionCheckpoint, report: SessionObservation) {
+  observe(state: SessionCheckpoint, report: SessionObservation) {
     const target = 'target' in report ? report.target : undefined;
     if (!Object.hasOwn(observations, report.kind) || !validReport(report) || ('session' in report && !equal(report.session, this.address)) ||
         ('tree' in report && !equal(report.tree, this.address.tree)) || (target && (!belongsToSeat(target.round, this.seat) ||

@@ -27,8 +27,8 @@ type Holder = ReturnType<typeof createWorktreeHolder> & {
 export async function holder<K extends keyof Holder>(options: Start, method: K, argument: Parameters<Holder[K]>[0]): Promise<Awaited<ReturnType<Holder[K]>>> {
   return broker<Awaited<ReturnType<Holder[K]>>>(options, { holder: { method, argument } });
 }
-export async function broker<T>(options: Start, payload: object): Promise<T> {
-  const socket = createConnection(join(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock'));
+export async function broker<T>(options: Start, payload: object, signal?: AbortSignal): Promise<T> {
+  const socket = createConnection({ path: join(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock'), signal });
   try {
     await once(socket, 'connect');
     const lines = createInterface({ input: socket });

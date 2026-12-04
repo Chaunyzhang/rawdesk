@@ -12,7 +12,7 @@ import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attemp
 import { closeOccupant, dispatchRef, dispatchStatus, executionBusiness, occupancyOf, setDispatch } from '@rawdesk/occupancy/close-worker';
 import { archiveWorker, canReceiveOffer, hasRole, roleBusiness, spawnWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
-import { organizationObject } from '@rawdesk/organization/relations';
+import { groupFields, organizationObject, roleAssignmentRelations, validateGroupSelection } from '@rawdesk/organization/relations';
 import { organizationReadPort } from './organization-commands.js';
 import { admitRound } from './admit-round.js';
 import { recordedAssignmentAction, type CollaborationRequest } from './collaboration-ports.js';
@@ -145,7 +145,7 @@ function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: Messa
   const owner = readExecutionScope(tx.company.companyId, assignment);
   const sent = sendMessage({
     protocolMajor: request.protocolMajor, commandId: request.commandId, method: 'conversation.send', target: tx.company,
-    params: { ...message, ...owner, recipients, mentions,
+    params: { ...message, ...owner, ...(request.method !== 'assignments.deliver' && groupFields(assignment)), recipients, mentions,
       ...(request.method !== 'assignments.deliver' && { workspace: assignment.workspace }), causeKind: 'assignment', causeId: assignment.assignmentId },
   }, {
     sender,
@@ -184,7 +184,9 @@ function dispatchAssignment(tx: TransactionReader, request: Omit<WorkRequest<'as
   const fields = hasOwnership(request.params) ? request.params : source.ownerFields;
   const { owner, ownership } = dispatchOwnership(tx, source.target, fields);
   workDirectory(tx, owner, source.target, request.params.workspace);
-  const dispatch = work.dispatchOwned(source.target, ownership, request.commandId, request.params);
+  const selected = offeredTo && roleAssignmentRelations(tx, offeredTo, owner, request.params);
+  if (!offeredTo) validateGroupSelection(tx, owner, request.params, []);
+  const dispatch = work.dispatchOwned(source.target, ownership, request.commandId, { ...request.params, ...(selected && groupFields(selected)) });
   const { origin } = dispatch.result;
   const recipients = offeredTo ? [offeredTo] : [origin.role];
   if (source.sender.kind === 'owner' && offeredTo && !isDeepStrictEqual(origin.role, offeredTo)) recipients.push(origin.role);
@@ -202,6 +204,10 @@ function assignmentAction(tx: TransactionReader, request: CollaborationRequest<'
   const { actionId, assignmentId, reason } = request.params;
   const toRole = request.method === 'assignments.transfer' ? request.params.toRole : undefined;
   if (toRole && !canReceiveOffer(tx, toRole)) throw invalid('params.toRole');
+  if (toRole) {
+    const { assignment } = work.readAssignment(tx, assignmentId);
+    roleAssignmentRelations(tx, toRole, readExecutionScope(tx.company.companyId, assignment), assignment);
+  }
   // recordedAssignmentAction has checked the expected ownership version in this transaction.
   return work.recordAction(tx, { actionId, assignmentId, actor, reason,
     receipt: { commandId: request.commandId, commitSequence: tx.commitSequence } }, toRole);
@@ -330,6 +336,8 @@ export function assignmentHandlers(services: AssignmentServices) {
     }),
     'assignments.claim': handler('assignments.claim', (tx, request, caller) => {
       ownRole(caller, request.target);
+      const { assignment } = work.readAssignment(tx, request.params.assignmentId);
+      roleAssignmentRelations(tx, request.target, readExecutionScope(tx.company.companyId, assignment), assignment);
       return work.claim(tx, request.params.assignmentId, request.expectedVersion, request.commandId, participant(tx, request.target, caller));
     }, key),
     'assignments.transfer': handler('assignments.transfer', assignmentAction),

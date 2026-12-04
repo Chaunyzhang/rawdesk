@@ -2,12 +2,13 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { Worker, parentPort } from 'node:worker_threads';
+import { Worker, parentPort, type MessagePort } from 'node:worker_threads';
 import type { CompanyAddress } from '@rawdesk/contracts/base';
 
 export interface CompanyDatabase {
   path: string;
   company: CompanyAddress;
+  readerPort?: MessagePort;
 }
 
 export type PageSize = 4096 | 16384;
@@ -71,7 +72,11 @@ export function checkpointCompany(path: string, mode: 'PASSIVE' | 'TRUNCATE' = '
 
 // Worker entries install their trusted handlers locally. Only data crosses a thread boundary.
 export function startCompanyThread<Input, Output, Options extends CompanyDatabase = CompanyDatabase>(entry: URL, options: Options) {
-  const worker = new Worker(entry, { workerData: options });
+  const worker = new Worker(entry, { workerData: options, transferList: options.readerPort ? [options.readerPort] : [] });
+  return companyThreadClient<Input, Output>(worker);
+}
+
+export function companyThreadClient<Input, Output>(worker: Worker | MessagePort) {
   const pending = new Map<number, { resolve(value: Output): void; reject(reason: Error): void }>();
   let nextId = 0;
   let stopped: Error | undefined;
@@ -81,9 +86,9 @@ export function startCompanyThread<Input, Output, Options extends CompanyDatabas
     if ('error' in reply) request.reject(reply.error);
     else request.resolve(reply.result);
   });
-  worker.on('error', error => { stopped = error; });
-  const exited = new Promise<void>(resolve => worker.once('exit', code => {
-    stopped ??= new Error(`Company worker exited (${code})`);
+  if (worker instanceof Worker) worker.on('error', error => { stopped = error; });
+  const exited = new Promise<void>(resolve => worker.once(worker instanceof Worker ? 'exit' : 'close', () => {
+    stopped ??= new Error('Company worker exited');
     for (const request of pending.values()) request.reject(stopped);
     pending.clear();
     resolve();
@@ -108,20 +113,29 @@ export function startCompanyThread<Input, Output, Options extends CompanyDatabas
 }
 
 export function serveCompanyThread<Input, Output>(
-  handle: (input: Input) => Output, close: () => void,
+  handle: (input: Input) => Output | Promise<Output>, close: () => void | Promise<void>, port = parentPort,
+  waitsOutsideQueue?: (input: Input) => boolean,
 ): void {
-  if (!parentPort) throw new Error('Company worker entry requires a dedicated thread');
-  const port = parentPort;
+  if (!port) throw new Error('Company worker entry requires a dedicated thread');
+  let tail = Promise.resolve();
+  const pending = new Set<Promise<void>>();
+  let closing = false;
   port.on('message', (message: { id: number; input: Input } | null) => {
-    if (message === null) {
-      close();
-      port.close();
-      return;
-    }
-    try {
-      port.postMessage({ id: message.id, result: handle(message.input) });
-    } catch (error) {
-      port.postMessage({ id: message.id, error });
-    }
+    if (closing) return;
+    if (message === null) closing = true;
+    tail = tail.then(async () => {
+      if (message === null) {
+        try { await Promise.all(pending); await close(); } finally { port.close(); }
+        return;
+      }
+      const respond = async () => {
+        try { port.postMessage({ id: message.id, result: await handle(message.input) }); }
+        catch (error) { port.postMessage({ id: message.id, error }); }
+      };
+      const response = respond();
+      if (!waitsOutsideQueue?.(message.input)) return response;
+      pending.add(response);
+      void response.finally(() => pending.delete(response));
+    });
   });
 }

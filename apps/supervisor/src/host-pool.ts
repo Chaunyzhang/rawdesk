@@ -15,9 +15,10 @@ export type HostRequest = {
   tree: TreeRef;
   account: RegisteredAccount;
   compatibilityVersion: string;
+  executable?: string;
 };
 
-type Resources = {
+export type Resources = {
   bytes: number;
   threads: number;
   processes: number;
@@ -27,11 +28,11 @@ type Resources = {
 export type CapacityReading = {
   // Available to new launches after the control reserve and OS pressure.
   // Kernel usage already includes resident idle and hot trees.
-  available: Resources;
+  available: Omit<Resources, 'threads'> & { threads?: number };
   // Holder-side sample for this account/configuration, including global MCP
   // and the proxy. The round increment is measured separately from residency.
-  idleTree: Resources;
-  openRound: Resources;
+  idleTree?: Resources;
+  openRound?: Resources;
 };
 
 export type HostAllocation = {
@@ -114,7 +115,7 @@ export class HostPool {
     return { entries: remaining, supervisor: processes.get(process.pid) };
   }
 
-  async reserve(request: HostRequest): Promise<HostAllocation> {
+  async reserve(request: HostRequest, resume = false): Promise<HostAllocation> {
     const { execution, bootId } = this.local;
     const { registration, version: accountVersion, accountRef } = request.account;
     const { authMode, configRef, driverId } = registration;
@@ -129,16 +130,23 @@ export class HostPool {
         const { state, bootId: _boot, supervisor: _supervisor, idleTree: _idle, openRound: _round,
           hostLaunchId: _host, ...oldIdentity } = previous;
         if (!isDeepStrictEqual(identity, oldIdentity)) throw new Error('Existing host allocation differs');
-        if (state !== 'queued') return previous;
+        if (state !== 'queued' && !(resume && state === 'idle')) return previous;
       }
 
       const { available, idleTree, openRound } = await this.capacity.measure(request);
       const pending = entries.filter(entry => entry.state === 'reserved' || entry.state === 'openingRound');
       const fits = resources.every(resource => {
-        const reserved = pending.reduce((sum, entry) => sum + entry.openRound![resource] +
-          (entry.state === 'reserved' ? entry.idleTree![resource] : 0), 0);
-        return available[resource] >= reserved + idleTree[resource] + openRound[resource];
+        const reserved = pending.reduce((sum, entry) => sum + (entry.openRound?.[resource] ?? 0) +
+          (entry.state === 'reserved' ? (entry.idleTree?.[resource] ?? 0) : 0), 0);
+        const room = available[resource];
+        return room === undefined || (room > 0 && room >= reserved + (resume ? 0 : idleTree?.[resource] ?? 0) + (openRound?.[resource] ?? 0));
       });
+      if (resume && previous && active(previous)) {
+        if (!fits) return { ...previous, state: 'queued' };
+        const opening = { ...previous, ...(openRound && { openRound }), state: 'openingRound' } as const;
+        await publishRecord(file, opening);
+        return opening;
+      }
       if (!fits) {
         const queued = { ...identity, bootId, state: 'queued' } as const;
         await publishRecord(file, queued);
@@ -158,7 +166,7 @@ export class HostPool {
       const host = [...hostCounts].find(([, sessions]) => limit === undefined || sessions < limit);
       if (!supervisor) throw new Error('Cannot establish supervisor process identity');
       const allocation = { ...identity, bootId, supervisor, state: 'reserved', hostLaunchId: host?.[0] ?? randomUUID(),
-        idleTree, openRound } as const;
+        ...(idleTree && { idleTree }), ...(openRound && { openRound }) } as const;
       await publishRecord(file, allocation);
       return allocation;
     });

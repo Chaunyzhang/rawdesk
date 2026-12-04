@@ -1,93 +1,114 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
+import { workScope } from '@rawdesk/command-runtime/assignment-commands';
+import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { OpenRound } from '@rawdesk/contracts/driver';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
-import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
 import { dispatchStatus } from '@rawdesk/occupancy/close-worker';
-import type { PresetRole } from '@rawdesk/organization/preset';
-import { record } from '@rawdesk/owner-inbox/item';
 import { grantRef } from '@rawdesk/privacy/grant';
-import { workPrompt } from '@rawdesk/privacy/injection';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { executionConfig, settingsFor, budgetFor } from './round-config.js';
-import {
-  attemptRef, lostRoundHost, type prepareMailWake, roleWorkspace, type MailIntent, type WakeRequest,
-} from './wake.js';
+import { explicitProfile, missingAccountNotice, resolveAccountConfig, type LaunchProfile } from './account-config.js';
+import { safeWakeBoundary } from './wait-boundary.js';
+import { prepareRoleSession, settingsFor } from './role-input.js';
+import { executionConfig, budgetFor } from './round-config.js';
+import { attemptRef, occurrenceSelection, nextMailSelection, put, type prepareMailWake, type MailIntent, type WakeRequest } from './wake.js';
 
 export interface IdleRound {
   tree: OpenRound['tree']; generation: number; proxyHeader: OpenRound['header'];
   configuration: string; through: number; cliSecret: string; occupancyGeneration: number;
 }
 
+type LaunchConfig = LaunchProfile;
+const accountSnapshot = (binding: Pick<LaunchConfig, 'accountRef' | 'accountConfigVersion'>) =>
+  ({ domain: 'backups.configuration', id: JSON.stringify(['account', binding.accountRef, binding.accountConfigVersion, null]) });
+
 export function prepareRound(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; commit: Commit;
   idle: Map<string, IdleRound>; prepareWake: typeof prepareMailWake;
-}, role: RoleAddress, unsent?: MailIntent) {
-  const { options, company, db, commit, idle, prepareWake } = deps;
-  const config = executionConfig(options.endpoint.instanceRoot);
-  if (!config) {
-    commit('execution.accountMissing', tx => {
-      const roleRow = tx.readRow({ domain: 'organization.role', id: role.roleId });
-      const org = tx.readRow({ domain: 'organization.company', id: company.companyId });
-      const businessId = String(roleRow?.value.businessId ?? org?.value.businessId);
-      const itemId = JSON.stringify(['execution.accountMissing', businessId, role.roleId]);
-      const item = record(tx, { itemId, sourceId: itemId, kind: 'execution.accountMissing',
-        body: '未配置执行账号', businessId, sourceRole: role, conversationId: 'owner/' + role.roleId,
-        status: 'open', visibility: 'business' });
-      if (item.rows.length) tx.apply(item);
-    });
-    return;
-  }
-  const budget = budgetFor(config);
-  const prepared = commit('execution.prepare', tx => {
-    if (dispatchStatus(tx, role).paused || tx.readRow({ domain: 'organization.worker', id: role.roleId })?.value.archived) return;
-    const definition = tx.readRow({ domain: 'organization.role', id: role.roleId })!;
-    const org = tx.readRow({ domain: 'organization.company', id: company.companyId })!;
-    const businessId = String(definition.value.businessId ?? org.value.businessId);
-    const current = tx.readRow({ domain: 'occupancy.current', id: role.roleId });
-    const settings: OccupantSettings = {
-      ...settingsFor(options.instance, config, org.version, definition.version), businessId,
-      sessionId: current ? String(current.value.sessionId) : randomUUID()
-    };
-    let generation = Number(current?.value.occupancyGeneration ?? 0);
-    const { grantVersion, ruleVersion, ...desired } = settings;
-    if (!current || Object.entries(desired).some(([name, value]) => !isDeepStrictEqual(current.value[name], value))) {
-      const priorId = current?.value.attemptId;
-      const prior = typeof priorId === 'string' ? tx.readRow(attemptRef(priorId))?.value as RoundAttempt : undefined;
-      if (prior && !prior.terminalSourceId && prior.state !== 'released' && !lostRoundHost(tx, prior)) return;
-      settings.sessionId = randomUUID();
-      tx.apply(assignOccupant(tx, role, settings, generation));
-      generation++;
+}, role: RoleAddress, unsent?: MailIntent, occurrence?: Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>) {
+  const { options, db, commit, idle, prepareWake } = deps;
+  const local = executionConfig(options.endpoint.instanceRoot);
+  return commit('execution.prepare', tx => {
+    if (dispatchStatus(tx, role).paused) return;
+    const currentId = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.attemptId;
+    const wait = typeof currentId === 'string' ? tx.readRow({ domain: 'wakeups.finishRound', id: currentId })?.value : undefined;
+    if (typeof currentId === 'string' && wait && !wait.disposition) {
+      const attempt = tx.readRow(attemptRef(currentId))?.value as RoundAttempt<'wire'> | undefined;
+      if (attempt && attempt.state !== 'released' && attempt.state !== 'terminated' && safeWakeBoundary(db, tx, attempt.binding.round)) return;
     }
-    const round = unsent?.round ?? {
-      role, attemptId: randomUUID(), roundId: randomUUID(), sessionId: settings.sessionId,
-      occupancyGeneration: generation
-    };
-    const credentials = config.credentials?.[businessId] ?? {};
-    const grants = Object.keys(credentials).map(credentialRef => tx.readRow(grantRef({
-      businessId, execution: options.instance, credentialRef
-    }))?.version ?? 0);
-    const workspace = unsent?.workspace ?? roleWorkspace(db, tx, role, businessId);
-    const configuration = JSON.stringify([settings.sessionId, round.occupancyGeneration, businessId, settings.settingsVersion,
-      workspace, config.model, config.executable, config.configDir, config.accountConfigVersion,
-      config.accountRef, config.driverVersion, credentials, grants]);
+    const trigger = occurrence && { ...occurrence, boundary: (round: RoundAttempt['binding']['round']) => safeWakeBoundary(db, tx, round) };
+    const prior = unsent && tx.readRow(attemptRef(unsent.round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+    const selected = unsent ? { scope: unsent.scope ?? workScope(tx, prior?.binding ?? {}, role), workspace: unsent.workspace }
+      : trigger ? occurrenceSelection(db, tx, role, trigger) : nextMailSelection(db, tx, role);
+    if (!selected) return;
+    const { scope, workspace } = selected;
+    const snapshot = prior && tx.readRow(accountSnapshot(prior.binding))?.value.contents;
+    const frozen: LaunchConfig | undefined = unsent?.launchProfile ?? (typeof snapshot === 'string' ? JSON.parse(snapshot) : undefined);
+    const account = resolveAccountConfig(tx, role, scope, local);
+    if (!frozen && account.source === 'missing') {
+      const notice = missingAccountNotice(tx, role, scope);
+      if (notice.rows.length) tx.apply(notice);
+      return;
+    }
+    // The Stage-1 profile describes exactly one local Claude installation. Never
+    // use its executable, price, or credentials for a different registration.
+    const config = frozen ?? (account.source === 'legacy' ? account.config : account.source === 'explicit' &&
+      isDeepStrictEqual(account.account.registration.execution, options.instance)
+      ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection, local) : undefined) as LaunchConfig | undefined;
+    if (!config) return;
+    const model = !frozen && account.source === 'explicit' ? account.binding.selection.model ?? config.model : config.model;
+    const input = unsent?.roleInput ?? settingsFor(tx, role, selected);
+    const holder = unsent ? unsent.round : prepareRoleSession(db, tx, role, input, {
+      execution: options.instance, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,
+      accountWindowIds: config.windows.map(window => window.windowId), model,
+      driverVersion: config.driverVersion, grantVersion: 0, ruleVersion: 0,
+    }, { hotReload: false, ...(config.account && !config.officialDefaultModel && { selectedModel: model }) });
+    if (!holder) return;
+    const round = unsent?.round ?? { role, attemptId: randomUUID(), roundId: randomUUID(),
+      sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration };
+    const bound = prior?.binding ?? tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
+    if (!bound || typeof bound.model !== 'string' || bound.accountRef !== config.accountRef || bound.accountConfigVersion !== config.accountConfigVersion ||
+      bound.driverVersion !== config.driverVersion) return;
+    const businessId = scope.businessId;
+    const credentials = businessId === undefined ? {} : config.credentials?.[businessId] ?? {};
+    const grants = businessId === undefined ? [] : Object.keys(credentials).map(credentialRef =>
+      tx.readRow(grantRef({ businessId, execution: options.instance, credentialRef }))?.version ?? 0);
+    const configuration = JSON.stringify([round.sessionId, round.occupancyGeneration, scope, bound.settingsVersion,
+      workspace, bound.model, config.executable, config.configDir, config.accountConfigVersion,
+      config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
     const previous = idle.get(role.roleId);
-    const reuse = previous?.configuration === configuration ? previous : undefined;
+    const priorIntent = typeof currentId === 'string' ? tx.readRow({ domain: 'execution.mailIntent', id: currentId })?.value as MailIntent | undefined : undefined;
+    const sameSession = priorIntent?.round.sessionId === round.sessionId;
+    const resume = unsent?.resume ?? (sameSession && wait?.disposition === 'released' ? wait.resume as MailIntent['resume'] :
+      sameSession && typeof currentId === 'string' && tx.readRow(attemptRef(currentId))?.value.state === 'released' ? priorIntent?.resume : undefined);
+    const reuse = !resume && previous?.configuration === configuration ? previous : undefined;
+    if (trigger && reuse) {
+      const peer = tx.readRow({ domain: 'execution.hostCommands', id: reuse.tree.launchId })?.value;
+      const versions = peer?.commandVersions as Record<string, number> | undefined;
+      if (!isDeepStrictEqual(peer?.tree, reuse.tree) || (versions?.['driver.openRoundV2'] ?? 0) < 1) return;
+    }
     const request: WakeRequest = {
-      round, tree: unsent?.tree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
-      workspace, credentialRefs: Object.keys(credentials), estimate: {
+      round, ...(resume && { resume }), ...(trigger && { occurrence: trigger }), tree: unsent?.tree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+      workspace, roleInput: input, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
         intentId: unsent?.intentId ?? randomUUID(), currency: config.currency,
         estimatedMicros: config.estimatedMicros, windows: config.windows, basis: {
-          kind: 'estimated', observedAtMs: Date.now(),
-          confidence: 'low', reason: '本机账号配置的轮前预估', sourceRef: config.estimateSource
-        }
-      }
+          kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
+          reason: '本机账号配置的轮前预估', sourceRef: config.estimateSource,
+        },
+      },
     };
+    const budget = budgetFor(config);
     const intent = prepareWake(db, tx, budget, request);
-    if (intent) return { intent, businessId, request, credentials, configuration, reuse, previous, systemPrompt: workPrompt(definition.value as PresetRole) };
+    if (!intent) return;
+    if (typeof currentId === 'string' && currentId !== intent.round.attemptId && wait && !wait.disposition)
+      put(tx, { domain: 'wakeups.finishRound', id: currentId }, { ...wait, disposition: 'retained' });
+    const ref = accountSnapshot(config);
+    if (!tx.readRow(ref)) tx.apply({ rows: [{ ref, expectedVersion: 0, next: { version: 1,
+      value: { contents: canonicalOwnerJSON(config) } } }] });
+    return { intent, scope, request, credentials, configuration, reuse, previous, systemPrompt: input.prompt,
+      config: { ...config, model: bound.model }, budget };
   });
-  if (prepared) return { ...prepared, config, budget };
 }

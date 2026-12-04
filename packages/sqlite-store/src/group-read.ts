@@ -4,9 +4,10 @@ import { randomUUID } from 'node:crypto';
 import type { BlindReplyView, CompanyAddress, ConversationSnapshot, Message, RecipientReceipt, RecordSourceRef, RoleAddress } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot } from '@rawdesk/contracts/collaboration';
 import type { Correction, DeliveryLookup, DeliveryStatus, MessageDelivery } from '@rawdesk/contracts/intervention';
-import type { OriginalRecord } from '@rawdesk/contracts/original';
+import type { RoundRef } from '@rawdesk/contracts/round';
+import type { ActivityDetail, OriginalRecord } from '@rawdesk/contracts/original';
 import { asMember, memberKey, requestsWake, sameCompany } from '@rawdesk/conversations/members';
-import { canReadBlindReply, type ConversationViewer } from '@rawdesk/conversations/visibility';
+import { canReadBlindReply, isTrustedOwner, type ConversationViewer } from '@rawdesk/conversations/visibility';
 import { queuedDelivery } from '@rawdesk/conversations/delivery';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
 import { watermark } from './company-db.js';
@@ -57,7 +58,7 @@ export function readBlindReply(db: DatabaseSync, viewer: ConversationViewer, con
 
 // Resolve the canonical holder/source and record ID before applying this predicate to
 // originals, round evidence, material references, and candidate sets used for counts.
-export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, source: RecordSourceRef) {
+function directMailSource(db: DatabaseSync, viewer: ConversationViewer, source: RecordSourceRef) {
   const matching = db.prepare(`SELECT b.author_json, b.collector_json FROM conversations_blind_reply b
     WHERE EXISTS (SELECT 1 FROM json_each(b.source_refs_json) r
       WHERE r.value ->> '$.holder.deviceId'=? AND r.value ->> '$.holder.instanceId'=?
@@ -69,6 +70,77 @@ export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, 
   const mail = stored<Message<'wire'>>(db, 'conversations.message', source.sourceId);
   if (mail && mail.sender.deviceId === source.holder.deviceId && mail.sender.instanceId === source.holder.instanceId)
     return canReadRevealedMail(db, viewer, mail);
+  return true;
+}
+
+type Evidence = RecordSourceRef & { body?: string; causeId?: string; activity?: ActivityDetail; round?: RoundRef };
+
+// A vendor records the actual tool input separately from the reply's caller-supplied source links.
+// Apply the same reply visibility to that input and to the paired tool output.
+export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, source: Evidence, visiting = new Set<string>()): boolean {
+  const canSeeReply = (reply: { conversationId?: unknown; replyId?: unknown }) =>
+    typeof reply?.conversationId === 'string' && typeof reply.replyId === 'string' &&
+    !!readBlindReply(db, viewer, reply.conversationId, reply.replyId);
+  function visibleInput(evidence: Evidence, pairedTool?: string) {
+    if (!evidence.body) return true;
+    let tool = evidence.activity?.toolName ?? pairedTool;
+    const send = (name: unknown) => typeof name === 'string' &&
+      (name === 'conversation_send' || name === 'mcp__rawdesk__conversation_send');
+    const toolResult = evidence.activity?.kind === 'toolResult';
+    if (!send(tool) && !toolResult && !evidence.body.includes('driver.toolRequest')) return true;
+    let input;
+    try { input = JSON.parse(evidence.body); } catch { return true; }
+    if (toolResult) {
+      // A read tool can itself return round evidence or a graph of originals.
+      // Follow source identities inside structured results, including MCP text blocks.
+      const stack: unknown[] = [input];
+      while (stack.length) {
+        const next = stack.pop();
+        if (!next || typeof next !== 'object') continue;
+        if (Array.isArray(next)) { for (const entry of next) stack.push(entry); continue; }
+        const record = next as Record<string, any>;
+        if (record.type === 'text' && typeof record.text === 'string') {
+          try { stack.push(JSON.parse(record.text)); } catch { /* Plain text has no structured provenance. */ }
+        }
+        if (Array.isArray(record.blindReplies) && !record.blindReplies.every(canSeeReply)) return false;
+        if (typeof record.messageId === 'string' &&
+            !directMailSource(db, viewer, { holder: evidence.holder, sourceId: record.messageId })) return false;
+        if (typeof record.sourceId === 'string' && !canReadMailSource(db, viewer, { holder:
+          typeof record.holder?.deviceId === 'string' && typeof record.holder?.instanceId === 'string' ? record.holder : evidence.holder,
+          sourceId: record.sourceId, ...(typeof record.recordId === 'string' && { recordId: record.recordId }) }, visiting)) return false;
+        for (const entry of Object.values(record)) stack.push(entry);
+      }
+    }
+    if (input?.kind === 'driver.toolRequest') { tool = input.toolName; input = input.input; }
+    const params = input?.params;
+    if (!send(tool) || params?.kind !== 'blindReply') return true;
+    const role = evidence.round?.role;
+    if (role && sameCompany(viewer.author, role) &&
+        (isTrustedOwner(viewer) || memberKey(viewer.author) === memberKey(asMember(role)))) return true;
+    if (typeof params.conversationId !== 'string' || typeof params.replyId !== 'string') return false;
+    const reply = readBlindReply(db, viewer, params.conversationId, params.replyId);
+    return !!reply && (!role || memberKey(reply.author) === memberKey(asMember(role)));
+  }
+  if (!directMailSource(db, viewer, source)) return false;
+  const key = JSON.stringify([source.holder.deviceId, source.holder.instanceId, source.sourceId]);
+  if (visiting.has(key)) return true;
+  visiting.add(key);
+  const stored = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence' AND id=?
+    AND value_json ->> '$.holder.deviceId'=? AND value_json ->> '$.holder.instanceId'=?`)
+    .get(source.sourceId, source.holder.deviceId, source.holder.instanceId);
+  const evidence: Evidence = stored ? JSON.parse(String(stored.value_json)) : source;
+  if (evidence.causeId &&
+      !canReadMailSource(db, viewer, { holder: evidence.holder, sourceId: evidence.causeId }, visiting)) return false;
+  if (!visibleInput(evidence)) return false;
+  const id = evidence.activity?.toolCallId, attempt = evidence.round?.attemptId;
+  if (!id || !attempt || evidence.activity?.kind === 'toolCall') return true;
+  const calls = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence'
+    AND value_json ->> '$.round.attemptId'=? AND value_json ->> '$.activity.toolCallId'=?
+    AND value_json ->> '$.activity.kind'='toolCall'`);
+  for (const row of calls.iterate(attempt, id)) {
+    const call: Evidence = JSON.parse(String(row.value_json));
+    if (!directMailSource(db, viewer, call) || !visibleInput(call) || !visibleInput(evidence, call.activity?.toolName)) return false;
+  }
   return true;
 }
 
@@ -119,7 +191,7 @@ export function readGroupMailbox(db: DatabaseSync, viewer: ConversationViewer, l
       const delivery = row.delivery === null ? undefined : JSON.parse(String(row.delivery)) as RecipientReceipt;
       const own = delivery?.memberVersion === mail.memberVersion && isDeepStrictEqual(delivery.recipient, role);
       const authored = memberKey(mail.sender) === memberKey(asMember(role));
-      if ((!own && !authored) || !canReadRevealedMail(db, viewer, mail)) continue;
+      if ((!own && !authored) || !canReadMailSource(db, viewer, { holder: mail.sender, sourceId: mail.messageId })) continue;
       if (Number(row.seq) > afterSequence) messages.push(mail);
       for (const receipt of receipts.iterate(JSON.stringify(mail.recipients), mail.messageId, afterSequence)) {
         deliveries.push(JSON.parse(String(receipt.value_json)));
@@ -147,7 +219,7 @@ export function readGroupDeliveryStatus(db: DatabaseSync, viewer: ConversationVi
     for (const row of letters.iterate(role.roleId, lookup.commandId ?? lookup.conversationId!)) {
       const mail = JSON.parse(String(row.mail)) as Message<'wire'>;
       const delivery = JSON.parse(String(row.delivery)) as RecipientReceipt;
-      if (!isDeepStrictEqual(delivery.recipient, role) || delivery.memberVersion !== mail.memberVersion || !canReadRevealedMail(db, viewer, mail)) continue;
+      if (!isDeepStrictEqual(delivery.recipient, role) || delivery.memberVersion !== mail.memberVersion || !canReadMailSource(db, viewer, { holder: mail.sender, sourceId: mail.messageId })) continue;
       if (row.evidence) messages.push(JSON.parse(String(row.evidence)));
       else if (delivery.status !== 'consumed' && (row.dispatch_id == null || row.offered_to === role.roleId)) {
         const evidence = queuedDelivery(mail, role);

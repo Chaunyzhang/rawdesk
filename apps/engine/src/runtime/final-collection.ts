@@ -64,7 +64,8 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
           const attempt = typeof attemptId === 'string' && tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined;
           const own = attempt && !attempt.terminalSourceId && isDeepStrictEqual(attempt.tree, session.tree) &&
             isDeepStrictEqual(attempt.binding.round.role, role);
-          put(tx, { domain: 'execution.mailContext', id: ref.id }, { occurredAtMs: Date.now(), ...owner, role,
+          const context = { domain: 'execution.mailContext', id: ref.id };
+          if (!tx.readRow(context)) put(tx, context, { occurredAtMs: Date.now(), ...owner, role,
             ...(original ? { round: original.round, settingsVersion: original.settingsVersion } : own && { round: attempt.binding.round, settingsVersion: attempt.binding.settingsVersion }) });
           indexMail(tx, mail);
           sourceChanged = true;

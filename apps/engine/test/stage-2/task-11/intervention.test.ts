@@ -102,7 +102,7 @@ it.each(['long tool', 'pending approval'])('commits the host receipt on the orig
         expect(() => hostCommandVersions(link, checkpoint!, { ...report, driverLaunchId: 'other' })).toThrow(InvalidDriverReport);
       } };
     await endpoint.handshake(connection, { kind: 'driver.handshake', tree: frame.tree, challenge: 'check', header: header('connect') });
-    expect(versions).toEqual({ 'harness.execute': 1 });
+    expect(versions).toEqual({ 'harness.execute': 1, 'harness.intervene': 1 });
     f.post(scope, 'owner-now', repo, editor);
     const send = f.write(tx => takeHarnessMail(f.db, tx, round, link, 'inRound'))!;
     expect(commandForPeer(send, versions)).toMatchObject({ state: 'ready' });

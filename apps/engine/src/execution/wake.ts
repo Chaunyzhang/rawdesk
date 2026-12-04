@@ -1,3 +1,4 @@
+import { groupFields, roleAssignmentRelations } from '@rawdesk/organization/relations';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type ExecutionScope, type Message, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
@@ -14,7 +15,7 @@ import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { bind } from '@rawdesk/occupancy/attempt';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { membershipRef, sendMessage, withinWorkspace, type ConversationMembership } from '@rawdesk/conversations/mailbox';
-import { addressedMembers, asMember } from '@rawdesk/conversations/members';
+import { addressedMembers, asMember, requestsWake } from '@rawdesk/conversations/members';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
@@ -43,6 +44,8 @@ export type MailIntent = {
   credentials: [string, number][];
   scope?: ExecutionScope;
   roleInput?: RoleInput;
+  resume?: { vendorSessionId: string; generation: number };
+  launchProfile?: import('./account-config.js').LaunchProfile;
   occurrence?: WakeOccurrence;
 };
 
@@ -58,28 +61,39 @@ export function lostRoundHost(tx: TransactionReader, attempt: Pick<RoundAttempt<
     tx.readRow(reconnectRef(attempt.binding.round.attemptId))?.value.hostLost === true;
 }
 
+// A never-sent attempt returns the same occurrence and its original receipt.
+export function returnUnsentOccurrence(tx: TransactionReader, intent: MailIntent) {
+  if (!intent.occurrence) return;
+  const ref = occurrenceRef(intent.occurrence.occurrenceId);
+  const row = tx.readRow(ref);
+  const current = row?.value as WakeOccurrence | undefined;
+  if (!row || current?.round?.attemptId !== intent.round.attemptId) return;
+  const { round: _round, inputPosition: _position, ...original } = current;
+  return { ref, expectedVersion: row.version, next: { version: row.version + 1, value: { ...original, status: 'pending' } } };
+}
+
 // Return just the letters still owned by this send. Preserve the latest mail watermark.
 export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
   const { role, attemptId } = intent.round;
-  if (intent.occurrence && tx.readRow(attemptRef(attemptId))?.value.state === 'released') {
-    const ref = occurrenceRef(intent.occurrence.occurrenceId);
-    const current = tx.readRow(ref)?.value as WakeOccurrence | undefined;
-    if (current?.round?.attemptId === attemptId) {
-      const { round: _round, inputPosition: _position, ...original } = current;
-      put(tx, ref, { ...original, status: 'pending' });
-    }
+  if (tx.readRow(attemptRef(attemptId))?.value.state === 'released') {
+    const change = returnUnsentOccurrence(tx, intent);
+    if (change) tx.apply({ rows: [change] });
   }
   let returned = false;
   for (const messageId of intent.messageIds) {
     const ref = inputRef(deliveryRef(messageId, role.roleId));
     if (tx.readRow(ref)?.value.attemptId !== attemptId) continue;
     put(tx, ref, { attemptId: null });
-    returned = true;
+    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })?.value as Message<'wire'> | undefined;
+    if (mail && !tx.readRow({ domain: 'execution.mailSource', id: messageId })) {
+      const membership = tx.readRow(membershipVersionRef(mail.conversationId, mail.memberVersion))?.value as MembershipSnapshot | undefined;
+      returned ||= requestsWake(mail, role, membership);
+    }
   }
   if (returned) {
     const ref = mailWakeupRef(role);
     const marker = tx.readRow(ref)?.value;
-    if (marker?.status === 'inRound') put(tx, ref, { ...marker, status: 'pending' });
+    if (marker && marker.status !== 'pending') put(tx, ref, { ...marker, status: 'pending' });
   }
 }
 
@@ -152,9 +166,12 @@ export type WakeRequest = {
   credentialRefs: readonly string[];
   credentialBusinessId?: string;
   roleInput?: RoleInput;
+  resume?: { vendorSessionId: string; generation: number };
+  launchProfile?: import('./account-config.js').LaunchProfile;
   occurrence?: {
     id: string;
     nowMs: number;
+    generation?: string;
     boundary: SafeBoundary;
     commandVersions: Readonly<Record<string, number>>;
   };
@@ -177,10 +194,13 @@ export function dispatchWorkspace(tx: TransactionReader, role: RoleAddress, mail
   }
   if (!mail.workspace || !mail.recipients.some(recipient => isDeepStrictEqual(role, recipient))) return;
   const claim = tx.readRow({ domain: 'assignments.claim', id: assignment.assignmentId })?.value as AssignmentClaim | undefined;
-  if (!isDeepStrictEqual(claim?.claimant.role, role)) return;
   // With only the row reader, the direction distinguishes a return to a different
   // claimant. The wake and intervention paths can verify the exact originating command even for self-assignments.
-  if (!db) return isDeepStrictEqual(assignment.origin.role, role) ? undefined : assignment.workspace;
+  if (!db) {
+    const state = tx.readRow({ domain: 'assignments.state', id: assignment.assignmentId })?.value;
+    return isDeepStrictEqual(state?.assignee ?? claim?.claimant.role, role) && !isDeepStrictEqual(assignment.origin.role, role)
+      ? assignment.workspace : undefined;
+  }
   const rework = db.prepare(`SELECT 1 FROM command_receipts WHERE commit_sequence=? AND command_id=?
     AND request_json ->> '$.method'='assignments.returnForRework' AND request_json ->> '$.params.assignmentId'=?
     AND request_json ->> '$.params.messageId'=?`).get(mail.commitSequence, mail.commandId, assignment.assignmentId, mail.messageId);
@@ -228,7 +248,15 @@ function nextMail(db: DatabaseSync, tx: TransactionReader, role: RoleAddress) {
   if (!first) return;
   const scope = mailScope(tx, role, first);
   const workspace = dispatchWorkspace(tx, role, first, db) ?? seatWorkspace(db, tx, role, scope);
-  return { first, selection: { scope, workspace } };
+  const selection = first.groupId || first.relationId ? roleAssignmentRelations(tx, role, scope, first, 'mail') : {};
+  return { first, selection: { scope, workspace, ...groupFields(selection) } };
+}
+
+export function matchesMailGroup(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope, mail: Message<'wire'>, frozen?: RoleInput) {
+  if (!mail.groupId && !mail.relationId) return !frozen?.groupId && !frozen?.relationId;
+  const selected = roleAssignmentRelations(tx, role, scope, mail, 'mail');
+  if (selected.unresolved) return false;
+  return isDeepStrictEqual(groupFields(selected), groupFields(frozen ?? {}));
 }
 
 export function nextMailSelection(db: DatabaseSync, tx: TransactionReader, role: RoleAddress) {
@@ -316,6 +344,8 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   let defaultWorkspace: WorkspaceRef | undefined;
   const mail = available(db, round.role).filter(message => {
     if (!isDeepStrictEqual(mailScope(tx, round.role, message), scope)) return false;
+    // A historical selector can be archived. Its own wake uses only current non-group duties.
+    if (roleInput && message.messageId !== mailWake?.first.messageId && !matchesMailGroup(tx, round.role, scope, message, roleInput)) return false;
     const selected = dispatchWorkspace(tx, round.role, message, db) ?? (defaultWorkspace ??= seatWorkspace(db, tx, round.role, scope));
     return isDeepStrictEqual(selected, workspace);
   });
@@ -324,7 +354,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
     conversationId: trigger.conversationId, occurrence: trigger.occurrence } : {
     causeId: mailWake!.first.messageId, commandId: mailWake!.first.commandId, conversationId: mailWake!.first.conversationId,
   };
-  const intent: MailIntent = { round, tree, execution, workspace, scope, ...(roleInput && { roleInput }), ...origin,
+  const intent: MailIntent = { round, tree, ...(request.resume && { resume: request.resume }), execution, workspace, scope, ...(roleInput && { roleInput }), ...(request.launchProfile && { launchProfile: request.launchProfile }), ...origin,
     credentials: [...versions], intentId: estimate.intentId, messageIds: mail.map(message => message.messageId) };
   put(tx, intentRef(round.attemptId), intent);
   const kind = trigger ? 'execution.openOccurrence' : 'execution.openRound';

@@ -1,0 +1,30 @@
+import { collaborationVariants } from '@rawdesk/command-runtime/collaboration-ports';
+import { operations as base } from '@rawdesk/contracts/base';
+import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
+import { operations as collaboration } from '@rawdesk/contracts/collaboration/operations';
+import { getValidator as collaborationValidator } from '@rawdesk/contracts/collaboration/validate';
+import { operations as organization } from '@rawdesk/contracts/organization/operations';
+import { getValidator as organizationValidator } from '@rawdesk/contracts/organization/validate';
+import { operations as harness } from '@rawdesk/contracts/harness';
+import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
+import { operations as intervention } from '@rawdesk/contracts/intervention/operations';
+import { getValidator as interventionValidator } from '@rawdesk/contracts/intervention/validate';
+import { operations as work } from '@rawdesk/contracts/work/operations';
+import { getValidator as workValidator } from '@rawdesk/contracts/work/validate';
+
+// The collaboration branches include both the original inputs and the new variants.
+const { 'conversation.send': _send, ...baseMethods } = base;
+const { 'occupancy.interruptStatus': _status, ...interventionMethods } = intervention;
+const { 'assignments.deliver': _deliver, ...workMethods } = work;
+export const publicGroups = [
+  { operations: baseMethods, getValidator: baseValidator },
+  { operations: interventionMethods, getValidator: interventionValidator },
+  { operations: workMethods, getValidator: workValidator },
+  { operations: organization, getValidator: organizationValidator },
+  { operations: { ...collaboration, ...collaborationVariants }, getValidator: collaborationValidator },
+  { operations: {
+    'occupancy.interruptStatus': harness['occupancy.interruptStatus'],
+    'occupancy.registerAccount': harness['occupancy.registerAccount'],
+    'occupancy.bindAccount': harness['occupancy.bindAccount'], 'actions.reconcile': harness['actions.reconcile'],
+  }, getValidator: harnessValidator },
+];

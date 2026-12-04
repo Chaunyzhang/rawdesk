@@ -270,14 +270,16 @@ export type SendMessageParams<View extends "legacy" | "wire" = "legacy"> = {
     causeKind?:     MessageCauseKind;
     companyId?:     string;
     conversationId: string;
+    groupId?:       string;
     mentions?:      RoleAddress[];
     messageId:      string;
     /**
      * Recipient roles. An empty list sends only to the company owner in this conversation.
      */
-    recipients: RoleAddress[];
-    scope?:     ScopeKind;
-    workspace?: WorkspaceRef;
+    recipients:  RoleAddress[];
+    relationId?: string;
+    scope?:      ScopeKind;
+    workspace?:  WorkspaceRef;
 } & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
 
 /**
@@ -386,6 +388,7 @@ export type Message<View extends "legacy" | "wire" = "legacy"> = {
     commitSequence: number;
     companyId?:     string;
     conversationId: string;
+    groupId?:       string;
     memberVersion:  number;
     mentions?:      RoleAddress[];
     messageId:      string;
@@ -396,10 +399,11 @@ export type Message<View extends "legacy" | "wire" = "legacy"> = {
     /**
      * This letter’s original record once collected.
      */
-    recordId?:  string;
-    scope?:     ScopeKind;
-    sender:     MessageAuthor;
-    workspace?: WorkspaceRef;
+    recordId?:   string;
+    relationId?: string;
+    scope?:      ScopeKind;
+    sender:      MessageAuthor;
+    workspace?:  WorkspaceRef;
 } & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
 
 export type SnapshotPosition = {

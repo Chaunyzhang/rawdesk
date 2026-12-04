@@ -1,0 +1,162 @@
+import { randomUUID } from 'node:crypto';
+import type { HostSession, TerminalFailure } from '@rawdesk/contracts/driver';
+import type { AuthenticatedRoundLink, ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
+import type { TreeOutput } from '@rawdesk/contracts/tree';
+import { AgyConnection } from '@rawdesk/driver-agy/acp';
+import type { Observation } from '@rawdesk/driver-agy/events';
+import { CodexAppServer, initializeCodex, openCodexThread, type CodexStdio } from '@rawdesk/driver-codex/app-server';
+import { fields, type Fields, type Evidence, type TurnBinding } from '@rawdesk/driver-codex/events';
+
+interface Ports {
+  resume?: { vendorSessionId: string; generation: number };
+  session: HostSession; accountRef: string; cwd: string; systemPrompt: string; model?: string; url: string;
+  live(frame: ExecutionFrame): { link: AuthenticatedRoundLink; execution: LiveExecution };
+  write(message: Fields): Promise<void>; report(report: SessionObservation, modelActivity?: boolean): void;
+  milestone(step: object): Promise<void>;
+}
+type Answer = { result: Fields; evidence: Evidence };
+
+export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
+  const pending = new Map<string | number, PromiseWithResolvers<Answer>>();
+  let codex: CodexAppServer | undefined;
+  let actualModel: string | undefined;
+  const speech = new Map<string, string[]>();
+  let turn: TurnBinding | undefined;
+  let partial = Buffer.alloc(0);
+  const turns = new Map<string, TurnBinding>();
+  let fatal: Error | undefined;
+  function fail(reason: unknown) {
+    fatal = reason instanceof Error ? reason : Error(String(reason));
+    for (const rpc of pending.values()) rpc.reject(fatal);
+    pending.clear();
+  }
+  const request = (id: number | string) => {
+    if (fatal) throw fatal;
+    const rpc = Promise.withResolvers<Answer>();
+    pending.set(id, rpc);
+    return rpc.promise;
+  };
+  function complete(id: unknown, message: Fields, evidence: Evidence) {
+    if (typeof id !== 'number' && typeof id !== 'string') return;
+    const rpc = pending.get(id);
+    if (!rpc) return;
+    pending.delete(id);
+    if (message.error || !message.result) rpc.reject(Error(JSON.stringify(message.error ?? 'Missing RPC result')));
+    else rpc.resolve({ result: fields(message.result), evidence });
+  }
+  const io: CodexStdio = {
+    request(method, params, id = randomUUID()) {
+      const result = request(id);
+      void p.write({ id, method, params }).catch(fail);
+      return result;
+    },
+    initialized: () => p.write({ method: 'initialized' }),
+    finishRequest(id, reply) { void p.write({ id, ...reply }).catch(fail); },
+    async respond(id, result) { await p.write({ id, result }); return { state: 'possiblySent', sourceRef: String(id) }; },
+  };
+  const generation = p.resume?.generation ?? 1;
+  let outputSequence = 0;
+  const agy = driver === 'agy' ? new AgyConnection({ session: p.session, vendorConnectionGeneration: generation,
+    authorize(frame) { const { link, execution } = p.live(frame); return { link, live: execution }; },
+    write(message) { void p.write(message).catch(fail); }, disconnect: fail }) : undefined;
+  function acpObservation(event: Observation, e: Evidence) {
+    const { header } = e;
+    switch (event.kind) {
+      case 'response': complete(event.id, event.frame, e); break;
+      case 'driver.cancelReady': p.report({ ...event, header }); break;
+      case 'permission': p.report({ ...event.request, header }); break;
+      case 'update':
+        if (event.target) {
+          const content = event.update.sessionUpdate === 'agent_message_chunk' ? fields(event.update.content) : undefined;
+          const text = content?.type === 'text' && typeof content.text === 'string' ? content.text : undefined;
+          if (text !== undefined) {
+            const id = event.target.round.attemptId;
+            const chunks = speech.get(id) ?? [];
+            chunks.push(text);
+            speech.set(id, chunks);
+          }
+          p.report({ kind: 'driver.activity', target: event.target, header, sourceRef: event.sourceRef,
+            body: text ?? JSON.stringify(event.update), activity: { kind: text === undefined ? 'vendorEvent' : 'speech' } },
+            ['agent_message_chunk', 'agent_thought_chunk', 'plan', 'tool_call', 'tool_call_update'].includes(String(event.update.sessionUpdate)));
+        }
+        break;
+      case 'terminal': {
+        if (event.outcome === 'outcome_unknown') throw Error('Unconfirmed ACP prompt outcome: ' + event.sourceRef);
+        const chunks = speech.get(event.target.round.attemptId);
+        speech.delete(event.target.round.attemptId);
+        let error: TerminalFailure | undefined;
+        if (event.outcome === 'provider_error') {
+          const failure = fields(event.rawResponse.error);
+          const reason = String(failure.message);
+          const code = failure.code === 401 || /unauthenticated|not (?:logged|signed) in|(?:login|authentication) required/i.test(reason) ? 'ACCOUNT_LOGIN_REQUIRED' :
+            /quota[ _-](?:exhausted|exceeded)|insufficient[ _-]quota/i.test(reason) ? 'ACCOUNT_QUOTA_EXHAUSTED' : 'VENDOR_ERROR';
+          error = { code, evidenceLevel: 'direct', vendorRequestId: String(event.requestId), vendorReason: JSON.stringify(failure) };
+        }
+        p.report({ kind: 'driver.terminal', ...(error && { error }), target: event.target, header, sourceRef: event.sourceRef,
+          ...(event.reason === 'end_turn' && chunks?.length && { finalText: chunks.join('') }),
+          ...(event.usage && actualModel && { reading: { sourceId: event.usage.sourceId, tokens: event.usage.tokens, consumptionId: event.usage.consumptionId, model: actualModel, basis: { kind: 'reported', sourceRef: event.sourceRef,
+            observedAtMs: e.observedAtMs } } }),
+          state: event.outcome === 'provider_error' ? 'failed' : event.reason === 'cancelled' ? 'interrupted' : 'completed' });
+        break;
+      }
+      case 'missingTerminal': case 'reconcile': throw Error(event.reason);
+    }
+  }
+  return {
+    fail,
+    async initialize() {
+      if (agy) {
+        const init = await request(agy.initialize());
+        await p.milestone({ phase: 'initialized', sourceRef: init.evidence.sourceRef });
+        const resumeId = p.resume?.vendorSessionId;
+        const openId = agy.open({ cwd: p.cwd, rolePrompt: p.systemPrompt, skillPaths: [],
+          mcpServers: [{ name: 'rawdesk', type: 'http', url: p.url, headers: [] }] }, resumeId ? { sessionId: resumeId, confirmedIdle: true, withdrawOldPrompt: false } : undefined);
+        const ready = await request(openId);
+        const sessionId = resumeId ?? ready.result.sessionId;
+        if (resumeId && ((ready.result.sessionId !== undefined && ready.result.sessionId !== resumeId) ||
+            !agy.drained(resumeId, openId, outputSequence))) throw Error('ACP restore boundary not confirmed');
+        if (typeof sessionId !== 'string') throw Error('Missing ACP session id');
+        await p.milestone({ phase: 'sessionReady', sourceRef: ready.evidence.sourceRef, vendorSessionId: sessionId });
+        let model = ready.result.models && fields(ready.result.models).currentModelId;
+        if (p.model && model !== p.model) { await request(agy.setModel(sessionId, p.model)); model = p.model; }
+        actualModel = typeof model === 'string' ? model : undefined;
+        return { sessionId, resumable: !!(agy.handshake?.resume || agy.handshake?.load), version: agy.handshake?.executableVersion, model, sourceRef: ready.evidence.sourceRef };
+      }
+      await initializeCodex(io);
+      const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), baseInstructions: p.systemPrompt,
+        skillPaths: [], roleMcp: { name: 'rawdesk', url: p.url } }, p.resume?.vendorSessionId);
+      codex = new CodexAppServer(io, { session: p.session, accountRef: p.accountRef, vendorConnectionGeneration: generation,
+        live: p.live, claim: () => undefined, // SessionEndpoint persisted the claim before dispatch.
+        bindTurn(binding) { turn = binding; if (binding.target.vendorRoundId) turns.set(binding.target.vendorRoundId, binding); },
+        lookupTurn: (_thread, id) => turns.get(id), activeTurn: () => turn, report: p.report,
+        sessionEvent() { /* Captured in the verified raw stream even when no turn owns this frame. */ },
+        credential() { throw Error('No authorized credential resolution on this request'); },
+      }, thread.threadId, p.resume ? 'resume' : 'start');
+      return { sessionId: thread.threadId, resumable: thread.persisted, version: typeof thread.cliVersion === 'string' ? thread.cliVersion : undefined,
+        model: thread.model, sourceRef: thread.evidence.sourceRef };
+    },
+    execute(frame: ExecutionFrame) { return (agy ?? codex!).execute(frame); },
+    observe(output: TreeOutput, e: Evidence) {
+      outputSequence = output.sequence;
+      if (agy) { for (const event of agy.observe(output)) acpObservation(event, e); return; }
+      if (output.stream !== 'stdout') return;
+      partial = Buffer.concat([partial, Buffer.from(output.bytesBase64, 'base64')]);
+      let start = 0;
+      while (start < partial.length) {
+        const index = start;
+        const newline = partial.indexOf(10, start);
+        if (newline < 0 && output.continued) break;
+        const end = newline < 0 ? partial.length : newline;
+        const line = partial.toString('utf8', start, end).trim();
+        start = end + 1;
+        if (!line.startsWith('{')) continue;
+        let message: Fields;
+        try { message = fields(JSON.parse(line)); } catch { continue; }
+        const evidence = { ...e, sourceRef: e.sourceRef + '/' + index };
+        if (message.method === undefined) complete(message.id, message, evidence);
+        else if (codex) for (const report of codex.observe(message, evidence)) p.report(report);
+      }
+      partial = partial.subarray(start);
+    },
+  };
+}

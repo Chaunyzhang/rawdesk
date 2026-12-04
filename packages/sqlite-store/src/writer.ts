@@ -44,6 +44,25 @@ export function companyTransactions(
             const row = read.get(ref.domain, ref.id);
             return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
           },
+          roleRelationNodes(roleId) {
+            return db.prepare(`SELECT id FROM current_rows n WHERE domain='organization.business'
+              AND EXISTS (SELECT 1 FROM json_each(n.value_json, '$.organization.values.relations') e
+                WHERE (e.value ->> '$.from.kind', e.value ->> '$.from.id')=('role',?)
+                   OR (e.value ->> '$.to.kind', e.value ->> '$.to.id')=('role',?))`).all(roleId, roleId).map(r => String(r.id));
+          },
+          relationRoles(relationId) {
+            const rows = db.prepare(`SELECT e.value AS edge FROM current_rows n, json_each(n.value_json, '$.organization.values.relations') e
+              WHERE domain IN ('organization.company','organization.business','organization.role') AND e.value->>'$.relationId'=?`).all(relationId);
+            const roles = new Set<string>();
+            for (const row of rows) {
+              const { from, to } = JSON.parse(String(row.edge));
+              for (const endpoint of [from, to]) if (endpoint.kind === 'role') roles.add(endpoint.id);
+            }
+            const legacy = tx.readRow({ domain: 'organization.relation', id: relationId })?.value as
+              { from: { roleId: string }; to: { roleId: string } } | undefined;
+            if (legacy) { roles.add(legacy.from.roleId); roles.add(legacy.to.roleId); }
+            return [...roles];
+          },
           findReceipt(key) {
             const row = receipt.get(...keyValues(key));
             return row && { requestDigest: String(row.request_digest), receipt: JSON.parse(String(row.receipt_json)) };

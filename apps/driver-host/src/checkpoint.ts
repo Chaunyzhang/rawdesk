@@ -30,6 +30,7 @@ export interface SessionCheckpoint {
   contiguousThrough: number;
   partialLine: string; // base64: a proxy fragment may split a UTF-8 code point
   active?: ClaudeRound;
+  resumableSession?: string;
   previousResultUsage?: ModelUsageSnapshot;
   reports: { id: string; report: LegacyReport; order?: number }[];
   seat?: SeatBinding;
@@ -65,7 +66,7 @@ export class CheckpointFile {
       state = { tree, vendorSessionId: vendorSessionId ?? randomUUID(), vendorConnectionGeneration, contiguousThrough: 0, partialLine: '', reports: [] };
       // Only a new session starts at a known zero. Older checkpoints may lack a baseline.
       const epoch = usageEpoch(state.vendorSessionId, vendorConnectionGeneration);
-      state.previousResultUsage = { sessionEpoch: epoch, sourceId: epoch + '/start', models: {}, resultIndex: -1 };
+      if (vendorConnectionGeneration === 1) state.previousResultUsage = { sessionEpoch: epoch, sourceId: epoch + '/start', models: {}, resultIndex: -1 };
     }
     if (!isDeepStrictEqual(state.tree, tree) || state.vendorConnectionGeneration !== vendorConnectionGeneration ||
         (vendorSessionId !== undefined && state.vendorSessionId !== vendorSessionId)) {

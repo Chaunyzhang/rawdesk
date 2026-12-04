@@ -41,7 +41,7 @@ export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, 
   const thread = fields(result.thread);
   const threadId = string(thread.id);
   if (resumeId && threadId !== resumeId) throw Error('Codex resumed a different thread');
-  return { threadId, history: Array.isArray(thread.turns) ? thread.turns : [], evidence,
+  return { threadId, persisted: typeof thread.path === 'string' && thread.path.length > 0, history: Array.isArray(thread.turns) ? thread.turns : [], evidence,
     cliVersion: thread.cliVersion, model: result.model, cwd: result.cwd, sandbox: result.sandbox,
     approvalPolicy: result.approvalPolicy, approvalsReviewer: result.approvalsReviewer };
 }

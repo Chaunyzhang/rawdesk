@@ -56,7 +56,7 @@ export function dispatchOwned<T extends ExecutionScope | { businessId: string }>
   commandId: string, params: DispatchParams<'wire'>) {
   const { messageId, conversationId, offeredTo, workspace } = params;
   const assignmentId = randomUUID();
-  const result = { ...owner, assignmentId, dispatchCommandId: commandId, workspace,
+  const result = { ...owner, ...(params.groupId && { groupId: params.groupId }), ...(params.relationId && { relationId: params.relationId }), assignmentId, dispatchCommandId: commandId, workspace,
     origin: { role, conversationId, messageId }, ...(offeredTo && { offeredTo }) } satisfies Assignment<'wire'>;
   return { result, changes: { rows: [advance(result, 0)], events: [{
     kind: 'assignments.dispatched', eventId: assignmentId, target: role, commandId,

@@ -157,39 +157,42 @@ export function registeredSources(db: DatabaseSync): SourceRegistration[] {
 
 // Call from the source executor, outside the company writer thread.
 export async function pollSource(registration: SourceRegistration, commandId: string, ports: {
-  read(): Promise<TransactionReader>;
+  readPage?: typeof readLocalSource;
   commit: Commit;
   execution: InstanceAddress;
   resolveWorkspace(ref: WorkspaceRef): Promise<{ cwd: string }>;
-  resolveCredential(target: CredentialScope): { name: string; value: string } | undefined;
+  resolveCredential(target: CredentialScope, reader: TransactionReader): { name: string; value: string } | undefined;
   environment: NodeJS.ProcessEnv;
-}) {
+} & ({ read(): Promise<TransactionReader> } | { inspect<T>(project: (tx: TransactionReader) => T): T })) {
   const { role, source } = registration;
   if (!registration.active || source.workspace.ownerDeviceId !== ports.execution.deviceId) return;
   const observed = observedSource(registration);
   const ref = sourceRef(source.sourceId);
   const currentScope = (reader: TransactionReader) => isDeepStrictEqual(reader.readRow(ref)?.value, registration)
     ? sourceConfiguration(reader, registration) : undefined;
-  if (!currentScope(await ports.read())) return;
+  const inspect = async <T>(project: (tx: TransactionReader) => T) =>
+    'inspect' in ports ? ports.inspect(project) : project(await ports.read());
+  if (!await inspect(currentScope)) return;
   const { cwd } = await ports.resolveWorkspace(source.workspace);
-  const current = await ports.read();
-  const scope = currentScope(current);
-  if (!scope) return;
-  const grants = sourceCredentials(current, role, scope, ports.execution, source.credentialRefs);
-  // The executable lookup and Windows system directory are the only inherited
-  // process settings. Business values come exclusively from the grant lookup.
+  // Only executable lookup, the Windows system directory and explicitly granted
+  // business credentials cross into this process.
   const { PATH, SystemRoot } = ports.environment;
   const env: NodeJS.ProcessEnv = { PATH, SystemRoot };
-  const used = grants.filter(({ target }) => {
-    const credential = ports.resolveCredential(target);
-    if (!credential) return false;
-    Object.defineProperty(env, credential.name, { value: credential.value, enumerable: true, configurable: true, writable: true });
-    return true;
+  const used = await inspect(reader => {
+    const scope = currentScope(reader);
+    if (!scope) return;
+    return sourceCredentials(reader, role, scope, ports.execution, source.credentialRefs).filter(({ target }) => {
+      const credential = ports.resolveCredential(target, reader);
+      if (!credential) return false;
+      Object.defineProperty(env, credential.name, { value: credential.value, enumerable: true, configurable: true, writable: true });
+      return true;
+    });
   });
-  const page = await readLocalSource(source, observed.cursor, cwd, env);
+  if (!used) return;
+  const page = await (ports.readPage ?? readLocalSource)(source, observed.cursor, cwd, env);
   return ports.commit('wakeups.sourcePage', tx => {
     if (!isDeepStrictEqual(tx.readRow(ref)?.value, registration)) throw new RowVersionConflict('wakeups.source');
-    sourceConfiguration(tx, registration);
+    const scope = sourceConfiguration(tx, registration);
     const stillGranted = sourceCredentials(tx, role, scope, ports.execution, source.credentialRefs);
     if (used.some(grant => !stillGranted.some(current => isDeepStrictEqual(current, grant)))) throw new RowVersionConflict('privacy.grant');
     return commitSourcePage(tx, observed, page, commandId);
@@ -258,6 +261,7 @@ export function startTriggerPolling(ports: {
   // The holder changes generation on wake or a clock discontinuity and
   // verifies old trees before marking the new observation ready.
   observeHost(): Promise<HostObservation>;
+  driveMail?(): void;
   scan(nowMs: number, onTimeSinceMs: number): Promise<WakeWork & { sources: SourceRegistration[] }>;
   poll(source: SourceRegistration): Promise<unknown>;
   dispatch(work: WakeWork, host: HostObservation): Promise<void>;
@@ -268,12 +272,20 @@ export function startTriggerPolling(ports: {
   let previous: { generation: string; atMs: number } | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
+  let running = false;
+  let requested = false;
 
   async function sweep() {
+    if (stopped || running) return;
+    running = true;
+    requested = false;
     let delay = interval;
     try {
       const host = await ports.observeHost();
-      if (stopped || !host.ready) {
+      if (stopped) return;
+      if (!host.ready) {
+        delay = 250;
+        ports.driveMail?.();
         previous = undefined;
         return;
       }
@@ -281,7 +293,10 @@ export function startTriggerPolling(ports: {
       const onTimeSinceMs = previous?.generation === host.generation && previous.atMs <= nowMs ? previous.atMs : nowMs;
       const work = await ports.scan(nowMs, onTimeSinceMs);
       const confirmed = await ports.observeHost();
-      if (stopped || !confirmed.ready || host.generation !== confirmed.generation) {
+      if (stopped) return;
+      if (!confirmed.ready || host.generation !== confirmed.generation) {
+        delay = 250;
+        ports.driveMail?.();
         previous = undefined;
         return;
       }
@@ -298,14 +313,19 @@ export function startTriggerPolling(ports: {
     } catch (error) {
       ports.report(error);
     } finally {
-      if (!stopped) timer = setTimeout(() => void sweep(), delay);
+      running = false;
+      if (!stopped) timer = setTimeout(() => void sweep(), requested ? 0 : delay).unref();
     }
   }
   void sweep();
-  return () => {
+  return Object.assign(() => {
     stopped = true;
     clearTimeout(timer);
-  };
+  }, { kick() {
+    if (stopped) return;
+    requested = true;
+    if (!running) { clearTimeout(timer); void sweep(); }
+  } });
 }
 
 export const wakeReadDomains = ['wakeups.schedule', 'wakeups.source', 'wakeups.loop', 'wakeups.wait',

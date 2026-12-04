@@ -30,6 +30,8 @@ struct Launch {
     round: RoundRef,
     supervisor_pid: i32,
     host_pid: i32,
+    #[serde(default)]
+    shared_host: bool,
     engine_pid: i32,
     sockets: PathBuf,
     spool: PathBuf,
@@ -558,7 +560,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             release_proxy.pipes.reap_group()?;
             let mut driver = release_driver.lock().unwrap();
             driver.retiring = true;
-            if driver.pid == launch.host_pid && running(&driver.exit) {
+            if !launch.shared_host && driver.pid == launch.host_pid && running(&driver.exit) {
                 if unsafe { libc::kill(driver.pid, libc::SIGTERM) } < 0 {
                     let error = io::Error::last_os_error();
                     if error.raw_os_error() != Some(libc::ESRCH) {

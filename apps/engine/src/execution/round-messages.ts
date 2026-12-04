@@ -2,29 +2,30 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
-import type { AuthenticatedRoundLink, BudgetPort, DriverReport } from '@rawdesk/command-runtime/round-ports';
+import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
 import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
-import type { ControlResponse, DriverCheckpoint, OpenRound } from '@rawdesk/contracts/driver';
+import { openRoundDigest, type OpenRound, type OpenRoundV2 } from '@rawdesk/contracts/harness';
+import type { CommandCapabilities, ControlResponse, DriverCheckpoint } from '@rawdesk/contracts/driver';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import { reportWithApprovals } from './approval-commands.js';
 import { confirmTree, consumeOpenPermit, injectForOpen } from './dispatch.js';
-import { driverHandshakeAck, InvalidDriverReport } from './ingest.js';
-import { ingestControlResponse } from './intervene.js';
+import { harnessHandshakeAck, hostCommandVersions, InvalidDriverReport } from './ingest.js';
+import { ingestControlResponse, issuedIntervention } from './intervene.js';
 import type { LiveControl } from './round-control.js';
-import type { MailIntent } from './wake.js';
+import { put, type MailIntent } from './wake.js';
 
-export interface RoundMessageContext {
-  frame: OpenRound<'wire'>;
+export type RoundMessageContext = ({ state: WriterState } | { writer: WriterState }) & {
+  frame: OpenRound;
   challenge: TreeChallenge;
-  writer: WriterState;
   handshaken: boolean;
+  checkpoint?: DriverCheckpoint;
   terminalHandled: boolean;
   intent: MailIntent;
   role: RoleAddress;
   link: AuthenticatedRoundLink;
-  budget: BudgetPort;
+  budget: Parameters<typeof reportWithApprovals>[2];
   commit: Commit;
   credentials: Record<string, string>;
   cliSecret: string;
@@ -37,9 +38,10 @@ export interface RoundMessageContext {
   publishEndpoint(): Promise<string> | undefined;
   startWatching(): void;
   sealArchive(): Promise<void>;
+  schedule?(): void;
   finishRound(): void;
 }
-type RoundReport = Exclude<DriverReport, DriverCheckpoint> | ControlResponse;
+type RoundReport = Parameters<typeof reportWithApprovals>[5] | ControlResponse;
 interface RoundMessage {
   method: string;
   id: unknown;
@@ -73,6 +75,8 @@ export const roundLinkMessages: Record<string, RoundMessageHandler> = {
 };
 
 export const roundPermitMessages: Record<string, RoundMessageHandler> = {
+  issuedIntervention: roundRequest(({ commit, intent, link }, id) =>
+    commit('execution.lookupIntervention', tx => issuedIntervention(tx, id, intent.round, link))),
   credentials: roundRequest(({ frame, intent, role, link, credentials, commit, company, root, cliSecret }) => {
     const environment: Record<string, string> = Object.create(null);
     const { businessId } = frame.permit.binding;
@@ -102,15 +106,41 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
   async report(context, { id, params }) {
     const { db, commit, committed, budget, link, intent, liveControls, controls, challenge } = context;
     // The host retains the request ID until the newly registered writer ACKs it.
-    if (context.writer.relinquished) return { id, error: 'Writer handed off' };
+    const state = 'state' in context ? context.state : context.writer;
+    if (state.relinquished) return { id, error: 'Writer handed off' };
     if (params?.kind === 'driver.checkpoint') {
-      if (!isDeepStrictEqual(params.tree, intent.tree) || params.challenge !== challenge.challenge ||
-          !isDeepStrictEqual(params.header, { ...challenge.header, sender: link.peer, receiver: link.local }))
+      const checkpoint = params as DriverCheckpoint;
+      if (!driverValidator('#/definitions/DriverCheckpoint')(checkpoint) || !isDeepStrictEqual(checkpoint.tree, intent.tree) || checkpoint.challenge !== challenge.challenge ||
+          !isDeepStrictEqual(checkpoint.header, { ...challenge.header, sender: link.peer, receiver: link.local }))
         throw new InvalidDriverReport('Wrong driver checkpoint');
       context.handshaken = true;
-      return { id, result: { handshake: driverHandshakeAck } };
+      context.checkpoint = checkpoint;
+      return { id, result: { handshake: harnessHandshakeAck } };
     }
     requireRoundHandshake(context);
+    if (params?.kind === 'driver.commandCapabilities') {
+      const report = params as CommandCapabilities;
+      const versions = hostCommandVersions(link, context.checkpoint!, report);
+      const frame = context.frame;
+      if (frame.kind === 'driver.openRoundV2' && !versions['driver.openRoundV2'])
+        throw new InvalidDriverReport('Host does not accept the issued occurrence input');
+      const parameterDigest = openRoundDigest(frame);
+      const issued = commit('execution.hostCommands', tx => {
+        const sent = tx.readRow({ domain: 'execution.send', id: intent.round.attemptId })?.value;
+        if (!sent || !isDeepStrictEqual(sent.header, frame.header) || sent.parameterDigest !== parameterDigest)
+          throw new InvalidDriverReport('Missing issued command');
+        put(tx, { domain: 'execution.hostCommands', id: intent.tree.launchId }, {
+          tree: intent.tree, driverLaunchId: report.driverLaunchId, link, commandVersions: versions,
+        });
+        const v2: OpenRoundV2 = { ...frame, kind: 'driver.openRoundV2', parameterDigest };
+        return { originalRequestId: frame.header.requestId, parameterDigest, kind: v2.kind, permit: v2.permit,
+          tree: v2.tree, workspace: v2.workspace, inputs: v2.inputs };
+      });
+      // The original dispatch is an ordinary mail open. V2-capable peers can
+      // take that same issued batch with its digest and original request ID.
+      return { id, result: { issued, open: (versions['driver.openRoundV2'] ?? 0) >= 1
+        ? { ...frame, kind: 'driver.openRoundV2', parameterDigest } : frame } };
+    }
     if (!params || !driverValidator()(params)) throw new InvalidDriverReport('Invalid driver report');
     const report = params as RoundReport;
     const { roleId } = context.role;
@@ -127,9 +157,12 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
       ? ingestControlResponse(db, tx, budget, link, intent.tree, intent.round.attemptId, report)
       : reportWithApprovals(db, tx, budget, link, intent.tree, report));
     committed.postMessage(result);
-    if (report.kind === 'driver.roundOpened') liveControls.set(roleId, controls);
-    if (report.kind === 'driver.roundOpened' || report.kind === 'driver.cancelReady' || report.kind === 'driver.toolResult')
+    if (report.kind === 'driver.vendorReply' || report.kind === 'driver.subagent' || (report.kind === 'driver.activity' && report.activity.kind === 'backgroundTask'))
+      context.schedule?.();
+    if (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2') liveControls.set(roleId, controls);
+    if (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.cancelReady' || report.kind === 'driver.toolResult')
       controls.drive();
+    if (report.kind === 'driver.approvalPending') controls.permissions?.();
     if (finishing && ownsTerminal()) {
       liveControls.delete(roleId);
       context.terminalHandled = true;

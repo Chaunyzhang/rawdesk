@@ -498,12 +498,18 @@ pub struct SendMessageParams {
     pub conversation_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mentions: Option<Vec<RoleAddress>>,
 
     pub message_id: String,
 
     /// Recipient roles. An empty list sends only to the company owner in this conversation.
     pub recipients: Vec<RoleAddress>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,
@@ -698,6 +704,9 @@ pub struct Message {
 
     pub conversation_id: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+
     pub member_version: i64,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -711,6 +720,9 @@ pub struct Message {
     /// This letter’s original record once collected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,

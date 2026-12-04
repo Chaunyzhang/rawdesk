@@ -6,6 +6,7 @@ import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { openRoundDigest, type OpenRound, type SendEvidence } from '@rawdesk/contracts/harness';
 import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
 import { parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/driver-claude/events';
+import type { ClaudeLaunchEvidence } from '@rawdesk/driver-claude/capabilities';
 import { sendClaudeMail, translateClaudeControlLine } from '@rawdesk/driver-claude/control';
 import { claudeDriverVersion, startClaude, type SessionConfig, type TreeProcessPort,
   type PermissionCall, type PermissionDecision } from '@rawdesk/driver-claude/sdk';
@@ -81,7 +82,8 @@ export type MailOpen = Pick<D.OpenRound, 'tree' | 'workspace' | 'inputs' | 'head
   permit: Omit<D.RoundPermit<'wire'>, 'binding'> & { binding: Omit<D.RoundBinding<'wire'>, never> };
 };
 
-export interface SessionPorts<Frame extends MailOpen = D.OpenRound> {
+type SessionOpen = MailOpen | Extract<OpenRound, { kind: 'driver.openRoundV2' }>;
+export interface SessionPorts<Frame extends SessionOpen = D.OpenRound> {
   proxy: TreeProcessPort;
   // Supply the bound descriptors when the cold SDK tree can be handed off.
   pipe?: Pick<AttachedPipe, 'hasUnreadOutput' | 'detach'>;
@@ -89,6 +91,7 @@ export interface SessionPorts<Frame extends MailOpen = D.OpenRound> {
   // The holder resolves the workspace and selects this binding's authorized account,
   // settings and process environment. No path or credential is accepted from an open frame.
   resolve(open: Frame): Promise<HolderConfig>;
+  opening?(launch: ClaudeLaunchEvidence): AppliedConfig['opening'];
   // On a new SDK session, resolve the holder's URL only after the listener is bound,
   // the tree identity is verified and the engine has committed the token digest.
   rawdeskMcpUrl?(open: Frame): Promise<string>;
@@ -103,11 +106,12 @@ export interface SessionPorts<Frame extends MailOpen = D.OpenRound> {
   bindWrapperDispatch: ConstructorParameters<typeof ClaudePermissions>[4];
 }
 
-export class HostedSession<Frame extends MailOpen = D.OpenRound> {
+export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
   readonly engine: EngineLink;
   readonly permissions: ClaudePermissions;
   private config?: HolderConfig;
   private sdk?: Pick<ReturnType<typeof startClaude>, 'send'>;
+  private launchEvidence?: ReturnType<typeof startClaude>['launchEvidence'];
   private handoff?: SessionHandoff;
   private transfer?: Promise<SessionCheckpoint>;
   private readonly queuedInputs = new Set<string>();
@@ -177,7 +181,7 @@ export class HostedSession<Frame extends MailOpen = D.OpenRound> {
     return {
       record(next, live) {
         next.active = { live, openRequestId: frame.header.requestId, promptId,
-          messageIds: [frame.inputs[0].messageId, ...frame.inputs.slice(1).map(input => input.messageId)],
+          messageIds: frame.inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []),
           accepted: false, consumed: false, model: config.model, accountRef: config.accountRef, usage: {} };
         if (platformBudget && next.admission) next.admission.platformBudgetPending = true;
       },
@@ -197,6 +201,7 @@ export class HostedSession<Frame extends MailOpen = D.OpenRound> {
                 hooks: this.permissions.hooks, record: frame => this.io(() => this.record(frame)), permission: call => this.permission(call),
                 answered: id => this.io(() => this.answered(id)), disconnected: () => this.disconnectVendor(),
               });
+              this.launchEvidence = sdk.launchEvidence;
               this.finished = sdk.finished.finally(() => this.vendorClosed());
               void this.finished.catch(() => {});
               if (this.ports.rawdeskMcpUrl) {
@@ -296,8 +301,8 @@ export class HostedSession<Frame extends MailOpen = D.OpenRound> {
     await this.transfer;
   }
 
-  intervene(connection: EngineConnection, header: D.FrameHeader, target: D.VendorRoundRef, inputs: D.RoundInput[], beforeSend?: () => void) {
-    const promptId = randomUUID();
+  intervene(connection: EngineConnection, header: D.FrameHeader, target: D.VendorRoundRef,
+    inputs: Parameters<typeof sendClaudeMail>[3]['inputs'], beforeSend?: () => void, promptId: ReturnType<typeof randomUUID> = randomUUID()) {
     let registered = false, enteredSdk = false;
     const handleFor: Parameters<typeof sendClaudeMail>[1] = (h, t) => {
       const handle = this.handle(connection, h, t, () => { enteredSdk = true; beforeSend?.(); });
@@ -349,8 +354,13 @@ export class HostedSession<Frame extends MailOpen = D.OpenRound> {
           start = end + 1;
           if (!line) continue;
           const consumptionId = state.active?.live.consumptionId;
-          const reports = translateClaudeControlLine(state.active, this.config!, line, frame.sequence, Date.now(),
+          const launch = this.launchEvidence?.();
+          const opening = launch && this.ports.opening?.(launch);
+          const config = opening ? { ...this.config!, opening } : this.config!;
+          const reports = translateClaudeControlLine(state.active, config, line, frame.sequence, Date.now(),
             consumptionId ? snapshot => reconcileResultUsage(state, consumptionId, snapshot, this.ports.modelUsageDifferences) : undefined, state);
+          if (reports.some(report => report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2'))
+            state.resumableSession = state.vendorSessionId;
           enqueue(state, reports);
           if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
         }

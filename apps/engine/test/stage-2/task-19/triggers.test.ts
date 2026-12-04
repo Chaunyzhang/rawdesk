@@ -20,7 +20,7 @@ import { companyTransactions } from '@rawdesk/sqlite-store/writer';
 import { occurrenceRef, waitOccurrenceId } from '@rawdesk/wakeups/occurrences';
 import { scheduleTimes } from '@rawdesk/wakeups/schedules';
 import { consumeOpenPermit, markUnconfirmed, takeOpen } from '../../../src/execution/dispatch.js';
-import { ingestInterventionReport } from '../../../src/execution/intervene.js';
+import { ingestInterventionReport, interruptHandler } from '../../../src/execution/intervene.js';
 import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
 import { deliveryRef, inputRef, occurrenceSelection, prepareMailWake, put, type WakeRequest } from '../../../src/execution/wake.js';
 import { pollSource, recordTerminalLoops, recoverWakeWork, registeredSources, scanSchedules, startTriggerPolling, triggerHandlers,
@@ -372,6 +372,24 @@ it.each(['notSent rejection', 'unconfirmed send'] as const)(
     expect(retry.round.attemptId).not.toBe(request.round.attemptId);
     expect(take(f, retry)?.inputs).toEqual(frame.inputs);
   });
+
+it('withdraws a schedule-only reservation before send and returns the original occurrence without creating mail', () => {
+  const f = fixture();
+  try {
+    expect(command(f.writer, 'wakeups.schedule', { ...rule, overlap: 'earlier' }).status).toBe('applied');
+    f.write(tx => scanSchedules(f.db, tx, now, now, 'schedule'));
+    const [occurrence] = recoverWakeWork(f.db, now).occurrences;
+    const commit = companyCommit(f.writer, company, owner);
+    const request = prepare(f.db, commit, f.budget, occurrence!.occurrenceId)!;
+    const interrupt = { protocolMajor: 1, target: editor, method: 'occupancy.interrupt',
+      commandId: 'withdraw-schedule', params: { round: request.round } };
+    expect(execute(f.writer, interrupt, owner, interruptHandler)).toMatchObject({ result: { cancelState: 'withdrawnBeforeSend' } });
+    expect(commit('reservation', tx => tx.readRow({ domain: 'budget.reservation', id: request.estimate.intentId })?.value.state)).toBe('released');
+    expect(recoverWakeWork(f.db, now)).toMatchObject({ occurrences: [occurrence], mail: [], unsent: [] });
+    const retry = prepare(f.db, commit, f.budget, occurrence!.occurrenceId)!;
+    expect(retry.round.attemptId).not.toBe(request.round.attemptId);
+  } finally { f.db.close(); }
+});
 
 it('redeems a registered wait only after its own terminal and a confirmed safe boundary', () => {
   const f = running();
