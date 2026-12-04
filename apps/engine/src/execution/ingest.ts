@@ -1,29 +1,45 @@
 import { posix } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { readExecutionScope, type Message, type RecipientReceipt } from '@rawdesk/contracts/base';
+import { readExecutionScope, type RecipientReceipt } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import type { OriginalSource, RoundAttempt } from '@rawdesk/contracts/round';
 import { rejectRound, settleRound } from '@rawdesk/command-runtime/admit-round';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort, type DriverReport } from '@rawdesk/command-runtime/round-ports';
-import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { record } from '@rawdesk/owner-inbox/item';
-import { advanceMailPosition, attemptRef, deliveryRef, inputRef, intentRef, put, refreshWake, requeueUnsentMail, type MailIntent } from './wake.js';
+import { observeProviderRequest, observeProviderSession, publicForm, closeProviderRequests } from './provider-requests.js';
+import { advanceMailPosition, attemptRef, deliveryRef, inputRef, intentRef, put, refreshWake, requeueUnsentMail, terminalMail, type MailIntent } from './wake.js';
 
-type Report = Exclude<DriverReport, D.DriverCheckpoint>;
-const reportSchemas = {
+type Report = Exclude<DriverReport, D.DriverCheckpoint> | D.RoundOpenedV2 | D.FormPending | D.SubagentReport;
+export const batchRef = (promptId: string) => ({ domain: 'execution.mailBatch', id: promptId });
+export type MailBatch = { target: D.VendorRoundRef; promptId: string; messageIds: [string, ...string[]] };
+
+export function sameVendorRound(a: D.VendorRoundRef, b: D.VendorRoundRef) {
+  return isDeepStrictEqual(a.round, b.round) && a.vendorSessionId === b.vendorSessionId &&
+    a.vendorConnectionGeneration === b.vendorConnectionGeneration &&
+    (!a.vendorRoundId || !b.vendorRoundId || a.vendorRoundId === b.vendorRoundId);
+}
+const legacySchemas = {
   'driver.roundOpened': 'RoundOpened', 'driver.openRejected': 'OpenRoundRejected',
   'driver.accepted': 'VendorAccepted', 'driver.consumed': 'InputConsumed',
   'driver.cancelReady': 'CancelReady', 'driver.vendorReply': 'VendorReply',
   'driver.activity': 'RoundActivity', 'driver.toolProgress': 'ToolProgress', 'driver.usage': 'DriverUsage', 'driver.toolResult': 'ToolResult',
   'driver.approvalPending': 'ApprovalPending', 'driver.terminal': 'RoundTerminal',
-} satisfies Record<Report['kind'], string>;
+};
+const reportSchemas = { ...legacySchemas, 'driver.roundOpenedV2': 'RoundOpenedV2', 'driver.formPending': 'FormPending',
+  'driver.subagent': 'SubagentReport' } satisfies Record<Report['kind'], string>;
 
 export const driverHandshakeAck: D.DriverHandshakeACK = { kind: 'driver.handshakeAck', reportVersions: {
-  ...Object.fromEntries(Object.keys(reportSchemas).map(kind => [kind, 1])), 'driver.controlResponse': 1,
+  ...Object.fromEntries(Object.keys(legacySchemas).map(kind => [kind, 1])), 'driver.controlResponse': 1,
   'driver.checkpoint': 1, 'driver.approvalPending': 2, 'driver.toolResult': 2, 'driver.terminal': 2,
+} };
+
+// The legacy control loop installs its live handle on driver.roundOpened.
+// Register this advertisement with the typed session/control path.
+export const harnessHandshakeAck: D.DriverHandshakeACK = { kind: 'driver.handshakeAck', reportVersions: {
+  ...driverHandshakeAck.reportVersions, 'driver.roundOpenedV2': 1, 'driver.formPending': 1, 'driver.subagent': 1,
 } };
 
 // Keep the common receipt readable on a downgrade, including an ACK lost during handoff.
@@ -72,26 +88,43 @@ function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent,
   report: D.VendorAccepted | D.InputConsumed) {
   const consumed = report.kind === 'driver.consumed';
   const { role, attemptId } = intent.round;
+  const batch = tx.readRow(batchRef(report.vendorRequestId))?.value as MailBatch | undefined;
+  if (batch && !sameVendorRound(batch.target, report.target))
+    throw new InvalidDriverReport('Input batch belongs to another vendor round');
+  const sent = batch?.messageIds ?? intent.messageIds;
+  if (!batch) {
+    // The host chooses the first prompt ID. Subsequent observations of this open
+    // must identify that same prompt, even when it reports letters separately.
+    const ref = { domain: 'execution.openInput', id: attemptId };
+    const known = tx.readRow(ref);
+    if (known && known.value.vendorRequestId !== report.vendorRequestId) throw new InvalidDriverReport('Original input request changed');
+    if (!known) put(tx, ref, { vendorRequestId: report.vendorRequestId });
+  }
   for (const id of new Set(report.messageIds)) {
     const ref = deliveryRef(id, role.roleId);
-    if (!intent.messageIds.includes(id) || tx.readRow(inputRef(ref))?.value.attemptId !== attemptId)
+    const binding = tx.readRow(inputRef(ref))?.value;
+    if (!sent.includes(id) || binding?.attemptId !== attemptId || binding.promptId !== batch?.promptId)
       throw new InvalidDriverReport('Input confirmation belongs to another attempt');
     const delivery = tx.readRow(ref)!.value as RecipientReceipt;
     if (delivery.status !== 'consumed' && (consumed || delivery.status === 'pending')) {
       put(tx, ref, { ...delivery, status: consumed ? 'consumed' : 'received', commitSequence: tx.commitSequence });
     }
   }
+  if (consumed) advanceMailPosition(db, tx, role);
+  if (batch) return attempt.inputState;
   const states = intent.messageIds.map(id => tx.readRow(deliveryRef(id, role.roleId))!.value.status);
   const inputState = states.every(state => state === 'consumed') ? 'consumed' :
     states.every(state => state !== 'pending') ? 'vendorAccepted' : attempt.inputState;
-  if (consumed) advanceMailPosition(db, tx, role);
   return inputState;
 }
 
 function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttempt<'wire'>, report: Report,
   sourceRef: string, kind: 'action' | 'result' | 'reply', body: string, occurredAtMs: number, activity?: D.ActivityDetail) {
   const toolId = 'toolCallId' in report ? report.toolCallId : null;
-  const sourceId = JSON.stringify([intent.round.attemptId, kind, sourceRef, toolId]);
+  const identity = [intent.round.attemptId, kind, sourceRef, toolId];
+  if (report.kind === 'driver.formPending') identity.push(report.kind, report.vendorRequestId);
+  if (report.kind === 'driver.subagent') identity.push(report.kind, JSON.stringify(report.child), report.event);
+  const sourceId = JSON.stringify(identity);
   const owner = readExecutionScope(intent.round.role.companyId, attempt.binding);
   const source: OriginalSource<'wire'> = { ...(attempt.binding.scope && owner), sourceId, originalRef: sourceRef, commandId: intent.commandId, causeId: intent.causeId,
     holder: attempt.binding.execution, round: intent.round, settingsVersion: attempt.binding.settingsVersion };
@@ -111,34 +144,19 @@ function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttemp
   return sourceId;
 }
 
-function reply(tx: WriteTransaction, intent: MailIntent, body: string, messageId: string) {
-  const role = intent.round.role;
-  const letter = tx.readRow({ domain: 'conversations.message', id: intent.causeId })!.value as Message<'wire'>;
-  const membership = tx.readRow(membershipRef(letter.conversationId));
-  const recipients = letter.sender.kind === 'role' && letter.sender.subjectId !== role.roleId
-    ? [{ ...tx.company, roleId: letter.sender.subjectId }] : [];
-  const { changes } = sendMessage({ method: 'conversation.send', protocolMajor: 1, target: tx.company, commandId: intent.commandId,
-    params: { conversationId: letter.conversationId, workspace: intent.workspace, ...(intent.scope ?? {}), causeKind: 'message', causeId: letter.messageId,
-      messageId, recipients, body } }, { workspace: intent.workspace, sender: { ...tx.company, kind: 'role', subjectId: role.roleId },
-    hasRole: recipient => !!tx.readRow({ domain: 'organization.role', id: recipient.roleId }),
-    commitSequence: tx.commitSequence,
-    ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }) });
-  // The reply is available on the recipient's next wake from explicitly addressed mail.
-  tx.apply(changes);
-}
-
 // Run on Task-5's company writer. The authenticated driver supplies its tree
 // separately from the report. EngineLink.deliver completes only after COMMIT.
 export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: BudgetPort,
   link: AuthenticatedRoundLink, tree: D.TreeRef, report: Report, occurredAtMs = Date.now()): D.ReportACK {
   if (!report || typeof report !== 'object') throw new InvalidDriverReport('Invalid driver report');
   const { header, ...wireFact } = report;
-  // A vendor is asking about a tool. Only the company ledger decides whether an approval is pending.
-  const fact = wireFact.kind === 'driver.approvalPending' ? { ...wireFact, kind: 'driver.toolRequest' } : wireFact;
   if (link.local.deviceId !== tx.company.deviceId || link.local.instanceId !== tx.company.instanceId)
     throw new Error('Invalid driver connection');
   if (checkInboundHeader(link, header) || !Object.hasOwn(reportSchemas, report.kind) ||
       !getValidator('#/definitions/' + reportSchemas[report.kind])(report)) throw new InvalidDriverReport('Invalid driver report');
+  // A vendor is asking about a tool. Only the company ledger decides whether an approval is pending.
+  const fact = wireFact.kind === 'driver.approvalPending' ? { ...wireFact, kind: 'driver.toolRequest' } :
+    wireFact.kind === 'driver.formPending' ? publicForm(wireFact) : wireFact;
   const id = 'target' in report ? report.target.round.attemptId : report.attemptId;
   const intent = tx.readRow(intentRef(id))?.value as MailIntent | undefined;
   const attempt = tx.readRow(attemptRef(id))?.value as RoundAttempt<'wire'> | undefined;
@@ -159,6 +177,13 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
         (Object.keys(extra).length && Object.keys(savedExtra).length && !isDeepStrictEqual(extra, savedExtra))) {
       throw new InvalidDriverReport('Conflicting replayed report');
     }
+    // An in-flight host can replay a receipt written before the request indexes existed.
+    if ((report.kind === 'driver.accepted' || report.kind === 'driver.consumed') &&
+        !tx.readRow(batchRef(report.vendorRequestId)) && !tx.readRow({ domain: 'execution.openInput', id }) &&
+        report.messageIds.every(messageId => intent.messageIds.includes(messageId)))
+      put(tx, { domain: 'execution.openInput', id }, { vendorRequestId: report.vendorRequestId });
+    if (report.kind === 'driver.approvalPending')
+      observeProviderRequest(tx, intent, report, JSON.stringify([id, 'action', report.sourceRef, report.toolCallId]));
     return ack(Number(previous.value.commitSequence));
   }
   const reservation = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value;
@@ -168,12 +193,11 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
       throw new InvalidDriverReport('No consumed permit for this driver report');
     const ref = { domain: 'execution.vendorRound', id };
     const target = tx.readRow(ref)?.value as D.VendorRoundRef | undefined;
-    if (target && (target.vendorConnectionGeneration !== report.target.vendorConnectionGeneration ||
-        target.vendorSessionId !== report.target.vendorSessionId ||
-        (target.vendorRoundId && report.target.vendorRoundId && target.vendorRoundId !== report.target.vendorRoundId)))
+    if (target && !sameVendorRound(target, report.target))
       throw new InvalidDriverReport('Vendor round mismatch');
     if (!target || (!target.vendorRoundId && report.target.vendorRoundId)) put(tx, ref, report.target);
   }
+  if ('session' in report) observeProviderSession(tx, id, tree, report.session);
   let inputState = attempt.inputState;
   switch (report.kind) {
     case 'driver.openRejected':
@@ -184,6 +208,13 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
       if (header.requestId !== intent.intentId || !isDeepStrictEqual(report.tree, tree)) throw new InvalidDriverReport('Wrong open response');
       confirmWorkspaceIdentity(tx, intent.workspace, report.workspaceIdentity);
       break;
+    case 'driver.roundOpenedV2':
+      if (report.openRequestId !== intent.intentId || header.requestId === intent.intentId ||
+          !isDeepStrictEqual(report.runtime.execution, link.peer) || report.runtime.accountRef !== permit.binding.accountRef ||
+          report.runtime.accountConfigVersion !== permit.binding.accountConfigVersion)
+        throw new InvalidDriverReport('Wrong original open or account');
+      confirmWorkspaceIdentity(tx, intent.workspace, report.workspaceIdentity);
+      break;
     case 'driver.accepted':
     case 'driver.consumed':
       inputState = recordInput(db, tx, intent, attempt, report);
@@ -191,6 +222,7 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
     case 'driver.cancelReady':
       break;
     case 'driver.vendorReply':
+      observeProviderRequest(tx, intent, report);
       original(tx, intent, attempt, report, report.sourceRef, 'result', JSON.stringify(fact), occurredAtMs, { kind: 'vendorEvent' });
       break;
     case 'driver.usage':
@@ -212,21 +244,42 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
       original(tx, intent, attempt, report, report.sourceRef, 'result', report.body, occurredAtMs,
         report.activity ?? { kind: 'toolResult', toolCallId: report.toolCallId });
       break;
-    case 'driver.approvalPending':
-      original(tx, intent, attempt, report, report.sourceRef, 'action', JSON.stringify(fact), occurredAtMs);
+    case 'driver.approvalPending': {
+      const actionId = original(tx, intent, attempt, report, report.sourceRef, 'action', JSON.stringify(fact), occurredAtMs);
+      observeProviderRequest(tx, intent, report, actionId);
+      break;
+    }
+    case 'driver.formPending': {
+      const body = JSON.stringify(publicForm(report).fields.map(field => field.kind === 'secret'
+        ? { fieldId: field.fieldId, status: '待处理' } : field));
+      original(tx, intent, attempt, report, report.sourceRef, 'action', body, occurredAtMs, { kind: 'vendorEvent' });
+      observeProviderRequest(tx, intent, report);
+      break;
+    }
+    case 'driver.subagent':
+      original(tx, intent, attempt, report, report.sourceRef, 'action', JSON.stringify(fact), occurredAtMs,
+        { kind: 'subagent', taskId: report.child.taskId });
+      if (report.event === 'approvalPending') observeProviderRequest(tx, intent, report);
       break;
     case 'driver.terminal':
       if (attempt.terminalSourceId && attempt.terminalSourceId !== report.sourceRef) throw new InvalidDriverReport('Conflicting terminal evidence');
       if (report.reading && report.reading.consumptionId !== permit.consumptionId) throw new InvalidDriverReport('Wrong usage consumption');
+      if (attempt.terminalSourceId) {
+        const source = tx.readRow({ domain: 'execution.finalEvidence', id: JSON.stringify([id, 'result', report.sourceRef, null]) });
+        if (source && !isDeepStrictEqual(receiptParts(JSON.parse(String(source.value.body))).base, base))
+          throw new InvalidDriverReport('Conflicting terminal evidence');
+      }
       if (!attempt.terminalSourceId) {
         tx.apply(settleRound(tx, budget, permit.consumptionId, report));
         original(tx, intent, attempt, report, report.sourceRef, 'result', JSON.stringify(fact), occurredAtMs);
+        tx.apply({ rows: closeProviderRequests(db, tx, intent.round.attemptId, occurredAtMs) });
         if (report.error) notifyFailure(tx, intent, permit, report.error, report.sourceRef);
         if (report.finalText !== undefined) {
           const replyId = original(tx, intent, attempt, report, report.sourceRef, 'reply', report.finalText, occurredAtMs);
-          reply(tx, intent, report.finalText, replyId);
+          tx.apply(terminalMail(tx, intent, replyId, report.finalText));
         }
-        refreshWake(db, tx, intent.round.role);
+        if (tx.readRow({ domain: 'occupancy.current', id: intent.round.role.roleId })?.value.attemptId === id)
+          refreshWake(db, tx, intent.round.role);
       }
       break;
     default:
@@ -246,6 +299,6 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
     if (state !== attempt.state || inputState !== attempt.inputState)
       put(tx, attemptRef(id), { ...attempt, state, ...(inputState !== undefined && { inputState }) });
   }
-  put(tx, receipt, { fact: base, ...(Object.keys(extra).length && { extra }), occurredAtMs, commitSequence: tx.commitSequence });
+  put(tx, receipt, { fact: base, header, ...(Object.keys(extra).length && { extra }), occurredAtMs, commitSequence: tx.commitSequence });
   return ack(tx.commitSequence);
 }

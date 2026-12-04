@@ -59,7 +59,9 @@ export function recordDelivery(tx: Reader, evidence: MessageDelivery) {
       (prior?.round && !isDeepStrictEqual(prior.round, round))) throw new Error('Delivery target mismatch');
   if ((state === 'consumed' || state === 'vendorAccepted') && (!round || !evidence.evidenceRef))
     throw new Error('Missing vendor input evidence');
-  if (prior && (prior.state === state || prior.state === 'consumed' ||
+  // A late acceptance can supply the missing source on an already-ended round.
+  // Consumption is final, including when the host subsequently reports only acceptance.
+  if (prior && ((prior.state === state && (prior.evidenceRef !== undefined || evidence.evidenceRef === undefined)) || prior.state === 'consumed' ||
       (state === 'queued' || state === 'dispatching') && prior.state !== 'queued' && prior.state !== 'nextRound')) {
     return { rows: [], events: [] };
   }

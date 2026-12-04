@@ -1,0 +1,168 @@
+import { randomUUID } from 'node:crypto';
+import { expect, it, onTestFinished } from 'vitest';
+import { execute } from '@rawdesk/command-runtime/execute';
+import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
+import type { RoundTerminal } from '@rawdesk/contracts/driver';
+import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
+import { readBlindReply } from '@rawdesk/sqlite-store/group-read';
+import { beginRoundReconnect, confirmRoundReconnect, consumeOpenPermit, dispatchWake,
+  requireReconnectedReport, takeOpen } from '../../../src/execution/dispatch.js';
+import { invalidReportItemId } from '../../../src/execution/ingest.js';
+import { ingestInterventionReport, interruptHandler, recordRoundFailure } from '../../../src/execution/intervene.js';
+import { reconcileAction } from '../../../src/execution/provider-requests.js';
+import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
+import { prepareMailWake, type WakeRequest } from '../../../src/execution/wake.js';
+import { account, ceo, company, editor, fixture, host, owner, repo, studio } from '../task-4/fixture.js';
+import { header, link, running, scope } from './fixture.js';
+
+function issuing() {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  f.post(scope, 'new', repo, editor);
+  const request: WakeRequest = f.write(tx => {
+    const roleInput = settingsFor(tx, editor, { scope, workspace: repo });
+    const { sessionId, occupancyGeneration } = prepareRoleSession(f.db, tx, editor, roleInput, account, { hotReload: true })!;
+    const round = { role: editor, sessionId, occupancyGeneration, attemptId: randomUUID(), roundId: randomUUID() };
+    return { roleInput, round, tree: { launchId: sessionId, treeId: sessionId, treeGeneration: 1 }, workspace: repo, credentialRefs: [],
+      estimate: { intentId: round.attemptId, currency: 'USD', estimatedMicros: 20, windows: [{ windowId: 'w', reservedBps: 1 }],
+        basis: { kind: 'estimated', observedAtMs: 1, sourceRef: 'estimate' } } };
+  });
+  const row = (domain: string, id: string) => f.write(tx => tx.readRow({ domain, id })?.value);
+  return { ...f, request, row };
+}
+
+it.each([
+  ['non-JSON', true], ['invalid report', true], ['MCP publish failed', true],
+  ['permit consumed and reply lost', true], ['MCP publish failed before permit use', false],
+] as const)('reconciles the original reservation and records the reason after %s', async (fault, consumed) => {
+  const f = issuing();
+  const { request, request: { round, tree } } = f;
+  const id = round.attemptId;
+  let reason = '';
+  await expect(dispatchWake(request, link, {
+    prepare: async input => f.write(tx => prepareMailWake(f.db, tx, f.budget, input)),
+    takeOpen: async (attemptId, peer, challenge) => f.write(tx => takeOpen(tx, attemptId, peer, challenge, 'build')),
+    open: async frame => {
+      if (consumed) expect(f.write(tx => consumeOpenPermit(tx, f.budget, frame.permit))).toBe('consumed');
+      if (fault === 'non-JSON') JSON.parse('unframed output');
+      if (fault === 'invalid report') f.write(tx => ingestInterventionReport(f.db, tx, f.budget, link, tree, JSON.parse('{"kind":"driver.terminal"}')));
+      throw Error(fault);
+    },
+    unconfirmed: async failure => {
+      reason = failure.reason;
+      f.write(tx => recordRoundFailure(f.db, tx, failure));
+    },
+  })).rejects.toThrow();
+  const notice = invalidReportItemId(id);
+  expect(reason).toBeTruthy();
+  expect(f.row('owner-inbox.item', notice)).toMatchObject({ status: 'open', sourceId: id, sourceRole: editor, body: expect.stringContaining(reason) });
+  expect(f.row('budget.reservation', id)).toMatchObject({ state: consumed ? 'settled' : 'released', ...(consumed && { netMicros: 20 }) });
+  expect(f.row('occupancy.attempt', id)).toMatchObject({ state: consumed ? 'needsReconciliation' : 'released' });
+  expect(f.row('execution.mailInput', JSON.stringify(['new', editor.roleId]))?.attemptId).toBe(consumed ? id : null);
+  expect(f.row('conversations.roundDelivery', JSON.stringify(['new', editor.roleId]))?.state).toBe(consumed ? 'needsReconciliation' : 'nextRound');
+  const result = execute(f.writer, { protocolMajor: 1, target: editor, method: 'actions.reconcile', commandId: 'check',
+    params: { round, disposition: 'check', originalRequestId: id } }, owner, reconcileAction(f.db));
+  expect(result).toMatchObject({ result: { round, state: consumed ? 'unknown' : 'notApplied' } });
+});
+
+it('releases an interrupt recorded before any host send in the same company transaction', () => {
+  const f = issuing();
+  const { round } = f.request;
+  f.write(tx => prepareMailWake(f.db, tx, f.budget, f.request));
+  expect(execute(f.writer, { protocolMajor: 1, target: editor, method: 'occupancy.interrupt', commandId: 'withdraw',
+    params: { round } }, owner, interruptHandler)).toMatchObject({ result: { cancelState: 'withdrawnBeforeSend' } });
+  expect(f.row('budget.reservation', round.attemptId)?.state).toBe('released');
+  expect(f.row('execution.send', round.attemptId)).toBeUndefined();
+  expect(f.open(editor, scope, repo).intent.messageIds).toEqual(['new']);
+});
+
+it.each(['ACCOUNT_LOGIN_REQUIRED', 'ACCOUNT_QUOTA_EXHAUSTED', 'VENDOR_ERROR'] as const)(
+  'matches a reconnected terminal to the original attempt and preserves %s with its raw reason', code => {
+    const f = running();
+    const { round, target, frame: { permit, tree } } = f;
+    const id = round.attemptId;
+    f.write(tx => recordRoundFailure(f.db, tx, { attemptId: id, reason: 'driver disconnected' }));
+    const notice = invalidReportItemId(id);
+    expect(f.check(id, 'check', { sourceRef: notice })).toMatchObject({ result: { state: 'unknown' } });
+    expect(f.check(id, 'check', { sourceRef: 'unrelated' })).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+    const { request } = f.write(tx => beginRoundReconnect(tx, id, 'new-engine'));
+    const resumed = { local: host, peer: host, engineLaunchId: request.header.engineLaunchId, connectionGeneration: request.header.connectionGeneration };
+    const previous = f.row('execution.send', id)!.identity as TreeIdentityReport;
+    const identity = { ...previous, header: request.header, challenge: request.challenge, activeRound: round };
+    f.write(tx => confirmRoundReconnect(tx, id, resumed, identity, { kind: 'driver.checkpoint', tree, header: request.header,
+      challenge: request.challenge, driverLaunchId: f.session.driverLaunchId, positions: [], liveRound: { consumptionId: permit.consumptionId, target, pendingRequests: [] } }));
+    const terminal: RoundTerminal = { kind: 'driver.terminal', header: { ...request.header, requestId: 'end' }, target, state: 'failed', sourceRef: 'vendor/end',
+      error: { code, evidenceLevel: 'direct', vendorReason: 'provider-specific original reason', vendorRequestId: 'vendor/request' } };
+    f.write(tx => {
+      requireReconnectedReport(tx, id, resumed, tree, terminal);
+      ingestInterventionReport(f.db, tx, f.budget, resumed, tree, terminal);
+    });
+    expect(f.check(id)).toMatchObject({ result: { state: 'confirmed', sourceRef: 'vendor/end', round } });
+    expect(f.row('owner-inbox.item', notice)?.status).toBe('resolved');
+    expect(f.row('budget.reservation', id)).toMatchObject({ state: 'settled', netMicros: 20 });
+    const failure = f.row('owner-inbox.item', JSON.stringify(['execution.' + code, id]));
+    expect(failure).toMatchObject({ kind: 'execution.' + code, body: expect.stringContaining(terminal.error!.vendorReason) });
+    expect(f.row('execution.report', JSON.stringify([id, 'end']))).toMatchObject({ header: terminal.header, fact: { error: terminal.error } });
+    expect(() => f.write(tx => ingestInterventionReport(f.db, tx, f.budget, resumed, tree,
+      { ...terminal, state: 'completed', header: { ...terminal.header, requestId: 'different' } }))).toThrow();
+  });
+
+it('preserves unknown external effects on explicit abandonment and attributes a late tool result to the old attempt', () => {
+  const f = running();
+  const { round, target } = f;
+  const id = round.attemptId;
+  f.report({ kind: 'driver.formPending', header: header('ask-form'), session: f.session, target, vendorRequestId: 'pending-form',
+    parameterDigest: 'fields', fields: [{ kind: 'secret', fieldId: 'token', label: 'token' }], sourceRef: 'raw/form' });
+  const formItem = JSON.stringify(['execution.formPending', JSON.stringify([id, 'pending-form'])]);
+  expect(f.row('owner-inbox.item', formItem)?.status).toBe('open');
+  f.write(tx => recordRoundFailure(f.db, tx, { attemptId: id, reason: 'no terminal evidence' }));
+  expect(f.check('unrelated', 'abandon')).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+  expect(f.check(id, 'abandon', { sourceRef: 'owner/abandon' })).toMatchObject({ result: { state: 'abandoned', sourceRef: 'owner/abandon' } });
+  expect(f.check(id)).toMatchObject({ result: { state: 'abandoned' } });
+  expect(f.row('owner-inbox.item', formItem)?.status).toBe('resolved');
+  expect(f.row('execution.reconciliation', JSON.stringify([id, id, null]))).toMatchObject({ externalEffect: { state: 'unknown' } });
+  f.write(tx => recordRoundFailure(f.db, tx, { attemptId: id, reason: 'late failure on old connection' }));
+  expect(f.row('occupancy.attempt', id)).toMatchObject({ state: 'terminated' });
+  expect(f.row('occupancy.attempt', id)?.terminalSourceId).toBeUndefined();
+  f.post(scope, 'next', repo, editor);
+  const next = f.open(editor, scope, repo);
+  f.accept(next.frame);
+  f.report({ kind: 'driver.toolResult', target, toolCallId: 'old', body: 'late tool', sourceRef: 'old/output', header: header('late') });
+  f.report({ kind: 'driver.terminal', target, state: 'interrupted', sourceRef: 'old/end', header: header('end') });
+  expect(f.check(id)).toMatchObject({ result: { state: 'confirmed', sourceRef: 'old/end' } });
+  expect(f.row('execution.finalEvidence', JSON.stringify([id, 'result', 'old/output', 'old']))).toMatchObject({ round, body: 'late tool' });
+  expect(f.row('occupancy.attempt', next.round.attemptId)).toMatchObject({ state: 'inRound', binding: { round: next.round } });
+  expect(f.row('occupancy.current', editor.roleId)?.attemptId).toBe(next.round.attemptId);
+});
+
+it('delivers a final reply to the originating membership snapshot without waking recipients', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  const reviewer = { ...company, roleId: 'reviewer' };
+  f.write(tx => f.configure(tx, reviewer, scope, '审稿', 1));
+  const handlers = groupHandlers({ readBlindReply: (...args) => readBlindReply(f.db, ...args), trustedOwner: who => who === owner });
+  const member = (role: typeof editor) => ({ ...company, kind: 'role', subjectId: role.roleId });
+  const members = [editor, ceo, reviewer].map(member);
+  const command = { target: company, protocolMajor: 1, params: {} };
+  const conversationId = 'production';
+  expect(execute(f.writer, { ...command, method: 'conversation.open', commandId: 'open',
+    params: { conversationId, members } }, owner, handlers['conversation.open']).status).toBe('applied');
+  expect(execute(f.writer, { ...command, method: 'conversation.send', commandId: 'ask',
+    params: { kind: 'post', body: 'Review', conversationId, messageId: 'ask', mentions: [editor] } },
+    { ...owner, principal: 'role', subjectId: reviewer.roleId }, handlers['conversation.send']).status).toBe('received');
+  const { round, frame } = f.open(editor, scope, studio);
+  f.accept(frame);
+  expect(execute(f.writer, { ...command, method: 'conversation.setMembers', commandId: 'leave', expectedVersion: 1,
+    params: { conversationId, members: [editor, reviewer].map(member) } }, owner, handlers['conversation.setMembers']).status).toBe('applied');
+  f.write(tx => ingestInterventionReport(f.db, tx, f.budget, link, frame.tree, { kind: 'driver.terminal', header: header('final'),
+    target: { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 }, sourceRef: 'raw/final', state: 'completed', finalText: 'Reviewed' }));
+  const replyId = JSON.stringify([round.attemptId, 'reply', 'raw/final', null]);
+  f.write(tx => {
+    expect(tx.readRow({ domain: 'conversations.message', id: replyId })?.value).toMatchObject({ conversationId, memberVersion: 1,
+      recipients: [ceo, reviewer], causeId: 'ask', body: 'Reviewed' });
+    for (const role of [ceo, reviewer]) {
+      expect(tx.readRow({ domain: 'conversations.delivery', id: JSON.stringify([replyId, role.roleId]) })).toBeDefined();
+      expect(tx.readRow({ domain: 'wakeups.mail', id: role.roleId })).toBeUndefined();
+    }
+  });
+});
