@@ -2,10 +2,10 @@ import { isDeepStrictEqual } from 'node:util';
 import type {
   CommandError, CompanyAddress, ExecutionScope, FailedReceipt, Message, MessageAuthor, RecordSourceRef, RoleAddress, WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
-import type { NotificationIntent } from '@rawdesk/contracts/collaboration';
+import type { MembershipSnapshot, NotificationIntent } from '@rawdesk/contracts/collaboration';
 import type { MailContext, OriginalRecord } from '@rawdesk/contracts/original';
 import type { InboxItem, ItemResponse, ListInboxParams } from '@rawdesk/contracts/owner';
-import type { SessionToken } from '@rawdesk/contracts/work';
+import type { Assignment, Delivery, SessionToken } from '@rawdesk/contracts/work';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
 import { asMember, memberKey, sameCompany } from '@rawdesk/conversations/members';
@@ -18,7 +18,7 @@ import { configureNotifications, notificationStatus, registerNotification } from
 import { appendResponse, inboxItemRef, isQuestion, openQuestion } from '@rawdesk/owner-inbox/questions';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { workDirectory, workScope } from './assignment-commands.js';
-import type { CollaborationRequest } from './collaboration-ports.js';
+import { membershipVersionRef, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandDecision, CommandHandler } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
 
@@ -60,28 +60,54 @@ function originalRef(tx: ReadRows, recordId: string): RecordSourceRef | undefine
   }
 }
 
-function readableReference(tx: ReadRows, reader: ConversationViewer, ref: Reference, canRead: CanReadSource) {
-  if (ref.causeId !== undefined && !canRead(reader, sourceRef(tx, ref.causeId))) return false;
-  const original = ref.recordId === undefined ? undefined : originalRef(tx, ref.recordId);
-  return ref.recordId === undefined || (original !== undefined && canRead(reader, original));
+function mailById(tx: ReadRows, id: string): Message<'wire'> | undefined {
+  return tx.readRow({ domain: 'conversations.message', id })?.value as Message<'wire'> | undefined;
 }
 
-function checkPublication(tx: TransactionReader, ref: Reference, services: InboxServices) {
+function checkPublication(tx: TransactionReader, { causeKind, causeId, recordId }: Reference, services: InboxServices) {
+  const cause = causeId === undefined ? undefined : sourceRef(tx, causeId);
+  const mail = causeKind === 'message' && cause ? mailById(tx, cause.sourceId) : undefined;
+  if (causeKind === 'message' && !mail) fail('INVALID_ARGUMENT', 'params.causeId');
+  const assignment = mail?.causeKind === 'assignment' && mail.causeId
+    ? tx.readRow({ domain: 'assignments.assignment', id: mail.causeId })?.value as Assignment<'wire'> | undefined : undefined;
+  const dispatch = mail && assignment?.origin.messageId === mail.messageId ? assignment : undefined;
+  const canonical = dispatch ? sourceRef(tx, dispatch.assignmentId) : cause;
+  const original = recordId === undefined ? undefined : originalRef(tx, recordId);
+  if (recordId !== undefined) {
+    if (!canonical || !original) fail('INVALID_ARGUMENT', 'params.recordId');
+    const delivery = mail?.causeKind === 'assignment' && !dispatch && original.sourceId !== canonical.sourceId
+      ? tx.readRow({ domain: 'assignments.delivery', id: original.sourceId })?.value as Delivery | undefined : undefined;
+    const matchesDelivery = delivery && mail && delivery.assignmentId === mail.causeId && delivery.mail.messageId === mail.messageId;
+    if (matchesDelivery ? !isDeepStrictEqual(original.holder, canonical.holder)
+      : original.sourceId !== canonical.sourceId || (mail && originalId(canonical) !== recordId)) {
+      fail('INVALID_ARGUMENT', 'params.recordId');
+    }
+  }
   // The prior engine reads these same rows. Only put public links in ordinary
   // mailbox, inbox, activity and command receipts, including on rollback.
   const publicReader: ConversationViewer = { author: { ...tx.company, kind: 'system', subjectId: 'owner-inbox' } };
-  if (!readableReference(tx, publicReader, ref, (viewer, source) => services.canReadSource(tx, viewer, source))) {
+  if ([cause, canonical, original].some(ref => ref && !services.canReadSource(tx, publicReader, ref))) {
     fail('ACCESS_DENIED', 'params.source');
   }
+  return mail ? original ?? canonical : undefined;
+}
+
+function postingMembership(tx: TransactionReader, conversationId: string, to?: RoleAddress, origin?: Message<'wire'>) {
+  const stored = tx.readRow(membershipRef(conversationId));
+  const current = stored && { version: stored.version, value: stored.value as ConversationMembership };
+  if (origin && current?.value.kind && to && !current.value.members.some(member => memberKey(member) === memberKey(asMember(to)))) {
+    const historical = tx.readRow(membershipVersionRef(conversationId, origin.memberVersion))?.value as MembershipSnapshot | undefined;
+    if (historical?.kind) return { version: historical.memberVersion, value: historical };
+  }
+  return current;
 }
 
 function post(tx: TransactionReader, commandId: string, caller: SessionCaller, sender: MessageAuthor, role: RoleAddress, recipient: MessageAuthor,
   params: Pick<Message<'wire'>, 'messageId' | 'conversationId' | 'body' | 'causeKind' | 'causeId'>,
   scope: ExecutionScope, directory: ReturnType<typeof workDirectory>, occurredAtMs: number,
-  replyTo?: RecordSourceRef) {
-  const stored = tx.readRow(membershipRef(params.conversationId));
-  const membership = stored && { version: stored.version, value: stored.value as ConversationMembership };
+  replyTo?: RecordSourceRef, origin?: Message<'wire'>) {
   const to = asRole(recipient);
+  const membership = postingMembership(tx, params.conversationId, to, origin);
   const recipients = to ? [to] : [];
   const { workspace, roots } = directory;
   const sent = sendMessage({ protocolMajor: 1, method: 'conversation.send', commandId, target: tx.company,
@@ -115,17 +141,17 @@ function itemDecision(tx: TransactionReader, request: Open | Reply, item: InboxI
 
 function open(tx: TransactionReader, request: Open, caller: SessionCaller, actor: MessageAuthor, services: InboxServices) {
   const { target, params, commandId } = request;
-  const { recipient, conversationId, messageId, body, causeKind, causeId, recordId } = params;
+  const { recipient, conversationId, messageId, body, causeKind, causeId } = params;
   if (!hasRole(tx, target)) fail('INVALID_ARGUMENT', 'target.roleId');
   if (actor.kind === 'role' && memberKey(actor) !== memberKey(asMember(target))) fail('ACCESS_DENIED', 'target.roleId');
   const to = asRole(recipient);
   if (!sameCompany(tx.company, recipient) || (to ? !hasRole(tx, to) : recipient.kind !== 'owner') ||
-      ((request.method === 'inbox.requestMaterial' || ('requestKind' in params && params.requestKind === 'decision')) && to)) {
+      ('requestKind' in params && params.requestKind === 'decision' && to)) {
     fail('INVALID_ARGUMENT', 'params.recipient');
   }
   const chat = tx.readRow(membershipRef(conversationId))?.value as ConversationMembership | undefined;
   if (chat?.kind && !chat.members.some(member => memberKey(member) === memberKey(actor))) fail('ACCESS_DENIED', 'params.conversationId');
-  checkPublication(tx, params, services);
+  const replyTo = checkPublication(tx, params, services);
   const session = actor.kind === 'role' ? caller.session : undefined;
   const scope = workScope(tx, session ?? {}, target);
   const directory = workDirectory(tx, scope, target);
@@ -133,8 +159,7 @@ function open(tx: TransactionReader, request: Open, caller: SessionCaller, actor
   if (tx.readRow(inboxItemRef(item.itemId))) fail('WRITE_CONFLICT', 'params.itemId');
   const mail = post(tx, commandId, caller, actor, target, recipient, {
     conversationId, messageId, body, ...(causeKind !== undefined && { causeKind }), ...(causeId !== undefined && { causeId }),
-  }, scope, directory, (services.now ?? Date.now)(), recordId !== undefined ? originalRef(tx, recordId) :
-    causeKind === 'message' && causeId !== undefined ? sourceRef(tx, causeId) : undefined);
+  }, scope, directory, (services.now ?? Date.now)(), replyTo);
   return itemDecision(tx, request, item, item.version, 'opened', recipient, mail, record(tx, item).rows);
 }
 
@@ -148,14 +173,16 @@ function reply(tx: TransactionReader, request: Reply, caller: SessionCaller, vie
       !services.canReadSource(tx, viewer, sourceRef(tx, item.sourceId))) fail('ACCESS_DENIED', 'params.itemId');
   if (!isQuestion(item)) fail('INVALID_ARGUMENT', 'params.itemId');
   if (item.status !== 'open') fail('WRITE_CONFLICT', 'params.itemId');
-  const original = tx.readRow({ domain: 'conversations.message', id: item.origin.messageId })?.value as Message<'wire'> | undefined;
+  const original = mailById(tx, item.origin.messageId);
   if (original?.conversationId !== item.conversationId) fail('INVALID_ARGUMENT', 'params.itemId');
+  if (params.causeKind !== 'message') fail('INVALID_ARGUMENT', 'params.causeKind');
 
   const actor = viewer.author;
   const from = asMember(item.sourceRole);
   let to: MessageAuthor;
   let conversationId = item.conversationId;
   let authorRole = asRole(actor) ?? item.sourceRole;
+  let causeId = original.messageId;
   let response: Pick<ItemResponse, 'kind' | 'body' | 'invitee' | 'option'>;
   if (request.method === 'inbox.withdraw') {
     if (memberKey(actor) !== memberKey(original.sender)) fail('ACCESS_DENIED', 'params.itemId');
@@ -174,9 +201,13 @@ function reply(tx: TransactionReader, request: Reply, caller: SessionCaller, vie
         response = { kind: 'forward', invitee: reply.invitee, ...(reply.body !== undefined && { body: reply.body }) };
         break;
       case 'opinion': {
-        const invitation = item.responses?.find(response => response.kind === 'forward' && response.invitee &&
+        const invitations = (item.responses ?? []).filter(response => response.kind === 'forward' && response.invitee &&
           memberKey(asMember(response.invitee)) === memberKey(actor));
-        if (!invitation) fail('ACCESS_DENIED', 'params.kind');
+        if (!invitations.length) fail('ACCESS_DENIED', 'params.kind');
+        const invitation = reply.causeId === original.messageId ? invitations[0] :
+          invitations.find(response => response.mail.messageId === reply.causeId);
+        if (!invitation) fail('INVALID_ARGUMENT', 'params.causeId');
+        causeId = reply.causeId;
         to = invitation.author;
         conversationId = invitation.mail.conversationId;
         response = { kind: 'opinion', body: reply.body };
@@ -184,7 +215,7 @@ function reply(tx: TransactionReader, request: Reply, caller: SessionCaller, vie
       }
       case 'answer':
       case 'decision':
-        if (reply.kind === 'decision' ? !isTrustedOwner(viewer) || !ownerRecipient || item.kind !== 'decision'
+        if (reply.kind === 'decision' ? !isTrustedOwner(viewer) || !ownerRecipient
           : item.kind === 'decision' || memberKey(item.recipient) !== memberKey(actor)) fail('ACCESS_DENIED', 'params.kind');
         if (reply.option !== undefined && !item.options?.includes(reply.option)) fail('INVALID_ARGUMENT', 'params.option');
         to = from;
@@ -194,23 +225,21 @@ function reply(tx: TransactionReader, request: Reply, caller: SessionCaller, vie
     }
   }
 
-  checkPublication(tx, params, services);
+  if (params.causeId !== causeId) fail('INVALID_ARGUMENT', 'params.causeId');
+  const replyTo = checkPublication(tx, params, services);
   const consult = response.kind === 'forward' || response.kind === 'opinion';
   const scope = consult ? workScope(tx, {}, authorRole) : workScope(tx, item, item.sourceRole);
   // The original chat's committed directory still belongs to this reply if
   // the company later moves its preferred root.
   const directory = consult || !original.workspace ? workDirectory(tx, scope, authorRole)
     : { workspace: original.workspace, roots: [original.workspace] };
-  const { messageId, causeKind, causeId, recordId } = params;
-  const question = sourceRef(tx, item.origin.messageId);
-  const causeRecord = recordId === undefined ? undefined : originalRef(tx, recordId);
+  const { messageId, causeKind, recordId } = params;
   const notice = response.kind === 'forward' ? `请就事项 ${item.itemId} 提供意见。`
     : response.kind === 'withdraw' ? `已撤回事项 ${item.itemId}。` : undefined;
   const body = [notice, response.option, response.body].filter(part => part !== undefined).join('\n');
-  const replyTo = causeRecord?.sourceId === question.sourceId && isDeepStrictEqual(causeRecord.holder, question.holder) ? causeRecord : question;
   const mail = post(tx, commandId, caller, actor, authorRole, to, {
-    conversationId, messageId, body, causeKind: 'message', causeId: question.sourceId,
-  }, scope, directory, (services.now ?? Date.now)(), replyTo);
+    conversationId, messageId, body, causeKind, causeId,
+  }, scope, directory, (services.now ?? Date.now)(), replyTo, consult ? undefined : original);
   const next = appendResponse(item, {
     ...response, author: actor, mail: { role: asRole(to) ?? authorRole, conversationId, messageId },
     receipt: { commandId, commitSequence: tx.commitSequence }, causeKind, causeId, ...(recordId !== undefined && { recordId }),
@@ -250,24 +279,35 @@ export function inboxHandlers(services: InboxServices) {
     'inbox.requestMaterial': ask,
     'inbox.reply': respond,
     'inbox.withdraw': respond,
-    'notifications.configure': handler((tx, wire, _caller, { author }) => {
+    'notifications.configure': handler((tx, wire) => {
       const { params } = wire as CollaborationRequest<'notifications.configure'>;
-      const { result, rows } = configureNotifications(tx, author, params);
+      const { result, rows } = configureNotifications(tx, params);
       return { status: 'applied', result, changes: { rows } };
     }),
   };
 }
 
+export const inboxReadDomains = ['owner-inbox.item', 'memory.original', 'notifications.settings'] as const;
+
 // The chat and inbox use the same projection over the same committed item rows.
 export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], viewer: ConversationViewer, canRead: CanReadSource) {
   if (!sameCompany(tx.company, viewer.author)) fail('ACCESS_DENIED', 'target');
+  function readableRecordId(recordId: string | undefined) {
+    const source = recordId === undefined ? undefined : originalRef(tx, recordId);
+    return source && canRead(viewer, source) ? source.recordId : undefined;
+  }
   function visible(item: InboxItem<'wire'>): InboxItem<'wire'> | undefined {
     if (!sameCompany(tx.company, item.sourceRole) ||
         (item.visibility === 'owner' && !isTrustedOwner(viewer)) || !canRead(viewer, sourceRef(tx, item.sourceId))) return;
     const { recordId, responses, ...rest } = item;
+    const itemRecord = readableRecordId(recordId);
     return {
-      ...rest, ...(recordId !== undefined && readableReference(tx, viewer, { recordId }, canRead) && { recordId }),
-      ...(responses && { responses: responses.filter(response => readableReference(tx, viewer, response, canRead)) }),
+      ...rest, ...(itemRecord !== undefined && { recordId: itemRecord }),
+      ...(responses && { responses: responses.flatMap(({ recordId, ...response }) => {
+        if (!canRead(viewer, sourceRef(tx, response.mail.messageId)) || !canRead(viewer, sourceRef(tx, response.causeId))) return [];
+        const visibleRecord = readableRecordId(recordId);
+        return { ...response, ...(visibleRecord !== undefined && { recordId: visibleRecord }) };
+      }) }),
     };
   }
   const read = (itemId: string) => {
@@ -287,11 +327,11 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], vi
       return list().filter(item => item.conversationId === conversationId ||
         item.responses?.some(response => response.mail.conversationId === conversationId));
     },
-    notificationStatus: () => notificationStatus(tx, viewer.author),
+    notificationStatus: () => notificationStatus(tx),
     notification(intent: NotificationIntent) {
       if (memberKey(intent.target) !== memberKey(viewer.author)) return;
       const item = read(intent.itemId);
-      const { settings } = notificationStatus(tx, viewer.author);
+      const { settings } = notificationStatus(tx);
       if (item && (settings.enabled || settings.sound)) return { intent, item, settings };
     },
   };

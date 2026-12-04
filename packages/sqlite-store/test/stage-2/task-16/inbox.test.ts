@@ -5,14 +5,17 @@ import { expect, it } from 'vitest';
 import type { MessageAuthor, Receipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { NotificationIntent } from '@rawdesk/contracts/collaboration';
 import { getValidator } from '@rawdesk/contracts/collaboration/validate';
+import type { OriginalRecord } from '@rawdesk/contracts/original';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { inboxHandlers, inboxViews } from '@rawdesk/command-runtime/inbox-commands';
+import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
+import { inboxHandlers, inboxReadDomains, inboxViews } from '@rawdesk/command-runtime/inbox-commands';
 import type { AuthenticatedCaller, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkSessionWrite, issueSessionToken, sessionCaller, sessionDigest, tokenRef } from '@rawdesk/command-runtime/session-caller';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { canReadMailSource, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
+import { canReadMailSource, readBlindReply, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
+import { startCompanyReader } from '@rawdesk/sqlite-store/read-worker';
 import { companyTransactions } from '@rawdesk/sqlite-store/writer';
 
 const company = { deviceId: 'mac', instanceId: 'test', companyId: 'studio' };
@@ -42,29 +45,30 @@ function change(domain: string, id: string, value: Record<string, unknown>) {
   return { ref: { domain, id }, expectedVersion: 0, next: { version: 1, value } };
 }
 
-function withInbox(run: (fixture: ReturnType<typeof setup>) => void) {
+async function withInbox(run: (fixture: ReturnType<typeof setup>) => void | Promise<void>) {
   const directory = mkdtempSync(join(tmpdir(), 'rawdesk-inbox-'));
   let db: ReturnType<typeof openCompanyDatabase> | undefined;
   try {
-    db = openCompanyDatabase({ path: join(directory, 'company.sqlite'), company });
-    run(setup(db));
+    const path = join(directory, 'company.sqlite');
+    db = openCompanyDatabase({ path, company });
+    await run(setup(db, path));
   } finally {
     db?.close();
     rmSync(directory, { recursive: true, force: true });
   }
 }
 
-function setup(db: ReturnType<typeof openCompanyDatabase>) {
+function setup(db: ReturnType<typeof openCompanyDatabase>, path: string) {
   const writer = companyTransactions(db, company, checkSessionWrite);
   const caller = (actor: MessageAuthor, trustedOwner = false): AuthenticatedCaller => ({
     source: company, principal: actor.kind === 'owner' ? 'owner' : 'role', subjectId: actor.subjectId,
     sourceGeneration: trustedOwner ? 2 : 1,
   });
-  const handlers = inboxHandlers({
-    trustedOwner: caller => caller.principal === 'owner' && caller.sourceGeneration === 2,
-    canReadSource: (_tx, viewer, source) => canReadMailSource(db, viewer, source),
-    now: () => 42,
-  });
+  const trustedOwner = (caller: AuthenticatedCaller) => caller.principal === 'owner' && caller.sourceGeneration === 2;
+  const handlers = {
+    ...inboxHandlers({ trustedOwner, canReadSource: (_tx, viewer, source) => canReadMailSource(db, viewer, source), now: () => 42 }),
+    ...groupHandlers({ trustedOwner, readBlindReply: (viewer, conversationId, replyId) => readBlindReply(db, viewer, conversationId, replyId) }),
+  };
   function command<M extends keyof typeof handlers>(method: M, cmd: WireCommandEnvelope, actor: MessageAuthor, trusted = false,
     auth?: AuthenticatedCaller) {
     expect(cmd.method).toBe(method);
@@ -90,20 +94,30 @@ function setup(db: ReturnType<typeof openCompanyDatabase>) {
       .map(row => ({ id: String(row.id), version: Number(row.version), commitSequence: Number(row.commit_sequence),
         value: JSON.parse(String(row.value_json)) as Record<string, unknown> }));
   }
-  function views<T>(actor: MessageAuthor, read: (views: ReturnType<typeof inboxViews>) => T, trustedOwner = false): T {
-    return tx(tx => read(inboxViews(tx, stored('owner-inbox.item').map(row => row.value as InboxItem<'wire'>),
-      { author: actor, trustedOwner }, (viewer, source) => canReadMailSource(db, viewer, source))));
+  function views<T>(actor: MessageAuthor, read: (views: ReturnType<typeof inboxViews>) => T, trustedOwner = false,
+    omitOriginals = false): T {
+    return tx(tx => {
+      const domains = new Map(inboxReadDomains.map(domain => [domain, stored(domain)]));
+      if (omitOriginals) domains.delete('memory.original');
+      return read(inboxViews({ company, readRow: ({ domain, id }) => {
+        const row = domains.get(domain as typeof inboxReadDomains[number])?.find(row => row.id === id);
+        return row && { value: row.value, version: row.version };
+      } }, (domains.get('owner-inbox.item') ?? []).map(row => row.value as InboxItem<'wire'>),
+      { author: actor, trustedOwner }, (viewer, source) => canReadMailSource(db, viewer, source)));
+    });
   }
   const events = () => db.prepare('SELECT event_json FROM events ORDER BY commit_sequence, event_id').all()
     .map(row => JSON.parse(String(row.event_json)));
-  return { command, tx, stored, views, events, db };
+  return { command, tx, stored, views, events, db, path };
 }
 
-it('answers a material request in the original chat with one mail, one wake and one receipt', () => withInbox(({ command, stored, views, db }) => {
+it('answers a material request in the original chat with one mail, one wake and one receipt', () => withInbox(async ({ command, stored, views, db, path }) => {
   const configure = (actor: MessageAuthor) => command('notifications.configure',
     wire('notifications.configure', 'notify-' + actor.subjectId, { enabled: false, sound: true }), actor);
-  configure(boss);
-  configure(editorAuthor);
+  const configured = result(configure(editorAuthor));
+  expect(views(boss, read => read.notificationStatus())).toEqual(configured);
+  expect(result(configure(boss))).toEqual(configured);
+  expect(stored('notifications.settings')).toMatchObject([{ id: company.companyId, version: 1 }]);
   const materials = [{ content: '封面原图', reason: '需要核对裁切' }, { content: '印刷规格', reason: '需要算出血' }];
   const ask = wire('inbox.requestMaterial', 'ask', {
     itemId: 'materials', conversationId: chat, messageId: 'need', body: '还缺两样材料', materials, recipient: boss,
@@ -148,18 +162,28 @@ it('answers a material request in the original chat with one mail, one wake and 
   const mailbox = readGroupMailbox(db, { author: editorAuthor }, { conversationId: chat, role: editor, afterSequence: 0 });
   expect(mailbox.messages.map(({ messageId, conversationId }) => [messageId, conversationId]))
     .toEqual([['need', chat], ['supplied', chat]]);
+  const legacyReader = startCompanyReader({ path, company });
+  try {
+    const snapshot = await legacyReader.request({ mailbox: { roleId: editor.roleId, conversationId: chat, after: 0 } });
+    expect(snapshot.rows.filter(row => row.ref.domain === 'conversations.message').map(row => row.row.value.messageId))
+      .toEqual(['need', 'supplied']);
+  } finally {
+    await legacyReader.close();
+  }
   expect(stored('owner.decision')).toEqual([]);
   expect(stored('owner.audit')).toEqual([]);
   expect(views(boss, read => read.notificationStatus())).toEqual({ version: 1, settings: { enabled: false, sound: true } });
 }));
 
-it('keeps an invited opinion on the same item and accepts the final decision from the trusted owner', () =>
+it.each(['decision', 'question', 'material'] as const)('keeps an invited opinion on the same %s and accepts the final decision from the trusted owner', kind =>
   withInbox(({ command, stored, events, views, tx }) => {
     const itemId = 'proof';
     const origin = { itemId, causeKind: 'message', causeId: 'report' };
-    const ask = wire('inbox.ask', 'open', { itemId, conversationId: chat, messageId: 'report', recipient: boss,
-      body: '样稿已校对', options: ['采用 A', '采用 B'], requestKind: 'decision' }, editor);
-    expect(result(command('inbox.ask', ask, editorAuthor))).toMatchObject({ kind: 'decision' });
+    const method = kind === 'material' ? 'inbox.requestMaterial' : 'inbox.ask';
+    const ask = wire(method, 'open', { itemId, conversationId: chat, messageId: 'report', recipient: boss,
+      body: '样稿已校对', options: ['采用 A', '采用 B'], ...(kind === 'decision' && { requestKind: 'decision' }),
+      ...(kind === 'material' && { materials: [{ content: '封面源文件', reason: '核对印刷稿' }] }) }, editor);
+    expect(result(command(method, ask, editorAuthor))).toMatchObject({ kind });
     const forward = wire('inbox.reply', 'invite', { ...origin, kind: 'forward', messageId: 'invitation', invitee: reviewer,
       body: '请看看 B 的字距' }, company, 1);
     const invitation = command('inbox.reply', forward, boss, true);
@@ -172,19 +196,23 @@ it('keeps an invited opinion on the same item and accepts the final decision fro
       tx.apply(token.changes);
       return sessionCaller(tx.readRow(tokenRef(sessionDigest(token.secret)))!.value as SessionToken<'wire'>);
     });
-    const opinion = wire('inbox.reply', 'opinion', { ...origin, kind: 'opinion', messageId: 'opinion', body: 'B 更清楚' }, company, 2);
+    const opinion = wire('inbox.reply', 'opinion', { ...origin, causeId: 'invitation', kind: 'opinion', messageId: 'opinion', body: 'B 更清楚' }, company, 2);
     expect(command('inbox.reply', opinion, leadAuthor)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
     const opinionReceipt = command('inbox.reply', opinion, reviewerAuthor, false, invitee);
     expect(command('inbox.reply', opinion, reviewerAuthor, false, invitee)).toEqual(opinionReceipt);
     expect(result(opinionReceipt)).toMatchObject({ itemId, version: 3, status: 'open',
-      responses: [{ kind: 'forward' }, { kind: 'opinion', body: 'B 更清楚', author: reviewerAuthor }] });
+      responses: [{ kind: 'forward' }, { kind: 'opinion', causeId: 'invitation', body: 'B 更清楚', author: reviewerAuthor }] });
+    expect(stored('conversations.message').find(row => row.id === 'opinion')?.value).toMatchObject({ causeId: 'invitation' });
+    expect(stored('execution.mailContext').find(row => row.id === 'opinion')?.value).toMatchObject({ replyTo: { sourceId: 'invitation' } });
     expect(views(boss, read => read.inConversation(chat))).toEqual([result(opinionReceipt)]);
     expect(views(reviewerAuthor, read => read.inConversation('owner/reviewer'))).toEqual([result(opinionReceipt)]);
     const decide = wire('inbox.reply', 'decide', { ...origin, kind: 'decision', messageId: 'chosen', option: '采用 B', body: '可以印刷' }, company, 3);
     expect(command('inbox.reply', decide, reviewerAuthor, false, invitee)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
     expect(command('inbox.reply', decide, boss)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
-    expect(command('inbox.reply', { ...decide, params: { ...decide.params, kind: 'answer' } }, boss, true))
-      .toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+    if (kind === 'decision') {
+      expect(command('inbox.reply', { ...decide, params: { ...decide.params, kind: 'answer' } }, boss, true))
+        .toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+    }
     const final = command('inbox.reply', decide, boss, true);
     expect(command('inbox.reply', decide, boss, true)).toEqual(final);
     expect(result(final)).toMatchObject({ itemId, version: 4, resolution: 'answered' });
@@ -257,4 +285,137 @@ it('delivers a content-free notification intent once and applies the live source
     expect(stored('owner-inbox.item')).toHaveLength(1);
     command('notifications.configure', wire('notifications.configure', 'turn-off', { enabled: false, sound: false }), boss);
     expect(views(boss, read => read.notification(intent), true)).toBeUndefined();
+  }));
+
+function original(sourceId: string, kind: OriginalRecord['kind'] = 'message') {
+  const holder = { deviceId: company.deviceId, instanceId: company.instanceId };
+  const recordId = JSON.stringify([holder.deviceId, holder.instanceId, sourceId]);
+  const value: OriginalRecord = { holder, sourceId, recordId, kind, role: editor, author: editorAuthor,
+    businessId: 'press', commandId: sourceId, occurredAtMs: 42, body: '原文', conversationId: chat };
+  return change('memory.original', recordId, value);
+}
+
+it('checks causal mail and canonical original records before writing a question, reply or withdrawal', () =>
+  withInbox(({ command, tx, stored, views }) => {
+    const ask = (messageId: string, extra: Record<string, unknown> = {}) => command('inbox.ask', wire('inbox.ask', messageId, {
+      itemId: messageId, messageId, recipient: boss, conversationId: chat, body: '请确认', ...extra,
+    }, editor), editorAuthor);
+    expect(ask('missing-cause', { causeKind: 'message', causeId: 'no-mail' }))
+      .toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.causeId' } });
+    result(ask('opening'));
+    const reference = original('opening'), unrelated = original('unrelated');
+    tx(tx => tx.apply({ rows: [reference, unrelated] }));
+    expect(ask('no-cause', { recordId: reference.ref.id })).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.recordId' } });
+    const cause = { causeKind: 'message', causeId: 'opening' };
+    for (const recordId of ['missing-record', unrelated.ref.id]) {
+      expect(ask('bad-record', { ...cause, recordId })).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.recordId' } });
+    }
+    expect(stored('conversations.message')).toHaveLength(1);
+    expect(stored('execution.mailContext')).toHaveLength(1);
+    expect(result(ask('follow-up', { ...cause, recordId: reference.ref.id }))).toMatchObject({ recordId: reference.ref.id });
+    const replyTo = { sourceId: 'opening', recordId: reference.ref.id };
+    expect(stored('execution.mailContext').find(row => row.id === 'follow-up')?.value).toMatchObject({ replyTo });
+
+    const response = { ...cause, kind: 'answer', itemId: 'opening', messageId: 'answer', body: '收到' };
+    const reply = (extra: Record<string, unknown>) => command('inbox.reply', wire('inbox.reply', 'answer', {
+      ...response, ...extra,
+    }, company, 1), boss);
+    expect(reply({ causeKind: 'assignment' })).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.causeKind' } });
+    expect(reply({ causeId: 'follow-up' })).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.causeId' } });
+    expect(reply({ recordId: unrelated.ref.id })).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.recordId' } });
+    const withdrawal = wire('inbox.withdraw', 'withdraw', { itemId: 'opening', messageId: 'withdraw',
+      ...cause, recordId: unrelated.ref.id }, company, 1);
+    expect(command('inbox.withdraw', withdrawal, editorAuthor)).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.recordId' } });
+    expect(views(boss, read => read.read('opening'))).toMatchObject({ status: 'open', version: 1 });
+    expect(stored('conversations.message')).toHaveLength(2);
+    expect(stored('wakeups.mail')).toEqual([]);
+    expect(result(reply({ recordId: reference.ref.id }))).toMatchObject({ status: 'resolved',
+      responses: [{ causeKind: 'message', causeId: 'opening', recordId: reference.ref.id }] });
+    expect(stored('conversations.message').find(row => row.id === 'answer')?.value).toMatchObject(cause);
+    expect(stored('execution.mailContext').find(row => row.id === 'answer')?.value).toMatchObject({ replyTo });
+
+    const assignmentId = 'assignment', deliveryId = 'delivery';
+    result(ask('dispatch-mail', { causeKind: 'assignment', causeId: assignmentId }));
+    result(ask('delivery-mail', { causeKind: 'assignment', causeId: assignmentId }));
+    const dispatch = original(assignmentId, 'assignment'), delivery = original(deliveryId, 'delivery');
+    tx(tx => tx.apply({ rows: [
+      change('assignments.assignment', assignmentId, { assignmentId, businessId: 'press', dispatchCommandId: 'dispatch-mail',
+        workspace, origin: { role: editor, conversationId: chat, messageId: 'dispatch-mail' } }),
+      change('assignments.delivery', deliveryId, { assignmentId, deliveryId, commandId: 'delivery-mail',
+        mail: { role: editor, conversationId: chat, messageId: 'delivery-mail' }, artifacts: [] }),
+      dispatch, delivery,
+    ] }));
+    for (const [causeId, record] of [['dispatch-mail', dispatch], ['delivery-mail', delivery]] as const) {
+      expect(result(ask('reply-to-' + causeId, { causeKind: 'message', causeId, recordId: record.ref.id })))
+        .toMatchObject({ recordId: record.ref.id });
+      expect(stored('execution.mailContext').find(row => row.id === 'reply-to-' + causeId)?.value)
+        .toMatchObject({ replyTo: { recordId: record.ref.id, sourceId: record.next.value.sourceId } });
+    }
+  }));
+
+it('filters a blind response in each view and retains the reply when only the original record is missing', () =>
+  withInbox(({ command, tx, stored, views }) => {
+    result(command('notifications.configure', wire('notifications.configure', 'on', { enabled: true, sound: false }), leadAuthor));
+    const itemId = 'shared';
+    result(command('inbox.ask', wire('inbox.ask', 'question', {
+      itemId, conversationId: chat, messageId: 'question', recipient: boss, body: '公开问题',
+    }, editor), editorAuthor));
+    const cause = original('question');
+    tx(tx => tx.apply({ rows: [cause] }));
+    const answer = { itemId, messageId: 'reply', causeKind: 'message', causeId: 'question',
+      recordId: cause.ref.id, kind: 'answer', body: '需要按来源读权过滤的回复' };
+    result(command('inbox.reply', wire('inbox.reply', 'answer', answer, company, 1), boss));
+    expect(views(reviewerAuthor, read => read.read(itemId))?.responses?.[0]).toMatchObject({ recordId: cause.ref.id });
+    const incomplete = views(reviewerAuthor, read => read.read(itemId), false, true);
+    expect(incomplete).toMatchObject({ status: 'resolved', responses: [{ body: answer.body, causeId: 'question' }] });
+    expect(incomplete?.responses?.[0]).not.toHaveProperty('recordId');
+
+    tx(tx => tx.apply({ rows: [change('conversations.blindReply', 'blind-response', {
+      conversationId: 'blind', replyId: 'private-answer', memberVersion: 1, author: editorAuthor,
+      collector: leadAuthor, body: '盲评正文', sourceRefs: [{ holder: company, sourceId: 'reply' }],
+      receipt: { commandId: 'blind-response', commitSequence: tx.commitSequence },
+    })] }));
+    const intent = stored('notifications.intent').find(row => row.value.itemVersion === 1)!.value as NotificationIntent;
+    const filtered = { itemId, status: 'resolved', responses: [] };
+    expect(views(boss, read => read.read(itemId))).toMatchObject(filtered);
+    expect(views(boss, read => read.list())).toMatchObject([filtered]);
+    expect(views(boss, read => read.inConversation(chat))).toMatchObject([filtered]);
+    expect(views(boss, read => read.notification(intent))?.item).toMatchObject(filtered);
+    expect(views(boss, read => read.notification(intent), true)?.item.responses?.[0]).toMatchObject({ body: answer.body });
+    expect(views(leadAuthor, read => read.read(itemId))?.responses?.[0]).toMatchObject({ body: answer.body });
+  }));
+
+it('sends a material checklist to the selected role and settles pending items after explicit group members are removed', () =>
+  withInbox(({ command, stored, views }) => {
+    const conversationId = 'press-group';
+    result(command('conversation.open', wire('conversation.open', 'group', {
+      conversationId, members: [editorAuthor, leadAuthor, reviewerAuthor, boss],
+    }), boss, true));
+    const materials = [{ content: '校样', reason: '核对版式' }];
+    const send = (itemId: string) => command('inbox.requestMaterial', wire('inbox.requestMaterial', itemId, {
+      itemId, conversationId, messageId: itemId, body: '请补材料', recipient: leadAuthor, materials,
+    }, editor), editorAuthor);
+    const opened = result(send('material-to-lead'));
+    expect(opened).toMatchObject({ recipient: leadAuthor, materials, status: 'open' });
+    expect(views(leadAuthor, read => read.read('material-to-lead'))).toEqual(opened);
+    expect(stored('conversations.delivery')).toMatchObject([{ value: { recipient: lead, messageId: 'material-to-lead' } }]);
+    result(send('material-to-withdraw'));
+    result(command('conversation.setMembers', wire('conversation.setMembers', 'remove', {
+      conversationId, members: [reviewerAuthor, boss],
+    }, company, 1), boss, true));
+    const answer = wire('inbox.reply', 'answer-removed', { itemId: 'material-to-lead', kind: 'answer', messageId: 'answer-removed',
+      causeKind: 'message', causeId: 'material-to-lead', body: '校样已补好' }, company, 1);
+    expect(result(command('inbox.reply', answer, leadAuthor))).toMatchObject({ resolution: 'answered',
+      responses: [{ mail: { role: editor, conversationId, messageId: 'answer-removed' } }] });
+    const withdraw = wire('inbox.withdraw', 'withdraw-removed', { itemId: 'material-to-withdraw', messageId: 'withdraw-removed',
+      causeKind: 'message', causeId: 'material-to-withdraw', reason: '已有校样' }, company, 1);
+    expect(result(command('inbox.withdraw', withdraw, editorAuthor))).toMatchObject({ resolution: 'withdrawn',
+      responses: [{ mail: { role: lead, conversationId, messageId: 'withdraw-removed' } }] });
+    expect(stored('conversations.membership')).toMatchObject([{ id: conversationId, version: 2,
+      value: { members: [reviewerAuthor, boss] } }]);
+    for (const [messageId, recipient] of [['answer-removed', editor], ['withdraw-removed', lead]] as const) {
+      expect(stored('conversations.message').find(row => row.id === messageId)?.value)
+        .toMatchObject({ conversationId, memberVersion: 1, recipients: [recipient] });
+      expect(stored('wakeups.mail').find(row => row.id === recipient.roleId)?.value).toMatchObject({ messageId });
+    }
   }));

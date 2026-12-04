@@ -3,23 +3,26 @@ import type { NotificationIntent, NotificationSettings, NotificationStatus } fro
 import type { InboxItem } from '@rawdesk/contracts/owner';
 
 type Ref = { domain: string; id: string };
-type Reader = { readRow(ref: Ref): { version: number; value: Record<string, unknown> } | undefined };
+type Reader = {
+  company: { companyId: string };
+  readRow(ref: Ref): { version: number; value: Record<string, unknown> } | undefined;
+};
 
 function targetKey({ deviceId, instanceId, companyId, kind, subjectId }: MessageAuthor) {
   return [deviceId, instanceId, companyId, kind, subjectId];
 }
 
-const settingsRef = (target: MessageAuthor) => ({ domain: 'notifications.settings', id: JSON.stringify(targetKey(target)) });
+const settingsRef = (tx: Reader) => ({ domain: 'notifications.settings', id: tx.company.companyId });
 
-export function notificationStatus(tx: Reader, target: MessageAuthor): NotificationStatus {
-  const row = tx.readRow(settingsRef(target));
+export function notificationStatus(tx: Reader): NotificationStatus {
+  const row = tx.readRow(settingsRef(tx));
   return row ? { settings: row.value as NotificationSettings, version: row.version }
     : { settings: { enabled: false, sound: false }, version: 0 };
 }
 
-export function configureNotifications(tx: Reader, target: MessageAuthor, settings: NotificationSettings) {
-  const ref = settingsRef(target);
-  const previous = notificationStatus(tx, target);
+export function configureNotifications(tx: Reader, settings: NotificationSettings) {
+  const ref = settingsRef(tx);
+  const previous = notificationStatus(tx);
   if (settings.enabled === previous.settings.enabled && settings.sound === previous.settings.sound) {
     return { result: previous, rows: [] };
   }
@@ -28,7 +31,7 @@ export function configureNotifications(tx: Reader, target: MessageAuthor, settin
 }
 
 export function registerNotification(tx: Reader, item: InboxItem<'wire'>, itemVersion: number, target: MessageAuthor) {
-  const { settings } = notificationStatus(tx, target);
+  const { settings } = notificationStatus(tx);
   if (!settings.enabled && !settings.sound) return [];
   const { itemId, conversationId, sourceRole } = item;
   const ref = { domain: 'notifications.intent', id: JSON.stringify([itemId, itemVersion, ...targetKey(target)]) };
