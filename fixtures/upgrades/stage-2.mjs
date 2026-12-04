@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, fork, spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -253,22 +255,32 @@ export function addOfficeWork(directory, sample, initialIdentity, sourceReposito
 // The digest covers original SQLite strings, row versions and commit positions.
 // These domains have no legitimate mutations while the probe only sends mail.
 export function preservedFacts(db, throughSequence) {
-  const domains = ['organization.company', 'organization.business', 'organization.role', 'organization.relation',
-    'occupancy.current', 'occupancy.attempt', 'execution.mailIntent', 'execution.send', 'execution.vendorRound',
-    'conversations.consumePosition', 'conversations.blindReplyRef', 'approvals.action', 'approvals.approval',
-    'approvals.consumption', 'approvals.decision', 'owner.decision', 'budget.reservation', 'budget.permitUse',
-    'budget.consumption', 'budget.ledger', 'budget.usage', 'budget.usageSource', 'budget.posting', 'runtime.updateTicket'];
-  const appendable = ['memory.original', 'conversations.message', 'conversations.delivery'];
-  const rows = db.prepare('SELECT id, version, value_json, commit_sequence FROM current_rows WHERE domain=? AND commit_sequence<=? ORDER BY id');
-  return Object.fromEntries([...domains, ...appendable].map(domain => {
+  function digest(rows) {
     const hash = createHash('sha256');
     let count = 0;
-    for (const row of rows.iterate(domain, appendable.includes(domain) ? throughSequence : Number.MAX_SAFE_INTEGER)) {
+    for (const row of rows) {
       hash.update(JSON.stringify(row) + '\n');
       count++;
     }
-    return [domain, { count, digest: hash.digest('hex') }];
-  }));
+    return { count, digest: hash.digest('hex') };
+  }
+  const domains = ['organization.company', 'organization.business', 'organization.role', 'organization.relation',
+    'occupancy.current', 'occupancy.attempt', 'execution.mailIntent', 'execution.send', 'execution.vendorRound',
+    'conversations.consumePosition', 'conversations.blindReplyRef', 'approvals.action', 'approvals.approval',
+    'approvals.consumption', 'approvals.decision', 'approvals.result', 'approvals.rules', 'owner.decision',
+    'workspaces.worktree', 'assignments.assignment', 'assignments.claim', 'assignments.delivery',
+    'budget.reservation', 'budget.permitUse',
+    'budget.consumption', 'budget.ledger', 'budget.usage', 'budget.usageSource', 'budget.posting', 'runtime.updateTicket'];
+  // Sending probe mail may append delivery evidence and owner inbox items.
+  // Every pre-cut row in these domains must still match its original bytes.
+  const appendable = ['memory.original', 'conversations.message', 'conversations.delivery', 'conversations.roundDelivery', 'owner-inbox.item'];
+  const rows = db.prepare('SELECT id, version, value_json, commit_sequence FROM current_rows WHERE domain=? AND commit_sequence<=? ORDER BY id');
+  const facts = Object.fromEntries([...domains, ...appendable].map(domain =>
+    [domain, digest(rows.iterate(domain, appendable.includes(domain) ? throughSequence : Number.MAX_SAFE_INTEGER))]));
+  const hasBlindReplies = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversations_blind_reply'").get();
+  facts.conversations_blind_reply = digest(hasBlindReplies
+    ? db.prepare('SELECT * FROM conversations_blind_reply ORDER BY conversation_id, reply_id').iterate() : []);
+  return facts;
 }
 
 export function verifyOfficeWork(directory, db, sample) {
@@ -311,6 +323,9 @@ export function verifyOfficeWork(directory, db, sample) {
     assert.equal(readBlindReply(db, { author }, blind.conversationId, blind.replyId)?.body, blind.body);
   }
   assert.equal(readBlindReply(db, { author: blind.other }, blind.conversationId, blind.replyId), undefined);
+  const boss = { ...company, kind: 'owner', subjectId: 'owner' };
+  assert.equal(readBlindReply(db, { author: boss, trustedOwner: true }, blind.conversationId, blind.replyId)?.body, blind.body);
+  assert.equal(readBlindReply(db, { author: boss, trustedOwner: false }, blind.conversationId, blind.replyId), undefined);
   return { watermark, chargedMicros: charged.amount };
 }
 
@@ -494,7 +509,9 @@ async function reconnect({ directory, toolsDirectory, sample, inventory, format 
 }
 
 if (import.meta.main) {
-  if (process.send) {
+  if (process.argv[2] === 'office-proxy') {
+    await serveOfficeProxy(JSON.parse(process.argv[3]));
+  } else if (process.send) {
     const [options] = await once(process, 'message');
     const result = await reconnect(options, async waiting => {
       const resume = once(process, 'message');
@@ -508,39 +525,109 @@ if (import.meta.main) {
   }
 }
 
-// The peer fixture starts a separate vendor child. Both processes stay up
-// across writer restarts; the selected supervisor challenges the same socket
-// and checks the PIDs and start times against a fresh kernel process snapshot.
+async function serveOfficeProxy({ directory, toolsDirectory, controlSocket, tree, round }) {
+  if (!process.connected) return;
+  const { readProcessSnapshot } = engineModules(directory)('@rawdesk/process-platform/darwin/process-identity');
+  const stop = new AbortController();
+  const stopped = once(stop.signal, 'abort');
+  let agent;
+  function shutdown() {
+    agent?.stdin.destroy();
+    agent?.kill();
+    stop.abort();
+  }
+  process.once('SIGTERM', shutdown);
+  process.once('disconnect', shutdown);
+  // EOF on the proxy-owned pipe also releases the vendor after an abrupt proxy exit.
+  agent = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { detached: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  const exited = new Promise(resolve => agent.once('close', resolve));
+  let server;
+  try {
+    await once(agent, 'spawn');
+    const processes = await readProcessSnapshot(toolsDirectory);
+    if (stop.signal.aborted) return;
+    const identity = processes.get(agent.pid);
+    assert.equal(identity?.parentPid, process.pid);
+    if (process.connected) process.send({ agent: identity });
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(process.execPath)) hash.update(chunk);
+    if (stop.signal.aborted) return;
+    const report = { kind: 'tree.identity', tree, activeRound: round, bootId: 'compat-test-boot', positions: [],
+      proxy: processes.get(process.pid), agent: identity, executableDigest: hash.digest('hex'), fileDescriptorLimit: 1024, unconfirmedBytes: 0 };
+    server = createServer(socket => {
+      createInterface({ input: socket }).once('line', line => {
+        const { header, challenge } = JSON.parse(line);
+        socket.end(JSON.stringify({ ...report, challenge, header: { ...header, sender: header.receiver, receiver: header.sender } }) + '\n');
+      });
+    });
+    server.listen(controlSocket);
+    await once(server, 'listening');
+    if (process.connected) process.send({ ready: true });
+    await stopped;
+  } finally {
+    server?.close();
+    shutdown();
+    await exited;
+    process.off('SIGTERM', shutdown);
+    process.off('disconnect', shutdown);
+    if (process.connected) process.disconnect();
+  }
+}
+
+async function ensureAgentExited(agent, toolsDirectory, { readProcessSnapshot, sameProcess }) {
+  async function stillRunning() {
+    const observed = (await readProcessSnapshot(toolsDirectory)).get(agent.pid);
+    return observed && sameProcess(observed, agent);
+  }
+  if (!await stillRunning()) return;
+  try { process.kill(agent.pid, 'SIGTERM'); }
+  catch (error) { if (error.code !== 'ESRCH') throw error; }
+  const deadline = performance.now() + 5_000;
+  while (await stillRunning()) {
+    assert.ok(performance.now() < deadline, 'Simulated vendor did not exit: ' + agent.pid);
+    await delay(20);
+  }
+}
+
+// Both processes survive writer restarts. The supervisor challenges the same
+// socket and matches their original kernel identities on every reconnect.
 export async function withOfficeTree(directory, toolsDirectory, sample, run) {
   const load = engineModules(directory);
   const { challengeTree } = load('../../apps/supervisor/target/src/control.js');
-  const work = mkdtempSync(join(tmpdir(), 'rd36-'));
-  const controlSocket = join(work, 't.sock');
-  const readyFile = join(work, 'ready');
+  const platform = load('@rawdesk/process-platform/darwin/process-identity');
   const { company, round, tree } = sample;
   const execution = owner(company).source;
   const header = { protocolMajor: 1, sender: execution, receiver: execution, engineLaunchId: randomUUID(),
     connectionGeneration: 1, requestId: round.attemptId };
-  const options = { controlSocket, readyFile, tree, round, bootId: 'compat-test-boot',
-    identityTool: join(toolsDirectory, 'bin/process-identity') };
-  const child = spawn(process.execPath, [fileURLToPath(new URL('../../apps/supervisor/test/stage-2/task-22/vendor-proxy.cjs', import.meta.url)),
-    JSON.stringify(options)], { stdio: 'inherit' });
-  const exited = once(child, 'exit');
+  const work = mkdtempSync(join(tmpdir(), 'rd36-'));
+  const controlSocket = join(work, 't.sock');
   try {
-    const deadline = performance.now() + 15_000;
-    while (!existsSync(readyFile)) {
-      assert.ok(child.exitCode === null && child.signalCode === null && performance.now() < deadline, 'Simulated tree failed to register');
-      await delay(20);
+    const options = { directory, toolsDirectory, controlSocket, tree, round };
+    const child = fork(fileURLToPath(import.meta.url), ['office-proxy', JSON.stringify(options)],
+      { execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    const closed = new Promise(resolve => child.once('close', resolve));
+    const ready = Promise.withResolvers();
+    let agent;
+    child.once('error', ready.reject);
+    child.on('message', message => {
+      if (message.agent) agent = message.agent;
+      if (message.ready) ready.resolve();
+    });
+    const timer = setTimeout(() => ready.reject(new Error('Simulated tree failed to register')), 15_000);
+    try {
+      await Promise.race([ready.promise, closed.then(code => { throw new Error('Proxy exited before registration: ' + code); })]);
+      const identity = await challengeTree(controlSocket, { kind: 'tree.challenge', tree, header, challenge: randomUUID() });
+      assert.equal(identity.proxy.pid, child.pid);
+      assert.equal(identity.agent.parentPid, child.pid);
+      assert.deepEqual(identity.agent, agent);
+      const inventory = { controller: execution, execution, controlSocket, tree, bootId: identity.bootId,
+        executableDigest: identity.executableDigest, proxy: identity.proxy, agent };
+      return await run(identity, inventory);
+    } finally {
+      clearTimeout(timer);
+      child.kill();
+      await closed;
+      if (agent) await ensureAgentExited(agent, toolsDirectory, platform);
     }
-    const identity = await challengeTree(controlSocket, { kind: 'tree.challenge', tree, header, challenge: randomUUID() });
-    assert.equal(identity.proxy.pid, child.pid);
-    assert.equal(identity.agent.parentPid, child.pid);
-    const inventory = { controller: execution, execution, controlSocket, tree, bootId: identity.bootId,
-      executableDigest: identity.executableDigest, proxy: identity.proxy, agent: identity.agent };
-    return await run(identity, inventory);
-  } finally {
-    child.kill();
-    await exited;
-    rmSync(work, { recursive: true, force: true });
-  }
+  } finally { rmSync(work, { recursive: true, force: true }); }
 }

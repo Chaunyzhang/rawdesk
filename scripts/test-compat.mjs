@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto';
 import { once } from 'node:events';
-import { createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, constants, copyFileSync, createReadStream, existsSync, lchmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -31,7 +31,7 @@ buildTypeScript(['apps/engine', 'apps/supervisor']);
 const require = createRequire(import.meta.url);
 const engineRequire = createRequire(new URL('../apps/engine/package.json', import.meta.url));
 const updatePorts = await import(pathToFileURL(engineRequire.resolve('@rawdesk/command-runtime/update-ports')));
-const { defaultRollbackWindow, buildManifestFile, runtimeBuildId, engineVersion } = updatePorts;
+const { defaultRollbackWindow, buildManifestFile, runtimeBuildId } = updatePorts;
 const { macOSLayout } = await import('@rawdesk/contracts/base');
 const { getValidator } = await import('@rawdesk/contracts/update/validate');
 const { addFormatSample, verifyFormatSample, verifyReaders } = await import('../fixtures/upgrades/format.mjs');
@@ -71,7 +71,27 @@ async function copyCompany(source, instanceRoot, companyId) {
   return { instanceRoot, path };
 }
 
-async function verifiedHistory(instanceRoot, history) {
+// Keep signed execute bits and verbatim links. Installed directories can be
+// read-only; their disposable copies must allow creation and cleanup of children.
+function copyCandidate(source, destination) {
+  mkdirSync(destination, { recursive: true });
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    const from = join(source, entry.name), to = join(destination, entry.name);
+    if (entry.isDirectory()) copyCandidate(from, to);
+    else if (entry.isSymbolicLink()) {
+      symlinkSync(readlinkSync(from, { encoding: 'buffer' }), to);
+      const mode = lstatSync(from).mode & 0o777;
+      if ((lstatSync(to).mode & 0o111) !== (mode & 0o111)) lchmodSync(to, mode);
+    }
+    else {
+      assert.ok(entry.isFile(), 'Unsupported candidate entry: ' + from);
+      copyFileSync(from, to, constants.COPYFILE_FICLONE);
+    }
+  }
+  chmodSync(destination, (lstatSync(source).mode & 0o777) | 0o200);
+}
+
+async function verifiedBuild(instanceRoot, directory, stagingRoot) {
   const load = engineModules(root);
   const { installedBuildVerifier } = load('../../apps/supervisor/target/src/runtime/launcher.js');
   const { canonicalOwnerJSON } = load('@rawdesk/command-runtime/owner-authorize');
@@ -80,19 +100,31 @@ async function verifiedHistory(instanceRoot, history) {
   const key = createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256',
     x: point.subarray(1, 33).toString('base64url'), y: point.subarray(33).toString('base64url') } });
   const sha256 = data => createHash('sha256').update(data).digest('hex');
-  const retained = [];
-  for (const directory of history) {
-    const signed = JSON.parse(readFileSync(join(directory, buildManifestFile), 'utf8'));
-    assert.ok(getValidator('#/definitions/SignedBuild')(signed), 'Invalid retained build manifest in ' + directory);
-    assert.equal(runtimeBuildId(signed.manifest.build), basename(directory));
-    const bytes = Buffer.from(canonicalOwnerJSON(signed.manifest));
-    assert.equal(signed.proof.publicKeyRef, 'sha256:' + sha256(point));
-    assert.equal(signed.proof.manifestDigest, sha256(bytes));
-    assert.ok(verify('sha256', bytes, key, Buffer.from(signed.proof.signature, 'base64')), 'Invalid retained signature');
-    await installedBuildVerifier(instanceRoot, async () => signed)(signed.manifest.build);
-    retained.push({ directory, manifest: signed.manifest });
+  const signed = JSON.parse(readFileSync(join(directory, buildManifestFile), 'utf8'));
+  assert.ok(getValidator('#/definitions/SignedBuild')(signed), 'Invalid signed build manifest in ' + directory);
+  const bytes = Buffer.from(canonicalOwnerJSON(signed.manifest));
+  assert.equal(signed.proof.publicKeyRef, 'sha256:' + sha256(point));
+  assert.equal(signed.proof.manifestDigest, sha256(bytes));
+  assert.ok(verify('sha256', bytes, key, Buffer.from(signed.proof.signature, 'base64')), 'Invalid build signature');
+  const { build } = signed.manifest;
+  const relative = macOSLayout.versionDirectory(build.buildId, build.artifactDigest);
+  let layoutRoot = stagingRoot ? dirname(dirname(directory)) : instanceRoot;
+  if (stagingRoot && directory !== join(layoutRoot, relative)) {
+    // The production verifier hashes a canonical versions/<id> directory. For a
+    // loose signed candidate, verify and then execute the same disposable copy.
+    layoutRoot = stagingRoot;
+    const copy = join(layoutRoot, relative);
+    copyCandidate(directory, copy);
+    assert.deepEqual(JSON.parse(readFileSync(join(copy, buildManifestFile), 'utf8')), signed);
+    directory = copy;
   }
-  return retained;
+  assert.equal(directory, join(layoutRoot, relative), 'Build directory differs from its manifest');
+  await installedBuildVerifier(layoutRoot, async () => signed)(build);
+  if (stagingRoot) {
+    const { engineVersion } = engineModules(directory)('@rawdesk/command-runtime/update-ports');
+    assert.equal(signed.manifest.engineVersion, engineVersion, 'Signed engineVersion differs from the candidate runtime');
+  }
+  return { directory, manifest: signed.manifest };
 }
 
 // Restart using the actual packaged Node, its engine's epoch-guarded writer
@@ -183,14 +215,14 @@ async function checkOffice(temp, instance, candidate, candidateManifest, retaine
   });
 }
 
-async function checkBuilds(temp, instanceRoot, history) {
+async function checkBuilds(temp, instanceRoot, history, candidateDirectory, signedManifest) {
   assert.ok(values['database-copy'], 'An upgrade requires --database-copy');
-  const candidateDirectory = values.candidate && realpathSync(values.candidate);
-  assert.ok(!history.includes(candidateDirectory), 'Candidate and retained builds must be distinct');
   const candidate = candidateDirectory ? installed(candidateDirectory) : {
     directory: root, node: process.execPath, entry: join(root, 'apps/engine/target/src/main.js'), presets: join(root, 'presets'),
   };
-  const retained = await verifiedHistory(instanceRoot, history);
+  const { engineVersion } = engineModules(candidate.directory)('@rawdesk/command-runtime/update-ports');
+  const retained = [];
+  for (const directory of history) retained.push(await verifiedBuild(instanceRoot, directory));
   const installedBuild = retained[0].manifest.build;
   const active = retained[0].manifest;
   assert.equal(active.sourceRepository, active.sourceRepository.toLowerCase());
@@ -198,10 +230,8 @@ async function checkBuilds(temp, instanceRoot, history) {
   // fixture writer identity distinct from the installed versions.
   const artifactDigest = createHash('sha256').update(readFileSync(join(candidate.directory, 'apps/engine/target/src/main.js')))
     .update(readFileSync(join(candidate.directory, 'apps/engine/target/src/execution/dispatch.js'))).digest('hex');
-  const candidateManifest = candidateDirectory && existsSync(join(candidateDirectory, buildManifestFile))
-    ? JSON.parse(readFileSync(join(candidateDirectory, buildManifestFile), 'utf8')).manifest :
-    { build: { buildId: artifactDigest, artifactDigest }, sourceCommit: artifactDigest,
-      sourceTree: artifactDigest, platform: process.platform, arch: process.arch, engineVersion, sourceRepository: active.sourceRepository };
+  const candidateManifest = signedManifest ?? { build: { buildId: artifactDigest, artifactDigest }, sourceCommit: artifactDigest,
+    sourceTree: artifactDigest, platform: process.platform, arch: process.arch, engineVersion, sourceRepository: active.sourceRepository };
   assert.equal(candidateManifest.sourceRepository, active.sourceRepository);
   const databaseCopy = realpathSync(resolve(values['database-copy']));
   const before = new DatabaseSync(databaseCopy, { readOnly: true });
@@ -288,7 +318,12 @@ try {
   } else {
     const instance = realpathSync(values['instance-root']);
     const history = retainedBuilds(instance, values.retained ?? [], Number(values.window ?? defaultRollbackWindow), values['first-install']);
-    const result = history.length ? await checkBuilds(temp, instance, history) : { checked: [] };
+    const candidateDirectory = values.candidate && realpathSync(values.candidate);
+    assert.ok(!history.includes(candidateDirectory), 'Candidate and retained builds must be distinct');
+    const signed = candidateDirectory && lstatSync(join(candidateDirectory, buildManifestFile), { throwIfNoEntry: false })
+      ? await verifiedBuild(instance, candidateDirectory, join(temp, 'signed-candidate')) : undefined;
+    const result = history.length
+      ? await checkBuilds(temp, instance, history, signed?.directory ?? candidateDirectory, signed?.manifest) : { checked: [] };
     console.log(JSON.stringify({ check: 'retained-builds', ...result }));
   }
 } finally {
