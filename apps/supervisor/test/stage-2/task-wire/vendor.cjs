@@ -3,6 +3,7 @@ const { randomUUID } = require('node:crypto');
 const { appendFileSync, existsSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 let thread = randomUUID();
+const grants = () => [process.env.SOURCE_ALLOWED === 'fixture-allowed', process.env.SOURCE_DENIED !== undefined];
 const codex = process.argv[2] === 'app-server';
 const send = frame => process.stdout.write(JSON.stringify(codex ? frame : { jsonrpc: '2.0', ...frame }) + '\n');
 const log = (name, value) => appendFileSync(join(process.cwd(), name), JSON.stringify(value) + '\n');
@@ -68,14 +69,17 @@ createInterface({ input: process.stdin }).on('line', line => {
     const original = JSON.parse(readFileSync(join(process.cwd(), 'old-effect'), 'utf8'));
     let oldAlive = true;
     try { process.kill(original.pid, 0); } catch (error) { if (error.code === 'ESRCH') oldAlive = false; else throw error; }
-    log('resume-ownership', { oldAlive, old: original.pid, current: process.pid, thread });
+    log('resume-ownership', { oldAlive, old: original.pid, current: process.pid, thread, grants: grants(), prompt: params.baseInstructions });
   }
   if (method === 'thread/start' || method === 'thread/resume') return response({ thread: { id: thread, path: join(process.cwd(), thread), cliVersion: 'fake-codex' }, model: params.model, cwd: params.cwd });
   if (method === 'session/resume' || method === 'session/load') {
+    if (existsSync(join(process.cwd(), 'missing-native'))) return send({ jsonrpc: '2.0', id, error: {
+      code: -32000, data: { code: 'SESSION_NOT_FOUND', sessionId: params.sessionId } } });
     thread = params.sessionId;
     log('restores', { method, thread, pid: process.pid });
     send({ method: 'session/update', params: { sessionId: thread, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'history' } } } });
   }
+  if (method === 'session/new' && existsSync(join(process.cwd(), 'missing-native'))) log('carry-settings', { params, thread });
   if (['session/new','session/resume','session/load'].includes(method)) return response({ sessionId: thread, models: { currentModelId: 'fixture-model', availableModels: [{ modelId: 'fixture-model' }] } });
   if (method === 'session/cancel' && params.sessionId === 'native-child') {
     log('child-stops', { child: params.sessionId, parent: thread });
@@ -89,7 +93,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (method === 'turn/steer') { steer(params); response({}); return; }
   if (!['turn/start','session/prompt'].includes(method)) return;
   const body = JSON.parse((codex ? params.input : params.prompt)[0].text);
-  appendFileSync(join(process.cwd(), 'vendor-inputs'), JSON.stringify({ body, pid: process.pid, thread,
+  appendFileSync(join(process.cwd(), 'vendor-inputs'), JSON.stringify({ body, pid: process.pid, thread, grants: grants(),
     identity: ['HOME','USER','LOGNAME','TMPDIR'].every(name => !!process.env[name]),
     config: codex ? process.env.CODEX_HOME : process.argv.at(-1) }) + '\n');
   if (codex) {
@@ -171,7 +175,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     else if (body.inputs[0].body === 'agy-exhausted') send({ id, error: { code: 429, message: 'quota exhausted' } });
     else if (body.inputs[0].body === 'provider error') send({ id, error: { code: 400, message: 'Invalid argument at fixture.field' } });
     else if (body.inputs[0].body === 'callbacks') callbacks(undefined, () => response({ stopReason: 'end_turn' }));
-    else if (body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence') interrupt = p => {
+    else if (body.self.roleId === 'leader' && body.inputs[0].messageId !== 'resume-mail' && body.inputs[0].kind !== 'occurrence') interrupt = p => {
       if (p.sessionId !== thread) throw Error('Wrong original ACP session');
       log('interrupts', { thread, status: 'cancelled' });
       response({ stopReason: 'cancelled' });

@@ -245,7 +245,7 @@ export async function wake(deps: {
       const lines = createInterface({ input: socket });
       socket.once('close', () => lines.close());
       socket.write(JSON.stringify({
-        token: process.env.RAWDESK_EXECUTION_LINK, ...(intent.resume && { resume: intent.resume }),
+        token: process.env.RAWDESK_EXECUTION_LINK, ...(intent.resume && { resume: intent.resume }), ...(request.replacesPrepared && { replacesPrepared: request.replacesPrepared }),
         ...(occurrence?.generation && { wakeGeneration: occurrence.generation }), open: frame, challenge, enginePid: process.pid, credentialNames: credentials,
         config: {
           executable: config.executable, configDir: config.configDir, accountRef: config.accountRef,

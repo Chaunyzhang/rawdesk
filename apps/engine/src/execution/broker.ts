@@ -27,10 +27,14 @@ type Holder = ReturnType<typeof createWorktreeHolder> & {
 export async function holder<K extends keyof Holder>(options: Start, method: K, argument: Parameters<Holder[K]>[0]): Promise<Awaited<ReturnType<Holder[K]>>> {
   return broker<Awaited<ReturnType<Holder[K]>>>(options, { holder: { method, argument } });
 }
+export class BrokerNotConnected extends Error {}
+
 export async function broker<T>(options: Start, payload: object, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) throw new BrokerNotConnected('Dispatch was cancelled before connect', { cause: signal.reason });
   const socket = createConnection({ path: join(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock'), signal });
   try {
-    await once(socket, 'connect');
+    try { await once(socket, 'connect'); }
+    catch (cause) { throw new BrokerNotConnected('Dispatch socket did not connect', { cause }); }
     const lines = createInterface({ input: socket });
     const reply = lines[Symbol.asyncIterator]().next();
     socket.write(JSON.stringify({ token: process.env.RAWDESK_EXECUTION_LINK, ...payload }) + '\n');

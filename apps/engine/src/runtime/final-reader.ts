@@ -170,7 +170,8 @@ export function serveFinalReader(options: CompanyDatabase) {
       const id = resource.target.round.attemptId;
       const child = resource.subagentId && row<{ startSourceRef?: string }>('occupancy.subagent', resource.subagentId);
       return (!child || !child.startSourceRef || reader.canReadSourceRef(id, child.startSourceRef)) &&
-        reader.canReadSourceRef(id, resource.sourceRef) && (resource.kind !== 'approval' || reader.canReadRequest(id, resource.requestId));
+        reader.canReadSourceRef(id, resource.sourceRef) && (resource.kind !== 'queuedInput' || reader.mailIsVisible(resource.requestId)) &&
+        (resource.kind !== 'approval' || reader.canReadAction(resource.requestId) && reader.canReadId(resource.requestId) && reader.canReadRequest(id, resource.requestId));
     });
   }
   const readSnapshot = snapshotReader(db);
@@ -244,22 +245,24 @@ export function serveFinalReader(options: CompanyDatabase) {
           } catch (reason) { throw failure(reason, request.commandId); }
         }
         case 'public':
-          if (query.request.method === 'occupancy.status') {
-            const role = query.request.target as RoleAddress, page = snapshot();
-            const ref = currentRef(role);
-            append(page, byKey.get(ref.domain, ref.id));
-            const id = tx.readRow(ref)?.value.attemptId;
-            if (typeof id === 'string') append(page, byKey.get('occupancy.attempt', id));
-            append(page, byKey.get('occupancy.dispatch', role.roleId));
-            const result = occupancyStatus(page, role);
-            const handoff = sessionBoundaryStatus(tx, role);
-            if (handoff && isDeepStrictEqual(handoff.target.round, result.attempt?.binding.round)) {
-              const reader = openRoleActivityRead(db, { company, roleId: role.roleId }, conversationViewer(company, query.caller, query.trustedOwner));
-              result.handoff = { ...handoff, blockers: visibleBlockers(reader, handoff.blockers) };
+          try {
+            if (query.request.method === 'occupancy.status') {
+              const role = query.request.target as RoleAddress, page = snapshot();
+              const ref = currentRef(role);
+              append(page, byKey.get(ref.domain, ref.id));
+              const id = tx.readRow(ref)?.value.attemptId;
+              if (typeof id === 'string') append(page, byKey.get('occupancy.attempt', id));
+              append(page, byKey.get('occupancy.dispatch', role.roleId));
+              const result = occupancyStatus(page, role);
+              const handoff = sessionBoundaryStatus(tx, role);
+              if (handoff && isDeepStrictEqual(handoff.target.round, result.attempt?.binding.round)) {
+                const reader = openRoleActivityRead(db, { company, roleId: role.roleId }, conversationViewer(company, query.caller, query.trustedOwner));
+                result.handoff = { ...handoff, blockers: visibleBlockers(reader, handoff.blockers) };
+              }
+              return result;
             }
-            return result;
-          }
-          try { return readCompanyView(db, tx, query); } catch (reason) { throw failure(reason, query.request.commandId); }
+            return readCompanyView(db, tx, query);
+          } catch (reason) { throw failure(reason, query.request.commandId); }
         case 'roundActivity': return readRoundActivity(db, query.request, query.caller,
           source => canReadEvidence(db, conversationViewer(company, query.caller, query.trustedOwner),
             { ...source, recordId: originalId(source) }));

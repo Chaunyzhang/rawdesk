@@ -1,8 +1,8 @@
 import { once } from 'node:events';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { EngineEndpointRegistration, InstanceAddress } from '@rawdesk/contracts/base';
@@ -23,12 +23,11 @@ type Context = Parameters<Connect>[0];
 type Claim = Parameters<Connect>[1];
 
 async function mcpAddress(directory: string) {
-  const peer = createConnection(join(directory, 'm-engine.sock'));
+  const peer = createConnection(join(directory, 'm-url.sock'));
   try {
     await once(peer, 'connect');
     const lines = createInterface({ input: peer })[Symbol.asyncIterator]();
-    let next = await lines.next();
-    if (/^\d+$/.test(next.value ?? '')) next = await lines.next(); // Guardian generation precedes the URL.
+    const next = await lines.next();
     const url = new URL(next.value!);
     if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !/^\/[A-Za-z0-9_-]+$/.test(url.pathname)) throw Error('Invalid local MCP address');
     return url.href;
@@ -37,10 +36,10 @@ async function mcpAddress(directory: string) {
 
 // The candidate owns a real inventory entry and resumes the native session without a
 // business input. The ordinary admitted open later binds this same peer and tree.
-export async function prepareVersionHost({ root, local, sockets, hosts, allocate, saved, enginePid, ctx, claim, target, registration, environment, version }: {
+export async function prepareVersionHost({ root, local, sockets, hosts, allocate, registerWakeHost, saved, enginePid, ctx, claim, target, registration, environment, systemPrompt, version }: {
   root: string; local: InstanceAddress; sockets: string; hosts: Map<string, Host>; allocate: ReturnType<typeof vendorHosts>;
-  saved: Origin; enginePid: number; ctx: Context; claim: Claim; target: VendorRoundRef; registration: EngineEndpointRegistration;
-  environment: Record<string, string>; version: Origin['version'];
+  registerWakeHost(host: Host): void; saved: Origin; enginePid: number; ctx: Context; claim: Claim; target: VendorRoundRef; registration: EngineEndpointRegistration;
+  systemPrompt?: string; environment: Record<string, string>; version: Origin['version'];
 }): ReturnType<Connect> {
   if (![claim.tree.launchId, saved.open.tree.launchId].every(id => /^[a-f0-9-]{36}$/.test(id))) throw Error('Invalid session launch identity');
   const { tree } = claim, dir = join(sockets, tree.launchId), journal = join(root, 'trees', tree.launchId);
@@ -60,19 +59,30 @@ export async function prepareVersionHost({ root, local, sockets, hosts, allocate
   const header = { ...saved.open.header, engineLaunchId: registration.engineLaunchId, connectionGeneration: 1, requestId: randomUUID() };
   const open = { tree, header, workspace: saved.open.workspace, permit: saved.open.permit };
   const challenge: TreeChallenge = { kind: 'tree.challenge', tree, header: { ...header, requestId: randomUUID() }, challenge: randomUUID() };
-  const config = { ...saved.config, driverVersion: version.driverVersion };
-  const vendor = await allocate(config, ctx.versionRoot, open, challenge, () => false);
-  if (!vendor) return { state: 'failed', reason: 'incompatible', sourceRef: 'noResumeEncoder/' + tree.launchId };
+  const { driverVersion: _priorVersion, ...priorConfig } = saved.config;
+  const legacy = saved.legacySettings ?? (priorConfig.settingsVersion !== undefined && priorConfig.systemPrompt !== undefined &&
+    createHash('sha256').update(JSON.stringify(priorConfig)).digest('hex') === claim.runtime.configurationDigest
+    ? { settingsVersion: priorConfig.settingsVersion, systemPrompt: priorConfig.systemPrompt } : undefined);
+  const config = { ...saved.config, driverVersion: version.driverVersion, ...(systemPrompt !== undefined && { systemPrompt }) };
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const wrapperPath = await installManagedTools(join(journal, 'bin'), [process.execPath, join(ctx.versionRoot, 'bin/cli.js'),
     '--managed-tool', join(dir, 'git.sock')], process.env.PATH);
-  const secret = randomBytes(32).toString('base64url');
-  await writeFile(join(journal, 'boundary-cli'), secret, { flag: 'wx', mode: 0o600 });
+  const secretFile = join(journal, 'boundary-cli');
+  let secret = randomBytes(32).toString('base64url');
+  try { await writeFile(secretFile, secret, { flag: 'wx', mode: 0o600 }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    secret = await readFile(secretFile, 'utf8');
+    if (!/^[A-Za-z0-9_-]{43}$/.test(secret)) throw Error('Incomplete prepared session token');
+  }
   const credentials = { ...environment, RAWDESK_SESSION_TOKEN: secret, RAWDESK_INSTANCE: local.instanceId, RAWDESK_INSTANCE_ROOT: root,
     RAWDESK_ROLE: JSON.stringify(target.round.role), RAWDESK_WORKSPACE: JSON.stringify(saved.open.workspace) };
+  const vendor = await allocate(config, ctx.versionRoot, open, challenge, () => false);
+  if (!vendor) return { state: 'failed', reason: 'incompatible', sourceRef: 'noResumeEncoder/' + tree.launchId };
   const host: Host = { versionRoot: ctx.versionRoot, open, tree, registration, header, child: vendor.peer, vendor, seat: { role: target.round.role,
     occupancyGeneration: target.round.occupancyGeneration }, generation: 0, verified: false, environment: {}, credentialNames: saved.credentialNames,
     boundaryPrepared: true };
+  registerWakeHost(host);
   hosts.set(tree.launchId, host);
   const launch = launchMessages({ local, instanceRoot: root, stopping: () => false });
   const original: OriginalDispatch = { challenge, config, workspace, enginePid, wrapperPath,
@@ -83,6 +93,7 @@ export async function prepareVersionHost({ root, local, sockets, hosts, allocate
     const url = await mcpAddress(dir);
     host.child.send({ id: response.id, result: url });
   }
+  let starting: Promise<unknown> | undefined;
   const forward = async (message: HostMessage) => {
     try {
       if (message.method === 'credentials') { host.child.send({ id: message.id, result: credentials }); return; }
@@ -94,7 +105,9 @@ export async function prepareVersionHost({ root, local, sockets, hosts, allocate
       }
       const binding = { current: host, previous: undefined, original, versionRoot: ctx.versionRoot, dir,
         send(value: object) { void deliver(value).catch(error => host.child.send({ id: message.id, error: String(error) })); } };
-      await launch[message.method]!(binding as HostSession, message);
+      const operation = Promise.resolve(launch[message.method]!(binding as HostSession, message));
+      if (message.method === 'launch') starting = operation;
+      await operation;
     } catch (error) { host.child.send({ id: message.id, error: String(error) }); }
   };
   host.child.on('message', forward);
@@ -102,15 +115,24 @@ export async function prepareVersionHost({ root, local, sockets, hosts, allocate
     type Refusal = Extract<Awaited<ReturnType<Connect>>, { state: 'failed' }>;
     const proof = await hostRequest<Omit<Connected['handshake'], 'loadedProgram'> | Refusal>(host.child, 'prepareResume', 'preparedResume', {
       open, challenge, registration, config, ...workspace, wrapperPath, sockets: dir, checkpoint: join(journal, 'driver.json'),
-      boundary: { checkpoint: join(root, 'trees', saved.open.tree.launchId, 'driver.json'), target, sessionId: claim.sessionId, generation: claim.generation },
+      boundary: { ...(legacy && { legacySettings: legacy }), checkpoint: join(root, 'trees', saved.open.tree.launchId, 'driver.json'), target, sessionId: claim.sessionId, generation: claim.generation },
       positions: claim.positions, ...(claim.vendorSessionId && { resume: { generation: claim.generation, vendorSessionId: claim.vendorSessionId } }),
     });
     if ('state' in proof) return proof;
     const result: Connected = { state: 'connected', handshake: { ...proof, loadedProgram: ctx.executable } };
+    await publishRecord(join(journal, 'session-origin.json'), { ...saved, config, version, open, injectedNames: Object.keys(environment), ...(legacy && { legacySettings: legacy }) });
     await publishRecord(file, result);
-    await publishRecord(join(journal, 'session-origin.json'), { ...saved, config, version, open });
     return result;
   } catch (error) {
+    // Registration precedes spawn. Wait for a launch already handed to the
+    // guardian before deciding that this allocation never created a process.
+    await starting?.catch(() => {});
+    if (!await readLaunch(root, tree.launchId)) {
+      host.closing = true;
+      try { await vendor.release(); }
+      finally { vendor.peer.kill(); hosts.delete(tree.launchId); }
+      return { state: 'failed', reason: 'unavailable', sourceRef: 'candidateBeforeLaunch/' + tree.launchId };
+    }
     return { state: 'unconfirmed', reason: String(error) };
   } finally { host.child.off('message', forward); }
 }

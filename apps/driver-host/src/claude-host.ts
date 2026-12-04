@@ -272,7 +272,7 @@ async function executeFrame(frame: ExecutionFrame) {
     return await hosts.session(frame.session).execute(current, frame);
   } catch (error) {
     // execute persists its claim before calling the encoder. Never requeue a possibly written input.
-    if (frame.intent.kind === 'intervene' && !checkpoint.snapshot().commands?.some(command =>
+    if (!checkpoint.snapshot().commands?.some(command =>
       command.id === id && command.receipt.state !== 'notSent')) return { state: 'notSent', sourceRef: id };
     throw error;
   } finally { executions.delete(id); }

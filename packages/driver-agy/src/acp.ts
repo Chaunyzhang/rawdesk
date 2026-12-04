@@ -133,7 +133,7 @@ export class AgyConnection implements TrustedExecutionPort {
       ] });
     } else if (intent.kind === 'stopSubagent') {
       const childId = intent.child.taskId;
-      if (childId === sessionId || !equal(this.host.childTarget?.(sessionId, childId), target)) return notSent;
+      if (childId === sessionId || !equal(this.host.childSession?.(childId), target)) return notSent;
       this.send({ method: 'session/cancel', params: { sessionId: childId } });
     } else if (intent.kind === 'interrupt') {
       const active = s.active;

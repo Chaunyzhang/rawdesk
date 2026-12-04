@@ -231,8 +231,9 @@ export function observedStopHost(db: DatabaseSync, tx: TransactionReader, childI
   const child = readSubagent(tx, childId);
   if (!child) return;
   const attempt = child.target.round.attemptId;
-  const row = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.report'
-    AND value_json->>'$.fact.kind'='driver.roundOpenedV2' AND value_json->>'$.fact.target.round.attemptId'=? LIMIT 1`).get(attempt);
+  const key = JSON.stringify([attempt]);
+  const row = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.report' AND id>=? AND id<?
+    AND value_json->>'$.fact.kind'='driver.roundOpenedV2' AND value_json->>'$.fact.target.round.attemptId'=? LIMIT 1`).get(key.slice(0,-1) + ',', key, attempt);
   if (!row) return;
   const { fact, header } = JSON.parse(String(row.value_json));
   const opened: D.RoundOpenedV2 = { ...fact, header };

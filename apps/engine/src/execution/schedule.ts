@@ -13,7 +13,7 @@ import { recheckWait } from '@rawdesk/command-runtime/wait-commands';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, resolveAccountConfig } from './account-config.js';
-import { broker } from './broker.js';
+import { broker, BrokerNotConnected } from './broker.js';
 import { waitServices } from './company-commands.js';
 import { executionConfig } from './round-config.js';
 import type { LiveControl } from './round-control.js';
@@ -182,6 +182,10 @@ export function mailSchedule(deps: {
       for (const frame of frames) void broker<SendEvidence>(options, { control: { launchId: frame.session.tree.launchId,
         message: { method: 'execute', frame } } }, lifetime.signal).then(sent => {
           if (active()) change('execution.childPermissionReceipt', tx => recordProviderReply(tx, frame, sent));
+        }, error => {
+          if (active()) change('execution.childPermissionReceipt', tx => recordProviderReply(tx, frame, {
+            state: error instanceof BrokerNotConnected ? 'notSent' : 'possiblySent', sourceRef: frame.header.requestId }));
+          report(error);
         }).catch(report);
     }
     if (earliest !== undefined) childExpiry = setTimeout(schedule, Math.max(0, earliest - now())).unref();

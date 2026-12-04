@@ -69,7 +69,8 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readH
       child.child.taskId === request.child!.taskId && child.child.taskGeneration === request.child!.taskGeneration);
   const visibleResource = ({ subagentId, target, kind, sourceRef, requestId }: HandoffStatus['blockers'][number]) =>
     (!subagentId || !hiddenChildren.has(subagentId)) && reader.canReadSourceRef(target.round.attemptId, sourceRef) &&
-    (kind !== 'approval' || reader.canReadRequest(target.round.attemptId, requestId));
+    (kind !== 'queuedInput' || reader.mailIsVisible(requestId)) &&
+    (kind !== 'approval' || reader.canReadAction(requestId) && reader.canReadId(requestId) && reader.canReadRequest(target.round.attemptId, requestId));
   const blockerMap = new Map(live.map(({ resource }) => [blockerKey(resource), resource]));
   for (const request of originalRequests?.blocking ?? []) {
     if (!request.target || !visibleProvider(request)) continue;
@@ -86,9 +87,9 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readH
   else if (attempt?.state !== 'starting' && attempt?.state !== 'inRound' && attempt?.state !== 'waitingOwner') {
     if (handoff?.state === 'pendingRecovery' || attempt?.state === 'needsReconciliation') state = 'needsReconciliation';
     else if (account?.state === 'loginRequired') state = 'loginRequired';
-    else if (waits.length) state = 'waitingCondition';
     else if (handoff?.state === 'released' && attempt?.state === 'idle' && attempt.terminalSourceId &&
       !blockerMap.size && !originalRequests?.pending) state = 'idleReleased';
+    else if (waits.length) state = 'waitingCondition';
   }
   const access = { canRead: reader.canRead, canFollow: () => true };
   return {

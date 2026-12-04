@@ -1,3 +1,4 @@
+import { boundaryServed } from './round-boundary.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -15,6 +16,7 @@ import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, missingAccountNotice, resolveAccountConfig, type LaunchProfile } from './account-config.js';
 import { accountRecheckRef, ownerRequestedRecheck } from './account-recovery.js';
 import { restoredRound } from './version-schedule.js';
+import { currentBoundaryCredentials } from './boundary-credentials.js';
 import { safeWakeBoundary } from './wait-boundary.js';
 import { prepareRoleSession, settingsFor } from './role-input.js';
 import { executionConfig, budgetFor } from './round-config.js';
@@ -70,11 +72,16 @@ export function prepareRound(deps: {
       ? { ...profile, driverVersion: restored.version.driverVersion } : profile;
     const model = !frozen && account.source === 'explicit' ? account.binding.selection.model ?? config.model : config.model;
     const input = unsent?.roleInput ?? settingsFor(tx, role, selected);
+    const pendingTree = restored && !boundaryServed(db, restored.handoffId) ? restored.session.tree : undefined;
+    const immutableSeat = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
+    const sameBoundary = !!pendingTree && !!immutableSeat && immutableSeat.model === model &&
+      immutableSeat.accountRef === config.accountRef && immutableSeat.accountConfigVersion === config.accountConfigVersion &&
+      immutableSeat.businessId === scope.businessId && isDeepStrictEqual(immutableSeat.execution, options.instance);
     const holder = unsent ? unsent.round : prepareRoleSession(db, tx, role, input, {
       execution: options.instance, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,
       accountWindowIds: config.windows.map(window => window.windowId), model,
       driverVersion: config.driverVersion, grantVersion: 0, ruleVersion: 0,
-    }, { hotReload: false, ...(config.account && !config.officialDefaultModel && { selectedModel: model }) });
+    }, { hotReload: sameBoundary, ...(config.account && !config.officialDefaultModel && { selectedModel: model }) });
     if (!holder) return;
     const round = unsent?.round ?? { role, attemptId: randomUUID(), roundId: randomUUID(),
       sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration };
@@ -91,7 +98,14 @@ export function prepareRound(deps: {
     const previous = idle.get(role.roleId);
     const priorIntent = typeof currentId === 'string' ? tx.readRow({ domain: 'execution.mailIntent', id: currentId })?.value as MailIntent | undefined : undefined;
     const sameSession = priorIntent?.round.sessionId === round.sessionId;
-    const resume = unsent?.resume ?? (sameSession && wait?.disposition === 'released' ? wait.resume as MailIntent['resume'] :
+    // A prewarmed process already inherited its OS environment. Retire it before
+    // sending any new input when the live grant, scope or frozen role prompt changed.
+    const originalInput = pendingTree ? (tx.readRow({ domain: 'execution.mailIntent', id: restored!.originalAttempt })?.value as MailIntent)?.roleInput : undefined;
+    const settingsChanged = originalInput && (originalInput.settingsVersion !== input.settingsVersion || originalInput.prompt !== input.prompt);
+    const replacePrepared = !!pendingTree && sameBoundary && round.sessionId === currentSession && (settingsChanged ||
+      !currentBoundaryCredentials(tx, pendingTree.launchId, businessId, options.instance, credentials));
+    const selectedTree = sameBoundary && round.sessionId === currentSession && !replacePrepared ? pendingTree : undefined;
+    const resume = unsent?.resume ?? (replacePrepared ? { vendorSessionId: restored!.vendorSessionId, generation: restored!.generation + 1 } : undefined) ?? (sameSession && wait?.disposition === 'released' ? wait.resume as MailIntent['resume'] :
       sameSession && typeof currentId === 'string' && tx.readRow(attemptRef(currentId))?.value.state === 'released' ? priorIntent?.resume : undefined);
     const reuse = !resume && previous?.configuration === configuration ? previous : undefined;
     if (trigger && reuse) {
@@ -99,12 +113,8 @@ export function prepareRound(deps: {
       const versions = peer?.commandVersions as Record<string, number> | undefined;
       if (!isDeepStrictEqual(peer?.tree, reuse.tree) || (versions?.['driver.openRoundV2'] ?? 0) < 1) return;
     }
-    const selectedTree = restored && round.sessionId === currentSession && !db.prepare(`SELECT 1 FROM current_rows v JOIN current_rows r
-      ON r.domain='execution.report' AND r.id>=('[' || json_quote(v.id) || ',') AND r.id<json_array(v.id)
-      WHERE v.domain='execution.sessionVersion' AND r.value_json->>'$.fact.session.tree.launchId'=? LIMIT 1`).get(restored.session.tree.launchId)
-      ? restored.session.tree : undefined;
     const request: WakeRequest = {
-      round, ...(resume && { resume }), ...(trigger && { occurrence: trigger }), tree: unsent?.tree ?? selectedTree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+      round, ...(replacePrepared && (!unsent || !isDeepStrictEqual(unsent.tree, pendingTree)) && { replacesPrepared: pendingTree }), ...(resume && { resume }), ...(trigger && { occurrence: trigger }), tree: unsent?.tree ?? selectedTree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
       workspace, roleInput: input, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
         intentId: unsent?.intentId ?? randomUUID(), currency: config.currency,
         estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
@@ -142,7 +152,8 @@ export function prepareRound(deps: {
     const first = claimHandoffInput(tx, round)?.input;
     const systemPrompt = reuse?.systemPrompt ?? (first ? handoffPrompt(first) : input.prompt);
     const recoveryTree = unsent?.resume && tx.readRow({ domain: 'execution.accountRecovery', id: round.attemptId })?.value.tree as OpenRound['tree'] | undefined;
-    const retiringTree = previous ?? (recoveryTree && !isDeepStrictEqual(recoveryTree, intent.tree)
+    const retiringTree = pendingTree && !isDeepStrictEqual(pendingTree, intent.tree)
+      ? { tree: pendingTree, occupancyGeneration: round.occupancyGeneration } : previous ?? (recoveryTree && !isDeepStrictEqual(recoveryTree, intent.tree)
       ? { tree: recoveryTree, occupancyGeneration: round.occupancyGeneration } : undefined);
     return { intent, scope, request, credentials, configuration, reuse, boundaryTree: selectedTree, previous: retiringTree, systemPrompt,
       config: { ...config, model: bound.model }, budget };

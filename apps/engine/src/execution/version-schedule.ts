@@ -1,12 +1,15 @@
+import { prepareBoundaryCredentials, confirmBoundaryCredentials } from './boundary-credentials.js';
 import type { DatabaseSync } from 'node:sqlite';
-import { createHash } from 'node:crypto';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { BoundaryIntent } from '@rawdesk/occupancy/session-handoff';
 import { sessionTransfer } from '@rawdesk/occupancy/session-handoff';
 import { roundBoundaries, type BoundaryPorts } from './round-boundary.js';
 import type { Commit } from '../runtime/writer-commands.js';
 import { intentRef, put, type MailIntent } from './wake.js';
-import { injectForOpen } from './dispatch.js';
+import { safeWakeBoundary } from './wait-boundary.js';
+import { handoffInputRef } from '@rawdesk/occupancy/attempt';
+import type { FirstInput } from '@rawdesk/occupancy/handoff';
+import { handoffPrompt } from './handoff-material.js';
 import { revokeSessionTokens } from '@rawdesk/command-runtime/session-caller';
 
 // Run external probe, detach and native resume outside the company transaction.
@@ -34,21 +37,21 @@ export function versionSchedule(db: DatabaseSync, commit: Commit, read: <T>(fiel
           resume: { vendorSessionId: record.original.vendorSessionId, generation: record.original.generation + 1 } });
       }
     },
-    restore(request) {
+    async restore(request) {
       forget(request.target.round.role.roleId, request.original.session.tree.launchId);
-      const environment = commit('execution.resumeEnvironment', tx => {
-        const { round } = request.target;
-        const intent = tx.readRow(intentRef(round.attemptId))!.value as MailIntent;
-        const businessId = intent.scope?.businessId;
-        const names = businessId && intent.launchProfile?.credentials?.[businessId];
-        const granted: Record<string, string> = {};
-        if (names && businessId) injectForOpen(tx, { round, businessId, peer: intent.execution,
-          inject(ref, value) { if (Object.hasOwn(names, ref)) granted[names[ref]!] = value; } }, scope =>
-          Object.hasOwn(names, scope.credentialRef) ? process.env['RAWDESK_CREDENTIAL_' + createHash('sha256').update(JSON.stringify([
-            tx.company.companyId, scope.businessId, scope.execution.deviceId, scope.execution.instanceId, scope.credentialRef])).digest('hex')] : undefined);
-        return granted;
+      const launch = commit('execution.resumeEnvironment', tx => {
+        const environment = prepareBoundaryCredentials(tx, request);
+        const first = request.claim.destination === 'carry' && tx.readRow(handoffInputRef(request.handoffId))?.value.input as FirstInput | undefined;
+        if (request.claim.destination === 'carry' && !first) throw Error('Missing frozen carry input');
+        return { environment, ...(first && { systemPrompt: handoffPrompt(first) }) };
       });
-      return run({ method: 'restore', target: request.target, original: request.original, restore: request, environment });
+      const result = await run<Awaited<ReturnType<BoundaryPorts['restore']>> & { injectedNames?: string[] }>({
+        method: 'restore', target: request.target, original: request.original, restore: request, ...launch });
+      if (result.state === 'restored' && result.injectedNames) {
+        const names = result.injectedNames;
+        commit('execution.confirmResumeCredentials', tx => confirmBoundaryCredentials(tx, request.claim.tree.launchId, names));
+      }
+      return result;
     },
     carry(record, tx) {
       const intent = tx.readRow(intentRef(record.target.round.attemptId))?.value as MailIntent | undefined;
@@ -75,7 +78,7 @@ export function versionSchedule(db: DatabaseSync, commit: Commit, read: <T>(fiel
     for (const intent of offers) {
       if (!active()) return false;
       const round = intent.target.round;
-      if (intent.mode === 'idle' ? !pendingWait.get(round.attemptId) : !loop.get(round.role.roleId)) continue;
+      if (intent.mode === 'idle' ? !(pendingWait.get(round.attemptId) && commit('execution.checkIdleBoundary', tx => safeWakeBoundary(db, tx, round))) : !loop.get(round.role.roleId)) continue;
       const current = db.prepare("SELECT value_json->>'$.attemptId' AS id FROM current_rows WHERE domain='occupancy.current' AND id=?").get(round.role.roleId);
       if (current?.id !== round.attemptId) continue;
       coordinator.register(intent);
@@ -104,5 +107,5 @@ export function restoredRound(tx: Pick<TransactionReader,'readRow'>, roleId: str
   const id = tx.readRow({ domain: 'occupancy.sessionBoundary', id: roleId })?.value.handoffId;
   if (typeof id !== 'string') return;
   const record = sessionTransfer(tx, id);
-  if (record?.phase === 'committed' && record.claim?.sessionId === sessionId) return record.restored;
+  if (record?.phase === 'committed' && record.claim?.sessionId === sessionId) return record.restored && { ...record.restored, handoffId: record.handoffId, originalAttempt: record.target.round.attemptId };
 }

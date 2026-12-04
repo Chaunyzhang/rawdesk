@@ -17,6 +17,8 @@ import { canonicalOwnerJSON, challengeRequest } from '../../../../../packages/co
 import { deviceInventoryRoot, inventoryKey } from '../../../src/inventory.js';
 import { hostTrees } from '../../../src/host-trees.js';
 import { proveAccountAdmission, provePlacement, proveVendorRecovery } from './placement.js';
+import { releaseRegisteredTree } from '../../../src/release-tree.js';
+import { readLaunch } from '../../../src/inventory.js';
 import { dispatchControls, hostDispatch } from '../../../src/host-dispatch.js';
 import { launchMessages, reportMessages } from '../../../src/host-messages.js';
 import { hostSessions, type Host } from '../../../src/host-session.js';
@@ -35,12 +37,19 @@ vi.mock('node:child_process', async original => {
     }
     return Reflect.apply(run, undefined, [file, args, ...rest]);
   } });
-  return { ...actual, execFile: wrapped };
+  return { ...actual, execFile: wrapped, spawn: (...args: Parameters<typeof actual.spawn>) => {
+    const options = args[2];
+    if (typeof args[0] === 'string' && args[0].endsWith('/rawdesk-tree-proxy') && options?.env) {
+      const shim = join(dirname(args[0]), 'boot-probe.dylib');
+      if (existsSync(shim)) options.env = { ...options.env, DYLD_INSERT_LIBRARIES: shim };
+    }
+    return actual.spawn(...args);
+  } };
 });
 
-it.each(['versions','versions-refused','codex-child','agy-child','claude-child','placement','accounts','claude-account','agy-account','codex','agy','claude','wakeups','waiting-tool','agy-resume','agy-load','wait-exited','wait-resident','concurrent','clock-race'])('drives %s through a public H-39 mailbox and the real engine report writer', async scenario => {
-  const driver = (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['versions','versions-refused','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
-    : ['agy-resume','agy-load','wait-exited','wait-resident'].includes(scenario) ? 'agy' : scenario;
+it.each(['versions','versions-refused','versions-credentials','versions-settings','codex-child','agy-child','claude-child','placement','accounts','claude-account','agy-account','codex','agy','claude','wakeups','waiting-tool','agy-resume','agy-carry','agy-load','wait-exited','wait-resident','concurrent','clock-race'])('drives %s through a public H-39 mailbox and the real engine report writer', async scenario => {
+  const driver = (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['versions','versions-refused','versions-credentials','versions-settings','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
+    : ['agy-resume','agy-carry','agy-load','wait-exited','wait-resident'].includes(scenario) ? 'agy' : scenario;
   const { claudeDriverVersion } = createRequire(resolve('apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
   const home = mkdtempSync(join(tmpdir(), 'rd-'));
   const root = macOSLayout.instanceRoot(home, 'wire-' + randomUUID().slice(0, 8));
@@ -52,6 +61,8 @@ it.each(['versions','versions-refused','codex-child','agy-child','claude-child',
   const key = randomUUID(), cfg = join(root, 'account'), bin = join(root, 'bin');
   const installed = (name: string, source: string) => writeFileSync(join(bin, name), '#!' + process.execPath + '\n' + readFileSync(source, 'utf8'), { mode: 0o700 });
   let servingVersion = root;
+  const changedCredentials = scenario === 'versions-credentials', changedSettings = scenario === 'versions-settings';
+  const changeAfterCommit = changedCredentials || changedSettings;
   const versionRoot = (n: number) => join(root, 'versions', 'v' + n + '-' + String(n).repeat(64));
   const registration = { ...local, engineLaunchId: launch };
   const stopping = () => false;
@@ -133,7 +144,7 @@ it.each(['versions','versions-refused','codex-child','agy-child','claude-child',
   const serveHost = hostSessions({ ...services, messages } as any);
   const serve = hostDispatch({ ...services, releaseSeatTree: releaseTree, key, resolvingSeats, recordHost, serveHost, handlers: new Map(Object.entries({ ...dispatchControls(services as any), treeControl, holder,
       approval: (_notification: unknown, socket: Socket) => { socket.end(JSON.stringify({ value: null }) + '\n'); } })),
-    ...(['versions','versions-refused','agy-child'].includes(scenario) && { verifyBuild(build: { buildId: string; artifactDigest: string }) {
+    ...(['versions','versions-refused','versions-credentials','versions-settings','agy-child','agy-resume','agy-carry'].includes(scenario) && { verifyBuild(build: { buildId: string; artifactDigest: string }) {
       const n = Number(build.buildId.slice(1));
       if (![1,2].includes(n) || build.artifactDigest !== String(n).repeat(64)) throw Error('Untrusted build');
       return Promise.resolve();
@@ -185,9 +196,14 @@ it.each(['versions','versions-refused','codex-child','agy-child','claude-child',
     mkdirSync(cfg); mkdirSync(bin); mkdirSync(sockets, { recursive: true });
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(resolve('apps/driver-host/target/src/main.js')).href) + ');');
     installed('vendor', resolve(scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs' : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
-    installed('rawdesk-tree-proxy', resolve('apps/supervisor/test/stage-2/task-wire/proxy.cjs'));
+    if (scenario === 'versions') {
+      const target = join(home, 'cargo-target');
+      execFileSync('cargo', ['build', '--locked', '--target-dir', target, '--manifest-path', 'apps/tree-proxy/Cargo.toml', '--bin', 'rawdesk-tree-proxy']);
+      cpSync(join(target, 'debug/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
+      execFileSync('/usr/bin/xcrun', ['clang', '-dynamiclib', 'apps/supervisor/test/stage-2/task-wire/boot-probe.c', '-o', join(bin, 'boot-probe.dylib')]);
+    } else installed('rawdesk-tree-proxy', resolve('apps/supervisor/test/stage-2/task-wire/proxy.cjs'));
     execFileSync('/usr/bin/xcrun', ['clang', '-std=c17','packages/process-platform/native/macos/process-identity.c','-lproc','-o',join(bin,'process-identity')]);
-    if (['versions','versions-refused','agy-child'].includes(scenario)) {
+    if (['versions','versions-refused','versions-credentials','versions-settings','agy-child','agy-resume','agy-carry'].includes(scenario)) {
       for (const n of [1,2]) {
         const directory = versionRoot(n);
         mkdirSync(directory, { recursive: true });
@@ -196,6 +212,8 @@ it.each(['versions','versions-refused','codex-child','agy-child','claude-child',
         if (scenario === 'versions-refused' && n === 2)
           writeFileSync(program, readFileSync(program, 'utf8').replace("if (method === 'thread/resume') thread",
             "if (method === 'thread/resume') return send({ id, error: { code: -32601, message: 'method not found' } });\n  if (method === 'thread/resume') thread"));
+        if (scenario === 'agy-resume' || scenario === 'agy-carry')
+          writeFileSync(program, readFileSync(program, 'utf8').replace("'fake-agy'", "'1.5.22'"));
         if (scenario.startsWith('versions')) writeFileSync(program, readFileSync(program, 'utf8').replace('agy 1.5.22', 'codex ' + n + '.0').replace('fake-codex', n + '.0'));
         writeFileSync(join(directory, 'build-manifest.json'), JSON.stringify({ manifest: { build: { buildId: 'v' + n, artifactDigest: String(n).repeat(64) } } }));
       }
@@ -205,7 +223,8 @@ it.each(['versions','versions-refused','codex-child','agy-child','claude-child',
     writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance: local, key }));
     writeFileSync(join(root, 'workspace-roots.json'), JSON.stringify([{ ...workspace, localPath: root }]));
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: { driverId: driver, executable: join(bin, 'vendor'),
-      configDir: cfg, ...(driver === 'agy' && { sharedRoot: cfg }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' ? 1 : 0, estimateSource: 'local-test', windows: [], ...(scenario === 'wakeups' && { credentials: { business: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) } } }));
+      configDir: cfg, ...(driver === 'agy' && { sharedRoot: cfg }),
+      ...(scenario === 'agy-carry' && { contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 100, estimateMarginTokens: 100 } }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' || changeAfterCommit ? 1 : 0, estimateSource: 'local-test', windows: [], ...((scenario === 'wakeups' || changedCredentials) && { credentials: { business: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) } } }));
     server.listen(join(sockets, 'dispatch-' + launch + '.sock')); await once(server, 'listening');
     const clockModule = join(root, 'test-clock.cjs');
     if (scenario === 'wakeups') {
@@ -287,6 +306,18 @@ it.each(['versions','versions-refused','codex-child','agy-child','claude-child',
         messageId: body, conversationId: 'versions', body });
       const status = () => client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'occupancy.status', target: role, params: {} } as any) as Promise<any>;
       await cmd('occupancy.bindAccount', role, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      const grant = (granted: boolean, version: number) => authorise('privacy.setGrant',
+        ['privacy.grant', 'business',local.deviceId,local.instanceId,'allowed'].join(':'),
+        { grant: { businessId: 'business', execution: local, credentialRef: 'allowed', granted } }, version);
+      const budget = (limit: number, version: number) => authorise('budget.setLimit', 'budget.limit:business:business',
+        { limit: { scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, limit } }, version);
+      if (changedCredentials) {
+        const done = once(engine!, 'exit'); engine!.kill(); await done;
+        rmSync(join(sockets, macOSLayout.engineSocket(launch)), { force: true });
+        await startEngine([company]);
+        await privateCall('run', {});
+        await grant(true, 0);
+      }
       writeFileSync(join(cfg, 'version-test'), '');
       await authorise('approvals.setRules', 'approvals.rules:' + company.companyId,
         { rules: [{ ruleId: 'publish', operation: 'item/commandExecution/requestApproval', parameters: { command: 'publish' } }] }, 0);
@@ -297,12 +328,31 @@ it.each(['versions','versions-refused','codex-child','agy-child','claude-child',
       renameSync(join(bin, 'candidate'), join(bin, 'vendor'));
       await cmd('wakeups.setLoop', role, { scope, loopId: 'upgrade', prompt: 'one loop', active: true });
       await vi.waitFor(async () => expect((await status()).handoff?.state).toBe('blocked'), { timeout: 15000 });
+      if (changeAfterCommit) await budget(0, 0);
       await mail('new-build');
       const action = JSON.parse(String(db.prepare("SELECT value_json FROM current_rows WHERE domain='approvals.action'").get()!.value_json));
       const approvalId = 'approval/' + action.binding.actionId;
       const card: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'approvals.read', target: company, params: { approvalId } } as any);
       expect(card.approval.state).toBe('pending');
       await authorise('approvals.reject', approvalId, { approvalId, actionId: action.binding.actionId, bindingDigest: action.bindingDigest, reason: 'Do not publish' }, card.version);
+      let preparedPid: number | undefined;
+      if (changeAfterCommit) {
+        await vi.waitFor(() => {
+          const ready = db!.prepare("SELECT value_json->>'$.restored.agent.pid' AS pid FROM current_rows WHERE domain='occupancy.sessionHandoff' AND value_json->>'$.phase'='committed'").get();
+          expect(ready?.pid).toBeGreaterThan(0);
+          preparedPid = Number(ready!.pid);
+        }, { timeout: 15000 });
+        if (changedCredentials) {
+          const audits = db!.prepare("SELECT value_json->>'$.scope.credentialRef' AS ref,value_json->>'$.result' AS result FROM current_rows WHERE domain='privacy.injectionAudit' AND value_json->>'$.boundaryLaunchId' IS NOT NULL ORDER BY ref").all();
+          expect(audits).toEqual([{ ref: 'allowed', result: 'injected' }, { ref: 'ungranted', result: 'notGranted' }]);
+          await grant(false, 1);
+        } else {
+          const subject = { kind: 'role', id: role.roleId };
+          const version = db!.prepare("SELECT version FROM current_rows WHERE domain='organization.role' AND id=?").get(role.roleId)!.version;
+          await cmd('organization.update', company, { subject, changes: { responsibility: 'updated at the version boundary' } }, Number(version));
+        }
+        await budget(100, 1);
+      }
       await vi.waitFor(() => {
         const rows = db!.prepare("SELECT value_json FROM current_rows WHERE domain='execution.sessionVersion'").all();
         expect(rows.length).toBeGreaterThan(0);
@@ -310,7 +360,18 @@ it.each(['versions','versions-refused','codex-child','agy-child','claude-child',
         expect(inputs.filter(i => i.body.inputs.some((item: any) => item.messageId === 'new-build'))).toHaveLength(1);
         expect(new Set(inputs.map(i => i.pid)).size).toBe(2);
         const original = inputs.find(i => i.body.inputs.some((item: any) => item.messageId === 'same-binding'));
-        expect(JSON.parse(readFileSync(join(root, 'resume-ownership'), 'utf8'))).toMatchObject({ oldAlive: false, old: original.pid, thread: original.thread });
+        const native = readFileSync(join(root, 'resume-ownership'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+        if (changeAfterCommit) {
+          const next = inputs.find(i => i.body.inputs.some((item: any) => item.messageId === 'new-build'));
+          expect(next.pid).not.toBe(preparedPid);
+          expect(() => process.kill(preparedPid!, 0)).toThrow();
+          expect(native).toHaveLength(2);
+          if (changedCredentials) {
+            expect(native[0].grants).toEqual([true, false]);
+            expect(next.grants).toEqual([false, false]);
+          } else expect(native.at(-1).prompt).toContain('updated at the version boundary');
+        }
+        expect(native[0]).toMatchObject({ oldAlive: false, old: original.pid, thread: original.thread });
         expect(JSON.parse(readFileSync(join(root, 'old-effect'), 'utf8'))).toMatchObject({ pid: original.pid, decision: 'decline' });
       }, { timeout: 25000 });
       await cmd('wakeups.setLoop', role, { scope, loopId: 'upgrade', prompt: 'one loop', active: false });
@@ -318,6 +379,8 @@ it.each(['versions','versions-refused','codex-child','agy-child','claude-child',
         const page: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query',
           target: company, params: { roleId: role.roleId } } as any);
         const view = page.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
+        const launchId = view.version.connection.session.tree.launchId;
+        expect(db!.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='session.token' AND value_json->>'$.tree.launchId'=? AND value_json->>'$.revoked'=0").get(launchId)!.n).toBeGreaterThanOrEqual(2);
         expect(view.version.positions).toContainEqual(expect.objectContaining({ stream: 'rawOutput', consumer: 'driverHost', gaps: [] }));
         expect(view.version.sourceWatermark).toBeGreaterThan(0);
         expect(view.version.previous.runtime.actualHostBuild).toBe('v1');
@@ -477,8 +540,11 @@ it.each(['versions','versions-refused','codex-child','agy-child','claude-child',
         condition: { kind: 'deadline', atMs: Date.now() + 120000 } });
       expect(registered.result.round).toEqual(round);
     };
-    if (['agy-resume','agy-load','wait-exited','wait-resident','concurrent','clock-race'].includes(scenario)) {
-      await proveWaitRecovery(scenario, { company, scope, workspace, root, hosts, db, cmd, accountRef, driver, unblock: launchGate.resolve });
+    if (['agy-resume','agy-carry','agy-load','wait-exited','wait-resident','concurrent','clock-race'].includes(scenario)) {
+      await proveWaitRecovery(scenario, { company, scope, workspace, root, hosts, db, cmd, accountRef, driver, async activity(roleId) {
+        const page: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query', target: company, params: { roleId } } as any);
+        return page.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
+      }, unblock: launchGate.resolve });
       if (scenario === 'clock-race') expect(clockShifted).toBe(true);
       expect(errors).toEqual([]);
       return;
@@ -641,10 +707,10 @@ it.each(['versions','versions-refused','codex-child','agy-child','claude-child',
     if (clockShifted) vi.mocked(Date.now).mockRestore();
     launchGate.resolve();
     for (const host of hosts.values()) {
-      const ready = join(sockets, host.tree.launchId, 'ready');
-      if (existsSync(ready)) {
-        const { proxy } = JSON.parse(readFileSync(ready, 'utf8'));
-        try { process.kill(proxy.pid); } catch {}
+      const entry = await readLaunch(root, host.tree.launchId);
+      if (entry?.proxy) {
+        if (scenario === 'versions') await releaseRegisteredTree(root, entry, host.seat, true);
+        else try { process.kill(entry.proxy.pid); } catch {}
       }
       host.child.kill?.('SIGTERM');
     }

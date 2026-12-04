@@ -160,6 +160,7 @@ export function refreshWake(db: DatabaseSync, tx: WriteTransaction, role: RoleAd
 }
 
 export type WakeRequest = {
+  replacesPrepared?: TreeRef;
   round: RoundRef;
   tree: TreeRef;
   workspace: WorkspaceRef;

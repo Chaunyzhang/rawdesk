@@ -23,7 +23,7 @@ import { HostedSessions, type SessionAuthority } from './sessions.js';
 import { vendorAdapter, NativeResumeRefused } from './vendor-adapter.js';
 
 export interface VendorBoot {
-  boundary?: { checkpoint: string; target: import('@rawdesk/contracts/driver').VendorRoundRef; sessionId: string; generation: number };
+  boundary?: { legacySettings?: { settingsVersion: string; systemPrompt: string }; checkpoint: string; target: import('@rawdesk/contracts/driver').VendorRoundRef; sessionId: string; generation: number };
   resume?: { vendorSessionId: string; generation: number };
   open: Pick<HarnessOpen, 'tree' | 'header' | 'permit'>; challenge: TreeChallenge; registration: EngineEndpointRegistration; checkpoint: string; cwd: string;
   workspaceIdentity: ResolvedWorkspace; sockets: string;
@@ -32,6 +32,10 @@ export interface VendorBoot {
 }
 type Call = <T>(method: string, params?: unknown) => Promise<T>;
 type Reply = { handshake?: DriverHandshakeACK; open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
+
+function immutableConfig({ systemPrompt: _prompt, settingsVersion: _settings, ...identity }: VendorBoot['config']) {
+  return identity;
+}
 
 export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, call: Call, lost: (error: unknown) => void) {
   let boot = initial;
@@ -199,7 +203,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   }
 
   function runtimeIdentity(observed: NonNullable<typeof runtime>) {
-    const { driverVersion: _adapterVersion, ...configuration } = config;
+    const { driverVersion: _adapterVersion, ...configuration } = initial.boundary?.legacySettings
+      ? { ...config, ...initial.boundary.legacySettings } : immutableConfig(config);
     return { execution: binding.execution, driverId: driver, authMode: config.account.registration.authMode,
             accountRef: binding.accountRef, accountConfigVersion: binding.accountConfigVersion, platform: process.platform + '-' + process.arch,
             ...(installed.actualHostBuild && { actualHostBuild: installed.actualHostBuild }),
@@ -231,7 +236,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
           openRequestId: frame.header.requestId, session: address, target, workspaceIdentity: boot.workspaceIdentity,
           sourceRef: observed.sourceRef, ...(typeof observed.model === 'string' && { actualModel: observed.model }),
           runtime: runtimeIdentity(observed),
-          settings: { state: 'submitted', sourceRef: observed.sourceRef, settingsVersion: frame.permit.binding.settingsVersion } });
+          settings: { state: 'submitted', sourceRef: observed.sourceRef, settingsVersion: config.settingsVersion } });
       }, send: async () => {
         engine.flush();
         const intent = { kind: 'submit' as const, inputs: frame.inputs };
@@ -300,7 +305,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     },
     async open(next: VendorBoot) {
       if (closed || store.snapshot().sealedCut) throw Error('Original host surrendered this session');
-      if (!isDeepStrictEqual(next.config, config) || !isDeepStrictEqual(next.workspaceIdentity, initial.workspaceIdentity) ||
+      const sameConfig = initial.boundary ? isDeepStrictEqual(immutableConfig(next.config), immutableConfig(config)) : isDeepStrictEqual(next.config, config);
+      if (!sameConfig || !isDeepStrictEqual(next.workspaceIdentity, initial.workspaceIdentity) ||
           next.open.permit.binding.accountRef !== config.account.accountRef ||
           next.open.permit.binding.accountConfigVersion !== String(config.account.version)) throw Error('Vendor account or workspace changed');
       endpoint.disconnect(connection);
@@ -326,7 +332,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         executions.set(id, await call('issuedIntervention', id));
         return await endpoint.execute(connection, frame);
       } catch (error) {
-        if (frame.intent.kind === 'intervene' && !store.snapshot().commands?.some(cmd => cmd.id === id && cmd.receipt.state !== 'notSent'))
+        if (!store.snapshot().commands?.some(cmd => cmd.id === id && cmd.receipt.state !== 'notSent'))
           return { state: 'notSent', sourceRef: id };
         throw error;
       } finally { executions.delete(id); }

@@ -308,6 +308,13 @@ export function roundBoundaries(db: DatabaseSync, commit: Commit, ports: Boundar
       AND p.value_json ->> '$.sessionBoundaryId'=h.id WHERE h.domain='occupancy.sessionHandoff' ORDER BY h.id`).all().map(row => String(row.id)) };
 }
 
+export function boundaryServed(db: DatabaseSync, id: string) {
+  return db.prepare(`SELECT 1 FROM current_rows v JOIN current_rows r
+      ON r.domain='execution.report' AND r.id>=('[' || json_quote(v.id) || ',') AND r.id<json_array(v.id)
+      WHERE v.domain='execution.sessionVersion' AND v.value_json ->> '$.handoffId'=?
+      AND r.value_json ->> '$.fact.kind' IN ('driver.roundOpened','driver.roundOpenedV2') LIMIT 1`).get(id);
+}
+
 // Mail and Task-19 occurrences still acquire the ordinary permit. History and
 // carry selection never become a second send of the previous attempt.
 export function prepareBoundaryWake(...args: Parameters<typeof prepareMailWake>) {
@@ -326,25 +333,24 @@ export function prepareBoundaryWake(...args: Parameters<typeof prepareMailWake>)
   if (record.phase !== 'committed' || round.attemptId === record.target.round.attemptId) return;
   if (record.claim!.sessionId !== tx.readRow(currentRef(round.role))?.value.sessionId) return prepareMailWake(...args);
   if (round.sessionId !== record.claim!.sessionId) return;
-  if (!equal(request.tree, record.restored!.session.tree)) {
+  const replacement = equal(request.replacesPrepared, record.restored!.session.tree) &&
+    request.resume?.vendorSessionId === record.restored!.vendorSessionId && request.resume.generation === record.restored!.generation + 1;
+  if (!replacement && !equal(request.tree, record.restored!.session.tree)) {
     // A reservation that never opened (including a released first attempt) is
     // not proof that the successor served. Its opened receipt survives reboot.
-    const served = db.prepare(`SELECT 1 FROM current_rows v JOIN current_rows r
-      ON r.domain='execution.report' AND r.id>=('[' || json_quote(v.id) || ',') AND r.id<json_array(v.id)
-      WHERE v.domain='execution.sessionVersion' AND v.value_json ->> '$.handoffId'=?
-      AND r.value_json ->> '$.fact.kind' IN ('driver.roundOpened','driver.roundOpenedV2') LIMIT 1`).get(record.handoffId);
-    return served ? prepareMailWake(...args) : undefined;
+    return boundaryServed(db, record.handoffId) ? prepareMailWake(...args) : undefined;
   }
   const intent = prepareMailWake(...args);
   const ref = { domain: 'execution.sessionVersion', id: round.attemptId };
-  if (intent && !tx.readRow(ref)) put(tx, ref, { handoffId: record.handoffId });
+  if (intent && !tx.readRow(ref)) put(tx, ref, { handoffId: record.handoffId, ...(replacement && { replacementTree: request.tree }) });
   return intent;
 }
 
 // A reservation links to a selection, but only a durable opened report attests
 // which versions actually served that round. Old rounds keep their own link.
 export function boundaryRoundVersion(db: DatabaseSync, tx: TransactionReader, round: RoundRef) {
-  const id = tx.readRow({ domain: 'execution.sessionVersion', id: round.attemptId })?.value.handoffId;
+  const selected = tx.readRow({ domain: 'execution.sessionVersion', id: round.attemptId })?.value;
+  const id = selected?.handoffId;
   const handoff = typeof id === 'string' ? sessionTransfer(tx, id) : undefined;
   if (!handoff?.restored) return;
   const connection = handoff.restored;
@@ -353,6 +359,14 @@ export function boundaryRoundVersion(db: DatabaseSync, tx: TransactionReader, ro
     WHERE domain='execution.report' AND id>=? AND id<? AND value_json ->> '$.fact.kind'='driver.roundOpenedV2'`)
     .iterate(key.slice(0, -1) + ',', key)) {
     const opened = JSON.parse(String(row.fact)) as Omit<RoundOpenedV2, 'header'>;
+    const identity = tx.readRow({ domain: 'execution.send', id: round.attemptId })?.value.identity as
+      import('@rawdesk/contracts/tree').TreeIdentityReport | undefined;
+    if (identity?.agent && equal(identity.tree, opened.session.tree) && selected?.replacementTree && equal(opened.session.tree, selected.replacementTree) && equal(opened.target.round, round) &&
+        opened.target.vendorSessionId === connection.vendorSessionId && opened.target.vendorConnectionGeneration === connection.generation + 1 &&
+        equal(opened.runtime, connection.runtime))
+      return { handoffId: handoff.handoffId, previous: handoff.original, round, connection: { ...connection,
+        session: opened.session, generation: opened.target.vendorConnectionGeneration, bootId: identity.bootId, agent: identity.agent }, sourceRef: opened.sourceRef,
+        ...(handoff.cut && { sourceWatermark: handoff.cut.sourceWatermark, positions: handoff.cut.positions }) };
     if (equal(opened.target.round, round) && opened.target.vendorSessionId === connection.vendorSessionId &&
         opened.target.vendorConnectionGeneration === connection.generation && equal(opened.session, connection.session) &&
         equal(opened.runtime, connection.runtime))

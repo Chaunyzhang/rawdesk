@@ -17,7 +17,7 @@ import { hasRole } from '@rawdesk/organization/workers';
 import { readWorktree, worktreeRef, worktrees } from '@rawdesk/workspaces/trees';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { broker, failure, holder, type deliveryStore } from './broker.js';
+import { BrokerNotConnected, broker, failure, holder, type deliveryStore } from './broker.js';
 import type { LiveControl } from './round-control.js';
 import { resumeAccountCommand } from './account-recovery.js';
 import { put } from './wake.js';
@@ -155,7 +155,7 @@ export function workCommands(deps: {
     } }));
     if (!frame || 'error' in receipt) return receipt;
     const sent = await broker<SendEvidence>(options, { control: { launchId: frame.session.tree.launchId, message: { method: 'execute', frame } } })
-      .catch(() => ({ state: 'possiblySent' as const, sourceRef: frame!.header.requestId }));
+      .catch(error => ({ state: error instanceof BrokerNotConnected ? 'notSent' as const : 'possiblySent' as const, sourceRef: frame!.header.requestId }));
     const final = commit('execution.childStopSend', tx => ({ result: recordSubagentStopSend(tx, request.params.subagentId, frame!, sent),
       commitSequence: tx.commitSequence }));
     committed.postMessage(final.commitSequence);

@@ -21,7 +21,7 @@ type Version = Running['version'];
 type Checkpoint = Parameters<typeof checkpointBoundary>[0] & {
   admission?: { opened?: Omit<RoundOpenedV2, 'header'> }; resumableSession?: string;
 };
-export type Origin = { open: Pick<OpenRound, 'tree' | 'header' | 'workspace' | 'permit'>; config: VendorConfig; version: Version; credentialNames: Record<string, string> };
+export type Origin = { open: Pick<OpenRound, 'tree' | 'header' | 'workspace' | 'permit'>; config: VendorConfig & { settingsVersion?: string; systemPrompt?: string }; version: Version; injectedNames?: string[]; legacySettings?: { settingsVersion: string; systemPrompt: string }; credentialNames: Record<string, string> };
 const run = promisify(execFile);
 const pinProgram: Ports['version'] = async (path, env) => {
   const { stdout } = await run(path, ['--version'], { env, timeout: 5000 });
@@ -47,7 +47,7 @@ export function hostRequest<T>(peer: HostPeer, method: string, reply: string, fi
 }
 
 export function versionHost(root: string, local: InstanceAddress, sockets: string, hosts: Map<string, Host>,
-  allocate: ReturnType<typeof vendorHosts>, verify: Ports['verify']) {
+  allocate: ReturnType<typeof vendorHosts>, verify: Ports['verify'], registerWakeHost: (host: Host) => void) {
   const path = (id: string, name: string) => {
     if (!/^[\da-f-]{36}$/.test(id)) throw Error('Invalid version host launch');
     return join(root, 'trees', id, name);
@@ -55,7 +55,7 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
   const declaration = async (directory: string, driverId: string) => {
     const { stdout } = await run(process.execPath, [join(directory, 'bin/driver-host.js'), '--session-version', driverId],
       { env: {}, timeout: 5000 });
-    return JSON.parse(stdout) as { build?: BuildRef; actualHostBuild?: string; actualDriverVersion?: string; nativeResumeSetup?: boolean; environment: NodeJS.ProcessEnv };
+    return JSON.parse(stdout) as { build?: BuildRef; actualHostBuild?: string; actualDriverVersion?: string; nativeResumeSetup?: boolean; readOnlyMcpAddress?: boolean; environment: NodeJS.ProcessEnv };
   };
   const discovered = new Map<string, { fingerprint: string; version: Version }>();
   async function selected(directory: string, config: VendorConfig) {
@@ -78,10 +78,10 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
     discovered.set(key, { fingerprint, version });
     return version;
   }
-  async function register(directory: string, open: OpenRound, config: VendorConfig, credentialNames: Record<string,string>) {
+  async function register(directory: string, open: OpenRound, config: VendorConfig, credentialNames: Record<string,string>, pinnedProgram?: string) {
     const prior = await readRecord<Origin>(path(open.tree.launchId, 'session-origin.json'));
     if (prior) return prior.version.executable.path;
-    const version = await selected(directory, config);
+    const version = await selected(directory, pinnedProgram ? { ...config, executable: pinnedProgram } : config);
     if (version) {
       const { tree, header, workspace, permit } = open;
       await publishRecord(path(tree.launchId, 'session-origin.json'), { open: { tree, header, workspace, permit }, config, credentialNames, version }, true);
@@ -112,7 +112,7 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
     return result;
   }
   async function control(directory: string, company: CompanyAddress, enginePid: number, registration: EngineEndpointRegistration, request: {
-    environment?: Record<string, string>; method: 'probe' | 'observe' | 'release' | 'restore'; original: Running; target: VendorRoundRef; version?: Version;
+    systemPrompt?: string; environment?: Record<string, string>; method: 'probe' | 'observe' | 'release' | 'restore'; original: Running; target: VendorRoundRef; version?: Version;
     release?: Parameters<ReturnType<typeof sessionVersions>['release']>[0];
     restore?: Parameters<ReturnType<typeof sessionVersions>['restore']>[0];
   }) {
@@ -146,7 +146,7 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
       bootId: async () => (await run('/usr/sbin/sysctl', ['-n','kern.bootsessionuuid'])).stdout.trim(),
       async probe(ctx, version, runtime) {
         const driver = await declaration(ctx.versionRoot, runtime.driverId);
-        return { compatible: driver.nativeResumeSetup === true && equal(driver.build, version.build), sourceRef: JSON.stringify([version.build, version.executable.digest]),
+        return { compatible: driver.nativeResumeSetup === true && driver.readOnlyMcpAddress === true && equal(driver.build, version.build), sourceRef: JSON.stringify([version.build, version.executable.digest]),
           ...(driver.actualHostBuild && { actualHostBuild: driver.actualHostBuild }), ...(driver.actualDriverVersion && { actualDriverVersion: driver.actualDriverVersion }),
           actualExecutableVersion: ctx.executable.version };
       },
@@ -158,7 +158,7 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
         const sealed = await hostRequest<boolean>(host.child, 'sealSession', 'sessionSealed', { target, positions: status.positions, through: observed.checkpoint.contiguousThrough });
         return sealed ? { state: 'sealed', sourceRef: inventoryKey([id, cut.handoffId, JSON.stringify(cut.positions)]), status } : blocked;
       },
-      connect: (ctx, claim) => prepareVersionHost({ root, local, sockets, hosts, allocate, saved, enginePid, ctx, claim, target, registration, environment: request.environment ?? {}, version: request.restore!.claim.version }),
+      connect: (ctx, claim) => prepareVersionHost({ root, local, sockets, hosts, allocate, registerWakeHost, saved, enginePid, ctx, claim, target, registration, ...(request.systemPrompt !== undefined && { systemPrompt: request.systemPrompt }), environment: request.environment ?? {}, version: request.restore!.claim.version }),
     });
     switch (request.method) {
       case 'observe': return service.observe(original, target);
@@ -181,6 +181,10 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
           candidate.child.kill?.('SIGTERM');
           hosts.delete(launchId);
         }
+        if (result.state === 'restored') {
+          const prepared = await origin(launchId);
+          return { ...result, injectedNames: prepared?.injectedNames ?? [] };
+        }
         return result;
       }
     }
@@ -202,5 +206,12 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
     return samples?.find(s => equal(s.runtime, runtime) && s.feature === 'subagent.independentStop' &&
       ['supported', 'unsupported'].includes(s.state) && typeof s.sourceRef === 'string' && s.sourceRef.length);
   }
-  return { register, offers, control, childStopMeasurement };
+  async function replacement(tree: OpenRound['tree'], open: OpenRound) {
+    const saved = await origin(tree.launchId);
+    if (!saved || !equal(tree, saved.open.tree) || !equal(open.permit.binding.round.role, saved.open.permit.binding.round.role) ||
+        open.permit.binding.accountRef !== saved.open.permit.binding.accountRef) throw Error('Prepared launch does not own this seat');
+    await verify(saved.version.build);
+    return { directory: join(root, versionDirectory(saved.version.build)), executable: saved.version.executable.path };
+  }
+  return { register, replacement, offers, control, childStopMeasurement };
 }

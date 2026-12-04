@@ -1,3 +1,4 @@
+let initialized = false;
 // A local stream-json peer. Its shell child outlives the original Claude turn.
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
@@ -19,7 +20,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   const frame = (type, extra) => send({ type, uuid: randomUUID(), session_id: msg.session_id, ...extra });
   const finish = () => frame('result', { subtype: 'success', user_message_uuid: msg.uuid,
     is_error: false, result: 'round finished', usage: {}, modelUsage: {}, permission_denials: [] });
-  frame('system', { subtype: 'init', model: 'fixture-model', tools: [], mcp_servers: [] });
+  if (!initialized) {
+    frame('system', { subtype: 'init', model: 'fixture-model', tools: [], mcp_servers: [] });
+    initialized = true;
+  }
   send({ ...msg, isReplay: true });
   if (JSON.stringify(msg).includes('start-child') || JSON.stringify(msg).includes('finish-child')) {
     const starting = JSON.stringify(msg).includes('start-child');

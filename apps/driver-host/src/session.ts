@@ -14,7 +14,7 @@ import type { AttachedPipe } from '@rawdesk/driver-claude/reattach';
 import { CheckpointFile, enqueue, enqueueHarnessReport, liveRound, reconcileResultUsage, type SessionCheckpoint, type ModelUsageDifferences } from './checkpoint.js';
 import { checkHeader, EngineLink, type EngineConnection } from './engine-link.js';
 import { ClaudePermissions } from './permission.js';
-import { claudeChild, claudeChildUsage, observeChild } from './child-observations.js';
+import { recordClaudeReports } from './child-observations.js';
 import { reattachSession, SessionHandoff } from './reattach.js';
 
 export type HolderConfig = SessionConfig & AppliedConfig & { grantVersion: number };
@@ -374,23 +374,7 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
             enqueueHarnessReport(state, report) } : this.config!;
           const reports = translateClaudeControlLine(state.active, config, line, frame.sequence, Date.now(),
             consumptionId ? snapshot => reconcileResultUsage(state, consumptionId, snapshot, this.ports.modelUsageDifferences) : undefined, state);
-          if (reports.some(report => report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2'))
-            state.resumableSession = state.vendorSessionId;
-          if (state.runningOpening && reports.length) {
-            if (!reports.some(report => report.kind === 'driver.roundOpenedV2') &&
-                reports.some(report => report.kind === 'driver.terminal' ||
-                  report.kind === 'driver.activity' && report.activity.kind === 'subagent'))
-              enqueueHarnessReport(state, state.runningOpening);
-            if (state.admission?.opened || reports.some(report => report.kind === 'driver.roundOpenedV2')) delete state.runningOpening;
-          }
-          const childSource = opening && claudeChildUsage(state, opening.session, line, frame.sequence, Date.now());
-          enqueue(state, childSource ? reports.filter(r => r.kind !== 'driver.usage' || r.reading.sourceId !== childSource) : reports);
-          if (opening) for (const report of reports) {
-            if (report.kind === 'driver.activity') claudeChild(state, opening.session, report);
-            else if (report.kind === 'driver.toolProgress' && report.reading.taskId)
-              observeChild(state, opening.session, report.target, report.reading.taskId, { event: 'output',
-                sourceRef: JSON.stringify([frame.tree.launchId, frame.sequence, report.reading.taskId]), output: report.reading.body });
-          }
+          recordClaudeReports(state, reports, line, frame.sequence, opening?.session);
           if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
         }
         state.partialLine = bytes.subarray(start).toString('base64');

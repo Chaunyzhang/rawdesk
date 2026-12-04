@@ -19,7 +19,7 @@ export function installedDriver(driver: string) {
   const name = { agy: '@rawdesk/driver-agy/capabilities', codex: '@rawdesk/driver-codex/capabilities' }[driver];
   const version = name ? packageVersion(name) : driver === 'claude' ? claudeDriverVersion : undefined;
   return { ...(build && { build, actualHostBuild: build.buildId }), ...(version && { actualDriverVersion: version }),
-    environment: driver === 'claude' ? sessionEnvironment : {}, nativeResumeSetup: !!name };
+    environment: driver === 'claude' ? sessionEnvironment : {}, nativeResumeSetup: !!name, readOnlyMcpAddress: !!name };
 }
 
 export function printSessionDeclaration(command: string, driverId: string) {

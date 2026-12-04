@@ -28,6 +28,7 @@ export type InjectionAudit = {
   scope: CredentialScope;
   authorizationVersion: number;
   decisionId?: string;
+  boundaryLaunchId?: string;
   result: InjectionResult;
 };
 
@@ -42,10 +43,24 @@ export function injectCredentials(
   tx: PrivacyReader, attempt: Pick<RoundAttempt<'wire'>, 'state' | 'binding'> | undefined, connection: AuthenticatedExecution, requested: ReadonlyMap<string, number>,
   resolve: (scope: CredentialScope) => string | undefined,
 ) {
+  return authorizeInjection(tx, attempt, connection, requested, resolve);
+}
+
+// A sealed, terminal attempt can authorize a native resume only for its original
+// holder and frozen grants. Attribute this decision to the new launch as well.
+export function injectForRestore(tx: PrivacyReader, attempt: RoundAttempt<'wire'>, connection: AuthenticatedExecution,
+  requested: ReadonlyMap<string, number>, resolve: (scope: CredentialScope) => string | undefined, boundaryLaunchId: string) {
+  if (!attempt.terminalSourceId || !boundaryLaunchId) throw Error('Missing terminal boundary');
+  return authorizeInjection(tx, attempt, connection, requested, resolve, boundaryLaunchId);
+}
+
+function authorizeInjection(tx: PrivacyReader, attempt: Pick<RoundAttempt<'wire'>, 'state' | 'binding'> | undefined,
+  connection: AuthenticatedExecution, requested: ReadonlyMap<string, number>, resolve: (scope: CredentialScope) => string | undefined,
+  boundaryLaunchId?: string) {
   const { peer, businessId, round } = connection;
   const role = round.role;
   const bound = attempt !== undefined &&
-    (attempt.state === 'starting' || attempt.state === 'inRound' || attempt.state === 'waitingOwner') &&
+    (boundaryLaunchId !== undefined || attempt.state === 'starting' || attempt.state === 'inRound' || attempt.state === 'waitingOwner') &&
     isDeepStrictEqual(attempt.binding.round, round) && isDeepStrictEqual(attempt.binding.execution, peer) &&
     attempt.binding.businessId === businessId && role.companyId === tx.company.companyId &&
     role.deviceId === tx.company.deviceId && role.instanceId === tx.company.instanceId;
@@ -63,7 +78,7 @@ export function injectCredentials(
       auditId: randomUUID(),
       operation: 'privacy.inject', identityKind: 'role', subjectId: role.roleId, scope,
       attemptId: round.attemptId, roundId: round.roundId, sessionId: round.sessionId, occupancyGeneration: round.occupancyGeneration,
-      authorizationVersion: grant?.version ?? 0,
+      authorizationVersion: grant?.version ?? 0, ...(boundaryLaunchId && { boundaryLaunchId }),
       ...(typeof value?.decisionId === 'string' && { decisionId: value.decisionId }), result,
     };
     changes.rows.push({

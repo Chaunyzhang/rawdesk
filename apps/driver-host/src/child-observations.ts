@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { enqueue } from './checkpoint.js';
 import type { HostSession, SubagentRef, SubagentReport, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { CodexMeter, type Evidence, type MeterCheckpoint } from '@rawdesk/driver-codex/events';
 import { tokens } from '@rawdesk/driver-claude/events';
@@ -67,9 +69,8 @@ export function claudeChild(state: SessionCheckpoint, session: HostSession, repo
   const { activity, sourceRef, target } = report;
   if (activity.parentToolCallId && activity.kind === 'speech') {
     const children = Object.values(state.children ?? {}).filter(c => c.callId === activity.parentToolCallId &&
-      c.target.vendorSessionId === target.vendorSessionId && c.target.vendorConnectionGeneration === target.vendorConnectionGeneration &&
-      (c.child.taskGeneration === 1 || c.target.round.attemptId === target.round.attemptId));
-    if (children.length === 1) observeChild(state, session, target, children[0]!.child.taskId, { event: 'output', output: report.body, sourceRef });
+      c.target.vendorSessionId === target.vendorSessionId && c.target.vendorConnectionGeneration === target.vendorConnectionGeneration);
+    if (children.length === 1) observeChild(state, session, children[0]!.target, children[0]!.child.taskId, { event: 'output', output: report.body, sourceRef });
     return;
   }
   if (activity.kind !== 'subagent' || !activity.taskId) return;
@@ -142,4 +143,28 @@ export function agyChildren(state: SessionCheckpoint, session: HostSession, repo
   if (typeof output?.conversationId === 'string') observeChild(state, session, target, output.conversationId,
     { event: 'start', sourceRef: report.sourceRef }, parent ?? output.parentConversationId, item.toolCallId);
   if (item.status === 'completed' || item.status === 'failed') delete calls[key];
+}
+
+export function recordClaudeReports(state: SessionCheckpoint, reports: Parameters<typeof enqueue>[1], line: string,
+  sequence: number, session?: HostSession) {
+  const opening = state.runningOpening;
+  if (reports.some(report => report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2'))
+    state.resumableSession = state.vendorSessionId;
+  if (opening && reports.some(report => 'target' in report && isDeepStrictEqual(report.target, opening.target))) {
+    if (!reports.some(report => report.kind === 'driver.roundOpenedV2')) enqueueHarnessReport(state, opening);
+    delete state.runningOpening;
+  }
+  const opened = state.admission?.opened;
+  session ??= opened?.kind === 'driver.roundOpenedV2' ? opened.session : opening?.session;
+  if (!session && state.host && state.seat)
+    session = { tree: state.tree, driverLaunchId: state.host.driverLaunchId, vendorInstanceId: state.seat.vendorInstanceId };
+  const childSource = session && claudeChildUsage(state, session, line, sequence, Date.now());
+  enqueue(state, childSource ? reports.filter(r => r.kind !== 'driver.usage' || r.reading.sourceId !== childSource) : reports);
+  if (!session) return;
+  for (const report of reports) {
+    if (report.kind === 'driver.activity') claudeChild(state, session, report);
+    else if (report.kind === 'driver.toolProgress' && report.reading.taskId)
+      observeChild(state, session, report.target, report.reading.taskId, { event: 'output',
+        sourceRef: JSON.stringify([state.tree.launchId, sequence, report.reading.taskId]), output: report.reading.body });
+  }
 }

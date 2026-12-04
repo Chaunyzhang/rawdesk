@@ -325,6 +325,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         launch.header.clone(),
     )?));
     let endpoint = Endpoint::bind(&proxy.output, launch.local.clone())?;
+    // The guardian configures the candidate CLI before its engine connects.
+    // Reading its URL does not acquire a stream or advance a consumer generation.
+    let address = endpoint.url();
+    let address_owner = controller.clone();
+    listen(
+        UnixListener::bind(launch.sockets.join("m-url.sock"))?,
+        move |pid, mut socket| {
+            if address_owner.read().unwrap().guardian.matches(pid) {
+                let _ = writeln!(socket, "{address}");
+            }
+        },
+    );
     let http = endpoint.clone();
     thread::spawn(move || while http.accept().is_ok() {});
     for (name, consumer) in [
