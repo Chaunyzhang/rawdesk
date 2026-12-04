@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { backup } from 'node:sqlite';
 import { expect, it } from 'vitest';
+import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
+import { prepareOccupant } from '@rawdesk/occupancy/attempt';
+import { readBlindReply } from '@rawdesk/sqlite-store/group-read';
 import { execute } from '@rawdesk/command-runtime/execute';
 import type { LiveResource, StreamPosition } from '@rawdesk/contracts/driver';
 import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
@@ -11,14 +14,15 @@ import { dispatchStatus, setDispatch } from '@rawdesk/occupancy/close-worker';
 import { releasedSessionBoundary, sessionBoundaryStatus, type BoundaryIntent, type SessionConnection, type SessionVersion } from '@rawdesk/occupancy/session-handoff';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
 import { companyTransactions } from '@rawdesk/sqlite-store/writer';
-import { boundaryRoundVersion, prepareBoundaryWake, roundBoundaries, type BoundaryPorts, type ResumeSession } from '../../../src/execution/round-boundary.js';
+import { boundaryRoundVersion, prepareBoundaryWake, roundBoundaries, sessionBoundaryBlockers, type BoundaryPorts, type ResumeSession } from '../../../src/execution/round-boundary.js';
 import { observeBackgroundTool } from '../../../src/execution/subagent-reports.js';
 import { confirmTree, consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
-import { ingestInterventionReport } from '../../../src/execution/intervene.js';
+import { takePermissionReply } from '../../../src/execution/provider-requests.js';
+import { ingestInterventionReport, interruptHandler, recordRoundFailure, takeInterventionMail } from '../../../src/execution/intervene.js';
 import { recoverWakeWork, recordTerminalLoops, triggerHandlers } from '../../../src/execution/triggers.js';
 import { companyCommit } from '../../../src/runtime/writer-commands.js';
-import { company, editor, host, owner, repo } from '../task-4/fixture.js';
-import { header, link, running, scope } from '../task-11/fixture.js';
+import { ceo, company, editor, host, owner, repo } from '../task-4/fixture.js';
+import { decide, header, link, requested, running, scope } from '../task-11/fixture.js';
 
 const positions: StreamPosition[] = [
   { stream: 'rawOutput', consumer: 'driverHost', contiguousThrough: 8, gaps: [{ first: 10, last: 11 }] },
@@ -78,13 +82,13 @@ function fixture(mode: BoundaryIntent['mode'] = 'upgrade') {
   const service = () => roundBoundaries(f.db, (_method, run) => f.write(run), ports);
   const finish = () => f.report({ kind: 'driver.terminal', target, header: header('end'), sourceRef: 'end', state: 'completed', finalText: '原轮交付' });
   const mail = () => f.post(scope, 'new-letter', repo, editor);
-  function wake(tree = frame.tree, sessionId = target.round.sessionId) {
-    const round = { ...target.round, roundId: 'next-round', attemptId: 'next-attempt', sessionId };
+  function wake(tree = frame.tree, sessionId = target.round.sessionId, prefix = 'next') {
+    const round = { ...target.round, roundId: prefix + '-round', attemptId: prefix + '-attempt', sessionId };
     return f.write(tx => prepareBoundaryWake(f.db, tx, f.budget, { round, tree, workspace: repo, credentialRefs: [],
-      estimate: { intentId: 'next-permit', currency: 'USD', estimatedMicros: 20, windows: [{ windowId: 'w', reservedBps: 1 }],
+      estimate: { intentId: prefix + '-permit', currency: 'USD', estimatedMicros: 20, windows: [{ windowId: 'w', reservedBps: 1 }],
         basis: { kind: 'estimated', observedAtMs: 2, sourceRef: 'next/estimate' } } }));
   }
-  return { ...f, id, original, intent, ports, physical, service, finish, mail, wake };
+  return { ...f, provider: f, id, original, intent, ports, physical, service, finish, mail, wake };
 }
 
 it('keeps callbacks and incoming mail on the original role, then resumes across each durable cut and admits only new input', async () => {
@@ -154,6 +158,11 @@ it('keeps callbacks and incoming mail on the original role, then resumes across 
   expect(f.write(tx => boundaryRoundVersion(f.db, tx, next.round))).toMatchObject({
     previous: { version: version(1) }, connection: { version: version(2) }, sourceRef: 'next/opened', round: next.round });
   expect(f.row('budget.reservation', next.intentId)?.state).toBe('settled');
+  f.post(scope, 'after-reboot', repo, editor);
+  const rebootTree = { launchId: 'reboot', treeId: 'reboot', treeGeneration: 1 };
+  expect(f.wake(original.session.tree, target.round.sessionId, 'third')).toBeUndefined();
+  expect(f.wake(rebootTree, target.round.sessionId, 'third')?.messageIds).toEqual(['after-reboot']);
+  expect(f.row('execution.sessionVersion', 'third-attempt')).toBeUndefined();
 });
 
 it('reopens the company database at every cut and admits a loop occurrence using its original release receipt', async () => {
@@ -279,4 +288,153 @@ it.each(['idle', 'upgrade', 'rollback'] as const)('handles a missing native sess
     expect(next.messageIds).toEqual(['new-letter']);
     expect(f.row('owner-inbox.item', f.id)).toBeUndefined();
   }
+});
+
+
+it('keeps an input that failed before vendor open visible until the original attempt is abandoned', () => {
+  const f = running(false);
+  f.write(tx => recordRoundFailure(f.db, tx, { attemptId: f.round.attemptId, reason: 'lost before opened' }));
+  expect(f.row('execution.vendorRound', f.round.attemptId)).toBeUndefined();
+  const later = { ...f.target, round: { ...f.round, attemptId: 'later', roundId: 'later' } };
+  const blockers = () => f.write(tx => sessionBoundaryBlockers(f.db, tx, later));
+  expect(blockers()).toMatchObject([{ target: { round: f.round }, kind: 'queuedInput', requestId: 'start' }]);
+  expect(f.check(f.frame.header.requestId, 'abandon')).toMatchObject({ result: { state: 'abandoned' } });
+  expect(blockers()).toEqual([]);
+  expect(f.row('conversations.roundDelivery', JSON.stringify(['start', editor.roleId]))?.state).toBe('needsReconciliation');
+});
+
+it('cuts only after the pending permission, its unknown write and the independent input batch are reconciled', async () => {
+  const f = fixture();
+  requested(f.provider);
+  f.mail();
+  const batch = f.write(tx => takeInterventionMail(f.db, tx, f.round, 'inRound'))!;
+  f.service().register(f.intent);
+  expect((await f.service().advance(f.id)).blockers).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'approval', requestId: f.action.binding.actionId }),
+    expect.objectContaining({ kind: 'queuedInput', requestId: 'new-letter' })]));
+  decide(f.provider, 'approve');
+  f.write(tx => takePermissionReply(tx, link, f.session, f.permission, f.action, undefined, 'allow', 1000));
+  f.finish();
+  expect((await f.service().advance(f.id)).blockers).toContainEqual(expect.objectContaining({ kind: 'unknownWrite' }));
+  expect(f.check(f.permission.vendorRequestId, 'abandon', { actionId: f.action.binding.actionId }))
+    .toMatchObject({ result: { state: 'abandoned' } });
+  expect((await f.service().advance(f.id)).blockers).toMatchObject([{ kind: 'queuedInput' }]);
+  expect(f.check(batch.promptId, 'abandon')).toMatchObject({ result: { state: 'abandoned' } });
+  expect(await f.service().advance(f.id)).toMatchObject({ phase: 'committed', blockers: [] });
+});
+
+it.each(['oldHeld', 'released', 'pendingRecovery'] as const)('ends a superseded %s boundary without replacing the new occupant', async phase => {
+  const f = fixture();
+  f.finish();
+  f.service().register(f.intent);
+  if (phase !== 'oldHeld') {
+    for (const expected of ['oldHeld', 'releasing', 'released']) expect((await f.service().step(f.id)).phase).toBe(expected);
+    if (phase === 'pendingRecovery') {
+      await f.service().step(f.id);
+      f.ports.restore = async r => ({ state: 'vacant', reason: 'incompatible', sourceRef: 'failed', handoffId: f.id, tree: r.claim.tree });
+      expect((await f.service().step(f.id)).phase).toBe(phase);
+    }
+  }
+  const { round: _round, ...desired } = f.frame.permit.binding;
+  const changed = f.write(tx => {
+    const next = prepareOccupant(tx, editor, { ...desired, accountConfigVersion: 'updated' }, { hotReload: false, reopen: true })!;
+    tx.apply(next.changes);
+    return next.sessionId;
+  });
+  expect(changed).not.toBe(f.round.sessionId);
+  f.mail();
+  if (phase === 'pendingRecovery') f.write(tx => tx.apply(setDispatch(tx, editor, true, dispatchStatus(tx, editor).version).changes));
+  if (phase === 'released') expect(f.wake({ ...f.frame.tree, launchId: 'new-seat' }, changed)).toBeDefined();
+  expect(await f.service().advance(f.id)).toMatchObject({ phase: 'continued', reason: 'seatChanged' });
+  expect(f.service().pending()).toEqual([]);
+  expect(f.row('occupancy.current', editor.roleId)).toMatchObject({ sessionId: changed, accountConfigVersion: 'updated' });
+  expect(f.write(tx => dispatchStatus(tx, editor).paused)).toBe(phase === 'pendingRecovery');
+});
+
+it('commits an executable-only change inside the same compatible driver host', async () => {
+  const f = fixture();
+  const candidate = { ...f.original.version, executable: version(2).executable };
+  f.finish();
+  f.service().register({ ...f.intent, candidate });
+  const restore = f.ports.restore;
+  f.ports.restore = async request => {
+    const receipt = await restore(request);
+    if (receipt.state === 'restored') receipt.connection.session.driverLaunchId = f.session.driverLaunchId;
+    return receipt;
+  };
+  expect(await f.service().advance(f.id)).toMatchObject({ phase: 'committed', restored: { version: candidate,
+    session: { driverLaunchId: f.session.driverLaunchId }, runtime: { actualExecutableVersion: 'vendor-2' } } });
+});
+
+it('leaves group mail in the mailbox and restores an idle process only for a mention', async () => {
+  const f = fixture('idle');
+  f.finish();
+  f.service().register(f.intent);
+  expect((await f.service().advance(f.id)).phase).toBe('released');
+  const handlers = groupHandlers({ readBlindReply: (...args) => readBlindReply(f.db, ...args), trustedOwner: c => c === owner, now: () => 1000 });
+  const author = (subjectId: string) => ({ ...company, kind: 'role', subjectId });
+  expect(execute(f.writer, { protocolMajor: 1, target: company, method: 'conversation.open', commandId: 'group',
+    params: { conversationId: 'team', members: [author(editor.roleId), author(ceo.roleId)] } }, owner, handlers['conversation.open']))
+    .toMatchObject({ status: 'applied' });
+  function send(id: string, mention: boolean) {
+    return execute(f.writer, { protocolMajor: 1, target: company, method: 'conversation.send', commandId: id,
+      params: { kind: 'post', conversationId: 'team', body: id, messageId: id, mentions: mention ? [editor] : [] } },
+    { ...owner, principal: 'role', subjectId: ceo.roleId }, handlers['conversation.send']);
+  }
+  expect(send('ordinary', false)).toMatchObject({ status: 'received' });
+  expect((await f.service().advance(f.id)).phase).toBe('released');
+  expect(f.physical.restored).toEqual([]);
+  expect(send('mention', true)).toMatchObject({ status: 'received' });
+  const resumed = await f.service().advance(f.id);
+  expect(f.wake(resumed.claim!.tree)?.messageIds).toEqual(['ordinary', 'mention']);
+});
+
+it('retains a native round ID learned after registration and rejects a conflicting later ID', async () => {
+  const f = fixture();
+  f.service().register(f.intent);
+  const target = { ...f.target, vendorRoundId: 'late-id' };
+  f.report({ kind: 'driver.terminal', target, header: header('end-with-id'), sourceRef: 'end', state: 'completed' });
+  expect(f.service().register({ ...f.intent, target }).handoffId).toBe(f.id);
+  expect(() => f.service().register({ ...f.intent, target: { ...target, vendorRoundId: 'wrong' } })).toThrow();
+  const observe = f.ports.observe;
+  f.ports.observe = async (...args) => {
+    const observation = await observe(...args);
+    return { ...observation, status: { ...observation.status, target } };
+  };
+  expect(await f.service().advance(f.id)).toMatchObject({ phase: 'committed', target });
+});
+
+
+it.each(['indexed', 'legacy'] as const)('recognizes abandonment of an %s original opening input separately from the whole attempt', mode => {
+  const f = running(false);
+  const { tree, header: initialHeader } = f.frame;
+  f.write(tx => confirmTree(tx, f.round.attemptId, link, { kind: 'tree.identity', tree, header: initialHeader, challenge: 'nonce',
+    bootId: 'boot', executableDigest: 'a'.repeat(64), fileDescriptorLimit: 1024, unconfirmedBytes: 0, positions: [],
+    agent: { pid: 22, parentPid: 21, processGroupId: 21, startedAtUnixMicros: 2 },
+    proxy: { pid: 21, parentPid: 1, processGroupId: 21, startedAtUnixMicros: 1 } }));
+  f.openV2();
+  f.report({ kind: 'driver.accepted', target: f.target, header: header('accepted'), vendorRequestId: 'opening-input',
+    evidenceRef: 'vendor/accept', messageIds: ['start'] });
+  f.write(tx => recordRoundFailure(f.db, tx, { attemptId: f.round.attemptId, reason: 'lost before consumption' }));
+  // Earlier engines persisted the source report without this derived lookup row.
+  if (mode === 'legacy') f.db.prepare("DELETE FROM current_rows WHERE domain='execution.openInput' AND id=?").run(f.round.attemptId);
+  const blockers = () => f.write(tx => sessionBoundaryBlockers(f.db, tx, f.target));
+  expect(blockers()).toMatchObject([{ kind: 'queuedInput', requestId: 'start' }]);
+  expect(f.check('opening-input', 'abandon')).toMatchObject({ result: { state: 'abandoned' } });
+  expect(blockers()).toEqual([]);
+  expect(f.check(f.round.attemptId)).toMatchObject({ result: { state: 'unknown' } });
+});
+
+it('requires the restored tree again after an unsent first attempt returned its permit', async () => {
+  const f = fixture();
+  f.finish();
+  f.mail();
+  f.service().register(f.intent);
+  const restored = (await f.service().advance(f.id)).claim!;
+  const first = f.wake(restored.tree)!;
+  expect(execute(f.writer, { method: 'occupancy.interrupt', commandId: 'unsent', protocolMajor: 1,
+    target: editor, params: { round: first.round } }, owner, interruptHandler)).toMatchObject({ result: { cancelState: 'withdrawnBeforeSend' } });
+  const other = { launchId: 'other', treeId: 'other', treeGeneration: 1 };
+  expect(f.wake(other, restored.sessionId, 'retry')).toBeUndefined();
+  expect(f.wake(restored.tree, restored.sessionId, 'retry')).toMatchObject({ messageIds: ['new-letter'] });
 });

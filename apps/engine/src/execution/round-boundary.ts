@@ -7,17 +7,19 @@ import type { MessageDelivery } from '@rawdesk/contracts/intervention';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
+import { mailWakesRole } from '@rawdesk/sqlite-store/group-read';
 import type { CarryTarget, HandoffEncoder } from '@rawdesk/occupancy/handoff-input';
 import { currentRef, handoffInputRef } from '@rawdesk/occupancy/attempt';
 import { matchesVersion, reserveSessionBoundary, sameSessionPositions, saveSessionTransfer, sessionBoundaryRef,
-  sessionTransfer, type BoundaryIntent, type RestoreClaim, type SessionConnection, type SessionCut,
+  sessionTransfer, sessionBoundarySuperseded, type BoundaryIntent, type RestoreClaim, type SessionConnection, type SessionCut,
   type SessionTransfer, type SessionVersion } from '@rawdesk/occupancy/session-handoff';
 import type { Assignment } from '@rawdesk/contracts/work';
 import type { Commit } from '../runtime/writer-commands.js';
+import { sameVendorRound } from './ingest.js';
 import { prepareHandoffMaterial } from './handoff-material.js';
-import { currentProviderSession } from './provider-requests.js';
+import { currentProviderSession, abandonedRequest } from './provider-requests.js';
 import { releaseExitedResources, sessionResources } from './subagent-reports.js';
-import { attemptRef, available, intentRef, prepareMailWake, put, type MailIntent } from './wake.js';
+import { attemptRef, available, deliveryRef, inputRef, intentRef, prepareMailWake, put, type MailIntent } from './wake.js';
 
 export type BoundaryObservation = { status: HandoffStatus; resume: CapabilityEvidence;
   runtime: SessionConnection['runtime']; loadedProgram: SessionVersion['executable'] };
@@ -45,22 +47,47 @@ export interface BoundaryPorts {
 }
 
 function checkObservation(record: BoundaryIntent, status: Pick<HandoffStatus, 'target' | 'session' | 'positions'>) {
-  if (!equal(status.session, record.original.session) || !equal(status.target, record.target) ||
+  if (!equal(status.session, record.original.session) || !sameVendorRound(status.target, record.target) ||
       !sameSessionPositions(status.positions, status.positions)) throw new Error('Boundary does not identify the original session and streams');
 }
 
-function storedBlockers(db: DatabaseSync, tx: TransactionReader, target: VendorRoundRef): LiveResource[] {
+export function sessionBoundaryBlockers(db: DatabaseSync, tx: TransactionReader, target: VendorRoundRef): LiveResource[] {
   const { sessionId } = target.round;
   const resources = sessionResources(db, sessionId);
-  const vendor = (id: string) => tx.readRow({ domain: 'execution.vendorRound', id })!.value as VendorRoundRef;
+  function vendor(round: RoundRef): VendorRoundRef {
+    const observed = tx.readRow({ domain: 'execution.vendorRound', id: round.attemptId })?.value as VendorRoundRef | undefined;
+    return observed ?? { round, vendorSessionId: target.vendorSessionId, vendorConnectionGeneration: target.vendorConnectionGeneration };
+  }
+  function abandonedRound(round: RoundRef) {
+    const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
+    return intent && abandonedRequest(tx, round, intent.intentId);
+  }
+  // Retained engines can have an accepted opening input but no execution.openInput index.
+  const legacyOpening = db.prepare(`SELECT r.value_json ->> '$.fact.vendorRequestId' AS request
+    FROM current_rows r, json_each(r.value_json, '$.fact.messageIds') m
+    WHERE r.domain='execution.report' AND r.id>=? AND r.id<? AND m.value=?
+    AND r.value_json ->> '$.fact.kind' IN ('driver.accepted','driver.consumed')`);
   const inputs = db.prepare(`SELECT value_json FROM current_rows WHERE domain='conversations.roundDelivery'
     AND value_json ->> '$.round.sessionId'=? AND value_json ->> '$.state' IN ('dispatching','vendorAccepted','needsReconciliation')`);
   for (const row of inputs.iterate(sessionId)) {
     const m = JSON.parse(String(row.value_json)) as MessageDelivery;
-    resources.push({ target: vendor(m.round!.attemptId), kind: 'queuedInput', state: 'unconfirmed',
+    const round = m.round!;
+    const binding = tx.readRow(inputRef(deliveryRef(m.message.messageId, round.role.roleId)))?.value;
+    const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
+    const prompt = binding?.attemptId === round.attemptId ? binding.promptId : undefined;
+    const initial = !prompt && intent?.messageIds.includes(m.message.messageId);
+    const request = initial ? tx.readRow({ domain: 'execution.openInput', id: round.attemptId })?.value.vendorRequestId : prompt;
+    if (abandonedRound(round) || (typeof request === 'string' && abandonedRequest(tx, round, request))) continue;
+    if (initial && !request) {
+      const key = JSON.stringify([round.attemptId]);
+      if (legacyOpening.all(key.slice(0, -1) + ',', key, m.message.messageId)
+        .some(r => abandonedRequest(tx, round, String(r.request)))) continue;
+    }
+    resources.push({ target: vendor(round), kind: 'queuedInput', state: 'unconfirmed',
       requestId: m.message.messageId, sourceRef: m.evidenceRef ?? m.commandId });
   }
-  const approvals = db.prepare(`SELECT a.id, a.value_json ->> '$.binding.originalAction.round.attemptId' AS attempt,
+  const approvals = db.prepare(`SELECT a.id, a.value_json -> '$.binding.originalAction.round' AS round,
+    COALESCE(a.value_json ->> '$.binding.request.vendorRequestId', a.value_json ->> '$.binding.request.requestId') AS request,
     a.value_json ->> '$.binding.originalAction.originalRef' AS source, p.value_json ->> '$.consumptionId' AS used
     FROM current_rows a JOIN current_rows p ON p.domain='approvals.approval' AND p.value_json ->> '$.actionId'=a.id
     LEFT JOIN current_rows r ON r.domain='approvals.result' AND r.id=a.id
@@ -68,7 +95,9 @@ function storedBlockers(db: DatabaseSync, tx: TransactionReader, target: VendorR
     AND (p.value_json ->> '$.state' IN ('pending','approved') OR p.value_json ->> '$.consumptionId' IS NOT NULL)
     AND COALESCE(r.value_json ->> '$.state','unknown')='unknown'`);
   for (const action of approvals.iterate(sessionId)) {
-    resources.push({ target: vendor(String(action.attempt)), kind: action.used ? 'unknownWrite' : 'approval',
+    const round = JSON.parse(String(action.round)) as RoundRef;
+    if (abandonedRound(round) || abandonedRequest(tx, round, String(action.request), String(action.id))) continue;
+    resources.push({ target: vendor(round), kind: action.used ? 'unknownWrite' : 'approval',
       state: action.used ? 'unconfirmed' : 'live', requestId: String(action.id), sourceRef: String(action.source) });
   }
   return resources;
@@ -79,7 +108,7 @@ function boundaryCut(db: DatabaseSync, tx: TransactionReader, record: SessionTra
   const { round } = target;
   const { status, resume } = observation;
   checkObservation(record, status);
-  const blockers = [...storedBlockers(db, tx, target), ...status.blockers];
+  const blockers = [...sessionBoundaryBlockers(db, tx, target), ...status.blockers];
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent;
   const attempt = tx.readRow(attemptRef(round.attemptId))!.value as RoundAttempt<'wire'>;
   const terminal = attempt.terminalSourceId;
@@ -113,7 +142,7 @@ function verifiedResume(record: SessionTransfer, connection: SessionConnection, 
     connection.generation === original.generation + 1 && sameSessionPositions(cut.positions, positions) &&
     (claim.destination === 'carry' ? !!connection.vendorSessionId && connection.vendorSessionId !== original.vendorSessionId :
       connection.vendorSessionId === original.vendorSessionId) &&
-    (record.mode !== 'upgrade' || claim.destination === 'previous' ||
+    ((equal(claim.version.build, original.version.build) && claim.version.driverVersion === original.version.driverVersion) ||
       connection.session.driverLaunchId !== original.session.driverLaunchId) &&
     !(connection.bootId === original.bootId && connection.agent.pid === original.agent.pid &&
       connection.agent.startedAtUnixMicros === original.agent.startedAtUnixMicros) &&
@@ -122,31 +151,40 @@ function verifiedResume(record: SessionTransfer, connection: SessionConnection, 
     runtime.authMode === prior.authMode && equal(runtime.execution, prior.execution);
 }
 
+function finishSuperseded(tx: WriteTransaction, record: SessionTransfer): SessionTransfer {
+  const next: SessionTransfer = { ...record, phase: 'continued', reason: 'seatChanged' };
+  tx.apply(saveSessionTransfer(tx, record, next));
+  return next;
+}
+
 export function roundBoundaries(db: DatabaseSync, commit: Commit, ports: BoundaryPorts) {
   function register(intent: BoundaryIntent) {
     return commit('execution.sessionBoundary', tx => {
       const known = sessionTransfer(tx, intent.handoffId);
       if (known) {
-        if (known.mode !== intent.mode || !equal(known.target, intent.target) || !equal(known.original, intent.original) ||
+        const observed = tx.readRow({ domain: 'execution.vendorRound', id: intent.target.round.attemptId })?.value as VendorRoundRef | undefined;
+        if ((observed && !sameVendorRound(observed, intent.target)) || known.mode !== intent.mode || !sameVendorRound(known.target, intent.target) || !equal(known.original, intent.original) ||
             !equal(known.candidate, intent.candidate)) throw new Error('Handoff ID already addresses a different transition');
         return known;
       }
       const id = intent.target.round.attemptId;
       const vendor = tx.readRow({ domain: 'execution.vendorRound', id })?.value as VendorRoundRef | undefined;
       const identity = tx.readRow({ domain: 'execution.send', id })?.value.identity as TreeIdentityReport | undefined;
-      if (!vendor || !equal(vendor, intent.target) || !equal(currentProviderSession(tx, id), intent.original.session) ||
+      if (!vendor || !sameVendorRound(vendor, intent.target) || !equal(currentProviderSession(tx, id), intent.original.session) ||
           !identity?.agent || identity.bootId !== intent.original.bootId || identity.agent.pid !== intent.original.agent.pid ||
           identity.agent.startedAtUnixMicros !== intent.original.agent.startedAtUnixMicros ||
           identity.agent.processGroupId !== intent.original.agent.processGroupId || !equal(identity.tree, intent.original.session.tree))
         throw new Error('Original session or process is unverified');
-      tx.apply(reserveSessionBoundary(tx, intent));
+      tx.apply(reserveSessionBoundary(tx, { ...intent, target: vendor.vendorRoundId ? vendor : intent.target }));
       return sessionTransfer(tx, intent.handoffId)!;
     });
   }
 
   function update(prior: SessionTransfer, next: SessionTransfer, tx: WriteTransaction) {
     const current = sessionTransfer(tx, prior.handoffId)!;
-    if (!equal(prior, current) || equal(prior, next)) return current;
+    if (!equal(prior, current)) return current;
+    if (sessionBoundarySuperseded(tx, current)) return finishSuperseded(tx, current);
+    if (equal(prior, next)) return current;
     tx.apply(saveSessionTransfer(tx, prior, next));
     return next;
   }
@@ -154,7 +192,10 @@ export function roundBoundaries(db: DatabaseSync, commit: Commit, ports: Boundar
   // One durable step at a time. The caller can resume by ID after either process
   // exits, including after an external effect but before its reply was committed.
   function read(id: string) {
-    const r = commit('execution.readBoundary', tx => sessionTransfer(tx, id));
+    const r = commit('execution.readBoundary', tx => {
+      const record = sessionTransfer(tx, id);
+      return record && sessionBoundarySuperseded(tx, record) ? finishSuperseded(tx, record) : record;
+    });
     if (!r) throw new Error('Unknown session handoff');
     return r;
   }
@@ -171,10 +212,16 @@ export function roundBoundaries(db: DatabaseSync, commit: Commit, ports: Boundar
       }
       const observed = await ports.observe(r.original, r.target);
       return commit('execution.cutBoundary', tx => {
-        const evidence = boundaryCut(db, tx, r, observed);
+        const current = sessionTransfer(tx, id)!;
+        if (!equal(current, r)) return current;
+        if (sessionBoundarySuperseded(tx, r)) return finishSuperseded(tx, r);
+        const vendor = tx.readRow({ domain: 'execution.vendorRound', id: r.target.round.attemptId })?.value as VendorRoundRef;
+        const target = vendor.vendorRoundId ? vendor : r.target;
+        if (!sameVendorRound(r.target, target)) throw new Error('Vendor round changed');
+        const evidence = boundaryCut(db, tx, { ...r, target }, observed);
         // An optional idle eviction must not strand a working incumbent.
         const defer = r.mode === 'idle' || ['resumeUnverified', 'holderChanged', 'runtimeChanged'].includes(evidence.reason ?? '');
-        return update(r, { ...clean, ...evidence, phase: evidence.cut ? 'releasing' : defer ? 'continued' : 'oldHeld' }, tx);
+        return update(r, { ...clean, target: target.vendorRoundId ? target : observed.status.target, ...evidence, phase: evidence.cut ? 'releasing' : defer ? 'continued' : 'oldHeld' }, tx);
       });
     }
     if (r.phase === 'releasing') {
@@ -194,7 +241,8 @@ export function roundBoundaries(db: DatabaseSync, commit: Commit, ports: Boundar
       });
     }
     if (r.phase === 'released') {
-      if (r.mode === 'idle' && !options.wake && !available(db, r.target.round.role).length) return r;
+      const role = r.target.round.role;
+      if (r.mode === 'idle' && !options.wake && !available(db, role).some(mail => mailWakesRole(db, role, mail))) return r;
       return save({ ...r, phase: 'restoring', claim: claim(r, 'candidate') });
     }
     if (r.phase === 'pendingRecovery') {
@@ -260,15 +308,30 @@ export function roundBoundaries(db: DatabaseSync, commit: Commit, ports: Boundar
 // Mail and Task-19 occurrences still acquire the ordinary permit. History and
 // carry selection never become a second send of the previous attempt.
 export function prepareBoundaryWake(...args: Parameters<typeof prepareMailWake>) {
-  const [, tx, , request] = args;
+  const [db, tx, , request] = args;
   const { round } = request;
   const id = tx.readRow(sessionBoundaryRef(round.role))?.value.handoffId;
   const record = typeof id === 'string' && sessionTransfer(tx, id);
-  if (!record || record.phase === 'continued' || record.target.round.occupancyGeneration !== round.occupancyGeneration ||
-      (record.phase === 'committed' && record.claim!.sessionId !== tx.readRow(currentRef(round.role))?.value.sessionId))
+  if (!record) return prepareMailWake(...args);
+  if (sessionBoundarySuperseded(tx, record)) {
+    finishSuperseded(tx, record);
     return prepareMailWake(...args);
-  if (record.phase !== 'committed' || round.sessionId !== record.claim!.sessionId ||
-      !equal(record.restored!.session.tree, request.tree) || round.attemptId === record.target.round.attemptId) return;
+  }
+  if (record.phase === 'committed' && equal(request.tree, record.original.session.tree)) return;
+  if (record.phase === 'continued' || record.target.round.occupancyGeneration !== round.occupancyGeneration)
+    return prepareMailWake(...args);
+  if (record.phase !== 'committed' || round.attemptId === record.target.round.attemptId) return;
+  if (record.claim!.sessionId !== tx.readRow(currentRef(round.role))?.value.sessionId) return prepareMailWake(...args);
+  if (round.sessionId !== record.claim!.sessionId) return;
+  if (!equal(request.tree, record.restored!.session.tree)) {
+    // A reservation that never opened (including a released first attempt) is
+    // not proof that the successor served. Its opened receipt survives reboot.
+    const served = db.prepare(`SELECT 1 FROM current_rows v JOIN current_rows r
+      ON r.domain='execution.report' AND r.id>=('[' || json_quote(v.id) || ',') AND r.id<json_array(v.id)
+      WHERE v.domain='execution.sessionVersion' AND v.value_json ->> '$.handoffId'=?
+      AND r.value_json ->> '$.fact.kind' IN ('driver.roundOpened','driver.roundOpenedV2') LIMIT 1`).get(record.handoffId);
+    return served ? prepareMailWake(...args) : undefined;
+  }
   const intent = prepareMailWake(...args);
   const ref = { domain: 'execution.sessionVersion', id: round.attemptId };
   if (intent && !tx.readRow(ref)) put(tx, ref, { handoffId: record.handoffId });

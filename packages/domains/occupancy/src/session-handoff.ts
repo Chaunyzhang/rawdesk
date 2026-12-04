@@ -112,6 +112,15 @@ function checkSeat(tx: Reader, intent: BoundaryIntent) {
   return current;
 }
 
+export function sessionBoundarySuperseded(tx: Reader, record: SessionTransfer) {
+  if (!['oldHeld', 'released', 'pendingRecovery'].includes(record.phase)) return false;
+  const role = record.target.round.role;
+  const current = tx.readRow(currentRef(role))?.value;
+  return tx.readRow(placementRef(role))?.value.sessionBoundaryId === record.handoffId &&
+    current?.occupancyGeneration === record.target.round.occupancyGeneration &&
+    (current.sessionId !== record.target.round.sessionId || current.accountConfigVersion !== record.original.runtime.accountConfigVersion);
+}
+
 // Reserve the next admission using the pause already understood by retained engines.
 // Leave the live attempt bound so the old host can still answer its original callbacks.
 export function reserveSessionBoundary(tx: Reader, intent: BoundaryIntent) {
@@ -139,7 +148,8 @@ export function reserveSessionBoundary(tx: Reader, intent: BoundaryIntent) {
 // can supersede a candidate while the original seat is still fully operational.
 export function saveSessionTransfer(tx: Reader, previous: SessionTransfer, next: SessionTransfer) {
   const { handoffId, target: { round } } = previous;
-  const current = checkSeat(tx, previous);
+  const superseded = next.phase === 'continued' && sessionBoundarySuperseded(tx, previous);
+  const current = superseded ? undefined : checkSeat(tx, previous);
   const placement = tx.readRow(placementRef(round.role))?.value;
   if (!equal(sessionTransfer(tx, handoffId), previous) || next.handoffId !== handoffId ||
       placement?.sessionBoundaryId !== handoffId || !equal(tx.readRow(sessionBoundaryRef(round.role))?.value.handoffId, handoffId))

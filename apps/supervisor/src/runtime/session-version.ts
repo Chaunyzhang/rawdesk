@@ -28,6 +28,7 @@ type Handshake = {
 
 type Ports = {
   // The updater's installedBuildVerifier and the driver's no-session version query.
+  sessionEnvironment?(runtime: RuntimeIdentity, version: Version): NodeJS.ProcessEnv;
   verify(build: BuildRef): Promise<unknown>;
   version(path: string, environment: NodeJS.ProcessEnv): Promise<string>;
   probe(context: Context, version: Version, runtime: RuntimeIdentity): Promise<{
@@ -40,6 +41,8 @@ type Ports = {
     { state: 'blocked'; reason: string; blockers: HandoffStatus['blockers'] }>;
   // Use HostPool/startTree's durable launch ID. An existing tree is reattached
   // and challenged, never spawned again. Only setup/resume is allowed here.
+  // An incomplete launch with no proxy may report failed only after synchronous
+  // confirmation that nothing started. Ambiguous or outstanding startup is unconfirmed.
   connect(context: Context, request: {
     tree: TreeRef; sessionId: string; runtime: RuntimeIdentity; vendorSessionId?: string;
     generation: number; positions: StreamPosition[]; reattach: boolean;
@@ -82,6 +85,17 @@ export function checkpointBoundary(checkpoint: Checkpoint, session: HostSession,
   return { target, session, positions, blockers, state: draining ? 'blocked' : 'active' };
 }
 
+// The native round ID can arrive after the engine has already reserved the transition.
+function matchesTarget(a: VendorRoundRef, b: VendorRoundRef) {
+  return equal(a.round, b.round) && a.vendorSessionId === b.vendorSessionId &&
+    a.vendorConnectionGeneration === b.vendorConnectionGeneration &&
+    (!a.vendorRoundId || !b.vendorRoundId || a.vendorRoundId === b.vendorRoundId);
+}
+
+function matchesRelease(a: ReleaseRequest, b: ReleaseRequest) {
+  return matchesTarget(a.target, b.target) && equal({ ...a, target: b.target }, b);
+}
+
 type Journal = { request: ReleaseRequest; sealed: string; released?: true; claim?: Claim; serving?: Running;
   failed: Record<string, RestoreFailure> };
 
@@ -100,17 +114,17 @@ function matchesCut(actual: StreamPosition[], reserved: StreamPosition[]) {
 // supervisor restart or a lost RPC reply.
 export function sessionVersions(instanceRoot: string, versionRoot: string, pool: Pick<HostPool, 'read' | 'release'>,
   ports: Ports, processes = readProcessSnapshot, retire = releaseRegisteredTree) {
-  function environment(runtime: RuntimeIdentity): NodeJS.ProcessEnv {
-    return runtime.driverId === 'claude' ? { DISABLE_AUTOUPDATER: '1' } : {};
+  function contextFor(version: Version, runtime: RuntimeIdentity): Context {
+    return { versionRoot: join(instanceRoot, versionDirectory(version.build)), executable: version.executable,
+      environment: ports.sessionEnvironment?.(runtime, version) ?? {} };
   }
   async function pin(version: Version, runtime: RuntimeIdentity): Promise<Context | undefined> {
-    const env = environment(runtime);
-    const retained = join(instanceRoot, versionDirectory(version.build));
+    const context = contextFor(version, runtime);
     try {
       await ports.verify(version.build);
       if (!isAbsolute(version.executable.path)) return;
-      const executable = await inspectSessionProgram(version.executable.path, ports.version, env);
-      if (equal(executable, version.executable)) return { versionRoot: retained, executable, environment: env };
+      const executable = await inspectSessionProgram(version.executable.path, ports.version, context.environment);
+      if (equal(executable, version.executable)) return context;
     } catch { return; } // An absent or unverifiable retained installation cannot take this boundary.
   }
   function paths(r: ReleaseRequest) {
@@ -127,7 +141,7 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
         entry.bootId !== original.bootId || !sameProcess(entry.agent, original.agent)) throw new Error('Original tree identity differs');
     return entry;
   }
-  async function exited(tree: TreeRef, serving?: Running) {
+  async function exited(tree: TreeRef, serving?: Running, startFailed = false) {
     const entry = await readLaunch(instanceRoot, tree.launchId);
     if (!entry) {
       // startTree reserves before spawning. If this candidate already served,
@@ -138,9 +152,15 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
     }
     if (!equal(tree, entry.tree)) throw new Error('Tree inventory belongs to another launch');
     if (await ports.bootId() !== entry.bootId) return true;
-    if (!entry.proxy || !entry.agent) return false;
+    if (!entry.proxy && !entry.agent) return startFailed && !serving;
     const live = await processes(versionRoot);
-    return [entry.proxy, entry.agent].every(p => !live.has(p.pid) || !sameProcess(live.get(p.pid)!, p));
+    const gone = (p: ProcessIdentity) => !live.has(p.pid) || !sameProcess(live.get(p.pid)!, p);
+    if (serving && !gone(serving.agent)) return false;
+    if (entry.agent && !gone(entry.agent)) return false;
+    if (!entry.proxy) return startFailed;
+    const proxy = entry.proxy;
+    return gone(proxy) && (entry.agent !== undefined || ![...live.values()].some(child =>
+      child.parentPid === proxy.pid && child.startedAtUnixMicros >= proxy.startedAtUnixMicros));
   }
   async function probe(version: Version, original: Running) {
     const context = await pin(version, original.runtime);
@@ -175,7 +195,7 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
           throw new Error('Another handoff owns the native session');
         journal = undefined;
       }
-      if (journal && !equal(journal.request, request)) throw new Error('Original session cut changed after detach');
+      if (journal && !matchesRelease(journal.request, request)) throw new Error('Original session cut changed after detach');
       if (!journal) {
         const allocation = await pool.read(session.tree.launchId);
         if (!allocation || allocation.state === 'released' || allocation.hostLaunchId !== session.driverLaunchId || !equal(allocation.tree, session.tree) ||
@@ -185,9 +205,9 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
         const sealed = await ports.seal(request);
         if (sealed.state === 'blocked') return { ...address, ...sealed };
         if (!sealed.sourceRef || sealed.status.state !== 'active' || sealed.status.blockers.length ||
-            !equal(sealed.status.target, target) || !equal(sealed.status.session, session) ||
+            !matchesTarget(sealed.status.target, target) || !equal(sealed.status.session, session) ||
             !matchesCut(sealed.status.positions, positions)) throw new Error('Host detach did not attest the reserved cut');
-        journal = { request, sealed: sealed.sourceRef, failed: {} };
+        journal = { request: { ...request, target: sealed.status.target.vendorRoundId ? sealed.status.target : target }, sealed: sealed.sourceRef, failed: {} };
         await publishRecord(file, journal);
       }
       if (!journal.released) {
@@ -212,7 +232,7 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
     const address = { handoffId: request.handoffId, tree };
     return withInventoryLock(directory, async () => {
       const journal = await readRecord<Journal>(file);
-      if (!journal?.released || !equal(journal.request, release) || equal(tree, original.session.tree))
+      if (!journal?.released || !matchesRelease(journal.request, release) || equal(tree, original.session.tree))
         throw new Error('No confirmed release for this session');
       const failed = journal.failed[tree.launchId];
       if (failed) return { ...address, state: 'vacant' as const, ...failed };
@@ -221,16 +241,18 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
         journal.claim = claim;
         await publishRecord(file, journal);
       }
-      async function failure(result: RestoreFailure, relinquished?: HostSession) {
+      async function failure(result: RestoreFailure, relinquished?: HostSession, startFailed = false) {
         const allocation = await pool.read(tree.launchId);
+        if (allocation && (!equal(allocation.tree, tree) || !equal(allocation.execution, original.runtime.execution) ||
+            allocation.accountRef !== original.runtime.accountRef)) throw new Error('Candidate allocation differs from its claim');
         if (relinquished && equal(relinquished.tree, tree) && allocation?.hostLaunchId === relinquished.driverLaunchId &&
             !await exited(tree, journal!.serving)) {
           // An explicit native close/refusal can leave the candidate CLI at
           // its idle prompt. Only retire the tree whose host surrendered it.
           const entry = await readLaunch(instanceRoot, tree.launchId);
-          if (entry?.agent && entry.proxy && equal(entry.tree, tree)) await retire(versionRoot, entry, request.target.round, false);
+          if (entry?.proxy && equal(entry.tree, tree)) await retire(versionRoot, entry, request.target.round, true);
         }
-        if (!await exited(tree, journal!.serving)) return { ...address, state: 'unconfirmed' as const, reason: result.reason };
+        if (!await exited(tree, journal!.serving, startFailed && !!allocation)) return { ...address, state: 'unconfirmed' as const, reason: result.reason };
         if (allocation && allocation.state !== 'released') await pool.release(tree);
         delete journal!.claim;
         delete journal!.serving;
@@ -238,13 +260,14 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
         await publishRecord(file, journal);
         return { ...address, state: 'vacant' as const, ...result };
       }
-      const context = await pin(version, original.runtime);
+      const serving = journal.serving;
+      const context = serving ? contextFor(serving.version, original.runtime) : await pin(version, original.runtime);
       if (!context) return failure({ reason: 'unavailable', sourceRef: 'program/' + tree.launchId });
       const attached = await ports.connect(context, { tree, sessionId: claim.sessionId, runtime: original.runtime,
         ...(claim.destination !== 'carry' && { vendorSessionId: original.vendorSessionId }),
         generation: original.generation + 1, positions: release.positions, reattach: !!journal.serving || !!await readLaunch(instanceRoot, tree.launchId) });
       if (attached.state === 'unconfirmed') return { ...address, ...attached };
-      if (attached.state === 'failed') return failure({ reason: attached.reason, sourceRef: attached.sourceRef }, attached.relinquished);
+      if (attached.state === 'failed') return failure({ reason: attached.reason, sourceRef: attached.sourceRef }, attached.relinquished, true);
       const { handshake: h } = attached;
       const allocation = await pool.read(tree.launchId);
       const entry = await readLaunch(instanceRoot, tree.launchId);
@@ -252,7 +275,7 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
       const agent = entry?.agent && live.get(entry.agent.pid);
       const proxy = entry?.proxy && live.get(entry.proxy.pid);
       const actual = h.runtime;
-      const pinned = await pin(version, original.runtime);
+      const pinned = serving ? context : await pin(version, original.runtime);
       if (!entry?.agent || !agent || !proxy || agent.parentPid !== proxy.pid || !sameProcess(entry.agent, agent) ||
           !sameProcess(entry.proxy!, proxy) || entry.bootId !== await ports.bootId() || !equal(entry.tree, tree) ||
           !allocation || allocation.hostLaunchId !== h.session.driverLaunchId || allocation.state === 'released' ||
@@ -263,13 +286,15 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
           actual.driverId !== original.runtime.driverId || actual.authMode !== original.runtime.authMode || h.generation !== original.generation + 1 ||
           (claim.destination === 'carry' ? !h.vendorSessionId || h.vendorSessionId === original.vendorSessionId : h.vendorSessionId !== original.vendorSessionId) ||
           !matchesCut(h.positions, release.positions) || !equal(h.loadedProgram, pinned.executable) ||
-          (!equal(version, original.version) && h.session.driverLaunchId === original.session.driverLaunchId) ||
+          ((!equal(version.build, original.version.build) || version.driverVersion !== original.version.driverVersion) && h.session.driverLaunchId === original.session.driverLaunchId) ||
           actual.actualHostBuild !== version.build.buildId ||
           actual.actualDriverVersion !== version.driverVersion || actual.actualExecutableVersion !== h.loadedProgram.version)
         return { ...address, state: 'unconfirmed' as const, reason: 'runtimeMismatch' };
       const connection: Running = { session: h.session, vendorSessionId: h.vendorSessionId, generation: h.generation,
         version: { ...version, executable: h.loadedProgram }, runtime: actual, bootId: entry.bootId, agent };
-      if (!equal(journal.serving, connection)) {
+      if (serving && !equal(serving, connection))
+        return { ...address, state: 'unconfirmed' as const, reason: 'servingIdentityChanged' };
+      if (!serving) {
         journal.serving = connection;
         await publishRecord(file, journal);
       }

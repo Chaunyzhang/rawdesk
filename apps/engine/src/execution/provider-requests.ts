@@ -377,6 +377,11 @@ function requestFinding(db: DatabaseSync, tx: TransactionReader, params: Harness
 const reconciliationRef = (attemptId: string, requestId: string, actionId?: string) =>
   ({ domain: 'execution.reconciliation', id: JSON.stringify([attemptId, requestId, actionId ?? null]) });
 
+export function abandonedRequest(tx: TransactionReader, round: D.RoundRef, requestId: string, actionId?: string) {
+  const decision = tx.readRow(reconciliationRef(round.attemptId, requestId, actionId))?.value.decision as Reconciliation | undefined;
+  return decision?.state === 'abandoned' && equal(decision.round, round);
+}
+
 const validReconcile = getValidator();
 export const reconcileAction = (db: DatabaseSync): CommandHandler<Reconciliation> => ({ decide(tx, wire, caller) {
   const request = wire as HarnessRequest<'actions.reconcile'>;
