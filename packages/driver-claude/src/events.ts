@@ -50,6 +50,7 @@ export interface AppliedConfig {
   driverVersion: string;
   // Set by a host that negotiated the v2 report. Legacy hosts keep the existing open.
   opening?: ClaudeOpeningContext;
+  accountState?(report: Omit<D.AccountReport, 'header'>): void;
   windowUnit?(window: ClaudeWindow): ClaudeWindowUnit | undefined;
 }
 
@@ -206,6 +207,12 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
     const info = msg.rate_limit_info;
     round.quotaRejected = info.status === 'rejected' && (!!info.rateLimitType || info.errorCode === 'credits_required');
     const { readings, unconverted } = windowEvidence(info, round.accountRef, basis, config.windowUnit);
+    if (config.opening && ['allowed', 'allowed_warning', 'rejected'].includes(info.status)) {
+      const retryAtMs = typeof info.resetsAt === 'number' && info.resetsAt >= 0 && Number.isSafeInteger(info.resetsAt * 1000) ? info.resetsAt * 1000 : undefined;
+      config.accountState?.({ kind: 'driver.accountState', session: config.opening.session, target,
+        account: { accountRef: round.accountRef, observedAtMs, sourceRef, state: info.status === 'rejected' ? 'cooldown' : 'available',
+          ...(info.status === 'rejected' && retryAtMs !== undefined && { retryAtMs }), ...(readings.length && { windows: readings }) } });
+    }
     if (readings.length) reports.push({ kind: 'driver.usage', target,
       reading: { ...reading(sourceRef, {}), accountWindows: readings } });
     if (unconverted.length) reports.push({ kind: 'driver.activity', target, sourceRef: sourceRef + '/windows',

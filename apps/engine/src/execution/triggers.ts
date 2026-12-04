@@ -250,7 +250,11 @@ export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
   const nextSchedule = db.prepare(`SELECT value_json ->> '$.nextDueAtMs' AS due FROM current_rows
     WHERE domain='wakeups.schedule' AND value_json ->> '$.active'=1 AND value_json ->> '$.nextDueAtMs' IS NOT NULL
     ORDER BY value_json ->> '$.nextDueAtMs', id LIMIT 1`).get()?.due;
-  return { occurrences, mail, unsent, nextSchedule: nextSchedule == null ? undefined : Number(nextSchedule) };
+  const future = db.prepare(`SELECT min(value_json->>'$.dueAtMs') AS due FROM current_rows o
+    WHERE domain='wakeups.occurrence' AND value_json->>'$.status'='pending' AND value_json->>'$.round' IS NULL
+    AND value_json->>'$.dueAtMs'>? AND ${currentOccurrence}`).get(nowMs)?.due;
+  const due = [nextSchedule, future].filter((value): value is number => typeof value === 'number');
+  return { occurrences, mail, unsent, nextSchedule: due.length ? Math.min(...due) : undefined };
 }
 
 type WakeWork = ReturnType<typeof recoverWakeWork>;

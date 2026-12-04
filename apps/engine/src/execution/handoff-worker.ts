@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import type { InstanceAddress, Message, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { PlacementReceipt, SendEvidence } from '@rawdesk/contracts/harness';
@@ -23,7 +24,7 @@ import { batchRef } from './ingest.js';
 import { mailNotSent } from './intervene.js';
 import { closeProviderRequests } from './provider-requests.js';
 import { settingsFor } from './role-input.js';
-import { attemptRef, deliveryRef, inputRef, intentRef, put, refreshWake, requeueUnsentMail, type MailIntent } from './wake.js';
+import { attemptRef, deliveryRef, inputRef, intentRef, nextMailSelection, put, refreshWake, requeueUnsentMail, type MailIntent } from './wake.js';
 
 type CarryRequest = Parameters<typeof prepareHandoffMaterial>[2];
 type Profile = {
@@ -81,7 +82,13 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
       if (!profile || (target.selection.driverId !== undefined && profile.driverId !== target.selection.driverId))
         return placementFailure(target.commandId, 'INVALID_ARGUMENT', 'params.selection');
       const { role, scope, mode, handoffId, sourceWatermark } = target;
-      const selection = { scope };
+      const pending = nextMailSelection(db, tx, role);
+      const active = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.attemptId;
+      const prior = typeof active === 'string' ? (tx.readRow(intentRef(active))?.value as MailIntent | undefined) : undefined;
+      const selection = pending && isDeepStrictEqual(pending.scope, scope) ? pending :
+        prior && isDeepStrictEqual(prior.scope, scope) ? { scope, workspace: prior.workspace,
+          ...(prior.roleInput?.groupId && { groupId: prior.roleInput.groupId }),
+          ...(prior.roleInput?.relationId && { relationId: prior.roleInput.relationId }) } : { scope };
       const selected = settingsFor(tx, role, selection);
       const changes = saveRoleRelations(tx, selected);
       const { accountRef, execution, accountConfigVersion, accountWindowIds, model, driverVersion } = profile;

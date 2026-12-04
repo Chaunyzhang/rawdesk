@@ -11,9 +11,10 @@ import type { ArtifactVersion, Assignment, AssignmentAction, AssignmentClaim, De
 import { sameCompany } from '@rawdesk/conversations/members';
 import { originalId } from '@rawdesk/memory/originals';
 import { relationId } from '@rawdesk/memory/relations';
+import type { FirstInput } from '@rawdesk/occupancy/handoff';
 import {
   carryHandoffInput, clearHandoffInput, type CarryTarget, type HandoffCandidate, type HandoffEncoder,
-  type HandoffMaterial, type HandoffMaterialKind, type HandoffSource,
+  type HandoffBaseInput, type HandoffMaterial, type HandoffMaterialKind, type HandoffSource,
 } from '@rawdesk/occupancy/handoff-input';
 import { workRecordId } from '@rawdesk/search-views/original-links';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
@@ -441,6 +442,15 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
   return { read, collect };
 }
 
+function mailboxTools({ mailbox, memoryTools }: HandoffBaseInput) {
+  return JSON.stringify({ mailbox, memoryTools });
+}
+
+export function handoffPrompt(first: FirstInput) {
+  const input = first.mode === 'carry' ? first.input : first;
+  return [input.settings, mailboxTools(input), first.mode === 'carry' && first.input.body].filter(Boolean).join('\n\n');
+}
+
 // Prepare under the company writer's snapshot. Reuse the saved package on retry.
 export function prepareHandoffMaterial(db: DatabaseSync, tx: TransactionReader, request: ClearRequest): ReturnType<typeof clearHandoffInput>;
 export function prepareHandoffMaterial(db: DatabaseSync, tx: TransactionReader, request: CarryRequest): ReturnType<typeof carryHandoffInput>;
@@ -470,5 +480,7 @@ export function prepareHandoffMaterial(db: DatabaseSync, tx: TransactionReader, 
       ...(correctionTopic !== undefined && { correctionTopic }) };
   });
   const { handoffId, sourceWatermark, target, encoder } = request;
-  return carryHandoffInput({ handoffId, sourceWatermark, target, input, candidates }, encoder);
+  // Include the same mailbox and memory instructions and separators that reach the vendor.
+  const toolDescriptions = target.toolDescriptions + (input.settings ? '\n\n' : '') + mailboxTools(input) + '\n\n';
+  return carryHandoffInput({ handoffId, sourceWatermark, target: { ...target, toolDescriptions }, input, candidates }, encoder);
 }

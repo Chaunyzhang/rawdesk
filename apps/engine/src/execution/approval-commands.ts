@@ -8,6 +8,8 @@ import {
   requestApprovalHandler, type LookupManagedAction,
 } from '@rawdesk/command-runtime/managed-action';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
+import type { AccountReport } from '@rawdesk/contracts/driver';
+import { checkInboundHeader } from '@rawdesk/command-runtime/round-ports';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
 import {
   readExecutionScope, type CommandError, type CompanyAddress, type WireCommandEnvelope,
@@ -23,7 +25,7 @@ import { originalOwnership } from '../memory/consume-final.js';
 import type { CompanyCommand, WriterAction, Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { closeChildPermission, ingestSubagentReport, observeBackgroundTool } from './subagent-reports.js';
-import { recordTerminalAccountState } from './account-recovery.js';
+import { recordDriverAccountState, recordTerminalAccountState } from './account-recovery.js';
 import { submitApprovalReport } from './approval-request.js';
 import { failure, broker } from './broker.js';
 import { ingestInterventionReport } from './intervene.js';
@@ -80,7 +82,21 @@ export function observationError(error: unknown, commandId: string): CommandErro
 
 type ReportArgs = Parameters<typeof ingestInterventionReport>;
 export function reportWithApprovals(db: ReportArgs[0], tx: ReportArgs[1], budget: Parameters<typeof ingestSubagentReport>[2],
-  link: ReportArgs[3], tree: ReportArgs[4], report: ReportArgs[5]) {
+  link: ReportArgs[3], tree: ReportArgs[4], report: AccountReport | ReportArgs[5]) {
+  if (report.kind === 'driver.accountState') {
+    const ref = { domain: 'execution.report', id: JSON.stringify([report.target.round.attemptId, report.header.requestId]) };
+    const { header, ...fact } = report;
+    const prior = tx.readRow(ref)?.value;
+    if (checkInboundHeader(link, header) || !isDeepStrictEqual(
+        (tx.readRow(intentRef(report.target.round.attemptId))?.value as MailIntent | undefined)?.tree, tree)) throw Error('Wrong account report link');
+    if (prior && !isDeepStrictEqual(prior.fact, fact)) throw Error('Conflicting account report');
+    if (!prior) {
+      recordDriverAccountState(tx, link, tree, report, db);
+      put(tx, ref, { fact, header, commitSequence: tx.commitSequence });
+    }
+    return { kind: 'driver.reportAck' as const, header: { ...header, sender: link.local, receiver: link.peer },
+      commitSequence: Number(prior?.commitSequence ?? tx.commitSequence) };
+  }
   if (report.kind === 'driver.subagent') return ingestSubagentReport(db, tx, budget, link, tree, report);
   const ack = ingestInterventionReport(db, tx, budget, link, tree, report);
   if (report.kind === 'driver.vendorReply') closeChildPermission(tx, report);

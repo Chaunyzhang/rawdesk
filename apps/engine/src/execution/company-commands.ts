@@ -1,6 +1,5 @@
 import type { BroadcastChannel } from 'node:worker_threads';
 import type { DatabaseSync } from 'node:sqlite';
-import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
@@ -12,7 +11,6 @@ import { localSkillPackages } from '@rawdesk/system-integrations/skills/local-pa
 import type { mailHandlers } from '../server.js';
 import type { Start } from '../runtime/writer-config.js';
 import { canReadEvidence } from '../runtime/company-views.js';
-import { legacyAccountSelection, readLegacyExecutionConfig } from './account-config.js';
 import { holder } from './broker.js';
 import { interventionMailHandler } from './intervene.js';
 import { reconcileAction } from './provider-requests.js';
@@ -31,13 +29,12 @@ export function waitServices(db: DatabaseSync, now = Date.now): WaitServices {
   };
 }
 
-export function companyMutations(db: DatabaseSync, root: string, mail: ReturnType<typeof mailHandlers>,
+export function companyMutations(db: DatabaseSync, mail: ReturnType<typeof mailHandlers>,
   trustedOwner: (caller: AuthenticatedCaller) => boolean) {
   const groups = groupHandlers({ trustedOwner, readBlindReply: (...args) => readBlindReply(db, ...args) });
   const ordinary = interventionMailHandler(mail('conversation.send'));
   const post = interventionMailHandler(groups['conversation.send']);
   return {
-    ...accountHandlers({ legacySelection: (tx, role, scope) => legacyAccountSelection(tx, role, scope, readLegacyExecutionConfig(root)) }),
     ...groups, ...inboxHandlers({ trustedOwner, canReadSource: (_tx, ...args) => canReadEvidence(db, ...args) }),
     ...triggerHandlers(Date.now), ...waitHandlers(waitServices(db)), 'actions.reconcile': reconcileAction(db),
     'organization.create': mail('organization.create'), 'organization.archive': mail('organization.archive'),

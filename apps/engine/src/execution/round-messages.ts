@@ -38,6 +38,7 @@ export type RoundMessageContext = ({ state: WriterState } | { writer: WriterStat
   publishEndpoint(): Promise<string> | undefined;
   startWatching(): void;
   sealArchive(): Promise<void>;
+  observeAccount?(session: import('@rawdesk/contracts/driver').VendorRoundRef): void;
   schedule?(): void;
   finishRound(): void;
 }
@@ -157,6 +158,7 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
       ? ingestControlResponse(db, tx, budget, link, intent.tree, intent.round.attemptId, report)
       : reportWithApprovals(db, tx, budget, link, intent.tree, report));
     committed.postMessage(result);
+    if (report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.accountState') context.observeAccount?.(report.target);
     if (report.kind === 'driver.vendorReply' || report.kind === 'driver.subagent' || (report.kind === 'driver.activity' && report.activity.kind === 'backgroundTask'))
       context.schedule?.();
     if (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2') liveControls.set(roleId, controls);

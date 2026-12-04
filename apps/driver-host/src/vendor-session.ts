@@ -1,3 +1,4 @@
+import { agyAccountStatus } from './account-probe.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createConnection, type Socket } from 'node:net';
@@ -170,7 +171,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   const endpoint = await hosts.bind(store, { ...address, execution: binding.execution, role: binding.round.role,
     sessionId: binding.round.sessionId, occupancyGeneration: binding.round.occupancyGeneration, driverId: driver,
     driverVersion: config.driverVersion }, 1, {
-    engine, occurrenceInputs: true, io, async releaseAtSafePoint() { input?.destroy(); output?.destroy(); },
+    engine, occurrenceInputs: true, accountProbe: config.account.registration.authMode === 'subscription',
+    io, async releaseAtSafePoint() { input?.destroy(); output?.destroy(); },
     encoders: { ...(driver === 'codex' && { intervene: frame => adapter!.execute(frame), formReply: frame => adapter!.execute(frame) }),
       interrupt: frame => adapter!.execute(frame), permissionReply: frame => adapter!.execute(frame) },
     async prepareOpen(frame, current) {
@@ -209,6 +211,12 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     consumePermit: permit => call('consume', permit), execution: id => executions.get(id) });
 
   return {
+    async accountStatus() {
+      if (config.account.registration.authMode !== 'subscription') return;
+      const sample = driver === 'agy' && runtime?.version ? await agyAccountStatus({ ...config, accountRef: config.account.accountRef }, boot.cwd, runtime.version) :
+        await adapter?.accountStatus();
+      return sample && { ...sample, account: config.account, tree, resumable: runtime?.resumable, vendorSessionId: runtime?.sessionId };
+    },
     async open(next: VendorBoot) {
       if (!isDeepStrictEqual(next.config, config) || !isDeepStrictEqual(next.workspaceIdentity, initial.workspaceIdentity) ||
           next.open.permit.binding.accountRef !== config.account.accountRef ||

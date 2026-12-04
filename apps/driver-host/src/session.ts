@@ -11,7 +11,7 @@ import { sendClaudeMail, translateClaudeControlLine } from '@rawdesk/driver-clau
 import { claudeDriverVersion, startClaude, type SessionConfig, type TreeProcessPort,
   type PermissionCall, type PermissionDecision } from '@rawdesk/driver-claude/sdk';
 import type { AttachedPipe } from '@rawdesk/driver-claude/reattach';
-import { CheckpointFile, enqueue, liveRound, reconcileResultUsage, type SessionCheckpoint, type ModelUsageDifferences } from './checkpoint.js';
+import { CheckpointFile, enqueue, enqueueHarnessReport, liveRound, reconcileResultUsage, type SessionCheckpoint, type ModelUsageDifferences } from './checkpoint.js';
 import { checkHeader, EngineLink, type EngineConnection } from './engine-link.js';
 import { ClaudePermissions } from './permission.js';
 import { reattachSession, SessionHandoff } from './reattach.js';
@@ -356,7 +356,8 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
           const consumptionId = state.active?.live.consumptionId;
           const launch = this.launchEvidence?.();
           const opening = launch && this.ports.opening?.(launch);
-          const config = opening ? { ...this.config!, opening } : this.config!;
+          const config = opening ? { ...this.config!, opening, accountState: (report: Omit<D.AccountReport, 'header'>) =>
+            enqueueHarnessReport(state, report) } : this.config!;
           const reports = translateClaudeControlLine(state.active, config, line, frame.sequence, Date.now(),
             consumptionId ? snapshot => reconcileResultUsage(state, consumptionId, snapshot, this.ports.modelUsageDifferences) : undefined, state);
           if (reports.some(report => report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2'))

@@ -9,12 +9,17 @@ import { operations as original } from '@rawdesk/contracts/original/operations';
 import { operations as approval } from '@rawdesk/contracts/approval/operations';
 import { operations as collaboration } from '@rawdesk/contracts/collaboration/operations';
 import { operations as organization } from '@rawdesk/contracts/organization/operations';
-import { operations as harness } from '@rawdesk/contracts/harness/operations';
+import { operations as harness } from '@rawdesk/contracts/harness';
 import { localFailure } from '@rawdesk/device-transport/local';
 
 export const catalog = { ...base, ...round, ...owner, ...work, ...intervention, ...original, ...approval,
   ...organization, ...collaboration, 'occupancy.registerAccount': harness['occupancy.registerAccount'],
-  'occupancy.bindAccount': harness['occupancy.bindAccount'], 'actions.reconcile': harness['actions.reconcile'] };
+  'occupancy.bindAccount': harness['occupancy.bindAccount'], 'actions.reconcile': harness['actions.reconcile'],
+    'occupancy.start': harness['occupancy.start'],
+    'occupancy.close': harness['occupancy.close'],
+    'occupancy.replace': harness['occupancy.replace'],
+    'occupancy.reset': harness['occupancy.reset'],
+    'occupancy.recoveryStatus': harness['occupancy.recoveryStatus'], };
 
 export type ConnectSessionCli = (instanceId: string, secret: string) => Promise<{
   instance: InstanceAddress;

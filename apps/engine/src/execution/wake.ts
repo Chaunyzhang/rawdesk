@@ -6,6 +6,7 @@ import type { MembershipSnapshot, WakeOccurrence } from '@rawdesk/contracts/coll
 import type { Assignment, AssignmentClaim, Worktree } from '@rawdesk/contracts/work';
 import type { OpenRound, TreeRef } from '@rawdesk/contracts/driver';
 import type { OccupancyStatus, RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
+import { placementStatus } from '@rawdesk/command-runtime/harness-ports';
 import { admitWorkRound, workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { submitSettings } from '@rawdesk/occupancy/applied-settings';
 import { type RoleInput } from './role-input.js';
@@ -391,11 +392,13 @@ export function terminalMail(tx: TransactionReader, intent: MailIntent, messageI
   }).changes;
 }
 
-export function occupancyStatus(snapshot: CompanySnapshot, role: RoleAddress): OccupancyStatus {
+export function occupancyStatus(snapshot: CompanySnapshot, role: RoleAddress): OccupancyStatus<'wire'> {
   const reader = { readRow: (ref: RowRef) => snapshot.rows.find(item => item.ref.domain === ref.domain && item.ref.id === ref.id)?.row };
-  const { attempt } = occupancyOf(reader, role);
+  const { current } = occupancyOf(reader, role, false);
+  const attempt = typeof current?.attemptId === 'string'
+    ? reader.readRow(attemptRef(current.attemptId))?.value as RoundAttempt<'wire'> | undefined : undefined;
   const { paused } = dispatchStatus(reader, role);
-  return { commitSequence: snapshot.watermark, role, paused, ...(attempt && { attempt }) };
+  return placementStatus(reader, { commitSequence: snapshot.watermark, role, paused, ...(attempt && { attempt }) });
 }
 
 export const occupancyAssembly: EngineAssembly = {

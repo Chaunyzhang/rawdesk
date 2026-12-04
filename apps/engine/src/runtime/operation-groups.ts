@@ -15,7 +15,9 @@ import { getValidator as workValidator } from '@rawdesk/contracts/work/validate'
 // The collaboration branches include both the original inputs and the new variants.
 const { 'conversation.send': _send, ...baseMethods } = base;
 const { 'occupancy.interruptStatus': _status, ...interventionMethods } = intervention;
-const { 'assignments.deliver': _deliver, ...workMethods } = work;
+export { accountingVariants } from '@rawdesk/command-runtime/pricing-ports';
+export { getValidator as accountingValidator } from '@rawdesk/contracts/accounting/validate';
+const { 'assignments.deliver': _deliver, 'occupancy.close': _close, ...workMethods } = work;
 export const publicGroups = [
   { operations: baseMethods, getValidator: baseValidator },
   { operations: interventionMethods, getValidator: interventionValidator },
@@ -23,6 +25,11 @@ export const publicGroups = [
   { operations: organization, getValidator: organizationValidator },
   { operations: { ...collaboration, ...collaborationVariants }, getValidator: collaborationValidator },
   { operations: {
+    'occupancy.start': harness['occupancy.start'],
+    'occupancy.close': harness['occupancy.close'],
+    'occupancy.replace': harness['occupancy.replace'],
+    'occupancy.reset': harness['occupancy.reset'],
+    'occupancy.recoveryStatus': harness['occupancy.recoveryStatus'],
     'occupancy.interruptStatus': harness['occupancy.interruptStatus'],
     'occupancy.registerAccount': harness['occupancy.registerAccount'],
     'occupancy.bindAccount': harness['occupancy.bindAccount'], 'actions.reconcile': harness['actions.reconcile'],

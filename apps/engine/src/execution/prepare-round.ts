@@ -6,11 +6,14 @@ import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { OpenRound } from '@rawdesk/contracts/driver';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
+import { claimHandoffInput } from '@rawdesk/occupancy/handoff';
+import { handoffPrompt } from './handoff-material.js';
 import { dispatchStatus } from '@rawdesk/occupancy/close-worker';
 import { grantRef } from '@rawdesk/privacy/grant';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, missingAccountNotice, resolveAccountConfig, type LaunchProfile } from './account-config.js';
+import { accountRecheckRef, ownerRequestedRecheck } from './account-recovery.js';
 import { safeWakeBoundary } from './wait-boundary.js';
 import { prepareRoleSession, settingsFor } from './role-input.js';
 import { executionConfig, budgetFor } from './round-config.js';
@@ -18,7 +21,7 @@ import { attemptRef, occurrenceSelection, nextMailSelection, put, type prepareMa
 
 export interface IdleRound {
   tree: OpenRound['tree']; generation: number; proxyHeader: OpenRound['header'];
-  configuration: string; through: number; cliSecret: string; occupancyGeneration: number;
+  configuration: string; systemPrompt?: string; through: number; cliSecret: string; occupancyGeneration: number;
 }
 
 type LaunchConfig = LaunchProfile;
@@ -27,6 +30,7 @@ const accountSnapshot = (binding: Pick<LaunchConfig, 'accountRef' | 'accountConf
 
 export function prepareRound(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; commit: Commit;
+  recheck?(request: WakeRequest, budget: ReturnType<typeof budgetFor>): void;
   idle: Map<string, IdleRound>; prepareWake: typeof prepareMailWake;
 }, role: RoleAddress, unsent?: MailIntent, occurrence?: Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>) {
   const { options, db, commit, idle, prepareWake } = deps;
@@ -94,21 +98,44 @@ export function prepareRound(deps: {
       round, ...(resume && { resume }), ...(trigger && { occurrence: trigger }), tree: unsent?.tree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
       workspace, roleInput: input, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
         intentId: unsent?.intentId ?? randomUUID(), currency: config.currency,
-        estimatedMicros: config.estimatedMicros, windows: config.windows, basis: {
+        estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
           kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
           reason: '本机账号配置的轮前预估', sourceRef: config.estimateSource,
         },
       },
     };
-    const budget = budgetFor(config);
+    const budget = budgetFor(config, db);
+    if (!unsent) {
+      const status = tx.readRow({ domain: 'occupancy.accountStatus', id: config.accountRef })?.value;
+      const ref = accountRecheckRef(role, round.sessionId, scope, config.accountRef);
+      const pending = tx.readRow(ref)?.value.pending;
+      if (pending || status?.state === 'loginRequired' || status?.state === 'cooldown' ||
+          status?.state === 'exhausted' && status.ordinaryUsageAllowed !== false) {
+        // Another role may restore this account first, or budget may still hold this wake.
+        // Keep the original session check attached to this seat until its own admission commits.
+        if (!pending) put(tx, ref, { pending: true });
+        if (status?.state !== 'cooldown' || typeof status.retryAtMs !== 'number' || Date.now() >= status.retryAtMs ||
+            ownerRequestedRecheck(tx, role, { accountRef: config.accountRef, sourceRef: String(status.sourceRef) })) deps.recheck?.(request, budget);
+        return;
+      }
+    }
     const intent = prepareWake(db, tx, budget, request);
-    if (!intent) return;
+    if (!intent) {
+      if (!unsent && tx.readRow({ domain: 'occupancy.accountStatus', id: config.accountRef })?.value.ordinaryUsageAllowed === false)
+        deps.recheck?.(request, budget);
+      return;
+    }
     if (typeof currentId === 'string' && currentId !== intent.round.attemptId && wait && !wait.disposition)
       put(tx, { domain: 'wakeups.finishRound', id: currentId }, { ...wait, disposition: 'retained' });
     const ref = accountSnapshot(config);
     if (!tx.readRow(ref)) tx.apply({ rows: [{ ref, expectedVersion: 0, next: { version: 1,
       value: { contents: canonicalOwnerJSON(config) } } }] });
-    return { intent, scope, request, credentials, configuration, reuse, previous, systemPrompt: input.prompt,
+    const first = claimHandoffInput(tx, round)?.input;
+    const systemPrompt = reuse?.systemPrompt ?? (first ? handoffPrompt(first) : input.prompt);
+    const recoveryTree = unsent?.resume && tx.readRow({ domain: 'execution.accountRecovery', id: round.attemptId })?.value.tree as OpenRound['tree'] | undefined;
+    const retiringTree = previous ?? (recoveryTree && !isDeepStrictEqual(recoveryTree, intent.tree)
+      ? { tree: recoveryTree, occupancyGeneration: round.occupancyGeneration } : undefined);
+    return { intent, scope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt,
       config: { ...config, model: bound.model }, budget };
   });
 }

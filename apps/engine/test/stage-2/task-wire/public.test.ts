@@ -49,8 +49,18 @@ it('uses authenticated role tools and the public engine for group mail, revision
         tx.apply(token.changes);
         if (id === 'ceo') {
           const round = { role: role(id), sessionId: id, occupancyGeneration: 1, roundId: 'past', attemptId: 'past' };
+          const target = { round, vendorSessionId: 'native', vendorConnectionGeneration: 1 };
+          for (const [requestId, sourceRef] of [['visible','plain'], ['indirect','native-source'], ['provider','form'],
+            ['child-tool','tool-finished']]) {
+            put(tx, { domain: 'occupancy.liveResource', id: JSON.stringify([id,'past',requestId]) }, { resource: {
+              kind: requestId === 'provider' ? 'approval' : 'tool', requestId, sourceRef, state: 'live', target,
+              ...(requestId === 'child-tool' && { subagentId: 'child' }) } });
+          }
+          put(tx, { domain: 'execution.providerRequest', id: JSON.stringify(['past','provider']) },
+            { attemptId: 'past', form: { sourceRef: 'native-source' } });
+          put(tx, { domain: 'occupancy.subagent', id: 'child' }, { startSourceRef: 'native-source' });
           put(tx, { domain: 'occupancy.attempt', id: 'past' }, { binding: { ...settings, round }, state: 'terminated' });
-          put(tx, { domain: 'execution.finalEvidence', id: 'tool-input' }, { sourceId: 'tool-input', round, holder: instance,
+          put(tx, { domain: 'execution.finalEvidence', id: 'tool-input' }, { sourceId: 'tool-input', originalRef: 'native-source', round, holder: instance,
             kind: 'action', body: JSON.stringify({ target: company, params: blind }),
             activity: { kind: 'toolCall', toolCallId: 'tool', toolName: 'mcp__rawdesk__conversation_send' } });
         }
@@ -101,6 +111,8 @@ it('uses authenticated role tools and the public engine for group mail, revision
         collector: author('pm') })).toMatchObject({ status: 'applied' });
       expect(await call('conversation.send', company, blind, { role: 'ceo', id: 'blind' })).toMatchObject({ status: 'received' });
       for (const id of ['ceo','pm','leader']) {
+        const recovery = await call('occupancy.recoveryStatus', role('ceo'), {}, { role: id, query: true }) as { blockers: { requestId: string }[] };
+        expect(recovery.blockers.map(b => b.requestId).sort()).toEqual(id === 'leader' ? ['visible'] : ['child-tool','indirect','provider','visible']);
         const page = await call('conversation.read', role('ceo'), { conversationId: 'jury' }, { role: id, query: true });
         if (id === 'leader') expect(JSON.stringify(page)).not.toContain('secret score');
         else expect(page).toMatchObject({ blindReplies: [{ body: 'secret score', replyId: 'r' }] });

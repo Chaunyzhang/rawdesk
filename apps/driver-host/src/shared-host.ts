@@ -52,6 +52,11 @@ export function serveSharedHost(hostLaunchId: string) {
     if (pending) { if (message.error) pending.reject(Error(message.error)); else pending.resolve(message.result); return; }
     const session = await slot.session;
     if (message.method === 'disconnect') { session.disconnect(); return; }
+    if (message.method === 'accountProbe') {
+      try { send(treeId, { method: 'accountProbed', id: message.id, result: await session.accountStatus() }); }
+      catch { send(treeId, { method: 'accountProbed', id: message.id }); }
+      return;
+    }
     if (message.method === 'execute') {
       try { send(treeId, { method: 'controlled', id: message.id, result: await session.execute(message.frame) }); }
       catch (error) { send(treeId, { method: 'controlled', id: message.id, error: String(error) }); }

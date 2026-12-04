@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { BroadcastChannel } from 'node:worker_threads';
+import { accountingReadDomains } from '@rawdesk/command-runtime/pricing-commands';
 import { readBudget } from '@rawdesk/budget/limits';
 import { workReadDomains, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { approvalReadDomains, readApprovalRules } from '@rawdesk/command-runtime/managed-action';
@@ -20,12 +21,13 @@ import type { OpenRound } from '@rawdesk/contracts/driver';
 import type { ControlReadings, InterruptReceipt, LiveControlReadings } from '@rawdesk/contracts/intervention';
 import { operations as originalOps } from '@rawdesk/contracts/original/operations';
 import { getValidator as originalValidator } from '@rawdesk/contracts/original/validate';
+import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
 import { wakeReadDomains, wakeStatus } from '../execution/triggers.js';
-import { operations as ownerOps } from '@rawdesk/contracts/owner/operations';
+import { operations as allOwnerOps } from '@rawdesk/contracts/owner/operations';
 import { getValidator as ownerValidator } from '@rawdesk/contracts/owner/validate';
 import type { LedgerScope } from '@rawdesk/contracts/round';
-import { operations as roundOps } from '@rawdesk/contracts/round/operations';
+import { operations as allRoundOps } from '@rawdesk/contracts/round/operations';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -41,15 +43,18 @@ import { callCli, createSessionTools } from '../mcp/server.js';
 import { readRoster, type EngineAssembly } from '../server.js';
 import type { FinalReaders } from './final-reader.js';
 import type { OwnerCommand, controls } from './owner-control.js';
-import { publicGroups } from './operation-groups.js';
+import { publicGroups, accountingVariants, accountingValidator } from './operation-groups.js';
 import type { Start } from './writer-config.js';
 
 type ReadContext = Parameters<NonNullable<EngineAssembly['readers']>[string]>[1];
 type Reader = NonNullable<EngineAssembly['readers']>[string];
+const { 'budget.read': _roundBudget, ...roundOps } = allRoundOps;
+const { 'budget.setLimit': _ownerBudget, ...ownerOps } = allOwnerOps;
 export const groups = [
   { operations: approvalOps, getValidator: approvalValidator },
   ...publicGroups,
   { operations: originalOps, getValidator: originalValidator },
+  { operations: accountingVariants, getValidator: accountingValidator },
   { operations: roundOps, getValidator: roundValidator }, { operations: ownerOps, getValidator: ownerValidator },
 ];
 type ViewMethod = keyof typeof workReadDomains;
@@ -231,13 +236,19 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       yield wakeStatus(page, { ...options.instance, companyId: target.companyId }, target, params);
     },
     'conversation.subscribe': subscribe, 'activity.subscribe': subscribe,
+    async *'occupancy.recoveryStatus'(wire, context) {
+      const request = wire as HarnessRequest<'occupancy.recoveryStatus'>;
+      context.company(request.target.companyId);
+      yield await finalReader(options, request.target.companyId).request({ kind: 'recovery', request,
+        caller: context.caller, trustedOwner: !!control.forCaller(context.caller) });
+    },
     async *'budget.read'(wire, context) {
       const company = wire.target as CompanyAddress;
-      const snapshot = await context.company(company.companyId).read({ domains: ['budget.limit', 'budget.ledger'] });
-      const config = executionConfig(options.endpoint.instanceRoot);
       const params = wire.params as Parameters<typeof readBudget>[2];
+      const snapshot = await context.company(company.companyId).read({ domains: accountingReadDomains(params) });
+      const config = executionConfig(options.endpoint.instanceRoot);
       if (params.companyId !== undefined && params.companyId !== company.companyId) throw localFailure('INVALID_ARGUMENT', wire.commandId);
-      const currency = config?.currency ?? snapshot.rows.map(row => row.row.value.scope as LedgerScope)
+      const currency = config?.currency ?? snapshot.rows.filter(row => row.ref.domain === 'budget.ledger' || row.ref.domain === 'budget.limit').map(row => row.row.value.scope as LedgerScope)
         .find(scope => (scope.kind === 'company' && scope.scopeId === company.companyId) ||
           (scope.kind === 'business' && scope.scopeId === params.businessId))?.currency ?? 'USD';
       yield readBudget(company, currency, params, snapshot);

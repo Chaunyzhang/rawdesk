@@ -20,6 +20,7 @@ import type { createSessionIdentity } from '../mcp/identity.js';
 import { createSessionServer, type createSessionTools } from '../mcp/server.js';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
+import type { companyAccountProbes } from './account-probes.js';
 import { holder, broker } from './broker.js';
 import { dispatchWake, markUnconfirmed, takeOpen } from './dispatch.js';
 import { ingestInterventionReport } from './intervene.js';
@@ -38,11 +39,20 @@ export async function wake(deps: {
   idle: Map<string, IdleRound>; sockets: Set<Socket>; liveControls: Map<string, LiveControl>;
   tools: ReturnType<typeof createSessionTools>; sessions: ReturnType<typeof createSessionIdentity>;
   committed: BroadcastChannel; controlForRound: ReturnType<typeof roundControls>; schedule(): void;
-  prepareWake: typeof prepareMailWake; messages: ReadonlyMap<string, RoundMessageHandler>;
+  probes: ReturnType<typeof companyAccountProbes>; prepareWake: typeof prepareMailWake; messages: ReadonlyMap<string, RoundMessageHandler>;
 }, role: RoleAddress, unsent?: MailIntent, occurrence?: Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>) {
   const { options, company, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule } = deps;
   const root = options.endpoint.instanceRoot;
-  const prepared = prepareRound(deps, role, unsent, occurrence);
+  const pending = deps.probes.pending(role.roleId);
+  if (pending) await pending;
+  if (!state.active || state.closing || state.relinquished) return;
+  let probe: Parameters<typeof deps.probes.recover> | undefined;
+  let plan = prepareRound({ ...deps, recheck: (...args) => { probe = args; } }, role, unsent, occurrence);
+  if (!plan && probe) {
+    const resumed = await deps.probes.recover(...probe);
+    if (resumed && state.active && !state.closing && !state.relinquished) plan = prepareRound(deps, role, resumed, occurrence);
+  }
+  const prepared = plan;
   if (!prepared) return;
   const { intent, request, credentials, configuration, reuse, systemPrompt, config, budget } = prepared;
   const link = {
@@ -209,7 +219,7 @@ export async function wake(deps: {
     const context: RoundMessageContext = {
       frame, challenge, state, handshaken: false, terminalHandled: false,
       intent, role, link, budget, commit, credentials, cliSecret, company, root, db, committed, liveControls, controls,
-      publishEndpoint: () => reuse ? undefined : publishEndpoint(),
+      observeAccount: deps.probes.observe, publishEndpoint: () => reuse ? undefined : publishEndpoint(),
       startWatching() {
         if (!watching) {
           watchFile(positionFile, { interval: 250 }, changed);
@@ -220,7 +230,7 @@ export async function wake(deps: {
       sealArchive() { stopWatching(); return queueArchive(true); },
       schedule: () => setImmediate(schedule),
       finishRound() {
-        idle.set(role.roleId, { tree: intent.tree, generation: link.connectionGeneration, proxyHeader, configuration,
+        idle.set(role.roleId, { tree: intent.tree, generation: link.connectionGeneration, proxyHeader, configuration, systemPrompt,
           through, cliSecret, occupancyGeneration: intent.round.occupancyGeneration });
         setImmediate(schedule);
       },

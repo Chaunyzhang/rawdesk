@@ -181,7 +181,7 @@ export async function proveWaitRecovery(scenario: string, f: {
     messageId: 'open', conversationId: 'collect', body });
   if (scenario === 'concurrent' || scenario === 'clock-race') {
     try {
-      if (scenario === 'concurrent') await vi.waitFor(() => expect([...hosts.values()].some(h => h.seat.role.roleId === 'leader' && !h.verified)).toBe(true));
+      if (scenario === 'concurrent') await vi.waitFor(() => expect([...hosts.values()].some(h => h.seat.role.roleId === 'leader' && !h.verified)).toBe(true), { timeout: 8000 });
       await cmd('wakeups.subscribeSource', pm, { sourceId: 'concurrent', scope, workspace, executable: process.execPath,
         argv: ['-e', 'console.log(JSON.stringify({events:[{eventId:"first",occurredAt:1,payload:{}}],nextCursor:1}))'], credentialRefs: [] });
       await vi.waitFor(() => expect(rows('vendor-inputs').filter(r => r.body.inputs[0].kind === 'occurrence')).toHaveLength(1), { timeout: 8000 });

@@ -35,6 +35,7 @@ export interface ProtocolOutput {
 export interface SessionProtocol {
   engine: EngineLink;
   occurrenceInputs: boolean;
+  accountProbe?: boolean;
   prepareOpen(frame: OpenRound, current: () => void): Promise<PreparedOpen>;
   encoders: Partial<Record<Command, Encoder>>;
   output?: ProtocolOutput;
@@ -46,7 +47,7 @@ export interface SessionProtocol {
 
 export function claudeProtocol(session: HostedSession<OpenRound>): SessionProtocol {
   return {
-    engine: session.engine, occurrenceInputs: true,
+    engine: session.engine, occurrenceInputs: true, accountProbe: true,
     prepareOpen: (frame, current) => session.prepareOpen(frame, current),
     encoders: { async intervene(frame, connection) {
       if (frame.intent.kind !== 'intervene') throw new Error('Expected intervention');
@@ -166,6 +167,7 @@ class SessionEndpoint {
         connection.peer.instanceId !== this.seat.role.instanceId) throw new Error('Engine does not own this seat');
     const versions: Record<string, number> = { 'harness.execute': 1 };
     for (const name of Object.keys(this.protocol.encoders)) versions['harness.' + name] = 1;
+    if (this.protocol.accountProbe) versions['driver.accountProbe'] = 1;
     if (this.protocol.occurrenceInputs) versions['driver.openRoundV2'] = 1;
     return this.protocol.engine.handshake(connection, request, versions, () => this.protocol.engineReconnected?.());
   }

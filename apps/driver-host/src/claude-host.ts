@@ -16,6 +16,8 @@ import { type ExecutionFrame, type OpenRound as HarnessOpen, type LiveExecution 
 import type { sendClaudeMail } from '@rawdesk/driver-claude/control';
 import { CheckpointFile } from './checkpoint.js';
 import type { EngineConnection } from './engine-link.js';
+import { claudeAccountStatus } from './account-probe.js';
+import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import { claudeProtocol, HostedSessions, type SessionAuthority } from './sessions.js';
 import { HostedSession } from './session.js';
 import { claudeActionBinding, type ClaudeAdmission } from './permission.js';
@@ -25,7 +27,7 @@ interface Bootstrap {
   method: 'open'; open: HarnessOpen; challenge: TreeChallenge; registration: EngineEndpointRegistration;
   config: {
     accountRef: string; accountConfigVersion: string; executable: string; configDir: string; model: string;
-    systemPrompt: string; settingsVersion: string; authMode?: 'subscription' | 'apiKey'
+    systemPrompt: string; settingsVersion: string; account?: RegisteredAccount; authMode?: 'subscription' | 'apiKey'
   }; cwd: string; sockets: string; checkpoint: string; wrapperPath: string;
   workspaceIdentity: ResolvedWorkspace; credentialNames?: Record<string, string>;
 }
@@ -298,6 +300,16 @@ function receive(message: HostMessage) {
       session.engine.require(connection, header);
       session.permissions.changed(request);
     } catch { /* A replacement link rechecks pending requests after its handshake. */ }
+    return;
+  }
+  if (message.method === 'accountProbe') {
+    const { config, cwd } = boot;
+    const account = config.account;
+    const read = account?.registration.authMode === 'subscription' ? claudeAccountStatus(config, cwd) : Promise.resolve(undefined);
+    void read.then(sample => send({ method: 'accountProbed', id: message.id, result: sample &&
+      { ...sample, account, tree: boot.open.tree, vendorSessionId: checkpoint.snapshot().vendorSessionId,
+        resumable: checkpoint.snapshot().resumableSession === checkpoint.snapshot().vendorSessionId } }),
+      () => send({ method: 'accountProbed', id: message.id }));
     return;
   }
   if (message.method === 'mail') {

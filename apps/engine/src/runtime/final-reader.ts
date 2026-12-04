@@ -2,6 +2,10 @@ import { MessageChannel, type MessagePort } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { ApprovalError } from '@rawdesk/approvals/decision';
+import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
+import { hasRole } from '@rawdesk/organization/workers';
+import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
+import { publicAccountRecovery } from '../execution/account-recovery.js';
 import { workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { readApprovalCard } from '@rawdesk/command-runtime/managed-action';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
@@ -38,6 +42,7 @@ type SourceContext = ReturnType<FinalEvidence['mail']>;
 type FinalQuery =
   | ({ kind: 'public' } & PublicRead)
   | { kind: 'snapshot'; query: CompanyRead } | { kind: 'position' } | { kind: 'changes'; after: number } | { kind: 'resolve'; change: FinalChange }
+  | { kind: 'recovery'; request: HarnessRequest<'occupancy.recoveryStatus'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'roundActivity'; request: WorkRequest<'conversation.readRounds'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'graph'; request: WorkRequest<'memory.graph'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'assignment'; request: WorkRequest<'assignments.read'>; caller: AuthenticatedCaller; trustedOwner: boolean }
@@ -207,6 +212,26 @@ export function serveFinalReader(options: CompanyDatabase) {
     db.exec('BEGIN');
     try {
       switch (query.kind) {
+        case 'recovery': {
+          const { request, caller } = query;
+          try {
+            const role = request.target;
+            const code = checkHarnessCaller(request, caller);
+            if (code) throw localFailure(code, request.commandId);
+            if (!isDeepStrictEqual(role, { ...company, roleId: role.roleId })) throw localFailure('INSTANCE_MISMATCH', request.commandId);
+            if (!hasRole(tx, role)) throw localFailure('NOT_FOUND', request.commandId);
+            const result = publicAccountRecovery(db, { ...tx, commitSequence: watermark(db), findReceipt: () => undefined }, request);
+            const reader = openRoleActivityRead(db, { company, roleId: role.roleId }, conversationViewer(company, caller, query.trustedOwner));
+            if (result.pendingWakeId && !reader.canReadId(result.pendingWakeId)) delete result.pendingWakeId;
+            result.blockers = result.blockers.filter(resource => {
+              const id = resource.target.round.attemptId;
+              const child = resource.subagentId && row<{ startSourceRef?: string }>('occupancy.subagent', resource.subagentId);
+              return (!child || !child.startSourceRef || reader.canReadSourceRef(id, child.startSourceRef)) &&
+                reader.canReadSourceRef(id, resource.sourceRef) && reader.canReadRequest(id, resource.requestId);
+            });
+            return result;
+          } catch (reason) { throw failure(reason, request.commandId); }
+        }
         case 'public':
           try { return readCompanyView(db, tx, query); } catch (reason) { throw failure(reason, query.request.commandId); }
         case 'roundActivity': return readRoundActivity(db, query.request, query.caller,

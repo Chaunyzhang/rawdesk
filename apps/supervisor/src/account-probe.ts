@@ -1,0 +1,89 @@
+import { execFile } from 'node:child_process';
+import { join } from 'node:path';
+import { isDeepStrictEqual as equal, promisify } from 'node:util';
+import { randomUUID } from 'node:crypto';
+import type { RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
+import { sameProcess, readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/darwin/process-identity';
+import { challengeTree } from './control.js';
+import type { Host } from './host-session.js';
+import { directoryIdentity } from './cold-start.js';
+import { deviceInventoryRoot, inventoryKey, readRecord, readLaunch, recordedIdentity } from './inventory.js';
+
+type Probe = { account: RegisteredAccount; tree: TreeRef; session: VendorRoundRef; recovery?: boolean; liveProbe?: boolean };
+export async function probeHostAccount(instanceRoot: string, versionRoot: string, hosts: Map<string, Host>, probe: Probe, signal: AbortSignal) {
+  const { account, tree, session } = probe;
+  const host = hosts.get(tree.launchId);
+  const { execution, driverId, configRef, authMode } = account.registration;
+  if (authMode !== 'subscription' || !/^[0-9a-f-]{36}$/.test(tree.launchId) ||
+      execution.deviceId !== session.round.role.deviceId || execution.instanceId !== session.round.role.instanceId) return;
+  const entry = await readLaunch(instanceRoot, tree.launchId);
+  if (!entry?.proxy || !entry.agent || !equal(entry.tree, tree) || !equal(entry.execution, execution)) return;
+  const processes = await readProcessSnapshot(versionRoot);
+  const alive = (p: NonNullable<typeof entry.agent>) => processes.has(p.pid) && sameProcess(processes.get(p.pid)!, p);
+  const treeExited = !alive(entry.agent) && !alive(entry.proxy);
+  const current = () => host && hosts.get(tree.launchId) === host && !host.closing && host.verified && !signal.aborted;
+  let sample: Record<string, unknown> | undefined;
+  const installed = await readRecord<{ accounts?: Record<string, { executable: string; configDir: string; driverId: string; authMode?: string }>;
+    executable?: string; configDir?: string }>(join(instanceRoot, 'execution.json'));
+  const profile = installed?.accounts && Object.hasOwn(installed.accounts, configRef) ? installed.accounts[configRef] :
+    driverId === 'claude' && installed?.configDir === configRef ? { ...installed, driverId, authMode } : undefined;
+  if (!profile?.executable || !profile.configDir || profile.driverId !== driverId || (profile.authMode && profile.authMode !== authMode)) return;
+  if (driverId === 'agy') {
+    // The device has a single official subscription slot. A quota snapshot proves use of this bound slot,
+    // not an email or a vendor principal. Never use it to merge H-39 identities.
+    const pinned = await readRecord(join(deviceInventoryRoot(instanceRoot, execution.instanceId), 'agy-subscription',
+      inventoryKey([execution.deviceId]), 'source.json'));
+    if (!equal(pinned, await directoryIdentity(profile.configDir))) return;
+  }
+  if (treeExited && probe.recovery) {
+    const checkpoint = await readRecord<{ tree: TreeRef; vendorSessionId: string; vendorConnectionGeneration: number;
+      resumableSession?: string; admission?: { permit: { binding: Host['open']['permit']['binding'] } } }>(
+      join(instanceRoot, 'trees', tree.launchId, 'driver.json'));
+    const binding = checkpoint?.admission?.permit.binding;
+    if (!checkpoint || !equal(checkpoint.tree, tree) || !equal(binding?.round, session.round) ||
+        binding?.accountRef !== account.accountRef || binding.accountConfigVersion !== String(account.version) ||
+        !equal(binding.execution, execution) || checkpoint.vendorSessionId !== session.vendorSessionId ||
+        checkpoint.vendorConnectionGeneration !== session.vendorConnectionGeneration ||
+        [...processes.values()].some(p => p.parentPid === entry.agent!.pid || p.processGroupId === entry.agent!.processGroupId)) return;
+    const cfg = { driverId, accountRef: account.accountRef, executable: profile.executable, configDir: profile.configDir };
+    const { stdout } = await promisify(execFile)(process.execPath, [join(versionRoot, 'bin/driver-host.js'), '--account-status', JSON.stringify(cfg)],
+      { cwd: instanceRoot, env: { PATH: process.env.PATH }, signal, timeout: 7500 });
+    const reading = JSON.parse(stdout);
+    if (!reading) return;
+    sample = { ...reading as Record<string, unknown>, resumable: checkpoint.resumableSession === session.vendorSessionId };
+  } else {
+    if (!probe.liveProbe || !host || !current() || !equal(host.tree, tree) || !equal(host.open.permit.binding.round, session.round) ||
+        host.open.permit.binding.accountRef !== account.accountRef || host.open.permit.binding.accountConfigVersion !== String(account.version) ||
+        !equal(host.open.permit.binding.execution, execution)) return;
+    const challenge = { kind: 'tree.challenge' as const, tree, challenge: randomUUID(), header: { ...host.header, requestId: randomUUID() } };
+    const reply = await challengeTree(entry.controlSocket, challenge);
+    const verified = verifyTreeIdentity(processes, recordedIdentity(entry), challenge, reply);
+    if (!verified?.agent || !equal(verified.activeRound, session.round) || !current()) return;
+    const id = randomUUID();
+    sample = await new Promise<Record<string, unknown> | undefined>(resolve => {
+      function finish(result?: Record<string, unknown>) {
+        clearTimeout(timer);
+        host!.child.off('message', receive).off('exit', closed);
+        signal.removeEventListener('abort', closed);
+        resolve(result);
+      }
+      function closed() { finish(); }
+      function receive(message: { id: string; method: string; result?: Record<string, unknown> }) {
+        if (message.id === id && message.method === 'accountProbed') finish(message.result);
+      }
+      const timer = setTimeout(closed, 6000).unref();
+      host.child.on('message', receive).once('exit', closed);
+      signal.addEventListener('abort', closed, { once: true });
+      host.child.send({ id, method: 'accountProbe' }, error => { if (error) closed(); });
+    });
+    if (!current() || !sample || !equal(account, sample.account) || !equal(sample.tree, tree) || sample.vendorSessionId !== session.vendorSessionId) return;
+  }
+  const { identityEvidenceRef: _prior, ...registration } = account.registration;
+  return { state: sample.state, treeExited, resumable: sample.resumable === true,
+    ...(driverId === 'agy' && sample.boundUsage === true && { boundUsage: true }),
+    ordinaryUsageAllowed: sample.ordinaryUsageAllowed, credits: sample.credits, authenticated: sample.authenticated,
+    ...(typeof sample.subjectId === 'string' && typeof sample.identitySource === 'string' && {
+      identity: { registration, subjectId: sample.subjectId, sourceRef: sample.identitySource } }),
+    session: { ...registration, tree, vendorSessionId: session.vendorSessionId, accountRef: account.accountRef, accountVersion: account.version } };
+}
