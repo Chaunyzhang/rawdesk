@@ -41,11 +41,36 @@ function originalSend(tx: TransactionReader, link: AuthenticatedRoundLink, tree:
   return { permit, scope: readExecutionScope(tx.company.companyId, attempt.binding) };
 }
 
-function matchesProvider(tx: TransactionReader, session: D.HostSession, target: D.VendorRoundRef) {
+function sameVendorHost(a: D.HostSession, b: D.HostSession) {
+  return equal(a.tree, b.tree) && a.vendorInstanceId === b.vendorInstanceId;
+}
+
+// A completed parent can still have children on the same vendor process.
+// The current attempt supplies the live connection, while the child retains
+// its own original round and permit.
+function servingAttempt(tx: TransactionReader, target: D.VendorRoundRef, original: D.HostSession) {
+  const { round } = target;
+  const holder = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
+  const id = holder?.attemptId;
+  if (!holder || typeof id !== 'string' || !equal(holder.role, round.role) || holder.sessionId !== round.sessionId ||
+      holder.occupancyGeneration !== round.occupancyGeneration) return;
+  if (id === round.attemptId) return id;
+  if (!tx.readRow(attemptRef(round.attemptId))?.value.terminalSourceId) return;
+  const current = vendorRound(tx, id);
+  const session = savedHostSession(tx, id);
+  if (session && current && sameVendorHost(original, session) && current.vendorSessionId === target.vendorSessionId &&
+      equal(current.round.role, round.role) && current.round.sessionId === round.sessionId &&
+      current.round.occupancyGeneration === round.occupancyGeneration) return id;
+}
+
+function matchesProvider(tx: TransactionReader, link: AuthenticatedRoundLink, session: D.HostSession, target: D.VendorRoundRef) {
   const id = target.round.attemptId;
-  const original = vendorRound(tx, id);
-  return !!original && sameResourceRound(original, target) &&
-    (equal(savedHostSession(tx, id), session) || equal(currentProviderSession(tx, id), session));
+  const round = vendorRound(tx, id);
+  const original = savedHostSession(tx, id);
+  if (!round || !original || !sameResourceRound(round, target)) return false;
+  if (equal(original, session)) return true;
+  const serving = servingAttempt(tx, round, original);
+  return serving !== undefined && equal(currentProviderSession(tx, serving), session) && currentRoundLink(tx, serving, link);
 }
 
 function childResource(child: Subagent) {
@@ -54,7 +79,7 @@ function childResource(child: Subagent) {
 }
 
 const permissionResource = (child: Subagent, requestId: string) => ({
-  kind: 'approval' as const, target: child.target, requestId, child: child.child, subagentId: child.subagentId,
+  kind: 'approval' as const, target: child.target, requestId, subagentId: child.subagentId,
 });
 const requestResolved = (outcome: unknown) => outcome === 'acknowledged' || outcome === 'rejected' || outcome === 'cancelled';
 
@@ -78,18 +103,18 @@ export function ingestSubagentReport(db: DatabaseSync, tx: WriteTransaction, bud
   const carrier = originalSend(tx, link, tree, report.target.round);
   if (!carrier) throw new InvalidDriverReport('Report does not address this original send');
 
-  const mapped = matchesProvider(tx, report.session, report.target) ? mapSubagent(tx, report, carrier.scope, directChild) : undefined;
+  const mapped = matchesProvider(tx, link, report.session, report.target) ? mapSubagent(tx, report, carrier.scope, directChild) : undefined;
   const child = mapped?.subagent;
   const originalSession = child && savedHostSession(tx, child.target.round.attemptId);
-  const original = child && originalSession && matchesProvider(tx, originalSession, child.target)
+  const original = child && originalSession && matchesProvider(tx, link, originalSession, child.target)
     ? originalSend(tx, link, tree, child.target.round) : undefined;
   const requestId = report.requestId;
   const providerRequest = child && requestId ? tx.readRow({ domain: 'execution.providerRequest',
     id: JSON.stringify([child.target.round.attemptId, requestId]) })?.value : undefined;
   const stop = child && readStop(tx, child.subagentId);
   const conflict = (report.event === 'approvalPending' && providerRequest && (providerRequest.form ||
-    (providerRequest.child && !equal(providerRequest.child, report.child)))) ||
-    (report.event === 'stopReply' && stop?.requestId !== requestId);
+    ((providerRequest.child || providerRequest.answer) && !equal(providerRequest.child, report.child)))) ||
+    (report.event === 'stopReply' && (stop?.requestId !== requestId || stop?.send?.state === 'notSent'));
   const wrongUsage = report.event === 'usage' && report.usage?.reading.consumptionId !== original?.permit.consumptionId;
   const resource = child && readResource(tx, childResource(child));
   const conflictingEnd = report.event === 'terminal' && resource?.end?.kind === 'terminal' && resource.end.outcome !== report.terminal;
@@ -111,7 +136,7 @@ export function ingestSubagentReport(db: DatabaseSync, tx: WriteTransaction, bud
     state: report.event === 'start' ? 'live' : resource?.resource.state ?? 'unconfirmed' }, end));
   const closed = providerRequest?.closed as Pick<D.VendorReply, 'outcome' | 'sourceRef'> | undefined;
   if (report.event === 'approvalPending' && requestId && !requestResolved(closed?.outcome)) {
-    tx.apply(recordResource(tx, { ...permissionResource(child, requestId), sourceRef: closed?.sourceRef ?? report.sourceRef,
+    tx.apply(recordResource(tx, { ...permissionResource(child, requestId), child: report.child, sourceRef: closed?.sourceRef ?? report.sourceRef,
       state: closed ? 'unconfirmed' : 'live' }, exit));
   }
   if (report.event === 'usage' && report.usage) tx.apply(budget.recordMeter(tx, { ...report.usage, child: true }, undefined));
@@ -185,7 +210,8 @@ const readStop = (tx: TransactionReader, id: string) => tx.readRow(stopRef(id))?
 const saveStop = (tx: WriteTransaction, stop: Stop) => put(tx, stopRef(stop.childId), stop);
 
 function stopReceipt(child: Subagent, stop: Stop | undefined, end?: ResourceEnd): SubagentStopReceipt {
-  const original = { parent: child.target, subagentId: child.subagentId };
+  const parent = child.target.vendorRoundId ? child.target : stop?.frame.target ?? child.target;
+  const original = { parent, subagentId: child.subagentId };
   if (end?.kind === 'terminal' && end.outcome === 'stopped')
     return { ...original, impact: 'childOnly', state: 'stopped', sourceRef: end.sourceRef };
   const reply = stop?.vendorReply;
@@ -196,7 +222,7 @@ function stopReceipt(child: Subagent, stop: Stop | undefined, end?: ResourceEnd)
   return { ...original, impact: 'childOnly', state: 'requested', sourceRef: stop.vendorReply?.sourceRef ?? stop.send?.sourceRef ?? stop.requestId };
 }
 
-type StopHost = { link: AuthenticatedRoundLink; opened: D.RoundOpenedV2; child: D.SubagentRef;
+type StopHost = { link: AuthenticatedRoundLink; opened: D.RoundOpenedV2; session?: D.HostSession; child: D.SubagentRef;
   capabilities: D.HarnessCapabilities; evidence: HarnessEvidenceReader; commandVersions?: Readonly<Record<string, number>> };
 type Caller = AuthenticatedCaller & { session?: SessionToken<'wire'> };
 
@@ -206,29 +232,41 @@ export function takeSubagentStop(tx: WriteTransaction, request: HarnessRequest<'
   controlsChild: NonNullable<Parameters<typeof checkHarnessCaller>[2]>, host?: StopHost): { receipt: SubagentStopReceipt; frame?: ExecutionFrame } {
   const failure = checkHarnessCaller(request, caller, controlsChild);
   if (failure) throw Object.assign(new Error(failure), { code: failure });
-  const child = readSubagent(tx, request.params.subagentId);
+  const mapped = readSubagent(tx, request.params.subagentId);
+  const observed = mapped && vendorRound(tx, mapped.target.round.attemptId);
+  const child = mapped && observed?.vendorRoundId && sameResourceRound(mapped.target, observed)
+    ? { ...mapped, target: observed } : mapped;
   if (!child || !sameResourceRound(child.target, request.params.parent))
     throw Object.assign(new Error('Child does not belong to selected round'), { code: 'WRITE_CONFLICT' });
   const resource = readResource(tx, childResource(child));
   const stop = readStop(tx, child.subagentId);
-  if (!resource || resource.end || stop || !host) return { receipt: stopReceipt(child, stop, resource?.end) };
-  const { link, opened, capabilities, evidence, commandVersions } = host;
-  const { session, target } = opened;
+  if (!resource || resource.end || (stop && stop.send?.state !== 'notSent') || !host)
+    return { receipt: stopReceipt(child, stop, resource?.end) };
+  const { link, opened, session = opened.session, capabilities, evidence, commandVersions } = host;
+  const target = child.target.vendorRoundId ? child.target : opened.target;
   const id = child.target.round.attemptId;
-  const context = originalSend(tx, link, session.tree, child.target.round);
+  const context = originalSend(tx, link, opened.session.tree, child.target.round);
+  const serving = servingAttempt(tx, child.target, opened.session);
   const runtime = capabilities.runtime;
-  if (!context || !equal(host.child, child.child) || !sameResourceRound(child.target, target) || !matchesProvider(tx, session, target) ||
-      !equal(readOpened(opened, evidence).verifiedRuntime, runtime) || !equal(currentProviderSession(tx, id), session) ||
-      !currentRoundLink(tx, id, link) || link.local.deviceId !== tx.company.deviceId || link.local.instanceId !== tx.company.instanceId ||
+  const native = host.child;
+  const sameChild = native.taskId === child.child.taskId && native.taskGeneration === child.child.taskGeneration &&
+    (native.parentTaskId === undefined || (child.parent.kind !== 'round' && (child.child.parentTaskId === undefined ||
+      (native.parentTaskId === child.child.parentTaskId && native.parentTaskGeneration === child.child.parentTaskGeneration))));
+  if (!context || !sameChild || !sameResourceRound(child.target, opened.target) || !equal(savedHostSession(tx, id), opened.session) ||
+      !equal(readOpened(opened, evidence).verifiedRuntime, runtime) || serving === undefined ||
+      !equal(currentProviderSession(tx, serving), session) || !currentRoundLink(tx, serving, link) ||
+      link.local.deviceId !== tx.company.deviceId || link.local.instanceId !== tx.company.instanceId ||
       !equal(runtime.execution, link.peer) || runtime.accountRef !== context.permit.binding.accountRef ||
       runtime.accountConfigVersion !== context.permit.binding.accountConfigVersion) return { receipt: stopReceipt(child, stop) };
+  const unavailable = { parent: target, subagentId: child.subagentId, state: 'cannotStopIndependently' as const };
   const capability = readCapability(capabilities, 'subagent.independentStop', evidence);
-  if (capability !== 'supported') return { receipt: { ...stopReceipt(child, stop), state: 'cannotStopIndependently',
-    impact: capability === 'unsupported' ? 'wholeRound' : 'unknown' } };
+  if (capability === 'unsupported') return { receipt: { ...unavailable, impact: 'wholeRound',
+    sourceRef: capabilities.subagents.independentStop.sourceRef! } };
+  if (capability !== 'supported') return { receipt: { ...unavailable, impact: 'unknown' } };
 
   const requestId = randomUUID();
-  const intent = { kind: 'stopSubagent' as const, child: child.child };
-  const live = { header: { requestId }, session, target: child.target, permit: context.permit, intent,
+  const intent = { kind: 'stopSubagent' as const, child: native };
+  const live = { header: { requestId }, session, target, permit: context.permit, intent,
     originalRequestId: child.child.taskId };
   const parameterDigest = executionDigest(live);
   const frame: ExecutionFrame = { kind: 'harness.execute', ...live, parameterDigest, header: { ...live.header, protocolMajor: 1,
@@ -236,7 +274,7 @@ export function takeSubagentStop(tx: WriteTransaction, request: HarnessRequest<'
   const checked = checkExecutionFrame({ ...link, local: link.peer, peer: link.local }, frame, { ...live, parameterDigest });
   if (checked) throw new Error(checked);
   if (commandForPeer(frame, commandVersions).state !== 'ready')
-    return { receipt: { ...stopReceipt(child, stop), state: 'cannotStopIndependently', impact: 'unknown' } };
+    return { receipt: { ...unavailable, impact: 'unknown' } };
   const pending = { childId: child.subagentId, requestId, frame };
   saveStop(tx, pending);
   return { receipt: stopReceipt(child, pending), frame };
@@ -245,9 +283,14 @@ export function takeSubagentStop(tx: WriteTransaction, request: HarnessRequest<'
 export function recordSubagentStopSend(tx: WriteTransaction, subagentId: string, frame: ExecutionFrame, send: SendEvidence): SubagentStopReceipt {
   const child = readSubagent(tx, subagentId);
   const stop = readStop(tx, subagentId);
-  if (!child || !stop || !equal(stop.frame, frame) || (stop.send && !equal(stop.send, send)))
+  if (!child || !stop || !equal(stop.frame, frame))
     throw new Error('Send result does not match child stop');
+  const end = readResource(tx, childResource(child))?.end;
+  if (equal(stop.send, send)) return stopReceipt(child, stop, end);
+  if (stop.send?.state === 'notSent' || (stop.send && send.state === 'notSent'))
+    throw new Error('Conflicting child stop send receipt');
+  if (stop.send?.state === 'vendorAccepted') return stopReceipt(child, stop, end);
   const recorded = { ...stop, send };
-  if (!stop.send) saveStop(tx, recorded);
-  return stopReceipt(child, recorded, readResource(tx, childResource(child))?.end);
+  saveStop(tx, recorded);
+  return stopReceipt(child, recorded, end);
 }

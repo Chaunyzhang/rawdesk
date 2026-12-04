@@ -9,8 +9,11 @@ export type ResourceEnd = { kind: 'terminal'; sourceRef: string; outcome?: Subag
 export type ResourceRecord = { resource: LiveResource; end?: ResourceEnd };
 
 export const liveResourceDomain = 'occupancy.liveResource';
-export const liveResourceRef = ({ target, kind, requestId, subagentId }: ResourceIdentity) => ({ domain: liveResourceDomain,
-  id: JSON.stringify([target.round.sessionId, target.round.attemptId, kind, kind === 'subagent' ? subagentId : requestId]) });
+export function liveResourceRef({ target, kind, requestId, subagentId }: ResourceIdentity) {
+  if (kind === 'subagent' && !subagentId) throw new Error('Missing internal subagent ID');
+  return { domain: liveResourceDomain,
+    id: JSON.stringify([target.round.sessionId, target.round.attemptId, kind, kind === 'subagent' ? subagentId : requestId]) };
+}
 
 export function readResource(tx: Reader, identity: ResourceIdentity) {
   return tx.readRow(liveResourceRef(identity))?.value as ResourceRecord | undefined;

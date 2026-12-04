@@ -50,7 +50,8 @@ export function mapSubagent(tx: Reader, report: Observation, scope: ExecutionSco
   const nested = child.parentTaskId !== undefined && child.parentTaskGeneration !== undefined
     ? { taskId: child.parentTaskId, taskGeneration: child.parentTaskGeneration } : undefined;
   const parent: Parent = nested ? { kind: 'child', native: nested } : directChild ? { kind: 'round' } : { kind: 'unknown' };
-  const origin = prior?.target ?? target;
+  const origin = prior && (prior.target.vendorRoundId || !target.vendorRoundId || !sameResourceRound(prior.target, target))
+    ? prior.target : target;
   const startSourceRef = prior?.startSourceRef ?? (event === 'start' ? sourceRef : undefined);
   if ((event === 'stopReply' && !prior) || (directChild && nested) ||
       (prior && (!equal(prior.target.round.role, target.round.role) ||
