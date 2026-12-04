@@ -3,9 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
-import type { Message, MessageAuthor, RecipientReceipt, RoleAddress } from '@rawdesk/contracts/base';
+import type { InstanceAddress, Message, MessageAuthor, RecipientReceipt, RoleAddress } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
-import type { RoundRef } from '@rawdesk/contracts/round';
+import type { HandoffStatus, RoundRef } from '@rawdesk/contracts/round';
 import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
 import { readGroupDeliveryStatus } from '@rawdesk/sqlite-store/group-read';
 import { companyTransactions } from '@rawdesk/sqlite-store/writer';
@@ -28,7 +28,7 @@ const conversationId = 'owner/lead';
 const first: RoundRef = { role: worker, attemptId: 'attempt-a', sessionId: 'session', occupancyGeneration: 1, roundId: 'round-a' };
 const second: RoundRef = { ...first, attemptId: 'attempt-b', roundId: 'round-b' };
 const vendor = (round: RoundRef) => ({ round, vendorSessionId: 'native-session', vendorConnectionGeneration: 2, vendorRoundId: round.roundId });
-const recordId = (sourceId: string) => JSON.stringify([company.deviceId, company.instanceId, sourceId]);
+const recordId = (sourceId: string, holder: InstanceAddress = company) => JSON.stringify([holder.deviceId, holder.instanceId, sourceId]);
 const change = (domain: string, id: string, value: Record<string, unknown>, version = 1) =>
   ({ ref: { domain, id }, expectedVersion: version - 1, next: { value, version } });
 const event = (kind: string, target: RoleAddress, id: string, data: Record<string, unknown> = {}) =>
@@ -71,28 +71,49 @@ function setup(db: DatabaseSync, reader: DatabaseSync) {
       ...(roleId !== undefined && { roleId }) }, snapshotId: requestId, connectionGeneration: 1,
     ...(afterSequence !== undefined && { afterSequence }), ...(cursor !== undefined && { cursor }) });
 
-  function start(round: RoundRef, version: number) {
+  function start(round: RoundRef, version: number, report: 'numbered' | 'unnumbered' | 'legacy' = 'numbered') {
     const { role, sessionId, occupancyGeneration, attemptId } = round;
     const binding = { round, execution: company, accountRef: 'account' };
     return commit(attemptId, tx => tx.apply({ rows: [
       change('occupancy.current', role.roleId, { role, sessionId, occupancyGeneration, attemptId, execution: company, accountRef: 'account' }, version),
       change('occupancy.attempt', attemptId, { binding, state: 'inRound', tree }),
-      change('execution.hostSession', attemptId, session),
-      change('execution.vendorRound', attemptId, vendor(round)),
+      ...(report === 'legacy' ? [] : [
+        change('execution.hostSession', attemptId, session),
+        change('execution.vendorRound', attemptId, report === 'numbered' ? vendor(round) : {
+          round, vendorSessionId: 'native-session', vendorConnectionGeneration: 2,
+        }),
+      ]),
     ] }));
   }
   return { db, reader, commit, read, start };
 }
 
-function letter(tx: Parameters<Parameters<ReturnType<typeof setup>['commit']>[1]>[0],
-  messageId: string, sender: RoleAddress, recipient: RoleAddress, causeId: string, delivery?: string) {
+type Transaction = Parameters<Parameters<ReturnType<typeof setup>['commit']>[1]>[0];
+
+function letter(tx: Transaction, messageId: string, sender: RoleAddress, recipient: RoleAddress, causeId: string,
+  delivery?: string, causeKind: Message<'wire'>['causeKind'] = 'assignment', oldRecordId?: string) {
   const mail: Message<'wire'> = { messageId, sender: author(sender), conversationId, recipients: [recipient], memberVersion: 1,
-    body: 'work: ' + messageId, commandId: 'command-' + messageId, causeKind: 'assignment', causeId, commitSequence: tx.commitSequence };
+    body: 'work: ' + messageId, commandId: 'command-' + messageId, causeKind, causeId, commitSequence: tx.commitSequence,
+    ...(oldRecordId && { recordId: oldRecordId }) };
   const receipt: RecipientReceipt = { messageId, recipient, memberVersion: 1, commitSequence: tx.commitSequence, status: 'pending' };
   tx.apply({ rows: [change('conversations.message', messageId, mail), change('conversations.delivery',
     JSON.stringify([messageId, recipient.roleId]), receipt)],
-    events: [event(delivery ? 'assignments.delivered' : 'conversation.sent', recipient, messageId,
-      { messageId, ...(delivery && { assignmentId: causeId, deliveryId: delivery }) })] });
+    events: [{ ...event(delivery ? 'assignments.delivered' : 'conversation.sent', recipient, messageId,
+      { messageId, ...(delivery && { assignmentId: causeId, deliveryId: delivery }) }), causeId }] });
+}
+
+function seedAssignment(tx: Transaction, assignmentId: string) {
+  const messageId = 'dispatch-' + assignmentId;
+  letter(tx, messageId, lead, worker, assignmentId);
+  tx.apply({ rows: [change('assignments.assignment', assignmentId, { assignmentId, dispatchCommandId: 'command-' + messageId,
+    origin: { role: lead, conversationId, messageId }, offeredTo: worker, workspace, businessId: 'film' })] });
+}
+
+function seedDelivery(tx: Transaction, assignmentId: string, messageId: string, oldRecordId?: string) {
+  const deliveryId = 'delivery-' + messageId;
+  letter(tx, messageId, worker, lead, assignmentId, deliveryId, 'assignment', oldRecordId);
+  tx.apply({ rows: [change('assignments.delivery', deliveryId, { deliveryId, assignmentId, commandId: 'command-' + messageId,
+    sender: { role: worker }, initiator: author(worker), mail: { role: lead, conversationId, messageId }, artifacts: [] })] });
 }
 
 it('keeps role identities and live resources through incomplete or late snapshots, and uses explicit closure evidence', () => fixture(f => {
@@ -262,4 +283,276 @@ it('pages committed activity by original sequence and breaks same-commit ties wi
   expect(earlier.events.map(({ eventId }) => eventId)).toEqual(['000', '001']);
   expect(earlier.position.watermark).toBe(first.position.watermark);
   expect(() => f.read('lead', 'wrong-scope', viewer, undefined, first.position.nextCursor)).toThrow('params.cursor');
+}));
+
+it.each(['unnumbered', 'legacy'] as const)('pairs Claude and agy style tools in a %s round', report => fixture(f => {
+  f.start(first, 1, report);
+  f.commit('tool-activity', tx => {
+    const observation = (id: string, activity: Record<string, unknown>) =>
+      change('execution.finalEvidence', id, { sourceId: id, holder: company, round: first, activity });
+    tx.apply({ rows: [
+      observation('bash-result', { kind: 'toolResult', toolCallId: 'bash', taskId: 'spawned-task' }),
+      observation('bash-call', { kind: 'command', toolCallId: 'bash', toolName: 'Bash' }),
+      observation('agent-call', { kind: 'subagent', toolCallId: 'agent', toolName: 'Agent' }),
+      observation('agent-result', { kind: 'toolResult', toolCallId: 'agent', taskId: 'spawned-agent' }),
+      observation('agent-start', { kind: 'subagent', toolCallId: 'agent', taskId: 'spawned-agent' }),
+      observation('child-other', { kind: 'toolResult', toolCallId: 'bash', parentToolCallId: 'nested-child' }),
+      observation('agy-call', { kind: 'toolCall', toolCallId: 'acp', toolName: 'read' }),
+      observation('agy-result', { kind: 'toolResult', toolCallId: 'acp' }),
+    ] });
+  });
+  const { rows } = readRoundToolRows(f.reader, viewer, first);
+  const byId = new Map(rows.map(row => [row.observation.source.sourceId, row]));
+  expect(rows).toHaveLength(7);
+  for (const tool of ['bash', 'agent', 'agy']) {
+    expect(byId.get(tool + '-call')?.pairedRowId).toBe(byId.get(tool + '-result')?.rowId);
+    expect(byId.get(tool + '-result')?.pairedRowId).toBe(byId.get(tool + '-call')?.rowId);
+  }
+  expect(byId.get('child-other')?.pairedRowId).toBeUndefined();
+}));
+
+it('preserves the role version and adds the company version to query and subscription events', () => fixture(f => {
+  const before = f.read('worker').position.watermark;
+  f.commit('change-role', tx => tx.apply({ rows: [change('organization.role', worker.roleId, { displayName: 'Updated' }, 2)] }));
+  const snapshot = activitySnapshot(f.read('worker'));
+  const events = activityUpdates(f.read('worker', 'subscription', viewer, before), before);
+  for (const event of [snapshot.events.at(-1), events.at(-1)]) {
+    expect(event).toMatchObject({ kind: 'activity.roleSnapshot',
+      data: { organizationVersion: 2, companyOrganizationVersion: 1, displayName: 'Updated' } });
+    expect(getValidator('#/definitions/ActivityEvent')(event)).toBe(true);
+  }
+}));
+
+it('uses the collected canonical record for mail, activity and tool rows, and otherwise preserves source references', () => fixture(f => {
+  f.start(first, 1);
+  const remote = { deviceId: 'remote', instanceId: 'execution' };
+  f.commit('source-records', tx => {
+    seedAssignment(tx, 'job');
+    seedDelivery(tx, 'job', 'collected', recordId('old-mail-id'));
+    seedDelivery(tx, 'job', 'collecting', recordId('another-mail-id'));
+    for (const id of ['saved-tool', 'pending-tool']) tx.apply({ rows: [change('execution.finalEvidence', id,
+      { sourceId: id, round: first, holder: remote, activity: { kind: 'toolCall', toolCallId: id } })] });
+    tx.apply({ rows: [
+      change('memory.original', recordId('delivery-collected'), { recordId: recordId('delivery-collected'),
+        holder: company, sourceId: 'delivery-collected', role: worker }),
+      change('memory.original', recordId('saved-tool', remote), { recordId: recordId('saved-tool', remote),
+        holder: remote, sourceId: 'saved-tool', role: worker }),
+    ] });
+  });
+  const chat = readRoleChat(f.reader, outsider, { role: lead, conversationId }, readGroupDeliveryStatus);
+  const byMessage = new Map(chat.messages.map(row => [row.mail.messageId, row]));
+  const collected = recordId('delivery-collected');
+  expect(byMessage.get('collected')).toMatchObject({ mail: { recordId: collected },
+    source: { sourceId: 'delivery-collected', recordId: collected } });
+  expect(byMessage.get('collecting')?.mail.recordId).toBeUndefined();
+  expect(byMessage.get('collecting')?.source).toEqual({
+    holder: { deviceId: company.deviceId, instanceId: company.instanceId }, sourceId: 'delivery-collecting',
+  });
+  const events = new Map(f.read('lead', 'events', outsider).events.map(row => [row.eventId, row.data.source]));
+  expect(events.get('collected')).toEqual(byMessage.get('collected')?.source);
+  expect(events.get('collecting')).toEqual(byMessage.get('collecting')?.source);
+  expect(readRoundToolRows(f.reader, outsider, first).rows.map(row => row.observation.source)).toEqual([
+    { holder: remote, sourceId: 'pending-tool' },
+    { holder: remote, sourceId: 'saved-tool', recordId: recordId('saved-tool', remote) },
+  ]);
+}));
+
+it('protects blind source corrections, remote causes and approval receipts while serving ordinary company mail', () => fixture(f => {
+  f.start(first, 1);
+  const local = { holder: company, sourceId: 'local-action', round: first };
+  const remote = { holder: { deviceId: 'remote', instanceId: 'execution' }, sourceId: 'remote-action', round: first };
+  f.commit('blind-and-corrections', tx => {
+    for (const source of [local, remote]) tx.apply({ rows: [change('memory.roundSource', source.sourceId, source)] });
+    tx.apply({ rows: [change('conversations.blindReply', 'sealed', { conversationId, replyId: 'sealed', memberVersion: 1,
+      body: 'sealed reply', author: author(worker), collector: author(lead), sourceRefs: [local, remote],
+      receipt: { commandId: 'sealed', commitSequence: tx.commitSequence } })] });
+    letter(tx, 'private-correction', worker, lead, 'local-action', undefined, 'action');
+    letter(tx, 'remote-correction', worker, lead, 'remote-action', undefined, 'correction');
+    letter(tx, 'public-letter', worker, lead, 'public-cause', undefined, 'message');
+    const message = { role: lead, conversationId, messageId: 'private-correction' };
+    // The correction targets the execution role and is stored under its own mail ID.
+    const toWorker = { ...message, role: worker, messageId: 'to-worker' };
+    letter(tx, 'to-worker', lead, worker, 'local-action', undefined, 'action');
+    tx.apply({ rows: [
+      change('conversations.correction', 'to-worker', { originalAction: local, message: toWorker, commandId: 'command-to-worker' }),
+      change('approvals.action', 'approval-action', { binding: { actionId: 'approval-action', mailbox: { role: lead,
+        conversationId, messageId: 'public-letter' }, originalAction: remote, execution: remote.holder,
+        request: { kind: 'vendor', target: vendor(first), vendorRequestId: 'remote-request' } } }),
+    ], events: [
+      { ...event('approvals.approved', lead, 'approval-vote'), causeId: 'approval-action' },
+      event('approvals.correction', worker, 'nested-correction', { message: toWorker, originalAction: local }),
+      event('approvals.correction', lead, 'action-reference', { message: { role: lead, conversationId, messageId: 'public-letter' },
+        originalAction: remote }),
+    ] });
+  });
+  const openChat = (role: RoleAddress, who: Parameters<typeof readRoleChat>[1]) =>
+    readRoleChat(f.reader, who, { role, conversationId }, readGroupDeliveryStatus);
+  expect(openChat(worker, outsider).history.corrections).toEqual([]);
+  expect(openChat(worker, viewer).history.corrections.map(row => row.message.messageId)).toEqual(['to-worker']);
+  expect(openChat(lead, outsider).messages.map(row => row.mail.messageId)).toContain('public-letter');
+  expect(openChat(lead, outsider).messages.map(row => row.mail.messageId)).not.toContain('private-correction');
+  expect(openChat(lead, outsider).messages.map(row => row.mail.messageId)).not.toContain('remote-correction');
+  expect(openChat(lead, outsider).messages.map(row => row.mail.messageId)).not.toContain('to-worker');
+  const eventIds = f.read(undefined, 'events', outsider).events.map(row => row.eventId);
+  expect(eventIds).toContain('public-letter');
+  for (const id of ['private-correction', 'remote-correction', 'to-worker', 'approval-vote', 'nested-correction', 'action-reference'])
+    expect(eventIds).not.toContain(id);
+  expect(f.read().events.map(row => row.eventId)).toEqual(expect.arrayContaining(['approval-vote', 'nested-correction', 'action-reference']));
+}));
+
+it('shows the original open, permissions, forms and reconciliation, and only reports proven safe release', () => fixture(f => {
+  f.start(first, 1);
+  const binding = { round: first, execution: company, accountRef: 'account' };
+  const oldTarget = vendor(first);
+  const approval = { kind: 'approval' as const, requestId: 'permission', sourceRef: 'permission-original', target: oldTarget, state: 'live' as const };
+  const form = { vendorRequestId: 'form', sourceRef: 'form-source', target: oldTarget,
+    fields: [{ kind: 'secret', fieldId: 'secret', label: 'private-label', options: [{ label: 'hidden', optionId: 'secret-option' }] },
+      { kind: 'text', fieldId: 'question', label: 'Question' }] };
+  const requestKey = (id: string) => JSON.stringify([first.attemptId, id]);
+  f.commit('original-requests', tx => tx.apply({ rows: [
+    change('execution.mailIntent', first.attemptId, { round: first, intentId: 'open-original', causeId: 'origin',
+      commandId: 'open-command', conversationId, messageIds: [], credentials: [['hidden-account', 1]] }),
+    change('execution.openInput', first.attemptId, { vendorRequestId: 'open-vendor' }),
+    change('execution.providerRequest', requestKey('permission'), { attemptId: first.attemptId, actionId: 'permission-original', toolCallId: 'tool' }),
+    change('execution.providerRequest', requestKey('permission-only'), { attemptId: first.attemptId, actionId: 'second-original', toolCallId: 'second-tool' }),
+    change('execution.providerRequest', requestKey('form'), { attemptId: first.attemptId, form }),
+    change('execution.reconciliation', JSON.stringify([first.attemptId, 'open-original', null]), {
+      decision: { round: first, originalRequestId: 'open-original', state: 'abandoned' },
+      externalEffect: { state: 'unknown', sourceRef: 'original-finding' },
+    }),
+    change('occupancy.liveResource', 'permission-resource', { resource: approval }),
+    change('conversations.blindReply', 'sealed-provider', { conversationId, replyId: 'sealed-provider', memberVersion: 1,
+      body: 'sealed provider source', author: author(worker), collector: author(lead),
+      sourceRefs: [{ holder: company, sourceId: 'form-source' }], receipt: { commandId: 'sealed-provider', commitSequence: tx.commitSequence } }),
+  ] }));
+  const handoff: HandoffStatus = { target: oldTarget, state: 'released', session, blockers: [], positions: [] };
+  const inspect = (report = handoff, who: Parameters<typeof readRoleActivity>[1] = viewer) =>
+    readRoleActivity(f.reader, who, { scope: { company, roleId: worker.roleId }, snapshotId: 'original-requests',
+      connectionGeneration: 1, readHandoff: () => report }).roles[0];
+  const active = inspect();
+  expect(active).toMatchObject({ state: 'inRound', openRequest: { intentId: 'open-original', vendorRequestId: 'open-vendor' },
+    providerRequests: expect.arrayContaining([
+      expect.objectContaining({ vendorRequestId: 'permission', actionId: 'permission-original', toolCallId: 'tool' }),
+      expect.objectContaining({ vendorRequestId: 'form', form: { sourceRef: 'form-source', fields: [
+        { kind: 'secret', fieldId: 'secret', label: 'secret' }, { kind: 'text', fieldId: 'question', label: 'Question' },
+      ] } }),
+    ]),
+    reconciliations: [{ decision: { round: first, state: 'abandoned' }, externalEffect: { state: 'unknown' } }],
+  });
+  expect(active?.blockingCalls.map(call => call.requestId)).toEqual(['permission', 'form', 'permission-only']);
+  expect(JSON.stringify(active)).not.toContain('hidden-account');
+  const untrusted = inspect({ ...handoff, blockers: [{ ...approval, requestId: 'form', sourceRef: 'opaque' }] }, outsider);
+  expect(untrusted?.providerRequests?.map(request => request.vendorRequestId)).toEqual(['permission', 'permission-only']);
+  expect(untrusted?.blockingCalls.map(call => call.requestId)).toEqual(['permission', 'permission-only']);
+  f.commit('round-terminal', tx => tx.apply({ rows: [
+    change('occupancy.attempt', first.attemptId, { binding, state: 'idle', tree, terminalSourceId: 'terminal' }, 2),
+  ] }));
+  expect(inspect()?.state).toBe('idle');
+  const closed = { outcome: 'acknowledged', sourceRef: 'vendor-closed' };
+  f.commit('requests-closed', tx => tx.apply({ rows: [
+    change('execution.providerRequest', requestKey('form'), { attemptId: first.attemptId, form, closed }, 2),
+    change('execution.providerRequest', requestKey('permission'), { attemptId: first.attemptId, actionId: 'permission-original', closed }, 2),
+    change('execution.providerRequest', requestKey('permission-only'), { attemptId: first.attemptId, actionId: 'second-original', closed }, 2),
+    change('occupancy.liveResource', 'permission-resource', { resource: approval, end: { kind: 'terminal', sourceRef: 'vendor-closed' } }, 2),
+  ] }));
+  expect(inspect({ ...handoff, blockers: [approval] })?.state).toBe('idle');
+  expect(inspect({ ...handoff, target: { ...oldTarget, vendorConnectionGeneration: 9 } })?.state).toBe('idle');
+  expect(inspect()?.state).toBe('idleReleased');
+  f.commit('unconfirmed-attempt', tx => tx.apply({ rows: [
+    change('occupancy.attempt', first.attemptId, { binding, state: 'terminated', tree }, 3),
+  ] }));
+  expect(inspect()?.state).toBe('terminated');
+}));
+
+it('preserves unknown event payloads and only matches organization revision objects', () => fixture(f => {
+  const before = f.read().position.watermark;
+  const revisions = ['not JSON', 3, null, { subject: { kind: 'role', id: worker.roleId } }];
+  f.commit('mixed-event-types', tx => tx.apply({ events: [
+    event('new.unsupported', worker, 'unknown', { revisions: 'opaque text' }),
+    event('new.unsupported', lead, 'unrelated', { revisions: 'more opaque text' }),
+    event('organization.changed', lead, 'mixed', { revisions }),
+  ] }));
+  const query = activitySnapshot(f.read('worker'));
+  const update = activityUpdates(f.read('worker', 'sub', viewer, before), before);
+  for (const events of [query.events, update]) {
+    expect(events.map(event => event.eventId)).toEqual(expect.arrayContaining(['unknown', 'mixed']));
+    expect(events.map(event => event.eventId)).not.toContain('unrelated');
+    expect(events.find(event => event.eventId === 'unknown')?.data).toEqual({ revisions: 'opaque text' });
+    expect(events.find(event => event.eventId === 'mixed')?.data).toEqual({ revisions });
+  }
+  expect(getValidator('#/definitions/ActivitySnapshot')(query)).toBe(true);
+}));
+
+it('reads interrupts through the public attempt ID and command alias without mixing roles', () => fixture(f => {
+  f.start(first, 1);
+  const receipt = { round: first, commandId: 'original', cancelState: 'sent' };
+  f.commit('interrupt-lookups', tx => tx.apply({ rows: [
+    change('occupancy.interrupt', first.attemptId, receipt),
+    change('occupancy.interruptCommand', JSON.stringify([worker.roleId, 'alias']), { attemptId: first.attemptId }),
+    change('occupancy.interruptCommand', JSON.stringify([lead.roleId, 'other-alias']), { attemptId: first.attemptId }),
+  ] }));
+  expect(readRoleInterrupt(f.reader, outsider, worker, { attemptId: first.attemptId }).receipt).toEqual(receipt);
+  expect(readRoleInterrupt(f.reader, outsider, worker, { commandId: 'alias' }).receipt).toEqual(receipt);
+  expect(readRoleInterrupt(f.reader, outsider, lead, { attemptId: first.attemptId }).receipt).toBeUndefined();
+  expect(readRoleInterrupt(f.reader, outsider, lead, { commandId: 'other-alias' }).receipt).toBeUndefined();
+}));
+
+it('shows original subagent ancestry and stop evidence without exposing the private execution frame', () => fixture(f => {
+  f.start(first, 1);
+  const target = vendor(first);
+  const parent = { kind: 'child', native: { taskId: 'parent', taskGeneration: 3 } };
+  const child = { taskId: 'native-child', taskGeneration: 2 };
+  const resource = { kind: 'subagent', target, subagentId: 'child', requestId: child.taskId, sourceRef: 'start', state: 'live' };
+  f.commit('children', tx => tx.apply({ rows: [
+    change('occupancy.subagent', 'child', { subagentId: 'child', child, parent, target, startSourceRef: 'start' }),
+    change('occupancy.subagent', 'unknown', { subagentId: 'unknown', child: { ...child, taskId: 'unknown-native' },
+      parent: { kind: 'unknown' }, target }),
+    change('occupancy.liveResource', 'child-resource', { resource }),
+    change('occupancy.liveResource', 'unknown-resource', { resource: { ...resource, subagentId: 'unknown', requestId: 'unknown-native' } }),
+    change('occupancy.subagentStop', 'child', { childId: 'child', requestId: 'stop-child',
+      send: { state: 'vendorAccepted', sourceRef: 'sent' }, vendorReply: { outcome: 'acknowledged', sourceRef: 'ack' },
+      frame: { privateData: 'do not return' } }),
+  ] }));
+  const started = f.read('worker').roles[0];
+  expect(started?.children).toContainEqual(expect.objectContaining({ subagentId: 'unknown', parent: { kind: 'unknown' } }));
+  expect(started?.children).toContainEqual(expect.objectContaining({ subagentId: 'child', parent, target,
+    stop: { requestId: 'stop-child', state: 'requested', send: { state: 'vendorAccepted', sourceRef: 'sent' },
+      vendorReply: { outcome: 'acknowledged', sourceRef: 'ack' } },
+  }));
+  expect(JSON.stringify(started)).not.toContain('privateData');
+  f.commit('child-stopped', tx => tx.apply({ rows: [change('occupancy.liveResource', 'child-resource', { resource,
+    end: { kind: 'terminal', sourceRef: 'child-terminal', outcome: 'stopped' } }, 2)] }));
+  expect(f.read('worker').roles[0]?.children.find(child => child.subagentId === 'child')?.stop?.state).toBe('stopped');
+}));
+
+it('reads an unoccupied role’s account in its registered execution scope', () => fixture(f => {
+  const executionScope = { scope: 'business', companyId: company.companyId, businessId: 'news' };
+  f.commit('bind-idle-account', tx => tx.apply({ rows: [
+    change('organization.role', lead.roleId, { businessId: 'old-business', organization: { archived: false,
+      values: { displayName: 'Lead', executionScope } } }, 2),
+    change('occupancy.accountBinding', JSON.stringify([lead.roleId, 'business', 'news']), { role: lead, scope: executionScope,
+      selection: { accountRef: 'selected-account' }, version: 1, occupancyGeneration: 0 }),
+    change('occupancy.accountBinding', JSON.stringify([lead.roleId, 'company', null]), { role: lead,
+      scope: { scope: 'company', companyId: company.companyId }, selection: { accountRef: 'other-account' }, version: 1, occupancyGeneration: 0 }),
+    change('occupancy.accountStatus', 'selected-account', { state: 'loginRequired' }),
+    change('occupancy.accountStatus', 'other-account', { state: 'available' }),
+  ] }));
+  expect(f.read('lead').roles[0]).toMatchObject({ state: 'loginRequired', accountState: 'loginRequired' });
+}));
+
+it('sorts interleaved unread deliveries by original commit and deduplicates repeated event IDs', () => fixture(f => {
+  f.commit('two-assignments', tx => { seedAssignment(tx, 'a'); seedAssignment(tx, 'b'); });
+  f.commit('first-delivery', tx => seedDelivery(tx, 'b', 'first'));
+  f.commit('interleaved-deliveries', tx => { seedDelivery(tx, 'a', 'z'); seedDelivery(tx, 'b', 'a'); });
+  f.commit('touch-assignments-in-reverse-order', tx => {
+    for (const id of ['a', 'b']) {
+      const original = tx.readRow({ domain: 'assignments.assignment', id })!;
+      tx.apply({ rows: [change('assignments.assignment', id, original.value, original.version + 1)] });
+    }
+  });
+  const complete = f.read('lead');
+  expect(complete.roles[0]?.unreadDeliveries.items.map(item => item.deliveryId)).toEqual(['delivery-first', 'delivery-a', 'delivery-z']);
+  const next = { ...complete, position: { ...complete.position, watermark: complete.position.watermark + 1, complete: false },
+    events: [...complete.events].reverse() };
+  expect(mergeRoleSnapshots(complete, next).events).toEqual(complete.events);
 }));

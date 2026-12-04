@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { ActivityEvent, ActivitySnapshot, RecordSourceRef, RoleAddress, SnapshotPosition } from '@rawdesk/contracts/base';
-import type { DeliveryLookup } from '@rawdesk/contracts/intervention';
+import type { DeliveryLookup, InterruptStatusLookup } from '@rawdesk/contracts/intervention';
 import type { HandoffStatus, RoundRef } from '@rawdesk/contracts/round';
 import type { MailboxRef } from '@rawdesk/contracts/work';
 import { openRoleActivityRead, type ActivityDeliveryReader, type ActivityScope } from '@rawdesk/sqlite-store/role-activity-read';
@@ -45,23 +45,37 @@ function mailChat(mail: MailboxRef): RoleChatAddress {
 
 function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, readHandoff: ActivityRead['readHandoff']) {
   const { role, worker, definition, occupant, attempt, vendor, account, waits, occurrences, resources,
-    dispatch, processed, exit, deliveries, work } = facts;
+    children, originalRequests, dispatch, processed, exit, deliveries, work } = facts;
   const round = attempt?.binding.round;
   const evidence = round && readHandoff?.(round);
-  const handoff = evidence && equal(evidence.target.round, round) ? evidence : undefined;
+  const handoff = evidence && equal(evidence.target.round, round) && (!vendor ||
+    (evidence.target.vendorSessionId === vendor.vendorSessionId &&
+      evidence.target.vendorConnectionGeneration === vendor.vendorConnectionGeneration &&
+      (vendor.vendorRoundId === undefined || evidence.target.vendorRoundId === vendor.vendorRoundId))) ? evidence : undefined;
   const archived = worker?.value.archived === true || definition?.value.archived === true || definition?.value.organization?.archived === true;
   const live = resources.filter(resource => !resource.end);
+  const visibleResource = (resource: HandoffStatus['blockers'][number]) => reader.canReadId(resource.sourceRef) &&
+    (resource.target.round.attemptId !== round?.attemptId || originalRequests?.canReadRequest(resource.requestId) !== false);
+  const blockerMap = new Map(live.map(({ resource }) => [blockerKey(resource), resource]));
+  for (const request of originalRequests?.provider ?? []) {
+    if (request.closed || !request.target) continue;
+    const unconfirmed = attempt?.terminalSourceId || attempt?.state === 'needsReconciliation' || attempt?.state === 'terminated';
+    const resource: HandoffStatus['blockers'][number] = { kind: 'approval', target: request.target,
+      requestId: request.vendorRequestId, sourceRef: request.sourceRef, state: unconfirmed ? 'unconfirmed' : 'live' };
+    const key = blockerKey(resource);
+    if (!blockerMap.has(key)) blockerMap.set(key, resource);
+  }
+  for (const blocker of handoff?.blockers ?? []) blockerMap.set(blockerKey(blocker), blocker);
   let state = attempt?.state ?? 'unknown';
   if (archived) state = 'archived';
   else if (attempt?.state !== 'starting' && attempt?.state !== 'inRound' && attempt?.state !== 'waitingOwner') {
     if (handoff?.state === 'pendingRecovery' || attempt?.state === 'needsReconciliation') state = 'needsReconciliation';
     else if (account?.state === 'loginRequired') state = 'loginRequired';
     else if (waits.length) state = 'waitingCondition';
-    else if (handoff?.state === 'released' && !live.length) state = 'idleReleased';
+    else if (handoff?.state === 'released' && attempt?.state === 'idle' && attempt.terminalSourceId &&
+      !blockerMap.size && !originalRequests?.pending) state = 'idleReleased';
   }
   const access = { canRead: reader.canRead, canFollow: () => true };
-  const blockerMap = new Map(live.map(({ resource }) => [blockerKey(resource), resource]));
-  for (const blocker of handoff?.blockers ?? []) blockerMap.set(blockerKey(blocker), blocker);
   return {
     role, chat: chat(role), state, archived,
     displayName: definition?.value.organization?.values.displayName ?? definition?.value.displayName,
@@ -69,13 +83,17 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, readHan
     organizationVersion: definition?.version, workerVersion: worker?.version,
     occupancyGeneration: occupant?.occupancyGeneration, sessionId: occupant?.sessionId, execution: occupant?.execution,
     vendorConnectionGeneration: vendor?.vendorConnectionGeneration, vendorRound: vendor,
-    ...(round && { round, interrupt: reader.controls(round) }), attemptState: attempt?.state,
+    ...(round && { round, interrupt: reader.controls(role, { attemptId: round.attemptId }) }), attemptState: attempt?.state,
     terminalSourceId: attempt?.terminalSourceId, verifiedExit: exit, paused: dispatch?.paused,
     accountState: account?.state,
     waits: waits.map(({ waitId, round, seenThrough, nextDueAtMs }) => ({ waitId, round, seenThrough, nextDueAtMs })),
     occurrences: occurrences.map(({ occurrenceId, kind, dueAtMs, receipt, waitId }) =>
       ({ occurrenceId, kind, dueAtMs, receipt, waitId })),
-    resources, blockingCalls: [...blockerMap.values()],
+    resources: resources.filter(({ resource }) => visibleResource(resource)),
+    children: children.filter(child => !child.startSourceRef || reader.canReadId(child.startSourceRef)),
+    blockingCalls: [...blockerMap.values()].filter(visibleResource),
+    ...(originalRequests && { openRequest: originalRequests.open, providerRequests: originalRequests.provider,
+      reconciliations: originalRequests.reconciliations }),
     ...(handoff && { handoffState: handoff.state, streamPositions: handoff.positions }),
     work: work.map(({ assignment, claim, state, actions, deliveries, todos, graph }) => ({
       assignment: assignment.value, version: assignment.version, claim: claim?.value, state: state?.value,
@@ -96,7 +114,8 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, readHan
 }
 
 function blockerKey(blocker: HandoffStatus['blockers'][number]) {
-  return JSON.stringify([blocker.target.round.attemptId, blocker.kind, blocker.subagentId ?? blocker.requestId]);
+  return JSON.stringify([blocker.target.round.attemptId, blocker.kind,
+    blocker.kind === 'subagent' ? blocker.subagentId ?? blocker.requestId : blocker.requestId]);
 }
 
 export type RoleActivity = ReturnType<typeof projectRole>;
@@ -171,7 +190,7 @@ function roleEvent(snapshot: RoleActivitySnapshot, role: RoleActivity): Activity
   const { position, originalsThrough, organizationVersion } = snapshot;
   return { eventId: JSON.stringify(['activity.roleSnapshot', role.role]), kind: 'activity.roleSnapshot',
     commandId: position.snapshotId, commitSequence: position.watermark, target: role.role,
-    data: { ...role, organizationVersion, originalsThrough, position } };
+    data: { ...role, companyOrganizationVersion: organizationVersion, originalsThrough, position } };
 }
 
 export function activitySnapshot(snapshot: RoleActivitySnapshot): ActivitySnapshot {
@@ -200,7 +219,7 @@ export function mergeRoleSnapshots(previous: RoleActivitySnapshot, next: RoleAct
   const events = new Map(previous.events.map(value => [value.eventId, value]));
   for (const event of next.events) events.set(event.eventId, event);
   return { ...previous, ...next, roles: [...roles.values()], events: [...events.values()].sort((a, b) =>
-    a.commitSequence - b.commitSequence || (a.eventId < b.eventId ? -1 : 1)) };
+    a.commitSequence - b.commitSequence || (a.eventId < b.eventId ? -1 : a.eventId > b.eventId ? 1 : 0)) };
 }
 
 export function readRoundToolRows(db: DatabaseSync, viewer: Viewer, round: RoundRef) {
@@ -208,13 +227,11 @@ export function readRoundToolRows(db: DatabaseSync, viewer: Viewer, round: Round
   try {
     const reader = openRoleActivityRead(db, { company: holdingCompany(round.role), roleId: round.role.roleId }, viewer);
     return { committedThrough: reader.committedThrough,
-      rows: toolRows(reader.toolSources(round).map(({ source, sourceSequence, session, vendor }) => ({
-        source: sourceRef(source.holder, source.sourceId, source.recordId), sourceSequence,
-        kind: source.activity.kind === 'toolResult' ? 'result' : 'call',
-        ...(source.activity.toolCallId !== undefined && { callId: source.activity.toolCallId }),
-        ...(session && vendor && { scope: [session.vendorInstanceId, vendor.vendorSessionId,
-          String(vendor.vendorConnectionGeneration), vendor.vendorRoundId!, round.attemptId,
-          source.activity.parentToolCallId ?? '', source.activity.taskId ?? ''] }),
+      rows: toolRows(reader.toolSources(round).map(({ source, activity, sourceSequence, scope }) => ({
+        source, sourceSequence,
+        kind: activity.kind === 'toolResult' ? 'result' : 'call',
+        ...(activity.toolCallId !== undefined && { callId: activity.toolCallId }),
+        ...(scope && { scope: [...scope, activity.parentToolCallId ?? ''] }),
       }))) };
   } finally { db.exec('ROLLBACK'); }
 }
@@ -228,10 +245,17 @@ export function readRoleChat(db: DatabaseSync, viewer: Viewer, address: RoleChat
   } finally { db.exec('ROLLBACK'); }
 }
 
-export function readRoleInterrupt(db: DatabaseSync, viewer: Viewer, round: RoundRef) {
+type InterruptRead = { committedThrough: number; receipt: ReturnType<Reader['controls']> };
+export function readRoleInterrupt(db: DatabaseSync, viewer: Viewer, round: RoundRef): InterruptRead;
+export function readRoleInterrupt(db: DatabaseSync, viewer: Viewer, role: RoleAddress, lookup: InterruptStatusLookup): InterruptRead;
+export function readRoleInterrupt(db: DatabaseSync, viewer: Viewer, target: RoleAddress | RoundRef, lookup?: InterruptStatusLookup): InterruptRead {
+  const role = 'roundId' in target ? target.role : target;
+  const params = 'roundId' in target ? { attemptId: target.attemptId } : lookup!;
   db.exec('BEGIN');
   try {
-    const reader = openRoleActivityRead(db, { company: holdingCompany(round.role), roleId: round.role.roleId }, viewer);
-    return { committedThrough: reader.committedThrough, receipt: reader.controls(round) };
+    const reader = openRoleActivityRead(db, { company: holdingCompany(role), roleId: role.roleId }, viewer);
+    const receipt = reader.controls(role, params);
+    return { committedThrough: reader.committedThrough,
+      receipt: 'roundId' in target && !equal(target, receipt?.round) ? undefined : receipt };
   } finally { db.exec('ROLLBACK'); }
 }
