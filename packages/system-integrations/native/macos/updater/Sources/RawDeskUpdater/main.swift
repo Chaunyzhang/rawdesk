@@ -294,18 +294,20 @@ func publish(_ version: URL, in versions: URL, envelope: Object, installation: I
     let ref = try object(verified["build"])
     let destination = versions.appendingPathComponent(try runtimeBuildId(ref))
     try canonical(envelope).write(to: version.appendingPathComponent(manifestFile), options: .withoutOverwriting)
-    let entries = try payload(version).reversed() + [version.appendingPathComponent(manifestFile), version]
-    for file in entries {
-        let attrs = try fm.attributesOfItem(atPath: file.path)
-        if attrs[.type] as? FileAttributeType == .typeSymbolicLink { continue }
-        let perm = (attrs[.posixPermissions] as! NSNumber).intValue
-        try fm.setAttributes([.posixPermissions: (perm & 0o111) | 0o444], ofItemAtPath: file.path)
-    }
-    // Darwin can rename a sealed directory among siblings. Moving it to a
-    // different parent would need write permission to update its ".." entry.
+    for file in try payload(version).reversed() + [version.appendingPathComponent(manifestFile)] { try seal(file) }
+    // macOS 26.3 refuses to rename a read-only directory even among siblings
+    // (EACCES), so the top directory is sealed only after it has its final name.
     guard renamex_np(version.path, destination.path, UInt32(RENAME_EXCL)) == 0 else {
         throw Failure("Publish version: " + String(cString: strerror(errno)))
     }
+    try seal(destination)
+}
+
+func seal(_ file: URL) throws {
+    let attrs = try fm.attributesOfItem(atPath: file.path)
+    if attrs[.type] as? FileAttributeType == .typeSymbolicLink { return }
+    let perm = (attrs[.posixPermissions] as! NSNumber).intValue
+    try fm.setAttributes([.posixPermissions: (perm & 0o111) | 0o444], ofItemAtPath: file.path)
 }
 
 // Checkouts and partially sealed versions can contain read-only directories.
@@ -429,6 +431,7 @@ func firstInstall(instance: Instance, program: ProgramIdentity, installation: In
     } else {
         try require(builds.count == 1, "Instance already has installed versions")
         envelope = try parse(Data(contentsOf: builds[0].appendingPathComponent(manifestFile)))
+        try seal(builds[0]) // An interrupted publish may have renamed but not yet sealed it.
         let first = try verifyArtifact(builds[0], envelope, installation: installation, fingerprint: program.fingerprint)
         try require(try first["update"] == nil && string(first, "sourceRepository") == installation.repository &&
                     string(first, "sourceCommit") == installation.commit && string(first, "sourceTree") == installation.tree &&
