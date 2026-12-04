@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { release, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,6 +14,7 @@ import type { ProcessIdentity, RoundRef, TreeChallenge, TreeIdentityReport, Tree
 import { readProcessSnapshot } from '@rawdesk/process-platform/darwin/process-identity';
 import { ColdStarts, directoryIdentity, withAccountConfiguration, type LocalInventory } from '../../../src/cold-start.js';
 import { replyHeader } from '../../../src/control.js';
+import { holderCapacity } from '../../../src/host-capacity.js';
 import { HostPool } from '../../../src/host-pool.js';
 import { deviceInventoryRoot, inventoryKey, processIsLive, readInventory, readLaunch, readRecord,
   reserveLaunch, saveEntry } from '../../../src/inventory.js';
@@ -100,6 +101,37 @@ it('reserves one slot per launch, shares only compatible hosts and queues only n
     expect(await readInventory(a.instanceRoot)).toEqual([legacy.entry]);
     expect(await reserveLaunch(a.instanceRoot, { tree: oldLaunch, execution: a.execution,
       controller: a.execution, bootId: a.bootId, controlSocket }, process.execPath)).toEqual({ created: false, entry: legacy.entry });
+  }));
+
+it('uses only matching installed SDK capacity evidence in the existing allocator', () =>
+  fixture(async (root, local) => {
+    // Synthetic reader evidence, isolated from published release measurements.
+    const build = { source: 'realSdk', driverId: 'claude', compatibilityVersion: '1', sdkVersion: '2.0',
+      cliVersion: '3.0', authMode: 'subscription', hostBuild: 'fixture', sessionConfiguration: 'model-a' };
+    await mkdir(join(root, 'bin'));
+    await writeFile(join(root, 'bin/driver-host.js'), 'console.log(JSON.stringify({actualHostBuild:"fixture",actualDriverVersion:"1",sdkVersion:"2.0"}))');
+    const executable = join(root, 'bin/cli');
+    await writeFile(executable, '#!/bin/sh\necho "fixture 3.0"\n', { mode: 0o700 });
+    const stats = { samples: 1, timeouts: 0, unconfirmed: 0, expired: 0 };
+    const groups = [2, 10, 50, 100].map(sessions => ({ sessions, issues: sessions > 2 ? ['over RSS target'] : [],
+      peakRssBytes: 123456, load: Array(sessions).fill({}), continuity: Array(sessions).fill({}),
+      distribution: { PreToolUse: stats, canUseTool: stats },
+      planned: [{ request: { kind: 'PreToolUse' }, outcome: 'answered', markerCount: 1 },
+        { request: { kind: 'canUseTool' }, outcome: 'answered', markerCount: 1 },
+        { request: { kind: 'PreToolUse' }, outcome: 'expired', markerCount: 0 }] }));
+    await writeFile(join(root, 'sdk-capacity.json'), JSON.stringify({ schemaVersion: 1, os: process.platform,
+      osRelease: release(), arch: process.arch, build, groups }));
+    const pool = new HostPool(local, { ...holderCapacity(root, root),
+      measure: async () => ({ available: { bytes: 10000, processes: 50, fileDescriptors: 1000 } }) });
+    const reserve = (id: string, model = 'model-a') => pool.reserve({ tree: tree(id), account: account(local, 'claude', 'test'),
+      compatibilityVersion: '1', hostBuildRoot: root, sessionConfiguration: model, executable });
+    const one = await reserve('one'), two = await reserve('two'), three = await reserve('three');
+    expect(one.capacityCohort).toBe(JSON.stringify(build));
+    expect(two.hostLaunchId).toBe(one.hostLaunchId);
+    expect(three.hostLaunchId).not.toBe(one.hostLaunchId);
+    const other = await reserve('other', 'model-b');
+    expect(other.capacityCohort).toBeUndefined();
+    expect(other.hostLaunchId).not.toBe(three.hostLaunchId);
   }));
 
 it('recovers an initializing holder across supervisor processes and only unlocks after verified cache readiness', () =>

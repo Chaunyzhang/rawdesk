@@ -12,6 +12,8 @@ import { claudeMaxBudgetUsd, claudePromptDigest, type ClaudeApiBudget, type Clau
 import type { PreToolUseHooks } from './pre-tool.js';
 
 export const claudeDriverVersion = '0.3.316';
+export const claudeSdkVersion: string = JSON.parse(readFileSync(
+  new URL('./package.json', import.meta.resolve('@anthropic-ai/claude-agent-sdk')), 'utf8')).version;
 
 export interface SessionConfig {
   resumeSession?: boolean;
@@ -122,6 +124,7 @@ function proxyProcess(options: SpawnOptions, port: TreeProcessPort, callbacks: S
 }
 
 export function startClaude(config: SessionConfig, sessionId: string, port: TreeProcessPort, callbacks: SessionCallbacks): {
+  nativeSetup?(): Promise<{ sessionId: string; cliVersion: string; sourceRef: string } | undefined>;
   finished: Promise<void>; launchEvidence(): ClaudeLaunchEvidence | undefined; publishRawdeskMcp(url: string): Promise<void>;
   send(uuid: ReturnType<typeof randomUUID>, body: string): void; stopTask?(id: string): Promise<void>;
 } {
@@ -135,6 +138,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
   else env.CLAUDE_CONFIG_DIR = config.configDir;
   const input = new PassThrough({ objectMode: true });
   let launch: ClaudeLaunchEvidence | undefined;
+  let nativeSessionId: string | undefined;
   const maxBudgetUsd = claudeMaxBudgetUsd(config.apiBudget);
   const sdk = query({ prompt: input, options: {
     ...(config.resumeSession ? { resume: sessionId } : { sessionId }), cwd: config.cwd, pathToClaudeCodeExecutable: config.executable,
@@ -167,9 +171,10 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
           return [arg, options.args[index + 1] ?? ''];
         return [];
       });
-      const sdkManifest = new URL('./package.json', import.meta.resolve('@anthropic-ai/claude-agent-sdk'));
-      const { version } = JSON.parse(readFileSync(sdkManifest, 'utf8')) as { version: string };
-      launch = { sdkVersion: version, cwd, args, promptDigest: claudePromptDigest(config.systemPrompt) };
+      const option = config.resumeSession ? '--resume' : '--session-id';
+      if (options.args.some((arg, index) => arg === option + '=' + sessionId ||
+          (arg === option && options.args[index + 1] === sessionId))) nativeSessionId = sessionId;
+      launch = { sdkVersion: claudeSdkVersion, cwd, args, promptDigest: claudePromptDigest(config.systemPrompt) };
       return proxyProcess(options, port, callbacks, () => {
         callbacks.disconnected();
         input.end();
@@ -182,6 +187,11 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
   return {
     finished,
     launchEvidence: () => launch,
+    async nativeSetup() {
+      const initialized = await sdk.initializationResult();
+      if (!nativeSessionId || !initialized.claude_code_version) return;
+      return { sessionId: nativeSessionId, cliVersion: initialized.claude_code_version, sourceRef: port.tree.launchId + '/initialize/' + nativeSessionId };
+    },
     stopTask: (id: string) => sdk.stopTask(id),
     async publishRawdeskMcp(url: string): Promise<void> {
       await sdk.initializationResult();

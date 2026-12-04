@@ -1,4 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
+import type { PricingHistory } from '@rawdesk/budget/prices';
+import type { PriceLookup } from '@rawdesk/budget/settle';
+import { pricingHandlers } from '@rawdesk/command-runtime/pricing-commands';
 import { ledgerId } from '@rawdesk/budget/limits';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
@@ -19,17 +22,29 @@ export function settingsFor(execution: InstanceAddress, config: LegacyExecutionC
     relationVersion, settingsVersion: String(roleVersion), grantVersion: 0, ruleVersion: 0 };
 }
 
-export function budgetFor(config: LegacyExecutionConfig | undefined, db?: DatabaseSync) {
-  return createBudgetPort((binding, currency, version) => {
+function configuredPrices(config: LegacyExecutionConfig | undefined): PriceLookup {
+  return (binding, currency, version) => {
     const table = config?.priceTable;
     if (config && table?.currency === currency && (!version || table.version === version) &&
       binding.accountRef === config.accountRef && binding.accountConfigVersion === config.accountConfigVersion) return table;
-  }, undefined, db && function* (_tx, domain, consumptionId) {
+  };
+}
+
+function budgetHistory(db: DatabaseSync): PricingHistory {
+  return function* (_tx, domain, consumptionId) {
     for (const row of db.prepare('SELECT value_json FROM current_rows WHERE domain=?').iterate(domain)) {
       const value = JSON.parse(String(row.value_json));
-      if (!consumptionId || value.consumptionId === consumptionId || value.permit?.consumptionId === consumptionId) yield value;
+      if (!consumptionId || value.consumptionId === consumptionId || value.reading?.consumptionId === consumptionId || value.permit?.consumptionId === consumptionId) yield value;
     }
-  });
+  };
+}
+
+export function budgetFor(config: LegacyExecutionConfig | undefined, db?: DatabaseSync) {
+  return createBudgetPort(configuredPrices(config), undefined, db && budgetHistory(db));
+}
+
+export function companyPricing(db: DatabaseSync, root: string, ownerFor: Parameters<typeof pricingHandlers>[1]) {
+  return pricingHandlers(budgetHistory(db), ownerFor, (...args) => configuredPrices(executionConfig(root))(...args));
 }
 
 export function assignmentSettings(options: Start, company: CompanyAddress): Parameters<typeof assignmentHandlers>[0]['settingsFor'] {

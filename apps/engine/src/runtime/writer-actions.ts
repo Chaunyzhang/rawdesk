@@ -16,7 +16,7 @@ import type { WriterAction, Commit, WriterState } from './writer-commands.js';
 import { type Start, type Cut, configurationBytes } from './writer-config.js';
 
 export function runtimeActions(deps: {
-  options: Start; company: CompanyAddress; actor: AuthenticatedCaller; commit: Commit; mail: ReturnType<typeof mailHandlers>;
+  db: import('node:sqlite').DatabaseSync; options: Start; company: CompanyAddress; actor: AuthenticatedCaller; commit: Commit; mail: ReturnType<typeof mailHandlers>;
   cut: Cut; bound: ReturnType<typeof bindRuntimeWriter>; collection: ReturnType<typeof startCollection>;
   state: WriterState; schedule(): void; recover(): void;
 }): Record<string, WriterAction> {
@@ -50,7 +50,7 @@ export function runtimeActions(deps: {
     },
     configurationBytes(value) {
       return buildCommit('runtime.baselineConfiguration', tx => {
-        const contents = configurationBytes(tx, options, value);
+        const contents = configurationBytes(tx, options, value, deps.db);
         if (contents === undefined) throw new Error('Missing managed configuration version ' + JSON.stringify(value));
         return { contents };
       });

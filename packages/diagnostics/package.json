@@ -11,6 +11,10 @@
     "./control-timing": {
       "types": "./target/src/control-timing.d.ts",
       "default": "./target/src/control-timing.js"
+    },
+    "./host-capacity": {
+      "types": "./target/src/host-capacity.d.ts",
+      "default": "./target/src/host-capacity.js"
     }
   },
   "dependencies": {

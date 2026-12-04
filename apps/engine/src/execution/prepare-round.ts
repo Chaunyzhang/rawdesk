@@ -7,6 +7,7 @@ import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { OpenRound } from '@rawdesk/contracts/driver';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
+import { handoffInputRef } from '@rawdesk/occupancy/attempt';
 import { claimHandoffInput } from '@rawdesk/occupancy/handoff';
 import { handoffPrompt } from './handoff-material.js';
 import { dispatchStatus } from '@rawdesk/occupancy/close-worker';
@@ -102,12 +103,13 @@ export function prepareRound(deps: {
     // sending any new input when the live grant, scope or frozen role prompt changed.
     const originalInput = pendingTree ? (tx.readRow({ domain: 'execution.mailIntent', id: restored!.originalAttempt })?.value as MailIntent)?.roleInput : undefined;
     const settingsChanged = originalInput && (originalInput.settingsVersion !== input.settingsVersion || originalInput.prompt !== input.prompt);
-    const replacePrepared = !!pendingTree && sameBoundary && round.sessionId === currentSession && (settingsChanged ||
+    const carry = pendingTree && restored?.carry && tx.readRow(handoffInputRef(restored.handoffId))?.value.input;
+    const replacePrepared = !!pendingTree && sameBoundary && round.sessionId === currentSession && ((settingsChanged && !carry) ||
       !currentBoundaryCredentials(tx, pendingTree.launchId, businessId, options.instance, credentials));
     const selectedTree = sameBoundary && round.sessionId === currentSession && !replacePrepared ? pendingTree : undefined;
-    const resume = unsent?.resume ?? (replacePrepared ? { vendorSessionId: restored!.vendorSessionId, generation: restored!.generation + 1 } : undefined) ?? (sameSession && wait?.disposition === 'released' ? wait.resume as MailIntent['resume'] :
+    const resume = replacePrepared && carry ? undefined : unsent?.resume ?? (replacePrepared ? { vendorSessionId: restored!.vendorSessionId, generation: restored!.generation + 1 } : undefined) ?? (sameSession && wait?.disposition === 'released' ? wait.resume as MailIntent['resume'] :
       sameSession && typeof currentId === 'string' && tx.readRow(attemptRef(currentId))?.value.state === 'released' ? priorIntent?.resume : undefined);
-    const reuse = !resume && previous?.configuration === configuration ? previous : undefined;
+    const reuse = !replacePrepared && !resume && previous?.configuration === configuration ? previous : undefined;
     if (trigger && reuse) {
       const peer = tx.readRow({ domain: 'execution.hostCommands', id: reuse.tree.launchId })?.value;
       const versions = peer?.commandVersions as Record<string, number> | undefined;

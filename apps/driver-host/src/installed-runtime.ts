@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { findPackageJSON } from 'node:module';
 import type { BuildRef } from '@rawdesk/contracts/update';
 import { sessionEnvironment } from '@rawdesk/driver-claude/capabilities';
-import { claudeDriverVersion } from '@rawdesk/driver-claude/sdk';
+import { claudeDriverVersion, claudeSdkVersion } from '@rawdesk/driver-claude/sdk';
 
 function packageVersion(module: string) {
   const path = findPackageJSON(module, import.meta.url);
@@ -19,7 +19,8 @@ export function installedDriver(driver: string) {
   const name = { agy: '@rawdesk/driver-agy/capabilities', codex: '@rawdesk/driver-codex/capabilities' }[driver];
   const version = name ? packageVersion(name) : driver === 'claude' ? claudeDriverVersion : undefined;
   return { ...(build && { build, actualHostBuild: build.buildId }), ...(version && { actualDriverVersion: version }),
-    environment: driver === 'claude' ? sessionEnvironment : {}, nativeResumeSetup: !!name, readOnlyMcpAddress: !!name };
+    ...(driver === 'claude' && { sdkVersion: claudeSdkVersion, sharedSessionRecovery: true }),
+    environment: driver === 'claude' ? sessionEnvironment : {}, nativeResumeSetup: !!version, readOnlyMcpAddress: !!version };
 }
 
 export function printSessionDeclaration(command: string, driverId: string) {

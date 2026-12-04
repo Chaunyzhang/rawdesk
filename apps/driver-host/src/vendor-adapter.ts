@@ -10,6 +10,7 @@ import { fields, type Fields, type Evidence, type TurnBinding } from '@rawdesk/d
 
 interface Ports {
   generation?: number;
+  meterCheckpoint?: import('@rawdesk/driver-codex/events').MeterCheckpoint | undefined;
   resume?: { vendorSessionId: string; generation: number };
   session: HostSession; accountRef: string; cwd: string; systemPrompt: string; model?: string; url: string;
   live(frame: ExecutionFrame): { link: AuthenticatedRoundLink; execution: LiveExecution };
@@ -162,11 +163,12 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         lookupTurn: (_thread, id) => turns.get(id), activeTurn: () => turn, report: p.report,
         sessionEvent() { /* Captured in the verified raw stream even when no turn owns this frame. */ },
         credential() { throw Error('No authorized credential resolution on this request'); },
-      }, thread.threadId, p.resume ? 'resume' : 'start');
+      }, thread.threadId, p.resume ? 'resume' : 'start', p.meterCheckpoint);
       return { sessionId: thread.threadId, resumable: thread.persisted, version: typeof thread.cliVersion === 'string' ? thread.cliVersion : undefined,
         model: thread.model, sourceRef: thread.evidence.sourceRef };
     },
     execute(frame: ExecutionFrame) { return (agy ?? codex!).execute(frame); },
+    meterCheckpoint() { return codex?.meter.checkpoint; },
     observe(output: TreeOutput, e: Evidence) {
       outputSequence = output.sequence;
       if (agy) { for (const event of agy.observe(output)) acpObservation(event, e); return; }

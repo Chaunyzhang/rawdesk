@@ -127,12 +127,14 @@ export function hostDispatch(deps: {
       !isDeepStrictEqual(open.header.sender, local) || !isDeepStrictEqual(open.header.receiver, local) ||
       !isDeepStrictEqual(open.tree, challenge.tree) || !isDeepStrictEqual(open.permit.binding.execution, local))
       throw localFailure('ACCESS_DENIED');
+    let legacySettings: { settingsVersion: string; systemPrompt: string } | undefined;
     let replacementProgram: string | undefined;
     if (initial.replacesPrepared) {
       if (!versions) throw localFailure('PROTOCOL_UNSUPPORTED');
       const selected = await versions.replacement(initial.replacesPrepared, open);
       versionRoot = selected.directory;
       replacementProgram = selected.executable;
+      legacySettings = selected.legacySettings;
     }
     const { launchId } = open.tree;
     if (!/^[0-9a-f-]{36}$/.test(launchId)) throw localFailure('INVALID_ARGUMENT');
@@ -185,11 +187,11 @@ export function hostDispatch(deps: {
       tree: open.tree, registration, generation: open.header.connectionGeneration, verified: previous?.verified ?? false };
     if (versions && !previous) {
       const requested = (config as VendorConfig).executable;
-      const path = await versions.register(versionRoot, open, config as VendorConfig, current.credentialNames, replacementProgram)
+      const path = await versions.register(versionRoot, open, config as VendorConfig, current.credentialNames, replacementProgram, legacySettings)
         .catch(error => { console.error('Session version evidence', launchId, String(error)); });
       if (replacementProgram || path) current.pinnedProgram = { requested, path: replacementProgram ?? path! };
     }
     triggers.register(current, previous);
-    return serveHost(current, previous, current.versionRoot ?? versionRoot, { lines, workspace, config, enginePid, challenge, wrapperPath, ...(initial.resume && { resume: initial.resume }) });
+    return serveHost(current, previous, current.versionRoot ?? versionRoot, { lines, workspace, config, enginePid, challenge, wrapperPath, ...(legacySettings && { legacySettings }), ...(initial.resume && { resume: initial.resume }) });
   };
 }

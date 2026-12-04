@@ -211,19 +211,7 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
           if (!this.sdk) {
             this.initializing = true;
             try {
-              const sdk = startClaude(config, state.vendorSessionId, this.coldPipe(enter), {
-                hooks: this.permissions.hooks, record: frame => this.io(() => this.record(frame)), permission: call => this.permission(call),
-                answered: id => this.io(() => this.answered(id)), disconnected: () => this.disconnectVendor(),
-              });
-              this.launchEvidence = sdk.launchEvidence;
-              this.finished = sdk.finished.finally(() => this.vendorClosed());
-              void this.finished.catch(() => {});
-              if (this.ports.rawdeskMcpUrl) {
-                const url = await this.ports.rawdeskMcpUrl(frame);
-                current();
-                await sdk.publishRawdeskMcp(url);
-              }
-              this.sdk = sdk;
+              await this.initializeSdk(config, frame, enter, current);
             } finally { this.initializing = false; }
           }
           current();
@@ -238,6 +226,55 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
         }
       },
     };
+  }
+
+  private async initializeSdk(config: HolderConfig, frame: Frame, enter: () => void, current: () => void) {
+    const sdk = startClaude(config, this.store.snapshot().vendorSessionId, this.coldPipe(enter), {
+      hooks: this.permissions.hooks, record: frame => this.io(() => this.record(frame)), permission: call => this.permission(call),
+      answered: id => this.io(() => this.answered(id)), disconnected: () => this.disconnectVendor(),
+    });
+    this.launchEvidence = sdk.launchEvidence;
+    this.finished = sdk.finished.finally(() => this.vendorClosed());
+    void this.finished.catch(() => {});
+    if (this.ports.rawdeskMcpUrl) {
+      const url = await this.ports.rawdeskMcpUrl(frame);
+      current();
+      await sdk.publishRawdeskMcp(url);
+    }
+    this.sdk = sdk;
+    return sdk;
+  }
+
+  async prepareNative(frame: Frame) {
+    if (this.sdk || this.initializing || this.store.snapshot().admission) throw Error('Claude session already initialized');
+    this.initializing = true;
+    try {
+      const config = sharedQueryConfig(await this.ports.resolve(frame));
+      this.config = config;
+      const sdk = await this.initializeSdk(config, frame, () => {}, () => this.disconnected.signal.throwIfAborted());
+      const launch = sdk.launchEvidence();
+      if (launch) this.ports.opening?.(launch);
+      return sdk.nativeSetup?.();
+    } finally { this.initializing = false; }
+  }
+
+  async sealBoundary(target: D.VendorRoundRef, positions: D.StreamPosition[], through: number) {
+    if (!this.handoff) return false;
+    const cut = { target, positions };
+    const check = () => {
+      const state = this.store.snapshot();
+      return !this.initializing && !this.store.openInProgress && !state.active && !state.protocolRound &&
+        !state.partialLine && !state.forms?.length && !state.reports.length && !state.extraReports?.length &&
+        !Object.values(state.children ?? {}).some(child => !child.ended) && !Object.keys(state.childPermissions ?? {}).length &&
+        state.contiguousThrough === through && positions.some(p => p.consumer === 'driverHost' && p.stream === 'rawOutput' && p.contiguousThrough === through) &&
+        state.vendorSessionId === target.vendorSessionId && state.vendorConnectionGeneration === target.vendorConnectionGeneration &&
+        isDeepStrictEqual(state.admission?.permit.binding.round, target.round);
+    };
+    if (this.store.snapshot().sealedCut) return isDeepStrictEqual(this.store.snapshot().sealedCut, cut);
+    if (!check() || !await this.handoff.tryRelease(check)) return false;
+    this.engine.release();
+    await this.store.update(next => { next.sealedCut = cut; });
+    return true;
   }
 
   private coldPipe(beforeLaunch: () => void): TreeProcessPort {

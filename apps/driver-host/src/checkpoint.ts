@@ -31,6 +31,7 @@ export interface SessionCheckpoint {
   partialLine: string; // base64: a proxy fragment may split a UTF-8 code point
   active?: ClaudeRound;
   resumableSession?: string;
+  codexMeter?: import('@rawdesk/driver-codex/events').MeterCheckpoint;
   previousResultUsage?: ModelUsageSnapshot;
   reports: { id: string; report: LegacyReport; order?: number }[];
   seat?: SeatBinding;

@@ -48,6 +48,13 @@ export class SessionHandoff {
     }
   }
 
+  async tryRelease(ready: () => boolean) {
+    if (this.signal.aborted || this.busy || this.pipe.hasUnreadOutput() || !ready()) return false;
+    this.disconnect(new Error('Session handed off'));
+    await this.pipe.detach();
+    return true;
+  }
+
   async releaseAtSafePoint(prepare?: () => Promise<void>) {
     for (;;) {
       this.signal.throwIfAborted();

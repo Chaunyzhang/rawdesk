@@ -34,6 +34,9 @@ export interface PressureGroup {
   baseline: BaselinePreparation;
   workspaceRef: WorkspaceRef;
   // Prepared by the trusted owner of the disposable instance for a test card.
+  approvalRound?: RoundRef;
+  pauseVersion?(role: RoundRef['role']): number;
+  verifyDecision?(): Promise<unknown>;
   rejection(): Promise<RequestEnvelope<'approvals.reject', CompanyAddress, RejectParams>>;
   updateId: string; // An unpublished backup ticket for this disposable company.
   holdConsumers(): Promise<void>;
@@ -196,17 +199,13 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
     await Promise.race([copying.promise, backup]);
     const ordinaryIds = group.trees.map(() => randomUUID());
     const ancillary = [
-      { method: 'occupancy.pause', target: hot[0]!.identity.activeRound!.role, params: {}, commandId: randomUUID(), protocolMajor: 1 },
+      { method: 'occupancy.pause', target: group.trees.at(-1)!.identity.activeRound!.role, expectedVersion: group.pauseVersion?.(group.trees.at(-1)!.identity.activeRound!.role) ?? 0, params: {}, commandId: randomUUID(), protocolMajor: 1 },
       rejection,
       ...ordinaryIds.map(commandId => ({ method: 'conversation.send', target: company, commandId, protocolMajor: 1,
         params: { conversationId: 'pressure-ordinary', messageId: commandId, body: 'pressure sample', recipients: [], workspace: group.workspaceRef } })),
     ];
     const sends: number[] = [];
-    const [responses, otherResponses] = await Promise.all([Promise.allSettled(group.trees.map(async tree => {
-      const response = await measuredControl(command, tree, timeoutMs, sends);
-      log({ kind: 'control', ...size, hot: tree.hot, tree: tree.identity.tree, response });
-      return response;
-    })), Promise.allSettled(ancillary.map(async request => {
+    const clientsInFlight = ancillary.map(async request => {
       const send = client.command as unknown as (r: typeof request) => Promise<Receipt>;
       const sentMs = controlClockMs();
       const reply = await beforeTimeout(send(request), timeoutMs);
@@ -217,8 +216,21 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
         assert.equal(reply.commandId, request.commandId);
         assert.ok('commitSequence' in reply, JSON.stringify(reply));
       }
+      if (reply && request.method === 'approvals.reject' && group.verifyDecision)
+        log({ kind: 'originalDecision', ...size, evidence: await group.verifyDecision() });
       return { method: request.method, ms: reply ? elapsedMs : null };
-    }))]);
+    });
+    const [responses, otherResponses] = await Promise.all([Promise.allSettled(group.trees.map(async tree => {
+      // Interrupt closes pending cards for this round. Observe the original
+      // request's decision first while the other trees are interrupted in parallel.
+      if (group.approvalRound && tree.identity.activeRound?.attemptId === group.approvalRound.attemptId)
+        await clientsInFlight[1];
+      const response = await measuredControl(command, tree, timeoutMs, sends);
+      log({ kind: 'control', ...size, hot: tree.hot, tree: tree.identity.tree, response });
+      return response;
+    })), Promise.allSettled(clientsInFlight)]);
+    for (const [index, result] of otherResponses.entries()) if (result.status === 'rejected')
+      log({ kind: 'clientFailure', ...size, method: ancillary[index]!.method, error: result.reason?.error ?? String(result.reason) });
     const backupWindow = await backup;
     for (const [i, tree] of hot.entries()) {
       const sample = await group.sample(tree);
@@ -335,14 +347,18 @@ async function withDiskPressure(group: PressureGroup, log: RecordSample, run: ()
   }
 }
 
-export async function runPressureMatrix(open: OpenGroup, log: RecordSample, timeoutMs: number) {
+export async function measurePressureGroup(size: GroupSize, open: OpenGroup, log: RecordSample, timeoutMs: number) {
   assert.ok(Number.isFinite(timeoutMs) && timeoutMs > 0);
+  const group = await open(size);
+  try { await withDiskPressure(group, record => log({ ...size, ...record }), () => collectGroup(size, group, log, timeoutMs)); }
+  finally { await group.close(); }
+}
+
+export async function runPressureMatrix(open: OpenGroup, log: RecordSample, timeoutMs: number) {
   const failed = [];
   for (const size of pressureGroups) {
     try {
-      const group = await open(size);
-      try { await withDiskPressure(group, record => log({ ...size, ...record }), () => collectGroup(size, group, log, timeoutMs)); }
-      finally { await group.close(); }
+      await measurePressureGroup(size, open, log, timeoutMs);
     } catch (error) {
       log({ kind: 'failed', ...size, error: String(error) });
       failed.push({ ...size, error: String(error) });

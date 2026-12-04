@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { operations as base, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { operations as accounting } from '@rawdesk/contracts/accounting/operations';
 import { operations as round } from '@rawdesk/contracts/round/operations';
 import { operations as owner } from '@rawdesk/contracts/owner/operations';
 import { operations as work } from '@rawdesk/contracts/work/operations';
@@ -12,7 +13,7 @@ import { operations as organization } from '@rawdesk/contracts/organization/oper
 import { operations as harness } from '@rawdesk/contracts/harness';
 import { localFailure } from '@rawdesk/device-transport/local';
 
-export const catalog = { ...base, ...round, ...owner, ...work, ...intervention, ...original, ...approval,
+export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ...intervention, ...original, ...approval,
   ...organization, ...collaboration, 'occupancy.registerAccount': harness['occupancy.registerAccount'],
   'occupancy.bindAccount': harness['occupancy.bindAccount'], 'actions.reconcile': harness['actions.reconcile'],
     'occupancy.stopSubagent': harness['occupancy.stopSubagent'],

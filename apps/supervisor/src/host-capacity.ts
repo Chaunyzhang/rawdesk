@@ -1,4 +1,6 @@
 import { execFile } from 'node:child_process';
+import { readHostCapacity } from '@rawdesk/diagnostics/host-capacity';
+import { existsSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { freemem } from 'node:os';
 import { join } from 'node:path';
@@ -46,7 +48,25 @@ export function holderCapacity(instanceRoot: string, versionRoot: string) {
     return total;
   }
   return {
-    hostSessions: () => undefined,
+    async hostSessions(driverId: string, compatibilityVersion: string, request: HostRequest) {
+      const file = join(versionRoot, 'sdk-capacity.json');
+      if (!request.sessionConfiguration || !request.executable || !existsSync(file)) return;
+      try {
+        const installed = await exec(process.execPath, [join(versionRoot, 'bin/driver-host.js'), '--session-version', driverId],
+          { env: {}, timeout: 5000 });
+        const driver = JSON.parse(installed.stdout);
+        if (!driver.actualHostBuild || !driver.actualDriverVersion || !driver.sdkVersion) return;
+        const cli = await exec(request.executable, ['--version'], { env: driver.environment ?? {}, timeout: 5000 });
+        const cliVersion = cli.stdout.trim().split(/\s+/).find(part => /^\d+[.]/.test(part)) ?? cli.stdout.trim();
+        const build = { source: 'realSdk' as const, driverId, compatibilityVersion, sdkVersion: driver.sdkVersion,
+          cliVersion, authMode: request.account.registration.authMode, hostBuild: driver.actualHostBuild,
+          sessionConfiguration: request.sessionConfiguration };
+        const sessions = await readHostCapacity(file, build);
+        if (sessions !== undefined) return { sessions, cohort: JSON.stringify(build) };
+      } catch (error) {
+        console.error('Host capacity measurement unavailable', driverId, String(error));
+      }
+    },
     async measure(request: HostRequest) {
       const [limits, count, key] = await Promise.all([
         exec('/usr/sbin/sysctl', ['-n', 'kern.maxproc', 'kern.maxfiles', 'kern.num_files']),

@@ -78,13 +78,13 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
     discovered.set(key, { fingerprint, version });
     return version;
   }
-  async function register(directory: string, open: OpenRound, config: VendorConfig, credentialNames: Record<string,string>, pinnedProgram?: string) {
+  async function register(directory: string, open: OpenRound, config: VendorConfig, credentialNames: Record<string,string>, pinnedProgram?: string, legacySettings?: Origin['legacySettings']) {
     const prior = await readRecord<Origin>(path(open.tree.launchId, 'session-origin.json'));
     if (prior) return prior.version.executable.path;
     const version = await selected(directory, pinnedProgram ? { ...config, executable: pinnedProgram } : config);
     if (version) {
       const { tree, header, workspace, permit } = open;
-      await publishRecord(path(tree.launchId, 'session-origin.json'), { open: { tree, header, workspace, permit }, config, credentialNames, version }, true);
+      await publishRecord(path(tree.launchId, 'session-origin.json'), { open: { tree, header, workspace, permit }, config, credentialNames, version, ...(legacySettings && { legacySettings }) }, true);
       return version.executable.path;
     }
   }
@@ -211,7 +211,7 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
     if (!saved || !equal(tree, saved.open.tree) || !equal(open.permit.binding.round.role, saved.open.permit.binding.round.role) ||
         open.permit.binding.accountRef !== saved.open.permit.binding.accountRef) throw Error('Prepared launch does not own this seat');
     await verify(saved.version.build);
-    return { directory: join(root, versionDirectory(saved.version.build)), executable: saved.version.executable.path };
+    return { directory: join(root, versionDirectory(saved.version.build)), executable: saved.version.executable.path, legacySettings: saved.legacySettings };
   }
   return { register, replacement, offers, control, childStopMeasurement };
 }

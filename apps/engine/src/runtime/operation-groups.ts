@@ -1,4 +1,6 @@
 import { collaborationVariants } from '@rawdesk/command-runtime/collaboration-ports';
+import { operations as accounting } from '@rawdesk/contracts/accounting/operations';
+import { getValidator as priceValidator } from '@rawdesk/contracts/accounting/validate';
 import { operations as base } from '@rawdesk/contracts/base';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import { operations as collaboration } from '@rawdesk/contracts/collaboration/operations';
@@ -19,6 +21,7 @@ export { accountingVariants } from '@rawdesk/command-runtime/pricing-ports';
 export { getValidator as accountingValidator } from '@rawdesk/contracts/accounting/validate';
 const { 'assignments.deliver': _deliver, 'occupancy.close': _close, ...workMethods } = work;
 export const publicGroups = [
+  { operations: accounting, getValidator: priceValidator },
   { operations: baseMethods, getValidator: baseValidator },
   { operations: interventionMethods, getValidator: interventionValidator },
   { operations: workMethods, getValidator: workValidator },

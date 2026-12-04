@@ -46,7 +46,7 @@ export async function attachDriver(local: InstanceAddress, host: Host) {
 }
 
 export class RetainedHost extends EventEmitter implements HostPeer {
-  constructor(readonly identity: ProcessIdentity, private readonly peer: Socket) {
+  constructor(readonly identity: ProcessIdentity, private readonly peer: Socket, private readonly shared = false) {
     super();
     peer.once('close', () => { this.emit('disconnect'); this.emit('exit'); });
   }
@@ -57,6 +57,13 @@ export class RetainedHost extends EventEmitter implements HostPeer {
   }
   disconnect() { this.peer.destroy(); }
   async terminate(versionRoot: string) {
+    if (this.shared) {
+      if (!this.connected) return;
+      const closed = once(this, 'exit');
+      this.send({ method: 'releaseSession' });
+      await closed;
+      return;
+    }
     const alive = async () => {
       const current = (await readProcessSnapshot(versionRoot)).get(this.pid);
       return current && sameProcess(current, this.identity);
@@ -130,7 +137,7 @@ export function hostReconnect(deps: {
               !isDeepStrictEqual(hello.params.round, permit.binding.round)) throw localFailure('INSTANCE_MISMATCH');
           const driver = (await readProcessSnapshot(versionRoot)).get(pid);
           if (!driver || peer.destroyed || stopping()) throw localFailure('HOST_OFFLINE');
-          const child = new RetainedHost(driver, peer);
+          const child = new RetainedHost(driver, peer, hello.params.sharedHost === true);
           const { header } = request;
           const challenge: DriverHandshake = { ...request, kind: 'driver.handshake' };
           const link = { local, peer: header.receiver, engineLaunchId: writer.engineLaunchId,

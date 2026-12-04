@@ -12,7 +12,7 @@ import { record } from '@rawdesk/owner-inbox/item';
 import { observeProviderRequest, observeProviderSession, publicForm, closeProviderRequests } from './provider-requests.js';
 import { advanceMailPosition, attemptRef, deliveryRef, inputRef, intentRef, put, refreshWake, requeueUnsentMail, terminalMail, type MailIntent } from './wake.js';
 
-type Report = Exclude<DriverReport, D.DriverCheckpoint> | D.RoundOpenedV2 | D.FormPending | D.SubagentReport;
+type Report = Exclude<DriverReport, D.DriverCheckpoint> | D.RoundOpenedV2 | D.FormPending | D.SubagentReport | D.UsageReport;
 export const batchRef = (promptId: string) => ({ domain: 'execution.mailBatch', id: promptId });
 export type MailBatch = { target: D.VendorRoundRef; promptId: string; messageIds: [string, ...string[]] };
 
@@ -29,7 +29,7 @@ const legacySchemas = {
   'driver.approvalPending': 'ApprovalPending', 'driver.terminal': 'RoundTerminal',
 };
 const reportSchemas = { ...legacySchemas, 'driver.roundOpenedV2': 'RoundOpenedV2', 'driver.formPending': 'FormPending',
-  'driver.subagent': 'SubagentReport' } satisfies Record<Report['kind'], string>;
+  'driver.meterReading': 'UsageReport', 'driver.subagent': 'SubagentReport' } satisfies Record<Report['kind'], string>;
 
 export const driverHandshakeAck: D.DriverHandshakeACK = { kind: 'driver.handshakeAck', reportVersions: {
   ...Object.fromEntries(Object.keys(legacySchemas).map(kind => [kind, 1])), 'driver.controlResponse': 1,
@@ -40,7 +40,7 @@ export const driverHandshakeAck: D.DriverHandshakeACK = { kind: 'driver.handshak
 // Register this advertisement with the typed session/control path.
 export const harnessHandshakeAck: D.DriverHandshakeACK = { kind: 'driver.handshakeAck', reportVersions: {
   ...driverHandshakeAck.reportVersions, 'driver.roundOpenedV2': 1, 'driver.formPending': 1, 'driver.subagent': 1,
-  'driver.commandCapabilities': 1, 'driver.accountState': 1,
+  'driver.commandCapabilities': 1, 'driver.accountState': 1, 'driver.meterReading': 1,
 } };
 
 // The command versions belong to the connection that supplied the checkpoint.
@@ -158,7 +158,7 @@ function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttemp
 
 // Run on Task-5's company writer. The authenticated driver supplies its tree
 // separately from the report. EngineLink.deliver completes only after COMMIT.
-export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: BudgetPort,
+export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: BudgetPort & Partial<Pick<import('@rawdesk/command-runtime/pricing-ports').PricingPort, 'recordMeter'>>,
   link: AuthenticatedRoundLink, tree: D.TreeRef, report: Report, occurredAtMs = Date.now()): D.ReportACK {
   if (!report || typeof report !== 'object') throw new InvalidDriverReport('Invalid driver report');
   const { header, ...wireFact } = report;
@@ -236,6 +236,11 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
     case 'driver.vendorReply':
       observeProviderRequest(tx, intent, report);
       original(tx, intent, attempt, report, report.sourceRef, 'result', JSON.stringify(fact), occurredAtMs, { kind: 'vendorEvent' });
+      break;
+    case 'driver.meterReading':
+      if (report.usage.reading.consumptionId !== permit.consumptionId || !budget.recordMeter)
+        throw new InvalidDriverReport('Meter does not address the original consumption');
+      tx.apply(budget.recordMeter(tx, report.usage));
       break;
     case 'driver.usage':
       if (report.reading.consumptionId !== permit.consumptionId) throw new InvalidDriverReport('Wrong usage consumption');

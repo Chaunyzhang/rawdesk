@@ -39,12 +39,31 @@ export function companyFile(options: Pick<Start, 'endpoint'>, companyId: string)
 
 // Keep the managed bytes with the version that was actually used. In an older
 // company a missing version can be recovered only from an exactly matching source.
-export function configurationBytes(tx: WriteTransaction, options: Start, version: ConfigurationVersion) {
+export function configurationBytes(tx: WriteTransaction, options: Start, version: ConfigurationVersion, db?: import('node:sqlite').DatabaseSync) {
   const { kind, ownerId, roleKey } = version;
   if (!isDeepStrictEqual(version.execution, options.instance)) throw new Error('Configuration belongs to another execution instance');
   const ref = { domain: 'backups.configuration', id: JSON.stringify([kind, ownerId, version.version, roleKey ?? null]) };
   const stored = tx.readRow(ref);
   if (stored) return String(stored.value.contents);
+  // Stage-2 records the resolved prompt and registered execution profile on
+  // the admitted mail intent. Read those immutable bytes for this exact version.
+  if (db && (kind === 'account' || kind === 'settings')) {
+    const selection = kind === 'account'
+      ? "value_json->>'$.launchProfile.accountRef'=? AND value_json->>'$.launchProfile.accountConfigVersion'=?"
+      : "value_json->>'$.round.role.roleId'=? AND value_json->>'$.roleInput.settingsVersion'=?";
+    const row = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.mailIntent' AND " + selection +
+      " AND value_json->>'$.execution.deviceId'=? AND value_json->>'$.execution.instanceId'=? ORDER BY commit_sequence, id LIMIT 1")
+      .get(ownerId, version.version, version.execution.deviceId, version.execution.instanceId);
+    if (row) {
+      const intent = JSON.parse(String(row.value_json)) as import('../execution/wake.js').MailIntent;
+      const frozen = kind === 'account' ? intent.launchProfile : intent.roleInput;
+      if (frozen) {
+        const contents = canonicalOwnerJSON(frozen);
+        tx.apply({ rows: [{ ref, expectedVersion: 0, next: { version: 1, value: { contents } } }] });
+        return contents;
+      }
+    }
+  }
   let contents: string;
   if (kind === 'account') {
     const config = executionConfig(options.endpoint.instanceRoot);

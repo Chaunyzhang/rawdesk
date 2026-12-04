@@ -1,3 +1,4 @@
+import { markCommand } from '@rawdesk/diagnostics/control-timing';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
@@ -129,6 +130,7 @@ function companyRuntime(company: CompanyAddress, path: string, presets: string, 
     get changed() { return changed.signal; },
     async write(command: WireCommandEnvelope, caller: AuthenticatedCaller) {
       writer ??= startCompanyWriter({ ...db, ...(shared && { readerPort: shared.writerPort() }) }, assembly.writerEntry ?? new URL(import.meta.url));
+      markCommand(command, 'queuedMs');
       const pending = writer.request({ command, caller });
       if (!ready) firstWrite ??= pending;
       try {
@@ -274,6 +276,7 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
           ['conversation.send', 'assignments.dispatch', 'budget.read', 'inbox.list'].includes(request.method)) {
         throw localFailure('INVALID_ARGUMENT', id);
       }
+      markCommand(request, 'enteredMs');
       const caller: AuthenticatedCaller = { source, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
       function company(idToOpen: string) {
         const runtime = openCompany(idToOpen);

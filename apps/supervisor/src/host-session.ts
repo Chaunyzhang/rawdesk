@@ -1,3 +1,4 @@
+import { transferLiveTree } from './host-recycle.js';
 import { ChildProcess } from 'node:child_process';
 import { type EventEmitter, once } from 'node:events';
 import { rmSync } from 'node:fs';
@@ -42,6 +43,7 @@ export interface Host {
 }
 
 export type OriginalDispatch = {
+  legacySettings?: { settingsVersion: string; systemPrompt: string };
   resume?: { vendorSessionId: string; generation: number };
   lines: AsyncIterator<string>; workspace: Awaited<ReturnType<typeof resolveWorkspace>>; config: object;
   enginePid: number; challenge: TreeChallenge; wrapperPath: string;
@@ -162,13 +164,17 @@ export function hostSessions(deps: {
       await messages.get(message.method)?.(session, message);
     };
     host.on('message', forward);
+    if (original && current.vendor) current.vendor.onRecycle(transferLiveTree(current, original, {
+      directory: versionRoot, root: instanceRoot, sockets, local, writerCall, reportLoss,
+      writer: () => writers.get(role.companyId), owns: () => hosts.get(launchId) === current && !current.closing && !stopping(),
+    }));
     if (!original || !socket) {
       try { await attachDriver(local, current); } catch (error) { host.disconnect(); throw error; }
       return;
     }
     const { challenge, config, workspace, lines, wrapperPath } = original;
     host.send({
-      method: 'open', open, ...(original.resume && { resume: original.resume }), challenge, registration, config, wrapperPath, credentialNames: current.credentialNames,
+      method: 'open', open, ...(original.legacySettings && { legacySettings: original.legacySettings }), ...(original.resume && { resume: original.resume }), challenge, registration, config, wrapperPath, credentialNames: current.credentialNames,
       ...workspace, sockets: dir, checkpoint: join(instanceRoot, 'trees', launchId, 'driver.json')
     });
     for (; ;) {

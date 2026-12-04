@@ -394,6 +394,10 @@ class SessionEndpoint {
 
   async releaseAtSafePoint() {
     await this.protocol.releaseAtSafePoint();
+    return this.close();
+  }
+
+  async close() {
     this.protocol.engine.release();
     const state = await this.store.release();
     this.remove();
