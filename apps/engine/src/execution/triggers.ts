@@ -1,0 +1,304 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { DatabaseSync } from 'node:sqlite';
+import { type InstanceAddress, type RoleAddress, type WorkspaceRef, readExecutionScope } from '@rawdesk/contracts/base';
+import type { LoopRegistration, ScheduleRegistration, SourceRegistration, WaitRegistration, WakeOccurrence } from '@rawdesk/contracts/collaboration';
+import type { RoundRef } from '@rawdesk/contracts/round';
+import { workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
+import { commitSourcePage, type CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
+import { RowVersionConflict, type CommandHandler } from '@rawdesk/command-runtime/execute';
+import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
+import { readyWaitOccurrence } from '@rawdesk/command-runtime/wait-commands';
+import { sameCompany } from '@rawdesk/conversations/members';
+import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
+import { hasRole } from '@rawdesk/organization/workers';
+import type { CredentialScope } from '@rawdesk/privacy/grant';
+import { sourceCredentials } from '@rawdesk/privacy/source-credentials';
+import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { readLocalSource } from '@rawdesk/system-integrations/sources/local-command';
+import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
+import { advanceSchedule, scheduleRef, scheduleTimes, type ExpandRecurrence } from '@rawdesk/wakeups/schedules';
+import { loopOccurrence, loopRef, observedSource, sourceRef } from '@rawdesk/wakeups/sources';
+import type { Commit } from '../runtime/writer-commands.js';
+
+type Registration = ScheduleRegistration | SourceRegistration | LoopRegistration;
+type TriggerCommand = CollaborationRequest<'wakeups.schedule' | 'wakeups.subscribeSource' | 'wakeups.setLoop' | 'wakeups.remove' | 'wakeups.update'>;
+
+function configuration(request: TriggerCommand) {
+  const { method, params } = request;
+  switch (method) {
+    case 'wakeups.schedule': return { ref: scheduleRef(params.ruleId), data: { rule: params, active: true } };
+    case 'wakeups.subscribeSource': return { ref: sourceRef(params.sourceId), data: { source: params, active: true } };
+    case 'wakeups.setLoop': return { ref: loopRef(params.loopId), data: { loop: params } };
+    case 'wakeups.update':
+      if (params.kind === 'schedule') return { ref: scheduleRef(params.rule.ruleId), data: { rule: params.rule, active: params.active } };
+      if (params.kind === 'source') return { ref: sourceRef(params.source.sourceId), data: { source: params.source, active: params.active } };
+      return { ref: loopRef(params.loop.loopId), data: { loop: params.loop } };
+    case 'wakeups.remove':
+      if (params.ruleId) return { ref: scheduleRef(params.ruleId) };
+      if (params.sourceId) return { ref: sourceRef(params.sourceId) };
+      return { ref: loopRef(params.loopId!) };
+  }
+}
+
+export function triggerHandlers(now: () => number, expand?: ExpandRecurrence) {
+  const handler: CommandHandler<Registration> = {
+    versionedRow: command => configuration(command as TriggerCommand).ref,
+    decide(tx, command, caller) {
+      const request = command as TriggerCommand;
+      const { target: role, commandId } = request;
+      const fail = (code: 'ACCESS_DENIED' | 'INVALID_ARGUMENT' | 'WRITE_CONFLICT', location: string) => ({
+        commandId, status: 'failed' as const, error: { code, location, correlationId: commandId,
+          retry: code === 'ACCESS_DENIED' ? 'none' as const : code === 'INVALID_ARGUMENT' ? 'correctInput' as const : 'reconcileFirst' as const },
+      });
+      if (!sameCompany(tx.company, role) || (caller.principal === 'role' && caller.subjectId !== role.roleId))
+        return fail('ACCESS_DENIED', 'target.roleId');
+      if (!hasRole(tx, role)) return fail('INVALID_ARGUMENT', 'target.roleId');
+
+      const { ref, data } = configuration(request);
+      const row = tx.readRow(ref);
+      const prior = row?.value as Registration | undefined;
+      const version = row?.version ?? 0;
+      if (prior && !isDeepStrictEqual(prior.role, role)) return fail('WRITE_CONFLICT', 'target.roleId');
+      if ('expectedVersion' in request) {
+        if (!prior || request.expectedVersion !== version) return fail('WRITE_CONFLICT', 'expectedVersion');
+      } else if (prior && request.method !== 'wakeups.setLoop') return fail('WRITE_CONFLICT', 'params');
+
+      let result: Registration;
+      const meta = { role, version: version + 1 };
+      try {
+        if (data && 'rule' in data && data.rule) {
+          workDirectory(tx, workScope(tx, data.rule.scope), role);
+          const next = scheduleTimes(data.rule, prior ? now() : 0, expand).next().value;
+          result = { ...meta, ...data, ...(data.active && next && { nextDueAtMs: next.dueAtMs }) };
+        } else if (data && 'source' in data && data.source) {
+          workDirectory(tx, workScope(tx, data.source.scope), role, data.source.workspace);
+          result = { ...meta, ...data, cursor: prior && 'cursor' in prior ? prior.cursor : null };
+        } else if (data && 'loop' in data && data.loop) {
+          workDirectory(tx, workScope(tx, data.loop.scope), role);
+          result = { ...meta, loop: data.loop };
+        } else if (prior && 'loop' in prior) {
+          result = { ...meta, loop: { ...prior.loop, active: false } };
+        } else if (prior && 'source' in prior) {
+          result = { ...prior, ...meta, active: false };
+        } else if (prior && 'rule' in prior) {
+          const { nextDueAtMs: _due, ...rest } = prior;
+          result = { ...rest, ...meta, active: false };
+        } else return fail('WRITE_CONFLICT', 'params');
+      } catch (error) {
+        if (error instanceof RangeError) return fail('INVALID_ARGUMENT', 'params.rule');
+        if ((error as { code?: string }).code === 'INVALID_ARGUMENT')
+          return fail('INVALID_ARGUMENT', (error as { location: string }).location);
+        throw error;
+      }
+      return { status: 'applied', result, changes: { rows: [{ ref, expectedVersion: version, next: { version: meta.version, value: result } }] } };
+    },
+  };
+  return {
+    'wakeups.schedule': handler, 'wakeups.subscribeSource': handler, 'wakeups.setLoop': handler,
+    'wakeups.remove': handler, 'wakeups.update': handler,
+  };
+}
+
+export function scanSchedules(db: DatabaseSync, tx: WriteTransaction, nowMs: number, onTimeSinceMs: number,
+  commandId: string, expand?: ExpandRecurrence) {
+  const due = db.prepare(`SELECT value_json FROM current_rows WHERE domain='wakeups.schedule'
+    AND value_json ->> '$.active'=1 AND value_json ->> '$.nextDueAtMs' <= ?
+    ORDER BY value_json ->> '$.nextDueAtMs', id`).all(nowMs);
+  for (const row of due) {
+    const registration = JSON.parse(String(row.value_json)) as ScheduleRegistration;
+    const progress = advanceSchedule(registration, nowMs, onTimeSinceMs, { commandId, commitSequence: tx.commitSequence }, expand);
+    if (!progress) continue;
+    tx.apply({ rows: [{ ref: scheduleRef(registration.rule.ruleId), expectedVersion: registration.version,
+      next: { version: registration.version, value: progress.registration } }] });
+    for (const changes of progress.occurrences) {
+      if (!tx.readRow(changes.rows[0]!.ref)) tx.apply(changes);
+    }
+  }
+}
+
+// This runs after terminal ingestion wrote the authenticated source, in the
+// same transaction. A loop enabled after that terminal cannot use it.
+export function recordTerminalLoops(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress) {
+  const { attempt } = occupancyOf(tx, role);
+  if (!attempt?.terminalSourceId || !isDeepStrictEqual(attempt.binding.round.role, role)) return;
+  const { attemptId } = attempt.binding.round;
+  const sourceId = JSON.stringify([attemptId, 'result', attempt.terminalSourceId, null]);
+  const terminal = tx.readRow({ domain: 'execution.finalEvidence', id: sourceId })?.value;
+  const workspace = tx.readRow({ domain: 'execution.mailIntent', id: attemptId })?.value.workspace as WorkspaceRef | undefined;
+  if (!workspace || typeof terminal?.occurredAtMs !== 'number' || typeof terminal.commandId !== 'string') return;
+  const scope = readExecutionScope(tx.company.companyId, attempt.binding);
+  const loops = db.prepare(`SELECT l.value_json FROM current_rows l JOIN current_rows e
+    ON e.domain='execution.finalEvidence' AND e.id=? AND l.commit_sequence < e.commit_sequence
+    WHERE l.domain='wakeups.loop' AND l.value_json ->> '$.loop.active'=1 AND l.value_json ->> '$.role.roleId'=?`).all(sourceId, role.roleId);
+  for (const row of loops) {
+    const registration = JSON.parse(String(row.value_json)) as LoopRegistration;
+    if (!isDeepStrictEqual(registration.role, role) || !isDeepStrictEqual(registration.loop.scope, scope)) continue;
+    const changes = loopOccurrence(registration, { attemptId, terminalSourceId: attempt.terminalSourceId, role,
+      occurredAt: terminal.occurredAtMs, workspace }, { commandId: terminal.commandId, commitSequence: tx.commitSequence });
+    if (!tx.readRow(changes.rows[0]!.ref)) tx.apply(changes);
+  }
+}
+
+function sourceConfiguration(reader: TransactionReader, registration: SourceRegistration) {
+  if (!hasRole(reader, registration.role)) throw new RowVersionConflict('target.roleId');
+  const { source } = registration;
+  const scope = workScope(reader, source.scope);
+  workDirectory(reader, scope, registration.role, source.workspace);
+  return scope;
+}
+
+export function registeredSources(db: DatabaseSync): SourceRegistration[] {
+  return db.prepare(`SELECT value_json FROM current_rows WHERE domain='wakeups.source'
+    AND value_json ->> '$.active'=1 ORDER BY id`).all().map(row => JSON.parse(String(row.value_json)));
+}
+
+// Call from the source executor, outside the company writer thread. Read returns
+// a committed snapshot captured after the device has resolved the selected root.
+export async function pollSource(registration: SourceRegistration, commandId: string, ports: {
+  read(): Promise<TransactionReader>;
+  commit: Commit;
+  execution: InstanceAddress;
+  resolveWorkspace(ref: WorkspaceRef): Promise<{ cwd: string }>;
+  resolveCredential(target: CredentialScope): { name: string; value: string } | undefined;
+  environment: NodeJS.ProcessEnv;
+}) {
+  const { role, source } = registration;
+  if (!registration.active || source.workspace.ownerDeviceId !== ports.execution.deviceId) return;
+  const { cwd } = await ports.resolveWorkspace(source.workspace);
+  const observed = observedSource(registration);
+  const current = await ports.read();
+  const ref = sourceRef(source.sourceId);
+  if (!isDeepStrictEqual(current.readRow(ref)?.value, registration)) return;
+  const scope = sourceConfiguration(current, registration);
+  const grants = sourceCredentials(current, role, scope, ports.execution, source.credentialRefs);
+  const env = { ...ports.environment };
+  const used = grants.filter(({ target }) => {
+    const credential = ports.resolveCredential(target);
+    if (!credential) return false;
+    Object.defineProperty(env, credential.name, { value: credential.value, enumerable: true, configurable: true, writable: true });
+    return true;
+  });
+  const page = await readLocalSource(source, observed.cursor, cwd, env);
+  return ports.commit('wakeups.sourcePage', tx => {
+    if (!isDeepStrictEqual(tx.readRow(ref)?.value, registration)) throw new RowVersionConflict('wakeups.source');
+    sourceConfiguration(tx, registration);
+    const stillGranted = sourceCredentials(tx, role, scope, ports.execution, source.credentialRefs);
+    if (used.some(grant => !stillGranted.some(current => isDeepStrictEqual(current, grant)))) throw new RowVersionConflict('privacy.grant');
+    return commitSourcePage(tx, observed, page, commandId);
+  });
+}
+
+export type SafeBoundary = (round: RoundRef) => boolean;
+
+export function occurrenceReady(tx: TransactionReader, occurrence: WakeOccurrence, boundary: SafeBoundary) {
+  if (occurrence.status !== 'pending') return false;
+  if (occurrence.kind === 'wait') return !!readyWaitOccurrence(tx, occurrence.occurrenceId, boundary);
+  if (occurrence.kind === 'schedule') {
+    const schedule = tx.readRow(scheduleRef(occurrence.ruleId!))?.value as ScheduleRegistration | undefined;
+    return schedule?.active && schedule.version === occurrence.ruleVersion;
+  }
+  if (occurrence.kind === 'loop') {
+    const loop = tx.readRow(loopRef(occurrence.loopId!))?.value as LoopRegistration | undefined;
+    const terminal = tx.readRow({ domain: 'occupancy.attempt', id: occurrence.terminalAttemptId! })?.value as
+      ReturnType<typeof occupancyOf>['attempt'];
+    return !!loop?.loop.active && isDeepStrictEqual(loop.loop.scope, occurrence.scope) &&
+      !!terminal?.terminalSourceId && boundary(terminal.binding.round);
+  }
+  return true;
+}
+
+export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
+  const occurrences: WakeOccurrence[] = db.prepare(`SELECT value_json FROM current_rows WHERE domain='wakeups.occurrence'
+    AND value_json ->> '$.status'='pending' AND value_json ->> '$.dueAtMs' <= ? AND value_json ->> '$.round' IS NULL
+    ORDER BY value_json ->> '$.dueAtMs', id`).all(nowMs).map(row => JSON.parse(String(row.value_json)));
+  const mail: RoleAddress[] = db.prepare(`SELECT value_json -> '$.recipient' AS role FROM current_rows
+    WHERE domain='wakeups.mail' AND value_json ->> '$.status'='pending' ORDER BY id`).all().map(row => JSON.parse(String(row.role)));
+  const unsent = db.prepare(`SELECT a.id AS id FROM outbox action JOIN current_rows a
+    ON a.domain='occupancy.attempt' AND a.id=action.payload_json ->> '$.attemptId'
+    WHERE action.kind IN ('execution.openRound', 'execution.openOccurrence')
+      AND a.value_json ->> '$.state'='starting' AND a.value_json ->> '$.inputState'='intentRecorded' ORDER BY action.commit_sequence, a.id`)
+    .all().map(row => String(row.id));
+  const nextSchedule = db.prepare(`SELECT value_json ->> '$.nextDueAtMs' AS due FROM current_rows
+    WHERE domain='wakeups.schedule' AND value_json ->> '$.active'=1 AND value_json ->> '$.nextDueAtMs' IS NOT NULL
+    ORDER BY value_json ->> '$.nextDueAtMs', id LIMIT 1`).get()?.due;
+  return { occurrences, mail, unsent, nextSchedule: nextSchedule == null ? undefined : Number(nextSchedule) };
+}
+
+type WakeWork = ReturnType<typeof recoverWakeWork>;
+type HostObservation = { generation: string; ready: boolean };
+
+export function startTriggerPolling(ports: {
+  now(): number;
+  // The holder changes generation on wake or a clock discontinuity and
+  // verifies old trees before marking the new observation ready.
+  observeHost(): Promise<HostObservation>;
+  scan(nowMs: number, onTimeSinceMs: number): Promise<WakeWork & { sources: SourceRegistration[] }>;
+  poll(source: SourceRegistration): Promise<unknown>;
+  dispatch(work: WakeWork, host: HostObservation): Promise<void>;
+  report(error: unknown, sourceId?: string): void;
+}) {
+  const interval = 60_000;
+  const polling = new Set<string>();
+  let previous: { generation: string; atMs: number } | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+
+  async function sweep() {
+    let delay = interval;
+    try {
+      const host = await ports.observeHost();
+      if (stopped || !host.ready) {
+        previous = undefined;
+        return;
+      }
+      const nowMs = ports.now();
+      const onTimeSinceMs = previous?.generation === host.generation && previous.atMs <= nowMs ? previous.atMs : nowMs;
+      const work = await ports.scan(nowMs, onTimeSinceMs);
+      const confirmed = await ports.observeHost();
+      if (stopped || !confirmed.ready || host.generation !== confirmed.generation) {
+        previous = undefined;
+        return;
+      }
+      previous = { generation: host.generation, atMs: nowMs };
+      for (const source of work.sources) {
+        const { sourceId } = source.source;
+        if (polling.has(sourceId)) continue;
+        polling.add(sourceId);
+        void ports.poll(source).catch(error => ports.report(error, sourceId)).finally(() => polling.delete(sourceId));
+      }
+      // Dispatch checks this same generation again at the actual send boundary.
+      await ports.dispatch(work, confirmed);
+      if (work.nextSchedule !== undefined) delay = Math.min(interval, Math.max(0, work.nextSchedule - ports.now()));
+    } catch (error) {
+      ports.report(error);
+    } finally {
+      if (!stopped) timer = setTimeout(() => void sweep(), delay);
+    }
+  }
+  void sweep();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
+
+export function wakeStatus(db: DatabaseSync, tx: TransactionReader, role: RoleAddress,
+  params: CollaborationRequest<'wakeups.status'>['params']) {
+  const rows = <T>(domain: string) => db.prepare(`SELECT value_json FROM current_rows WHERE domain=?
+    AND value_json ->> '$.role.roleId'=? ORDER BY id`).all(domain, role.roleId)
+    .map(row => JSON.parse(String(row.value_json)) as T & { role: RoleAddress })
+    .filter(value => isDeepStrictEqual(value.role, role));
+  const { ruleId, sourceId, loopId, waitId, occurrenceId } = params;
+  const occurrences = rows<WakeOccurrence>('wakeups.occurrence').filter(o =>
+    (occurrenceId === undefined || o.occurrenceId === occurrenceId) && (ruleId === undefined || o.ruleId === ruleId) &&
+    (sourceId === undefined || o.sourceId === sourceId) && (loopId === undefined || o.loopId === loopId) &&
+    (waitId === undefined || o.waitId === waitId));
+  const { paused } = dispatchStatus(tx, role);
+  return { occurrences, watermark: watermark(db),
+    schedules: rows<ScheduleRegistration>('wakeups.schedule').filter(s => !ruleId || s.rule.ruleId === ruleId),
+    sources: rows<SourceRegistration>('wakeups.source').filter(s => !sourceId || s.source.sourceId === sourceId),
+    loops: rows<LoopRegistration>('wakeups.loop').filter(l => !loopId || l.loop.loopId === loopId),
+    waits: rows<WaitRegistration>('wakeups.wait').filter(w => !waitId || w.waitId === waitId),
+    ...(paused && { pauseReason: 'Role dispatch paused' }),
+  };
+}
