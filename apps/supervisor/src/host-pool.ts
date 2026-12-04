@@ -3,9 +3,11 @@ import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
-import type { InstanceAddress, TreeRef } from '@rawdesk/contracts/tree';
+import type { InstanceAddress, ProcessIdentity, TreeRef } from '@rawdesk/contracts/tree';
 import { bindAgySubscription, ColdStarts, directoryIdentity, type LocalInventory, type ReconnectProof, snapshot } from './cold-start.js';
-import { deviceInventoryRoot, inventoryKey, publishRecord, readLaunch, readRecord, withInventoryLock } from './inventory.js';
+import {
+  deviceInventoryRoot, instanceInventoryRoot, inventoryKey, processIsLive, publishRecord, readLaunch, readRecord, withInventoryLock,
+} from './inventory.js';
 import { reconnectTree } from './reconnect.js';
 import { startTree } from './start-tree.js';
 
@@ -42,6 +44,7 @@ export type HostAllocation = {
   configRef: string;
   authMode: RegisteredAccount['registration']['authMode'];
   bootId: string;
+  supervisor?: ProcessIdentity;
   state: 'queued' | 'reserved' | 'openingRound' | 'idle' | 'hot' | 'released';
   hostLaunchId?: string;
   idleTree?: Resources;
@@ -53,7 +56,7 @@ const active = (entry: HostAllocation) => entry.state !== 'queued' && entry.stat
 
 export class HostPool {
   private readonly directory: string;
-  private readonly starts = new Map<string, ReturnType<typeof startTree>>();
+  private readonly starts = new Map<string, Promise<unknown>>();
   readonly cold: ColdStarts;
 
   constructor(private readonly local: LocalInventory, private readonly capacity: {
@@ -61,7 +64,8 @@ export class HostPool {
     // Task-34 supplies the measured sessions per host for a compatible build.
     hostSessions(driverId: string, compatibilityVersion: string): number | undefined;
   }) {
-    this.directory = join(deviceInventoryRoot(local.instanceRoot), 'host-pool', inventoryKey([local.execution.deviceId]));
+    this.directory = join(deviceInventoryRoot(local.instanceRoot, local.execution.instanceId),
+      'host-pool', inventoryKey([local.execution.deviceId]));
     this.cold = new ColdStarts(local);
   }
 
@@ -83,6 +87,33 @@ export class HostPool {
     return entries.filter(entry => entry !== undefined);
   }
 
+  private async reconcile(entries: HostAllocation[]) {
+    const origins = await Promise.all(entries.filter(active).map(async allocation => {
+      const root = instanceInventoryRoot(this.local.instanceRoot, this.local.execution, allocation.execution);
+      const entry = await readLaunch(root, allocation.tree.launchId);
+      return { allocation, entry, root };
+    }));
+    // Only use absence to retire identities read before this kernel sample.
+    const processes = await snapshot(this.local);
+    const remaining: HostAllocation[] = [];
+    for (const { allocation, entry, root } of origins) {
+      if (entry && (!isDeepStrictEqual(entry.tree, allocation.tree) ||
+          !isDeepStrictEqual(entry.execution, allocation.execution) || entry.bootId !== allocation.bootId)) {
+        throw new Error('Host allocation inventory identity differs');
+      }
+      const exited = entry?.proxy && entry.agent &&
+        !processIsLive(processes, entry.proxy) && !processIsLive(processes, entry.agent);
+      const abandoned = !entry && allocation.supervisor && !processIsLive(processes, allocation.supervisor) &&
+        !await readLaunch(root, allocation.tree.launchId);
+      if (allocation.bootId !== this.local.bootId || exited || abandoned) {
+        await publishRecord(this.file(allocation.execution, allocation.tree.launchId), { ...allocation, state: 'released' });
+      } else {
+        remaining.push(allocation);
+      }
+    }
+    return { entries: remaining, supervisor: processes.get(process.pid) };
+  }
+
   async reserve(request: HostRequest): Promise<HostAllocation> {
     const { execution, bootId } = this.local;
     const { registration, version: accountVersion, accountRef } = request.account;
@@ -92,19 +123,15 @@ export class HostPool {
     const identity = { tree, execution, driverId, compatibilityVersion, accountRef, accountVersion, configRef, authMode };
     return withInventoryLock(this.directory, async () => {
       const file = this.file(execution, tree.launchId);
+      const { entries, supervisor } = await this.reconcile(await this.inventory());
       const previous = await this.read(tree.launchId);
       if (previous) {
-        const { state, bootId: originalBoot, idleTree: _idle, openRound: _round, hostLaunchId: _host, ...oldIdentity } = previous;
+        const { state, bootId: _boot, supervisor: _supervisor, idleTree: _idle, openRound: _round,
+          hostLaunchId: _host, ...oldIdentity } = previous;
         if (!isDeepStrictEqual(identity, oldIdentity)) throw new Error('Existing host allocation differs');
-        if (originalBoot !== bootId && state !== 'released' && state !== 'queued') {
-          const released = { ...previous, state: 'released' } as const;
-          await publishRecord(file, released);
-          return released;
-        }
         if (state !== 'queued') return previous;
       }
 
-      const entries = (await this.inventory()).filter(entry => entry.bootId === bootId && active(entry));
       const { available, idleTree, openRound } = await this.capacity.measure(request);
       const pending = entries.filter(entry => entry.state === 'reserved' || entry.state === 'openingRound');
       const fits = resources.every(resource => {
@@ -129,7 +156,9 @@ export class HostPool {
       const limit = this.capacity.hostSessions(driverId, compatibilityVersion);
       if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error('Invalid measured host capacity');
       const host = [...hostCounts].find(([, sessions]) => limit === undefined || sessions < limit);
-      const allocation = { ...identity, bootId, state: 'reserved', hostLaunchId: host?.[0] ?? randomUUID(), idleTree, openRound } as const;
+      if (!supervisor) throw new Error('Cannot establish supervisor process identity');
+      const allocation = { ...identity, bootId, supervisor, state: 'reserved', hostLaunchId: host?.[0] ?? randomUUID(),
+        idleTree, openRound } as const;
       await publishRecord(file, allocation);
       return allocation;
     });
@@ -141,6 +170,19 @@ export class HostPool {
   async start(request: Parameters<typeof startTree>[0], expected: Parameters<typeof startTree>[1],
     host: Omit<Parameters<typeof startTree>[2], 'instanceRoot' | 'versionRoot'>,
     agy?: { officialRoot: string; sharedRoot: string }) {
+    const id = request.tree.launchId;
+    const previous = this.starts.get(id);
+    // Serialize setup and cleanup as well as spawn. Each caller still gets the
+    // challenge receipt correlated to its own header from startTree.
+    const pending = (previous?.catch(() => {}) ?? Promise.resolve()).then(() => this.startAllocated(request, expected, host, agy));
+    this.starts.set(id, pending);
+    try { return await pending; }
+    finally { if (this.starts.get(id) === pending) this.starts.delete(id); }
+  }
+
+  private async startAllocated(request: Parameters<typeof startTree>[0], expected: Parameters<typeof startTree>[1],
+    host: Omit<Parameters<typeof startTree>[2], 'instanceRoot' | 'versionRoot'>,
+    agy?: { officialRoot: string; sharedRoot: string }) {
     const launchId = request.tree.launchId;
     const allocation = await this.read(launchId);
     if (!allocation || !active(allocation) || allocation.bootId !== this.local.bootId ||
@@ -148,27 +190,43 @@ export class HostPool {
         !isDeepStrictEqual(request.header, expected) || expected.protocolMajor !== 1) {
       throw new Error('Vendor tree has no matching allocation');
     }
+    if (!await readLaunch(this.local.instanceRoot, launchId) &&
+        (allocation.supervisor?.pid !== process.pid || !processIsLive(await snapshot(this.local), allocation.supervisor))) {
+      throw new Error('Unstarted allocation belongs to another supervisor');
+    }
 
-    if (allocation.driverId === 'agy') {
-      if (!agy) throw new Error('agy requires the official login and effective shared state roots');
-      if (allocation.authMode === 'subscription') await bindAgySubscription(this.local, await directoryIdentity(agy.officialRoot));
-      const claim = await this.cold.claim(request.tree, agy.sharedRoot);
-      if (claim.kind === 'queued') return { allocation, cold: claim };
-      if (claim.launch.phase === 'exited') throw new Error('The original cold-start process exited');
+    let claimedCold = false;
+    try {
+      if (allocation.driverId === 'agy') {
+        if (!agy) throw new Error('agy requires the official login and effective shared state roots');
+        if (allocation.authMode === 'subscription') await bindAgySubscription(this.local, await directoryIdentity(agy.officialRoot));
+        const claim = await this.cold.claim(request.tree, agy.sharedRoot);
+        if (claim.kind === 'queued') return { allocation, cold: claim };
+        if (claim.launch.phase === 'exited') throw new Error('The original cold-start process exited');
+        claimedCold = true;
+      }
+      const identity = await startTree(request, expected, { ...host,
+        instanceRoot: this.local.instanceRoot, versionRoot: this.local.versionRoot });
+      return { allocation, identity };
+    } catch (error) {
+      try {
+        if (claimedCold) await this.cold.failedStart(launchId, host.proxyHeader);
+      } finally {
+        await this.returnUnstarted(allocation);
+      }
+      throw error;
     }
-    const start = () => startTree(request, expected, { ...host,
-      instanceRoot: this.local.instanceRoot, versionRoot: this.local.versionRoot });
-    const starting = this.starts.get(launchId);
-    // After the original spawn, startTree challenges that inventory entry with
-    // this caller's header and returns its own correlated receipt.
-    if (starting) {
-      await starting;
-      return { allocation, identity: await start() };
-    }
-    const pending = start();
-    this.starts.set(launchId, pending);
-    try { return { allocation, identity: await pending }; }
-    finally { this.starts.delete(launchId); }
+  }
+
+  private async returnUnstarted(allocation: HostAllocation) {
+    await withInventoryLock(this.directory, async () => {
+      const launchId = allocation.tree.launchId;
+      const current = await this.read(launchId);
+      if (current?.state !== 'reserved' || !isDeepStrictEqual(current, allocation) ||
+          await readLaunch(this.local.instanceRoot, launchId)) return;
+      const { hostLaunchId: _host, idleTree: _idle, openRound: _round, supervisor: _supervisor, ...unstarted } = current;
+      await publishRecord(this.file(allocation.execution, launchId), { ...unstarted, state: 'queued' });
+    });
   }
 
   async observe(launchId: string, state: 'openingRound' | 'idle' | 'hot', proof: ReconnectProof) {
@@ -177,7 +235,9 @@ export class HostPool {
     const { execution, bootId } = this.local;
     const verified = await reconnectTree(entry, { execution, bootId, processes: await snapshot(this.local) },
       proof.binding, proof.register);
-    if (!verified.agent || (state === 'idle' && verified.activeRound) || (state === 'hot' && !verified.activeRound)) {
+    // activeRound on the proxy can still name the last verified round after
+    // its terminal report. The trusted caller supplies the lifecycle state.
+    if (!verified.agent || (state === 'hot' && !verified.activeRound)) {
       throw new Error('Vendor tree does not match its observed state');
     }
     return withInventoryLock(this.directory, async () => {

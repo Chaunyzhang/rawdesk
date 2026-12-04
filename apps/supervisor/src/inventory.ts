@@ -4,8 +4,8 @@ import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { link, mkdir, open, readFile, rename, unlink, readdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import type { InstanceAddress, TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
+import { basename, dirname, join } from 'node:path';
+import type { InstanceAddress, ProcessIdentity, TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
 import type { TreeInventoryIdentity } from '@rawdesk/process-platform/darwin/process-identity';
 
 export type InventoryEntry = {
@@ -77,9 +77,21 @@ export async function publishRecord<T>(file: string, entry: T, create = false) {
   } finally { await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
 }
 
-export function deviceInventoryRoot(instanceRoot: string) {
-  // The installation's device-id and all of its instance directories are siblings here.
+const validInstanceId = (id: string) => /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id);
+
+export function deviceInventoryRoot(instanceRoot: string, instanceId: string) {
+  // Use the registered path (possibly a symlink), as installLocalIdentity does.
+  if (!validInstanceId(instanceId) || basename(instanceRoot) !== instanceId) throw new Error('INSTANCE_MISMATCH');
   return join(dirname(dirname(instanceRoot)), 'device-inventory');
+}
+
+export function instanceInventoryRoot(instanceRoot: string, local: InstanceAddress, execution: InstanceAddress) {
+  if (execution.deviceId !== local.deviceId || !validInstanceId(execution.instanceId)) throw new Error('INSTANCE_MISMATCH');
+  return join(dirname(instanceRoot), execution.instanceId);
+}
+
+export function processIsLive(processes: ReadonlyMap<number, ProcessIdentity>, identity: ProcessIdentity) {
+  return processes.get(identity.pid)?.startedAtUnixMicros === identity.startedAtUnixMicros;
 }
 
 // The native installer uses the same inherited-descriptor flock. Perl acquires

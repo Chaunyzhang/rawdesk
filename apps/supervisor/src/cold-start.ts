@@ -1,11 +1,14 @@
+import { randomUUID } from 'node:crypto';
 import { realpath, stat, unlink } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
-import type { InstanceAddress, ProcessIdentity, TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
-import { readProcessSnapshot } from '@rawdesk/process-platform/darwin/process-identity';
+import type { FrameHeader, InstanceAddress, ProcessIdentity, TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
+import { readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/darwin/process-identity';
+import { challengeTree } from './control.js';
 import {
-  deviceInventoryRoot, inventoryKey, publishRecord, readLaunch, readRecord, saveEntry, withInventoryLock,
+  deviceInventoryRoot, instanceInventoryRoot, inventoryKey, processIsLive, publishRecord, readLaunch, readRecord,
+  recordedIdentity, saveEntry, type InventoryEntry, withInventoryLock,
 } from './inventory.js';
 import { reconnectTree } from './reconnect.js';
 
@@ -26,11 +29,6 @@ export function snapshot(local: LocalInventory) {
   return local.processes?.() ?? readProcessSnapshot(local.versionRoot);
 }
 
-function isLive(processes: ReadonlyMap<number, ProcessIdentity>, identity: ProcessIdentity) {
-  const actual = processes.get(identity.pid);
-  return actual?.startedAtUnixMicros === identity.startedAtUnixMicros;
-}
-
 export async function directoryIdentity(path: string) {
   const directory = await stat(await realpath(path), { bigint: true });
   if (!directory.isDirectory()) throw new Error('Expected an official directory');
@@ -43,17 +41,18 @@ export async function withAccountConfiguration<T>(local: LocalInventory, account
   officialRoot: string, change: () => Promise<T>) {
   const { registration } = account;
   if (!isDeepStrictEqual(registration.execution, local.execution)) throw new Error('Account belongs to a different execution instance');
+  const root = deviceInventoryRoot(local.instanceRoot, local.execution.instanceId);
   const source = await directoryIdentity(officialRoot);
-  const root = deviceInventoryRoot(local.instanceRoot);
   if (registration.driverId === 'agy' && registration.authMode === 'subscription') {
     await bindAgySubscription(local, source);
   }
-  const key = inventoryKey([local.execution.deviceId, registration.driverId, registration.authMode, ...source]);
+  const key = inventoryKey([local.execution.deviceId, registration.driverId, ...source]);
   return withInventoryLock(join(root, 'account-configuration', key), change);
 }
 
 export async function bindAgySubscription(local: LocalInventory, source: Awaited<ReturnType<typeof directoryIdentity>>) {
-  const directory = join(deviceInventoryRoot(local.instanceRoot), 'agy-subscription', inventoryKey([local.execution.deviceId]));
+  const directory = join(deviceInventoryRoot(local.instanceRoot, local.execution.instanceId),
+    'agy-subscription', inventoryKey([local.execution.deviceId]));
   await withInventoryLock(directory, async () => {
     const file = join(directory, 'source.json');
     const selected = await readRecord<typeof source>(file);
@@ -69,6 +68,7 @@ export type ColdMilestone =
   | { phase: 'ready'; sourceRef: string };
 
 type ColdPhase = 'queued' | 'reserved' | ColdMilestone['phase'] | 'exited';
+type Holder = Pick<ColdLaunch, 'execution' | 'tree'>;
 
 export type ColdLaunch = {
   tree: TreeRef;
@@ -88,7 +88,7 @@ export class ColdStarts {
   private readonly directory: string;
 
   constructor(private readonly local: LocalInventory) {
-    this.directory = join(deviceInventoryRoot(local.instanceRoot), 'agy-cold-start');
+    this.directory = join(deviceInventoryRoot(local.instanceRoot, local.execution.instanceId), 'agy-cold-start');
   }
 
   private launchFile(execution: InstanceAddress, launchId: string) {
@@ -101,10 +101,7 @@ export class ColdStarts {
   }
 
   private instanceRoot(execution: InstanceAddress) {
-    if (execution.deviceId !== this.local.execution.deviceId ||
-        !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(execution.instanceId) ||
-        basename(this.local.instanceRoot) !== this.local.execution.instanceId) throw new Error('Invalid cold-start instance');
-    return join(dirname(this.local.instanceRoot), execution.instanceId);
+    return instanceInventoryRoot(this.local.instanceRoot, this.local.execution, execution);
   }
 
   read(launchId: string) {
@@ -124,17 +121,20 @@ export class ColdStarts {
     return withInventoryLock(directory, async () => {
       let launch = (await this.read(tree.launchId))!;
       const holderFile = join(directory, 'holder.json');
-      const holder = await readRecord<Pick<ColdLaunch, 'execution' | 'tree'>>(holderFile);
+      const holder = await readRecord<Holder>(holderFile);
       if (holder) {
         const file = this.launchFile(holder.execution, holder.tree.launchId);
         const current = (await readRecord<ColdLaunch>(file))!;
         const terminal = current.phase === 'ready' || current.phase === 'exited';
         // A holder published before its reservation cannot have started a process.
-        if (!terminal && current.phase !== 'queued') {
+        if (terminal || current.phase === 'queued') {
+          await unlink(holderFile);
+        } else {
           const ended = await this.ended(current);
           if (ended) {
             const updated = { ...current, phase: ended === 'unstarted' ? 'queued' : 'exited' } as const;
             await publishRecord(file, updated);
+            await unlink(holderFile);
             if (file === launchFile) launch = updated;
           } else if (file === launchFile) {
             return { kind: 'existing', launch } as const;
@@ -158,17 +158,76 @@ export class ColdStarts {
     let tree = await readLaunch(instanceRoot, launch.tree.launchId);
     if (launch.bootId !== this.local.bootId) return tree ? 'exited' : 'unstarted';
     const processes = await snapshot(this.local);
-    if (!tree && launch.supervisor && !isLive(processes, launch.supervisor)) {
+    if (!tree && launch.supervisor && !processIsLive(processes, launch.supervisor)) {
       // The old supervisor could have published immediately before exiting.
       tree = await readLaunch(instanceRoot, launch.tree.launchId);
       if (!tree) return 'unstarted';
+      // Its newly recorded processes were not covered by the earlier snapshot.
+      return;
     }
     if (!tree) return;
     if (!isDeepStrictEqual(tree.tree, launch.tree) || !isDeepStrictEqual(tree.execution, launch.execution) ||
         tree.bootId !== launch.bootId) throw new Error('Cold-start inventory identity differs');
     // Once startTree published its reservation, a missing PID is inconclusive.
     // The proxy may already have created the official program.
-    if (tree.agent && !isLive(processes, tree.agent)) return 'exited';
+    if (tree.agent && !processIsLive(processes, tree.agent)) return 'exited';
+  }
+
+  async failedStart(launchId: string, proxyHeader: (id: string) => FrameHeader) {
+    const launch = await this.read(launchId);
+    if (!launch || launch.phase !== 'reserved') return;
+    const entry = await readLaunch(this.local.instanceRoot, launchId);
+    if (entry) {
+      await this.recordEarlyExit(launch, entry, proxyHeader(randomUUID()));
+      return;
+    }
+    await this.finishHolder(launch, async current => {
+      // startTree publishes before it forks. Check again while holding the lock.
+      if (current.phase !== 'reserved' || current.supervisor?.pid !== process.pid ||
+          await readLaunch(this.local.instanceRoot, launchId)) return;
+      return { ...current, phase: 'queued' };
+    });
+  }
+
+  private async finishHolder(launch: ColdLaunch, finish: (current: ColdLaunch) => Promise<ColdLaunch | undefined>) {
+    const directory = this.rootDirectory(launch);
+    await withInventoryLock(directory, async () => {
+      const holderFile = join(directory, 'holder.json');
+      const holder = await readRecord<Holder>(holderFile);
+      if (!holder || !isDeepStrictEqual(holder.execution, launch.execution) || !isDeepStrictEqual(holder.tree, launch.tree)) return;
+      const current = (await this.read(launch.tree.launchId))!;
+      const updated = await finish(current);
+      if (!updated) return;
+      await publishRecord(this.launchFile(launch.execution, launch.tree.launchId), updated);
+      await unlink(holderFile);
+    });
+  }
+
+  private async recordEarlyExit(launch: ColdLaunch, entry: InventoryEntry, header: FrameHeader) {
+    const proxy = entry.proxy;
+    if (!proxy || entry.agent || entry.bootId !== this.local.bootId || entry.bootId !== launch.bootId ||
+        !isDeepStrictEqual(entry.tree, launch.tree) ||
+        !isDeepStrictEqual(entry.execution, launch.execution) || !isDeepStrictEqual(header.receiver, entry.execution) ||
+        header.protocolMajor !== 1 || !processIsLive(await snapshot(this.local), proxy)) return;
+
+    // A proxy may have captured its child before startTree could save it. Verify
+    // the proxy alone for this exit proof. Never use this report to recover I/O.
+    const request = { kind: 'tree.challenge', tree: entry.tree, challenge: randomUUID(), header } as const;
+    const response = await challengeTree(entry.controlSocket, request).catch(() => undefined);
+    if (!response?.agent) return;
+    const { agent, ...proxyReport } = response;
+    const processes = await snapshot(this.local);
+    if (!verifyTreeIdentity(processes, recordedIdentity(entry), request, proxyReport) ||
+        agent.parentPid !== proxy.pid || processIsLive(processes, agent)) return;
+
+    await this.finishHolder(launch, async current => {
+      if (current.phase === 'queued' || current.phase === 'ready' || current.phase === 'exited') return;
+      const latest = await readLaunch(this.local.instanceRoot, entry.tree.launchId);
+      if (!latest || !isDeepStrictEqual({ ...latest, agent: undefined }, { ...entry, agent: undefined }) ||
+          (latest.agent && !isDeepStrictEqual(latest.agent, agent))) return;
+      await saveEntry(this.local.instanceRoot, { ...latest, agent }, false);
+      return { ...current, phase: 'exited' };
+    });
   }
 
   // Use the original authenticated binding when a new supervisor takes over.
@@ -178,8 +237,15 @@ export class ColdStarts {
     const entry = await readLaunch(this.instanceRoot(launch.execution), launchId);
     if (!entry || !isDeepStrictEqual(entry.tree, launch.tree)) throw new Error('Cold-start tree identity is unresolved');
     const { execution, bootId } = this.local;
-    const verified = await reconnectTree(entry, { execution, bootId, processes: await snapshot(this.local) },
-      proof.binding, proof.register);
+    let earlyExitHeader: FrameHeader | undefined;
+    const verified = await reconnectTree(entry, { execution, bootId, processes: await snapshot(this.local) }, proof.binding,
+      async (original, header) => {
+        await proof.register?.(original, header);
+        earlyExitHeader = header;
+      }).catch(async error => {
+      if (earlyExitHeader) await this.recordEarlyExit(launch, entry, { ...earlyExitHeader, requestId: randomUUID() });
+      throw error;
+    });
     if (!verified.agent) throw new Error('Cannot establish official process identity');
     if (!entry.agent) await saveEntry(this.local.instanceRoot, { ...entry, agent: verified.agent }, false);
     return verified;
@@ -196,7 +262,7 @@ export class ColdStarts {
       const previous = current.evidence.find(step => step.phase === milestone.phase);
       if (previous && isDeepStrictEqual(previous, milestone)) return current;
       const holderFile = join(directory, 'holder.json');
-      const holder = await readRecord<Pick<ColdLaunch, 'execution' | 'tree'>>(holderFile);
+      const holder = await readRecord<Holder>(holderFile);
       if (!holder || !isDeepStrictEqual(holder.execution, current.execution) || !isDeepStrictEqual(holder.tree, verified.tree) ||
           nextPhase[current.phase as keyof typeof nextPhase] !== milestone.phase ||
           ('sourceRef' in milestone && !milestone.sourceRef) ||

@@ -1,19 +1,36 @@
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
-import type { ProcessIdentity, TreeChallenge } from '@rawdesk/contracts/tree';
-import { ColdStarts, withAccountConfiguration, type LocalInventory } from '../../../src/cold-start.js';
+import type { ProcessIdentity, RoundRef, TreeChallenge, TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
+import { readProcessSnapshot } from '@rawdesk/process-platform/darwin/process-identity';
+import { ColdStarts, directoryIdentity, withAccountConfiguration, type LocalInventory } from '../../../src/cold-start.js';
 import { replyHeader } from '../../../src/control.js';
 import { HostPool } from '../../../src/host-pool.js';
-import { readInventory, reserveLaunch, saveEntry } from '../../../src/inventory.js';
+import { deviceInventoryRoot, inventoryKey, processIsLive, readInventory, readLaunch, readRecord,
+  reserveLaunch, saveEntry } from '../../../src/inventory.js';
+
+// kern.bootsessionuuid is denied under the test sandbox. Leave process launch,
+// the native PID/start-time sampler and Unix socket exchanges real.
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  const execute = promisify(actual.execFile);
+  const stub = (file: string, ...args: unknown[]) => Reflect.apply(actual.execFile, undefined, [file, ...args]);
+  Object.defineProperty(stub, promisify.custom, {
+    value: (file: string, ...args: unknown[]) => file === '/usr/sbin/sysctl' && (args[0] as string[])?.[1] === 'kern.bootsessionuuid'
+      ? Promise.resolve({ stdout: 'boot\n', stderr: '' }) : Reflect.apply(execute, undefined, [file, ...args]),
+  });
+  return { ...actual, execFile: stub };
+});
 
 const tree = (launchId: string) => ({ launchId, treeId: 'tree-' + launchId, treeGeneration: 1 });
 const usage = (bytes: number) => ({ bytes, threads: 1, processes: 1, fileDescriptors: 1 });
@@ -31,9 +48,15 @@ async function fixture(run: (root: string, a: LocalInventory, b: LocalInventory,
   finally { await rm(root, { recursive: true, force: true }); }
 }
 
-function account(local: LocalInventory, driverId: string, accountRef: string): RegisteredAccount {
+function account(local: LocalInventory, driverId: string, accountRef: string,
+  authMode: RegisteredAccount['registration']['authMode'] = 'subscription'): RegisteredAccount {
   return { version: 1, accountRef, registration: { driverId, configRef: accountRef,
-    execution: local.execution, authMode: 'subscription' } };
+    execution: local.execution, authMode } };
+}
+
+async function coldHolder(local: LocalInventory, sharedRoot: string) {
+  const key = inventoryKey([local.execution.deviceId, 'agy', ...await directoryIdentity(sharedRoot)]);
+  return readRecord(join(deviceInventoryRoot(local.instanceRoot, local.execution.instanceId), 'agy-cold-start', key, 'holder.json'));
 }
 
 it('reserves one slot per launch, shares only compatible hosts and queues only new trees', () =>
@@ -181,9 +204,10 @@ it('releases a failed cold start only when the recorded vendor process is gone, 
     await saveEntry(a.instanceRoot, { ...row, agent }, false);
     expect((await other.claim(tree('second'), root)).kind).toBe('queued');
     processes.set(agent.pid, { ...agent, startedAtUnixMicros: 100 });
-    expect((await other.claim(tree('second'), root)).kind).toBe('start');
-    expect((await cold.read(first.launchId))?.phase).toBe('exited');
     expect((await cold.claim(first, root)).kind).toBe('existing');
+    expect((await cold.read(first.launchId))?.phase).toBe('exited');
+    expect(await coldHolder(a, root)).toBeUndefined();
+    expect((await other.claim(tree('second'), root)).kind).toBe('start');
   }));
 
 it('serializes official configuration aliases across instances and binds a single agy subscription source', () =>
@@ -204,14 +228,316 @@ it('serializes official configuration aliases across instances and binds a singl
       order.push('a-finish');
     });
     await entered.promise;
-    const second = withAccountConfiguration(b, account(b, 'agy', 'b-ref'), alias, async () => { order.push('b-start'); });
+    const second = withAccountConfiguration(b, account(b, 'agy', 'b-ref', 'apiKey'), alias, async () => { order.push('b-start'); });
     try {
       await expect(withAccountConfiguration(b, account(b, 'agy', 'other'), separate, async () => {}))
         .rejects.toThrow('already has an agy subscription source');
+      expect(await Promise.race([second.then(() => 'entered'), delay(150, 'waiting')])).toBe('waiting');
       expect(order).toEqual(['a-start']);
     } finally {
       finish.resolve();
       await Promise.all([first, second]);
     }
     expect(order).toEqual(['a-start', 'a-finish', 'b-start']);
+  }));
+
+it('uses the registered instance alias for the common device directory and rejects a custom real path', () =>
+  fixture(async (root, a, b) => {
+    const custom = join(root, 'custom-development');
+    await mkdir(custom);
+    await mkdir(join(root, 'instances'));
+    await symlink(custom, b.instanceRoot);
+    const unregistered = { ...b, instanceRoot: custom };
+    const capacity = { measure: async () => ({ available: usage(0), idleTree: usage(0), openRound: usage(0) }),
+      hostSessions: () => undefined };
+    expect(() => new HostPool(unregistered, capacity)).toThrow('INSTANCE_MISMATCH');
+    expect(() => new ColdStarts(unregistered)).toThrow('INSTANCE_MISMATCH');
+    await expect(withAccountConfiguration(unregistered, account(b, 'codex', 'custom'), root, async () => {}))
+      .rejects.toThrow('INSTANCE_MISMATCH');
+
+    expect(deviceInventoryRoot(b.instanceRoot, b.execution.instanceId)).toBe(deviceInventoryRoot(a.instanceRoot, a.execution.instanceId));
+    const bPool = new HostPool(b, capacity);
+    const queued = await bPool.reserve({ tree: tree('custom'), account: account(b, 'codex', 'custom'), compatibilityVersion: '1' });
+    expect(queued.state).toBe('queued');
+    expect(await new HostPool(a, capacity).inventory()).toEqual([queued]);
+  }));
+
+const execute = promisify(execFile);
+const controller = { deviceId: 'company', instanceId: 'owner' };
+function startRequest(local: LocalInventory, ref: TreeRef, requestId = ref.launchId): TreeChallenge {
+  return { kind: 'tree.challenge', tree: ref, challenge: 'request-' + requestId, header: {
+    protocolMajor: 1, sender: controller, receiver: local.execution, engineLaunchId: 'engine', connectionGeneration: 1, requestId,
+  } };
+}
+
+async function waitFor<T>(read: () => Promise<T | undefined>): Promise<T> {
+  for (let attempt = 0; attempt < 300; attempt++) {
+    const value = await read();
+    if (value !== undefined) return value;
+    await delay(20);
+  }
+  throw new Error('Disposable process did not reach the expected state');
+}
+
+async function withNativeTrees(root: string, a: LocalInventory, b: LocalInventory,
+  run: (a: LocalInventory, b: LocalInventory, fixture: ReturnType<typeof nativeLaunches>) => Promise<void>) {
+  const identityTool = join(root, 'bin/process-identity');
+  await mkdir(join(root, 'bin'));
+  await execute('/usr/bin/xcrun', ['clang', '-std=c17', fileURLToPath(
+    new URL('../../../../../packages/process-platform/native/macos/process-identity.c', import.meta.url)),
+    '-lproc', '-o', identityTool]);
+  const { stdout } = await execute('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']);
+  const bootId = stdout.trim();
+  const processes = () => readProcessSnapshot(root);
+  const fixture = nativeLaunches(root, identityTool, bootId, processes);
+  try { await run({ ...a, bootId, processes }, { ...b, bootId, processes }, fixture); }
+  finally { await fixture.stopAll(); }
+}
+
+function nativeLaunches(root: string, identityTool: string, bootId: string,
+  processes: () => Promise<ReadonlyMap<number, ProcessIdentity>>) {
+  const proxies = new Map<number, ProcessIdentity>();
+  const agents = new Map<number, ProcessIdentity>();
+  const stop = async (identity: ProcessIdentity) => {
+    if (!processIsLive(await processes(), identity)) return;
+    try { process.kill(identity.pid); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+    await waitFor(async () => !processIsLive(await processes(), identity) ? true : undefined);
+  };
+  return {
+    launch(local: LocalInventory, ref: TreeRef, earlyExit = false) {
+      const request = startRequest(local, ref);
+      const round: RoundRef = { attemptId: ref.launchId + '-attempt', roundId: ref.launchId + '-round',
+        sessionId: ref.launchId + '-chat', occupancyGeneration: 1, role: { ...controller, companyId: 'office', roleId: 'worker' } };
+      const controlSocket = join(root, ref.launchId + '.sock');
+      const readyFile = join(root, ref.launchId + '.ready');
+      const readySnapshot = async () => JSON.parse(await readFile(readyFile, 'utf8')) as Pick<TreeIdentityReport, 'agent' | 'proxy'>;
+      return {
+        request, round, readySnapshot,
+        host: {
+          executable: process.execPath, args: [fileURLToPath(new URL('./vendor-proxy.cjs', import.meta.url)),
+            JSON.stringify({ controlSocket, readyFile, identityTool, tree: ref, round, bootId, earlyExit })],
+          controlSocket, environment: {},
+          proxyHeader: (requestId: string) => ({ ...request.header, requestId }),
+          ready: async (pid: number) => {
+            const proxy = (await processes()).get(pid);
+            if (proxy) proxies.set(pid, proxy);
+            const ready = await waitFor(() => readySnapshot().catch(error => {
+              if (error.code !== 'ENOENT') throw error;
+              return undefined;
+            }));
+            if (ready.agent) agents.set(ready.agent.pid, ready.agent);
+          },
+        },
+        proof: { binding: { request, expectedRound: round, proxyHeader: request.header } },
+      };
+    },
+    async stopAll() {
+      await Promise.all([...proxies.values()].map(stop));
+      await Promise.all([...agents.values()].map(stop));
+    },
+    stop,
+  };
+}
+
+const room = { bytes: 4_000, threads: 100, processes: 100, fileDescriptors: 100 };
+const generousCapacity = {
+  measure: async () => ({ available: room, idleTree: usage(400), openRound: usage(120) }),
+  hostSessions: () => 2,
+};
+const hostRequest = (local: LocalInventory, id: string, driver = 'codex') =>
+  ({ tree: tree(id), account: account(local, driver, driver + '-ref'), compatibilityVersion: '1' });
+
+it('starts independent Codex trees in a shared host, replays one startup, and accounts for hot, idle and released trees', () =>
+  fixture((root, a, b) => withNativeTrees(root, a, b, async (local, _remote, native) => {
+    let available = room;
+    const pool = new HostPool(local, {
+      ...generousCapacity, measure: async () => ({ available, idleTree: usage(400), openRound: usage(120) }),
+    });
+    const one = hostRequest(local, 'one');
+    const two = hostRequest(local, 'two');
+    const waiting = hostRequest(local, 'waiting');
+    const first = await pool.reserve(one);
+    const second = await pool.reserve(two);
+    expect(first.hostLaunchId).toBe(second.hostLaunchId);
+    const p1 = native.launch(local, one.tree);
+    const p2 = native.launch(local, two.tree);
+    const replay = startRequest(local, one.tree, 'replay');
+    const [started, repeated, independent] = await Promise.all([
+      pool.start(p1.request, p1.request.header, p1.host),
+      pool.start(replay, replay.header, p1.host),
+      pool.start(p2.request, p2.request.header, p2.host),
+    ]);
+    const pid = started.identity?.agent?.pid;
+    expect(pid).toEqual(expect.any(Number));
+    expect(repeated.identity).toMatchObject({ agent: { pid }, header: { requestId: 'replay' }, challenge: replay.challenge });
+    expect(independent.identity?.agent?.pid).toEqual(expect.any(Number));
+    expect(independent.identity?.agent?.pid).not.toBe(pid);
+    expect(await readInventory(local.instanceRoot)).toHaveLength(2);
+
+    await expect(pool.observe(two.tree.launchId, 'hot', p1.proof)).rejects.toThrow('Reconnect binding differs');
+    expect((await pool.observe(two.tree.launchId, 'hot', p2.proof)).state).toBe('hot');
+    available = { ...room, bytes: 650 };
+    expect((await pool.reserve(waiting)).state).toBe('queued'); // 520 + 520.
+    expect((await pool.observe(one.tree.launchId, 'openingRound', p1.proof)).state).toBe('openingRound');
+    available = { ...room, bytes: 600 };
+    expect((await pool.reserve(waiting)).state).toBe('queued'); // The 120-byte increment still counts.
+    available = { ...room, bytes: 650 };
+    const opening = await pool.reserve(waiting); // 520 + 120, without another 400.
+    expect(opening.state).toBe('reserved');
+    expect(opening.hostLaunchId).not.toBe(first.hostLaunchId);
+    expect((await pool.release(waiting.tree)).state).toBe('released');
+
+    expect((await pool.observe(one.tree.launchId, 'hot', p1.proof)).state).toBe('hot');
+    // The proxy retains the last round after its terminal report.
+    expect((await pool.observe(one.tree.launchId, 'idle', p1.proof)).state).toBe('idle');
+    available = usage(0);
+    const afterRelease = hostRequest(local, 'another');
+    expect((await pool.reserve(afterRelease)).state).toBe('queued');
+    expect((await pool.reserve(one)).state).toBe('idle');
+    expect((await pool.reserve(two)).state).toBe('hot');
+
+    await native.stop(independent.identity!.proxy);
+    expect((await pool.release(two.tree)).state).toBe('released');
+    available = { ...room, bytes: 520 };
+    const another = await pool.reserve(afterRelease);
+    expect(another.state).toBe('reserved');
+    expect(another.hostLaunchId).toBe(first.hostLaunchId);
+    expect((await pool.reserve(two)).state).toBe('released');
+  })), 35_000);
+
+it.each(['threads', 'processes', 'fileDescriptors'] as const)('queues a new launch when %s headroom is used up', dimension =>
+  fixture(async (_root, a) => {
+    let available = { ...room, [dimension]: 3 };
+    const pool = new HostPool(a, { ...generousCapacity, measure: async () => ({
+      available, idleTree: usage(100), openRound: usage(100),
+    }) });
+    const first = hostRequest(a, 'reserving');
+    const second = hostRequest(a, 'waiting');
+    expect((await pool.reserve(first)).state).toBe('reserved');
+    expect((await pool.reserve(second)).state).toBe('queued');
+    available = { ...room, [dimension]: 4 };
+    expect((await pool.reserve(second)).state).toBe('reserved');
+  }));
+
+it('returns a failed agy startup before inventory publication and serializes remaining official launches across instances', () =>
+  fixture((root, a, b) => withNativeTrees(root, a, b, async (local, remote, native) => {
+    const officialRoot = join(root, 'official');
+    const different = join(root, 'different');
+    const alias = join(root, 'alias');
+    await mkdir(officialRoot);
+    await mkdir(different);
+    await symlink(officialRoot, alias);
+    const pool = new HostPool(local, generousCapacity);
+    const other = new HostPool(remote, generousCapacity);
+    const one = hostRequest(local, 'failure', 'agy');
+    const two = hostRequest(remote, 'second', 'agy');
+    const three = hostRequest(local, 'third', 'agy');
+    await pool.reserve(one);
+    const p1 = native.launch(local, one.tree);
+    const p2 = native.launch(remote, two.tree);
+    const p3 = native.launch(local, three.tree);
+    const options = { officialRoot, sharedRoot: officialRoot };
+    await expect(pool.start(p1.request, p1.request.header, { ...p1.host, executable: join(root, 'missing') }, options))
+      .rejects.toThrow('ENOENT');
+    expect(await readLaunch(local.instanceRoot, one.tree.launchId)).toBeUndefined();
+    expect(await pool.read(one.tree.launchId)).toMatchObject({ state: 'queued' });
+    expect((await pool.cold.read(one.tree.launchId))?.phase).toBe('queued');
+    expect(await coldHolder(local, officialRoot)).toBeUndefined();
+    await other.reserve(two);
+    expect((await other.start(p2.request, p2.request.header, p2.host, { officialRoot: alias, sharedRoot: alias })).identity?.agent)
+      .toBeDefined();
+    await pool.reserve(three);
+    await expect(pool.start(p3.request, p3.request.header, p3.host, { ...options, officialRoot: different }))
+      .rejects.toThrow('already has an agy subscription source');
+    expect((await pool.read(three.tree.launchId))?.state).toBe('queued');
+    await pool.reserve(three);
+    const parked = await pool.start(p3.request, p3.request.header, p3.host, options);
+    expect(parked.cold).toMatchObject({ kind: 'queued', holder: { tree: two.tree } });
+    expect(await readLaunch(local.instanceRoot, three.tree.launchId)).toBeUndefined();
+    await other.cold.advance(two.tree.launchId, { phase: 'created' }, p2.proof);
+    await other.cold.advance(two.tree.launchId, { phase: 'initialized', sourceRef: 'initialize-reply' }, p2.proof);
+    await other.cold.advance(two.tree.launchId, { phase: 'sessionReady', sourceRef: 'session-new-reply', vendorSessionId: 'original' }, p2.proof);
+    await other.cold.advance(two.tree.launchId, { phase: 'ready', sourceRef: 'cache-observed' }, p2.proof);
+    expect((await pool.start(p3.request, p3.request.header, p3.host, options)).identity?.agent).toBeDefined();
+  })), 35_000);
+
+it.each(['start failure', 'recover after restart'] as const)('authenticates an early agent exit before freeing its cold hold during %s', path =>
+  fixture((root, a, b) => withNativeTrees(root, a, b, async (local, remote, native) => {
+    const pool = new HostPool(local, generousCapacity);
+    const other = new HostPool(remote, generousCapacity);
+    const one = hostRequest(local, 'early', 'agy');
+    const two = hostRequest(remote, 'next', 'agy');
+    const p1 = native.launch(local, one.tree, true);
+    const p2 = native.launch(remote, two.tree);
+    const options = { officialRoot: root, sharedRoot: root };
+    if (path === 'start failure') {
+      await pool.reserve(one);
+      await expect(pool.start(p1.request, p1.request.header, p1.host, options)).rejects.toThrow('Proxy challenge or kernel');
+      expect((await pool.read(one.tree.launchId))?.state).toBe('reserved'); // The proxy is still alive.
+    } else {
+      expect((await pool.cold.claim(one.tree, root)).kind).toBe('start');
+      // Model a supervisor stopping before its post-start error handler ran.
+      const { startTree } = await import('../../../src/start-tree.js');
+      await expect(startTree(p1.request, p1.request.header, { ...p1.host, instanceRoot: local.instanceRoot,
+        versionRoot: local.versionRoot })).rejects.toThrow('Proxy challenge or kernel');
+      expect((await readLaunch(local.instanceRoot, one.tree.launchId))?.agent).toBeUndefined();
+      const restarted = new HostPool(local, generousCapacity);
+      const wrong = { binding: { ...p1.proof.binding, proxyHeader: { ...p1.request.header, engineLaunchId: 'wrong' } } };
+      await expect(restarted.cold.recover(one.tree.launchId, wrong)).rejects.toThrow('Reconnect binding differs');
+      expect((await restarted.cold.read(one.tree.launchId))?.phase).toBe('reserved');
+      await expect(restarted.cold.recover(one.tree.launchId, p1.proof)).rejects.toThrow('could not be confirmed');
+    }
+    const recorded = await readLaunch(local.instanceRoot, one.tree.launchId);
+    expect(recorded?.agent).toEqual((await p1.readySnapshot()).agent);
+    expect(recorded?.agent?.processGroupId).not.toBe(recorded?.proxy?.processGroupId);
+    expect((await pool.cold.read(one.tree.launchId))?.phase).toBe('exited');
+    expect(await coldHolder(local, root)).toBeUndefined();
+
+    await other.reserve(two);
+    expect((await other.start(p2.request, p2.request.header, p2.host, options)).identity?.agent).toBeDefined();
+    if (path === 'start failure') {
+      await native.stop(recorded!.proxy!);
+      const restarted = new HostPool(local, generousCapacity);
+      expect((await restarted.reserve(one)).state).toBe('released');
+    }
+  })), 35_000);
+
+it('returns an abandoned reservation across instances after a same-boot supervisor restart and keeps an unresolved tree', () =>
+  fixture(async (root, a, b, processes) => {
+    const module = fileURLToPath(new URL('../../../target/src/host-pool.js', import.meta.url));
+    const script = `
+      const { HostPool } = await import(process.argv[2]);
+      const identity = { pid: process.pid, startedAtUnixMicros: 8, processGroupId: process.pid, parentPid: 1 };
+      const local = { ...JSON.parse(process.argv[1]), processes: async () => new Map([[process.pid, identity]]) };
+      const usage = (bytes, count = 1) => ({ bytes, threads: count, processes: count, fileDescriptors: count });
+      const pool = new HostPool(local, { hostSessions: () => 2, measure: async () => ({
+        available: usage(4000, 100), idleTree: usage(400), openRound: usage(120),
+      }) });
+      for (const request of JSON.parse(process.argv[3])) {
+        if ((await pool.reserve(request)).state !== 'reserved') throw new Error('Missing test reservation');
+      }
+    `;
+    const abandoned = hostRequest(a, 'abandoned');
+    const unresolved = hostRequest(a, 'unresolved');
+    await execute(process.execPath, ['--input-type=module', '-e', script, JSON.stringify(a), module,
+      JSON.stringify([abandoned, unresolved])]);
+
+    const restarted = new HostPool(a, generousCapacity);
+    const old = await restarted.read(abandoned.tree.launchId);
+    expect(old?.supervisor?.pid).not.toBe(process.pid);
+    processes.set(old!.supervisor!.pid, { ...old!.supervisor!, startedAtUnixMicros: 123 }); // Actual old supervisor is gone.
+    // Publish between the initial inventory read and the kernel sample. The
+    // second inventory check must retain this launch without recorded PIDs.
+    const other = new HostPool({ ...b, processes: async () => {
+      await saveEntry(a.instanceRoot, { tree: unresolved.tree, execution: a.execution, controller, bootId: a.bootId,
+        controlSocket: join(root, 'unresolved.sock'), executableDigest: 'pending' }, true);
+      return processes;
+    } }, { ...generousCapacity,
+      measure: async () => ({ available: { ...room, bytes: 1040 }, idleTree: usage(400), openRound: usage(120) }),
+    });
+    const next = await other.reserve(hostRequest(b, 'next'));
+    expect(next.state).toBe('reserved'); // Room for two of the three allocations.
+    expect(await restarted.reserve(abandoned)).toMatchObject({ state: 'released', hostLaunchId: old!.hostLaunchId });
+    expect((await restarted.reserve(unresolved)).state).toBe('reserved');
   }));
