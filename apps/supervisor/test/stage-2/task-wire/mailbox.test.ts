@@ -16,7 +16,7 @@ import { expect, it, vi } from 'vitest';
 import { canonicalOwnerJSON, challengeRequest } from '../../../../../packages/command-runtime/src/owner-authorize.js';
 import { deviceInventoryRoot, inventoryKey } from '../../../src/inventory.js';
 import { hostTrees } from '../../../src/host-trees.js';
-import { proveAccountAdmission, provePlacement } from './placement.js';
+import { proveAccountAdmission, provePlacement, proveVendorRecovery } from './placement.js';
 import { dispatchControls, hostDispatch } from '../../../src/host-dispatch.js';
 import { launchMessages, reportMessages } from '../../../src/host-messages.js';
 import { hostSessions, type Host } from '../../../src/host-session.js';
@@ -38,8 +38,8 @@ vi.mock('node:child_process', async original => {
   return { ...actual, execFile: wrapped };
 });
 
-it.each(['placement','accounts','codex','agy','claude','wakeups','waiting-tool','agy-resume','agy-load','wait-exited','wait-resident','concurrent','clock-race'])('drives %s through a public H-39 mailbox and the real engine report writer', async scenario => {
-  const driver = scenario === 'waiting-tool' ? 'claude' : ['placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
+it.each(['placement','accounts','claude-account','agy-account','codex','agy','claude','wakeups','waiting-tool','agy-resume','agy-load','wait-exited','wait-resident','concurrent','clock-race'])('drives %s through a public H-39 mailbox and the real engine report writer', async scenario => {
+  const driver = scenario.endsWith('-account') ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
     : ['agy-resume','agy-load','wait-exited','wait-resident'].includes(scenario) ? 'agy' : scenario;
   const { claudeDriverVersion } = createRequire(resolve('apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
   const home = mkdtempSync(join(tmpdir(), 'rd-'));
@@ -178,7 +178,7 @@ it.each(['placement','accounts','codex','agy','claude','wakeups','waiting-tool',
       publicKey: Buffer.concat([Buffer.from([4]), Buffer.from(x!, 'base64url'), Buffer.from(y!, 'base64url')]).toString('base64') }));
     mkdirSync(cfg); mkdirSync(bin); mkdirSync(sockets, { recursive: true });
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(resolve('apps/driver-host/target/src/main.js')).href) + ');');
-    installed('vendor', resolve(scenario === 'waiting-tool' ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
+    installed('vendor', resolve(scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs' : scenario === 'waiting-tool' ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
     installed('rawdesk-tree-proxy', resolve('apps/supervisor/test/stage-2/task-wire/proxy.cjs'));
     execFileSync('/usr/bin/xcrun', ['clang', '-std=c17','packages/process-platform/native/macos/process-identity.c','-lproc','-o',join(bin,'process-identity')]);
     writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance: local, key }));
@@ -245,7 +245,7 @@ it.each(['placement','accounts','codex','agy','claude','wakeups','waiting-tool',
       const receipt = await client.command({ ...command, params: { ...params, proof } } as any).catch(failure => { throw Error(method + ' ' + JSON.stringify(failure)); });
       expect(receipt).toMatchObject({ status: 'applied' });
     };
-    if (scenario === 'placement' || scenario === 'accounts') {
+    if (scenario === 'placement' || scenario === 'accounts' || scenario.endsWith('-account')) {
       const roleCall = async (secret: string, method: string, target: typeof company, params: object, expectedVersion?: number) => {
         const commandId = randomUUID();
         return client.command({ protocolMajor: 1, commandId, method: 'session.command', target, params: { secret, command:
@@ -255,7 +255,8 @@ it.each(['placement','accounts','codex','agy','claude','wakeups','waiting-tool',
         commandId: randomUUID(), method, target, params } as any);
       const f = { company, scope, workspace, root, db, hosts, local, cmd, query, roleCall, authorise, accountRef };
       if (scenario === 'placement') await provePlacement(f);
-      else await proveAccountAdmission(f);
+      else if (scenario === 'accounts') await proveAccountAdmission(f, host => releaseTree({ ...host.seat, tree: host.tree }));
+      else await proveVendorRecovery(f, driver, host => releaseTree({ ...host.seat, tree: host.tree }));
       expect(errors).toEqual([]);
       return;
     }

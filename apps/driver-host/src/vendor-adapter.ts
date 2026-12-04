@@ -1,5 +1,5 @@
-import { codexStatus } from './account-probe.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { codexAccountStatus } from './account-probe.js';
+import { randomUUID } from 'node:crypto';
 import type { HostSession, TerminalFailure } from '@rawdesk/contracts/driver';
 import type { AuthenticatedRoundLink, ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
@@ -110,13 +110,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
     async accountStatus() {
       if (!codex) return;
       const identity = await io.request('account/read', { refreshToken: false });
-      const state = { accountRef: p.accountRef, observedAtMs: identity.evidence.observedAtMs, sourceRef: identity.evidence.sourceRef };
-      if (identity.result.account === null && identity.result.requiresOpenaiAuth === true)
-        return { state: { ...state, state: 'loginRequired' } };
-      const account = fields(identity.result.account);
-      if (account.type !== 'chatgpt' || typeof account.email !== 'string' || !account.email) return;
-      const snapshot = await codex.readRateLimits(false);
-      return codexStatus(snapshot, createHash('sha256').update(account.email).digest('hex'), identity.evidence.sourceRef);
+      return codexAccountStatus(p.accountRef, identity, () => codex!.readRateLimits(false));
     },
     async initialize() {
       if (agy) {

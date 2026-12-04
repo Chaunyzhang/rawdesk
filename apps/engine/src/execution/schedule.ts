@@ -29,7 +29,6 @@ export function mailSchedule(deps: {
 }) {
   const { db, state, options, company, liveControls, wake, commit, now = Date.now } = deps;
   const active = () => state.active && !state.closing && !state.relinquished;
-  const waits = waitServices(db, now);
   const report = (error: unknown, source?: string) => {
     if (active()) console.error('Wake scheduler', source ?? company.companyId, error);
   };
@@ -90,6 +89,7 @@ export function mailSchedule(deps: {
         if (active()) change('wakeups.scan', tx => {
           const id = randomUUID();
           scanSchedules(db, tx, time, since, id);
+          const waits = waitServices(db, () => time);
           for (const row of pendingWaits.all()) recheckWait(tx, waits, String(row.id), id);
           finishWaitRounds(db, tx);
         });

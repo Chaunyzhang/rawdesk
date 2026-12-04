@@ -1,36 +1,56 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { userInfo, tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import type { AccountState } from '@rawdesk/contracts/driver';
-import { windowReadings, type AccountSnapshot } from '@rawdesk/driver-codex/events';
+import { quotaArguments, quotaWindows } from '@rawdesk/driver-agy/events';
+import { codexLaunchArgs } from '@rawdesk/driver-codex/capabilities';
+import { accountSnapshot, windowReadings, type AccountSnapshot } from '@rawdesk/driver-codex/events';
+
+type Config = { executable: string; configDir: string; accountRef: string };
+const run = promisify(execFile);
+const subject = (email: string) => createHash('sha256').update(email).digest('hex');
+function userEnv(): NodeJS.ProcessEnv {
+  const { homedir, username } = userInfo();
+  return { HOME: homedir, USER: username, LOGNAME: username, TMPDIR: tmpdir(), PATH: process.env.PATH };
+}
 
 export function codexBalance(snapshot: AccountSnapshot) {
-  // Several limit IDs may repeat the same account-wide balance.
-  const balances = new Set(Object.values(snapshot.buckets).flatMap(b =>
-    b.credits && !b.credits.unlimited && b.credits.balance !== null ? [b.credits.balance] : []));
-  if (balances.size !== 1) return;
-  const [balance] = balances;
-  if (!balance || !/^\d+(?:\.\d{1,6})?$/.test(balance)) return;
-  const [whole, fraction = ''] = balance.split('.');
-  const micros = BigInt(whole!) * 1000000n + BigInt(fraction.padEnd(6, '0'));
-  if (micros > BigInt(Number.MAX_SAFE_INTEGER)) return;
+  const balances = new Set<bigint>();
+  for (const { credits } of Object.values(snapshot.buckets)) {
+    if (!credits) continue;
+    if (credits.unlimited || credits.balance == null || !/^\d+(?:\.\d{1,6})?$/.test(credits.balance)) return;
+    const [whole, fraction = ''] = credits.balance.split('.');
+    balances.add(BigInt(whole!) * 1000000n + BigInt(fraction.padEnd(6, '0')));
+  }
+  const [micros] = balances;
+  if (balances.size !== 1 || micros === undefined || micros > BigInt(Number.MAX_SAFE_INTEGER)) return;
   return { currency: 'CREDIT', balanceMicros: Number(micros), basis: { kind: 'reported' as const,
     observedAtMs: snapshot.observedAtMs, sourceRef: snapshot.sourceRef } };
 }
 
-export function codexStatus(snapshot: AccountSnapshot, subjectId: string, identitySource: string) {
-  const { accountRef, sourceRef, observedAtMs, ordinaryUsageAllowed } = snapshot;
-  const state: AccountState = { accountRef, sourceRef, observedAtMs, state: ordinaryUsageAllowed === true ? 'available' :
+type IdentityReply = { result: Record<string, unknown>; evidence: { observedAtMs: number; sourceRef: string } };
+export async function codexAccountStatus(accountRef: string, identity: IdentityReply, limits: () => Promise<AccountSnapshot>) {
+  const { observedAtMs: identityTime, sourceRef: identitySource } = identity.evidence;
+  const state = { accountRef, observedAtMs: identityTime, sourceRef: identitySource };
+  if (identity.result.account === null && identity.result.requiresOpenaiAuth === true) return { state: { ...state, state: 'loginRequired' } };
+  const account = identity.result.account as { type?: string; email?: string } | undefined;
+  if (account?.type !== 'chatgpt' || !account.email) return;
+  const snapshot = await limits();
+  const { ordinaryUsageAllowed, sourceRef, observedAtMs } = snapshot;
+  const reading: AccountState = { accountRef, sourceRef, observedAtMs, state: ordinaryUsageAllowed === true ? 'available' :
     ordinaryUsageAllowed === false ? 'exhausted' : 'unknown', windows: windowReadings(snapshot) };
-  const credits = codexBalance(snapshot);
-  return { state, subjectId, identitySource, ordinaryUsageAllowed, ...(credits && { credits }) };
+  return { state: reading, subjectId: subject(account.email), identitySource: state.sourceRef, authenticated: true,
+    ordinaryUsageAllowed, credits: codexBalance(snapshot) };
 }
 
-export async function claudeAccountStatus(config: { executable: string; configDir: string; accountRef: string }, cwd: string) {
-  const env: NodeJS.ProcessEnv = { CLAUDE_CONFIG_DIR: config.configDir };
-  for (const key of ['PATH','HOME','USER','LOGNAME','TMPDIR']) if (process.env[key]) env[key] = process.env[key];
+export async function claudeAccountStatus(config: Config, cwd: string) {
+  const env = userEnv();
+  if (resolve(config.configDir) !== resolve(env.HOME!, '.claude')) env.CLAUDE_CONFIG_DIR = config.configDir;
   let stdout: string;
-  try { ({ stdout } = await promisify(execFile)(config.executable, ['auth', 'status', '--json'], { cwd, env, timeout: 5000 })); }
+  try { ({ stdout } = await run(config.executable, ['auth', 'status', '--json'], { cwd, env, timeout: 5000 })); }
   catch (error) {
     const result = error as { code?: number; stdout?: string };
     if (result.code !== 1 || !result.stdout) return;
@@ -41,6 +61,64 @@ export async function claudeAccountStatus(config: { executable: string; configDi
   const state = { accountRef: config.accountRef, observedAtMs, sourceRef };
   if (status.loggedIn === false) return { state: { ...state, state: 'loginRequired' } };
   if (status.loggedIn !== true || typeof status.email !== 'string' || !status.email) return;
-  return { state: { ...state, state: 'unknown' }, authenticated: true, identitySource: sourceRef,
-    subjectId: createHash('sha256').update(status.email).digest('hex') };
+  return { state: { ...state, state: 'unknown' }, authenticated: true, identitySource: sourceRef, subjectId: subject(status.email) };
+}
+
+export async function agyAccountStatus(config: Config, cwd: string, version: string) {
+  const args = quotaArguments(version);
+  const { stdout } = await run(config.executable, [...args, '--app-data-dir', config.configDir], { cwd, env: userEnv(), timeout: 5000 });
+  const observedAtMs = Date.now(), sourceRef = 'agy/usage/' + randomUUID();
+  const windows = quotaWindows(JSON.parse(stdout), config.accountRef, observedAtMs, sourceRef);
+  if (!windows.length) return;
+  const groups = new Set(windows.map(w => w.modelGroup));
+  const exhausted = new Set(windows.filter(w => w.remainingFraction === 0).map(w => w.modelGroup));
+  return { boundUsage: true, authenticated: true, state: { accountRef: config.accountRef, observedAtMs, sourceRef,
+    state: exhausted.size === groups.size ? 'exhausted' : exhausted.size ? 'unknown' : 'available', windows: windows.map(w => w.reading) } };
+}
+
+// This process has no thread or tool session. Only initialization and the two account reads are sent.
+async function coldCodex(config: Config, cwd: string) {
+  const args = await codexLaunchArgs(config.configDir, []);
+  const child = spawn(config.executable, args, { cwd, env: { ...userEnv(), CODEX_HOME: config.configDir }, stdio: ['pipe','pipe','ignore'] });
+  const lines = createInterface({ input: child.stdout });
+  const iter = lines[Symbol.asyncIterator]();
+  child.on('error', () => lines.close());
+  child.stdin.on('error', () => lines.close());
+  const timer = setTimeout(() => child.kill('SIGKILL'), 5000).unref();
+  const send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
+  async function request(method: string, params: object) {
+    const id = randomUUID();
+    send({ id, method, params });
+    for (;;) {
+      const line = await iter.next();
+      if (line.done) throw Error('Official account endpoint closed');
+      const frame = JSON.parse(line.value);
+      if (frame.id !== id) continue;
+      if (!frame.result || frame.error) throw Error('Official account query unavailable');
+      return { result: frame.result, evidence: { observedAtMs: Date.now(), sourceRef: 'codex/' + method + '/' + id } };
+    }
+  }
+  try {
+    await request('initialize', { clientInfo: { name: 'rawdesk', version: '1' }, capabilities: { experimentalApi: true } });
+    send({ method: 'initialized' });
+    const identity = await request('account/read', { refreshToken: false });
+    return await codexAccountStatus(config.accountRef, identity, async () => {
+      const { result, evidence } = await request('account/rateLimits/read', {});
+      return accountSnapshot(config.accountRef, 'account/rateLimits/read', result, evidence);
+    });
+  } finally { clearTimeout(timer); lines.close(); child.stdin.destroy(); child.kill('SIGKILL'); }
+}
+
+export async function queryInstalledAccount(input: string) {
+  const cfg = JSON.parse(input);
+  const cwd = process.cwd();
+  let sample;
+  if (cfg.driverId === 'claude') sample = await claudeAccountStatus(cfg, cwd);
+  else if (cfg.driverId === 'codex') sample = await coldCodex(cfg, cwd);
+  else if (cfg.driverId === 'agy') {
+    const { stdout } = await run(cfg.executable, ['--version'], { cwd, env: userEnv(), timeout: 3000 });
+    const version = /\b(\d+\.\d+\.\d+)\b/.exec(stdout)?.[1];
+    if (version) sample = await agyAccountStatus(cfg, cwd, version);
+  }
+  process.stdout.write(JSON.stringify(sample ?? null));
 }

@@ -45,6 +45,9 @@ export async function provePlacement(f: Fixture) {
   const manage = (method: string, params: object, version?: number) => f.roleCall(token(parent), method, pm, params, version);
   const accounts = { claude: await register('claude'), codex: await register('codex'), agy: await register('agy') };
   expect(await manage('occupancy.start', { occupancyGeneration: 0, selection: select(accounts.claude) })).toMatchObject({ result: { occupancyGeneration: 1 } });
+  const placement = (target: RoleAddress) => f.query('occupancy.status', target, {});
+  expect(await placement(pm)).toMatchObject({ occupancyGeneration: 1 });
+  expect(await placement(pm)).not.toHaveProperty('attempt');
   async function offer(id: string) {
     const receipt = await f.roleCall(token(parent), 'assignments.dispatch', parent,
       { ...f.scope, workspace: f.workspace, offeredTo: pm, conversationId: id, messageId: id, body: id });
@@ -59,8 +62,11 @@ export async function provePlacement(f: Fixture) {
   expect(await f.roleCall(oldToken, 'assignments.claim', pm, { assignmentId: first }, 1)).toMatchObject({ status: 'applied' });
   expect(await f.roleCall(oldToken, 'assignments.putTodo', pm, { assignmentId: first, todoId: 'next',
     title: 'Design review', status: 'open', acceptance: 'retain-source-marker', nextStep: 'verify' }, 0)).toMatchObject({ status: 'applied' });
+  const unsupported = manage('occupancy.replace', { occupancyGeneration: 1, mode: 'carry', selection: { accountRef: accounts.codex, model: null } });
+  await expect(unsupported).rejects.toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
   expect(await manage('occupancy.replace', { occupancyGeneration: 1, mode: 'carry', selection: select(accounts.codex) }))
     .toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
+  expect(await placement(pm)).toMatchObject({ occupancyGeneration: 2 });
   await expect(f.roleCall(oldToken, 'assignments.claim', pm, { assignmentId: first }, 2)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
   await mail(pm, 'after-carry');
   await done(pm, 'after-carry');
@@ -92,7 +98,7 @@ export async function provePlacement(f: Fixture) {
   const received = JSON.stringify(lines('session-settings').at(-1).params);
   expect(received).toContain('memory.graph');
   expect(received).not.toContain('retain-source-marker');
-  const manager = row('occupancy.current', parent.roleId);
+  const manager = await placement(parent);
   const formerManager = token(parent);
   expect(await f.cmd('occupancy.reset', parent, { occupancyGeneration: manager.occupancyGeneration })).toMatchObject({ status: 'applied' });
   const v = await deliver(second, 'second-delivery');
@@ -106,16 +112,39 @@ export async function provePlacement(f: Fixture) {
   expect(row('occupancy.current', pm.roleId)).not.toHaveProperty('sessionId');
 }
 
-export async function proveAccountAdmission(f: Fixture) {
+export async function proveAccountAdmission(f: Fixture, release: (host: Host) => Promise<void>) {
   const { role, register, select, bind, mail, done, row } = publicFixture(f);
   const a = role('pm'), b = role('ceo'), other = await register('codex');
   const status = (target: RoleAddress) => f.query('occupancy.recoveryStatus', target, {});
   const dir = join(f.root, 'account');
-  const sample = { ordinaryUsageAllowed: false, rateLimits: { credits: { hasCredits: true, unlimited: false, balance: '2' } } };
+  const registration = { driverId: 'codex', authMode: 'subscription', execution: f.local, configRef: 'official' };
+  const registerAgain = async () => {
+    expect((await f.cmd('occupancy.registerAccount', f.company, registration)).result)
+      .toEqual({ accountRef: f.accountRef, version: 1, registration });
+  };
+  await expect(status({ ...a, instanceId: 'wrong-instance' })).rejects.toMatchObject({ error: { code: 'INSTANCE_MISMATCH' } });
+  await expect(status(role('missing'))).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
+  const credit = (balance: string) => ({ credits: { hasCredits: true, unlimited: false, balance } });
+  const sample = { ordinaryUsageAllowed: false, rateLimits: credit('2'), rateLimitsByLimitId: { second: credit('2.00') } };
+  writeFileSync(join(dir, 'hold-identity'), '');
+  writeFileSync(join(dir, 'hold-rates'), '');
   writeFileSync(join(dir, 'fixture-status'), JSON.stringify(sample));
   await bind(a, f.accountRef); await bind(b, other);
   await mail(a, 'ordinary'); await mail(b, 'independent');
-  await done(a, 'ordinary'); await done(b, 'independent');
+  const failed = await done(a, 'ordinary');
+  await until(async () => expect((await status(a)).account).toMatchObject({ state: 'exhausted', sourceRef: failed.terminalSourceId }));
+  expect(row('execution.accountAnchor', f.accountRef)).toBeNull();
+  unlinkSync(join(dir, 'hold-identity'));
+  // A newer notification reaches the company while the original balance read is still in flight.
+  await until(() => expect(f.db.prepare(`SELECT 1 FROM current_rows WHERE domain='execution.report'
+    AND value_json->>'$.fact.kind'='driver.accountState' AND value_json->>'$.fact.target.round.attemptId'=?`)
+    .get(failed.binding.round.attemptId)).toBeDefined());
+  unlinkSync(join(dir, 'hold-rates'));
+  await until(() => expect(row('occupancy.accountStatus', f.accountRef).credits?.balanceMicros).toBe(2000000));
+  expect(row('execution.accountAnchor', f.accountRef)?.sourceRef).toBeTruthy();
+  await registerAgain();
+  const before = (await status(a)).session;
+  await done(b, 'independent');
   await until(async () => expect((await status(a)).account.state).toBe('exhausted'));
   expect((await status(b)).account.accountRef).toBe(other);
   await mail(a, 'credit-mail');
@@ -124,6 +153,9 @@ export async function proveAccountAdmission(f: Fixture) {
   const limit = { scope: { kind: 'accountCredits', scopeId: f.accountRef, currency: 'CREDIT' }, limit: 1000000, creditsEnabled: true };
   await f.authorise('budget.setLimit', 'budget.limit:accountCredits:' + f.accountRef, { limit }, 0);
   const credited = await done(a, 'credit-mail');
+  const after = (await status(a)).session;
+  expect(after.vendorSessionId).toBe(before.vendorSessionId);
+  expect(credited.binding.accountConfigVersion).toBe('1');
   const ledger = await f.query('budget.read', f.company, { ...f.scope, accountRef: f.accountRef, includeAccountLimits: true });
   expect(ledger.accountCredits).toMatchObject({ creditsEnabled: true, limit: 1000000 });
   const reservation = row('budget.reservation', row('budget.consumption', 'round/' + credited.binding.round.attemptId).intentId);
@@ -139,7 +171,8 @@ export async function proveAccountAdmission(f: Fixture) {
   const businessBudget = (amount: number, version: number) => f.authorise('budget.setLimit', 'budget.limit:business:business',
     { limit: { scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, limit: amount } }, version);
   await businessBudget(0, 0);
-  unlinkSync(join(dir, 'fixture-login')); unlinkSync(join(dir, 'fixture-status'));
+  unlinkSync(join(dir, 'fixture-login'));
+  writeFileSync(join(dir, 'fixture-status'), JSON.stringify({ rateLimits: {} }));
   expect(await f.cmd('occupancy.resume', a, {}, 0)).toMatchObject({ status: 'applied' });
   await until(async () => expect(await status(a)).toMatchObject({ state: 'rechecking',
     account: { state: 'available' }, pendingWakeId: 'after-login' }));
@@ -157,20 +190,37 @@ export async function proveAccountAdmission(f: Fixture) {
   await mail(a, 'after-quota');
   await until(async () => expect((await status(a)).pendingWakeId).toBe('after-quota'));
   expect(row('execution.mailInput', JSON.stringify(['after-quota', a.roleId]))?.attemptId).toBeFalsy();
+  const deadSession = (await status(a)).session;
+  const oldHost = [...f.hosts.values()].find(host => host.seat.role.roleId === a.roleId)!;
+  await release(oldHost);
   unlinkSync(join(dir, 'fixture-status'));
   expect(await f.cmd('occupancy.resume', a, {}, 1)).toMatchObject({ status: 'applied' });
   const normal = await done(a, 'after-quota');
+  expect((await status(a)).session).toMatchObject({ vendorSessionId: deadSession.vendorSessionId,
+    vendorConnectionGeneration: deadSession.vendorConnectionGeneration + 1 });
+  const frames = publicFixture(f).lines('account/codex-protocol');
+  const coldRead = frames.find(r => r.method === 'account/read' && !r.attached);
+  expect(coldRead).toBeDefined();
+  expect(frames.filter(r => r.pid === coldRead.pid).map(r => r.method)).toEqual(['initialize','initialized','account/read','account/rateLimits/read']);
   expect(row('execution.accountRecovery', normal.binding.round.attemptId)).toMatchObject({ accountRef: f.accountRef });
   const hold = row('budget.consumption', 'round/' + normal.binding.round.attemptId);
   expect(row('budget.reservation', hold.intentId)).not.toHaveProperty('creditsHold');
+  const activeSession = (await status(a)).session;
+  const activeToken = publicFixture(f).token(a);
+  await mail(a, 'same-binding');
+  await until(() => expect(existsSync(join(dir, 'in-turn'))).toBe(true));
+  await registerAgain();
+  expect(publicFixture(f).token(a)).toBe(activeToken);
+  unlinkSync(join(dir, 'in-turn'));
+  expect((await done(a, 'same-binding')).binding).toMatchObject({ accountConfigVersion: '1', round: { sessionId: activeSession.round.sessionId } });
+  expect((await status(a)).session.vendorSessionId).toBe(activeSession.vendorSessionId);
+  expect(publicFixture(f).token(a)).toBe(activeToken);
+  expect(row('occupancy.accountStatus', f.accountRef)).not.toHaveProperty('credits');
   const switched = await f.cmd('occupancy.bindAccount', a, { scope: f.scope, mode: 'clear', occupancyGeneration: 1,
     selection: select(other) }, 1);
   expect(switched).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
   const id = randomUUID(); await mail(a, id);
   expect((await done(a, id)).binding.accountRef).toBe(other);
-  const evidence = await f.cmd('occupancy.registerAccount', f.company, { driverId: 'codex', authMode: 'subscription',
-    execution: f.local, configRef: 'official' });
-  expect(evidence.result).toMatchObject({ accountRef: f.accountRef, registration: { identityEvidenceRef: expect.any(String) } });
   const api = (await f.cmd('occupancy.registerAccount', f.company, { driverId: 'codex', authMode: 'apiKey',
     execution: f.local, configRef: 'codex-api' })).result.accountRef;
   const switchedToKey = await f.cmd('occupancy.bindAccount', a, { scope: f.scope, mode: 'clear', occupancyGeneration: 2,
@@ -181,4 +231,59 @@ export async function proveAccountAdmission(f: Fixture) {
   expect(apiRound.binding.accountRef).toBe(api);
   const cost = row('budget.consumption', 'round/' + apiRound.binding.round.attemptId);
   expect(row('budget.reservation', cost.intentId)).toMatchObject({ accountMoney: true, reservedMicros: 17, currency: 'USD' });
+}
+
+
+export async function proveVendorRecovery(f: Fixture, driver: string, release: (host: Host) => Promise<void>) {
+  const { role, bind, mail, done, row, lines } = publicFixture(f);
+  const target = role('pm'), dir = join(f.root, 'account');
+  const status = () => f.query('occupancy.recoveryStatus', target, {});
+  const set = (key: string, contents: string) => writeFileSync(join(dir, key), contents);
+  const agy = driver === 'agy';
+  if (agy) set('usage.json', readFileSync('fixtures/provider-streams/agy/quota.json', 'utf8'));
+  await bind(target, f.accountRef);
+  await mail(target, 'initial'); await done(target, 'initial');
+  await until(async () => {
+    if (agy) expect((await status()).account.windows?.length).toBeGreaterThan(0);
+    else expect(row('execution.accountAnchor', f.accountRef)?.sourceRef).toBeTruthy();
+  });
+  const first = (await status()).session;
+  let version = 0;
+  for (const mode of agy ? ['login','exhausted'] : ['cooldown','login','exhausted','timed']) {
+    if (!agy) set('mode', mode);
+    if (mode === 'login') set('logged-out', '');
+    const stopped = driver + '-' + mode, next = 'after-' + stopped;
+    await mail(target, stopped); await done(target, stopped);
+    const state = mode === 'login' ? 'loginRequired' : mode === 'timed' ? 'cooldown' : mode;
+    await until(async () => expect((await status()).account.state).toBe(state));
+    const original = (await status()).session;
+    if (!agy && mode === 'cooldown') {
+      const [one, two] = lines('account/prompts');
+      expect(two).toMatchObject({ pid: one.pid, session: one.session, init: false });
+      expect(original.vendorSessionId).toBe(first.vendorSessionId);
+      expect((await status()).account.retryAtMs).toBeUndefined();
+    }
+    const cold = agy && mode === 'exhausted';
+    if (cold) {
+      const host = [...f.hosts.values()].find(h => h.seat.role.roleId === target.roleId)!;
+      await release(host);
+    }
+    if (mode === 'login') unlinkSync(join(dir, 'logged-out'));
+    if (!agy) set('mode', 'ok');
+    await mail(target, next);
+    if (mode !== 'timed') expect(await f.cmd('occupancy.resume', target, {}, version++)).toMatchObject({ status: 'applied' });
+    const resumed = await done(target, next);
+    expect(row('execution.accountRecovery', resumed.binding.round.attemptId)).toMatchObject({ accountRef: f.accountRef });
+    const current = await status();
+    expect(current.session.vendorSessionId).toBe(original.vendorSessionId);
+    expect(current.account.state).toBe('available');
+    if (cold) expect(current.session.vendorConnectionGeneration).toBe(original.vendorConnectionGeneration + 1);
+  }
+  if (agy) {
+    expect(lines('vendor-inputs')).toHaveLength(5);
+    expect(lines('agy-usage').every(p => p.dir === dir)).toBe(true);
+  } else {
+    expect(lines('account/prompts')).toHaveLength(9);
+    expect(lines('account/probes').every(p => p.identityEnv)).toBe(true);
+  }
 }

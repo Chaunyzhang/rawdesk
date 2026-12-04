@@ -13,7 +13,7 @@ import { grantRef } from '@rawdesk/privacy/grant';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, missingAccountNotice, resolveAccountConfig, type LaunchProfile } from './account-config.js';
-import { accountRecheckRef } from './account-recovery.js';
+import { accountRecheckRef, ownerRequestedRecheck } from './account-recovery.js';
 import { safeWakeBoundary } from './wait-boundary.js';
 import { prepareRoleSession, settingsFor } from './role-input.js';
 import { executionConfig, budgetFor } from './round-config.js';
@@ -114,7 +114,8 @@ export function prepareRound(deps: {
         // Another role may restore this account first, or budget may still hold this wake.
         // Keep the original session check attached to this seat until its own admission commits.
         if (!pending) put(tx, ref, { pending: true });
-        if (status?.state !== 'cooldown' || typeof status.retryAtMs !== 'number' || Date.now() >= status.retryAtMs) deps.recheck?.(request, budget);
+        if (status?.state !== 'cooldown' || typeof status.retryAtMs !== 'number' || Date.now() >= status.retryAtMs ||
+            ownerRequestedRecheck(tx, role, { accountRef: config.accountRef, sourceRef: String(status.sourceRef) })) deps.recheck?.(request, budget);
         return;
       }
     }

@@ -122,7 +122,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
     ...companyMutations(db, mail, caller => !!control.forCaller(caller)) }));
   mutations.set('occupancy.interrupt', interruptHandler);
   const liveControls = new Map<string, LiveControl>();
-  const probes = companyAccountProbes(options, company, db, commit, state);
+  const probes = companyAccountProbes(options, company, db, commit, state, committed);
   const placement = companyPlacement({ db, options, writer, commit, committed, idle, liveControls, closeWorker: assignments['occupancy.close'],
     toolDescriptions: () => JSON.stringify(tools.tools), schedule: () => schedule() });
   const { schedule, recover, close } = mailSchedule({ options, company, db, state, commit, committed, liveControls,

@@ -5,7 +5,7 @@ import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import { sameInstance } from '@rawdesk/command-runtime/session-caller';
 import { canonicalJson } from '@rawdesk/contracts/base';
-import { readRegisteredAccount, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
+import { type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
 import type { LiveControl } from './round-control.js';
 import type { IdleRound } from './prepare-round.js';
@@ -23,7 +23,6 @@ export function companyPlacement({ db, writer, commit, options, closeWorker, com
   const release = supervisorPlacementRelease(options);
   const placement = placementExecution(db, writer, commit, {
     closeWorker,
-    observedIdentity: (tx, account) => readRegisteredAccount(tx, account.accountRef)?.suspectedIdentitySourceRef ? undefined : tx.readRow({ domain: 'execution.accountAnchor', id: account.accountRef })?.value as AccountIdentityEvidence | undefined,
     identityEvidence: (tx, id) => tx.readRow({ domain: 'execution.accountIdentityEvidence', id })?.value as AccountIdentityEvidence | undefined,
     legacySelection: (tx, role, scope) => legacyAccountSelection(tx, role, scope, readLegacyExecutionConfig(root)),
     resolveTarget(_tx, { account, selection, deviceId }) {
@@ -33,7 +32,7 @@ export function companyPlacement({ db, writer, commit, options, closeWorker, com
       if (!profile || selection.accountRef !== profile.accountRef) return;
       const { accountRef, accountConfigVersion, model, driverVersion, contextCapacity } = profile;
       const driverId = account?.registration.driverId ?? 'claude';
-      const capacity = contextCapacity?.model === model && [contextCapacity.contextTokens, contextCapacity.outputReserveTokens,
+      const capacity = !('officialDefaultModel' in profile && profile.officialDefaultModel) && contextCapacity?.model === model && [contextCapacity.contextTokens, contextCapacity.outputReserveTokens,
         contextCapacity.estimateMarginTokens].every(n => Number.isSafeInteger(n) && n >= 0) ? contextCapacity : undefined;
       const configurationDigest = createHash('sha256').update(canonicalJson([accountRef, accountConfigVersion, driverId, driverVersion, model, capacity ?? null])).digest('hex');
       return { accountRef, accountConfigVersion, driverId, driverVersion, model, execution: options.instance,

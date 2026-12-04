@@ -2,7 +2,9 @@ import { MessageChannel, type MessagePort } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { ApprovalError } from '@rawdesk/approvals/decision';
-import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
+import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
+import { hasRole } from '@rawdesk/organization/workers';
+import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import { publicAccountRecovery } from '../execution/account-recovery.js';
 import { workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { readApprovalCard } from '@rawdesk/command-runtime/managed-action';
@@ -211,12 +213,24 @@ export function serveFinalReader(options: CompanyDatabase) {
     try {
       switch (query.kind) {
         case 'recovery': {
-          const result = publicAccountRecovery(db, { ...tx, commitSequence: watermark(db), findReceipt: () => undefined }, query.request);
-          const viewer = conversationViewer(company, query.caller, query.trustedOwner);
-          const visible = (sourceId: string) => canReadEvidence(db, viewer, { holder: company, sourceId });
-          if (result.pendingWakeId && !visible(result.pendingWakeId)) delete result.pendingWakeId;
-          result.blockers = result.blockers.filter(resource => visible(resource.sourceRef) && visible(resource.requestId));
-          return result;
+          const { request, caller } = query;
+          try {
+            const role = request.target;
+            const code = checkHarnessCaller(request, caller);
+            if (code) throw localFailure(code, request.commandId);
+            if (!isDeepStrictEqual(role, { ...company, roleId: role.roleId })) throw localFailure('INSTANCE_MISMATCH', request.commandId);
+            if (!hasRole(tx, role)) throw localFailure('NOT_FOUND', request.commandId);
+            const result = publicAccountRecovery(db, { ...tx, commitSequence: watermark(db), findReceipt: () => undefined }, request);
+            const reader = openRoleActivityRead(db, { company, roleId: role.roleId }, conversationViewer(company, caller, query.trustedOwner));
+            if (result.pendingWakeId && !reader.canReadId(result.pendingWakeId)) delete result.pendingWakeId;
+            result.blockers = result.blockers.filter(resource => {
+              const id = resource.target.round.attemptId;
+              const child = resource.subagentId && row<{ startSourceRef?: string }>('occupancy.subagent', resource.subagentId);
+              return (!child || !child.startSourceRef || reader.canReadSourceRef(id, child.startSourceRef)) &&
+                reader.canReadSourceRef(id, resource.sourceRef) && reader.canReadRequest(id, resource.requestId);
+            });
+            return result;
+          } catch (reason) { throw failure(reason, request.commandId); }
         }
         case 'public':
           try { return readCompanyView(db, tx, query); } catch (reason) { throw failure(reason, query.request.commandId); }

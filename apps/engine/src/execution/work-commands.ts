@@ -15,6 +15,7 @@ import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { failure, holder, type deliveryStore } from './broker.js';
 import type { LiveControl } from './round-control.js';
+import { resumeAccountCommand } from './account-recovery.js';
 import { put } from './wake.js';
 
 export function workCommands(deps: {
@@ -120,7 +121,10 @@ export function workCommands(deps: {
     return receipt;
   }
   const handlers = new Map<string, (command: WireCommandEnvelope, caller: AuthenticatedCaller) => Promise<Receipt>>();
-  for (const [method, handler] of mutations) handlers.set(method, (command, caller) => perform(handler, command, caller));
+  for (const [method, handler] of mutations) {
+    const run = method === 'occupancy.resume' ? resumeAccountCommand(handler) : handler;
+    handlers.set(method, (command, caller) => perform(run, command, caller));
+  }
   for (const method of externalMethods) handlers.set(method, performExternal);
   return { handlers, pending: effects };
 }

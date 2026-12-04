@@ -1,11 +1,20 @@
 const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
-const { appendFileSync } = require('node:fs');
+const { appendFileSync, existsSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 let thread = randomUUID();
 const codex = process.argv[2] === 'app-server';
 const send = frame => process.stdout.write(JSON.stringify(codex ? frame : { jsonrpc: '2.0', ...frame }) + '\n');
 const log = (name, value) => appendFileSync(join(process.cwd(), name), JSON.stringify(value) + '\n');
+if (process.argv[2] === 'usage') {
+  const dir = process.argv.at(-1);
+  if (process.argv.slice(2, -1).join(' ') !== 'usage --json --app-data-dir') throw Error('Expected zero-turn usage');
+  log('agy-usage', { dir });
+  if (existsSync(join(dir, 'logged-out'))) process.exit(1);
+  process.stdout.write(readFileSync(join(dir, 'usage.json')));
+  return;
+}
+if (process.argv[2] === '--version') { process.stdout.write('agy 1.5.22'); return; }
 let interrupt, steer, permission;
 function callbacks(turnId, finish) {
   const ask = id => {
@@ -25,15 +34,31 @@ createInterface({ input: process.stdin }).on('line', line => {
   const { id, method, params, result } = JSON.parse(line);
   if (!method && permission) return permission(id, result);
   const response = result => send({ id, result });
-  if (method === 'initialize') return response(codex ? { userAgent: 'fixture' } : { protocolVersion: 1, agentInfo: { version: 'fake-agy' },
+  if (codex && method) appendFileSync(join(process.env.CODEX_HOME, 'codex-protocol'),
+    JSON.stringify({ pid: process.pid, method, attached: !!process.env.RAWDESK_ROLE }) + '\n');
+  if (method === 'initialize') return response(codex ? { userAgent: 'fixture' } : { protocolVersion: 1, agentInfo: { version: existsSync(join(process.argv.at(-1), 'usage.json')) ? '1.5.22' : 'fake-agy' },
     agentCapabilities: { ...(require('node:fs').existsSync('load-only') ? { loadSession: true } : { sessionCapabilities: { resume: {} } }), _meta: { antigravity: { systemPrompt: { append: true } } } } });
   if (method === 'account/read') {
     const file = join(process.env.CODEX_HOME, 'fixture-login');
-    return response({ requiresOpenaiAuth: true, account: require('node:fs').existsSync(file) ? null :
+    const reply = () => response({ requiresOpenaiAuth: true, account: require('node:fs').existsSync(file) ? null :
       { type: 'chatgpt', email: process.env.CODEX_HOME + '@fixture' } });
+    const gate = join(process.env.CODEX_HOME, 'hold-identity');
+    if (!existsSync(gate)) return reply();
+    const timer = setInterval(() => { if (!existsSync(gate)) { clearInterval(timer); reply(); } }, 10);
+    return;
   }
   if (method === 'account/rateLimits/read') {
     const file = join(process.env.CODEX_HOME, 'fixture-status');
+    const gate = join(process.env.CODEX_HOME, 'hold-rates');
+    if (existsSync(gate)) {
+      send({ method: 'account/rateLimits/updated', params: { rateLimits: {} } });
+      const timer = setInterval(() => {
+        if (existsSync(gate)) return;
+        clearInterval(timer);
+        response({ ordinaryUsageAllowed: false, rateLimits: { credits: { hasCredits: true, unlimited: false, balance: '1' } } });
+      }, 10);
+      return;
+    }
     return response(require('node:fs').existsSync(file) ? JSON.parse(require('node:fs').readFileSync(file)) :
       { ordinaryUsageAllowed: true, rateLimits: {} });
   }
@@ -75,12 +100,18 @@ createInterface({ input: process.stdin }).on('line', line => {
     if (body.inputs[0].prompt === 'one loop') {
       const fs = require('node:fs');
       const timer = setInterval(() => { if (fs.existsSync(join(process.cwd(), 'finish-loop'))) { clearInterval(timer); finish('completed'); } }, 10);
+    } else if (body.inputs[0].body === 'same-binding') {
+      const gate = join(process.env.CODEX_HOME, 'in-turn');
+      require('node:fs').writeFileSync(gate, '');
+      const timer = setInterval(() => { if (!existsSync(gate)) { clearInterval(timer); finish('completed'); } }, 10);
     } else if (body.inputs[0].body === 'callbacks') callbacks(turn.id, () => finish('completed'));
     else if (body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence') interrupt = p => {
       if (p.threadId !== thread || p.turnId !== turn.id) throw Error('Wrong original Codex turn');
       log('interrupts', { thread, status: 'interrupted' });
       finish('interrupted');
     };
+    else if (body.inputs[0].body === 'ordinary') send({ method: 'turn/completed', params: { threadId: thread, turnId: turn.id,
+      turn: { ...turn, status: 'failed', error: { codexErrorInfo: 'usageLimitExceeded', message: 'fixture ordinary quota exhausted' } } } });
     else finish('completed');
   } else {
     if (body.inputs[0].body === 'resident') {
@@ -89,7 +120,9 @@ createInterface({ input: process.stdin }).on('line', line => {
       process.once('exit', () => child.kill());
     }
     send({ method: 'session/update', params: { sessionId: thread, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'reviewed' } } } });
-    if (body.inputs[0].body === 'provider error') send({ id, error: { code: 400, message: 'Invalid argument at fixture.field' } });
+    if (body.inputs[0].body === 'agy-login') send({ id, error: { code: 401, message: 'login required' } });
+    else if (body.inputs[0].body === 'agy-exhausted') send({ id, error: { code: 429, message: 'quota exhausted' } });
+    else if (body.inputs[0].body === 'provider error') send({ id, error: { code: 400, message: 'Invalid argument at fixture.field' } });
     else if (body.inputs[0].body === 'callbacks') callbacks(undefined, () => response({ stopReason: 'end_turn' }));
     else if (body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence') interrupt = p => {
       if (p.sessionId !== thread) throw Error('Wrong original ACP session');

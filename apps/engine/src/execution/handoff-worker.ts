@@ -31,7 +31,7 @@ type Profile = {
   driverId: string; accountRef: string; execution: InstanceAddress; accountConfigVersion: string;
   driverVersion: string; accountWindowIds: string[]; model: string; carry?: CarryTarget; encoder?: HandoffEncoder;
 };
-interface PlacementServices extends Pick<OccupancyCommandPorts, 'closeWorker' | 'legacySelection' | 'identityEvidence' | 'observedIdentity'> {
+interface PlacementServices extends Pick<OccupancyCommandPorts, 'closeWorker' | 'legacySelection' | 'identityEvidence'> {
   // Only return a profile accepted by this target combination. This resolves a null
   // model to that combination's default without copying flags from the source harness.
   resolveTarget(tx: TransactionReader, target: PlacementTarget): Profile | undefined;

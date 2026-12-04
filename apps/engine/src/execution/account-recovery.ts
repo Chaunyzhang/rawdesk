@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import type { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
@@ -29,14 +31,39 @@ const loginItem = (id: string) => ({ domain: 'owner-inbox.item', id: JSON.string
 const vendorRound = (tx: TransactionReader, id: string) =>
   tx.readRow({ domain: 'execution.vendorRound', id })?.value as VendorRoundRef | undefined;
 
-type Origin = { role: RoleAddress; scope: ExecutionScope; conversationId: string };
+type Origin = { role: RoleAddress; scope: ExecutionScope; conversationId: string; attemptId?: string };
 
 export const accountRecheckRef = (role: RoleAddress, sessionId: string, scope: ExecutionScope, accountRef: string) =>
   ({ domain: 'execution.pendingAccountRecheck', id: JSON.stringify([role.roleId, sessionId, scope.businessId ?? null, accountRef]) });
 
+const manualRef = (role: RoleAddress) => ({ domain: 'execution.accountResume', id: role.roleId });
+export function ownerRequestedRecheck(tx: TransactionReader, role: RoleAddress, status: Pick<AccountState, 'accountRef' | 'sourceRef'>) {
+  const manual = tx.readRow(manualRef(role))?.value;
+  return !!status.sourceRef && manual?.accountRef === status.accountRef && manual.sourceRef === status.sourceRef;
+}
+
+export function resumeAccountCommand(base: CommandHandler): CommandHandler {
+  return { ...base, decide(tx, command, caller) {
+    const decision = base.decide(tx, command, caller);
+    if ('error' in decision || caller.principal !== 'owner') return decision;
+    const role = command.target as RoleAddress;
+    const id = occupancyOf(tx, role, false).current?.accountRef;
+    const status = typeof id === 'string' && readAccountStatus(tx, id);
+    if (status && status.sourceRef && ['exhausted', 'cooldown', 'loginRequired'].includes(status.state)) {
+      const ref = manualRef(role), version = tx.readRow(ref)?.version ?? 0;
+      return { ...decision, changes: { ...decision.changes, rows: [...decision.changes.rows ?? [], { ref, expectedVersion: version,
+        next: { version: version + 1, value: { accountRef: id, sourceRef: status.sourceRef, commandId: command.commandId } } }] } };
+    }
+    return decision;
+  } };
+}
+
 function writeObservation(tx: WriteTransaction, observed: AccountState, origin: Origin, verifiedRecovery = false) {
   const { account, changes } = observeAccountStatus(tx, observed, verifiedRecovery);
   tx.apply(changes);
+  if (origin.attemptId && account.sourceRef === observed.sourceRef &&
+      ['loginRequired', 'cooldown', 'exhausted'].includes(account.state))
+    put(tx, { domain: 'execution.accountStop', id: account.accountRef }, { sourceRef: account.sourceRef, attemptId: origin.attemptId });
   const ref = loginItem(account.accountRef);
   const item = tx.readRow(ref);
   if (account.state === 'loginRequired' && item?.value.status !== 'open') {
@@ -77,7 +104,7 @@ export function recordTerminalAccountState(tx: WriteTransaction, report: RoundTe
   const account = writeObservation(tx, { accountRef: attempt.binding.accountRef, state: sameWindow ? 'cooldown' : states[error.code],
     ...(sameWindow && { retryAtMs: prior.retryAtMs! }),
     sourceRef: fact.sourceRef, observedAtMs: original.occurredAtMs },
-  { role, scope: readExecutionScope(role.companyId, attempt.binding), conversationId: intent.conversationId });
+  { role, attemptId, scope: readExecutionScope(role.companyId, attempt.binding), conversationId: intent.conversationId });
   // The original terminal and its raw reason remain in the chat evidence.
   // Task-11 may already have created a round-level item for this failure.
   if (error.code === 'ACCOUNT_LOGIN_REQUIRED') {
@@ -90,15 +117,39 @@ export function recordTerminalAccountState(tx: WriteTransaction, report: RoundTe
 
 // The typed report is attached to a verified original send. It is account
 // evidence only, so it cannot acknowledge input or reconcile the attempt.
-export function recordDriverAccountState(tx: WriteTransaction, link: AuthenticatedRoundLink, tree: TreeRef, report: AccountReport) {
+export function recordDriverAccountState(tx: WriteTransaction, link: AuthenticatedRoundLink, tree: TreeRef, report: AccountReport, db?: DatabaseSync) {
   if (!getValidator('#/definitions/AccountReport')(report) || checkInboundHeader(link, report.header) ||
       link.local.deviceId !== tx.company.deviceId || link.local.instanceId !== tx.company.instanceId)
     throw new Error('Invalid account report');
   const { attemptId, role } = report.target.round;
   const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined;
   const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
-  const original = vendorRound(tx, attemptId);
-  const originalSession = tx.readRow({ domain: 'execution.hostSession', id: attemptId })?.value;
+  let original = vendorRound(tx, attemptId);
+  const hostRef = { domain: 'execution.hostSession', id: attemptId };
+  let originalSession = tx.readRow(hostRef)?.value;
+  // Claude emits system/init only once per hot session. Its first event on a later prompt
+  // can be quota evidence, before either the input echo or model activity.
+  if (db && !originalSession && intent && attempt && equal(intent.round, report.target.round) &&
+      equal(intent.tree, tree) && equal(tree, report.session.tree) && equal(attempt.binding.execution, link.peer) &&
+      attempt.binding.accountRef === report.account.accountRef && tx.readRow({ domain: 'execution.send', id: attemptId })?.value.identity) {
+    const previous = db.prepare(`SELECT v.value_json FROM current_rows h JOIN current_rows v ON v.id=h.id AND v.domain='execution.vendorRound'
+      WHERE h.domain='execution.hostSession' AND h.value_json->>'$.tree.launchId'=? AND v.value_json->>'$.round.sessionId'=?
+      AND v.value_json->>'$.vendorSessionId'=? ORDER BY h.commit_sequence DESC LIMIT 1`)
+      .get(tree.launchId, intent.round.sessionId, report.target.vendorSessionId);
+    const prior = previous && JSON.parse(String(previous.value_json)) as VendorRoundRef | undefined;
+    const old = prior && tx.readRow(attemptRef(prior.round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+    if (prior && old && equal(prior.round.role, role) && prior.round.occupancyGeneration === intent.round.occupancyGeneration &&
+        prior.vendorConnectionGeneration === report.target.vendorConnectionGeneration && old.binding.accountRef === report.account.accountRef &&
+        old.binding.accountConfigVersion === attempt.binding.accountConfigVersion &&
+        equal(tx.readRow({ ...hostRef, id: prior.round.attemptId })?.value, report.session)) {
+      put(tx, hostRef, report.session);
+      originalSession = report.session;
+      if (!original) {
+        original = report.target;
+        put(tx, { domain: 'execution.vendorRound', id: attemptId }, original);
+      }
+    }
+  }
   if (!attempt || !intent || !original || !sameVendorRound(original, report.target) ||
       !equal(tree, intent.tree) || !equal(intent.tree, report.session.tree) ||
       !(equal(originalSession, report.session) || equal(currentProviderSession(tx, attemptId), report.session)) ||
@@ -107,7 +158,7 @@ export function recordDriverAccountState(tx: WriteTransaction, link: Authenticat
   if (report.account.state === 'cooldown' && report.account.retryAtMs !== undefined)
     put(tx, { domain: 'execution.accountWindow', id: attemptId }, { sourceRef: report.account.sourceRef, retryAtMs: report.account.retryAtMs });
   return writeObservation(tx, report.account,
-    { role, scope: readExecutionScope(role.companyId, attempt.binding), conversationId: intent.conversationId });
+    { role, attemptId, scope: readExecutionScope(role.companyId, attempt.binding), conversationId: intent.conversationId });
 }
 
 type RecheckTarget = {
@@ -125,10 +176,13 @@ type SessionEvidence = Pick<VendorRoundRef, 'vendorSessionId'> & {
 export type OfficialObservation = Pick<AccountBudgetState, 'ordinaryUsageAllowed' | 'credits'> & {
   authenticated?: boolean;
   resumable?: boolean;
+  treeExited?: boolean;
+  boundUsage?: boolean;
   session?: SessionEvidence;
 } & (
   { state: AccountState & { state: 'loginRequired' }; identity?: AccountIdentityEvidence } |
-  { state: AccountState & { state: Exclude<AccountState['state'], 'loginRequired'> }; identity: AccountIdentityEvidence }
+  { state: AccountState & { state: Exclude<AccountState['state'], 'loginRequired'> }; identity: AccountIdentityEvidence } |
+  { boundUsage: true; state: AccountState; identity?: undefined }
 );
 
 function latestVendorRound(db: DatabaseSync, role: RoleAddress, sessionId: string, generation: number) {
@@ -177,9 +231,10 @@ export function applyAccountBalance(tx: WriteTransaction, accountRef: string, ob
   const ref = accountStatusRef(accountRef);
   const row = tx.readRow(ref)?.value ?? { accountRef, state: 'unknown' };
   if (Number(row.balanceObservedAtMs ?? -1) >= state.observedAtMs) return;
-  if (typeof ordinaryUsageAllowed !== 'boolean' && !credits) return;
+  if (ordinaryUsageAllowed === undefined && !credits) return;
+  const { credits: _previousBalance, ...current } = row;
   if (credits) tx.apply(budget.observeCredits(tx, accountRef, credits));
-  put(tx, ref, { ...row, ...(typeof ordinaryUsageAllowed === 'boolean' && { ordinaryUsageAllowed }),
+  put(tx, ref, { ...current, ...(typeof ordinaryUsageAllowed === 'boolean' && { ordinaryUsageAllowed }),
     ...(credits && { credits }), balanceObservedAtMs: state.observedAtMs });
 }
 
@@ -194,9 +249,13 @@ export function captureAccountSample(tx: WriteTransaction, intent: MailIntent, o
   if (!original || original.suspectedIdentitySourceRef || !equal(original.account, account)) return;
   const attempt = tx.readRow(attemptRef(intent.round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
   if (!attempt) return;
-  const origin = { role: intent.round.role, scope: intent.scope ?? readExecutionScope(tx.company.companyId, attempt.binding),
+  const origin = { attemptId: intent.round.attemptId, role: intent.round.role, scope: intent.scope ?? readExecutionScope(tx.company.companyId, attempt.binding),
     conversationId: intent.conversationId };
   if (observed.state.state === 'loginRequired') { writeObservation(tx, observed.state, origin); return; }
+  if (observed.boundUsage && account.registration.authMode === 'subscription') {
+    writeObservation(tx, observed.state, origin);
+    return;
+  }
   const identity = observed.identity;
   const { identityEvidenceRef, ...registration } = account.registration;
   if (!identity || !identity.subjectId || !identity.sourceRef || !equal(registration, identity.registration)) return;
@@ -206,8 +265,14 @@ export function captureAccountSample(tx: WriteTransaction, intent: MailIntent, o
   const previous = tx.readRow(ref)?.value as AccountIdentityEvidence | undefined;
   if (!previous && !identityEvidenceRef) {
     const prior = readAccountStatus(tx, account.accountRef);
-    if (['loginRequired','cooldown','exhausted'].includes(prior.state)) return;
+    const stop = tx.readRow({ domain: 'execution.accountStop', id: account.accountRef })?.value;
+    const stopped = ['loginRequired','cooldown','exhausted'].includes(prior.state);
+    if (stopped && (stop?.attemptId !== intent.round.attemptId || stop.sourceRef !== prior.sourceRef)) return;
     put(tx, ref, { ...identity });
+    if (stopped) {
+      applyAccountBalance(tx, account.accountRef, observed, budget);
+      return;
+    }
   } else if (!sameAccount(tx, account, identity)) {
     if (previous && !identityEvidenceRef) tx.apply(registerAccount(tx, { ...registration, identityEvidenceRef: previous.sourceRef }, previous).changes);
     tx.apply(registerAccount(tx, { ...registration, identityEvidenceRef: identity.sourceRef }, identity).changes);
@@ -275,22 +340,29 @@ export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest,
       writeObservation(tx, observed.state, origin, false);
       return;
     }
-    if (!observed.identity || !sameAccount(tx, account, observed.identity)) return;
+    const boundUsage = observed.boundUsage && account.registration.authMode === 'subscription' &&
+      observed.session?.accountRef === account.accountRef && observed.session.accountVersion === account.version;
+    if (!boundUsage && (!observed.identity || !sameAccount(tx, account, observed.identity))) return;
     const originalTree = session && (tx.readRow(intentRef(session.round.attemptId))?.value as MailIntent | undefined)?.tree;
     if ((session && !sameSession(observed.session, session, originalTree ?? tree, account)) || sessionResources(db, current.sessionId).length) return;
     // A replacement writer may have lost its in-memory socket. The holder must still
     // prove the old session supports restore before opening a fresh process for it.
-    const cold = session && originalTree && !equal(originalTree, tree);
+    const cold = session && originalTree && (observed.treeExited || !equal(originalTree, tree));
     if (cold && !observed.resumable) return;
-    const state = writeObservation(tx, observed.state, origin, true);
+    const prior = readAccountStatus(tx, account.accountRef);
+    const verifiedLogin = observed.authenticated && observed.state.state === 'unknown' &&
+      (prior.state === 'loginRequired' || prior.state === 'cooldown' && prior.retryAtMs !== undefined && Date.now() >= prior.retryAtMs ||
+        ownerRequestedRecheck(tx, round.role, prior));
+    const state = writeObservation(tx, verifiedLogin ? { ...observed.state, state: 'available' } : observed.state, origin, true);
     if ('observeCredits' in ports.budget) applyAccountBalance(tx, account.accountRef, observed, ports.budget as ReturnType<typeof createBudgetPort>);
     const resume = cold ? { vendorSessionId: session.vendorSessionId, generation: session.vendorConnectionGeneration + 1 } : request.resume;
-    const intent = prepareMailWake(db, tx, ports.budget, { ...request, ...(resume && { resume }) });
+    const intent = prepareMailWake(db, tx, ports.budget, { ...request, ...(cold && equal(tree, originalTree) && { tree: { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 } }), ...(resume && { resume }) });
     if (intent) {
       const pending = accountRecheckRef(round.role, round.sessionId, wake.scope, account.accountRef);
       if (tx.readRow(pending)?.value.pending) put(tx, pending, { pending: false, attemptId: round.attemptId });
       put(tx, { domain: 'execution.accountRecovery', id: round.attemptId }, {
-        accountRef: account.accountRef, bindingVersion: current.bindingVersion, identitySourceRef: observed.identity.sourceRef,
+        accountRef: account.accountRef, bindingVersion: current.bindingVersion, ...(observed.identity && { identitySourceRef: observed.identity.sourceRef }),
+        ...(boundUsage && { usageSourceRef: observed.state.sourceRef }),
         ...(state.sourceRef && { statusSourceRef: state.sourceRef }), ...(session && { session, tree: originalTree ?? tree }),
       });
     }
