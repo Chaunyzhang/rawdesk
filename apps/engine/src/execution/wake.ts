@@ -1,14 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type ExecutionScope, type Message, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
-import type { MembershipSnapshot } from '@rawdesk/contracts/collaboration';
+import type { MembershipSnapshot, WakeOccurrence } from '@rawdesk/contracts/collaboration';
 import type { Assignment, AssignmentClaim, Worktree } from '@rawdesk/contracts/work';
 import type { OpenRound, TreeRef } from '@rawdesk/contracts/driver';
 import type { OccupancyStatus, RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
-import { workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
+import { admitWorkRound, workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { submitSettings } from '@rawdesk/occupancy/applied-settings';
 import { type RoleInput } from './role-input.js';
-import { admitRound } from '@rawdesk/command-runtime/admit-round';
 import type { RowRef, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { BudgetPort } from '@rawdesk/command-runtime/round-ports';
 import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
@@ -18,11 +17,13 @@ import { membershipRef, sendMessage, withinWorkspace, type ConversationMembershi
 import { addressedMembers, asMember } from '@rawdesk/conversations/members';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
+import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
 import type { EngineAssembly } from '../server.js';
 import { operations } from '@rawdesk/contracts/round/operations';
 import { getValidator } from '@rawdesk/contracts/round/validate';
 import type { CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
 import { mailWakesRole } from '@rawdesk/sqlite-store/group-read';
+import { occurrenceReady, recordTerminalLoops, type SafeBoundary } from './triggers.js';
 
 export function put(tx: WriteTransaction, ref: RowRef, value: Record<string, unknown>) {
   const version = tx.readRow(ref)?.version ?? 0;
@@ -42,6 +43,7 @@ export type MailIntent = {
   credentials: [string, number][];
   scope?: ExecutionScope;
   roleInput?: RoleInput;
+  occurrence?: WakeOccurrence;
 };
 
 export const intentRef = (attemptId: string) => ({ domain: 'execution.mailIntent', id: attemptId });
@@ -59,6 +61,14 @@ export function lostRoundHost(tx: TransactionReader, attempt: Pick<RoundAttempt<
 // Return just the letters still owned by this send. Preserve the latest mail watermark.
 export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
   const { role, attemptId } = intent.round;
+  if (intent.occurrence && tx.readRow(attemptRef(attemptId))?.value.state === 'released') {
+    const ref = occurrenceRef(intent.occurrence.occurrenceId);
+    const current = tx.readRow(ref)?.value as WakeOccurrence | undefined;
+    if (current?.round?.attemptId === attemptId) {
+      const { round: _round, inputPosition: _position, ...original } = current;
+      put(tx, ref, { ...original, status: 'pending' });
+    }
+  }
   let returned = false;
   for (const messageId of intent.messageIds) {
     const ref = inputRef(deliveryRef(messageId, role.roleId));
@@ -68,8 +78,8 @@ export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
   }
   if (returned) {
     const ref = mailWakeupRef(role);
-    const marker = tx.readRow(ref)!.value;
-    if (marker.status !== 'pending') put(tx, ref, { ...marker, status: 'pending' });
+    const marker = tx.readRow(ref)?.value;
+    if (marker?.status === 'inRound') put(tx, ref, { ...marker, status: 'pending' });
   }
 }
 
@@ -124,6 +134,7 @@ export function available(db: DatabaseSync, role: RoleAddress): Message<'wire'>[
 
 // Unconfirmed input stays bound to its original attempt for reconciliation.
 export function refreshWake(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress) {
+  recordTerminalLoops(db, tx, role);
   const ref = mailWakeupRef(role);
   const marker = tx.readRow(ref);
   if (!marker) return false;
@@ -137,10 +148,16 @@ export type WakeRequest = {
   round: RoundRef;
   tree: TreeRef;
   workspace: WorkspaceRef;
-  estimate: Parameters<typeof admitRound>[3];
+  estimate: Parameters<typeof admitWorkRound>[3];
   credentialRefs: readonly string[];
   credentialBusinessId?: string;
   roleInput?: RoleInput;
+  occurrence?: {
+    id: string;
+    nowMs: number;
+    boundary: SafeBoundary;
+    commandVersions: Readonly<Record<string, number>>;
+  };
 };
 
 function mailAssignment(tx: TransactionReader, mail: Message<'wire'>) {
@@ -222,6 +239,23 @@ export function roleWorkspace(db: DatabaseSync, tx: TransactionReader, role: Rol
   return nextMailSelection(db, tx, role)?.workspace ?? seatWorkspace(db, tx, role, readExecutionScope(tx.company.companyId, { businessId }));
 }
 
+export function occurrenceSelection(db: DatabaseSync, tx: TransactionReader, role: RoleAddress,
+  request: NonNullable<WakeRequest['occurrence']>) {
+  if ((request.commandVersions['driver.openRoundV2'] ?? 0) < 1) return;
+  const occurrence = tx.readRow(occurrenceRef(request.id))?.value as WakeOccurrence | undefined;
+  if (!occurrence || occurrence.round || occurrence.dueAtMs > request.nowMs || !isDeepStrictEqual(occurrence.role, role) ||
+      !occurrenceReady(db, tx, occurrence, request.boundary)) return;
+  const scope = workScope(tx, occurrence.scope);
+  const workspace = occurrence.kind === 'source'
+    ? workDirectory(tx, scope, role, occurrence.workspace).workspace
+    : occurrence.workspace ?? seatWorkspace(db, tx, role, scope);
+  const origin = occurrence.waitId
+    ? tx.readRow({ domain: 'wakeups.waitOrigin', id: occurrence.waitId })?.value
+    : occurrence.terminalAttemptId ? tx.readRow(intentRef(occurrence.terminalAttemptId))?.value : undefined;
+  const conversationId = typeof origin?.conversationId === 'string' ? origin.conversationId : 'owner/' + role.roleId;
+  return { occurrence, workspace, scope, conversationId };
+}
+
 export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: BudgetPort, request: WakeRequest) {
   const { round, tree, estimate } = request;
   const binding = bind(tx, round);
@@ -231,17 +265,20 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
     if (!isDeepStrictEqual(original.round, round) || !isDeepStrictEqual(original.tree, tree) ||
         original.intentId !== estimate.intentId)
       throw new Error('Wake intent mismatch');
+    if (original.occurrence && (request.occurrence?.id !== original.occurrence.occurrenceId ||
+        (request.occurrence.commandVersions['driver.openRoundV2'] ?? 0) < 1)) return;
     const attempt = tx.readRow(attemptRef(round.attemptId))?.value;
     return attempt?.state === 'starting' && attempt.inputState === 'intentRecorded' ? original : undefined;
   }
   const marker = tx.readRow(mailWakeupRef(round.role));
-  if (!marker) return;
-  const next = nextMail(db, tx, round.role);
-  if (!next) return;
-  const { first, selection: { scope, workspace } } = next;
+  const trigger = request.occurrence && occurrenceSelection(db, tx, round.role, request.occurrence);
+  const mailWake = request.occurrence ? undefined : nextMail(db, tx, round.role);
+  const selected = trigger ?? mailWake?.selection;
+  if (!selected) return;
+  const { scope, workspace } = selected;
   const { roleInput } = request;
   if (roleInput && (!isDeepStrictEqual(roleInput.scope, scope) || !isDeepStrictEqual(roleInput.workspace, workspace))) {
-    throw new Error('Configured role input differs from its selected mail');
+    throw new Error('Configured role input differs from the selected wake');
   }
   const currentRef = { domain: 'occupancy.current', id: round.role.roleId };
   const current = tx.readRow(currentRef)!;
@@ -250,6 +287,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   // A lost host cannot receive fresh mail. Its original inputs remain claimed.
   if (active && !active.terminalSourceId && active.state !== 'released' && active.state !== 'terminated' &&
       !lostRoundHost(tx, active)) return;
+  if (active && active.state !== 'released' && trigger && !request.occurrence!.boundary(active.binding.round)) return;
   if (workspace.ownerDeviceId !== execution.deviceId) throw new Error('Workspace differs from the execution device');
   const versions = new Map<string, number>();
   let grantVersion = 0;
@@ -263,7 +301,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   // Occupancy.start includes the binding update in its admitted changes. A denied
   // reservation can still publish budget notices without changing the holder row.
   const { scope: oldKind, companyId: _company, businessId: _business, ...holder } = current.value;
-  const ownership = oldKind === undefined && !first.scope && scope.scope === 'business' ? { businessId: scope.businessId } : scope;
+  const ownership = oldKind === undefined && mailWake && !mailWake.first.scope && scope.scope === 'business' ? { businessId: scope.businessId } : scope;
   const value = { ...holder, ...ownership, grantVersion, ...(roleInput && {
     relationVersion: roleInput.relationVersion, settingsVersion: roleInput.settingsVersion }) };
   const admission: TransactionReader = {
@@ -271,7 +309,8 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
     readRow: ref => ref.domain === currentRef.domain && ref.id === currentRef.id
       ? { version: current.version, value } : tx.readRow(ref),
   };
-  const decision = admitRound(admission, budget, round, estimate);
+  const decision = admitWorkRound(admission, budget, round, estimate);
+  if ('paused' in decision) return;
   tx.apply(decision.changes);
   if (!decision.admitted) return;
   let defaultWorkspace: WorkspaceRef | undefined;
@@ -281,15 +320,22 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
     return isDeepStrictEqual(selected, workspace);
   });
   if (roleInput) tx.apply(submitSettings(tx, round, roleInput));
-  const intent: MailIntent = { round, tree, execution, workspace, scope, ...(roleInput && { roleInput }), credentials: [...versions], causeId: first.messageId,
-    commandId: first.commandId, intentId: estimate.intentId, conversationId: first.conversationId, messageIds: mail.map(message => message.messageId) };
+  const origin = trigger ? { causeId: trigger.occurrence.occurrenceId, commandId: trigger.occurrence.receipt.commandId,
+    conversationId: trigger.conversationId, occurrence: trigger.occurrence } : {
+    causeId: mailWake!.first.messageId, commandId: mailWake!.first.commandId, conversationId: mailWake!.first.conversationId,
+  };
+  const intent: MailIntent = { round, tree, execution, workspace, scope, ...(roleInput && { roleInput }), ...origin,
+    credentials: [...versions], intentId: estimate.intentId, messageIds: mail.map(message => message.messageId) };
   put(tx, intentRef(round.attemptId), intent);
-  tx.apply({ outbox: [{ actionId: JSON.stringify(['execution.openRound', round.attemptId]), kind: 'execution.openRound',
-    commandId: first.commandId, payload: { attemptId: round.attemptId, launchId: tree.launchId } }] });
+  const kind = trigger ? 'execution.openOccurrence' : 'execution.openRound';
+  tx.apply({ outbox: [{ actionId: JSON.stringify([kind, round.attemptId]), kind,
+    commandId: origin.commandId, payload: { attemptId: round.attemptId, launchId: tree.launchId } }] });
+  if (trigger) put(tx, occurrenceRef(trigger.occurrence.occurrenceId), { ...trigger.occurrence, round, inputPosition: 0 });
   for (const message of mail) {
     put(tx, inputRef(deliveryRef(message.messageId, round.role.roleId)), { attemptId: round.attemptId });
   }
-  put(tx, mailWakeupRef(round.role), { ...marker.value, status: 'inRound' });
+  if (marker && mail.some(message => mailWakesRole(db, round.role, message)))
+    put(tx, mailWakeupRef(round.role), { ...marker.value, status: 'inRound' });
   return intent;
 }
 
@@ -298,17 +344,18 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
 export function terminalMail(tx: TransactionReader, intent: MailIntent, messageId: string, body: string) {
   const { role } = intent.round;
   const sender = asMember(role);
-  const origin = tx.readRow({ domain: 'conversations.message', id: intent.causeId })?.value as Message<'wire'> | undefined;
-  if (!origin || origin.conversationId !== intent.conversationId) throw new Error('Missing triggering letter');
-  const snapshot = tx.readRow(membershipVersionRef(origin.conversationId, origin.memberVersion))?.value as MembershipSnapshot | undefined;
-  const legacy = tx.readRow(membershipRef(origin.conversationId));
+  const origin = intent.occurrence ? undefined :
+    tx.readRow({ domain: 'conversations.message', id: intent.causeId })?.value as Message<'wire'> | undefined;
+  if (!intent.occurrence && origin?.conversationId !== intent.conversationId) throw new Error('Missing triggering letter');
+  const snapshot = origin && tx.readRow(membershipVersionRef(origin.conversationId, origin.memberVersion))?.value as MembershipSnapshot | undefined;
+  const legacy = tx.readRow(membershipRef(intent.conversationId));
   const membership = snapshot ? { version: snapshot.memberVersion, value: snapshot } :
     legacy && { version: legacy.version, value: legacy.value as ConversationMembership };
-  const recipients = membership?.value.kind ? addressedMembers(membership.value, sender) : origin.sender.kind === 'role' && origin.sender.subjectId !== role.roleId
+  const recipients = membership?.value.kind ? addressedMembers(membership.value, sender) : origin?.sender.kind === 'role' && origin.sender.subjectId !== role.roleId
     ? [{ ...tx.company, roleId: origin.sender.subjectId }] : [];
   return sendMessage({ method: 'conversation.send', protocolMajor: 1, target: tx.company, commandId: intent.commandId,
-    params: { conversationId: origin.conversationId, workspace: intent.workspace, ...(intent.scope ?? {}), causeKind: 'message',
-      causeId: origin.messageId, messageId, recipients, body } }, {
+    params: { conversationId: intent.conversationId, workspace: intent.workspace, ...(intent.scope ?? {}), causeKind: origin ? 'message' : 'action',
+      causeId: intent.causeId, messageId, recipients, body } }, {
     workspace: intent.workspace, sender, commitSequence: tx.commitSequence, ...(membership && { membership }),
     hasRole: recipient => !!tx.readRow({ domain: 'organization.role', id: recipient.roleId }),
   }).changes;

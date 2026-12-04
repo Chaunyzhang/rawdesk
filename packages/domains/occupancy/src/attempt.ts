@@ -2,13 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { RoundAttempt, RoundBinding, RoundPermit, RoundRef } from '@rawdesk/contracts/round';
+import type { FirstInput } from './handoff.js';
 
 type Reader = {
   company: CompanyAddress;
   readRow(ref: { domain: string; id: string }): { version: number; value: Record<string, unknown> } | undefined;
 };
 export type OccupantSettings = Omit<RoundBinding<'wire'>, 'round'> & { sessionId: string };
-type Occupant = OccupantSettings & { role: RoleAddress; occupancyGeneration: number; attemptId?: string };
+export type Occupant = OccupantSettings & { role: RoleAddress; occupancyGeneration: number; attemptId?: string };
+export const currentRef = (role: RoleAddress) => ({ domain: 'occupancy.current', id: role.roleId });
+export const placementRef = (role: RoleAddress) => ({ domain: 'occupancy.placement', id: role.roleId });
+export const handoffInputRef = (id: string) => ({ domain: 'occupancy.handoffInput', id });
 
 function conflict(location: string) {
   return Object.assign(new Error(location), { code: 'WRITE_CONFLICT', location, retry: 'reconcileFirst' });
@@ -25,10 +29,17 @@ function change(domain: string, id: string, version: number, value: Record<strin
 
 // Called when assigning a holder. Organization supplies the execution business, including
 // the inherited business of a temporary worker. The admission request cannot override it.
-export function assignOccupant(tx: Reader, role: RoleAddress, settings: OccupantSettings, expectedGeneration: number) {
+export function assignOccupant(tx: Reader, role: RoleAddress, settings: OccupantSettings, expectedGeneration: number,
+  authority?: 'start' | { handoffId: string }) {
   checkRole(tx, role);
-  const row = tx.readRow({ domain: 'occupancy.current', id: role.roleId });
+  const row = tx.readRow(currentRef(role));
   const current = row?.value as Occupant | undefined;
+  const placement = tx.readRow(placementRef(role))?.value;
+  if (typeof authority === 'object') {
+    if (placement?.state !== 'pendingHandoff' || placement.handoffId !== authority.handoffId) throw conflict('occupancy.placement');
+  } else if (authority === 'start') {
+    if (current?.sessionId || placement?.state === 'pendingHandoff') throw conflict('occupancy.placement');
+  } else if (placement) throw conflict('occupancy.placement');
   if ((current?.occupancyGeneration ?? 0) !== expectedGeneration) throw conflict('occupancy.generation');
   const occupant: Occupant = { ...settings, role, occupancyGeneration: expectedGeneration + 1 };
   return { rows: [change('occupancy.current', role.roleId, row?.version ?? 0, occupant)] };
@@ -39,6 +50,8 @@ export function assignOccupant(tx: Reader, role: RoleAddress, settings: Occupant
 export function prepareOccupant(tx: Reader, role: RoleAddress, desired: Omit<OccupantSettings, 'sessionId'>,
   options: { hotReload: boolean; reopen?: boolean }) {
   checkRole(tx, role);
+  const placement = tx.readRow(placementRef(role))?.value;
+  if (placement?.state === 'pendingHandoff' || placement?.state === 'closed') return;
   const ref = { domain: 'occupancy.current', id: role.roleId };
   const row = tx.readRow(ref);
   const current = row?.value as Occupant | undefined;
@@ -47,6 +60,10 @@ export function prepareOccupant(tx: Reader, role: RoleAddress, desired: Omit<Occ
     return { sessionId, occupancyGeneration: 1, changes: assignOccupant(tx, role, { ...desired, sessionId }, 0) };
   }
   if (!current?.sessionId) return;
+  if (placement && (current.accountRef !== desired.accountRef || !isDeepStrictEqual(current.execution, desired.execution))) return;
+  // The appointed model belongs to this placement across rounds. A role's
+  // inherited settings may still contain the previous harness's model.
+  if (placement) desired = { ...desired, model: current.model };
   const { role: _role, attemptId, sessionId, occupancyGeneration, ...settings } = current;
   const { grantVersion: _grant, ruleVersion: _rules, ...oldSettings } = settings;
   const { grantVersion, ruleVersion, ...newSettings } = desired;
@@ -67,6 +84,7 @@ export function prepareOccupant(tx: Reader, role: RoleAddress, desired: Omit<Occ
 
 export function bind(tx: Reader, round: RoundRef): RoundBinding<'wire'> {
   checkRole(tx, round.role);
+  if (tx.readRow(placementRef(round.role))?.value.state === 'pendingHandoff') throw conflict('occupancy.placement');
   const current = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value as Occupant | undefined;
   if (!current || current.occupancyGeneration !== round.occupancyGeneration || current.sessionId !== round.sessionId) {
     throw conflict('occupancy.generation');
@@ -79,6 +97,29 @@ export function checkHolder(tx: Reader, binding: RoundBinding<'wire'>): void {
   // Budget pins the applicable rule revision at admission. A later limit change keeps the issued round live.
   const current = { ...bind(tx, binding.round), ruleVersion: binding.ruleVersion };
   if (!isDeepStrictEqual(current, binding)) throw conflict('occupancy.binding');
+}
+
+function firstInputFor(tx: Reader, round: RoundRef) {
+  const head = tx.readRow(placementRef(round.role))?.value;
+  if (head?.state !== 'active' || typeof head.handoffId !== 'string') return;
+  const ref = handoffInputRef(head.handoffId);
+  const row = tx.readRow(ref);
+  if (!row) return;
+  const { attemptId, input } = row.value;
+  // Only a provably unsent first attempt can return the package for another attempt.
+  if (typeof attemptId === 'string' && attemptId !== round.attemptId &&
+      tx.readRow({ domain: 'occupancy.attempt', id: attemptId })?.value.state !== 'released') return;
+  return { input: input as FirstInput, changes: { rows: attemptId === round.attemptId ? [] :
+    [change(ref.domain, ref.id, row.version, { input, attemptId: round.attemptId })] } };
+}
+
+// Read the package reserved by ordinary round admission for this exact first attempt.
+export function claimHandoffInput(tx: Reader, round: RoundRef) {
+  const current = tx.readRow(currentRef(round.role))?.value;
+  if (!current || !isDeepStrictEqual(current.role, round.role) || current.occupancyGeneration !== round.occupancyGeneration ||
+      current.sessionId !== round.sessionId || current.attemptId !== round.attemptId ||
+      tx.readRow({ domain: 'occupancy.attempt', id: round.attemptId })?.value.state === 'released') return;
+  return firstInputFor(tx, round);
 }
 
 export function start(tx: Reader, permit: RoundPermit<'wire'>) {
@@ -100,7 +141,8 @@ export function start(tx: Reader, permit: RoundPermit<'wire'>) {
   }
   const attempt: RoundAttempt<'wire'> = { binding: permit.binding, state: 'starting', inputState: 'intentRecorded' };
   return { rows: [change('occupancy.attempt', round.attemptId, 0, attempt),
-    change('occupancy.current', round.role.roleId, current.version, { ...current.value, attemptId: round.attemptId })] };
+    change('occupancy.current', round.role.roleId, current.version, { ...current.value, attemptId: round.attemptId }),
+    ...firstInputFor(tx, round)?.changes.rows ?? []] };
 }
 
 export function finishAttempt(tx: Reader, round: RoundRef, terminalSourceId: string) {

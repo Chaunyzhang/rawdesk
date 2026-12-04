@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type Message } from '@rawdesk/contracts/base';
 import type { ControlResponse, DriverCheckpoint, OpenRound, RoundPermit, VendorRoundRef } from '@rawdesk/contracts/driver';
+import { commandForPeer, openRoundDigest, type OccurrenceInput, type OpenRound as HarnessOpen } from '@rawdesk/contracts/harness';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
@@ -12,6 +13,7 @@ import { injectCredentials, type AuthenticatedExecution } from '@rawdesk/privacy
 import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
 import { record } from '@rawdesk/owner-inbox/item';
 import { reconcileReservation } from '@rawdesk/budget/settle';
+import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
 import { invalidReportItemId } from './ingest.js';
 import { attemptRef, intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent, type WakeRequest } from './wake.js';
 
@@ -40,7 +42,11 @@ export function injectForOpen(tx: WriteTransaction, connection: AuthenticatedExe
 // Only the transaction that moves this original intent to possiblySent can hand it
 // to the driver. Loss anywhere after that commit leaves the original input in doubt.
 export function takeOpen(tx: WriteTransaction, attemptId: string, link: AuthenticatedRoundLink,
-  request: TreeChallenge, buildId: string): OpenRound<'wire'> | undefined {
+  request: TreeChallenge, buildId: string): OpenRound<'wire'> | undefined;
+export function takeOpen(tx: WriteTransaction, attemptId: string, link: AuthenticatedRoundLink,
+  request: TreeChallenge, buildId: string, commandVersions: Readonly<Record<string, number>>): HarnessOpen | undefined;
+export function takeOpen(tx: WriteTransaction, attemptId: string, link: AuthenticatedRoundLink,
+  request: TreeChallenge, buildId: string, commandVersions?: Readonly<Record<string, number>>): HarnessOpen | undefined {
   const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
   const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined;
   if (!intent || !attempt) throw new Error('Missing committed round');
@@ -60,11 +66,30 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
     const { conversationId, sender, recipients, workspace, causeKind, causeId, body } = mail;
     return { messageId, conversationId, sender, recipients, workspace: workspace ?? intent.workspace, ...(causeKind && { causeKind }), ...(causeId && { causeId }), body };
   });
-  const first = inputs.shift();
-  if (!first) throw new Error('Empty mail intent');
   const header = { ...request.header, requestId: permit.intentId };
-  const open: OpenRound<'wire'> = { kind: 'driver.openRound', tree: intent.tree, workspace: intent.workspace,
-    header, permit, inputs: [first, ...inputs] };
+  const common = { tree: intent.tree, workspace: intent.workspace, header, permit };
+  let open: HarnessOpen;
+  if (intent.occurrence) {
+    const { occurrenceId, scope, prompt, reason, payload, kind } = intent.occurrence;
+    const input: OccurrenceInput = { kind: 'occurrence', occurrenceId, scope: readExecutionScope(intent.round.role.companyId, scope),
+      ...(prompt ? { prompt, ...(reason && { reason }) } : {
+        reason: kind === 'source' ? reason + '\n' + JSON.stringify(payload) : reason!,
+      }) };
+    const parameters = { ...common, inputs: [input, ...inputs] as [OccurrenceInput, ...typeof inputs] };
+    const delivery = commandForPeer({ kind: 'driver.openRoundV2', ...parameters,
+      parameterDigest: openRoundDigest(parameters) }, commandVersions);
+    if (delivery.state === 'pending') return;
+    const ref = occurrenceRef(occurrenceId);
+    const occurrence = tx.readRow(ref)?.value;
+    if (!isDeepStrictEqual(occurrence?.round, intent.round) || occurrence?.status !== 'pending')
+      throw new Error('Occurrence does not belong to this send');
+    put(tx, ref, { ...occurrence, status: 'dispatched' });
+    open = delivery.frame;
+  } else {
+    const first = inputs.shift();
+    if (!first) throw new Error('Empty mail intent');
+    open = { kind: 'driver.openRound', ...common, inputs: [first, ...inputs] };
+  }
   put(tx, { domain: 'execution.send', id: attemptId }, { header, challenge: request, buildId });
   tx.apply({ events: [{ eventId: JSON.stringify(['round.dispatch', attemptId]), kind: 'round.dispatch',
     target: intent.round.role, commandId: intent.commandId, causeId: intent.causeId, data: { attemptId, buildId } }] });
@@ -189,7 +214,8 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
     const state = tx.readRow(connection)?.value;
     if (!state?.hostLost) put(tx, connection, { ...state, hostLost: true });
   }
-  const body = (unsent ? '本轮未发送，来信已退回待投递。' : '本轮执行结果待核对。') + '原因：' + reason;
+  const body = (unsent ? (intent.occurrence ? '本轮未发送，唤醒已退回待派送。' : '本轮未发送，来信已退回待投递。')
+    : '本轮执行结果待核对。') + '原因：' + reason;
   const noticeRef = { domain: 'owner-inbox.item', id: itemId };
   const previous = tx.readRow(noticeRef);
   if (previous) put(tx, noticeRef, { ...previous.value, body });
@@ -200,12 +226,12 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
 
 // Writer RPCs resolve after the company commit. Both transport functions use
 // the session selected by this authenticated link.
-export async function dispatchWake(request: WakeRequest, link: AuthenticatedRoundLink, ports: {
+export async function dispatchWake<Frame extends HarnessOpen>(request: WakeRequest, link: AuthenticatedRoundLink, ports: {
   prepare(request: WakeRequest): Promise<MailIntent | undefined>;
   takeOpen(attemptId: string, link: AuthenticatedRoundLink, request: TreeChallenge):
-    Promise<OpenRound<'wire'> | undefined>;
+    Promise<Frame | undefined>;
   // The SDK supplies CLI launch options on the holder. Its pipe writer awaits confirmTree.
-  open(frame: OpenRound<'wire'>, challenge: TreeChallenge): Promise<void>;
+  open(frame: Frame, challenge: TreeChallenge): Promise<void>;
   unconfirmed(send: UnconfirmedSend): Promise<void>;
 }) {
   const intent = await ports.prepare(request);
