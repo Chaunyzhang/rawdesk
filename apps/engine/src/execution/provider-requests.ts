@@ -52,13 +52,28 @@ export function currentProviderSession(tx: TransactionReader, id: string) {
   return { ...original, driverLaunchId: reconnect.driverLaunchId };
 }
 
+const witnessRef = (attemptId: string, driverLaunchId: string) =>
+  ({ domain: 'execution.confirmedProviderHost', id: JSON.stringify([attemptId, driverLaunchId]) });
+
+export function rememberProviderHost(tx: WriteTransaction, id: string, launchId: string, tree: D.TreeRef) {
+  const ref = witnessRef(id, launchId);
+  if (!tx.readRow(ref)) put(tx, ref, { tree });
+}
+
+// Checkpoint facts retain the host that witnessed them. This history is never
+// used to address a command or establish a currently writable connection.
+export function witnessedProviderSession(tx: TransactionReader, id: string, session: D.HostSession) {
+  const prior = tx.readRow(sessionRef(id))?.value as D.HostSession | undefined;
+  if (!prior || !equal(prior.tree, session.tree) || prior.vendorInstanceId !== session.vendorInstanceId) return false;
+  if (equal(prior, session) || equal(currentProviderSession(tx, id), session)) return true;
+  return equal(tx.readRow(witnessRef(id, session.driverLaunchId))?.value.tree, session.tree);
+}
+
 export function observeProviderSession(tx: WriteTransaction, id: string, tree: D.TreeRef, session: D.HostSession) {
   if (!equal(session.tree, tree)) throw new Error('Wrong provider tree');
   const ref = sessionRef(id);
   const prior = tx.readRow(ref)?.value as D.HostSession | undefined;
-  // A queued observation keeps the host that witnessed it. Replies use the current host.
-  if (equal(prior, session)) return;
-  if (prior && !equal(currentProviderSession(tx, id), session))
+  if (prior && !witnessedProviderSession(tx, id, session))
     throw new Error('Wrong provider session');
   if (!prior) put(tx, ref, session);
 }
@@ -361,6 +376,11 @@ function requestFinding(db: DatabaseSync, tx: TransactionReader, params: Harness
 
 const reconciliationRef = (attemptId: string, requestId: string, actionId?: string) =>
   ({ domain: 'execution.reconciliation', id: JSON.stringify([attemptId, requestId, actionId ?? null]) });
+
+export function abandonedRequest(tx: TransactionReader, round: D.RoundRef, requestId: string, actionId?: string) {
+  const decision = tx.readRow(reconciliationRef(round.attemptId, requestId, actionId))?.value.decision as Reconciliation | undefined;
+  return decision?.state === 'abandoned' && equal(decision.round, round);
+}
 
 const validReconcile = getValidator();
 export const reconcileAction = (db: DatabaseSync): CommandHandler<Reconciliation> => ({ decide(tx, wire, caller) {

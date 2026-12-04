@@ -15,6 +15,7 @@ import { record } from '@rawdesk/owner-inbox/item';
 import { reconcileReservation } from '@rawdesk/budget/settle';
 import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
 import { invalidReportItemId } from './ingest.js';
+import { rememberProviderHost } from './provider-requests.js';
 import { attemptRef, intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent, type WakeRequest } from './wake.js';
 
 export function consumeOpenPermit(tx: WriteTransaction, budget: BudgetPort, permit: RoundPermit<'wire'>) {
@@ -140,6 +141,8 @@ export function beginRoundReconnect(tx: WriteTransaction, id: string, engineLaun
   const request: TreeChallenge = { kind: 'tree.challenge', tree: intent.tree, challenge: randomUUID(),
     header: { ...identity.header, sender: identity.header.receiver, receiver: identity.header.sender,
       requestId: randomUUID(), engineLaunchId, connectionGeneration: (previous ?? identity).header.connectionGeneration + 1 } };
+  // Import the last confirmation when upgrading an existing in-flight round.
+  if (state?.identity && typeof state.driverLaunchId === 'string') rememberProviderHost(tx, id, state.driverLaunchId, intent.tree);
   put(tx, ref, state?.hostLost === true ? { request, hostLost: true } : { request });
   return { request, expectedRound: intent.round, permit };
 }
@@ -164,6 +167,8 @@ export function confirmRoundReconnect(tx: WriteTransaction, id: string, link: Au
       !sameProcess(identity.proxy, original.proxy) || !identity.agent || !sameProcess(identity.agent, original.agent!))
     throw new Error('Reconnect does not identify the original tree and challenge');
   const live = checkpoint.liveRound;
+  if (state?.identity && state.driverLaunchId !== checkpoint.driverLaunchId)
+    throw new Error('Conflicting confirmed reconnect');
   const vendor = tx.readRow({ domain: 'execution.vendorRound', id })?.value as VendorRoundRef | undefined;
   if (live && (!isDeepStrictEqual(live.target.round, intent.round) || live.consumptionId !== permit.consumptionId ||
       (vendor && (vendor.vendorSessionId !== live.target.vendorSessionId ||
@@ -173,6 +178,7 @@ export function confirmRoundReconnect(tx: WriteTransaction, id: string, link: Au
   const attempt = tx.readRow(attemptRef(id))?.value as RoundAttempt<'wire'> | undefined;
   if (live && attempt?.state === 'needsReconciliation' && !attempt.terminalSourceId)
     put(tx, attemptRef(id), { ...attempt, state: 'inRound' });
+  rememberProviderHost(tx, id, checkpoint.driverLaunchId, intent.tree);
   put(tx, ref, { request, identity, driverLaunchId: checkpoint.driverLaunchId,
     ...(!live && state?.hostLost === true && { hostLost: true }) });
   return { round: intent.round };

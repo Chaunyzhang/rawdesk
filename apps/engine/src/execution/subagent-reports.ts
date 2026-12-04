@@ -15,7 +15,7 @@ import type { SessionToken } from '@rawdesk/contracts/work';
 import { liveResourceDomain, readResource, recordResource, sameResourceRound, type ResourceEnd, type ResourceRecord } from '@rawdesk/occupancy/live-resources';
 import { mapSubagent, readSubagent, type Subagent } from '@rawdesk/occupancy/subagents';
 import { ingestReport, InvalidDriverReport } from './ingest.js';
-import { currentProviderSession, currentRoundLink, takePermissionReply } from './provider-requests.js';
+import { currentProviderSession, currentRoundLink, takePermissionReply, witnessedProviderSession } from './provider-requests.js';
 import { attemptRef, intentRef, put, type MailIntent } from './wake.js';
 
 const validSubagent = getValidator('#/definitions/SubagentReport');
@@ -70,7 +70,8 @@ function matchesProvider(tx: TransactionReader, link: AuthenticatedRoundLink, se
   if (!round || !original || !sameResourceRound(round, target)) return false;
   if (equal(original, session)) return true;
   const serving = servingAttempt(tx, round, original);
-  return serving !== undefined && equal(currentProviderSession(tx, serving), session) && currentRoundLink(tx, serving, link);
+  return serving !== undefined && currentRoundLink(tx, serving, link) &&
+    (witnessedProviderSession(tx, id, session) || witnessedProviderSession(tx, serving, session));
 }
 
 function childResource(child: Subagent) {
