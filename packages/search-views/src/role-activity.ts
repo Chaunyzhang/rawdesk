@@ -54,12 +54,22 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, readHan
       (vendor.vendorRoundId === undefined || evidence.target.vendorRoundId === vendor.vendorRoundId))) ? evidence : undefined;
   const archived = worker?.value.archived === true || definition?.value.archived === true || definition?.value.organization?.archived === true;
   const live = resources.filter(resource => !resource.end);
-  const visibleResource = (resource: HandoffStatus['blockers'][number]) => reader.canReadId(resource.sourceRef) &&
-    (resource.target.round.attemptId !== round?.attemptId || originalRequests?.canReadRequest(resource.requestId) !== false);
+  const hiddenChildren = new Set<string>();
+  for (const { subagentId, target, startSourceRef } of children) {
+    if (startSourceRef && !reader.canReadSourceRef(target.round.attemptId, startSourceRef)) hiddenChildren.add(subagentId);
+  }
+  for (const { resource } of resources) {
+    if (resource.kind === 'subagent' && resource.subagentId &&
+      !reader.canReadSourceRef(resource.target.round.attemptId, resource.sourceRef)) hiddenChildren.add(resource.subagentId);
+  }
+  const visibleResource = ({ subagentId, target, kind, sourceRef, requestId }: HandoffStatus['blockers'][number]) =>
+    (!subagentId || !hiddenChildren.has(subagentId)) && reader.canReadSourceRef(target.round.attemptId, sourceRef) &&
+    (kind !== 'approval' || reader.canReadRequest(target.round.attemptId, requestId));
   const blockerMap = new Map(live.map(({ resource }) => [blockerKey(resource), resource]));
-  for (const request of originalRequests?.provider ?? []) {
-    if (request.closed || !request.target) continue;
-    const unconfirmed = attempt?.terminalSourceId || attempt?.state === 'needsReconciliation' || attempt?.state === 'terminated';
+  for (const request of originalRequests?.blocking ?? []) {
+    if (!request.target) continue;
+    const unconfirmed = request.closed || request.answerReceipt?.state === 'possiblySent' ||
+      attempt?.terminalSourceId || attempt?.state === 'needsReconciliation' || attempt?.state === 'terminated';
     const resource: HandoffStatus['blockers'][number] = { kind: 'approval', target: request.target,
       requestId: request.vendorRequestId, sourceRef: request.sourceRef, state: unconfirmed ? 'unconfirmed' : 'live' };
     const key = blockerKey(resource);
@@ -90,7 +100,7 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, readHan
     occurrences: occurrences.map(({ occurrenceId, kind, dueAtMs, receipt, waitId }) =>
       ({ occurrenceId, kind, dueAtMs, receipt, waitId })),
     resources: resources.filter(({ resource }) => visibleResource(resource)),
-    children: children.filter(child => !child.startSourceRef || reader.canReadId(child.startSourceRef)),
+    children: children.filter(child => !hiddenChildren.has(child.subagentId)),
     blockingCalls: [...blockerMap.values()].filter(visibleResource),
     ...(originalRequests && { openRequest: originalRequests.open, providerRequests: originalRequests.provider,
       reconciliations: originalRequests.reconciliations }),

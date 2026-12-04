@@ -71,11 +71,12 @@ function setup(db: DatabaseSync, reader: DatabaseSync) {
       ...(roleId !== undefined && { roleId }) }, snapshotId: requestId, connectionGeneration: 1,
     ...(afterSequence !== undefined && { afterSequence }), ...(cursor !== undefined && { cursor }) });
 
-  function start(round: RoundRef, version: number, report: 'numbered' | 'unnumbered' | 'legacy' = 'numbered') {
+  function start(round: RoundRef, version: number, report: 'numbered' | 'unnumbered' | 'legacy' = 'numbered',
+    execution: InstanceAddress = company) {
     const { role, sessionId, occupancyGeneration, attemptId } = round;
-    const binding = { round, execution: company, accountRef: 'account' };
+    const binding = { round, execution, accountRef: 'account' };
     return commit(attemptId, tx => tx.apply({ rows: [
-      change('occupancy.current', role.roleId, { role, sessionId, occupancyGeneration, attemptId, execution: company, accountRef: 'account' }, version),
+      change('occupancy.current', role.roleId, { role, sessionId, occupancyGeneration, attemptId, execution, accountRef: 'account' }, version),
       change('occupancy.attempt', attemptId, { binding, state: 'inRound', tree }),
       ...(report === 'legacy' ? [] : [
         change('execution.hostSession', attemptId, session),
@@ -555,4 +556,114 @@ it('sorts interleaved unread deliveries by original commit and deduplicates repe
   const next = { ...complete, position: { ...complete.position, watermark: complete.position.watermark + 1, complete: false },
     events: [...complete.events].reverse() };
   expect(mergeRoleSnapshots(complete, next).events).toEqual(complete.events);
+}));
+
+it.each([
+  { name: 'vendor accepted', answer: 'vendorAccepted', outcome: undefined, settled: true, beforeTerminal: undefined },
+  { name: 'timed out', answer: undefined, outcome: 'timedOut', settled: false, beforeTerminal: 'unconfirmed' },
+  { name: 'disconnected after an accepted answer', answer: 'vendorAccepted', outcome: 'disconnected',
+    settled: false, beforeTerminal: 'unconfirmed' },
+  { name: 'answer possibly sent', answer: 'possiblySent', outcome: undefined, settled: false, beforeTerminal: 'unconfirmed' },
+  { name: 'answer not sent', answer: 'notSent', outcome: undefined, settled: false, beforeTerminal: 'live' },
+] as const)('projects provider settlement and round release after $name', ({ answer, outcome, settled, beforeTerminal }) => fixture(f => {
+  f.start(first, 1);
+  const requestId = 'request';
+  const target = vendor(first);
+  f.commit('provider-reply', tx => tx.apply({ rows: [change('execution.providerRequest',
+    JSON.stringify([first.attemptId, requestId]), { attemptId: first.attemptId,
+      form: { vendorRequestId: requestId, target, sourceRef: 'form-opened', fields: [] },
+      ...(answer && { answer: { receipt: { state: answer, sourceRef: 'answer-sent' } } }),
+      ...(outcome && { closed: { outcome, sourceRef: 'vendor-outcome' } }),
+    })] }));
+  const running = f.read('worker').roles[0];
+  expect(running?.providerRequests?.[0]?.vendorRequestId).toBe(requestId);
+  expect(running?.blockingCalls.map(({ state }) => state)).toEqual(beforeTerminal ? [beforeTerminal] : []);
+  f.commit('ended', tx => tx.apply({ rows: [change('occupancy.attempt', first.attemptId, {
+    binding: { round: first, execution: company, accountRef: 'account' }, tree, state: 'idle', terminalSourceId: 'ended',
+  }, 2)] }));
+  const final = readRoleActivity(f.reader, viewer, { scope: { company, roleId: worker.roleId }, snapshotId: 'round-release',
+    connectionGeneration: 1, readHandoff: () => ({ target, session, state: 'released', positions: [], blockers: [] }),
+  }).roles[0];
+  expect(final?.state).toBe(settled ? 'idleReleased' : 'idle');
+  expect(final?.blockingCalls.map(({ state, requestId }) => ({ state, requestId }))).toEqual(settled ? [] :
+    [{ requestId, state: 'unconfirmed' }]);
+}));
+
+it('applies blind source visibility to child resources and previous-round blockers using original report references', () => fixture(f => {
+  const remote = { deviceId: 'execution-host', instanceId: 'execution-instance' };
+  f.start(first, 1, 'numbered', remote);
+  const hiddenSources: { holder: InstanceAddress; sourceId: string }[] = [];
+  function childReport(tx: Transaction, round: RoundRef, subagentId: string, originalRef: string,
+    event: 'start' | 'output', hidden: boolean) {
+    const child = { taskId: subagentId, taskGeneration: 1 };
+    const sourceId = JSON.stringify([round.attemptId, 'action', originalRef, null, 'driver.subagent', JSON.stringify(child), event]);
+    const source = { holder: remote, sourceId };
+    tx.apply({ rows: [
+      change('execution.finalEvidence', sourceId, { ...source, round, originalRef, kind: 'action',
+        activity: { kind: 'subagent', taskId: subagentId } }),
+      change('memory.roundSource', sourceId, { ...source, round, originalRef }),
+    ] });
+    if (hidden) hiddenSources.push(source);
+  }
+  function seedChild(tx: Transaction, round: RoundRef, subagentId: string, sourceRef: string, startSourceRef?: string) {
+    const target = vendor(round);
+    const child = { taskId: subagentId, taskGeneration: 1 };
+    tx.apply({ rows: [
+      change('occupancy.subagent', subagentId, { subagentId, target, child, parent: { kind: 'round' },
+        ...(startSourceRef && { startSourceRef }) }),
+      change('occupancy.liveResource', subagentId, { resource: { kind: 'subagent', requestId: subagentId, subagentId,
+        sourceRef, state: 'live', target } }),
+    ] });
+  }
+  const oldApproval = { kind: 'approval' as const, sourceRef: 'permission-row-ref', requestId: 'old-permission',
+    state: 'live' as const, target: vendor(first) };
+  const oldForm = { ...oldApproval, sourceRef: 'handoff-form-ref', requestId: 'old-form' };
+  f.commit('blind-child-and-request-evidence', tx => {
+    childReport(tx, first, 'sealed-start', 'raw-child-start', 'start', true);
+    childReport(tx, first, 'sealed-start', 'public-progress', 'output', false);
+    seedChild(tx, first, 'sealed-start', 'public-progress', 'raw-child-start');
+    childReport(tx, first, 'sealed-without-start', 'reused-raw-output', 'output', true);
+    seedChild(tx, first, 'sealed-without-start', 'reused-raw-output');
+    const actionId = JSON.stringify([first.attemptId, 'action', 'permission-original', 'tool']);
+    const action = { holder: remote, sourceId: actionId };
+    const formSourceId = JSON.stringify([first.attemptId, 'action', 'form-original', null, 'driver.formPending', oldForm.requestId]);
+    const formSource = { holder: remote, sourceId: formSourceId };
+    hiddenSources.push(action, formSource);
+    tx.apply({ rows: [
+      change('memory.roundSource', actionId, { ...action, round: first, originalRef: 'permission-original' }),
+      change('execution.finalEvidence', formSourceId, { ...formSource, round: first, originalRef: 'form-original', kind: 'action' }),
+      change('memory.roundSource', formSourceId, { ...formSource, round: first, originalRef: 'form-original' }),
+      change('occupancy.liveResource', 'old-permission-resource', { resource: oldApproval }),
+      change('execution.providerRequest', JSON.stringify([first.attemptId, oldApproval.requestId]), { attemptId: first.attemptId, actionId }),
+      change('execution.providerRequest', JSON.stringify([first.attemptId, oldForm.requestId]), {
+        attemptId: first.attemptId, form: { target: vendor(first), sourceRef: 'form-original', fields: [] },
+      }),
+      change('conversations.blindReply', 'sealed-original-evidence', { conversationId, replyId: 'sealed-original-evidence',
+        memberVersion: 1, body: 'sealed observations', author: author(worker), collector: author(lead),
+        sourceRefs: hiddenSources, receipt: { commandId: 'sealed-original-evidence', commitSequence: tx.commitSequence } }),
+      change('occupancy.attempt', first.attemptId, { binding: { round: first, execution: remote, accountRef: 'account' }, state: 'idle',
+        tree, terminalSourceId: 'first-ended' }, 2),
+    ] });
+  });
+  f.start(second, 2, 'numbered', remote);
+  f.commit('second-round-reuses-raw-ref', tx => {
+    childReport(tx, second, 'ordinary-child', 'reused-raw-output', 'output', false);
+    seedChild(tx, second, 'ordinary-child', 'reused-raw-output');
+  });
+
+  const read = (who: Parameters<typeof readRoleActivity>[1]) =>
+    readRoleActivity(f.reader, who, { scope: { company, roleId: worker.roleId }, snapshotId: 'blind-child-status',
+      connectionGeneration: 1, readHandoff: () => ({ target: vendor(second), session, state: 'blocked', positions: [],
+        blockers: [oldForm] }),
+    }).roles[0];
+  const privateView = read(outsider);
+  expect(privateView?.resources.map(({ resource }) => resource.requestId)).toEqual(['ordinary-child']);
+  expect(privateView?.children.map(child => child.subagentId)).toEqual(['ordinary-child']);
+  expect(privateView?.blockingCalls.map(call => call.requestId)).toEqual(['ordinary-child']);
+  const trusted = read(viewer);
+  expect(trusted?.resources.map(({ resource }) => resource.requestId)).toEqual(
+    ['old-permission', 'sealed-start', 'sealed-without-start', 'ordinary-child']);
+  expect(trusted?.children.map(child => child.subagentId)).toEqual(['sealed-start', 'sealed-without-start', 'ordinary-child']);
+  expect(trusted?.blockingCalls.map(call => call.requestId)).toEqual(
+    ['old-permission', 'sealed-start', 'sealed-without-start', 'ordinary-child', 'old-form']);
 }));

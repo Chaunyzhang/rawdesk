@@ -51,6 +51,11 @@ function bySequence(a: { sourceSequence: number; deliveryId: string }, b: typeof
   return a.sourceSequence - b.sourceSequence || (a.deliveryId < b.deliveryId ? -1 : a.deliveryId > b.deliveryId ? 1 : 0);
 }
 
+function providerRequestResolved(closed: ProviderRequest['closed'], answer: SendEvidence | undefined) {
+  if (!closed) return answer?.state === 'vendorAccepted';
+  return closed.outcome === 'acknowledged' || closed.outcome === 'rejected' || closed.outcome === 'cancelled';
+}
+
 export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, viewer: ConversationViewer) {
   const { company } = scope;
   verifyCompany(db, company);
@@ -74,6 +79,15 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
       row<RecordSourceRef>('execution.finalEvidence', id)?.value ?? row<RecordSourceRef>('execution.mailSource', id)?.value;
     return source ? canRead(source) : canRead({ holder: company, sourceId: id });
   }
+  const evidenceByOriginalRef = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence'
+    AND value_json ->> '$.round.attemptId'=? AND value_json ->> '$.originalRef'=?`);
+  function canReadSourceRef(attemptId: string, sourceRef: string) {
+    if (!canReadId(sourceRef)) return false;
+    for (const item of evidenceByOriginalRef.iterate(attemptId, sourceRef)) {
+      if (!canRead(JSON.parse(String(item.value_json)) as RecordSourceRef)) return false;
+    }
+    return true;
+  }
   const mailSource = (mail: Message<'wire'>): RecordSourceRef => ({
     holder: { deviceId: mail.sender.deviceId, instanceId: mail.sender.instanceId },
     sourceId: mail.messageId,
@@ -87,6 +101,14 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     const binding = actionBinding(id);
     return binding ? canRead(binding.originalAction) && mailIsVisible(binding.mailbox.messageId) : canReadId(id);
   };
+  function canReadProviderRequest(request: ProviderRequest) {
+    return (!request.actionId || canReadAction(request.actionId)) &&
+      (!request.form || canReadSourceRef(request.attemptId, request.form.sourceRef));
+  }
+  function canReadRequest(attemptId: string, requestId: string) {
+    const request = row<ProviderRequest>('execution.providerRequest', JSON.stringify([attemptId, requestId]))?.value;
+    return !request || canReadProviderRequest(request);
+  }
   const canReadCause = (id: string) => {
     const mail = row<Message<'wire'>>('conversations.message', id)?.value;
     return mail ? !!messageLink(mail) : canReadAction(id);
@@ -170,15 +192,12 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
       messageIds: intent.messageIds.filter(mailIsVisible),
     } : undefined;
     const requests = byAttempt<ProviderRequest>('execution.providerRequest', attemptId);
-    const formEvidence = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence'
-      AND value_json ->> '$.round.attemptId'=? AND value_json ->> '$.originalRef'=?`);
     const visibleRequests = new Map<string, boolean>();
     const provider = requests.flatMap(({ id, value }) => {
       const [, vendorRequestId] = JSON.parse(id) as [string, string];
       if (value.attemptId !== attemptId) return [];
       const { actionId, toolCallId, form, closed, child } = value;
-      const visible = (!actionId || canReadAction(actionId)) && (!form || (canReadId(form.sourceRef) &&
-        formEvidence.all(attemptId, form.sourceRef).every(item => canRead(JSON.parse(String(item.value_json))))));
+      const visible = canReadProviderRequest(value);
       visibleRequests.set(vendorRequestId, visible);
       if (!visible) return [];
       const binding = actionId ? actionBinding(actionId) : undefined;
@@ -195,7 +214,9 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
         (decision.originalRequestId !== intent?.intentId || !!open) &&
         (!decision.actionId || canReadAction(decision.actionId)) && canReadId(decision.originalRequestId) ? [value] : [];
     });
-    return { open, provider, reconciliations, pending: requests.some(({ value }) => !value.closed),
+    return { open, provider, reconciliations,
+      pending: requests.some(({ value }) => !providerRequestResolved(value.closed, value.answer?.receipt)),
+      blocking: provider.filter(({ closed, answerReceipt }) => !providerRequestResolved(closed, answerReceipt)),
       canReadRequest: (requestId: string) => visibleRequests.get(requestId) !== false };
   }
 
@@ -415,6 +436,6 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
   return {
     committedThrough: watermark(db), collection: row<CollectionPosition>('memory.collection', 'final')?.value,
     organizationVersion: row('organization.company', company.companyId)?.version,
-    roleIds, readRole, toolSources, controls, mailbox, canRead, canReadId, events,
+    roleIds, readRole, toolSources, controls, mailbox, canRead, canReadId, canReadSourceRef, canReadRequest, events,
   };
 }
