@@ -64,7 +64,7 @@ export function createBudgetPort(prices: PriceLookup, readState: ReadBudgetAccou
     correct(tx, reading) { return withBudgetAlerts(tx, correct(budgetHistoryView(tx, history), reading, transactionPrices(tx, prices))); },
     recordMeter(tx, meter: BudgetMeter, rawTokens) { return withBudgetAlerts(tx, recordMeter(budgetHistoryView(tx, history), meter, transactionPrices(tx, prices), rawTokens)); },
     observeCredits(tx, accountRef, balance) { return withBudgetAlerts(tx, observeCreditsBalance(tx, accountRef, balance)); },
-    setLimit(tx, limit, decision) { return withBudgetAlerts(tx, setLimit(tx, limit, decision)); },
+    setLimit(tx, limit, decision) { return withBudgetAlerts(tx, setLimit(budgetHistoryView(tx, history), limit, decision)); },
   } satisfies BudgetPort & Pick<PricingPort, 'recordMeter'> & {
     observeCredits(tx: TransactionReader, accountRef: string, balance: CreditBalance): DomainChanges;
   };
