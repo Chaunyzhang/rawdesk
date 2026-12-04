@@ -12,6 +12,7 @@ export interface BudgetReader {
   company: CompanyAddress;
   commitSequence: number;
   readRow(ref: Ref): Row | undefined;
+  openWindowIntents?(scope: LedgerScope): Iterable<string>;
 }
 
 export function rowChange(domain: string, id: string, version: number, value: Record<string, unknown>) {
@@ -56,11 +57,13 @@ type StoredLedger = LedgerBalance & {
   windowCycle?: number;
   windowResetAtMs?: number;
   retiredWindowReserved?: number;
+  windowIntents?: string[];
   creditsBalance?: { amount: number; observedAtMs: number };
   pendingCredits?: { amount: number; throughMs: number }[];
 };
 
-function ledgerState(scope: LedgerScope, stored: Row | undefined, limitRow: Row | undefined) {
+function ledgerState(scope: LedgerScope, stored: Row | undefined, limitRow: Row | undefined,
+  windowReservations: () => Iterable<StoredReservation | undefined>) {
   const rule = limitRow?.value as BudgetLimit | undefined;
   const usage = stored?.value as StoredLedger | undefined;
   if ((usage && usage.scope.currency !== scope.currency) || (rule && rule.scope.currency !== scope.currency)) {
@@ -68,7 +71,15 @@ function ledgerState(scope: LedgerScope, stored: Row | undefined, limitRow: Row 
   }
   const value: StoredLedger = { scope, used: 0, reserved: 0, correction: 0, ...usage, limitVersion: limitRow?.version ?? 0 };
   if (value.retiredWindowReserved) {
-    value.retiredWindowReserved = Math.min(value.reserved, value.retiredWindowReserved);
+    // Older databases can have an unindexed carry. Its stored size must never
+    // consume a live reservation belonging to the current period after a downgrade.
+    let current = 0;
+    for (const r of windowReservations()) {
+      if (r?.state !== 'reserved' || r.permit.binding.accountRef !== scope.scopeId) continue;
+      const window = r.windows.find(w => w.windowId === scope.windowId);
+      if (window && !isPriorWindow(value, window.cycle, r.basis.observedAtMs)) current += window.remainingBps ?? window.reservedBps;
+    }
+    value.retiredWindowReserved = Math.min(Math.max(0, value.reserved - current), value.retiredWindowReserved);
     value.reserved -= value.retiredWindowReserved;
   }
   if (rule) value.limit = rule.limit;
@@ -77,9 +88,16 @@ function ledgerState(scope: LedgerScope, stored: Row | undefined, limitRow: Row 
   return { id: ledgerId(scope), version: stored?.version ?? 0, value };
 }
 
-export function readLedger(tx: BudgetReader, scope: LedgerScope) {
+export function readLedger(tx: BudgetReader, scope: LedgerScope, originalIntent?: string) {
   const id = ledgerId(scope);
-  return ledgerState(scope, tx.readRow({ domain: 'budget.ledger', id }), tx.readRow({ domain: 'budget.limit', id }));
+  const stored = tx.readRow({ domain: 'budget.ledger', id });
+  return ledgerState(scope, stored, tx.readRow({ domain: 'budget.limit', id }), function* () {
+    const state = stored?.value as StoredLedger | undefined;
+    const intents = new Set(tx.openWindowIntents ? tx.openWindowIntents(scope) : state?.windowIntents);
+    if (state?.lastSource) intents.add(state.lastSource.intentId);
+    if (originalIntent) intents.add(originalIntent);
+    for (const intent of intents) yield tx.readRow({ domain: 'budget.reservation', id: intent })?.value as StoredReservation | undefined;
+  });
 }
 
 // A lower official reading can start a new period. A correction to our own
@@ -94,12 +112,49 @@ export function updateWindowReading(balance: StoredLedger, sample: WindowReading
   return lastReport !== undefined && balance.used < lastReport;
 }
 
-export function resetWindow(balance: StoredLedger, atMs: number) {
+// Move expired holds out of the list consumed by both old settlement and old
+// not-sent release. Keep the original reservation and window as evidence.
+export function resetWindow(tx: BudgetReader, changes: BudgetChanges, balance: StoredLedger, atMs: number,
+  updating?: StoredReservation) {
+  const intents = new Set(balance.windowIntents);
+  if (balance.lastSource) intents.add(balance.lastSource.intentId);
+  function archive(id: string) {
+    const ref = { domain: 'budget.reservation', id };
+    const staged = changes.rows.find(change => change.ref.domain === ref.domain && change.ref.id === id);
+    const row = staged?.next ?? tx.readRow(ref);
+    const current = updating?.permit.intentId === id ? updating : row?.value as StoredReservation | undefined;
+    if (!current || current.state !== 'reserved' || current.permit.binding.accountRef !== balance.scope.scopeId) return;
+    const window = current.windows.find(w => w.windowId === balance.scope.windowId);
+    if (!window || isPriorWindow(balance, window.cycle, current.basis.observedAtMs)) return;
+    balance.reserved -= window.remainingBps ?? window.reservedBps;
+    const windows = current.windows.filter(w => w !== window);
+    const retiredWindows = [...current.retiredWindows ?? [], { ...window, cycle: window.cycle ?? balance.windowCycle ?? 0, remainingBps: 0 }];
+    if (current === updating) {
+      updating.windows = windows;
+      updating.retiredWindows = retiredWindows;
+    } else {
+      const value = { ...current, windows, retiredWindows };
+      if (staged) staged.next.value = value;
+      else changes.rows.push(rowChange(ref.domain, id, row!.version, value));
+    }
+  }
+  for (const id of intents) archive(id);
+  // The original writer never indexed holds by window. Discover those surviving
+  // reservations from the same writer snapshot on the first rollover after upgrade.
+  if (balance.reserved && tx.openWindowIntents) {
+    for (const id of tx.openWindowIntents(balance.scope)) if (!intents.has(id)) archive(id);
+  }
+  delete balance.windowIntents;
   balance.windowCycle = (balance.windowCycle ?? 0) + 1;
   balance.windowResetAtMs = atMs;
+  // Pre-index reservations may lack an intent reference on an upgraded ledger.
   balance.retiredWindowReserved = (balance.retiredWindowReserved ?? 0) + balance.reserved;
   balance.reserved = 0;
   delete balance.notified;
+}
+
+export function forgetWindowIntent(balance: StoredLedger, intentId: string) {
+  if (balance.windowIntents) balance.windowIntents = balance.windowIntents.filter(id => id !== intentId);
 }
 
 export function isPriorWindow(balance: StoredLedger, cycle: number | undefined, reservedAtMs: number) {
@@ -125,7 +180,7 @@ function readConsumption(consumptionId: string, { rows }: BudgetRows): Consumpti
   const versions = new Set([pricingVersion, ...reservation.repricedVersions ?? []]);
   for (const { ref, row } of rows) {
     if (ref.domain === 'budget.usage' && !row.value.repricesEvidenceId) {
-      const evidence = row.value as UsageEvidence;
+      const { child: _child, ...evidence } = row.value as UsageEvidence & { child?: true };
       if (evidence.reading.consumptionId === consumptionId) {
         usage.push(evidence);
         versions.add(evidence.pricingVersion);
@@ -164,7 +219,9 @@ export function readBudget(
   }
   function balance(scope: LedgerScope): LedgerBalance {
     const id = ledgerId(scope);
-    const { used, reserved, correction, limitVersion, limit, basis, creditsEnabled } = ledgerState(scope, usages.get(id), limits.get(id)).value;
+    const { used, reserved, correction, limitVersion, limit, basis, creditsEnabled } = ledgerState(scope, usages.get(id), limits.get(id), function* () {
+      for (const { ref, row } of snapshot.rows) if (ref.domain === 'budget.reservation') yield row.value as StoredReservation;
+    }).value;
     return { scope, used, reserved, correction, limitVersion, ...(limit !== undefined && { limit }), ...(basis && { basis }),
       ...(creditsEnabled !== undefined && { creditsEnabled }) };
   }
@@ -174,9 +231,8 @@ export function readBudget(
     const id = ledgerId({ kind: 'accountCredits', scopeId });
     const state = snapshot.rows.find(({ ref }) => ref.domain === 'occupancy.accountStatus' && ref.id === scopeId)?.row.value as AccountBudgetState | undefined;
     const unit = creditsCurrency ?? state?.credits?.currency ?? ((limits.get(id) ?? usages.get(id))?.value.scope as LedgerScope | undefined)?.currency;
-    if (!unit) throw budgetConflict('budget.accountCredits.currency');
     accounts = { accountMoney: balance({ kind: 'accountMoney', scopeId, currency }),
-      accountCredits: balance({ kind: 'accountCredits', scopeId, currency: unit }) };
+      ...(unit && { accountCredits: balance({ kind: 'accountCredits', scopeId, currency: unit }) }) };
   }
   const consumption = params.consumptionId && readConsumption(params.consumptionId, snapshot);
   return { ...(owner.scope === 'business' && { business: balance({ kind: 'business', scopeId: owner.businessId, currency }) }),

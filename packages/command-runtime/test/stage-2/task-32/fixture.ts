@@ -53,7 +53,6 @@ export function fixture() {
   const writer = companyTransactions(db, company);
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const control = { address: device, controlId: 'proof', publicKey };
-  const budget = createBudgetPort(() => undefined);
   let n = 0;
   function write<T>(run: (tx: WriteTransaction) => T) {
     let value!: T;
@@ -70,6 +69,7 @@ export function fixture() {
       db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND json_extract(value_json,?)=?').all(domain, path, id);
     return rows.map(r => JSON.parse(String(r.value_json)));
   };
+  const budget = createBudgetPort(() => undefined, undefined, history);
   const handler = pricingHandlers(history, actor => actor === boss ? control : undefined)['pricing.publish'];
   const publish = (table: PublishedPriceTable, actor = boss, commandId = 'publish/' + ++n) =>
     execute(writer, { ...env, commandId, method: 'pricing.publish', params: { table } }, actor, handler);
@@ -80,12 +80,12 @@ export function fixture() {
       return decision.result.accountRef;
     });
   }
-  function seat(roleId: string, accountRef: string, office = false, windows: string[] = [], generation = 0) {
+  function seat(roleId: string, accountRef: string, office = false, windows: string[] = [], generation = 0, model = 'new') {
     const role = { ...company, roleId };
     const sessionId = 'session/' + roleId + '/' + generation;
     write(tx => tx.apply(assignOccupant(tx, role, {
       ...(office ? scope : { businessId: 'books' }), execution: device, driverVersion: '1', accountConfigVersion: '1',
-      accountRef, model: 'new', relationVersion: 1, ruleVersion: 0, grantVersion: 0, settingsVersion: '1', accountWindowIds: windows, sessionId,
+      accountRef, model, relationVersion: 1, ruleVersion: 0, grantVersion: 0, settingsVersion: '1', accountWindowIds: windows, sessionId,
     }, generation)));
     return (id: string): RoundRef => ({ role, occupancyGeneration: generation + 1, roundId: id, attemptId: id, sessionId });
   }

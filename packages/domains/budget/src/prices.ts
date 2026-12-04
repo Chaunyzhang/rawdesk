@@ -6,6 +6,19 @@ import { budgetSource, moneyHold, moneyScopes, reservationFor, settlementEstimat
 export type PricingHistory = (tx: BudgetReader, domain: 'budget.reservation' | 'budget.usage' | 'budget.posting',
   consumptionId?: string) => Iterable<Record<string, unknown>>;
 
+export function budgetHistoryView(tx: BudgetReader, history?: PricingHistory): BudgetReader {
+  if (!history) return tx;
+  return { company: tx.company, commitSequence: tx.commitSequence, readRow: ref => tx.readRow(ref),
+    *openWindowIntents(scope) {
+      for (const row of history(tx, 'budget.reservation')) {
+        const r = row as StoredReservation;
+        if (r.state === 'reserved' && r.permit.binding.accountRef === scope.scopeId && r.windows.some(w => w.windowId === scope.windowId)) {
+          yield r.permit.intentId;
+        }
+      }
+    } };
+}
+
 export function priceCatalog(vendor: string, currency: string) {
   return { domain: 'budget.priceCatalog', id: JSON.stringify([vendor, currency]) };
 }
@@ -17,16 +30,17 @@ export function appliesAt(table: PublishedPriceTable, atMs: number) {
 // The catalog contains immutable table row IDs, in publication order. A newer
 // table missing the requested model must not displace a known applicable rate.
 export function publishedPrice(tx: BudgetReader, vendor: string, currency: string, version: string | undefined,
-  atMs: number, model: string) {
+  atMs: number, model: string): PriceTable | undefined {
   const ids = tx.readRow(priceCatalog(vendor, currency))?.value.tableIds as string[] | undefined;
-  let comparable: PublishedPriceTable | undefined;
+  const applicable: PublishedPriceTable[] = [];
   for (const id of ids?.toReversed() ?? []) {
     const table = tx.readRow({ domain: 'budget.priceTable', id })!.value as PublishedPriceTable;
     if ((version !== undefined && version !== table.version) || !appliesAt(table, atMs)) continue;
     if (table.models.some(entry => entry.model === model)) return table;
-    comparable ??= table;
+    applicable.push(table);
   }
-  return comparable;
+  const [latest, ...earlier] = applicable;
+  return latest && earlier.length ? { ...latest, comparableTables: earlier } : latest;
 }
 
 export function localPrices(tx: BudgetReader, vendor: string | undefined, legacy: PriceLookup): PriceLookup {
@@ -39,7 +53,7 @@ export function localPrices(tx: BudgetReader, vendor: string | undefined, legacy
     if (fallback?.vendor === provider && fallback.models.some(entry => entry.model === model)) return fallback;
     if (version !== undefined) {
       const known = publishedPrice(tx, provider, currency, undefined, atMs, model);
-      if (known?.models.some(entry => entry.model === model)) return known;
+      if (known) return known;
     }
     return published ?? (fallback?.vendor === provider ? fallback : undefined);
   };
@@ -50,6 +64,7 @@ export function localPrices(tx: BudgetReader, vendor: string | undefined, legacy
 // applicable to the original billing period, synchronously from local facts.
 export type PriceTable = {
   vendor: string; currency: string; version: string; sourceRef: string;
+  comparableTables?: readonly PriceTable[];
   models: readonly { model: string; rates: Required<TokenUsage> }[];
 };
 export type PriceLookup = (
@@ -74,18 +89,22 @@ export function priceUsage(
       table?.models.length ? '用量缺测，沿用本地预估' : '无公开价或同厂商可比价格，沿用本地预估') };
   }
   const exact = table.models.find(entry => entry.model === model);
-  let chosen: { model: string; total: bigint } | undefined;
-  for (const entry of exact ? [exact] : table.models) {
-    let total = 0n;
-    for (const key of tokenKinds) {
-      total += BigInt(quantity(tokens[key] ?? 0)) * BigInt(quantity(entry.rates[key]));
+  let chosen: { model: string; total: bigint; table: PriceTable } | undefined;
+  const seen = new Set<string>();
+  for (const candidate of exact ? [table] : [table, ...table.comparableTables ?? []]) {
+    for (const entry of exact ? [exact] : candidate.models) {
+      // Effective tables are newest first. Each comparable model contributes its current rate once.
+      if (seen.has(entry.model)) continue;
+      seen.add(entry.model);
+      let total = 0n;
+      for (const key of tokenKinds) total += BigInt(quantity(tokens[key] ?? 0)) * BigInt(quantity(entry.rates[key]));
+      if (!chosen || total > chosen.total) chosen = { model: entry.model, total, table: candidate };
     }
-    if (!chosen || total > chosen.total) chosen = { model: entry.model, total };
   }
-  let priceBasis = exact ? basis : estimated(basis, `无公开价，采用 ${table.vendor} 同厂商最高报价 ${chosen!.model}（${table.sourceRef}）`);
+  let priceBasis = exact ? basis : estimated(basis, `无公开价，采用 ${table.vendor} 同厂商最高报价 ${chosen!.model}（${chosen!.table.sourceRef}）`);
   if (tokens.input === undefined || tokens.output === undefined) priceBasis = estimated(priceBasis, '用量分项缺测');
   return { amount: quantity(Number((chosen!.total + 500000n) / 1000000n)), basis: priceBasis,
-    pricingVersion: table.version, pricedModel: chosen!.model };
+    pricingVersion: chosen!.table.version, pricedModel: chosen!.model };
 }
 
 export type Evidence = Quote & { reading: UsageReading };
@@ -128,7 +147,7 @@ export function repriceConsumption(tx: BudgetReader, consumptionId: string, tabl
   let parentAmount: number | undefined;
   let billedAtMs = reservation.basis.observedAtMs;
   for (const value of history(tx, 'budget.usage', consumptionId)) {
-    const { reading, parentSourceId, parentInclusion } = value as UsageEvidence;
+    const { reading, parentInclusion } = value as UsageEvidence;
     if (value.repricesEvidenceId || reading.consumptionId !== consumptionId || sources.has(reading.sourceId)) continue;
     sources.add(reading.sourceId);
     const id = JSON.stringify([consumptionId, reading.sourceId]);
@@ -138,7 +157,7 @@ export function repriceConsumption(tx: BudgetReader, consumptionId: string, tabl
     const current = effective.reading;
     const at = head.value.billedAtMs as number | undefined ?? current.basis.observedAtMs;
     if (effective.pricingVersion === table.version || !models.has(current.model) || !appliesAt(table, at)) continue;
-    const independent = !!parentSourceId && parentInclusion === 'independent';
+    const independent = parentInclusion === 'independent';
     if (!independent && reservation.lastTotal && current.sourceId !== reservation.lastTotal.sourceId) continue;
     const modelId = chargeModelId(current, independent);
     const row = tx.readRow({ domain: 'budget.modelUsage', id: modelId });

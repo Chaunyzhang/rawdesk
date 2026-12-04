@@ -2,9 +2,9 @@ import { isDeepStrictEqual } from 'node:util';
 import type { PriceVersionRef, ReadAccountingParams } from '@rawdesk/contracts/accounting';
 import { getValidator } from '@rawdesk/contracts/accounting/validate';
 import { budgetConflict, rowChange } from '@rawdesk/budget/limits';
-import { priceCatalog, repriceConsumption, type PricingHistory } from '@rawdesk/budget/prices';
+import { budgetHistoryView, priceCatalog, repriceConsumption, type PricingHistory } from '@rawdesk/budget/prices';
 import { reservationFor, type StoredReservation } from '@rawdesk/budget/reserve';
-import { recordMeter, type PriceLookup } from '@rawdesk/budget/settle';
+import { recordMeter, type BudgetMeter, type PriceLookup } from '@rawdesk/budget/settle';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { transactionPrices, withBudgetAlerts } from './admit-round.js';
 import type { CommandHandler } from './execute.js';
@@ -16,7 +16,8 @@ import { sameInstance } from './session-caller.js';
 export function accountingReadDomains(params: ReadAccountingParams<'wire'>) {
   const domains = ['budget.ledger', 'budget.limit'];
   if (params.includeAccountLimits) domains.push('occupancy.accountStatus');
-  if (params.consumptionId) domains.push('budget.reservation', 'budget.usage', 'budget.posting', 'budget.priceTable');
+  if (params.accountRef || params.consumptionId) domains.push('budget.reservation');
+  if (params.consumptionId) domains.push('budget.usage', 'budget.posting', 'budget.priceTable');
   return domains;
 }
 
@@ -39,11 +40,11 @@ export function setPriceSourceGrant(tx: TransactionReader, caller: Authenticated
     { sourceRef, subjectId, granted, controlId: control.controlId })] };
 }
 
-export function createPricingPort(view: TransactionReader, history: PricingHistory, legacy: PriceLookup = () => undefined): PricingPort {
+export function createPricingPort(view: TransactionReader, history: PricingHistory, legacy: PriceLookup = () => undefined) {
   return {
     prices: transactionPrices(view, legacy),
-    recordMeter(tx, meter, rawTokens) {
-      return withBudgetAlerts(tx, recordMeter(tx, meter, transactionPrices(tx, legacy), rawTokens));
+    recordMeter(tx, meter: BudgetMeter, rawTokens) {
+      return withBudgetAlerts(tx, recordMeter(budgetHistoryView(tx, history), meter, transactionPrices(tx, legacy), rawTokens));
     },
     reprice(tx, consumptionId, table) {
       if (!isDeepStrictEqual(tx.readRow(priceTableRef(table))?.value, table)) throw budgetConflict('budget.pricing.version');
@@ -53,7 +54,7 @@ export function createPricingPort(view: TransactionReader, history: PricingHisto
       return withBudgetAlerts(tx, repriceConsumption(tx, consumptionId, table, history,
         (atMs, quote) => prepareRepricing(tx, table, atMs, quote), originalVendor));
     },
-  };
+  } satisfies PricingPort;
 }
 
 const valid = getValidator();

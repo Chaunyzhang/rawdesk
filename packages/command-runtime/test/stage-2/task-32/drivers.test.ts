@@ -62,13 +62,20 @@ it('charges Claude adjacent model readings and agy transcript steps using their 
       models: { new: { input: 12, output: 11, cacheRead: 6, cacheCreation: 2 } } };
     const reading = modelUsageDifferences('round/claude', previous, current)![0]!;
     const meter = { reading, rawSourceId: current.sourceId, meterSequence: current.sourceSequence, parentInclusion: 'unknown' as const };
+    const provisional = { ...reading, sourceId: 'assistant/request-1', sourceSequence: 1, tokens: { input: 10, output: 0 } };
+    f.write(tx => tx.apply(f.budget.recordMeter(tx, { ...meter, reading: provisional,
+      rawSourceId: provisional.sourceId, meterSequence: 1 }, provisional.tokens)));
+    expect(f.read({ ...scope, consumptionId: 'round/claude' }).consumption?.usage)
+      .toMatchObject([{ amount: 10, reading: provisional }]);
+    f.write(tx => expect(f.budget.correct(tx, provisional).rows).toEqual([]));
     f.write(tx => tx.apply(f.budget.recordMeter(tx, meter, current.models.new)));
     f.write(tx => expect(f.budget.recordMeter(tx, meter, current.models.new).rows).toEqual([]));
     f.write(tx => expect(f.budget.correct(tx, reading).rows).toEqual([]));
     f.finish(claude);
-    expect(f.balance(global).used).toBe(18);
+    expect(f.balance(global)).toMatchObject({ used: 18, reserved: 0, basis: { kind: 'reported' } });
+    f.write(tx => expect(f.budget.correct(tx, { ...provisional, sourceId: 'late/assistant' }).rows).toEqual([]));
     expect(f.read({ ...scope, consumptionId: 'round/claude' }).consumption?.usage)
-      .toMatchObject([{ amount: 18, reading, rawSourceId: 'result/2', rawTokens: current.models.new, meterSequence: 2 }]);
+      .toEqual(expect.arrayContaining([expect.objectContaining({ amount: 18, reading, rawSourceId: 'result/2', rawTokens: current.models.new, meterSequence: 2 })]));
     expect(f.admit(agy).admitted).toBe(true);
     const { TranscriptSteps } = host('@rawdesk/driver-agy/events');
     const steps = new TranscriptSteps();
@@ -84,5 +91,11 @@ it('charges Claude adjacent model readings and agy transcript steps using their 
       rawTokens: { input: 2427, cacheRead: 12826, output: 162 } }]);
     expect(d.usage[0]!.reading.tokens).not.toHaveProperty('cacheCreation');
     expect(f.balance(global).used).toBe(18 + 41_229);
+    expect(f.publish({ ...comparable, vendor: 'claude', version: 'double', models: [{ model: 'new', rates: {
+      input: 2_000_000, output: 4_000_000, cacheRead: 6_000_000, cacheCreation: 8_000_000,
+    } }] }).status).toBe('applied');
+    expect(f.balance(global).used).toBe(36 + 41_229);
+    expect(f.read({ ...scope, consumptionId: 'round/claude' }).consumption!.postings.filter(p => p.scope.kind === 'company' && p.repricing))
+      .toMatchObject([{ amount: 18, basis: { kind: 'reported' } }]);
   } finally { f.db.close(); }
 });

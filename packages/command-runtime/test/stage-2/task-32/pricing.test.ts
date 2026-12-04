@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
 import type { MeterReading } from '@rawdesk/contracts/driver';
+import { registerAccount } from '@rawdesk/occupancy/accounts';
 import { execute } from '../../../src/execute.js';
 import { setPriceSourceGrant } from '../../../src/pricing-commands.js';
-import { basis, boss, business, company, comparable, editor, exact, fixture, global, ordinary, scope, tokens } from './fixture.js';
+import { basis, boss, business, company, comparable, device, editor, exact, fixture, global, ordinary, scope, tokens } from './fixture.js';
 
 it('publishes only for an owner-authorized source and binds an immutable version to its vendor and currency', () => {
   const f = fixture();
@@ -112,5 +113,82 @@ it('retains raw child evidence, bills the parent and independent deltas, and rec
     expect(d.postings.filter(p => p.repricing).map(p => p.amount)).toEqual([25, 25]);
     observe('parent', 10, 'unknown');
     expect(f.balance(global).used).toBe(36);
+  } finally { f.db.close(); }
+});
+
+it('keeps unlinked child evidence and adds only independent children to the original parent total and its repricing', () => {
+  const f = fixture();
+  try {
+    const round = f.seat('parent', f.register('parent', 'apiKey'))('children');
+    const consumptionId = 'round/children';
+    expect(f.publish(comparable).status).toBe('applied');
+    expect(f.admit(round, { tokens }).admitted).toBe(true);
+    const reading = { consumptionId, sourceId: 'parent-total', model: 'new', tokens, basis };
+    const child = (parentInclusion: MeterReading['parentInclusion'], meterSequence: number) => ({
+      child: true as const, parentInclusion, meterSequence, rawSourceId: 'step/' + meterSequence,
+      reading: { ...reading, sourceId: 'child/' + meterSequence },
+    });
+    expect(() => f.write(tx => tx.apply(f.budget.recordMeter(tx, child('included', 1), tokens)))).toThrow('budget.meter.parentSourceId');
+    for (const meter of [child('unknown', 2), child('independent', 3)]) {
+      f.write(tx => tx.apply(f.budget.recordMeter(tx, meter, tokens)));
+      f.write(tx => expect(f.budget.recordMeter(tx, meter, tokens).rows).toEqual([]));
+    }
+    f.finish(round, reading);
+    expect(f.balance(global).used).toBe(12);
+    expect(f.publish(exact).status).toBe('applied');
+    const detail = f.read({ ...scope, consumptionId }).consumption!;
+    const pending = detail.usage.find(e => e.parentInclusion === 'unknown')!;
+    expect(pending.rawSourceId).toBe('step/2');
+    expect(pending).not.toHaveProperty('parentSourceId');
+    expect(pending).not.toHaveProperty('amount');
+    expect(detail.usage.map(e => e.reading.sourceId).sort()).toEqual(['child/2', 'child/3', 'parent-total']);
+    expect(detail.postings.filter(p => p.scope.kind === 'company' && p.repricing)).toMatchObject([{ amount: -6 }]);
+    expect(f.balance(global).used).toBe(6);
+  } finally { f.db.close(); }
+});
+
+it('compares all applicable models across partial catalogs, using the newest rates for each model and the winning source', () => {
+  const f = fixture();
+  try {
+    const account = f.register('catalogs', 'apiKey');
+    const supplement = { ...exact, sourceRef: 'single-model-source' };
+    for (const table of [comparable, supplement, { ...comparable, vendor: 'agy', version: 'other' },
+      { ...comparable, currency: 'EUR', version: 'other-currency' },
+      { ...comparable, effectiveFromMs: 0, effectiveUntilMs: 100, version: 'expired' }]) expect(f.publish(table).status).toBe('applied');
+    const seat = f.seat('unknown', account, false, [], 0, 'unlisted');
+    const first = seat('catalog1');
+    expect(f.admit(first, { tokens }).admitted).toBe(true);
+    const usage = { consumptionId: 'round/catalog1', sourceId: 'receipt', model: 'unlisted', tokens, basis };
+    f.finish(first, usage);
+    const detail = f.read({ ...scope, consumptionId: usage.consumptionId }).consumption!;
+    for (const quote of [detail.originalEstimate, ...detail.usage]) {
+      expect(quote).toMatchObject({ amount: 6, pricedModel: 'B', pricingVersion: comparable.version,
+        basis: { reason: expect.stringContaining(comparable.sourceRef) } });
+    }
+    expect(detail.priceTables).toEqual([comparable]);
+    const cheaperB: typeof exact = { ...exact, version: 'B-revision', sourceRef: 'revised-B', models: [{ ...exact.models[0]!, model: 'B',
+      rates: { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 } }] };
+    expect(f.publish(cheaperB).status).toBe('applied');
+    const second = seat('catalog2');
+    expect(f.admit(second, { tokens }).admitted).toBe(true);
+    expect(f.read({ ...scope, consumptionId: 'round/catalog2' }).consumption?.originalEstimate)
+      .toMatchObject({ amount: 3, pricedModel: 'new', pricingVersion: supplement.version, basis: { reason: expect.stringContaining(supplement.sourceRef) } });
+  } finally { f.db.close(); }
+});
+
+it('returns the published price for a consumption admitted before account registration', () => {
+  const f = fixture();
+  try {
+    const config = { driverId: 'codex', configRef: 'legacy', authMode: 'subscription' as const, execution: device };
+    const account = f.write(tx => registerAccount(tx, config).result.accountRef);
+    expect(f.publish(exact).status).toBe('applied');
+    const round = f.seat('legacy', account)('legacy');
+    expect(f.admit(round, { tokens }).admitted).toBe(true);
+    expect(f.write(tx => tx.readRow({ domain: 'budget.reservation', id: 'wake/legacy' })?.value)).not.toHaveProperty('vendor');
+    expect(f.register(config.configRef, config.authMode)).toBe(account);
+    f.finish(round, { consumptionId: 'round/legacy', sourceId: 'original-report', tokens, basis, model: 'new' });
+    const detail = f.read({ ...scope, consumptionId: 'round/legacy' }).consumption!;
+    expect(detail).toMatchObject({ originalEstimate: { amount: 11, tokens }, usage: [{ amount: 3, pricingVersion: exact.version }],
+      priceTables: [exact] });
   } finally { f.db.close(); }
 });

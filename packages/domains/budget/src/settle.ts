@@ -4,7 +4,7 @@ import type {
   BudgetPosting, LedgerScope, TokenUsage, UsageBasis, UsageReading, WindowReading,
 } from '@rawdesk/contracts/round';
 import {
-  budgetConflict, estimated, isPriorWindow, ledgerId, quantity, readLedger, releasePriorWindow, resetWindow, rowChange, saveLedger, updateWindowReading,
+  budgetConflict, estimated, forgetWindowIntent, isPriorWindow, ledgerId, quantity, readLedger, releasePriorWindow, resetWindow, rowChange, saveLedger, updateWindowReading,
   type BudgetChanges, type BudgetReader,
 } from './limits.js';
 import { budgetSource, closeCreditHold, moneyHold, moneyScopes, releaseReservationHolds, reservationFor, settlementEstimate,
@@ -14,6 +14,9 @@ import { amendedPrice, chargeModelId, effectiveEvidence, isZeroUsage, priceUsage
 
 export { priceUsage, type PriceLookup, type PriceTable } from './prices.js';
 export { modelUsageDifferences, type ModelUsageSnapshot } from '@rawdesk/contracts/round';
+
+// Set child on meters taken from a driver.subagent envelope, even if the vendor omitted its parent source.
+export type BudgetMeter = MeterReading & { child?: true };
 
 type SourcePosition = { observedAtMs: number; sequence?: number };
 
@@ -51,11 +54,11 @@ function accountWindows(
       readings.set(sample.windowId, sample);
     }
   }
-  for (const window of reservation.windows) {
+  for (const window of [...reservation.windows, ...reservation.retiredWindows ?? []]) {
     const sample = readings.get(window.windowId);
     if (!sample && !closingSource) continue;
     const scope = windowScope(permit.binding, window.windowId);
-    const ledger = readLedger(tx, scope);
+    const ledger = readLedger(tx, scope, permit.intentId);
     const balance = ledger.value;
     let remaining = window.remainingBps ?? window.reservedBps;
     if (isPriorWindow(balance, window.cycle, reservation.basis.observedAtMs)) {
@@ -66,7 +69,7 @@ function accountWindows(
         }
         window.observed = true;
       }
-      if (closingSource && reservation.state === 'reserved') {
+      if (closingSource && remaining && reservation.state === 'reserved') {
         releasePriorWindow(balance, remaining);
         window.remainingBps = 0;
         saveLedger(changes, ledger);
@@ -109,10 +112,11 @@ function accountWindows(
         posting(changes, scope, permit.consumptionId, closingSource, 'used', remaining, balance.basis);
       }
       window.remainingBps = 0;
+      forgetWindowIntent(balance, permit.intentId);
       changed = true;
     }
     if (changed) {
-      if (resetAtMs !== undefined) resetWindow(balance, resetAtMs);
+      if (resetAtMs !== undefined) resetWindow(tx, changes, balance, resetAtMs, reservation);
       saveLedger(changes, ledger, budgetSource(permit, reading?.sourceId ?? closingSource!));
     }
   }
@@ -120,7 +124,7 @@ function accountWindows(
 
 function accountMoney(
   tx: BudgetReader, changes: BudgetChanges, reservation: StoredReservation, prices: PriceLookup,
-  reading?: UsageReading, closingSource?: string, closingProblem?: string, meter?: MeterReading, rawTokens?: TokenUsage,
+  reading?: UsageReading, closingSource?: string, closingProblem?: string, meter?: BudgetMeter, rawTokens?: TokenUsage,
 ) {
   const { permit, currency } = reservation;
   const scopes = moneyScopes(permit.binding, currency, reservation.accountMoney);
@@ -146,9 +150,9 @@ function accountMoney(
   if (hasTokens) {
     const id = JSON.stringify([permit.consumptionId, reading.sourceId]);
     const head = tx.readRow({ domain: 'budget.usageSource', id });
-    const independent = !!meter?.parentSourceId && meter.parentInclusion === 'independent';
+    const independent = meter?.parentInclusion === 'independent';
     const modelId = chargeModelId(reading, independent);
-    const modelTotal = !meter && reading.sourceId === modelId;
+    const modelTotal = !independent && reading.sourceId === modelId;
     // Without a round subtotal, late requests still accumulate by model, including
     // when all of them arrive after the terminal. The terminal's own source is a total.
     const total = !!closingSource || (!meter && settled && !modelTotal &&
@@ -159,6 +163,7 @@ function accountMoney(
       ?? reservation.lastTotal?.observedAtMs ?? reading.basis.observedAtMs;
     const table = amendedPrice(tx, reservation, billedAtMs, reading.model) ??
       prices(permit.binding, currency, reading.pricingVersion ?? reservation.pricingVersion, billedAtMs, reading.model);
+    if (table && !reservation.vendor) reservation.vendor = table.vendor;
     const parentEstimate = total ? Math.max(0, localEstimate - (reservation.independentMicros ?? 0)) : 0;
     quote = priceUsage(reading.model, reading.tokens, currency, reading.basis, parentEstimate, table);
     const missingPrice = !quote.pricedModel && !isZeroUsage(reading.tokens);
@@ -183,7 +188,7 @@ function accountMoney(
     if (!recorded) changes.rows.push(rowChange('budget.usage', evidenceId, 0, { ...meter, ...(rawTokens && { rawTokens }), ...quote, reading }));
     changes.rows.push(rowChange('budget.usageSource', id, head?.version ?? 0, { evidenceId, total, billedAtMs }));
     const replaceModel = modelTotal || total;
-    const amountDelta = meter ? quote.amount : quote.amount - (replaceModel ? model.amount : previous?.amount ?? 0);
+    const amountDelta = quote.amount - (replaceModel ? model.amount : previous?.amount ?? 0);
     const previousMissingPrice = !!previous && !previous.pricedModel && !isZeroUsage(previous.reading.tokens);
     const unpricedDelta = Number(missingPrice) - (replaceModel ? model.unpriced : Number(previousMissingPrice));
     model.amount = quantity(model.amount + amountDelta);
@@ -248,7 +253,7 @@ function accountMoney(
 
 function account(
   tx: BudgetReader, prices: PriceLookup, consumptionId: string, reading?: UsageReading, terminal?: RoundTerminal,
-  meter?: MeterReading, rawTokens?: TokenUsage,
+  meter?: BudgetMeter, rawTokens?: TokenUsage,
 ): BudgetChanges {
   const { value: reservation, version } = reservationFor(tx, consumptionId);
   if ((reading && reading.consumptionId !== consumptionId) ||
@@ -262,7 +267,7 @@ function account(
   accountMoney(tx, changes, reservation, prices, reading, terminal?.sourceRef, undefined, meter, rawTokens);
   accountWindows(tx, changes, reservation, reading, terminal?.sourceRef);
   if (terminal) {
-    closeCreditHold(tx, changes, reservation, terminal.sourceRef, Date.now());
+    if (!alreadySettled) closeCreditHold(tx, changes, reservation, terminal.sourceRef, reading?.basis.observedAtMs ?? Date.now());
     reservation.state = 'settled';
     reservation.terminalSourceId = terminal.sourceRef;
   }
@@ -314,7 +319,8 @@ export function correct(tx: BudgetReader, reading: UsageReading, prices: PriceLo
   return account(tx, prices, reading.consumptionId, reading);
 }
 
-export function recordMeter(tx: BudgetReader, meter: MeterReading, prices: PriceLookup, rawTokens?: TokenUsage): BudgetChanges {
+export function recordMeter(tx: BudgetReader, meter: BudgetMeter, prices: PriceLookup, rawTokens?: TokenUsage): BudgetChanges {
+  if (meter.parentInclusion === 'included' && !meter.parentSourceId) throw budgetConflict('budget.meter.parentSourceId');
   const { reading } = meter;
   const id = JSON.stringify([reading.consumptionId, reading.sourceId]);
   if (tx.readRow({ domain: 'budget.usage', id })) return { rows: [], events: [] };
@@ -322,7 +328,7 @@ export function recordMeter(tx: BudgetReader, meter: MeterReading, prices: Price
   if (reservation.state === 'released') throw budgetConflict('budget.reservation.released');
   // A root reading can have unknown child coverage. Only an actual child
   // needs independent evidence before its deltas can add to the parent's.
-  const billable = !meter.parentSourceId || meter.parentInclusion === 'independent';
+  const billable = meter.parentInclusion === 'independent' || (!meter.child && !meter.parentSourceId && meter.parentInclusion === 'unknown');
   const alreadyBilled = tx.readRow({ domain: 'budget.usageSource', id });
   const changes: BudgetChanges = billable && !alreadyBilled
     ? account(tx, prices, reading.consumptionId, reading, undefined, meter, rawTokens) : { rows: [], events: [] };
