@@ -84,15 +84,10 @@ const serve = hostDispatch({
   })),
 });
 const reconnect = hostReconnect({ instanceRoot, versionRoot, local, sockets, writers, hosts, writerCall, treePositions: trees.treePositions, stopping, serveHost });
-const { boot, scanPublications, runtime, runTransition } = companyEngines({
+const { boot, scanPublications, ready } = companyEngines({
   endpoint, versionRoot, sockets, local, supervisor, development, control, writers, transfers, released, retire, trees, reconnect, serve, onError,
 });
-runtimeReady.resolve({
-  handle: (request, caller) => request.method === 'runtime.rollback'
-    ? runTransition(() => runtime.handle(request, caller)) : runtime.handle(request, caller),
-  status: id => runtime.readStatus(id),
-  restartDesktop: (id, writer, closed) => runtime.restartDesktop(id, writer, closed),
-});
+runtimeReady.resolve(ready);
 const stopListener = development && await development.serveStop(async () => {
   stoppingDevelopment = true;
   await stopDevelopmentHosts({ development, hosts, local, sockets, versionRoot });

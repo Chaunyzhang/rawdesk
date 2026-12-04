@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -13,25 +12,22 @@ import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import { operations as approvalOps } from '@rawdesk/contracts/approval/operations';
 import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
 import {
-  operations as baseOps, type CommandEnvelope, type CompanyAddress, type Message, type RecipientReceipt,
+  type ActivitySnapshot, type CommandEnvelope, type CompanyAddress, type ConversationSnapshot,
   type WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import type { OpenRound } from '@rawdesk/contracts/driver';
 import type { ControlReadings, InterruptReceipt, LiveControlReadings } from '@rawdesk/contracts/intervention';
-import { operations as interventionOps } from '@rawdesk/contracts/intervention/operations';
-import { getValidator as interventionValidator } from '@rawdesk/contracts/intervention/validate';
 import { operations as originalOps } from '@rawdesk/contracts/original/operations';
 import { getValidator as originalValidator } from '@rawdesk/contracts/original/validate';
-import type { InboxItem } from '@rawdesk/contracts/owner';
+import type { CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
+import { wakeReadDomains, wakeStatus } from '../execution/triggers.js';
 import { operations as ownerOps } from '@rawdesk/contracts/owner/operations';
 import { getValidator as ownerValidator } from '@rawdesk/contracts/owner/validate';
 import type { LedgerScope } from '@rawdesk/contracts/round';
 import { operations as roundOps } from '@rawdesk/contracts/round/operations';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
-import { operations as workOps } from '@rawdesk/contracts/work/operations';
-import { getValidator as workValidator } from '@rawdesk/contracts/work/validate';
 import { localFailure } from '@rawdesk/device-transport/local';
 import type { CompanyRead, CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { ManagedToolSource } from '@rawdesk/system-integrations/git/managed-tools';
@@ -42,33 +38,34 @@ import { executionConfig } from '../execution/round-config.js';
 import { occupancyAssembly } from '../execution/wake.js';
 import { createSessionIdentity } from '../mcp/identity.js';
 import { callCli, createSessionTools } from '../mcp/server.js';
-import type { EngineAssembly } from '../server.js';
+import { readRoster, type EngineAssembly } from '../server.js';
 import type { FinalReaders } from './final-reader.js';
 import type { OwnerCommand, controls } from './owner-control.js';
+import { publicGroups } from './operation-groups.js';
 import type { Start } from './writer-config.js';
 
 type ReadContext = Parameters<NonNullable<EngineAssembly['readers']>[string]>[1];
 type Reader = NonNullable<EngineAssembly['readers']>[string];
 export const groups = [
   { operations: approvalOps, getValidator: approvalValidator },
-  { operations: baseOps, getValidator: baseValidator }, { operations: workOps, getValidator: workValidator },
-  { operations: interventionOps, getValidator: interventionValidator }, { operations: originalOps, getValidator: originalValidator },
+  ...publicGroups,
+  { operations: originalOps, getValidator: originalValidator },
   { operations: roundOps, getValidator: roundValidator }, { operations: ownerOps, getValidator: ownerValidator },
 ];
 type ViewMethod = keyof typeof workReadDomains;
 type ApprovalView = { card: ApprovalCard<'wire'> } | { observe: string; pinBase: boolean };
 type RoundControlView = { tree?: OpenRound['tree']; lastControl?: InterruptReceipt };
 
-function controlReaders(options: Start, finalReader: FinalReaders['finalReader']): Record<string, Reader> {
+function controlReaders(options: Start, control: ReturnType<typeof controls>, finalReader: FinalReaders['finalReader']): Record<string, Reader> {
   const readers = interventionAssembly.readers!;
   const byCommand: Reader = async function* (wire, ctx) {
-    const request = wire as WorkRequest<'conversation.deliveryStatus' | 'occupancy.interruptStatus'>;
+    const request = wire as WorkRequest<'occupancy.interruptStatus'>;
     if (request.params.commandId === undefined) { yield* readers[wire.method]!(wire, ctx); return; }
     ctx.company(request.target.companyId);
     const page = await finalReader(options, request.target.companyId).request({ kind: 'status', request }) as CompanySnapshot;
     yield* readers[wire.method]!(wire, { ...ctx, company: () => ({ changed: ctx.signal, read: async () => page }) });
   };
-  return { 'conversation.deliveryStatus': byCommand, 'occupancy.interruptStatus': byCommand,
+  return { 'occupancy.interruptStatus': byCommand,
     async *'occupancy.controlReadings'(wire, ctx) {
       const request = wire as WorkRequest<'occupancy.controlReadings'>;
       const { round } = request.params;
@@ -82,24 +79,24 @@ function controlReaders(options: Start, finalReader: FinalReaders['finalReader']
     async *'conversation.readRounds'(wire, ctx) {
       const request = wire as WorkRequest<'conversation.readRounds'>;
       ctx.company(request.target.companyId);
-      yield await finalReader(options, request.target.companyId).request({ kind: 'roundActivity', request, caller: ctx.caller });
+      yield await finalReader(options, request.target.companyId).request({ kind: 'roundActivity', request, caller: ctx.caller, trustedOwner: !!control.forCaller(ctx.caller) });
     },
     async *'memory.graph'(wire, ctx) {
       const request = wire as WorkRequest<'memory.graph'>;
       ctx.company(request.target.companyId);
-      yield await finalReader(options, request.target.companyId).request({ kind: 'graph', request, caller: ctx.caller });
+      yield await finalReader(options, request.target.companyId).request({ kind: 'graph', request, caller: ctx.caller, trustedOwner: !!control.forCaller(ctx.caller) });
     },
   };
 }
 
-function workReaders(options: Start, finalReader: FinalReaders['finalReader']): Record<string, Reader> {
+function workReaders(options: Start, control: ReturnType<typeof controls>, finalReader: FinalReaders['finalReader']): Record<string, Reader> {
   const views = Object.keys(workReadDomains) as ViewMethod[];
   const readView: Reader = async function* (wire, ctx) {
     const company = wire.target as CompanyAddress;
     const method = wire.method as ViewMethod;
     if (method === 'assignments.read') {
       ctx.company(company.companyId);
-      yield await finalReader(options, company.companyId).request({ kind: 'assignment', request: wire as WorkRequest<'assignments.read'>, caller: ctx.caller });
+      yield await finalReader(options, company.companyId).request({ kind: 'assignment', request: wire as WorkRequest<'assignments.read'>, caller: ctx.caller, trustedOwner: !!control.forCaller(ctx.caller) });
       return;
     }
     const snapshot = await ctx.company(company.companyId).read({ domains: workReadDomains[method] });
@@ -130,6 +127,11 @@ function workReaders(options: Start, finalReader: FinalReaders['finalReader']): 
 type SessionHandler = (command: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>) => Promise<unknown>;
 export function readTools(readers: Record<string, Reader>, context: Omit<ReadContext, 'caller'>) {
   const handlers = new Map<string, SessionHandler>();
+  handlers.set('organization.read', async (_command, caller) => {
+    const { deviceId, instanceId, companyId } = caller.session.role;
+    const roster = await readRoster({ deviceId, instanceId, companyId }, context.company(companyId));
+    return { companies: roster ? [roster] : [] };
+  });
   for (const { operations } of groups) for (const [method, op] of Object.entries(operations)) {
     const reader = readers[method];
     if (op.kind !== 'query' || !reader) continue;
@@ -148,13 +150,42 @@ export function cliWire(wire: unknown): boolean {
   if (!baseValidator('#/definitions/CommandEnvelope')(wire)) return false;
   const { target, params, commandId } = wire as WireCommandEnvelope;
   const inner = params.command as WireCommandEnvelope;
-  return typeof params.secret === 'string' && !!target.companyId && inner?.commandId === commandId &&
-    isDeepStrictEqual(inner?.target, target);
+  if (typeof params.secret !== 'string' || !target.companyId || inner?.commandId !== commandId) return false;
+  return isDeepStrictEqual(inner?.target, target) || (inner.method === 'organization.read' &&
+    isDeepStrictEqual(inner.target, { deviceId: target.deviceId, instanceId: target.instanceId }));
 }
 
 export function companyReaders(options: Start, control: ReturnType<typeof controls>, { finalReader }: FinalReaders): Record<string, Reader> {
+  const projection = (request: WireCommandEnvelope, ctx: ReadContext, after?: number) => {
+    ctx.company(request.target.companyId!);
+    return finalReader(options, request.target.companyId!).request({ kind: 'public', request, ...(after !== undefined && { after }),
+      caller: ctx.caller, trustedOwner: !!control.forCaller(ctx.caller) });
+  };
+  const view: Reader = async function* (wire, ctx) { yield await projection(wire, ctx); };
+  const subscribe: Reader = async function* (wire, context) {
+    const { target, params } = wire as CommandEnvelope<'conversation.subscribe' | 'activity.subscribe'>;
+    const company = context.company(target.companyId);
+    const channel = new BroadcastChannel(options.launch + '/' + target.companyId);
+    let committed = new AbortController();
+    channel.onmessage = () => { committed.abort(); committed = new AbortController(); };
+    let after = params.afterSequence;
+    try {
+      while (!context.signal.aborted) {
+        const wake = AbortSignal.any([context.signal, company.changed, committed.signal]);
+        const page = await projection(wire, context, after) as ConversationSnapshot<'wire'> | ActivitySnapshot;
+        after = Math.max(after, page.position.watermark);
+        if ('events' in page) yield* page.events;
+        else {
+          const { position, ...changes } = page;
+          if (changes.messages.length || changes.deliveries.length || changes.blindReplies?.length || changes.itemIds?.length)
+            yield { ...changes, commitSequence: position.watermark };
+        }
+        if (!wake.aborted) await once(wake, 'abort');
+      }
+    } finally { channel.close(); }
+  };
   const readers: Record<string, Reader> = {
-    ...occupancyAssembly.readers, ...controlReaders(options, finalReader), ...workReaders(options, finalReader),
+    ...occupancyAssembly.readers, ...controlReaders(options, control, finalReader), ...workReaders(options, control, finalReader),
     async *'approvals.read'(wire, ctx) {
       const request = wire as WorkRequest<'approvals.read'>;
       ctx.company(request.target.companyId);
@@ -191,43 +222,15 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       const tools = createSessionTools(groups, readTools(readers, ctx));
       yield await callCli(tools, identity, secret, ctx.caller.source, options.instance, command);
     },
-    async *'conversation.read'(wire, ctx) {
-      const { target, params } = wire as CommandEnvelope<'conversation.read'>;
-      if (params.cursor !== undefined) throw localFailure('INVALID_ARGUMENT', wire.commandId);
-      const snapshot = await ctx.company(target.companyId).read({ mailbox: { roleId: target.roleId, after: 0,
-        ...(params.conversationId !== undefined && { conversationId: params.conversationId }) } });
-      yield { messages: snapshot.rows.filter(r => r.ref.domain === 'conversations.message').map(r => r.row.value),
-        deliveries: snapshot.rows.filter(r => r.ref.domain === 'conversations.delivery').map(r => r.row.value),
-        position: { snapshotId: randomUUID(), target, filter: params, watermark: snapshot.watermark, complete: true, connectionGeneration: 1 } };
+    'conversation.read': view, 'conversation.deliveryStatus': view, 'activity.query': view,
+    'inbox.list': view, 'inbox.read': view, 'notifications.status': view,
+    'revisions.read': view, 'revisions.list': view,
+    async *'wakeups.status'(wire, ctx) {
+      const { target, params } = wire as CollaborationRequest<'wakeups.status'>;
+      const page = await ctx.company(target.companyId).read({ domains: wakeReadDomains });
+      yield wakeStatus(page, { ...options.instance, companyId: target.companyId }, target, params);
     },
-    async *'conversation.subscribe'(wire, context) {
-      const { target, params } = wire as CommandEnvelope<'conversation.subscribe'>;
-      const company = context.company(target.companyId);
-      const channel = new BroadcastChannel(options.launch + '/' + target.companyId);
-      let committed = new AbortController();
-      channel.onmessage = () => { committed.abort(); committed = new AbortController(); };
-      let after = params.afterSequence;
-      try {
-        while (!context.signal.aborted) {
-          const wake = AbortSignal.any([context.signal, company.changed, committed.signal]);
-          const snapshot = await company.read({
-            mailbox: {
-              roleId: target.roleId, after,
-              ...(params.conversationId !== undefined && { conversationId: params.conversationId })
-            }
-          });
-          after = Math.max(after, snapshot.watermark);
-          const messages: Message[] = [];
-          const deliveries: RecipientReceipt[] = [];
-          for (const { ref, row } of snapshot.rows) {
-            if (ref.domain === 'conversations.message') messages.push(row.value as Message);
-            else deliveries.push(row.value as RecipientReceipt);
-          }
-          if (messages.length || deliveries.length) yield { messages, deliveries, commitSequence: after };
-          if (!wake.aborted) await once(wake, 'abort');
-        }
-      } finally { channel.close(); }
-    },
+    'conversation.subscribe': subscribe, 'activity.subscribe': subscribe,
     async *'budget.read'(wire, context) {
       const company = wire.target as CompanyAddress;
       const snapshot = await context.company(company.companyId).read({ domains: ['budget.limit', 'budget.ledger'] });
@@ -244,33 +247,9 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       yield await readOwnerGrants(request.target, request, context.caller, control.forCaller(context.caller), 1,
         query => context.company(request.target.companyId).read(query));
     },
-    'inbox.list': (wire, context) => inbox(wire, context, !!control.forCaller(context.caller)),
-    'inbox.read': (wire, context) => inbox(wire, context, !!control.forCaller(context.caller)),
   };
   return readers;
 }
-
-async function* inbox(wire: WireCommandEnvelope, context: Parameters<NonNullable<EngineAssembly['readers']>[string]>[1], trusted: boolean) {
-  const company = wire.target as CompanyAddress;
-  const snapshot = await context.company(company.companyId).read({ domains: ['owner-inbox.item'] });
-  if (wire.params.companyId !== undefined && wire.params.companyId !== company.companyId) throw localFailure('INVALID_ARGUMENT', wire.commandId);
-  const items = snapshot.rows.map(r => r.row.value as InboxItem<'wire'>).filter(item =>
-    (trusted || item.visibility !== 'owner') && (wire.params.scope !== 'company' || item.scope === 'company') &&
-    (!wire.params.businessId || item.businessId === wire.params.businessId));
-  if (wire.method === 'inbox.read') {
-    const item = items.find(i => i.itemId === wire.params.itemId);
-    if (!item) throw localFailure('ACCESS_DENIED', wire.commandId);
-    yield item;
-  } else {
-    if (wire.params.cursor) throw localFailure('INVALID_ARGUMENT', wire.commandId);
-    yield {
-      items, position: {
-        target: company, filter: wire.params, connectionGeneration: 1, complete: true,
-        watermark: snapshot.watermark, snapshotId: randomUUID()
-      }
-    };
-  }
-};
 
 export function companySessions(db: DatabaseSync) {
   return createSessionIdentity(digest => {

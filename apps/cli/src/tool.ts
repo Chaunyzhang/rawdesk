@@ -7,9 +7,14 @@ import { operations as work } from '@rawdesk/contracts/work/operations';
 import { operations as intervention } from '@rawdesk/contracts/intervention/operations';
 import { operations as original } from '@rawdesk/contracts/original/operations';
 import { operations as approval } from '@rawdesk/contracts/approval/operations';
+import { operations as collaboration } from '@rawdesk/contracts/collaboration/operations';
+import { operations as organization } from '@rawdesk/contracts/organization/operations';
+import { operations as harness } from '@rawdesk/contracts/harness/operations';
 import { localFailure } from '@rawdesk/device-transport/local';
 
-const catalog = { ...base, ...round, ...owner, ...work, ...intervention, ...original, ...approval };
+export const catalog = { ...base, ...round, ...owner, ...work, ...intervention, ...original, ...approval,
+  ...organization, ...collaboration, 'occupancy.registerAccount': harness['occupancy.registerAccount'],
+  'occupancy.bindAccount': harness['occupancy.bindAccount'], 'actions.reconcile': harness['actions.reconcile'] };
 
 export type ConnectSessionCli = (instanceId: string, secret: string) => Promise<{
   instance: InstanceAddress;
@@ -25,6 +30,14 @@ function jsonObject(text: string | undefined, field: string, id: string) {
   }
   const { error } = localFailure('INVALID_ARGUMENT', id);
   throw { error: { ...error, location: '/' + field } };
+}
+
+export function sessionTarget(command: WireCommandEnvelope, role: string | undefined) {
+  if (command.method !== 'organization.read' || command.target.companyId !== undefined) return command.target;
+  const seat = jsonObject(role, 'RAWDESK_ROLE', command.commandId);
+  if (seat.deviceId !== command.target.deviceId || seat.instanceId !== command.target.instanceId ||
+      typeof seat.companyId !== 'string') throw localFailure('INSTANCE_MISMATCH', command.commandId);
+  return { ...command.target, companyId: seat.companyId };
 }
 
 // The session transport authenticates the destination before presenting the environment token.

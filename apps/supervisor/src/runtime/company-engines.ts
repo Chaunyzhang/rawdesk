@@ -341,5 +341,11 @@ export function companyEngines(deps: {
     if (resumed.stage === 'healthy') supervisor.publish(await runtime.status());
     await scanPublications();
   }
-  return { boot, scanPublications, runtime, runTransition };
+  const ready: Pick<RuntimeSupervisor, 'handle' | 'status' | 'restartDesktop'> = {
+    handle: (request, caller) => request.method === 'runtime.rollback'
+      ? runTransition(() => runtime.handle(request, caller)) : runtime.handle(request, caller),
+    status: id => runtime.readStatus(id),
+    restartDesktop: (id, writer, closed) => runtime.restartDesktop(id, writer, closed),
+  };
+  return { boot, scanPublications, ready };
 }

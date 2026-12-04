@@ -8,11 +8,12 @@ import { resumeCheckpoint } from '../runtime/handoff.js';
 import type { WriterAction, Commit } from '../runtime/writer-commands.js';
 import { reportWithApprovals } from './approval-commands.js';
 import { beginRoundReconnect, confirmRoundReconnect, markUnconfirmed, requireReconnectedReport } from './dispatch.js';
-import { driverHandshakeAck } from './ingest.js';
-import { ingestControlResponse, recordTreeControl } from './intervene.js';
+import { harnessHandshakeAck, hostCommandVersions, InvalidDriverReport } from './ingest.js';
+import { ingestControlResponse, issuedIntervention, recordTreeControl } from './intervene.js';
 import { executionConfig, budgetFor } from './round-config.js';
 import type { LiveControl, roundControls } from './round-control.js';
-import type { MailIntent } from './wake.js';
+import type { DriverCheckpoint } from '@rawdesk/contracts/driver';
+import { put, type MailIntent } from './wake.js';
 
 export function roundWriterActions(deps: {
   db: DatabaseSync; commit: Commit; identity: WriterIdentity; root: string; liveControls: Map<string, LiveControl>;
@@ -20,8 +21,17 @@ export function roundWriterActions(deps: {
   sessions: ReturnType<typeof createSessionIdentity>; committed: BroadcastChannel; schedule(): void;
 }): Record<string, WriterAction> {
   const { db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule } = deps;
+  const checkpoints = new Map<string, DriverCheckpoint>();
   function report(value: any, reconnect: boolean) {
     const { report, tree, link } = value;
+    if (report.kind === 'driver.commandCapabilities') {
+      const checkpoint = checkpoints.get(tree.launchId);
+      if (!checkpoint) throw new InvalidDriverReport('No checkpoint on this connection');
+      const commandVersions = hostCommandVersions(link, checkpoint, report);
+      commit('execution.hostCommands', tx => put(tx, { domain: 'execution.hostCommands', id: tree.launchId },
+        { tree, link, driverLaunchId: checkpoint.driverLaunchId, commandVersions }));
+      return {};
+    }
     const budget = budgetFor(executionConfig(root));
     const result = commit('execution.report', tx => {
       if (reconnect) requireReconnectedReport(tx, value.attemptId, link, tree, report);
@@ -30,16 +40,19 @@ export function roundWriterActions(deps: {
     });
     committed.postMessage(result);
     const round = report.target?.round;
-    if (round && report.kind === 'driver.roundOpened') liveControls.set(round.role.roleId, controlForRound(round, tree, link));
+    if (round && (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2')) liveControls.set(round.role.roleId, controlForRound(round, tree, link));
     const controls = round && liveControls.get(round.role.roleId);
     if (controls && controls.attemptId === round.attemptId) {
       if (report.kind === 'driver.terminal') liveControls.delete(round.role.roleId);
-      else if (['driver.roundOpened', 'driver.cancelReady', 'driver.toolResult'].includes(report.kind)) controls.drive();
+      else if (['driver.roundOpened', 'driver.roundOpenedV2', 'driver.cancelReady', 'driver.toolResult'].includes(report.kind)) controls.drive();
     }
     if (report.kind === 'driver.terminal') setImmediate(schedule);
     return result;
   }
   return {
+    issuedIntervention(value) {
+      return commit('execution.lookupIntervention', tx => issuedIntervention(tx, value.id, value.round, value.link));
+    },
     treeControlReceipt(value) {
       commit('execution.treeControlReceipt', tx => recordTreeControl(tx, value));
       return {};
@@ -65,7 +78,8 @@ export function roundWriterActions(deps: {
     reconnectCheckpoint(value) {
       const { round } = commit('execution.confirmReconnect', tx => confirmRoundReconnect(tx, value.attemptId,
         value.link, value.identity, value.checkpoint));
-      const result = { handshake: driverHandshakeAck };
+      checkpoints.set(value.checkpoint.tree.launchId, value.checkpoint);
+      const result = { handshake: harnessHandshakeAck };
       if (value.checkpoint.liveRound) liveControls.set(round.role.roleId,
         controlForRound(round, value.identity.tree, value.link));
       return result;
@@ -77,7 +91,8 @@ export function roundWriterActions(deps: {
         const round = resumed.liveRound.target.round;
         liveControls.set(round.role.roleId, controlForRound(round, value.proxy.tree, value.link));
       }
-      return { ...resumed, handshake: driverHandshakeAck };
+      checkpoints.set(value.checkpoint.tree.launchId, value.checkpoint);
+      return { ...resumed, handshake: harnessHandshakeAck };
     },
     archive(value) {
       return commit('execution.archive', tx => registerSegment(tx, value));

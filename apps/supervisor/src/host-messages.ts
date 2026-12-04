@@ -79,6 +79,14 @@ export function reportMessages(deps: {
   };
   const relay: HostMessageHandler = ({ send }, message) => send(message);
   return {
+    async issuedIntervention({ current, send }, message) {
+      if (!current.handoff) { send(message); return; }
+      const { writer, link } = current.handoff;
+      try {
+        const result = await writerCall(writer, 'issuedIntervention', { id: message.params, link, round: current.open.permit.binding.round });
+        current.child.send({ id: message.id, result });
+      } catch (error) { current.child.send({ id: message.id, error: String(error) }); }
+    },
     credentials: relay,
     consume: relay,
     invalidDriverReport: failure,

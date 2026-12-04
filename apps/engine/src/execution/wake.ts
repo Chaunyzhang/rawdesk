@@ -177,10 +177,13 @@ export function dispatchWorkspace(tx: TransactionReader, role: RoleAddress, mail
   }
   if (!mail.workspace || !mail.recipients.some(recipient => isDeepStrictEqual(role, recipient))) return;
   const claim = tx.readRow({ domain: 'assignments.claim', id: assignment.assignmentId })?.value as AssignmentClaim | undefined;
-  if (!isDeepStrictEqual(claim?.claimant.role, role)) return;
   // With only the row reader, the direction distinguishes a return to a different
   // claimant. The wake and intervention paths can verify the exact originating command even for self-assignments.
-  if (!db) return isDeepStrictEqual(assignment.origin.role, role) ? undefined : assignment.workspace;
+  if (!db) {
+    const state = tx.readRow({ domain: 'assignments.state', id: assignment.assignmentId })?.value;
+    return isDeepStrictEqual(state?.assignee ?? claim?.claimant.role, role) && !isDeepStrictEqual(assignment.origin.role, role)
+      ? assignment.workspace : undefined;
+  }
   const rework = db.prepare(`SELECT 1 FROM command_receipts WHERE commit_sequence=? AND command_id=?
     AND request_json ->> '$.method'='assignments.returnForRework' AND request_json ->> '$.params.assignmentId'=?
     AND request_json ->> '$.params.messageId'=?`).get(mail.commitSequence, mail.commandId, assignment.assignmentId, mail.messageId);

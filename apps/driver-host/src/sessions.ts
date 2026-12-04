@@ -57,7 +57,11 @@ export function claudeProtocol(session: HostedSession<MailOpen>): SessionProtoco
     encoders: { async intervene(frame, connection) {
       if (frame.intent.kind !== 'intervene') throw new Error('Expected intervention');
       let enteredSdk = false;
-      try { await session.intervene(connection, frame.header, frame.target, frame.intent.inputs, () => { enteredSdk = true; }); }
+      const id = frame.header.requestId;
+      const uuid = (value: string): value is ReturnType<typeof randomUUID> =>
+        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+      try { await session.intervene(connection, frame.header, frame.target, frame.intent.inputs, () => { enteredSdk = true; },
+        uuid(id) ? id : undefined); }
       catch (error) {
         if (enteredSdk) throw error;
         return { state: 'notSent', sourceRef: frame.header.requestId };

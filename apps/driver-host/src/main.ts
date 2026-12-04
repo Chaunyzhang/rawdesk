@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { createConnection, createServer, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -7,22 +7,25 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { macOSLayout, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
 import { socketPeerPid } from '@rawdesk/process-platform/darwin/process-identity';
-import type { DriverHandshakeACK, FrameHeader, OpenRound, ResolvedWorkspace, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { DriverHandshakeACK, FrameHeader, OpenRound, ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import type { VendorInvocation } from '@rawdesk/contracts/approval';
 import { modelUsageDifferences } from '@rawdesk/contracts/round';
 import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
 import { claudeDriverVersion, type TreeProcessPort } from '@rawdesk/driver-claude/sdk';
-import { sendClaudeMail } from '@rawdesk/driver-claude/control';
+import type { ClaudeOpeningContext } from '@rawdesk/driver-claude/capabilities';
+import { type ExecutionFrame, type OpenRound as HarnessOpen, type LiveExecution } from '@rawdesk/contracts/harness';
+import type { sendClaudeMail } from '@rawdesk/driver-claude/control';
 import { CheckpointFile } from './checkpoint.js';
 import type { EngineConnection } from './engine-link.js';
-import { HostedSession } from './session.js';
+import { claudeProtocol, HostedSessions, type SessionAuthority } from './sessions.js';
+import { HostedSession, type MailOpen } from './session.js';
 import { claudeActionBinding, type ClaudeAdmission } from './permission.js';
 
 interface Bootstrap {
   method: 'open'; open: OpenRound; challenge: TreeChallenge; registration: EngineEndpointRegistration;
   config: {
     accountRef: string; accountConfigVersion: string; executable: string; configDir: string; model: string;
-    systemPrompt: string; settingsVersion: string
+    systemPrompt: string; settingsVersion: string; authMode?: 'subscription' | 'apiKey'
   }; cwd: string; sockets: string; checkpoint: string; wrapperPath: string;
   workspaceIdentity: ResolvedWorkspace; credentialNames?: Record<string, string>;
 }
@@ -105,11 +108,15 @@ function checkRetirement(owner: EngineConnection, ack?: string) {
     process.exit(1);
   });
 }
+type Negotiated = { issued: NonNullable<Awaited<ReturnType<SessionAuthority['issuedOpen']>>>; open: HarnessOpen };
+const negotiated = new WeakMap<EngineConnection, Negotiated>();
 const connect = (open: Pick<OpenRound, 'header'>, delivery = 'report'): EngineConnection => ({
   local: open.header.receiver, peer: open.header.sender,
   engineLaunchId: open.header.engineLaunchId, generation: open.header.connectionGeneration,
   async deliver(frame) {
-    const reply = await call<{ handshake?: DriverHandshakeACK } | undefined>(delivery, frame);
+    const reply = await call<({ handshake?: DriverHandshakeACK } & Partial<Negotiated>) | undefined>(delivery, frame);
+    if (frame.kind === 'driver.commandCapabilities' && reply?.issued && reply.open)
+      negotiated.set(this, { issued: reply.issued, open: reply.open });
     lastAck = frame.header.requestId;
     reports.emit(lastAck);
     if (delivery === 'handoffReport' && frame.kind !== 'driver.checkpoint') checkRetirement(this, lastAck);
@@ -162,13 +169,29 @@ const proxy: TreeProcessPort = {
   },
 };
 const checkpoint = await CheckpointFile.load(boot.checkpoint, open.tree, 1);
-const session = new HostedSession(checkpoint, {
+const driverLaunchId = randomUUID();
+const hosts = new HostedSessions('claude', claudeDriverVersion, driverLaunchId);
+const vendorInstanceId = checkpoint.snapshot().seat?.vendorInstanceId ?? randomUUID();
+const openings = new WeakMap<Bootstrap, ClaudeOpeningContext>();
+const session = new HostedSession<MailOpen>(checkpoint, {
   async rawdeskMcpUrl() {
     const url = await mcpReady.promise;
     publishing = true;
     return url;
   },
   proxy, modelUsageDifferences, registration: async () => boot.registration,
+  opening(launch) {
+    if (!boot.config.authMode || !negotiated.has(connection)) return;
+    const previous = openings.get(boot);
+    if (previous) return previous;
+    const { executable, configDir, model, settingsVersion, authMode } = boot.config;
+    const configurationDigest = createHash('sha256').update(JSON.stringify([executable, configDir, model, authMode,
+      settingsVersion, launch.args, launch.promptDigest])).digest('hex');
+    const opening = { session: { tree: open.tree, driverLaunchId, vendorInstanceId }, launch,
+      runtime: { execution: open.permit.binding.execution, driverId: 'claude', platform: process.platform, authMode, configurationDigest } };
+    openings.set(boot, opening);
+    return opening;
+  },
   async resolve() {
     const environment = await call<Record<string, string>>('credentials');
     return {
@@ -196,10 +219,27 @@ const session = new HostedSession(checkpoint, {
   async decide() {
     return { behavior: 'allow' };
   },
-}, randomUUID());
+}, driverLaunchId);
+const executions = new Map<string, LiveExecution>();
+const seat = open.permit.binding.round;
+const endpoint = await hosts.bind(checkpoint, {
+  execution: open.permit.binding.execution, role: seat.role, sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration,
+  driverId: hosts.driverId, driverVersion: hosts.driverVersion, vendorInstanceId,
+}, 1, claudeProtocol(session), {
+  async issuedOpen(id) {
+    const original = negotiated.get(connection)?.issued;
+    return original?.originalRequestId === id ? original : undefined;
+  },
+  async consumePermit(permit) {
+    const result = await call<'consumed' | 'alreadyUsed'>('consume', permit);
+    if (result === 'consumed' && boot !== initial) await call('resume');
+    return result;
+  },
+  execution: id => executions.get(id),
+});
 function detach(supervisorClosed = false) {
   session.permissions.engineDetached();
-  session.engine.disconnect(connection);
+  endpoint.disconnect(connection);
   for (const request of pending.values()) {
     if (supervisorClosed || (request.method !== 'permission' && request.method !== 'bindDispatch'))
       request.reject(new Error('Execution link closed'));
@@ -211,16 +251,29 @@ type Mail = { id: string; method: 'mail'; header: FrameHeader; batch: Parameters
 async function sendMail(message: Mail) {
   const current = connection;
   let enteredSdk = false;
-  const handle = (header: FrameHeader, target: VendorRoundRef) =>
-    session.handle(current, header, target, () => { enteredSdk = true; });
   try {
-    await sendClaudeMail(checkpoint, handle, message.header, message.batch);
+    await session.intervene(current, message.header, message.batch.target, message.batch.inputs, () => { enteredSdk = true; }, message.batch.promptId);
   } catch (error) {
     if (enteredSdk) throw error;
     return { notSent: true };
   }
 }
+async function executeFrame(frame: ExecutionFrame) {
+  const current = connection;
+  session.engine.require(current, frame.header);
+  const authority = await call<LiveExecution>('issuedIntervention', frame.header.requestId);
+  session.engine.require(current, frame.header);
+  executions.set(frame.header.requestId, authority);
+  try { return await hosts.session(frame.session).execute(current, frame); }
+  finally { executions.delete(frame.header.requestId); }
+}
 function receive(message: HostMessage) {
+  if (message.method === 'execute') {
+    void executeFrame((message as HostMessage & { frame: ExecutionFrame }).frame).then(
+      result => send({ method: 'controlled', id: message.id, result }),
+      error => send({ method: 'controlled', id: message.id, error: String(error) }));
+    return;
+  }
   if (message.method === 'probeTool') {
     const { header, request, pending: needsPending } = message as unknown as {
       header: FrameHeader; request: VendorInvocation; pending: boolean };
@@ -255,9 +308,8 @@ function receive(message: HostMessage) {
     boot = { ...boot, registration };
     handedOff = true;
     const owner = connection = connect(challenge, 'handoffReport');
-    void session.engine.handshake(owner, challenge).then(
+    void endpoint.handshake(owner, challenge).then(
       () => {
-        session.permissions.engineReconnected();
         send({ method: 'attached', id: challenge.challenge });
         checkRetirement(owner);
       },
@@ -306,15 +358,18 @@ async function openRound(next: Bootstrap) {
     boot = next;
     connection = connect(next.open);
   }
-  await session.engine.handshake(connection, {
+  await endpoint.handshake(connection, {
     kind: 'driver.handshake', tree: next.open.tree,
     header: next.challenge.header, challenge: next.challenge.challenge
   });
-  session.permissions.engineReconnected();
   const active = checkpoint.snapshot().active?.live;
   if (next !== initial && active?.consumptionId === next.open.permit.consumptionId &&
       isDeepStrictEqual(active.target.round, next.open.permit.binding.round)) return;
-  await session.open(connection, next.open);
+  const negotiatedOpen = negotiated.get(connection);
+  if (negotiatedOpen) {
+    const receipt = await endpoint.open(connection, negotiatedOpen.open);
+    if (receipt.state === 'notSent') throw new Error('Claude input was not sent');
+  } else await session.open(connection, next.open);
   publishing = false;
   send({ method: 'opened' });
 }

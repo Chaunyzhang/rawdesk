@@ -9,15 +9,11 @@ import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { constants, homedir } from 'node:os';
 import { parseArgs } from 'node:util';
-import { macOSLayout, operations as baseOps, type RequestEnvelope, type TargetAddress } from '@rawdesk/contracts/base';
+import { macOSLayout, type RequestEnvelope, type TargetAddress } from '@rawdesk/contracts/base';
 import { operations as roundOps } from '@rawdesk/contracts/round/operations';
 import { operations as ownerOps } from '@rawdesk/contracts/owner/operations';
 import { connectLocal, connectSupervisor, localFailure } from '@rawdesk/device-transport/local';
-import { operations as workOps } from '@rawdesk/contracts/work/operations';
-import { operations as interventionOps } from '@rawdesk/contracts/intervention/operations';
-import { operations as originalOps } from '@rawdesk/contracts/original/operations';
-import { operations as approvalOps } from '@rawdesk/contracts/approval/operations';
-import { runToolCli } from './tool.js';
+import { catalog, runToolCli, sessionTarget } from './tool.js';
 import { presentOwner } from './owner-output.js';
 import { runMailCli } from './mail.js';
 
@@ -82,7 +78,6 @@ async function managedTool(path: string, tool: string, args: string[]) {
     socket.destroy();
   }
 }
-const catalog = { ...baseOps, ...roundOps, ...ownerOps, ...workOps, ...interventionOps, ...originalOps, ...approvalOps };
 function openInstance(instanceId: string, instanceRoot = macOSLayout.instanceRoot(homedir(), instanceId)) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(instanceId)) throw localFailure('INSTANCE_MISMATCH');
   return connectLocal({ instanceId, instanceRoot });
@@ -118,7 +113,7 @@ if (wrapper) {
       const kind = catalog[command.method as keyof typeof catalog]?.kind;
       if (kind !== 'command' && kind !== 'query') throw localFailure('ACCESS_DENIED', command.commandId);
       const send = client[kind] as (wire: Wire) => Promise<unknown>;
-      return send({ protocolMajor: 1, commandId: command.commandId, target: command.target,
+      return send({ protocolMajor: 1, commandId: command.commandId, target: sessionTarget(command, process.env.RAWDESK_ROLE),
         method: 'session.' + kind, params: { secret, command } });
     } };
   });

@@ -42,11 +42,12 @@ export function dispatchControls(deps: {
     control(request, socket) {
       const { launchId, message } = request;
       const host = hosts.get(launchId)?.child;
-      if (!host?.connected && message.method === 'mail') {
-        socket.end(JSON.stringify({ value: { notSent: true } }) + '\n');
+      if (!host?.connected && (message.method === 'mail' || message.method === 'execute')) {
+        socket.end(JSON.stringify({ value: message.method === 'mail' ? { notSent: true } :
+          { state: 'notSent', sourceRef: message.frame.header.requestId } }) + '\n');
         return;
       }
-      if (!host?.connected || message.method !== 'mail') throw localFailure('EFFECT_UNKNOWN');
+      if (!host?.connected || !['mail', 'execute'].includes(message.method)) throw localFailure('EFFECT_UNKNOWN');
       const id = randomUUID();
       const response = (reply: { id: string; method: string; error?: string; result?: unknown }) => {
         if (reply.method === 'controlled' && reply.id === id) socket.end(JSON.stringify({ value: reply.result, error: reply.error }) + '\n');

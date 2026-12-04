@@ -307,7 +307,8 @@ function canReadRound(db: DatabaseSync, caller: AuthenticatedCaller, target: Rol
 
 // Called inside the company's read transaction. Source commits give the order.
 // A late original or child report changes its original round at the new watermark.
-export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conversation.readRounds'>, caller: AuthenticatedCaller): RoundActivitySnapshot {
+export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conversation.readRounds'>, caller: AuthenticatedCaller,
+  visible: (source: Pick<Source, 'holder' | 'sourceId'> & Partial<Source>) => boolean = () => true): RoundActivitySnapshot {
   const { target, params } = request;
   if (!canReadRound(db, caller, target)) throw localFailure('ACCESS_DENIED', request.commandId);
   const position: RoundActivitySnapshot['position'] = { target, filter: params, connectionGeneration: 1,
@@ -393,6 +394,8 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
   for (const r of rows) {
     if (r.domain === 'execution.toolProgress') {
       const progress = JSON.parse(String(r.value_json));
+      if (!visible({ holder: target, sourceId: String(r.id), round: progress.round,
+        activity: { kind: 'toolResult', toolCallId: progress.reading.toolCallId } })) continue;
       if (sourceId) progressCommit = Number(r.commit_sequence);
       const group = rounds.get(progress.round.attemptId)!;
       (group.view.latestProgress ??= []).push(progress.reading);
@@ -400,6 +403,7 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
       continue;
     }
     const source = JSON.parse(String(r.value_json)) as Source;
+    if (!visible(source)) continue;
     const group = rounds.get(source.round.attemptId);
     if (!group) continue;
     if (r.domain === 'execution.finalEvidence' && source.sourceSequence === undefined) {
