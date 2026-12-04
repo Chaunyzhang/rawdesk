@@ -1,0 +1,114 @@
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { createConnection } from 'node:net';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { InstanceAddress } from '@rawdesk/contracts/base';
+import { localFailure } from '@rawdesk/device-transport/local';
+import type { HostMessageHandler } from './host-session.js';
+import type { hostTools } from './host-tools.js';
+import type { WriterCall } from './runtime/engine-control.js';
+import { startTree } from './start-tree.js';
+
+export function launchMessages(deps: { local: InstanceAddress; instanceRoot: string; stopping(): boolean }): Record<string, HostMessageHandler> {
+  const { local, instanceRoot, stopping } = deps;
+  const launch: HostMessageHandler = async ({ current, previous, original, versionRoot, dir, send }, message) => {
+    const { child: host, tree: { launchId }, open } = current;
+    try {
+      if (!original) throw new Error('Retained host has no open dispatch');
+      const { challenge, workspace, wrapperPath, enginePid } = original;
+      const start = message.params ?? {};
+      if (message.method === 'resume') {
+        if (!previous) throw new Error('No live host to resume');
+        const round = createConnection(join(dir, 'round.sock'));
+        try {
+          await once(round, 'connect');
+          round.write(JSON.stringify({ round: open.permit.binding.round, tree: open.tree, header: { ...previous.header, requestId: randomUUID() } }) + '\n');
+          let reply = '';
+          for await (const data of round) reply += data.toString();
+          if (reply !== 'ok') throw new Error('Proxy did not bind the next round');
+        } finally { round.destroy(); }
+      }
+      if (message.method === 'launch' && start.cwd !== workspace.cwd) throw new Error('CLI workspace mismatch');
+      if (message.method === 'launch') {
+        current.environment = { ...start.env as NodeJS.ProcessEnv, PATH: wrapperPath };
+        start.env = current.environment;
+      }
+      const bootstrap = {
+        ...start, local, header: challenge.header, tree: open.tree, round: open.permit.binding.round,
+        supervisorPid: process.pid, hostPid: host.pid, enginePid, sockets: dir,
+        spool: join(instanceRoot, 'trees', launchId, 'spool'), configFile: join(instanceRoot, 'execution.json'),
+        identityProgram: join(versionRoot, 'bin/process-identity')
+      };
+      if (stopping() || current.closing) throw localFailure('HOST_OFFLINE');
+      const starting = startTree(challenge, { ...open.header, requestId: challenge.header.requestId }, {
+        instanceRoot, versionRoot, executable: join(versionRoot, 'bin/rawdesk-tree-proxy'), args: [],
+        controlSocket: join(dir, 'control.sock'), environment: { RAWDESK_TREE_LAUNCH: JSON.stringify(bootstrap) },
+        proxyHeader: requestId => ({ ...(previous?.header ?? challenge.header), requestId }),
+        async ready(pid) {
+          while (!existsSync(join(dir, 'ready'))) {
+            process.kill(pid, 0);
+            await delay(20);
+          }
+        },
+      });
+      current.start = starting;
+      const identity = await starting;
+      if (current.closing || stopping()) return;
+      // The host's pending launch resolves only after the writer commits this OS report.
+      current.verified = true;
+      send({ id: message.id, method: 'confirm', params: identity });
+    } catch (error) {
+      if (host.connected) host.send({ id: message.id, error: String(error) });
+    }
+  };
+  return { opened: session => session.opened(), launch, resume: launch };
+}
+
+export function reportMessages(deps: {
+  closeToolReports: ReturnType<typeof hostTools>['closeToolReports']; writerCall: WriterCall; onError(error: unknown): void;
+}): Record<string, HostMessageHandler> {
+  const { closeToolReports, writerCall, onError } = deps;
+  const failure: HostMessageHandler = async ({ current, send, releaseOpen, handedOver, reportLoss }, message) => {
+    const failedOpen = message.params?.openFailed === true;
+    if (failedOpen) await releaseOpen();
+    if (handedOver()) await reportLoss(String(message.params?.reason || message.method)).catch(onError);
+    else send(message);
+    if (failedOpen) current.socket?.end();
+  };
+  const relay: HostMessageHandler = ({ send }, message) => send(message);
+  return {
+    credentials: relay,
+    consume: relay,
+    invalidDriverReport: failure,
+    unconfirmed: failure,
+    report({ current, send }, message) {
+      closeToolReports(current, message.params);
+      send(message);
+    },
+    async retire({ current, finish }, message) {
+      if (!current.handoff) return;
+      const host = current.child;
+      try { await finish(); if (host.connected) host.send({ id: message.id, result: true }, () => {}); }
+      catch (error) { if (host.connected) host.send({ id: message.id, error: String(error) }, () => {}); }
+    },
+    async handoffReport({ current, takeReaders, finish }, message) {
+      closeToolReports(current, message.params);
+      const { child: host, open } = current;
+      const target = current.handoff;
+      if (!target) return;
+      try {
+        takeReaders();
+        if (message.params.kind === 'driver.terminal') await finish();
+        const attemptId = open.permit.binding.round.attemptId;
+        const result = message.params.kind === 'driver.checkpoint'
+          ? await writerCall(target.writer, target.identity ? 'reconnectCheckpoint' : 'checkpoint',
+            { ...target, attemptId, checkpoint: message.params })
+          : await writerCall(target.writer, target.identity ? 'reconnectReport' : 'report',
+            { link: target.link, tree: current.tree, attemptId, report: message.params });
+        if (host.connected) host.send({ id: message.id, result }, () => {});
+      } catch (error) { if (host.connected) host.send({ id: message.id, error: String(error) }, () => {}); }
+    },
+  };
+}

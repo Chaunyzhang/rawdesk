@@ -1,0 +1,273 @@
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { unwatchFile, watchFile } from 'node:fs';
+import { createConnection, type Socket } from 'node:net';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import type { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
+import type { BroadcastChannel } from 'node:worker_threads';
+import {
+  archiveBinding, archiveSealedSegments, registerSegment, type ArchivedSegment, type SealedSegment,
+} from '@rawdesk/artifact-store/raw-segments';
+import { issueSessionToken, registerSessionToken, sessionDigest } from '@rawdesk/command-runtime/session-caller';
+import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
+import type { OpenRound } from '@rawdesk/contracts/driver';
+import type { RoundAttempt } from '@rawdesk/contracts/round';
+import type { MCPRequest, StreamACK, StreamPosition, TreeChallenge } from '@rawdesk/contracts/tree';
+import { socketDirectory } from '@rawdesk/device-transport/local';
+import type { createSessionIdentity } from '../mcp/identity.js';
+import { createSessionServer, type createSessionTools } from '../mcp/server.js';
+import type { Commit, WriterState } from '../runtime/writer-commands.js';
+import type { Start } from '../runtime/writer-config.js';
+import { holder, broker } from './broker.js';
+import { dispatchWake, markUnconfirmed, takeOpen } from './dispatch.js';
+import { InvalidDriverReport } from './ingest.js';
+import { type IdleRound, prepareRound } from './prepare-round.js';
+import type { LiveControl, roundControls } from './round-control.js';
+import { requireRoundHandshake, type RoundMessageContext, type RoundMessageHandler } from './round-messages.js';
+import { attemptRef, put, type prepareMailWake, type MailIntent } from './wake.js';
+
+export async function wake(deps: {
+  options: Start; company: CompanyAddress; db: DatabaseSync; commit: Commit; state: WriterState;
+  idle: Map<string, IdleRound>; sockets: Set<Socket>; liveControls: Map<string, LiveControl>;
+  tools: ReturnType<typeof createSessionTools>; sessions: ReturnType<typeof createSessionIdentity>;
+  committed: BroadcastChannel; controlForRound: ReturnType<typeof roundControls>; schedule(): void;
+  prepareWake: typeof prepareMailWake; messages: ReadonlyMap<string, RoundMessageHandler>;
+}, role: RoleAddress, unsent?: MailIntent) {
+  const { options, company, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule } = deps;
+  const root = options.endpoint.instanceRoot;
+  const prepared = prepareRound(deps, role, unsent);
+  if (!prepared) return;
+  const { intent, request, credentials, configuration, reuse, systemPrompt, config, budget } = prepared;
+  if (prepared.previous && !isDeepStrictEqual(prepared.previous.tree, intent.tree)) {
+    await holder(options, 'releaseTree', { role, occupancyGeneration: prepared.previous.occupancyGeneration, tree: prepared.previous.tree });
+  }
+  idle.delete(role.roleId);
+  const link = {
+    local: options.instance, peer: options.instance, engineLaunchId: options.launch,
+    connectionGeneration: (reuse?.generation ?? 0) + 1
+  };
+  const id = intent.round.attemptId;
+  const tokenBinding = { role, execution: intent.execution, ...(intent.scope ?? { businessId: prepared.businessId }),
+    occupancyGeneration: intent.round.occupancyGeneration, sessionId: intent.round.sessionId, tree: intent.tree };
+  const cliSecret = reuse?.cliSecret ?? commit('session.issue', tx => {
+    const issued = issueSessionToken(tokenBinding);
+    tx.apply(issued.changes);
+    return issued.secret;
+  });
+  const open = async (frame: OpenRound<'wire'>, challenge: TreeChallenge) => {
+    const socket = createConnection(join(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock'));
+    sockets.add(socket);
+    const treeSockets = join(socketDirectory(options.endpoint), intent.tree.launchId);
+    const spool = join(root, 'trees', intent.tree.launchId, 'spool');
+    const positionFile = join(spool, 'position.json');
+    let watching = false;
+    const changed = () => { void queueArchive(false); };
+    function stopWatching() {
+      if (watching) unwatchFile(positionFile, changed);
+      watching = false;
+    }
+    let through = reuse?.through ?? 0;
+    const proxyHeader = reuse?.proxyHeader ?? challenge.header;
+    let archiving = Promise.resolve();
+    function original<T>(action: string, value: unknown) {
+      return broker<T>(options, { original: { tree: intent.tree, action, value } });
+    }
+    function archiveSegment(segment: ArchivedSegment) {
+      return state.relinquished ? original<StreamPosition>('archive', segment)
+        : Promise.resolve(commit('execution.archive', tx => registerSegment(tx, segment)));
+    }
+    async function acknowledge(ack: StreamACK) {
+      const consumer = createConnection(join(treeSockets, ack.position.consumer + '.sock'));
+      sockets.add(consumer);
+      try {
+        await once(consumer, 'connect');
+        const closed = once(consumer, 'close');
+        consumer.end(JSON.stringify(ack) + '\n');
+        await closed;
+      } finally { sockets.delete(consumer); consumer.destroy(); }
+    }
+    async function rawBoundary(sealTail: boolean) {
+      if (state.closing) throw new Error('Company writer closing');
+      const boundary = createConnection(join(treeSockets, 'seal.sock'));
+      sockets.add(boundary);
+      let data = '';
+      try {
+        boundary.write(JSON.stringify({ tree: intent.tree, seal: sealTail,
+          header: { ...proxyHeader, requestId: randomUUID() } }) + '\n');
+        for await (const chunk of boundary) data += chunk.toString();
+      } finally { sockets.delete(boundary); boundary.destroy(); }
+      const snapshot: { tree: OpenRound['tree']; positions: StreamPosition[];
+        segments: { first: number; last: number }[] } = JSON.parse(data);
+      if (!isDeepStrictEqual(snapshot.tree, intent.tree)) throw new Error('Archive tree mismatch');
+      return snapshot;
+    }
+    async function archive(sealTail: boolean) {
+      const snapshot = await rawBoundary(sealTail);
+      const gap = Math.min(...snapshot.positions.filter(p => p.stream === 'rawOutput')
+        .flatMap(p => p.gaps.filter(g => g.last > through).map(g => g.first)));
+      async function* segments(): AsyncGenerator<SealedSegment> {
+        for (const { first, last } of snapshot.segments) {
+          if (last <= through) continue;
+          if (first !== through + 1 || last >= gap) throw new Error('Noncontiguous raw output');
+          yield { first, last, sourceFile: join(spool, first.toString(16).padStart(16, '0') + '.seg'),
+            ...archiveBinding(frame.permit.binding, intent.tree), stream: 'rawOutput' };
+        }
+      }
+      if (!sealTail && !Number.isFinite(gap) && !snapshot.segments.some(segment => segment.last > through)) return;
+      await archiveSealedSegments(join(root, 'archive'), segments(), {
+        header: () => ({ ...proxyHeader, requestId: randomUUID() }),
+        commit: archiveSegment,
+        async acknowledge(ack) {
+          // The engine now has its own durable company-side copy and range registration.
+          await acknowledge(ack);
+          await acknowledge({ ...ack, position: { ...ack.position, consumer: 'engine' } });
+          through = ack.position.contiguousThrough;
+        },
+      });
+      if (Number.isFinite(gap)) throw new Error('Missing raw output at ' + gap);
+      if (sealTail && through > 0) {
+        const { positions } = await rawBoundary(false);
+        if (!['archive', 'engine'].every(consumer => positions.some(p => p.consumer === consumer &&
+          p.stream === 'rawOutput' && p.contiguousThrough >= through))) throw new Error('Unconfirmed raw output ACK');
+      }
+    }
+    function queueArchive(sealTail: boolean) {
+      archiving = archiving.then(() => archive(sealTail));
+      // The socket reader observes this same rejection before accepting more reports.
+      void archiving.catch(() => socket.destroy());
+      return archiving;
+    }
+    async function publishEndpoint() {
+      const attach = async (name: string) => {
+        const peer = createConnection(join(treeSockets, name));
+        sockets.add(peer);
+        peer.once('close', () => sockets.delete(peer));
+        await once(peer, 'connect');
+        const lines = createInterface({ input: peer });
+        peer.once('close', () => lines.close());
+        return { peer, lines: lines[Symbol.asyncIterator]() };
+      };
+      const engine = await attach('m-engine.sock');
+      const first = await engine.lines.next();
+      if (first.done) throw new InvalidDriverReport('Tree proxy closed before MCP registration');
+      const url = new URL(first.value);
+      if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !/^\/[A-Za-z0-9_-]+$/.test(url.pathname))
+        throw new InvalidDriverReport('Invalid tree MCP address');
+      const digest = sessionDigest(url.pathname.slice(1));
+      const archive = await attach('m-archive.sock');
+      commit('session.registerMcp', tx => tx.apply(registerSessionToken(tokenBinding, digest)));
+      const server = createSessionServer(tools, sessions, link);
+      function ack(consumer: 'engine' | 'archive', sequence: number): StreamACK {
+        return { kind: 'tree.ack', tree: intent.tree, header: { ...proxyHeader, requestId: randomUUID() },
+          position: { consumer, stream: 'mcpRequest', contiguousThrough: sequence, gaps: [] } };
+      }
+      async function forward() {
+        for await (const line of engine.lines) {
+          const request: MCPRequest = JSON.parse(line);
+          const session = isDeepStrictEqual(request.tree, intent.tree) ? sessions.authenticate(digest, link.peer) : undefined;
+          const reply = state.relinquished
+            ? await original<Awaited<ReturnType<typeof server.forward>>>('mcp', { request, digest, link })
+            : await server.forward(request, session);
+          engine.peer.write(JSON.stringify(reply) + '\n' + JSON.stringify(ack('engine', request.sequence)) + '\n');
+        }
+      }
+      async function* segments(): AsyncGenerator<SealedSegment> {
+        for await (const line of archive.lines) {
+          const sequence = Number(line);
+          if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error('Invalid MCP archive sequence');
+          const active = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.tree.launchId'=? ORDER BY commit_sequence DESC LIMIT 1")
+            .get(intent.tree.launchId);
+          const binding = active ? (JSON.parse(String(active.value_json)) as RoundAttempt<'wire'>).binding : frame.permit.binding;
+          yield { first: sequence, last: sequence, stream: 'mcpRequest', ...archiveBinding(binding, intent.tree),
+            sourceFile: join(spool, 'mcp', sequence.toString(16).padStart(16, '0') + '.seg') };
+        }
+      }
+      const archived = archiveSealedSegments(join(root, 'archive'), segments(), {
+        header: () => ({ ...proxyHeader, requestId: randomUUID() }),
+        commit: archiveSegment,
+        acknowledge: async frame => { archive.peer.write(JSON.stringify(frame) + '\n'); },
+      });
+      void Promise.all([forward(), archived]).catch(error => {
+        engine.peer.destroy();
+        archive.peer.destroy();
+        if (!state.closing) {
+          console.error('Tree MCP channel', intent.tree.launchId, error.message);
+          socket.destroy();
+        }
+      });
+      return url.href;
+    }
+    const controls = controlForRound(intent.round, intent.tree, link);
+    const context: RoundMessageContext = {
+      frame, challenge, writer: state, handshaken: false, terminalHandled: false,
+      intent, role, link, budget, commit, credentials, cliSecret, company, root, db, committed, liveControls, controls,
+      publishEndpoint: () => reuse ? undefined : publishEndpoint(),
+      startWatching() {
+        if (!watching) {
+          watchFile(positionFile, { interval: 250 }, changed);
+          watching = true;
+          void queueArchive(false);
+        }
+      },
+      sealArchive() { stopWatching(); return queueArchive(true); },
+      finishRound() {
+        idle.set(role.roleId, { tree: intent.tree, generation: link.connectionGeneration, proxyHeader, configuration,
+          through, cliSecret, occupancyGeneration: intent.round.occupancyGeneration });
+        setImmediate(schedule);
+      },
+    };
+    try {
+      const lines = createInterface({ input: socket });
+      socket.once('close', () => lines.close());
+      socket.write(JSON.stringify({
+        token: process.env.RAWDESK_EXECUTION_LINK, open: frame, challenge, enginePid: process.pid, credentialNames: credentials,
+        config: {
+          executable: config.executable, configDir: config.configDir, accountRef: config.accountRef,
+          accountConfigVersion: config.accountConfigVersion, model: config.model, settingsVersion: frame.permit.binding.settingsVersion,
+          systemPrompt
+        }
+      }) + '\n');
+      await once(socket, 'connect');
+      for await (const line of lines) {
+        await archiving;
+        let message;
+        try { message = JSON.parse(line); }
+        catch { throw new InvalidDriverReport('Driver sent an invalid JSON line'); }
+        if (!message || typeof message !== 'object') throw new InvalidDriverReport('Invalid driver frame');
+        const handle = deps.messages.get(message.method);
+        if (!handle) {
+          requireRoundHandshake(context);
+          throw new InvalidDriverReport('Unrecognized driver frame');
+        }
+        const pending = handle(context, message);
+        const reply = pending instanceof Promise ? await pending : pending;
+        if (reply) socket.write(JSON.stringify(reply) + '\n');
+      }
+      if (!state.closing && !context.terminalHandled) throw new Error('Driver connection closed');
+    } finally {
+      if (liveControls.get(role.roleId) === controls) liveControls.delete(role.roleId);
+      if (idle.get(role.roleId)?.generation === link.connectionGeneration &&
+        idle.get(role.roleId)?.tree.launchId === intent.tree.launchId) idle.delete(role.roleId);
+      stopWatching();
+      sockets.delete(socket);
+      socket.destroy();
+      try { await archiving; }
+      catch (error) {
+        if (!state.closing && !state.relinquished) commit('execution.archiveFailed', tx => {
+          const ref = attemptRef(id);
+          const attempt = tx.readRow(ref)?.value;
+          if (attempt && !attempt.terminalSourceId && attempt.state !== 'released' && attempt.state !== 'needsReconciliation')
+            put(tx, ref, { ...attempt, state: 'needsReconciliation' });
+        });
+        throw error;
+      }
+    }
+  };
+  await dispatchWake(request, link, {
+    prepare: async () => intent, takeOpen: async (attempt, connection, challenge) =>
+      commit('execution.dispatch', tx => takeOpen(tx, attempt, connection, challenge, options.buildId)), open,
+    unconfirmed: async attempt => { if (!state.closing && !state.relinquished) commit('execution.unconfirmed', tx => markUnconfirmed(tx, attempt)); }
+  });
+}
