@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { limitTarget } from '@rawdesk/budget/limits';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import type { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
@@ -9,15 +7,9 @@ import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import type { OwnerCommand } from '../runtime/owner-control.js';
 import type { CompanyCommand } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import type { LegacyExecutionConfig } from './account-config.js';
+import { readLegacyExecutionConfig as executionConfig, type LegacyExecutionConfig } from './account-config.js';
 
-export function executionConfig(root: string): LegacyExecutionConfig | undefined {
-  try { return JSON.parse(readFileSync(join(root, 'execution.json'), 'utf8')); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw error;
-  }
-}
+export { executionConfig };
 
 export function settingsFor(execution: InstanceAddress, config: LegacyExecutionConfig, relationVersion: number, roleVersion: number) {
   return { execution, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,

@@ -1,12 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import type { Socket } from 'node:net';
+import type { BroadcastChannel, MessagePort } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import type { RegisteredOwnerControl } from '@rawdesk/command-runtime/owner-authorize';
 import type { AuthenticatedCaller, WriteTransaction, TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { serveCompanyThread, watermark } from '@rawdesk/sqlite-store/company-db';
+import { failure } from '../execution/broker.js';
 import { runtimeKey } from './writer-config.js';
 
 export type CompanyCommand = (command: WireCommandEnvelope, caller: AuthenticatedCaller, registered?: RegisteredOwnerControl) => unknown;
@@ -41,4 +44,25 @@ export function writerControl(identity: WriterIdentity, db: DatabaseSync, action
     const result = reply instanceof Promise ? await reply : reply;
     return { status: 'applied', commandId: command.commandId, commitSequence: watermark(db), result };
   };
+}
+
+export function serveWriterCommands(commands: ReadonlyMap<string, CompanyCommand>,
+  ownerFor: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined,
+  lifetime: { state: WriterState; sockets: Set<Socket>; pending: ReadonlyMap<string, Promise<unknown>>;
+    collection: { close(): Promise<void> }; committed: BroadcastChannel; db: DatabaseSync }, port?: MessagePort) {
+  serveCompanyThread<{ command: WireCommandEnvelope; caller: AuthenticatedCaller }, unknown>(async ({ command, caller }) => {
+    try {
+      const handle = commands.get(command.method);
+      if (!handle) throw localFailure('INVALID_ARGUMENT', command.commandId);
+      return await handle(command, caller, ownerFor(caller));
+    } catch (error) { throw failure(error, command.commandId); }
+  }, async () => {
+    lifetime.state.closing = true;
+    for (const socket of lifetime.sockets) socket.destroy();
+    await Promise.allSettled(lifetime.pending.values());
+    try { await lifetime.collection.close(); }
+    finally { lifetime.committed.close(); lifetime.db.close(); }
+  // SQLite commits are synchronous on this worker. Public operations (including forwarded MCP)
+  // may wait for supervisor RPCs whose durable receipts return over this same port.
+  }, port, ({ command }) => command.method !== 'runtime.writerControl' || command.params.action === 'mcp');
 }

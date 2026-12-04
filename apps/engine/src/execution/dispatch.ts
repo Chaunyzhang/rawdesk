@@ -91,7 +91,7 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
     if (!first) throw new Error('Empty mail intent');
     open = { kind: 'driver.openRound', ...common, inputs: [first, ...inputs] };
   }
-  put(tx, { domain: 'execution.send', id: attemptId }, { header, challenge: request, buildId });
+  put(tx, { domain: 'execution.send', id: attemptId }, { header, challenge: request, buildId, parameterDigest: openRoundDigest(open) });
   tx.apply({ events: [{ eventId: JSON.stringify(['round.dispatch', attemptId]), kind: 'round.dispatch',
     target: intent.round.role, commandId: intent.commandId, causeId: intent.causeId, data: { attemptId, buildId } }] });
   put(tx, attemptRef(attemptId), { ...attempt, tree: intent.tree, inputState: 'possiblySent' });

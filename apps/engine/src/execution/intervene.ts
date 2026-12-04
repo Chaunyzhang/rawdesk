@@ -24,8 +24,8 @@ import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import type { EngineAssembly } from '../server.js';
 import { markUnconfirmed } from './dispatch.js';
 import { batchRef, ingestReport, InvalidDriverReport, sameVendorRound, type MailBatch } from './ingest.js';
-import { currentProviderSession, currentRoundLink } from './provider-requests.js';
-import { attemptRef, deliveryRef, dispatchWorkspace, mailScope, inputRef, intentRef, put, requeueUnsentMail, type MailIntent } from './wake.js';
+import { currentProviderSession, currentRoundLink, issuedPermission } from './provider-requests.js';
+import { attemptRef, deliveryRef, dispatchWorkspace, matchesMailGroup, mailScope, inputRef, intentRef, put, requeueUnsentMail, type MailIntent } from './wake.js';
 
 const vendorRef = (id: string) => ({ domain: 'execution.vendorRound', id });
 const readyRef = (id: string) => ({ domain: 'execution.cancelReady', id });
@@ -144,7 +144,7 @@ export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, rou
     const queued = queuedDelivery(mail, round.role);
     const selected = dispatchWorkspace(tx, round.role, mail, db);
     if (mode === 'nextRound' || (selected && !isDeepStrictEqual(selected, intent?.workspace)) ||
-        !isDeepStrictEqual(mailScope(tx, round.role, mail, owner), owner)) {
+        !isDeepStrictEqual(mailScope(tx, round.role, mail, owner), owner) || !matchesMailGroup(tx, round.role, owner, mail, intent?.roleInput)) {
       tx.apply(recordDelivery(tx, { ...queued, state: 'nextRound' }));
     } else {
       tx.apply(recordDelivery(tx, { ...queued, round, state: 'dispatching' }));
@@ -242,6 +242,16 @@ export function takeHarnessMail(db: DatabaseSync, tx: WriteTransaction, round: R
       link.local.deviceId !== tx.company.deviceId || link.local.instanceId !== tx.company.instanceId) return;
   const batch = takeInterventionMail(db, tx, round, mode);
   if (!batch) return;
+  const command = interventionInput(tx, intent, session, batch);
+  const header = { protocolMajor: 1, requestId: batch.promptId, sender: link.local, receiver: link.peer,
+    engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration };
+  const parameterDigest = executionDigest(command);
+  put(tx, batchRef(batch.promptId), { target: batch.target, promptId: batch.promptId, messageIds: batch.messageIds,
+    issued: { session, header, parameterDigest } });
+  return { kind: 'harness.execute', header, ...command, parameterDigest };
+}
+
+function interventionInput(tx: TransactionReader, intent: MailIntent, session: D.HostSession, batch: MailBatch) {
   const inputs = batch.messageIds.map(id => {
     const mail = tx.readRow({ domain: 'conversations.message', id })!.value as Message<'wire'>;
     const { messageId, body, conversationId, recipients, sender, causeId, causeKind } = mail;
@@ -249,14 +259,27 @@ export function takeHarnessMail(db: DatabaseSync, tx: WriteTransaction, round: R
       ...(causeId && { causeId }), ...(causeKind && { causeKind }) };
   }).sort((a, b) => Number(b.sender.kind === 'owner') - Number(a.sender.kind === 'owner'));
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit<'wire'>;
-  const command = { session, target: batch.target, permit, originalRequestId: batch.promptId,
+  return { session, target: batch.target, permit, originalRequestId: batch.promptId,
     intent: { kind: 'intervene', inputs: [inputs[0]!, ...inputs.slice(1)] } } satisfies Pick<ExecutionFrame, 'session' | 'target' | 'permit' | 'originalRequestId' | 'intent'>;
-  const header = { protocolMajor: 1, requestId: batch.promptId, sender: link.local, receiver: link.peer,
-    engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration };
-  const parameterDigest = executionDigest(command);
-  put(tx, batchRef(batch.promptId), { target: batch.target, promptId: batch.promptId, messageIds: batch.messageIds,
-    issued: { session, header, parameterDigest } });
-  return { kind: 'harness.execute', header, ...command, parameterDigest };
+}
+
+// The encoder looks up its authority by ID on the authenticated writer.
+export function issuedIntervention(tx: TransactionReader, id: string, round: RoundRef, link: AuthenticatedRoundLink) {
+  const batch = tx.readRow(batchRef(id))?.value as Batch | undefined;
+  const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
+  if (!batch && intent && currentAttempt(tx, round) && currentRoundLink(tx, round.attemptId, link)) {
+    const permission = issuedPermission(tx, id, round, link);
+    if (permission) return permission;
+    const cancel = tx.readRow(cancelSendRef(round.attemptId))?.value as D.InterruptRound | undefined;
+    const session = currentProviderSession(tx, round.attemptId);
+    if (session && cancel?.header.requestId === id && cancel.header.connectionGeneration === link.connectionGeneration &&
+        cancel.header.engineLaunchId === link.engineLaunchId) return interruptFrame(tx, intent, session, cancel);
+  }
+  if (!batch?.issued || !intent || !isDeepStrictEqual(batch.target.round, round) || !currentRoundLink(tx, round.attemptId, link) ||
+      !isDeepStrictEqual(batch.issued.session, currentProviderSession(tx, round.attemptId)) ||
+      batch.issued.header.connectionGeneration !== link.connectionGeneration || batch.issued.header.engineLaunchId !== link.engineLaunchId)
+    throw new InvalidDriverReport('No issued intervention on this connection');
+  return { ...interventionInput(tx, intent, batch.issued.session, batch), ...batch.issued };
 }
 
 function needsMailReconciliation(tx: TransactionReader, attemptId: string) {
@@ -308,6 +331,10 @@ export function takeHarnessInterrupt(tx: WriteTransaction, round: RoundRef, link
   if (!intent || !session || !currentRoundLink(tx, round.attemptId, link) || !isDeepStrictEqual(session.tree, intent.tree)) return;
   const cancel = takeInterrupt(tx, round, link);
   if (!cancel) return;
+  return interruptFrame(tx, intent, session, cancel);
+}
+
+function interruptFrame(tx: TransactionReader, intent: MailIntent, session: D.HostSession, cancel: D.InterruptRound): ExecutionFrame {
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit<'wire'>;
   const command = { session, target: cancel.target, permit, originalRequestId: intent.intentId, intent: { kind: 'interrupt' as const } };
   return { kind: 'harness.execute', header: cancel.header, ...command, parameterDigest: executionDigest(command) };
@@ -357,7 +384,7 @@ export function finishTreeControl(evidence: TreeControlEvidence, persist: (entry
 
 // take resolves after the one-use writer claim commits. A lost transport reply
 // leaves that same claim available for reconciliation, never for another send.
-export async function dispatchIntervention<T extends D.InterruptRound | NonNullable<ReturnType<typeof takeInterventionMail>>>(
+export async function dispatchIntervention<T extends D.InterruptRound | ExecutionFrame | NonNullable<ReturnType<typeof takeInterventionMail>>>(
   take: () => Promise<T | undefined>, send: (command: T) => Promise<void>, unconfirmed: (command: T) => Promise<void>,
 ) {
   const command = await take();

@@ -259,8 +259,10 @@ export type Assignment<View extends "legacy" | "wire" = "legacy"> = {
     businessId?:       string;
     companyId?:        string;
     dispatchCommandId: string;
+    groupId?:          string;
     offeredTo?:        RoleAddress;
     origin:            MailboxRef;
+    relationId?:       string;
     scope?:            ScopeKind;
     workspace:         WorkspaceRef;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
@@ -449,6 +451,7 @@ export type Message<View extends "legacy" | "wire" = "legacy"> = {
     commitSequence: number;
     companyId?:     string;
     conversationId: string;
+    groupId?:       string;
     memberVersion:  number;
     mentions?:      RoleAddress[];
     messageId:      string;
@@ -459,10 +462,11 @@ export type Message<View extends "legacy" | "wire" = "legacy"> = {
     /**
      * This letter’s original record once collected.
      */
-    recordId?:  string;
-    scope?:     ScopeKind;
-    sender:     MessageAuthor;
-    workspace?: WorkspaceRef;
+    recordId?:   string;
+    relationId?: string;
+    scope?:      ScopeKind;
+    sender:      MessageAuthor;
+    workspace?:  WorkspaceRef;
 } & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
 
 /**
@@ -495,8 +499,10 @@ export type DispatchParams<View extends "legacy" | "wire" = "legacy"> = {
     causeId?:       string;
     companyId?:     string;
     conversationId: string;
+    groupId?:       string;
     messageId:      string;
     offeredTo?:     RoleAddress;
+    relationId?:    string;
     scope?:         ScopeKind;
     workspace:      WorkspaceRef;
 } & (View extends "legacy" ? { scope?: "business" } : {})

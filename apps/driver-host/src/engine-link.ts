@@ -16,6 +16,7 @@ export interface EngineConnection {
   // original report ID stays in the checkpoint for the newly registered writer.
   deliver(report: DriverCheckpoint | (RoundReport & { header: FrameHeader }) | HarnessReport): Promise<void | DriverHandshakeACK>;
   skipped?(requestId: string): void;
+  drained?(): void;
 }
 
 // A checkpoint reply with no advertisement is from a pre-negotiation engine.
@@ -168,7 +169,7 @@ export class EngineLink {
           if (removed && !extra.report) connection.skipped?.(extra.id);
           continue;
         }
-        if (!entry) return;
+        if (!entry) { connection.drained?.(); return; }
         const report = acceptedReport(entry.report, this.versions);
         if (report) await connection.deliver({ ...report, header: outbound(connection, entry.id) });
         const removed = await this.store.update(state => {

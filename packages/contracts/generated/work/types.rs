@@ -482,9 +482,15 @@ pub struct Assignment {
     pub dispatch_command_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub offered_to: Option<RoleAddress>,
 
     pub origin: MailboxRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,
@@ -780,6 +786,9 @@ pub struct Message {
 
     pub conversation_id: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+
     pub member_version: i64,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -793,6 +802,9 @@ pub struct Message {
     /// This letter’s original record once collected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,
@@ -857,10 +869,16 @@ pub struct DispatchParams {
 
     pub conversation_id: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+
     pub message_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offered_to: Option<RoleAddress>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,

@@ -299,6 +299,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "groupId": {"type": "string", "minLength": 1},
+        "relationId": {"type": "string", "minLength": 1},
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
         "companyId": {"type": "string", "minLength": 1},
         "assignmentId": {"type": "string", "minLength": 1},
@@ -482,6 +484,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "groupId": {"type": "string", "minLength": 1},
+        "relationId": {"type": "string", "minLength": 1},
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
         "companyId": {"type": "string", "minLength": 1},
         "businessId": {"type": "string", "minLength": 1},

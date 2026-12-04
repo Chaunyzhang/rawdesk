@@ -1,6 +1,7 @@
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
+import { mailWakesRole as wakesRole } from './group-read.js';
 import type { DeliveryLookup } from '@rawdesk/contracts/intervention';
 import type { ActivityEvent, Message, RoleAddress } from '@rawdesk/contracts/base';
 import type { RowRef, VersionedRow } from '@rawdesk/command-runtime/ports';
@@ -93,24 +94,8 @@ function prepareMailboxReader(db: DatabaseSync) {
   };
 }
 
-export function wakesRole(db: DatabaseSync, role: RoleAddress, mail: Message<'wire'>) {
-  if (mail.mentions?.some(recipient => isDeepStrictEqual(recipient, role))) return true;
-  if (mail.sender.kind === 'role' && mail.sender.subjectId === role.roleId) return false;
-  const members = db.prepare(`SELECT json_array_length(value_json, '$.members') AS count FROM current_rows
-    WHERE domain='conversations.membership' AND id=? AND version=?`).get(mail.conversationId, mail.memberVersion);
-  if (members) return Number(members.count) <= 2;
-  // Membership can expand after commit. Reconstruct the original direct/group
-  // distinction for an older coalesced wake from its frozen membership version.
-  const participants = db.prepare(`WITH letters AS (
-    SELECT value_json AS msg FROM current_rows WHERE domain='conversations.message'
-      AND value_json ->> '$.conversationId'=? AND value_json ->> '$.memberVersion'<=?
-  ) SELECT msg ->> '$.sender.kind', msg ->> '$.sender.subjectId' FROM letters
-    UNION SELECT 'role', r.value ->> '$.roleId' FROM letters, json_each(msg,'$.recipients') r LIMIT 3`
-  ).all(mail.conversationId, mail.memberVersion);
-  return participants.length <= 2;
-}
+export { mailWakesRole as wakesRole } from './group-read.js';
 
-// One row per letter and recipient, in the immutable letter's commit order.
 function deliveryStatusRows(db: DatabaseSync, { role, lookup }: DeliveryRead): CompanySnapshot['rows'] {
   const filter = lookup.commandId === undefined ? "m.value_json ->> '$.conversationId'" : "m.value_json ->> '$.commandId'";
   const letters = db.prepare(`SELECT m.*, d.value_json ->> '$.status' AS delivery_status,
@@ -137,15 +122,12 @@ function deliveryStatusRows(db: DatabaseSync, { role, lookup }: DeliveryRead): C
   return rows;
 }
 
-if (parentPort && workerData?.rawdeskReader === true) {
-  const options: CompanyDatabase = workerData;
-  const db = new DatabaseSync(options.path, { readOnly: true });
-  verifyCompany(db, options.company);
+export function snapshotReader(db: DatabaseSync) {
   const rows = db.prepare(`SELECT domain, id, version, value_json, commit_sequence FROM current_rows
     WHERE domain IN (SELECT value FROM json_each(?)) ORDER BY commit_sequence, domain, id`);
   const events = db.prepare('SELECT event_json FROM events WHERE commit_sequence > ? ORDER BY commit_sequence, rowid');
   const mailbox = prepareMailboxReader(db);
-  serveCompanyThread<CompanyRead, CompanySnapshot>(query => {
+  return (query: CompanyRead): CompanySnapshot => {
     db.exec('BEGIN');
     try {
       const snapshot: CompanySnapshot = { watermark: watermark(db), rows: [], events: [] };
@@ -165,5 +147,12 @@ if (parentPort && workerData?.rawdeskReader === true) {
       if (db.isTransaction) db.exec('ROLLBACK');
       throw error;
     }
-  }, () => db.close());
+  };
+}
+
+if (parentPort && workerData?.rawdeskReader === true) {
+  const options: CompanyDatabase = workerData;
+  const db = new DatabaseSync(options.path, { readOnly: true });
+  verifyCompany(db, options.company);
+  serveCompanyThread(snapshotReader(db), () => db.close());
 }

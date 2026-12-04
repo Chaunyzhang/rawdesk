@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { BroadcastChannel, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { registered } from '@rawdesk/artifact-store/delivery';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
-import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
+import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { operations as approvalOps } from '@rawdesk/contracts/approval/operations';
 import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
@@ -19,17 +19,16 @@ import { getValidator as ownerValidator } from '@rawdesk/contracts/owner/validat
 import { operations as roundOps } from '@rawdesk/contracts/round/operations';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
-import { operations as workOps } from '@rawdesk/contracts/work/operations';
-import { getValidator as workValidator } from '@rawdesk/contracts/work/validate';
 import { engineAt, localFailure } from '@rawdesk/device-transport/local';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { startCompanyReader } from '@rawdesk/sqlite-store/read-worker';
 import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
 import {
   notifyDecisions, approvalRequestCommand, approvalDecisionCommands, managedToolActions,
 } from './execution/approval-commands.js';
-import { failure, deliveryStore } from './execution/broker.js';
-import { interventionAssembly, interventionMailHandler, interruptHandler } from './execution/intervene.js';
+import { deliveryStore } from './execution/broker.js';
+import { interruptHandler } from './execution/intervene.js';
+import { companyMutations, companySkillCommands } from './execution/company-commands.js';
+import { publicGroups } from './runtime/operation-groups.js';
 import { wake } from './execution/open-round.js';
 import type { IdleRound } from './execution/prepare-round.js';
 import { roundWriterActions } from './execution/reconnect-actions.js';
@@ -45,17 +44,17 @@ import { startCollection } from './runtime/final-collection.js';
 import { createFinalReaders, serveFinalReader } from './runtime/final-reader.js';
 import { bindRuntimeWriter } from './runtime/handoff.js';
 import { maxControlIdBytes, controls, ownerControlCommands } from './runtime/owner-control.js';
-import { prepareCandidate } from './runtime/prepare.js';
+import { prepareForSupervisor } from './runtime/prepare.js';
 import {
   groups, readTools, cliMethods, cliWire, companyReaders, companySessions, sessionReadContext,
 } from './runtime/readers.js';
 import { runtimeActions } from './runtime/writer-actions.js';
-import { type CompanyCommand, companyCommit, writerControl } from './runtime/writer-commands.js';
-import { type Start, runtimeKey, privateMethod, type Cut, sources, companyFile } from './runtime/writer-config.js';
+import { type CompanyCommand, companyCommit, serveWriterCommands, writerControl } from './runtime/writer-commands.js';
+import { type Start, runtimeKey, privateMethod, type Cut, sources } from './runtime/writer-config.js';
 import { mailHandlers, startEngine, type EngineAssembly } from './server.js';
 
 const entry = new URL(import.meta.url);
-const finalReaders = createFinalReaders(entry);
+const finalReaders = createFinalReaders(entry, workerData?.readerPort);
 
 function assemble(options: Start): EngineAssembly {
   const enrollment = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT + maxControlIdBytes + 65);
@@ -63,16 +62,16 @@ function assemble(options: Start): EngineAssembly {
   control.load();
   const validateOwner = ownerValidator();
   return {
-    writerEntry: entry, writerData: { options, enrollment },
+    baseGroup: false, writerEntry: entry, writerData: { options, enrollment },
     groups: [
       { operations: { [privateMethod]: { kind: 'command' } }, validate: wire => !!runtimeKey &&
         (wire as WireCommandEnvelope)?.params?.key === runtimeKey && (wire as WireCommandEnvelope).method === privateMethod },
-      ...interventionAssembly.groups!, { operations: originalOps, validate: originalValidator() },
+      { operations: originalOps, validate: originalValidator() },
       { operations: approvalOps, validate(wire) {
         control.load();
         return approvalValidator()(wire);
       } },
-      { operations: workOps, validate: workValidator() }, { operations: cliMethods, validate: cliWire },
+      ...publicGroups.map(({ operations, getValidator }) => ({ operations, validate: getValidator() })), { operations: cliMethods, validate: cliWire },
       { operations: roundOps, validate: roundValidator() },
       { operations: ownerOps, validate(wire) {
         if (!validateOwner(wire)) return false;
@@ -80,6 +79,7 @@ function assemble(options: Start): EngineAssembly {
         return true;
       } },
     ],
+    companyReader: id => finalReaders.companyReader(options, id),
     readers: companyReaders(options, control, finalReaders),
   };
 }
@@ -106,28 +106,28 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const sockets = new Set<Socket>();
   const actor: AuthenticatedCaller = { source: options.instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
   const commit = companyCommit(writer, company, actor);
-  const reader = startCompanyReader(workerData);
+  const reader = finalReaders.companyReader(options, company.companyId);
   const sessions = companySessions(db);
-  const artifactStore = deliveryStore(options, company.companyId, query => reader.request(query));
+  const artifactStore = deliveryStore(options, company.companyId, reader.read);
   const assignments = assignmentHandlers({
     artifacts: { registered }, sessions,
     settingsFor: assignmentSettings(options, company),
   });
-  const mutations = new Map<string, CommandHandler>(Object.entries(assignments));
-  mutations.set('conversation.send', interventionMailHandler(mail('conversation.send')));
+  const mutations = new Map<string, CommandHandler>(Object.entries({ ...assignments,
+    ...companyMutations(db, root, mail, caller => !!control.forCaller(caller)) }));
   mutations.set('occupancy.interrupt', interruptHandler);
   const liveControls = new Map<string, LiveControl>();
   const { schedule, recover } = mailSchedule({ db, state, liveControls, wake: (role, unsent) => wake(wakeDeps, role, unsent) });
-  const decisionsChanged = notifyDecisions(options, company);
-  const controlForRound = roundControls({ options, db, commit, state, liveControls, schedule });
+  const decisionsChanged = notifyDecisions(options, company, liveControls);
+  const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
   const work = workCommands({
     options, company, db, writer, commit, mutations, artifactStore, liveControls, committed, decisionsChanged, schedule,
   });
-  const writeHandlers = new Map(work.handlers);
+  const writeHandlers = new Map([...work.handlers, ...Object.entries(companySkillCommands(options, writer, committed))]);
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, company, db, writer, committed, decisionsChanged }));
   const cliTools = createSessionTools(groups, writeHandlers);
-  const readContext = sessionReadContext(company, query => reader.request(query));
-  const tools = createSessionTools(groups, new Map([...readTools(assemble(options).readers!, readContext), ...writeHandlers]));
+  const readContext = sessionReadContext(company, reader.read);
+  const tools = createSessionTools(groups, new Map([...readTools(companyReaders(options, control, finalReaders), readContext), ...writeHandlers]));
   const wakeDeps = {
     options, company, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule,
     prepareWake: prepareMailWake,
@@ -151,31 +151,8 @@ function companyWriter(options: Start, company: CompanyAddress) {
   commands.set(privateMethod, writerControl(identity, db, actions));
   commands.set('session.command', (command, caller) => callCli(cliTools, sessions, String(command.params.secret), caller.source,
     options.instance, command.params.command as WireCommandEnvelope));
-  commands.set('organization.create', (command, caller) => execute(writer, command, caller, mail(command.method)));
 
-  const port = parentPort!;
-  port.on('message', async (message: { id: number; input: { command: WireCommandEnvelope; caller: AuthenticatedCaller } } | null) => {
-    if (message === null) {
-      state.closing = true;
-      for (const socket of sockets) socket.destroy();
-      await Promise.allSettled(work.pending.values());
-      await collection.close();
-      await reader.close();
-      committed.close();
-      db.close();
-      port.close();
-      return;
-    }
-    const { command, caller } = message.input;
-    try {
-      const registered = control.forCaller(caller);
-      const handle = commands.get(command.method);
-      if (!handle) throw localFailure('INVALID_ARGUMENT', command.commandId);
-      port.postMessage({ id: message.id, result: await handle(command, caller, registered) });
-    } catch (error) {
-      port.postMessage({ id: message.id, error: failure(error, command.commandId) });
-    }
-  });
+  serveWriterCommands(commands, control.forCaller, { state, sockets, pending: work.pending, collection, committed, db });
   if (!previous && !candidate && !options.initial?.some(c => c.companyId === company.companyId)) setImmediate(recover);
 }
 
@@ -194,31 +171,7 @@ else {
   const abandoned = () => process.exit(1);
   process.once('disconnect', abandoned);
   if (!process.connected) abandoned();
-  if (options.prepare) {
-    const p = options.prepare;
-    await prepareCandidate({ instance: options.instance, engineLaunchId: options.launch, buildId: basename(process.cwd()) }, {
-      ...p, instanceRoot: options.endpoint.instanceRoot,
-      database: { path: companyFile(options, p.previousWriter.company.companyId), company: p.previousWriter.company },
-      verifyInstalled: async () => p.signed,
-      probe: (_copy, registration) => engineAt(options.endpoint, registration.engineLaunchId).query({
-        method: 'runtime.status', protocolMajor: 1, commandId: randomUUID(), target: options.instance, params: {},
-      }),
-      async recordPrepared(_writer, prepared) {
-        const reply = once(process, 'message');
-        process.send!({ prepared });
-        const [ack] = await reply;
-        if (ack?.prepared !== prepared.nextEngineLaunchId) {
-          if (ack?.error && typeof ack.error === 'object') throw ack.error;
-          throw new Error(ack?.error ?? 'Preparation was not committed on the original writer');
-        }
-      },
-    }).catch(async error => {
-      const preparationError = error instanceof Error && !('code' in error) ? error.message
-        : error instanceof Error ? { ...error, message: error.message } : error;
-      if (process.connected) await new Promise<void>(done => process.send!({ preparationError }, undefined, undefined, () => done()));
-      throw error;
-    });
-  }
+  if (options.prepare) await prepareForSupervisor(options, options.prepare);
   const publications = new BroadcastChannel(options.launch + '/published');
   publications.onmessage = event => { if (process.connected) process.send!(event.data); };
   const engine = await startEngine(options, assemble(options));

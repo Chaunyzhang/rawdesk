@@ -1,12 +1,15 @@
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { companyFile, type Start } from './writer-config.js';
 import { mkdtemp, rm, stat, statfs } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as same } from 'node:util';
 import type { EngineEndpointRegistration, RuntimeStatus } from '@rawdesk/contracts/base';
 import type { BuildRef, SignedBaseline, SignedBuild, WriterIdentity } from '@rawdesk/contracts/update';
 import type { PreparedLaunch } from '@rawdesk/command-runtime/activation';
 import { engineVersion, runtimeBuildId } from '@rawdesk/command-runtime/update-ports';
-import { listenLocal, localFailure } from '@rawdesk/device-transport/local';
+import { engineAt, listenLocal, localFailure } from '@rawdesk/device-transport/local';
 import { verifyBaseline } from '@rawdesk/sqlite-store/backup/verify';
 import { verifyCompany, watermark, type CompanyDatabase } from '@rawdesk/sqlite-store/company-db';
 import { openRuntimeDatabase, rehearseMigration } from '@rawdesk/sqlite-store/writer-epoch';
@@ -141,4 +144,29 @@ export async function prepareCandidate(running: Pick<RuntimeStatus, 'instance' |
     await options.recordPrepared(previousWriter, prepared);
     return prepared;
   } finally { await rm(directory, { recursive: true, force: true }); }
+}
+
+export async function prepareForSupervisor(options: Start, p: NonNullable<Start['prepare']>) {
+  await prepareCandidate({ instance: options.instance, engineLaunchId: options.launch, buildId: basename(process.cwd()) }, {
+    ...p, instanceRoot: options.endpoint.instanceRoot,
+    database: { path: companyFile(options, p.previousWriter.company.companyId), company: p.previousWriter.company },
+    verifyInstalled: async () => p.signed,
+    probe: (_copy, registration) => engineAt(options.endpoint, registration.engineLaunchId).query({
+      method: 'runtime.status', protocolMajor: 1, commandId: randomUUID(), target: options.instance, params: {},
+    }),
+    async recordPrepared(_writer, prepared) {
+      const reply = once(process, 'message');
+      process.send!({ prepared });
+      const [ack] = await reply;
+      if (ack?.prepared !== prepared.nextEngineLaunchId) {
+        if (ack?.error && typeof ack.error === 'object') throw ack.error;
+        throw new Error(ack?.error ?? 'Preparation was not committed on the original writer');
+      }
+    },
+  }).catch(async error => {
+    const preparationError = error instanceof Error && !('code' in error) ? error.message
+      : error instanceof Error ? { ...error, message: error.message } : error;
+    if (process.connected) await new Promise<void>(done => process.send!({ preparationError }, undefined, undefined, () => done()));
+    throw error;
+  });
 }

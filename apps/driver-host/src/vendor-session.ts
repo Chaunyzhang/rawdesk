@@ -1,0 +1,246 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createConnection, type Socket } from 'node:net';
+import { tmpdir, userInfo } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { isDeepStrictEqual } from 'node:util';
+import type { EngineEndpointRegistration } from '@rawdesk/contracts/base';
+import type { DriverHandshake, DriverHandshakeACK, FrameHeader, HostSession, OpenRound, ResolvedWorkspace } from '@rawdesk/contracts/driver';
+import { executionDigest, type ExecutionFrame, type LiveExecution, type OpenRound as HarnessOpen, type RegisteredAccount,
+  type SessionObservation } from '@rawdesk/contracts/harness';
+import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
+import { agyArguments } from '@rawdesk/driver-agy/capabilities';
+import { codexLaunchArgs } from '@rawdesk/driver-codex/capabilities';
+import { writeSdkInput } from '@rawdesk/driver-claude/sdk';
+import { CheckpointFile } from './checkpoint.js';
+import { EngineLink, type EngineConnection } from './engine-link.js';
+import { HostedSessions, type SessionAuthority } from './sessions.js';
+import { vendorAdapter } from './vendor-adapter.js';
+
+export interface VendorBoot {
+  open: OpenRound<'wire'>; challenge: TreeChallenge; registration: EngineEndpointRegistration; checkpoint: string; cwd: string;
+  workspaceIdentity: ResolvedWorkspace; sockets: string;
+  config: { account: RegisteredAccount; executable: string; configDir: string; driverVersion: string; model: string;
+    settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean };
+}
+type Call = <T>(method: string, params?: unknown) => Promise<T>;
+type Reply = { handshake?: DriverHandshakeACK; open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
+
+export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, call: Call, lost: (error: unknown) => void) {
+  let boot = initial;
+  const { tree } = initial.open;
+  const store = await CheckpointFile.load(initial.checkpoint, tree, 1);
+  const config = initial.config;
+  const driver = config.account.registration.driverId;
+  if (driver !== 'codex' && driver !== 'agy') throw Error('Unregistered vendor protocol');
+  const binding = initial.open.permit.binding;
+  const address: HostSession = { tree, driverLaunchId: hosts.driverLaunchId, vendorInstanceId: randomUUID() };
+  let input: Socket | undefined, output: Socket | undefined;
+  let closed = false, lostReported = false;
+  let adapter: ReturnType<typeof vendorAdapter> | undefined;
+  let runtime: Awaited<ReturnType<ReturnType<typeof vendorAdapter>['initialize']>> | undefined;
+  const engine = new EngineLink(store, hosts.driverLaunchId, async () => boot.registration, () => !!input && !input.destroyed);
+  let issued: Reply['issued'], negotiated: Reply['open'];
+  const connect = (header: FrameHeader, delivery: string): EngineConnection => ({
+    local: header.receiver, peer: header.sender, engineLaunchId: header.engineLaunchId, generation: header.connectionGeneration,
+    async deliver(frame) {
+      const reply = await call<Reply>(delivery, frame);
+      if (frame.kind === 'driver.commandCapabilities') { issued = reply.issued; negotiated = reply.open; }
+      if (frame.kind === 'driver.checkpoint') return reply.handshake;
+    },
+  });
+  let connection = connect(initial.open.header, 'report');
+  const proxyHeader = (id: string) => ({ ...initial.challenge.header, sender: initial.challenge.header.receiver,
+    receiver: initial.challenge.header.sender, requestId: id });
+  const write = (frame: object) => new Promise<void>((resolve, reject) => {
+    if (!input || input.destroyed) { reject(Error('Vendor pipe closed')); return; }
+    input.write(JSON.stringify(frame) + '\n', error => error ? reject(error) : resolve());
+  });
+  const executions = new Map<string, LiveExecution>();
+  let buffered: SessionObservation[] | undefined;
+  let sampling: Promise<unknown> | undefined;
+  const fail = (error: unknown) => {
+    adapter?.fail(error);
+    if (!closed && !lostReported) { lostReported = true; lost(error); }
+  };
+  function sample(phase: 'hot' | 'idle' | 'finished') {
+    return call('resource', { phase, version: runtime?.version }).catch(error => {
+      console.error('Vendor resource sample', tree.launchId, phase, String(error));
+    });
+  }
+  let writes = Promise.resolve(), operations = Promise.resolve();
+  function io<T>(work: () => Promise<T>) {
+    const next = operations.then(work);
+    operations = next.then(() => {}, () => {});
+    return next;
+  }
+  let firstResponse = true;
+  let opening: { attemptId: string; vendorRequestId: string; messageIds: [string, ...string[]] } | undefined;
+  function persist(reports: SessionObservation[]) {
+    if (buffered) buffered.push(...reports);
+    else void store.update(next => { for (const item of reports) endpoint.observe(next, item); }).then(() => engine.flush()).catch(fail);
+  }
+  function received(report: SessionObservation) {
+    const batch: SessionObservation[] = [];
+    if (opening && 'target' in report && opening.attemptId === report.target.round.attemptId &&
+        (report.kind === 'driver.cancelReady' || (report.kind === 'driver.terminal' && report.state === 'completed'))) {
+      const { target, header } = report;
+      const { vendorRequestId, messageIds } = opening;
+      // The matched start/update confirms receipt. A successful result for that
+      // same prompt/turn confirms the original input entered the completed turn.
+      batch.push({ target, header, vendorRequestId, messageIds, ...(report.kind === 'driver.cancelReady'
+        ? { kind: 'driver.accepted', evidenceRef: report.evidenceRef } as const
+        : { kind: 'driver.consumed', evidenceRef: report.sourceRef } as const) });
+    }
+    persist([...batch, report]);
+    if (!sampling && (report.kind === 'driver.cancelReady' || report.kind === 'driver.terminal')) {
+      sampling = sample('hot').then(() => {
+        if (driver === 'agy' && firstResponse) {
+          firstResponse = false;
+          return call('resource', { milestone: { phase: 'ready',
+            sourceRef: report.kind === 'driver.cancelReady' ? report.evidenceRef : report.sourceRef } });
+        }
+      });
+      void sampling.catch(fail);
+    }
+    if (report.kind === 'driver.terminal') {
+      opening = undefined;
+      sampling = Promise.resolve(sampling).then(() => sample('finished'));
+      void sampling.catch(fail);
+    }
+  }
+  async function start() {
+    const credentials = await call<Record<string, string>>('credentials');
+    const args = driver === 'codex' ? await codexLaunchArgs(config.configDir, ['rawdesk']) :
+      [...agyArguments, '--app-data-dir', config.configDir];
+    const { homedir, username } = userInfo();
+    const url = await call<string>('launch', { command: config.executable, args, cwd: boot.cwd,
+      env: { PATH: process.env.PATH, ...(driver === 'codex' && { CODEX_HOME: config.configDir }), ...credentials, HOME: homedir, USER: username, LOGNAME: username, TMPDIR: tmpdir() } });
+    input = createConnection(join(boot.sockets, 'input-ack.sock'));
+    input.on('error', fail);
+    await once(input, 'connect');
+    const reader = output = createConnection(join(boot.sockets, 'output.sock'));
+    await once(reader, 'connect');
+    const lines = createInterface({ input: reader });
+    adapter = vendorAdapter(driver as 'codex' | 'agy', {
+      session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt: config.systemPrompt,
+      ...(!config.officialDefaultModel && { model: config.model }), milestone: step => call('resource', { milestone: step }),
+      write(message) {
+        const bytes = Buffer.from(JSON.stringify(message) + '\n');
+        const next = writes.then(() => writeSdkInput({ tree, header: proxyHeader, write }, bytes));
+        writes = next.catch(() => {});
+        return next;
+      },
+      live(frame) {
+        const live = executions.get(frame.header.requestId);
+        if (!live) throw Error('No issued execution on this tree');
+        engine.require(connection, frame.header);
+        return { execution: live, link: { ...connection, connectionGeneration: connection.generation } };
+      },
+      report: received,
+    });
+    reader.write(JSON.stringify({ ...initial.challenge, header: proxyHeader(randomUUID()) }) + '\n');
+    async function read() {
+      for await (const line of lines) {
+        const frame: TreeOutput = JSON.parse(line);
+        if (!isDeepStrictEqual(frame.header, proxyHeader(frame.header.requestId))) throw Error('Output from another proxy connection');
+        const sourceRef = JSON.stringify([tree.launchId, 'rawOutput', frame.sequence]);
+        await store.record(frame, next => {
+          buffered = [];
+          try {
+            adapter!.observe(frame, { header: proxyHeader(sourceRef), observedAtMs: Date.now(), sequence: frame.sequence, sourceRef });
+            for (const report of buffered) endpoint.observe(next, report);
+          } finally { buffered = undefined; }
+        });
+        await write({ kind: 'tree.ack', tree, header: proxyHeader(randomUUID()), position: { stream: 'rawOutput',
+          consumer: 'driverHost', contiguousThrough: store.snapshot().contiguousThrough, gaps: [] } });
+        engine.flush();
+      }
+      if (!closed) throw Error('Original vendor output closed');
+    }
+    void read().catch(fail);
+    runtime = await adapter.initialize();
+    await sample('idle');
+  }
+
+  const endpoint = await hosts.bind(store, { ...address, execution: binding.execution, role: binding.round.role,
+    sessionId: binding.round.sessionId, occupancyGeneration: binding.round.occupancyGeneration, driverId: driver,
+    driverVersion: config.driverVersion }, 1, {
+    engine, occurrenceInputs: true, io, async releaseAtSafePoint() { input?.destroy(); output?.destroy(); },
+    encoders: { ...(driver === 'codex' && { intervene: frame => adapter!.execute(frame), formReply: frame => adapter!.execute(frame) }),
+      interrupt: frame => adapter!.execute(frame), permissionReply: frame => adapter!.execute(frame) },
+    async prepareOpen(frame, current) {
+      if (!adapter) await start();
+      else { await sampling; await call('resume'); }
+      sampling = undefined;
+      current();
+      const observed = runtime!;
+      const target = { round: frame.permit.binding.round, vendorSessionId: observed.sessionId, vendorConnectionGeneration: 1 };
+      return { record(next, live) {
+        next.vendorSessionId = observed.sessionId;
+        live.target = target;
+        next.protocolRound = live;
+        endpoint.observe(next, { kind: 'driver.roundOpenedV2', header: proxyHeader(frame.header.requestId),
+          openRequestId: frame.header.requestId, session: address, target, workspaceIdentity: boot.workspaceIdentity,
+          sourceRef: observed.sourceRef, ...(typeof observed.model === 'string' && { actualModel: observed.model }),
+          runtime: { execution: binding.execution, driverId: driver, authMode: config.account.registration.authMode,
+            accountRef: binding.accountRef, accountConfigVersion: binding.accountConfigVersion, platform: process.platform + '-' + process.arch,
+            ...(observed.version && { actualExecutableVersion: observed.version }),
+            configurationDigest: createHash('sha256').update(JSON.stringify(config)).digest('hex') },
+          settings: { state: 'submitted', sourceRef: observed.sourceRef, settingsVersion: frame.permit.binding.settingsVersion } });
+      }, send: async () => {
+        engine.flush();
+        const intent = { kind: 'submit' as const, inputs: frame.inputs };
+        const command = { permit: frame.permit, session: address, target, originalRequestId: frame.header.requestId, intent };
+        const submit = { kind: 'harness.execute' as const, ...command, header: frame.header, parameterDigest: executionDigest(command) };
+        const [firstMail, ...rest] = frame.inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []);
+        if (firstMail) opening = { attemptId: target.round.attemptId, vendorRequestId: frame.header.requestId, messageIds: [firstMail, ...rest] };
+        executions.set(frame.header.requestId, submit);
+        try { return await adapter!.execute(submit); }
+        finally { executions.delete(frame.header.requestId); }
+      } };
+    },
+  }, { issuedOpen: async id => issued?.originalRequestId === id ? issued : undefined,
+    consumePermit: permit => call('consume', permit), execution: id => executions.get(id) });
+
+  return {
+    async open(next: VendorBoot) {
+      if (!isDeepStrictEqual(next.config, config) || !isDeepStrictEqual(next.workspaceIdentity, initial.workspaceIdentity) ||
+          next.open.permit.binding.accountRef !== config.account.accountRef ||
+          next.open.permit.binding.accountConfigVersion !== String(config.account.version)) throw Error('Vendor account or workspace changed');
+      endpoint.disconnect(connection);
+      boot = next;
+      connection = connect(next.open.header, 'report');
+      issued = negotiated = undefined;
+      await endpoint.handshake(connection, { ...next.challenge, kind: 'driver.handshake' });
+      const agreed: HarnessOpen | undefined = negotiated as HarnessOpen | undefined;
+      if (!agreed) throw Error('Vendor requires negotiated driver open');
+      return endpoint.open(connection, agreed);
+    },
+    async reattach(registration: EngineEndpointRegistration, challenge: DriverHandshake) {
+      endpoint.disconnect(connection);
+      boot = { ...boot, registration };
+      connection = connect(challenge.header, 'handoffReport');
+      await endpoint.handshake(connection, challenge);
+    },
+    disconnect() { endpoint.disconnect(connection); },
+    async execute(frame: ExecutionFrame) {
+      const id = frame.header.requestId;
+      try {
+        engine.require(connection, frame.header);
+        executions.set(id, await call('issuedIntervention', id));
+        return await endpoint.execute(connection, frame);
+      } catch (error) {
+        if (frame.intent.kind === 'intervene' && !store.snapshot().commands?.some(cmd => cmd.id === id && cmd.receipt.state !== 'notSent'))
+          return { state: 'notSent', sourceRef: id };
+        throw error;
+      } finally { executions.delete(id); }
+    },
+    async close() {
+      closed = true;
+      adapter?.fail(Error('Vendor session closed'));
+      await endpoint.releaseAtSafePoint();
+    },
+  };
+}

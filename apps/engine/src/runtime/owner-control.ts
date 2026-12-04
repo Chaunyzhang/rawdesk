@@ -45,6 +45,7 @@ export function controls(options: Start, shared: SharedArrayBuffer) {
     Atomics.store(idLength, 0, controlId.length);
   }
   function forCaller(caller: AuthenticatedCaller) {
+    load();
     const length = Atomics.load(idLength, 0);
     if (caller.principal !== 'owner' || !isDeepStrictEqual(caller.source, options.instance) || !length) return;
     return cached ??= { address: options.instance, controlId: idBytes.toString('ascii', 0, length), publicKey: key(keyBytes) };

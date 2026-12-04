@@ -344,6 +344,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "groupId": {"type": "string", "minLength": 1},
+        "relationId": {"type": "string", "minLength": 1},
         "kind": {"type": "string", "enum": ["post"]},
         "conversationId": {"type": "string", "minLength": 1},
         "messageId": {"type": "string", "minLength": 1},

@@ -1,0 +1,74 @@
+import { randomUUID } from 'node:crypto';
+import type { DriverHandshake } from '@rawdesk/contracts/driver';
+import type { EngineEndpointRegistration } from '@rawdesk/contracts/base';
+import type { ExecutionFrame } from '@rawdesk/contracts/harness';
+import { HostedSessions } from './sessions.js';
+import { vendorSession, type VendorBoot } from './vendor-session.js';
+
+export function serveSharedHost(hostLaunchId: string) {
+  type Session = Awaited<ReturnType<typeof vendorSession>>;
+  type Slot = { session: Promise<Session>; pending: Map<string, PromiseWithResolvers<unknown>> };
+  const trees = new Map<string, Slot>();
+  let hosts: HostedSessions | undefined;
+  const send = (treeId: string, message: object) => { if (process.connected) process.send!({ treeId, message }, undefined, undefined, () => {}); };
+  async function receive(treeId: string, message: VendorBoot & { method: string; id: string; result?: unknown;
+    error?: string; frame: ExecutionFrame; registration: EngineEndpointRegistration; challenge: DriverHandshake | VendorBoot['challenge'] }) {
+    let slot = trees.get(treeId);
+    if (message.method === 'open') {
+      const { driverId, execution } = message.config.account.registration;
+      if (treeId !== message.open.tree.launchId || execution.instanceId !== process.env.RAWDESK_INSTANCE_ID ||
+          execution.deviceId !== message.open.header.receiver.deviceId || message.open.header.receiver.instanceId !== execution.instanceId)
+        throw Error('Wrong tree or execution instance');
+      hosts ??= new HostedSessions(driverId, message.config.driverVersion, hostLaunchId);
+      if (!slot) {
+        const pending: Slot['pending'] = new Map();
+        function call<T>(method: string, params?: unknown) {
+          const id = randomUUID();
+          const rpc = Promise.withResolvers<unknown>();
+          pending.set(id, rpc);
+          process.send!({ treeId, message: { method, params, id } }, undefined, undefined, (error: Error | null) => { if (error) rpc.reject(error); });
+          return rpc.promise.finally(() => pending.delete(id)) as Promise<T>;
+        }
+        slot = { pending, session: vendorSession(message, hosts, call, reason =>
+          send(treeId, { method: 'unconfirmed', params: { reason: String(reason) } })) };
+        trees.set(treeId, slot);
+      }
+      await (await slot.session).open(message);
+      send(treeId, { method: 'opened' });
+      return;
+    }
+    if (message.method === 'releaseSession') {
+      trees.delete(treeId);
+      try {
+        if (slot) {
+          for (const p of slot.pending.values()) p.reject(Error('Vendor session released'));
+          await (await slot.session).close();
+        }
+      } finally { if (process.connected) process.send!({ treeId, closed: true }); }
+      return;
+    }
+    if (!slot) return;
+    const pending = slot.pending.get(message.id);
+    if (pending) { if (message.error) pending.reject(Error(message.error)); else pending.resolve(message.result); return; }
+    const session = await slot.session;
+    if (message.method === 'disconnect') { session.disconnect(); return; }
+    if (message.method === 'execute') {
+      try { send(treeId, { method: 'controlled', id: message.id, result: await session.execute(message.frame) }); }
+      catch (error) { send(treeId, { method: 'controlled', id: message.id, error: String(error) }); }
+    } else if (message.method === 'reattach') {
+      const challenge = message.challenge as unknown as DriverHandshake;
+      try { await session.reattach(message.registration, challenge); send(treeId, { method: 'attached', id: challenge.challenge }); }
+      catch (error) { send(treeId, { method: 'attached', id: challenge.challenge, error: String(error) }); }
+    } else if (message.method === 'mail') send(treeId, { method: 'controlled', id: message.id, result: { notSent: true } });
+  }
+  process.on('message', (packet: { treeId: string; message: Parameters<typeof receive>[1] }) => {
+    void receive(packet.treeId, packet.message).catch(error => send(packet.treeId, { method: 'unconfirmed',
+      params: { reason: String(error), openFailed: packet.message.method === 'open' } }));
+  });
+  process.once('disconnect', () => {
+    for (const slot of trees.values()) {
+      for (const p of slot.pending.values()) p.reject(Error('Supervisor disconnected'));
+      void slot.session.then(session => session.close()).catch(() => {});
+    }
+  });
+}

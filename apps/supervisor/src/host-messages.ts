@@ -21,6 +21,7 @@ export function launchMessages(deps: { local: InstanceAddress; instanceRoot: str
       const start = message.params ?? {};
       if (message.method === 'resume') {
         if (!previous) throw new Error('No live host to resume');
+        await current.vendor?.resume(open, challenge, () => stopping() || current.closing === true);
         const round = createConnection(join(dir, 'round.sock'));
         try {
           await once(round, 'connect');
@@ -37,12 +38,12 @@ export function launchMessages(deps: { local: InstanceAddress; instanceRoot: str
       }
       const bootstrap = {
         ...start, local, header: challenge.header, tree: open.tree, round: open.permit.binding.round,
-        supervisorPid: process.pid, hostPid: host.pid, enginePid, sockets: dir,
+        sharedHost: !!current.vendor, supervisorPid: process.pid, hostPid: host.pid, enginePid, sockets: dir,
         spool: join(instanceRoot, 'trees', launchId, 'spool'), configFile: join(instanceRoot, 'execution.json'),
         identityProgram: join(versionRoot, 'bin/process-identity')
       };
       if (stopping() || current.closing) throw localFailure('HOST_OFFLINE');
-      const starting = startTree(challenge, { ...open.header, requestId: challenge.header.requestId }, {
+      const starting = (current.vendor?.start ?? startTree)(challenge, { ...open.header, requestId: challenge.header.requestId }, {
         instanceRoot, versionRoot, executable: join(versionRoot, 'bin/rawdesk-tree-proxy'), args: [],
         controlSocket: join(dir, 'control.sock'), environment: { RAWDESK_TREE_LAUNCH: JSON.stringify(bootstrap) },
         proxyHeader: requestId => ({ ...(previous?.header ?? challenge.header), requestId }),
@@ -63,7 +64,17 @@ export function launchMessages(deps: { local: InstanceAddress; instanceRoot: str
       if (host.connected) host.send({ id: message.id, error: String(error) });
     }
   };
-  return { opened: session => session.opened(), launch, resume: launch };
+  const resource: HostMessageHandler = async ({ current }, message) => {
+    try {
+      if (!current.vendor) throw Error('Missing vendor allocation');
+      const { phase, version, milestone } = message.params;
+      if (milestone) await current.vendor.milestone(milestone as Parameters<typeof current.vendor.milestone>[0]);
+      else if (phase === 'idle' || phase === 'hot' || phase === 'finished') await current.vendor.sample(phase, typeof version === 'string' ? version : undefined);
+      else throw Error('Unknown vendor resource phase');
+      current.child.send({ id: message.id, result: true });
+    } catch (error) { current.child.send({ id: message.id, error: String(error) }); }
+  };
+  return { resource, opened: session => session.opened(), launch, resume: launch };
 }
 
 export function reportMessages(deps: {
@@ -79,6 +90,14 @@ export function reportMessages(deps: {
   };
   const relay: HostMessageHandler = ({ send }, message) => send(message);
   return {
+    async issuedIntervention({ current, send }, message) {
+      if (!current.handoff) { send(message); return; }
+      const { writer, link } = current.handoff;
+      try {
+        const result = await writerCall(writer, 'issuedIntervention', { id: message.params, link, round: current.open.permit.binding.round });
+        current.child.send({ id: message.id, result });
+      } catch (error) { current.child.send({ id: message.id, error: String(error) }); }
+    },
     credentials: relay,
     consume: relay,
     invalidDriverReport: failure,

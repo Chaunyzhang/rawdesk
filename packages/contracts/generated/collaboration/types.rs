@@ -93,6 +93,9 @@ pub struct GroupPostParams {
 
     pub conversation_id: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+
     pub kind: GroupPostParamsKind,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,6 +106,9 @@ pub struct GroupPostParams {
     /// Original record referred to by causeId, when already collected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation_id: Option<String>,
 }
 
 /// Meaning of causeId: a replied-to message, a related assignment, the original source being
@@ -1243,10 +1249,16 @@ pub struct DispatchParams {
 
     pub conversation_id: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+
     pub message_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offered_to: Option<RoleAddress>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,

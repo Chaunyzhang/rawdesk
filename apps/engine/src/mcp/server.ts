@@ -44,14 +44,42 @@ function validate(check: Validator, value: unknown, id: string) {
 
 // MCP clients do not have the contracts package. Inline the referenced definitions from
 // the same registered AJV group, resolving nested references relative to their source file.
-function expand(schema: unknown, file: string, get: typeof baseValidator): unknown {
-  if (Array.isArray(schema)) return schema.map(item => expand(item, file, get));
-  if (!object(schema)) return schema;
-  if (typeof schema.$ref === 'string') {
-    const ref = schema.$ref.startsWith('#') ? file + schema.$ref : schema.$ref;
-    return expand(get(ref).schema, ref.split('#')[0]!, get);
+function toolSchema(operation: Operation, file: string, get: typeof baseValidator, required: readonly string[]) {
+  const definitions: ObjectValue = {};
+  const recursive = new Map<string, string>();
+  const visiting = new Set<string>();
+  function expand(schema: unknown, source: string): unknown {
+    if (Array.isArray(schema)) return schema.map(item => expand(item, source));
+    if (!object(schema)) return schema;
+    if (typeof schema.$ref === 'string') {
+      const ref = schema.$ref.startsWith('#') ? source + schema.$ref : schema.$ref;
+      if (visiting.has(ref)) {
+        const name = recursive.get(ref) ?? 'ref' + recursive.size;
+        recursive.set(ref, name);
+        return { $ref: '#/definitions/' + name };
+      }
+      visiting.add(ref);
+      const [document, pointer] = ref.split('#');
+      let target: unknown = get(document!).schema;
+      for (const part of (pointer ?? '').split('/').slice(1)) {
+        if (Array.isArray(target)) target = target[Number(part)];
+        else if (object(target)) target = target[part.replaceAll('~1', '/').replaceAll('~0', '~')];
+        else throw new Error('Invalid contract reference ' + ref);
+      }
+      if (target === undefined) throw new Error('Unknown contract reference ' + ref);
+      const expanded = expand(target, document!);
+      visiting.delete(ref);
+      const name = recursive.get(ref);
+      if (name === undefined) return expanded;
+      definitions[name] = expanded;
+      return { $ref: '#/definitions/' + name };
+    }
+    return Object.fromEntries(Object.entries(schema).map(([key, val]) => [key, expand(val, source)]));
   }
-  return Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, expand(value, file, get)]));
+  const properties = { target: expand({ $ref: operation.target }, file), params: expand({ $ref: operation.params }, file),
+    commandId: headerFields.commandId, expectedVersion: headerFields.expectedVersion };
+  return { type: 'object', additionalProperties: false, required: ['target', 'params', ...required], properties,
+    ...(recursive.size && { definitions }) };
 }
 
 const envelope = baseValidator('#/definitions/CommandEnvelope');
@@ -68,12 +96,8 @@ export function createSessionTools(groups: readonly SessionOperationGroup[], han
     for (const item of sessionOperations(operations, method => handlers.has(method))) {
       const index = schema.allOf[1].oneOf.findIndex(branch => branch.properties.method.const === item.method);
       const branch = schema.allOf[1].oneOf[index]!;
-      const property = (ref: string) => expand({ $ref: ref }, schema.$id, getValidator);
-      tools.push({ name: item.mcp, description: item.operation.description, inputSchema: {
-        type: 'object', additionalProperties: false, required: ['target', 'params', ...(branch.required ?? [])],
-        properties: { target: property(item.operation.target), params: property(item.operation.params),
-          commandId: headerFields.commandId, expectedVersion: headerFields.expectedVersion },
-      } });
+      tools.push({ name: item.mcp, description: item.operation.description,
+        inputSchema: toolSchema(item.operation, schema.$id, getValidator, branch.required ?? []) });
       byName.set(item.mcp, item.method);
       byMethod.set(item.method, { branch: getValidator('#/allOf/1/oneOf/' + index), handler: handlers.get(item.method)! });
     }

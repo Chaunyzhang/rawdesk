@@ -57,13 +57,15 @@ export type GroupPostParams = {
     causeId?:       string;
     causeKind?:     MessageCauseKind;
     conversationId: string;
+    groupId?:       string;
     kind:           GroupPostParamsKind;
     mentions?:      RoleAddress[];
     messageId:      string;
     /**
      * Original record referred to by causeId, when already collected.
      */
-    recordId?: string;
+    recordId?:   string;
+    relationId?: string;
 }
 
 /**
@@ -705,8 +707,10 @@ export type DispatchParams<View extends "legacy" | "wire" = "legacy"> = {
     causeId?:       string;
     companyId?:     string;
     conversationId: string;
+    groupId?:       string;
     messageId:      string;
     offeredTo?:     RoleAddress;
+    relationId?:    string;
     scope?:         ScopeKind;
     workspace:      WorkspaceRef;
 } & (View extends "legacy" ? { scope?: "business" } : {})

@@ -49,7 +49,7 @@ export async function wake(deps: {
     connectionGeneration: (reuse?.generation ?? 0) + 1
   };
   const id = intent.round.attemptId;
-  const tokenBinding = { role, execution: intent.execution, ...(intent.scope ?? { businessId: prepared.businessId }),
+  const tokenBinding = { role, execution: intent.execution, ...prepared.scope,
     occupancyGeneration: intent.round.occupancyGeneration, sessionId: intent.round.sessionId, tree: intent.tree };
   const cliSecret = reuse?.cliSecret ?? commit('session.issue', tx => {
     const issued = issueSessionToken(tokenBinding);
@@ -201,7 +201,7 @@ export async function wake(deps: {
     }
     const controls = controlForRound(intent.round, intent.tree, link);
     const context: RoundMessageContext = {
-      frame, challenge, writer: state, handshaken: false, terminalHandled: false,
+      frame, challenge, state, handshaken: false, terminalHandled: false,
       intent, role, link, budget, commit, credentials, cliSecret, company, root, db, committed, liveControls, controls,
       publishEndpoint: () => reuse ? undefined : publishEndpoint(),
       startWatching() {
@@ -226,7 +226,9 @@ export async function wake(deps: {
         config: {
           executable: config.executable, configDir: config.configDir, accountRef: config.accountRef,
           accountConfigVersion: config.accountConfigVersion, model: config.model, settingsVersion: frame.permit.binding.settingsVersion,
-          systemPrompt
+          ...(config.account && { account: config.account, driverVersion: config.driverVersion, sharedRoot: config.sharedRoot,
+            officialDefaultModel: config.officialDefaultModel }),
+          systemPrompt, ...(config.authMode && { authMode: config.authMode })
         }
       }) + '\n');
       await once(socket, 'connect');

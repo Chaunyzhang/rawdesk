@@ -57,7 +57,11 @@ export function claudeProtocol(session: HostedSession<MailOpen>): SessionProtoco
     encoders: { async intervene(frame, connection) {
       if (frame.intent.kind !== 'intervene') throw new Error('Expected intervention');
       let enteredSdk = false;
-      try { await session.intervene(connection, frame.header, frame.target, frame.intent.inputs, () => { enteredSdk = true; }); }
+      const id = frame.header.requestId;
+      const uuid = (value: string): value is ReturnType<typeof randomUUID> =>
+        /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+      try { await session.intervene(connection, frame.header, frame.target, frame.intent.inputs, () => { enteredSdk = true; },
+        uuid(id) ? id : undefined); }
       catch (error) {
         if (enteredSdk) throw error;
         return { state: 'notSent', sourceRef: frame.header.requestId };
@@ -167,6 +171,7 @@ class SessionEndpoint {
     if (!equal(connection.local, this.seat.execution) || connection.peer.deviceId !== this.seat.role.deviceId ||
         connection.peer.instanceId !== this.seat.role.instanceId) throw new Error('Engine does not own this seat');
     const versions: Record<string, number> = { 'harness.execute': 1 };
+    for (const name of Object.keys(this.protocol.encoders)) versions['harness.' + name] = 1;
     if (this.protocol.occurrenceInputs) versions['driver.openRoundV2'] = 1;
     return this.protocol.engine.handshake(connection, request, versions, () => this.protocol.engineReconnected?.());
   }
@@ -329,7 +334,7 @@ class SessionEndpoint {
     });
   }
 
-  private observe(state: SessionCheckpoint, report: SessionObservation) {
+  observe(state: SessionCheckpoint, report: SessionObservation) {
     const target = 'target' in report ? report.target : undefined;
     if (!Object.hasOwn(observations, report.kind) || !validReport(report) || ('session' in report && !equal(report.session, this.address)) ||
         ('tree' in report && !equal(report.tree, this.address.tree)) || (target && (!belongsToSeat(target.round, this.seat) ||

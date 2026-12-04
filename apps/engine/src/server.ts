@@ -3,12 +3,17 @@ import { once } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { isMainThread, workerData } from 'node:worker_threads';
+import { isMainThread, workerData, type MessagePort } from 'node:worker_threads';
 import {
   isCreateCompanyRequest, macOSLayout, operations, type CommandEnvelope, type CommandError, type CompanyAddress, type InstanceAddress, type Message,
-  type CreatedOrganization, type Receipt, type RecipientReceipt, type RoleSummary, type WireCommandEnvelope, type WorkspaceRef,
+  type CreatedOrganization, type Receipt, type RecipientReceipt, type WireCommandEnvelope, type WorkspaceRef,
 } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
+import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
+import type { OrganizationSubject } from '@rawdesk/contracts/organization';
+import { organizationObject } from '@rawdesk/organization/relations';
+import { validateGroupSelection } from '@rawdesk/organization/relations';
+import { hasRole } from '@rawdesk/organization/workers';
 import { workScope, workDirectory } from '@rawdesk/command-runtime/assignment-commands';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
@@ -18,7 +23,7 @@ import {
   listenLocal, localFailure, readLocalIdentity, type LocalEndpoint,
 } from '@rawdesk/device-transport/local';
 import { localLog } from '@rawdesk/diagnostics/local-log';
-import { applyPreset, companyAddressFor, type CompanyPreset, type PresetRole } from '@rawdesk/organization/preset';
+import { companyAddressFor, type CompanyPreset, type PresetRole } from '@rawdesk/organization/preset';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { serveCompanyWriter, startCompanyWriter } from '@rawdesk/sqlite-store/writer';
 import { startCompanyReader, type CompanyRead, type CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
@@ -53,6 +58,8 @@ interface ReadContext {
 export interface EngineAssembly {
   groups?: readonly EngineOperationGroup[];
   readers?: Readonly<Record<string, (request: WireCommandEnvelope, context: ReadContext) => AsyncIterable<unknown>>>;
+  baseGroup?: boolean;
+  companyReader?(id: string): { read: ReadCompany['read']; writerPort(): MessagePort };
   writerEntry?: URL;
   writerData?: Record<string, unknown>;
 }
@@ -65,16 +72,7 @@ export function mailHandlers(directory: string, company: CompanyAddress) {
   const preset = presetManifest(directory);
   const roles: PresetRole[] = preset.roles.map(key =>
     JSON.parse(readFileSync(join(directory, 'default', 'roles', key + '.json'), 'utf8')));
-  const create: CommandHandler = {
-    versionedRow: () => ({ domain: 'organization.company', id: company.companyId }),
-    decide(_tx, wire, caller) {
-      const request = wire as CommandEnvelope<'organization.create'>;
-      if (!isCreateCompanyRequest(request) || request.params.presetId !== preset.id || request.params.workspace.ownerDeviceId !== caller.source.deviceId) {
-        return { commandId: request.commandId, status: 'failed', ...localFailure('INVALID_ARGUMENT', request.commandId) };
-      }
-      return { status: 'applied', ...applyPreset(request, caller, preset, roles) };
-    },
-  };
+  const organization = organizationHandlers(preset, roles);
   const send = (systemNotice: boolean): CommandHandler => ({
     versionedRow: request => membershipRef(String(request.params.conversationId)),
     decide(tx, wire, caller) {
@@ -89,10 +87,12 @@ export function mailHandlers(directory: string, company: CompanyAddress) {
       const decision = sendMessage({ ...request, params }, {
         ...directory,
         sender: { ...tx.company, kind: systemNotice ? 'system' : caller.principal, subjectId: caller.subjectId },
-        hasRole: role => Boolean(tx.readRow({ domain: 'organization.role', id: role.roleId })),
+        hasRole: role => hasRole(tx, role),
         commitSequence: tx.commitSequence,
         ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
       });
+      validateGroupSelection(tx, owner, params, !membership?.value.kind && decision.message.recipients.length === 1
+        ? decision.message.recipients : decision.message.mentions ?? []);
       const wakes = decision.wakeRecipients.flatMap(recipient =>
         markMailPending(decision.message, recipient, tx.readRow(mailWakeupRef(recipient))?.version ?? 0).rows);
       return { status: 'received', result: decision.result,
@@ -100,9 +100,11 @@ export function mailHandlers(directory: string, company: CompanyAddress) {
     },
   });
   return (method: string, systemNotice = false) => {
-    const handler = method === 'organization.create' ? create : method === 'conversation.send' ? send(systemNotice) : undefined;
+    const handler = method === 'conversation.send' ? send(systemNotice) : organization[method as keyof typeof organization];
     if (!handler) throw localFailure('INVALID_ARGUMENT');
     return { ...handler, decide(tx, request, caller) {
+      if (!isDeepStrictEqual(company, tx.company)) return { commandId: request.commandId, status: 'failed',
+        error: localFailure('ACCESS_DENIED', request.commandId).error };
       try { return handler.decide(tx, request, caller); } catch (reason) {
         const domain = reason as Partial<CommandError> | null;
         if (domain?.code !== 'INVALID_ARGUMENT' || typeof domain.location !== 'string') throw reason;
@@ -117,6 +119,7 @@ if (!isMainThread && workerData?.rawdeskMailWriter) serveCompanyWriter(mailHandl
 
 function companyRuntime(company: CompanyAddress, path: string, presets: string, assembly: EngineAssembly): CompanyRuntime {
   const db = { ...assembly.writerData, company, path, presets, rawdeskMailWriter: assembly.writerEntry === undefined };
+  const shared = assembly.companyReader?.(company.companyId);
   let writer: ReturnType<typeof startCompanyWriter> | undefined;
   let reader: ReturnType<typeof startCompanyReader> | undefined;
   let ready = existsSync(path);
@@ -125,7 +128,7 @@ function companyRuntime(company: CompanyAddress, path: string, presets: string, 
   return {
     get changed() { return changed.signal; },
     async write(command: WireCommandEnvelope, caller: AuthenticatedCaller) {
-      writer ??= startCompanyWriter(db, assembly.writerEntry ?? new URL(import.meta.url));
+      writer ??= startCompanyWriter({ ...db, ...(shared && { readerPort: shared.writerPort() }) }, assembly.writerEntry ?? new URL(import.meta.url));
       const pending = writer.request({ command, caller });
       if (!ready) firstWrite ??= pending;
       try {
@@ -138,6 +141,7 @@ function companyRuntime(company: CompanyAddress, path: string, presets: string, 
     },
     async read(query: CompanyRead = {}) {
       if (!ready) await firstWrite;
+      if (shared) return shared.read(query);
       reader ??= startCompanyReader(db);
       return reader.request(query);
     },
@@ -152,14 +156,30 @@ function roster(company: CompanyAddress, snapshot: CompanySnapshot): CreatedOrga
   const { businessId, roleIds } = organization.row.value;
   const business = snapshot.rows.find(({ ref }) => ref.domain === 'organization.business' && ref.id === businessId);
   if (!business) throw new Error('Missing organization business');
-  const byId = new Map(snapshot.rows.filter(({ ref }) => ref.domain === 'organization.role').map(({ ref, row }) =>
-    [ref.id, row.value as RoleSummary]));
-  const roles = (roleIds as string[]).map(id => {
-    const role = byId.get(id);
-    if (!role) throw new Error('Missing organization role');
-    return { address: role.address, displayName: role.displayName };
+  const reader = { company, readRow: (ref: { domain: string; id: string }) =>
+    snapshot.rows.find(item => item.ref.domain === ref.domain && item.ref.id === ref.id)?.row };
+  const kinds: Readonly<Record<string, OrganizationSubject['kind']>> = {
+    'organization.company': 'company', 'organization.business': 'node', 'organization.role': 'role',
+  };
+  const objects = snapshot.rows.flatMap(({ ref }) => {
+    const kind = kinds[ref.domain];
+    const object = kind && organizationObject(reader, { kind, id: ref.id });
+    return object ? [object] : [];
   });
-  return { company, version: organization.row.version, roles, workspace: business.row.value.workspace as WorkspaceRef };
+  const roles = (roleIds as string[]).flatMap(id => {
+    const object = objects.find(item => item.subject.kind === 'role' && item.subject.id === id);
+    if (!object) throw new Error('Missing organization role');
+    return object.archived ? [] : [{ address: { ...company, roleId: id }, displayName: object.values.displayName! }];
+  });
+  const workspace = objects.find(item => item.subject.kind === 'company')?.values.office ?? business.row.value.workspace as WorkspaceRef;
+  return { company, version: organization.row.version, roles, workspace, structure: { objects } };
+}
+
+export async function readRoster(company: CompanyAddress, runtime: Pick<ReadCompany, 'read'>) {
+  const snapshot = await runtime.read({ domains: [
+    'organization.company', 'organization.business', 'organization.role', 'organization.worker', 'organization.relation',
+  ] });
+  return roster(company, snapshot);
 }
 
 async function* readMailbox(wire: WireCommandEnvelope, { company, signal }: ReadContext) {
@@ -214,16 +234,16 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
   }
   async function* readInstance(request: WireCommandEnvelope) {
     const status = request.method === 'runtime.status';
-    const domains = status ? ['organization.company'] : ['organization.company', 'organization.business', 'organization.role'];
     const organizations: CreatedOrganization[] = [];
     const watermarks = [];
     for (const id of [...companies.keys()].sort()) {
       const company = { ...instance, companyId: id };
-      const snapshot = await companies.get(id)!.read({ domains });
+      const runtime = companies.get(id)!;
       if (status) {
+        const snapshot = await runtime.read({ domains: ['organization.company'] });
         if (snapshot.rows.some(({ ref }) => ref.id === id)) watermarks.push({ company, commitSequence: snapshot.watermark });
       } else {
-        const current = roster(company, snapshot);
+        const current = await readRoster(company, runtime);
         if (current) organizations.push(current);
       }
     }
@@ -231,7 +251,7 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
   }
 
   const catalog = new Map<string, { kind: OperationKind; validate: EngineOperationGroup['validate'] }>();
-  for (const group of [{ operations, validate: getValidator() }, ...(assembly.groups ?? [])]) {
+  for (const group of [...(assembly.baseGroup === false ? [] : [{ operations, validate: getValidator() }]), ...(assembly.groups ?? [])]) {
     for (const [method, { kind }] of Object.entries(group.operations)) {
       if (catalog.has(method)) throw new Error('Duplicate operation: ' + method);
       catalog.set(method, { kind, validate: group.validate });
@@ -262,9 +282,9 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
       }
       if (operation.kind === 'command') {
         let runtime;
-        if (request.method === 'organization.create') {
-          const create = request as CommandEnvelope<'organization.create'>;
-          if (!isCreateCompanyRequest(create) || create.params.workspace.ownerDeviceId !== source.deviceId || create.params.presetId !== presetManifest(options.presets).id) {
+        const create = request.method === 'organization.create' && request as CommandEnvelope<'organization.create'>;
+        if (create && isCreateCompanyRequest(create)) {
+          if (create.params.workspace.ownerDeviceId !== source.deviceId || create.params.presetId !== presetManifest(options.presets).id) {
             throw localFailure('INVALID_ARGUMENT', id);
           }
           runtime = openCompany(companyAddressFor(create, caller).companyId, true)!;
