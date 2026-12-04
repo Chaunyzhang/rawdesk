@@ -359,7 +359,7 @@ it('accepts the original host observation drained after reconnect on the authent
   } finally { f.db.close(); }
 });
 
-it('retains the strictest overlapping cooldown, including equal-time and indefinite 429s', () => {
+it('retains the strictest overlapping cooldown, including equal-time and indefinite 429s', async () => {
   const f = fixture();
   try {
     const a = seat(f, editor, scope, repo);
@@ -373,6 +373,22 @@ it('retains the strictest overlapping cooldown, including equal-time and indefin
     a.driverState({ state: 'cooldown', observedAtMs: 2500, sourceRef: 'indefinite-429' });
     a.driverState({ state: 'cooldown', observedAtMs: 2700, retryAtMs: 2800, sourceRef: 'short-429' });
     expect(a.state()).toEqual({ accountRef: a.accountRef, state: 'cooldown', observedAtMs: 2500, sourceRef: 'indefinite-429' });
+    a.driverState({ state: 'cooldown', observedAtMs: 2800, retryAtMs: 2500, sourceRef: 'expired-during-indefinite-429' });
+    expect(a.state()).toEqual({ accountRef: a.accountRef, state: 'cooldown', observedAtMs: 2500, sourceRef: 'indefinite-429' });
+
+    f.finish(a.frame);
+    a.mail('queued-for-recovery');
+    expect((await a.recheck(a.request(), async () => a.official(3000)))?.messageIds).toEqual(['queued-for-recovery']);
+    const newCooldown = { state: 'cooldown' as const, observedAtMs: 4000, retryAtMs: 5000, sourceRef: 'after-recovery-429' };
+    a.driverState(newCooldown);
+    a.driverState({ state: 'cooldown', observedAtMs: 2500, sourceRef: 'indefinite-429' });
+    expect(a.state()).toEqual({ accountRef: a.accountRef, ...newCooldown });
+    a.driverState({ state: 'cooldown', observedAtMs: 4100, retryAtMs: 3900, sourceRef: 'expired-during-long-429' });
+    expect(a.state()).toEqual({ accountRef: a.accountRef, ...newCooldown });
+
+    a.driverState({ state: 'cooldown', observedAtMs: 5000, retryAtMs: 5000, sourceRef: 'zero-duration-429' });
+    a.driverState({ state: 'cooldown', observedAtMs: 5000, retryAtMs: 6000, sourceRef: 'same-time-upgrade-429' });
+    expect(a.state()).toMatchObject({ observedAtMs: 5000, retryAtMs: 6000, sourceRef: 'same-time-upgrade-429' });
   } finally { f.db.close(); }
 });
 
