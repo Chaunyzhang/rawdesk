@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { ScheduleRegistration, ScheduleRule } from '@rawdesk/contracts/collaboration';
 import { advanceSchedule, scheduleTimes } from '@rawdesk/wakeups/schedules';
 import { editor } from '../task-4/fixture.js';
@@ -60,6 +60,41 @@ it('skips a missing wall time without spending COUNT and applies UTC UNTIL after
 it('seeks a numbered week that extends into the next calendar year', () => {
   expect(times('FREQ=YEARLY;BYWEEKNO=53;BYDAY=FR;UNTIL=20270102T000000Z', '2021-01-01T09:00:00',
     Date.parse('2027-01-01T00:00Z'))).toEqual(['2027-01-01T09:00:00+00:00']);
+});
+
+it.each([
+  'FREQ=SECONDLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=2',
+  'FREQ=MINUTELY;BYDAY=MO,TU,WE,TH,FR;BYSECOND=0,30;BYSETPOS=-3',
+])('exhausts %s without looking for another eligible day', recurrence => {
+  const first = Date.parse(base.localTime + 'Z');
+  const registration: ScheduleRegistration = { role: editor, version: 1, active: true, nextDueAtMs: first,
+    rule: { ...base, recurrence } };
+  const weekday = vi.spyOn(Date.prototype, 'getUTCDay').mockImplementation(() => {
+    throw new Error('The period has no selected positions on any weekday');
+  });
+  try {
+    const result = advanceSchedule(registration, first, first, { commandId: 'scan', commitSequence: 2 });
+    expect(result?.occurrences.map(value => value.rows[0]?.next.value.dueAtMs)).toEqual([first]);
+    expect(result?.registration.nextDueAtMs).toBeUndefined();
+  } finally {
+    weekday.mockRestore();
+  }
+});
+
+it('stops resolving wall times just after an inclusive UTC UNTIL on a secondly rule', () => {
+  const formatToParts = Intl.DateTimeFormat.prototype.formatToParts;
+  let calls = 0;
+  const formatter = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts').mockImplementation(
+    function (this: Intl.DateTimeFormat, date) {
+      if (++calls > 100) throw new Error('The generator continued scanning after UNTIL');
+      return formatToParts.call(this, date);
+    });
+  try {
+    const actual = times('FREQ=SECONDLY;UNTIL=20260101T170005Z', base.localTime, 0, { timeZone: 'America/Los_Angeles' });
+    expect(actual).toEqual(Array.from({ length: 6 }, (_, n) => `2026-01-01T09:00:0${n}-08:00`));
+  } finally {
+    formatter.mockRestore();
+  }
 });
 
 it('coalesces overdue ticks into the current on-time occurrence', () => {

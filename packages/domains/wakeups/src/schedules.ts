@@ -197,6 +197,12 @@ function* calendarPeriods(rule: Recurrence, start: Date, from: number, end: numb
 
 function* subdayWalls(rule: Recurrence, start: Date, clock: number[][], from: number, end: number) {
   const { frequency, interval } = rule;
+  const setPos = rule.by.BYSETPOS;
+  const parts = clock.map((part, index) => index < frequency ? part : [0]);
+  // Every subday period expands the same number of clock values.
+  const periodSize = parts.reduce((size, part) => size * part.length, 1);
+  if (positions(periodSize, setPos)?.length === 0) return;
+
   const unit = clockUnits[frequency]!;
   const stride = interval * unit;
   const anchor = Math.floor(start.getTime() / unit) * unit;
@@ -209,7 +215,6 @@ function* subdayWalls(rule: Recurrence, start: Date, clock: number[][], from: nu
   const phase = modulo(anchor, divisor);
   const possible = pivots && [...pivots].filter(pivot => modulo(pivot, divisor) === phase);
   if (possible?.length === 0) return;
-  const parts = clock.map((part, index) => index < frequency ? part : [0]);
   for (let begin = aligned(from - unit + second); begin <= end;) {
     const midnight = Math.floor(begin / day) * day;
     const finish = midnight + day;
@@ -218,11 +223,11 @@ function* subdayWalls(rule: Recurrence, start: Date, clock: number[][], from: nu
         for (const pivot of possible) {
           const time = midnight + pivot;
           if (time >= begin && time <= end && modulo(time - anchor, stride) === 0)
-            yield* expandPeriod([time], parts, rule.by.BYSETPOS);
+            yield* expandPeriod([time], parts, setPos);
         }
       } else {
         for (let time = begin; time < finish && time <= end; time += stride) {
-          if (!pivots || pivots.has(time - midnight)) yield* expandPeriod([time], parts, rule.by.BYSETPOS);
+          if (!pivots || pivots.has(time - midnight)) yield* expandPeriod([time], parts, setPos);
         }
       }
     }
@@ -308,8 +313,11 @@ export function* scheduleTimes(rule: ScheduleRule, fromMs: number, expand?: Expa
   // A fallback can interleave times from adjacent local readings. A time is
   // definitive once we have passed the local clock reading after the overlap.
   for (const wall of walls) {
-    const times = inZone(format, wall, rule).filter(time => time.dueAtMs <= untilUtc);
-    if (!times.length) continue;
+    const zoneTimes = inZone(format, wall, rule);
+    // The earliest resolved instant is nondecreasing across wall times.
+    if (!zoneTimes.length) continue;
+    if (zoneTimes[0]!.dueAtMs > untilUtc) break;
+    const times = zoneTimes.filter(time => time.dueAtMs <= untilUtc);
     while (ready.length && ready[0]!.dueAtMs < times[0]!.dueAtMs) yield ready.shift()!;
     for (const time of times) {
       if (time.dueAtMs >= fromMs && !ready.some(other => other.dueAtMs === time.dueAtMs)) ready.push(time);
