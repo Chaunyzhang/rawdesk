@@ -1,3 +1,4 @@
+import { wakeHost } from './wake-host.js';
 import { vendorHosts, type VendorAllocation, type VendorConfig } from './vendor-hosts.js';
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -70,6 +71,7 @@ export function hostDispatch(deps: {
   handlers: ReadonlyMap<string, DispatchHandler>;
 }) {
   const { key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, handlers } = deps;
+  const triggers = wakeHost(instanceRoot, local, sockets, hosts, releaseSeatTree);
   const allocate = vendorHosts(instanceRoot, local, deps.recordHost);
   return async function serve(socket: Socket, versionRoot: string, engineLaunchId: string) {
     const input = createInterface({ input: socket });
@@ -79,6 +81,21 @@ export function hostDispatch(deps: {
     if (first.done) return;
     const initial = JSON.parse(first.value);
     if (initial.token !== key) throw localFailure('ACCESS_DENIED');
+    if (initial.wakeHost) {
+      const { company, source, cursor, cwd, env, resolve } = initial.wakeHost;
+      if (company.deviceId !== local.deviceId || company.instanceId !== local.instanceId ||
+          supervisor.endpointFor(company.companyId)?.engineLaunchId !== engineLaunchId) throw localFailure('ACCESS_DENIED');
+      const abort = new AbortController();
+      socket.once('close', () => abort.abort());
+      try {
+        const wait = initial.wakeHost.wait;
+        if (wait && wait.target.round.role.companyId !== company.companyId) throw localFailure('INSTANCE_MISMATCH');
+        const value = wait ? await triggers.releaseWait(wait.target, wait.session, versionRoot) : source ? await triggers.page(source, cursor, cwd, env, abort.signal)
+          : resolve ? await resolveWorkspace(instanceRoot, local, resolve) : await triggers.observe(company, versionRoot);
+        socket.end(JSON.stringify({ value }) + '\n');
+      } catch { socket.end(JSON.stringify(localFailure('EFFECT_UNKNOWN')) + '\n'); }
+      return;
+    }
     for (const [field, handle] of handlers) {
       if (initial[field]) return handle(initial[field], socket, engineLaunchId);
     }
@@ -94,6 +111,14 @@ export function hostDispatch(deps: {
     if (!/^[0-9a-f-]{36}$/.test(launchId)) throw localFailure('INVALID_ARGUMENT');
     const send = (message: object) => socket.write(JSON.stringify(message) + '\n');
     const { role, occupancyGeneration } = open.permit.binding.round;
+    if (initial.wakeGeneration) {
+      const { deviceId, instanceId, companyId } = role;
+      const observed = await triggers.observe({ deviceId, instanceId, companyId }, versionRoot);
+      if (!observed.ready || observed.generation !== initial.wakeGeneration) {
+        socket.end(JSON.stringify({ method: 'unconfirmed', params: { wakeDeferred: true, reason: 'Wake host observation changed before send' } }) + '\n');
+        return;
+      }
+    }
     const seat = { role, occupancyGeneration };
     const dir = join(sockets, launchId);
     const previous = hosts.get(launchId);
@@ -131,6 +156,7 @@ export function hostDispatch(deps: {
     const current: Host = { child: host, ...(vendor && { vendor }), socket, header: previous?.header ?? challenge.header, seat,
       open, credentialNames: initial.credentialNames ?? {}, environment: previous?.environment ?? {},
       tree: open.tree, registration, generation: open.header.connectionGeneration, verified: previous?.verified ?? false };
-    return serveHost(current, previous, versionRoot, { lines, workspace, config, enginePid, challenge, wrapperPath });
+    triggers.register(current, previous);
+    return serveHost(current, previous, versionRoot, { lines, workspace, config, enginePid, challenge, wrapperPath, ...(initial.resume && { resume: initial.resume }) });
   };
 }

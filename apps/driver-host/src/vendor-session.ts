@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import type { EngineEndpointRegistration } from '@rawdesk/contracts/base';
-import type { DriverHandshake, DriverHandshakeACK, FrameHeader, HostSession, OpenRound, ResolvedWorkspace } from '@rawdesk/contracts/driver';
+import type { DriverHandshake, DriverHandshakeACK, FrameHeader, HostSession, ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import { executionDigest, type ExecutionFrame, type LiveExecution, type OpenRound as HarnessOpen, type RegisteredAccount,
   type SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
@@ -19,7 +19,8 @@ import { HostedSessions, type SessionAuthority } from './sessions.js';
 import { vendorAdapter } from './vendor-adapter.js';
 
 export interface VendorBoot {
-  open: OpenRound<'wire'>; challenge: TreeChallenge; registration: EngineEndpointRegistration; checkpoint: string; cwd: string;
+  resume?: { vendorSessionId: string; generation: number };
+  open: HarnessOpen; challenge: TreeChallenge; registration: EngineEndpointRegistration; checkpoint: string; cwd: string;
   workspaceIdentity: ResolvedWorkspace; sockets: string;
   config: { account: RegisteredAccount; executable: string; configDir: string; driverVersion: string; model: string;
     settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean };
@@ -30,7 +31,7 @@ type Reply = { handshake?: DriverHandshakeACK; open?: HarnessOpen; issued?: Awai
 export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, call: Call, lost: (error: unknown) => void) {
   let boot = initial;
   const { tree } = initial.open;
-  const store = await CheckpointFile.load(initial.checkpoint, tree, 1);
+  const store = await CheckpointFile.load(initial.checkpoint, tree, initial.resume?.generation ?? 1, initial.resume?.vendorSessionId);
   const config = initial.config;
   const driver = config.account.registration.driverId;
   if (driver !== 'codex' && driver !== 'agy') throw Error('Unregistered vendor protocol');
@@ -76,22 +77,24 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     return next;
   }
   let firstResponse = true;
-  let opening: { attemptId: string; vendorRequestId: string; messageIds: [string, ...string[]] } | undefined;
+  let opening: { consumed: boolean; attemptId: string; vendorRequestId: string; messageIds: [string, ...string[]] } | undefined;
   function persist(reports: SessionObservation[]) {
     if (buffered) buffered.push(...reports);
     else void store.update(next => { for (const item of reports) endpoint.observe(next, item); }).then(() => engine.flush()).catch(fail);
   }
-  function received(report: SessionObservation) {
+  function received(report: SessionObservation, modelActivity = false) {
     const batch: SessionObservation[] = [];
-    if (opening && 'target' in report && opening.attemptId === report.target.round.attemptId &&
-        (report.kind === 'driver.cancelReady' || (report.kind === 'driver.terminal' && report.state === 'completed'))) {
+    if (opening && 'target' in report && opening.attemptId === report.target.round.attemptId) {
       const { target, header } = report;
       const { vendorRequestId, messageIds } = opening;
-      // The matched start/update confirms receipt. A successful result for that
-      // same prompt/turn confirms the original input entered the completed turn.
-      batch.push({ target, header, vendorRequestId, messageIds, ...(report.kind === 'driver.cancelReady'
-        ? { kind: 'driver.accepted', evidenceRef: report.evidenceRef } as const
-        : { kind: 'driver.consumed', evidenceRef: report.sourceRef } as const) });
+      const executing = report.kind === 'driver.toolResult' || report.kind === 'driver.approvalPending' || report.kind === 'driver.formPending' ||
+        (report.kind === 'driver.activity' && (modelActivity || ['speech', 'command', 'fileChange', 'subagent', 'toolCall'].includes(report.activity.kind)));
+      if (report.kind === 'driver.cancelReady') {
+        batch.push({ kind: 'driver.accepted', target, header, vendorRequestId, messageIds, evidenceRef: report.evidenceRef });
+      } else if (executing && !opening.consumed) {
+        batch.push({ kind: 'driver.consumed', target, header, vendorRequestId, messageIds, evidenceRef: report.sourceRef });
+        opening.consumed = true;
+      }
     }
     persist([...batch, report]);
     if (!sampling && (report.kind === 'driver.cancelReady' || report.kind === 'driver.terminal')) {
@@ -105,7 +108,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       void sampling.catch(fail);
     }
     if (report.kind === 'driver.terminal') {
-      opening = undefined;
+      if (opening?.attemptId === report.target.round.attemptId) opening = undefined;
       sampling = Promise.resolve(sampling).then(() => sample('finished'));
       void sampling.catch(fail);
     }
@@ -124,7 +127,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     await once(reader, 'connect');
     const lines = createInterface({ input: reader });
     adapter = vendorAdapter(driver as 'codex' | 'agy', {
-      session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt: config.systemPrompt,
+      ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt: config.systemPrompt,
       ...(!config.officialDefaultModel && { model: config.model }), milestone: step => call('resource', { milestone: step }),
       write(message) {
         const bytes = Buffer.from(JSON.stringify(message) + '\n');
@@ -176,9 +179,10 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       sampling = undefined;
       current();
       const observed = runtime!;
-      const target = { round: frame.permit.binding.round, vendorSessionId: observed.sessionId, vendorConnectionGeneration: 1 };
+      const target = { round: frame.permit.binding.round, vendorSessionId: observed.sessionId, vendorConnectionGeneration: initial.resume?.generation ?? 1 };
       return { record(next, live) {
         next.vendorSessionId = observed.sessionId;
+        if (observed.resumable) next.resumableSession = observed.sessionId;
         live.target = target;
         next.protocolRound = live;
         endpoint.observe(next, { kind: 'driver.roundOpenedV2', header: proxyHeader(frame.header.requestId),
@@ -195,7 +199,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         const command = { permit: frame.permit, session: address, target, originalRequestId: frame.header.requestId, intent };
         const submit = { kind: 'harness.execute' as const, ...command, header: frame.header, parameterDigest: executionDigest(command) };
         const [firstMail, ...rest] = frame.inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []);
-        if (firstMail) opening = { attemptId: target.round.attemptId, vendorRequestId: frame.header.requestId, messageIds: [firstMail, ...rest] };
+        if (firstMail) opening = { consumed: false, attemptId: target.round.attemptId, vendorRequestId: frame.header.requestId, messageIds: [firstMail, ...rest] };
         executions.set(frame.header.requestId, submit);
         try { return await adapter!.execute(submit); }
         finally { executions.delete(frame.header.requestId); }

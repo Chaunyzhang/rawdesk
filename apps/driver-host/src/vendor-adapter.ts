@@ -8,9 +8,10 @@ import { CodexAppServer, initializeCodex, openCodexThread, type CodexStdio } fro
 import { fields, type Fields, type Evidence, type TurnBinding } from '@rawdesk/driver-codex/events';
 
 interface Ports {
+  resume?: { vendorSessionId: string; generation: number };
   session: HostSession; accountRef: string; cwd: string; systemPrompt: string; model?: string; url: string;
   live(frame: ExecutionFrame): { link: AuthenticatedRoundLink; execution: LiveExecution };
-  write(message: Fields): Promise<void>; report(report: SessionObservation): void;
+  write(message: Fields): Promise<void>; report(report: SessionObservation, modelActivity?: boolean): void;
   milestone(step: object): Promise<void>;
 }
 type Answer = { result: Fields; evidence: Evidence };
@@ -53,7 +54,9 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
     finishRequest(id, reply) { void p.write({ id, ...reply }).catch(fail); },
     async respond(id, result) { await p.write({ id, result }); return { state: 'possiblySent', sourceRef: String(id) }; },
   };
-  const agy = driver === 'agy' ? new AgyConnection({ session: p.session, vendorConnectionGeneration: 1,
+  const generation = p.resume?.generation ?? 1;
+  let outputSequence = 0;
+  const agy = driver === 'agy' ? new AgyConnection({ session: p.session, vendorConnectionGeneration: generation,
     authorize(frame) { const { link, execution } = p.live(frame); return { link, live: execution }; },
     write(message) { void p.write(message).catch(fail); }, disconnect: fail }) : undefined;
   function acpObservation(event: Observation, e: Evidence) {
@@ -73,7 +76,8 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
             speech.set(id, chunks);
           }
           p.report({ kind: 'driver.activity', target: event.target, header, sourceRef: event.sourceRef,
-            body: text ?? JSON.stringify(event.update), activity: { kind: text === undefined ? 'vendorEvent' : 'speech' } });
+            body: text ?? JSON.stringify(event.update), activity: { kind: text === undefined ? 'vendorEvent' : 'speech' } },
+            ['agent_message_chunk', 'agent_thought_chunk', 'plan', 'tool_call', 'tool_call_update'].includes(String(event.update.sessionUpdate)));
         }
         break;
       case 'terminal': {
@@ -104,31 +108,36 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
       if (agy) {
         const init = await request(agy.initialize());
         await p.milestone({ phase: 'initialized', sourceRef: init.evidence.sourceRef });
-        const ready = await request(agy.open({ cwd: p.cwd, rolePrompt: p.systemPrompt, skillPaths: [],
-          mcpServers: [{ name: 'rawdesk', type: 'http', url: p.url, headers: [] }] }));
-        const sessionId = ready.result.sessionId;
+        const resumeId = p.resume?.vendorSessionId;
+        const openId = agy.open({ cwd: p.cwd, rolePrompt: p.systemPrompt, skillPaths: [],
+          mcpServers: [{ name: 'rawdesk', type: 'http', url: p.url, headers: [] }] }, resumeId ? { sessionId: resumeId, confirmedIdle: true, withdrawOldPrompt: false } : undefined);
+        const ready = await request(openId);
+        const sessionId = resumeId ?? ready.result.sessionId;
+        if (resumeId && ((ready.result.sessionId !== undefined && ready.result.sessionId !== resumeId) ||
+            !agy.drained(resumeId, openId, outputSequence))) throw Error('ACP restore boundary not confirmed');
         if (typeof sessionId !== 'string') throw Error('Missing ACP session id');
         await p.milestone({ phase: 'sessionReady', sourceRef: ready.evidence.sourceRef, vendorSessionId: sessionId });
         let model = ready.result.models && fields(ready.result.models).currentModelId;
         if (p.model && model !== p.model) { await request(agy.setModel(sessionId, p.model)); model = p.model; }
         actualModel = typeof model === 'string' ? model : undefined;
-        return { sessionId, version: agy.handshake?.executableVersion, model, sourceRef: ready.evidence.sourceRef };
+        return { sessionId, resumable: !!(agy.handshake?.resume || agy.handshake?.load), version: agy.handshake?.executableVersion, model, sourceRef: ready.evidence.sourceRef };
       }
       await initializeCodex(io);
       const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), baseInstructions: p.systemPrompt,
-        skillPaths: [], roleMcp: { name: 'rawdesk', url: p.url } });
-      codex = new CodexAppServer(io, { session: p.session, accountRef: p.accountRef, vendorConnectionGeneration: 1,
+        skillPaths: [], roleMcp: { name: 'rawdesk', url: p.url } }, p.resume?.vendorSessionId);
+      codex = new CodexAppServer(io, { session: p.session, accountRef: p.accountRef, vendorConnectionGeneration: generation,
         live: p.live, claim: () => undefined, // SessionEndpoint persisted the claim before dispatch.
         bindTurn(binding) { turn = binding; if (binding.target.vendorRoundId) turns.set(binding.target.vendorRoundId, binding); },
         lookupTurn: (_thread, id) => turns.get(id), activeTurn: () => turn, report: p.report,
         sessionEvent() { /* Captured in the verified raw stream even when no turn owns this frame. */ },
         credential() { throw Error('No authorized credential resolution on this request'); },
-      }, thread.threadId, 'start');
-      return { sessionId: thread.threadId, version: typeof thread.cliVersion === 'string' ? thread.cliVersion : undefined,
+      }, thread.threadId, p.resume ? 'resume' : 'start');
+      return { sessionId: thread.threadId, resumable: thread.persisted, version: typeof thread.cliVersion === 'string' ? thread.cliVersion : undefined,
         model: thread.model, sourceRef: thread.evidence.sourceRef };
     },
     execute(frame: ExecutionFrame) { return (agy ?? codex!).execute(frame); },
     observe(output: TreeOutput, e: Evidence) {
+      outputSequence = output.sequence;
       if (agy) { for (const event of agy.observe(output)) acpObservation(event, e); return; }
       if (output.stream !== 'stdout') return;
       partial = Buffer.concat([partial, Buffer.from(output.bytesBase64, 'base64')]);

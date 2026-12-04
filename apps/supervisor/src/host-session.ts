@@ -5,7 +5,8 @@ import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { EngineEndpointRegistration, InstanceAddress } from '@rawdesk/contracts/base';
-import type { DriverHandshake, OpenRound as WireOpenRound } from '@rawdesk/contracts/driver';
+import type { DriverHandshake } from '@rawdesk/contracts/driver';
+import type { OpenRound } from '@rawdesk/contracts/harness';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
 import type { ProxyWatermark, WriterIdentity } from '@rawdesk/contracts/update';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -17,7 +18,7 @@ import type { hostTrees } from './host-trees.js';
 import type { WriterCall } from './runtime/engine-control.js';
 import type { resolveWorkspace } from './start-tree.js';
 
-export type OpenRound = WireOpenRound<'wire'>;
+export type { OpenRound };
 export type WorkerSeat = Pick<OpenRound['permit']['binding']['round'], 'role' | 'occupancyGeneration'>;
 export interface HostPeer extends EventEmitter {
   pid?: number | undefined; connected: boolean;
@@ -38,6 +39,7 @@ export interface Host {
 }
 
 export type OriginalDispatch = {
+  resume?: { vendorSessionId: string; generation: number };
   lines: AsyncIterator<string>; workspace: Awaited<ReturnType<typeof resolveWorkspace>>; config: object;
   enginePid: number; challenge: TreeChallenge; wrapperPath: string;
 };
@@ -163,7 +165,7 @@ export function hostSessions(deps: {
     }
     const { challenge, config, workspace, lines, wrapperPath } = original;
     host.send({
-      method: 'open', open, challenge, registration, config, wrapperPath, credentialNames: current.credentialNames,
+      method: 'open', open, ...(original.resume && { resume: original.resume }), challenge, registration, config, wrapperPath, credentialNames: current.credentialNames,
       ...workspace, sockets: dir, checkpoint: join(instanceRoot, 'trees', launchId, 'driver.json')
     });
     for (; ;) {

@@ -28,7 +28,7 @@ export interface ClaudeRound {
   live: D.LiveRound;
   openRequestId: string;
   promptId: string;
-  messageIds: [string, ...string[]];
+  messageIds: string[];
   accepted: boolean;
   consumed: boolean;
   model: string;
@@ -179,16 +179,17 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
       actualAccountRef: config.accountRef, actualAccountConfigVersion: config.accountConfigVersion,
       actualSettingsVersion: config.settingsVersion });
   }
+  const [firstMail, ...otherMail] = round.messageIds;
   const wasRegistered = round.accepted || round.consumed;
   if (msg.type === 'user' && msg.uuid === round.promptId && 'isReplay' in msg && msg.isReplay && !round.accepted) {
     round.accepted = true;
-    reports.push({ kind: 'driver.accepted', target, evidenceRef: sourceRef,
-      vendorRequestId: round.promptId, messageIds: round.messageIds });
+    if (firstMail !== undefined) reports.push({ kind: 'driver.accepted', target, evidenceRef: sourceRef,
+      vendorRequestId: round.promptId, messageIds: [firstMail, ...otherMail] });
   }
   if (!round.consumed && claudeInputEcho(msg, round.promptId)) {
     round.consumed = true;
-    reports.push({ kind: 'driver.consumed', target, evidenceRef: sourceRef,
-      vendorRequestId: round.promptId, messageIds: round.messageIds });
+    if (firstMail !== undefined) reports.push({ kind: 'driver.consumed', target, evidenceRef: sourceRef,
+      vendorRequestId: round.promptId, messageIds: [firstMail, ...otherMail] });
   }
   if (!wasRegistered && (round.accepted || round.consumed) && msg.type !== 'result') {
     reports.push({ kind: 'driver.cancelReady', target, evidenceRef: sourceRef });

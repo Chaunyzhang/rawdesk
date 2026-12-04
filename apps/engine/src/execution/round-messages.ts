@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
-import type { AuthenticatedRoundLink, BudgetPort } from '@rawdesk/command-runtime/round-ports';
+import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
 import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
-import { openRoundDigest, type OpenRoundV2 } from '@rawdesk/contracts/harness';
-import type { CommandCapabilities, ControlResponse, DriverCheckpoint, OpenRound } from '@rawdesk/contracts/driver';
+import { openRoundDigest, type OpenRound, type OpenRoundV2 } from '@rawdesk/contracts/harness';
+import type { CommandCapabilities, ControlResponse, DriverCheckpoint } from '@rawdesk/contracts/driver';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
@@ -17,7 +17,7 @@ import type { LiveControl } from './round-control.js';
 import { put, type MailIntent } from './wake.js';
 
 export type RoundMessageContext = ({ state: WriterState } | { writer: WriterState }) & {
-  frame: OpenRound<'wire'>;
+  frame: OpenRound;
   challenge: TreeChallenge;
   handshaken: boolean;
   checkpoint?: DriverCheckpoint;
@@ -25,7 +25,7 @@ export type RoundMessageContext = ({ state: WriterState } | { writer: WriterStat
   intent: MailIntent;
   role: RoleAddress;
   link: AuthenticatedRoundLink;
-  budget: BudgetPort;
+  budget: Parameters<typeof reportWithApprovals>[2];
   commit: Commit;
   credentials: Record<string, string>;
   cliSecret: string;
@@ -38,6 +38,7 @@ export type RoundMessageContext = ({ state: WriterState } | { writer: WriterStat
   publishEndpoint(): Promise<string> | undefined;
   startWatching(): void;
   sealArchive(): Promise<void>;
+  schedule?(): void;
   finishRound(): void;
 }
 type RoundReport = Parameters<typeof reportWithApprovals>[5] | ControlResponse;
@@ -121,6 +122,8 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
       const report = params as CommandCapabilities;
       const versions = hostCommandVersions(link, context.checkpoint!, report);
       const frame = context.frame;
+      if (frame.kind === 'driver.openRoundV2' && !versions['driver.openRoundV2'])
+        throw new InvalidDriverReport('Host does not accept the issued occurrence input');
       const parameterDigest = openRoundDigest(frame);
       const issued = commit('execution.hostCommands', tx => {
         const sent = tx.readRow({ domain: 'execution.send', id: intent.round.attemptId })?.value;
@@ -154,6 +157,8 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
       ? ingestControlResponse(db, tx, budget, link, intent.tree, intent.round.attemptId, report)
       : reportWithApprovals(db, tx, budget, link, intent.tree, report));
     committed.postMessage(result);
+    if (report.kind === 'driver.vendorReply' || report.kind === 'driver.subagent' || (report.kind === 'driver.activity' && report.activity.kind === 'backgroundTask'))
+      context.schedule?.();
     if (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2') liveControls.set(roleId, controls);
     if (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.cancelReady' || report.kind === 'driver.toolResult')
       controls.drive();
