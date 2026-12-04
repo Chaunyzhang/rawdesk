@@ -7,6 +7,7 @@ import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
 import type { CommandEnvelope, CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { InboxItem, ListInboxParams } from '@rawdesk/contracts/owner';
 import { localFailure } from '@rawdesk/device-transport/local';
+import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
 import { canReadMailSource as canReadEvidence, readGroupDeliveryStatus, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
 
@@ -32,7 +33,10 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
     return organizationRevisionReaders[method](tx, request as OrganizationRequest<typeof method>, caller, watermark(db), 1);
   if (method === 'conversation.deliveryStatus') {
     const { target, params } = request as WorkRequest<typeof method>;
-    return readGroupDeliveryStatus(db, viewer, target, params);
+    const result = readGroupDeliveryStatus(db, viewer, target, params);
+    const reader = openRoleActivityRead(db, { company, roleId: target.roleId }, viewer);
+    return { ...result, messages: result.messages.filter(entry => reader.mailIsVisible(entry.message.messageId)),
+      corrections: result.corrections.filter(entry => reader.mailIsVisible(entry.message.messageId)) };
   }
   const canRead: Parameters<typeof inboxViews>[3] = (reader, source) => canReadEvidence(db, reader, source);
   const itemRows = (since: number, id?: string) => db.prepare(
@@ -45,6 +49,14 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
     if (params.cursor !== undefined) throw localFailure('INVALID_ARGUMENT', commandId);
     const conversationId = params.conversationId as string | undefined;
     const page = readGroupMailbox(db, viewer, { role: target, ...(conversationId !== undefined && { conversationId }), afterSequence: after });
+    const reader = openRoleActivityRead(db, { company, roleId: target.roleId }, viewer);
+    page.messages = page.messages.flatMap(mail => {
+      const source = reader.messageLink(mail);
+      if (!source) return [];
+      const { recordId: _stored, ...fields } = mail;
+      return [{ ...fields, ...(source.recordId && { recordId: source.recordId }) }];
+    });
+    page.deliveries = page.deliveries.filter(delivery => reader.mailIsVisible(delivery.messageId));
     page.position.filter = params;
     if (conversationId !== undefined) {
       const items = inboxViews(tx, itemRows(after), viewer, canRead).inConversation(conversationId);

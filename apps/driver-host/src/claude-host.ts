@@ -1,3 +1,4 @@
+import { installedDriver } from './installed-runtime.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { createConnection, createServer, type Socket } from 'node:net';
@@ -171,6 +172,7 @@ const proxy: TreeProcessPort = {
 };
 const checkpoint = await CheckpointFile.load(boot.checkpoint, open.tree, boot.resume?.generation ?? 1, boot.resume?.vendorSessionId);
 const driverLaunchId = randomUUID();
+const installed = installedDriver('claude');
 const hosts = new HostedSessions('claude', claudeDriverVersion, driverLaunchId);
 const vendorInstanceId = checkpoint.snapshot().seat?.vendorInstanceId ?? randomUUID();
 const openings = new WeakMap<Bootstrap, ClaudeOpeningContext>();
@@ -189,7 +191,7 @@ const session = new HostedSession<HarnessOpen>(checkpoint, {
     const configurationDigest = createHash('sha256').update(JSON.stringify([executable, configDir, model, authMode,
       settingsVersion, launch.args, launch.promptDigest])).digest('hex');
     const opening = { session: { tree: open.tree, driverLaunchId, vendorInstanceId }, launch,
-      runtime: { execution: open.permit.binding.execution, driverId: 'claude', platform: process.platform, authMode, configurationDigest } };
+      runtime: { execution: open.permit.binding.execution, driverId: 'claude', ...(installed.actualHostBuild && { actualHostBuild: installed.actualHostBuild }), platform: process.platform, authMode, configurationDigest } };
     openings.set(boot, opening);
     return opening;
   },
@@ -270,7 +272,7 @@ async function executeFrame(frame: ExecutionFrame) {
     return await hosts.session(frame.session).execute(current, frame);
   } catch (error) {
     // execute persists its claim before calling the encoder. Never requeue a possibly written input.
-    if (frame.intent.kind === 'intervene' && !checkpoint.snapshot().commands?.some(command =>
+    if (!checkpoint.snapshot().commands?.some(command =>
       command.id === id && command.receipt.state !== 'notSent')) return { state: 'notSent', sourceRef: id };
     throw error;
   } finally { executions.delete(id); }

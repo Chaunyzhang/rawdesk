@@ -9,11 +9,15 @@ import type { FailedReceipt, CompanyAddress, Receipt, RoleAddress, WireCommandEn
 import type { InterruptReceipt } from '@rawdesk/contracts/intervention';
 import type { Worktree } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
+import { organizationObject } from '@rawdesk/organization/relations';
+import type { ExecutionFrame, SendEvidence } from '@rawdesk/contracts/harness';
+import { observedStopHost, recordSubagentStopSend, takeSubagentStop, type StopMeasurement } from './subagent-reports.js';
+import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import { hasRole } from '@rawdesk/organization/workers';
 import { readWorktree, worktreeRef, worktrees } from '@rawdesk/workspaces/trees';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { failure, holder, type deliveryStore } from './broker.js';
+import { BrokerNotConnected, broker, failure, holder, type deliveryStore } from './broker.js';
 import type { LiveControl } from './round-control.js';
 import { resumeAccountCommand } from './account-recovery.js';
 import { put } from './wake.js';
@@ -89,14 +93,16 @@ export function workCommands(deps: {
   }
   const externalMethods = ['workspaces.createWorktree', 'workspaces.releaseWorktree', 'artifacts.register'];
   const effects = new Map<string, Promise<Receipt>>();
-  async function performExternal(command: WireCommandEnvelope, caller: AuthenticatedCaller): Promise<Receipt> {
-    const key = JSON.stringify([caller.source.deviceId, caller.principal, caller.subjectId, caller.sourceGeneration, command.commandId]);
-    const running = effects.get(key);
-    if (running) await running;
-    // A concurrent repeat is checked against the persisted digest and current authority.
-    const result = external(command, caller);
-    effects.set(key, result);
-    try { return await result; } finally { if (effects.get(key) === result) effects.delete(key); }
+  function track(operation: typeof external) {
+    return async (command: WireCommandEnvelope, caller: AuthenticatedCaller): Promise<Receipt> => {
+      const key = JSON.stringify([caller.source.deviceId, caller.principal, caller.subjectId, caller.sourceGeneration, command.commandId]);
+      const running = effects.get(key);
+      if (running) await running;
+      // A concurrent repeat is checked against the persisted digest and current authority.
+      const result = operation(command, caller);
+      effects.set(key, result);
+      try { return await result; } finally { if (effects.get(key) === result) effects.delete(key); }
+    };
   }
 
   async function perform(handler: CommandHandler, command: WireCommandEnvelope, caller: AuthenticatedCaller): Promise<Receipt> {
@@ -125,6 +131,36 @@ export function workCommands(deps: {
     const run = method === 'occupancy.resume' ? resumeAccountCommand(handler) : handler;
     handlers.set(method, (command, caller) => perform(run, command, caller));
   }
-  for (const method of externalMethods) handlers.set(method, performExternal);
+  handlers.set('occupancy.stopSubagent', track(async (command, caller) => {
+    const request = command as HarnessRequest<'occupancy.stopSubagent'>;
+    const opened = commit('execution.childStopRuntime', tx => observedStopHost(db, tx, request.params.subagentId)?.opened);
+    const measurement = opened && await broker<StopMeasurement | undefined>(options, { wakeHost: { company,
+      childStopMeasurement: { session: opened.session, runtime: opened.runtime } } }).catch(() => undefined);
+    let frame: ExecutionFrame | undefined;
+    const receipt = writer.commit(command, caller, tx =>
+    execute({ commit: (_command, _caller, decide) => decide(tx) }, command, caller, { decide() {
+      const host = observedStopHost(db, tx, request.params.subagentId, measurement);
+      const result = takeSubagentStop(tx, request, caller, (session, target) => {
+        const subjects = [{ kind: 'company' as const, id: company.companyId }, { kind: 'role' as const, id: target.roleId },
+          { kind: 'role' as const, id: session.role.roleId }, ...(tx.roleRelationNodes?.(target.roleId) ?? []).map(id => ({ kind: 'node' as const, id }))];
+        return subjects.some(subject => {
+          const current = organizationObject(tx, subject);
+          return current && !current.archived && current.values.relations?.some(relation => relation.kind === 'supervises' &&
+            relation.from.kind === 'role' && relation.from.id === session.role.roleId &&
+            relation.to.kind === 'role' && relation.to.id === target.roleId);
+        });
+      }, host);
+      frame = result.frame;
+      return { status: 'applied', result: result.receipt, changes: {} };
+    } }));
+    if (!frame || 'error' in receipt) return receipt;
+    const sent = await broker<SendEvidence>(options, { control: { launchId: frame.session.tree.launchId, message: { method: 'execute', frame } } })
+      .catch(error => ({ state: error instanceof BrokerNotConnected ? 'notSent' as const : 'possiblySent' as const, sourceRef: frame!.header.requestId }));
+    const final = commit('execution.childStopSend', tx => ({ result: recordSubagentStopSend(tx, request.params.subagentId, frame!, sent),
+      commitSequence: tx.commitSequence }));
+    committed.postMessage(final.commitSequence);
+    return { ...receipt, ...final };
+  }));
+  for (const method of externalMethods) handlers.set(method, track(external));
   return { handlers, pending: effects };
 }

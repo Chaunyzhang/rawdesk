@@ -12,6 +12,7 @@ import { denyPreToolUse, type PreToolRound, type PreToolUseHooks } from '@rawdes
 import { attachClaude, listedPermissions, type AttachedPipe } from '@rawdesk/driver-claude/reattach';
 import { claudeDriverVersion, type PermissionCall, type PermissionDecision, type SessionConfig } from '@rawdesk/driver-claude/sdk';
 import { CheckpointFile, enqueue, reconcileResultUsage, type ModelUsageDifferences, type SessionCheckpoint } from './checkpoint.js';
+import { recordClaudeReports } from './child-observations.js';
 import { checkHeader } from './engine-link.js';
 
 function pendingHook(round?: PreToolRound) {
@@ -199,7 +200,7 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
           const round = state.active;
           const reports = translateClaudeControlLine(round, config, line, frame.sequence, Date.now(),
             round ? reading => reconcileResultUsage(state, round.live.consumptionId, reading, ports.modelUsageDifferences) : undefined, state);
-          enqueue(state, reports);
+          recordClaudeReports(state, reports, line, frame.sequence);
           if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
           if (msg.type === 'control_response') {
             const listed = listedPermissions(msg, initializeId);

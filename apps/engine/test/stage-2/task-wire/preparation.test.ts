@@ -26,6 +26,9 @@ it('uses the office, freezes the submitted settings and reopens an unsent intent
       launch: 'e', buildId: 'b', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
     const deps = { options, company, db: f.db, commit: companyCommit(f.writer, company, owner), idle: new Map(), prepareWake: prepareMailWake };
     expect(f.post(global, 'office-mail').status).toBe('received');
+    // Task-28 leaves this marker after a successful round-boundary handoff.
+    // A role without an H-3/H-5 appointment still follows its inherited profile.
+    f.write(tx => put(tx, { domain: 'occupancy.placement', id: ceo.roleId }, { state: 'active' }));
     const first = prepareRound(deps, ceo)!;
     expect(first).toMatchObject({ scope: global, intent: { workspace: office }, config: { accountConfigVersion: 'one' } });
     expect(first.systemPrompt).toContain('/installed/notes/v1');

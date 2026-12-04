@@ -4,6 +4,7 @@ import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import type { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { localFailure } from '@rawdesk/device-transport/local';
+import { prepareBoundaryWake } from './round-boundary.js';
 import { recoverWakeWork } from './triggers.js';
 import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { DatabaseSync } from 'node:sqlite';
@@ -24,7 +25,7 @@ import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { sameVendorRound } from './ingest.js';
 import { currentProviderSession } from './provider-requests.js';
 import { sessionResources } from './subagent-reports.js';
-import { attemptRef, intentRef, nextMailSelection, occurrenceSelection, prepareMailWake, put, type MailIntent, type WakeRequest } from './wake.js';
+import { attemptRef, intentRef, nextMailSelection, occurrenceSelection, put, type MailIntent, type WakeRequest } from './wake.js';
 
 const loginKind = 'execution.ACCOUNT_LOGIN_REQUIRED';
 const loginItem = (id: string) => ({ domain: 'owner-inbox.item', id: JSON.stringify([loginKind, 'account', id]) });
@@ -356,7 +357,7 @@ export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest,
     const state = writeObservation(tx, verifiedLogin ? { ...observed.state, state: 'available' } : observed.state, origin, true);
     if ('observeCredits' in ports.budget) applyAccountBalance(tx, account.accountRef, observed, ports.budget as ReturnType<typeof createBudgetPort>);
     const resume = cold ? { vendorSessionId: session.vendorSessionId, generation: session.vendorConnectionGeneration + 1 } : request.resume;
-    const intent = prepareMailWake(db, tx, ports.budget, { ...request, ...(cold && equal(tree, originalTree) && { tree: { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 } }), ...(resume && { resume }) });
+    const intent = prepareBoundaryWake(db, tx, ports.budget, { ...request, ...(cold && equal(tree, originalTree) && { tree: { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 } }), ...(resume && { resume }) });
     if (intent) {
       const pending = accountRecheckRef(round.role, round.sessionId, wake.scope, account.accountRef);
       if (tx.readRow(pending)?.value.pending) put(tx, pending, { pending: false, attemptId: round.attemptId });
@@ -408,10 +409,14 @@ export function readAccountRecovery(db: DatabaseSync, tx: TransactionReader, rol
   const uncertain = attempt?.binding.accountRef === accountRef && equal(attempt.binding.round.role, role) &&
     attempt.state === 'needsReconciliation';
   const retrying = target && tx.readRow(accountRecheckRef(role, target.sessionId, scope, accountRef))?.value.pending;
+  const tree = session && (tx.readRow(intentRef(session.round.attemptId))?.value as MailIntent | undefined)?.tree;
+  const commands = tree && tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })?.value.commandVersions as Record<string, number> | undefined;
+  const needsAnchor = commands?.['driver.accountIdentityAnchor'] && !target?.account.registration.identityEvidenceRef &&
+    !tx.readRow({ domain: 'execution.accountAnchor', id: accountRef });
   const state = account.state === 'loginRequired' ? 'needsOfficialLogin' :
     accountIsStopped(account, nowMs) ? 'waiting' :
       (blockers.length || uncertain || handoff || retrying || readRegisteredAccount(tx, accountRef)?.suspectedIdentitySourceRef || account.state === 'cooldown' ||
-        (pendingWakeId && !target?.account.registration.identityEvidenceRef && !tx.readRow({ domain: 'execution.accountAnchor', id: accountRef }))) ? 'rechecking' :
+        (pendingWakeId && needsAnchor)) ? 'rechecking' :
         account.state === 'available' ? 'available' : 'unknown';
   return { account, role, ...(session && { session }), state, blockers, ...(pendingWakeId && { pendingWakeId }), commitSequence: tx.commitSequence };
 }

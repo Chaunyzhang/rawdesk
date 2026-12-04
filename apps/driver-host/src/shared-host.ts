@@ -14,7 +14,7 @@ export function serveSharedHost(hostLaunchId: string) {
   async function receive(treeId: string, message: VendorBoot & { method: string; id: string; result?: unknown;
     error?: string; frame: ExecutionFrame; registration: EngineEndpointRegistration; challenge: DriverHandshake | VendorBoot['challenge'] }) {
     let slot = trees.get(treeId);
-    if (message.method === 'open') {
+    if (message.method === 'open' || message.method === 'prepareResume') {
       const { driverId, execution } = message.config.account.registration;
       if (treeId !== message.open.tree.launchId || execution.instanceId !== process.env.RAWDESK_INSTANCE_ID ||
           execution.deviceId !== message.open.header.receiver.deviceId || message.open.header.receiver.instanceId !== execution.instanceId)
@@ -32,6 +32,13 @@ export function serveSharedHost(hostLaunchId: string) {
         slot = { pending, session: vendorSession(message, hosts, call, reason =>
           send(treeId, { method: 'unconfirmed', params: { reason: String(reason) } })) };
         trees.set(treeId, slot);
+      }
+      if (message.method === 'prepareResume') {
+        try {
+          const result = await (await slot.session).prepareResume((message as typeof message & { positions: import('@rawdesk/contracts/driver').StreamPosition[] }).positions);
+          send(treeId, { method: 'preparedResume', id: message.id, result });
+        } catch (error) { send(treeId, { method: 'preparedResume', id: message.id, error: String(error) }); }
+        return;
       }
       await (await slot.session).open(message);
       send(treeId, { method: 'opened' });
@@ -51,6 +58,17 @@ export function serveSharedHost(hostLaunchId: string) {
     const pending = slot.pending.get(message.id);
     if (pending) { if (message.error) pending.reject(Error(message.error)); else pending.resolve(message.result); return; }
     const session = await slot.session;
+    if (message.method === 'resumeStatus') {
+      try { send(treeId, { method: 'resumedStatus', id: message.id, result: session.resumeStatus() }); }
+      catch (error) { send(treeId, { method: 'resumedStatus', id: message.id, error: String(error) }); }
+      return;
+    }
+    if (message.method === 'sealSession') {
+      const cut = message as typeof message & { target: import('@rawdesk/contracts/driver').VendorRoundRef; positions: import('@rawdesk/contracts/driver').StreamPosition[]; through: number };
+      try { send(treeId, { method: 'sessionSealed', id: message.id, result: await session.seal(cut.target, cut.through, cut.positions) }); }
+      catch (error) { send(treeId, { method: 'sessionSealed', id: message.id, error: String(error) }); }
+      return;
+    }
     if (message.method === 'disconnect') { session.disconnect(); return; }
     if (message.method === 'accountProbe') {
       try { send(treeId, { method: 'accountProbed', id: message.id, result: await session.accountStatus() }); }

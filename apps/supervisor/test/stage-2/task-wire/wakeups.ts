@@ -166,7 +166,7 @@ export async function proveWakeups(f: {
 
 export async function proveWaitRecovery(scenario: string, f: {
   company: CompanyAddress; scope: object; workspace: WorkspaceRef; root: string; hosts: Map<string, Host>; db: DatabaseSync;
-  accountRef: string; driver: string; unblock(): void;
+  accountRef: string; driver: string; activity(roleId: string): Promise<any>; unblock(): void;
   cmd(method: string, target: CompanyAddress, params: object, version?: number): Promise<any>;
 }) {
   const { company, scope, workspace, root, hosts, db, cmd, accountRef, driver, unblock } = f;
@@ -205,19 +205,34 @@ export async function proveWaitRecovery(scenario: string, f: {
   } else {
     const until = (fn: () => unknown) => vi.waitFor(fn, { timeout: 10000 });
     await until(() => expect(db.prepare("SELECT 1 FROM current_rows WHERE domain='execution.cancelReady'").get()).toBeDefined());
+    const versionedIdle = scenario === 'agy-resume' || scenario === 'agy-carry';
     const receipt = await cmd('wakeups.wait', role, { scope, waitId: 'wait', conversationId: 'collect',
-      condition: { kind: 'deadline', atMs: Date.now() } });
+      condition: { kind: 'deadline', atMs: Date.now() + (versionedIdle ? 24 * 3600000 : 0) } });
+    if (versionedIdle) {
+      await until(async () => expect((await f.activity(role.roleId)).state).toBe('idleReleased'));
+      if (scenario === 'agy-carry') writeFileSync(join(root, 'missing-native'), '');
+      await cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role],
+        messageId: 'resume-mail', conversationId: 'collect', body: 'wake up' });
+    }
     const id = receipt.result.round.attemptId;
     await until(() => expect(rows('vendor-inputs')).toHaveLength(2));
     const [first, next] = rows('vendor-inputs');
     expect(rows('interrupts')).toEqual([{ thread: first.thread, status: 'cancelled' }]);
-    expect(next.body.inputs[0].kind).toBe('occurrence');
+    if (!versionedIdle) expect(next.body.inputs[0].kind).toBe('occurrence');
+    else expect(next.body.inputs[0].messageId).toBe('resume-mail');
     const wait = JSON.parse(String(db.prepare("SELECT value_json FROM current_rows WHERE domain='wakeups.finishRound' AND id=?").get(id)!.value_json));
     if (scenario.startsWith('agy-')) {
       expect(wait.disposition).toBe('released');
       expect(next.pid).not.toBe(first.pid);
+      if (scenario === 'agy-carry') {
+        expect(next.thread).not.toBe(first.thread);
+        const material = JSON.parse(String(db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.handoffInput'").get()!.value_json)).input;
+        expect(rows('carry-settings')).toHaveLength(1);
+        expect(rows('carry-settings')[0].params._meta.antigravity.systemPrompt.append).toContain(material.input.body);
+      } else {
       expect(rows('restores')).toEqual([{ method: scenario === 'agy-load' ? 'session/load' : 'session/resume', thread: first.thread, pid: next.pid }]);
       expect(next.thread).toBe(first.thread);
+      }
     } else {
       expect(wait.disposition).toBe('retained');
       expect(wait.resume).toBeUndefined();

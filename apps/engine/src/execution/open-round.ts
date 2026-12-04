@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { unwatchFile, watchFile } from 'node:fs';
@@ -69,6 +70,11 @@ export async function wake(deps: {
     }
     idle.delete(role.roleId);
     const cliSecret = reuse?.cliSecret ?? commit('session.issue', tx => {
+      if (prepared.boundaryTree && isDeepStrictEqual(prepared.boundaryTree, intent.tree)) {
+        const secret = readFileSync(join(root, 'trees', intent.tree.launchId, 'boundary-cli'), 'utf8');
+        tx.apply(registerSessionToken(tokenBinding, sessionDigest(secret)));
+        return secret;
+      }
       const issued = issueSessionToken(tokenBinding);
       tx.apply(issued.changes);
       return issued.secret;
@@ -239,7 +245,7 @@ export async function wake(deps: {
       const lines = createInterface({ input: socket });
       socket.once('close', () => lines.close());
       socket.write(JSON.stringify({
-        token: process.env.RAWDESK_EXECUTION_LINK, ...(intent.resume && { resume: intent.resume }),
+        token: process.env.RAWDESK_EXECUTION_LINK, ...(intent.resume && { resume: intent.resume }), ...(request.replacesPrepared && { replacesPrepared: request.replacesPrepared }),
         ...(occurrence?.generation && { wakeGeneration: occurrence.generation }), open: frame, challenge, enginePid: process.pid, credentialNames: credentials,
         config: {
           executable: config.executable, configDir: config.configDir, accountRef: config.accountRef,

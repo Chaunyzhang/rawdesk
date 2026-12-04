@@ -1,3 +1,8 @@
+import type { RoundRef } from '@rawdesk/contracts/driver';
+import type { AuthenticatedRoundLink, SendEvidence } from '@rawdesk/contracts/harness';
+import { takeNativePermissions, recordProviderReply } from './provider-requests.js';
+import { versionSchedule } from './version-schedule.js';
+import type { BoundaryIntent } from '@rawdesk/occupancy/session-handoff';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BroadcastChannel } from 'node:worker_threads';
@@ -8,7 +13,7 @@ import { recheckWait } from '@rawdesk/command-runtime/wait-commands';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, resolveAccountConfig } from './account-config.js';
-import { broker } from './broker.js';
+import { broker, BrokerNotConnected } from './broker.js';
 import { waitServices } from './company-commands.js';
 import { executionConfig } from './round-config.js';
 import type { LiveControl } from './round-control.js';
@@ -17,12 +22,12 @@ import { finishWaitRounds, releaseWaitRounds } from './wait-boundary.js';
 import type { MailIntent, WakeRequest } from './wake.js';
 
 type Occurrence = Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>;
-type Observation = { ready: boolean; generation: string; commandVersions?: Record<string, number> };
+type Observation = { boundaries?: BoundaryIntent[]; ready: boolean; generation: string; commandVersions?: Record<string, number> };
 
 export function mailSchedule(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; state: WriterState; commit: Commit;
   committed: Pick<BroadcastChannel, 'postMessage'>;
-  recoverPlacement?(): void;
+  recoverPlacement?(): void; toolDescriptions?(): string;
   forget(roleId: string, launchId: string): void;
   liveControls: Map<string, LiveControl>; now?: () => number;
   wake(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence): Promise<void>;
@@ -43,6 +48,7 @@ export function mailSchedule(deps: {
   const pendingSource = new Map<string, { version: number; at: number }>();
   const lifetime = new AbortController();
   const read = <T>(fields: object) => broker<T>(options, { wakeHost: { company, ...fields } }, lifetime.signal);
+  const versions = versionSchedule(db, change, read, deps.forget, deps.toolDescriptions ?? (() => ''), schedule);
   let observation: Observation | undefined;
   let polling: ReturnType<typeof startTriggerPolling> | undefined;
   function launch(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence) {
@@ -77,7 +83,11 @@ export function mailSchedule(deps: {
       async observeHost() {
         if (!active()) return { ready: false, generation: options.launch };
         try {
-          observation = await read<Observation>({});
+          const roles = db.prepare(`SELECT DISTINCT value_json->>'$.role.roleId' AS role FROM current_rows
+            WHERE (domain='wakeups.loop' AND value_json->>'$.loop.active'=1) OR (domain='wakeups.wait' AND value_json->>'$.status'='pending')
+            UNION SELECT value_json->>'$.round.role.roleId' FROM current_rows WHERE domain='wakeups.finishRound'
+            AND value_json->>'$.disposition' IS NULL`).all().map(row => row.role).filter(Boolean);
+          observation = await read<Observation>({ boundaryRoles: roles });
         } catch (error) {
           // An older holder can still deliver ordinary mail through its original transport.
           if (active()) drive(recoverWakeWork(db, now()));
@@ -93,6 +103,7 @@ export function mailSchedule(deps: {
           for (const row of pendingWaits.all()) recheckWait(tx, waits, String(row.id), id);
           finishWaitRounds(db, tx);
         });
+        const versionDraining = versions.scan(observation?.boundaries ?? [], active, time);
         const draining = await releaseWaitRounds(db, change, { active, forget: deps.forget,
           release: (target, session) => read({ wait: { target, session } }) });
         const work = recoverWakeWork(db, time);
@@ -102,7 +113,7 @@ export function mailSchedule(deps: {
         const reset = db.prepare(`SELECT min(value_json->>'$.retryAtMs') AS at FROM current_rows
           WHERE domain='occupancy.accountStatus' AND value_json->>'$.state'='cooldown' AND value_json->>'$.retryAtMs'>?`).get(time)?.at;
         if (typeof reset === 'number') work.nextSchedule = Math.min(work.nextSchedule ?? reset, reset);
-        if (draining) work.nextSchedule = Math.min(work.nextSchedule ?? Infinity, now() + 250);
+        if (draining || versionDraining) work.nextSchedule = Math.min(work.nextSchedule ?? Infinity, now() + 250);
         const sources = registeredSources(db).filter(source => {
           const prior = pendingSource.get(source.source.sourceId);
           return !prior || prior.version !== source.version || time < prior.at || time - prior.at >= 60_000;
@@ -152,10 +163,38 @@ export function mailSchedule(deps: {
       report,
     });
   }
+  let childExpiry: NodeJS.Timeout | undefined;
+  function childPermissions() {
+    clearTimeout(childExpiry);
+    let earliest: number | undefined;
+    const callbacks = db.prepare(`SELECT DISTINCT a.value_json->'$.binding.round' AS round, h.value_json->'$.link' AS link
+      FROM current_rows p JOIN current_rows a ON a.domain='occupancy.attempt' AND a.id=p.value_json->>'$.attemptId'
+      JOIN current_rows i ON i.domain='execution.mailIntent' AND i.id=a.id
+      JOIN current_rows h ON h.domain='execution.hostCommands' AND h.id=i.value_json->>'$.tree.launchId'
+      WHERE p.domain='execution.providerRequest' AND json_type(p.value_json,'$.child')='object'
+      AND a.value_json->>'$.terminalSourceId' IS NOT NULL AND p.value_json->>'$.actionId' IS NOT NULL
+      AND p.value_json->>'$.closed' IS NULL AND (p.value_json->>'$.answer' IS NULL OR p.value_json->>'$.answer.receipt.state'='notSent')`);
+    for (const row of callbacks.all()) {
+      if (!row.link) continue;
+      const round = JSON.parse(String(row.round)) as RoundRef, link = JSON.parse(String(row.link)) as AuthenticatedRoundLink;
+      const { frames, deadline } = change('execution.takeChildPermissions', tx => takeNativePermissions(db, tx, round, link, true));
+      if (deadline !== undefined) earliest = Math.min(earliest ?? deadline, deadline);
+      for (const frame of frames) void broker<SendEvidence>(options, { control: { launchId: frame.session.tree.launchId,
+        message: { method: 'execute', frame } } }, lifetime.signal).then(sent => {
+          if (active()) change('execution.childPermissionReceipt', tx => recordProviderReply(tx, frame, sent));
+        }, error => {
+          if (active()) change('execution.childPermissionReceipt', tx => recordProviderReply(tx, frame, {
+            state: error instanceof BrokerNotConnected ? 'notSent' : 'possiblySent', sourceRef: frame.header.requestId }));
+          report(error);
+        }).catch(report);
+    }
+    if (earliest !== undefined) childExpiry = setTimeout(schedule, Math.max(0, earliest - now())).unref();
+  }
   function schedule() {
     if (!active()) return;
+    childPermissions();
     const configured = db.prepare(`SELECT 1 FROM current_rows WHERE domain IN
-      ('wakeups.schedule','wakeups.wait','wakeups.loop','wakeups.source','wakeups.occurrence')
+      ('wakeups.schedule','wakeups.wait','wakeups.loop','wakeups.source','wakeups.occurrence','occupancy.sessionHandoff')
       OR domain='occupancy.accountStatus' AND value_json->>'$.state' IN ('loginRequired','exhausted','cooldown') LIMIT 1`).get();
     if (configured) {
       if (!polling) polling = start();
@@ -168,5 +207,5 @@ export function mailSchedule(deps: {
     for (const controls of liveControls.values()) controls.drive();
     schedule();
   }
-  return { schedule, recover, close() { polling?.(); lifetime.abort(); } };
+  return { schedule, recover, close() { clearTimeout(childExpiry); polling?.(); lifetime.abort(); } };
 }

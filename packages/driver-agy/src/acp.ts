@@ -20,6 +20,9 @@ function session(): Session { return { models: [], tools: new Map() }; }
 type Setup = 'initialize' | 'session/new' | 'session/resume' | 'session/load' | 'session/set_model';
 type Pending = { method: Setup; sessionId?: string } | { method: 'session/prompt'; prompt: Prompt };
 export interface AcpHost {
+  resumeRefused?(id: RpcId, error: unknown, sourceRef: string): void;
+  childSession?(id: string): VendorRoundRef | undefined;
+  childTarget?(sessionId: string, callId: string): VendorRoundRef | undefined;
   session: HostSession;
   vendorConnectionGeneration: number;
   // The host supplies its independently authenticated live state and consumed permit.
@@ -128,6 +131,10 @@ export class AgyConnection implements TrustedExecutionPort {
       this.request({ method: 'session/prompt', prompt }, { sessionId, prompt: [
         { type: 'text', text: JSON.stringify({ self: target.round.role, inputs: intent.inputs }) },
       ] });
+    } else if (intent.kind === 'stopSubagent') {
+      const childId = intent.child.taskId;
+      if (childId === sessionId || !equal(this.host.childSession?.(childId), target)) return notSent;
+      this.send({ method: 'session/cancel', params: { sessionId: childId } });
     } else if (intent.kind === 'interrupt') {
       const active = s.active;
       if (!active || !equal(target, active.target) || active.cancelled) return notSent;
@@ -185,11 +192,13 @@ export class AgyConnection implements TrustedExecutionPort {
       if (method === 'session/update') {
         if (!update || !nonEmptyString(update.sessionUpdate) || id !== undefined) throw new Error('Ambiguous ACP session/update');
         if (s?.recovery) return [{ kind: 'history', sessionId, sourceRef }];
+        const child = !s && this.host.childSession?.(sessionId);
+        if (child) return [{ kind: 'update', sessionId, target: child, update, sourceRef }];
         return this.update(s, sessionId, update, sourceRef);
       }
       if (!nonEmptyString(id) && typeof id !== 'number') throw new Error('Missing ACP control request id');
       const callId = object(params.toolCall)?.toolCallId;
-      const owner = typeof callId === 'string' ? s?.tools.get(callId) : undefined;
+      const owner = typeof callId === 'string' ? this.host.childTarget?.(sessionId, callId) ?? s?.tools.get(callId) : undefined;
       if (!owner && !s?.active) {
         const control: Observation = { kind: 'control', method, frame, sourceRef };
         return s?.recovery ? [control, ...this.disconnect('Live ACP control interleaved with recovery')] : [control];
@@ -211,7 +220,8 @@ export class AgyConnection implements TrustedExecutionPort {
       delete s.active;
       const event = promptTerminal(prompt, frame, sourceRef);
       if (event.outcome === 'outcome_unknown' || (event.reason === 'cancelled' && !prompt.seenUpdate)) s.ambiguousTail = true;
-      for (const [key, req] of this.permissions) if (equal(req.report.target, prompt.target)) this.permissions.delete(key);
+      for (const [key, req] of this.permissions) if (equal(req.report.target, prompt.target) &&
+          !equal(this.host.childTarget?.(prompt.target.vendorSessionId, req.report.toolCallId), prompt.target)) this.permissions.delete(key);
       return [event];
     }
     const response: Observation = { kind: 'response', method: pending.method, id, frame, sourceRef };
@@ -225,6 +235,8 @@ export class AgyConnection implements TrustedExecutionPort {
       const sessionId = pending.sessionId ?? result?.sessionId;
       if (!result || frame.error || !nonEmptyString(sessionId) ||
           (result.sessionId !== undefined && result.sessionId !== sessionId)) {
+        if (frame.error && (pending.method === 'session/resume' || pending.method === 'session/load'))
+          this.host.resumeRefused?.(id, frame.error, sourceRef);
         return [response, ...this.disconnect('Cannot match ACP session response')];
       }
       const s = this.sessions.get(sessionId) ?? session();

@@ -249,6 +249,13 @@ export async function proveVendorRecovery(f: Fixture, driver: string, release: (
   });
   const first = (await status()).session;
   let version = 0;
+  if (agy) {
+    expect(await f.cmd('occupancy.pause', target, {}, version++)).toMatchObject({ status: 'applied' });
+    await mail(target, 'held-healthy');
+    await until(async () => expect(await status()).toMatchObject({ state: 'available', pendingWakeId: expect.any(String) }));
+    expect(await f.cmd('occupancy.resume', target, {}, version++)).toMatchObject({ status: 'applied' });
+    await done(target, 'held-healthy');
+  }
   for (const mode of agy ? ['login','exhausted'] : ['cooldown','login','exhausted','timed']) {
     if (!agy) set('mode', mode);
     if (mode === 'login') set('logged-out', '');
@@ -280,7 +287,7 @@ export async function proveVendorRecovery(f: Fixture, driver: string, release: (
     if (cold) expect(current.session.vendorConnectionGeneration).toBe(original.vendorConnectionGeneration + 1);
   }
   if (agy) {
-    expect(lines('vendor-inputs')).toHaveLength(5);
+    expect(lines('vendor-inputs')).toHaveLength(6);
     expect(lines('agy-usage').every(p => p.dir === dir)).toBe(true);
   } else {
     expect(lines('account/prompts')).toHaveLength(9);

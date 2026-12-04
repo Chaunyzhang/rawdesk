@@ -14,6 +14,7 @@ import type { AttachedPipe } from '@rawdesk/driver-claude/reattach';
 import { CheckpointFile, enqueue, enqueueHarnessReport, liveRound, reconcileResultUsage, type SessionCheckpoint, type ModelUsageDifferences } from './checkpoint.js';
 import { checkHeader, EngineLink, type EngineConnection } from './engine-link.js';
 import { ClaudePermissions } from './permission.js';
+import { recordClaudeReports } from './child-observations.js';
 import { reattachSession, SessionHandoff } from './reattach.js';
 
 export type HolderConfig = SessionConfig & AppliedConfig & { grantVersion: number };
@@ -110,7 +111,7 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
   readonly engine: EngineLink;
   readonly permissions: ClaudePermissions;
   private config?: HolderConfig;
-  private sdk?: Pick<ReturnType<typeof startClaude>, 'send'>;
+  private sdk?: Pick<ReturnType<typeof startClaude>, 'send'> & Partial<Pick<ReturnType<typeof startClaude>, 'stopTask'>>;
   private launchEvidence?: ReturnType<typeof startClaude>['launchEvidence'];
   private handoff?: SessionHandoff;
   private transfer?: Promise<SessionCheckpoint>;
@@ -133,6 +134,12 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
     }
     this.permissions = new ClaudePermissions(store, this.disconnected.signal, ports.admit,
       () => this.engine.flush(), ports.bindWrapperDispatch);
+  }
+
+  async stopTask(taskId: string, sourceRef: string) {
+    if (!this.sdk?.stopTask || !this.vendorLive()) return { state: 'notSent' as const, sourceRef };
+    await this.sdk.stopTask(taskId);
+    return { state: 'vendorAccepted' as const, sourceRef };
   }
 
   vendorLive() {
@@ -178,8 +185,15 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
       throw new Error('Resolved launch configuration does not match the permit or running CLI');
     }
     const promptId = randomUUID();
+    const previous = this.sdk && state.admission?.opened;
     return {
       record(next, live) {
+        if (previous?.kind === 'driver.roundOpenedV2' && previous.target.vendorSessionId === live.target.vendorSessionId &&
+            previous.target.vendorConnectionGeneration === live.target.vendorConnectionGeneration) {
+          const { settings: _previousSettings, ...running } = previous;
+          next.runningOpening = { ...running, openRequestId: frame.header.requestId, target: live.target,
+            sourceRef: previous.sourceRef };
+        }
         next.active = { live, openRequestId: frame.header.requestId, promptId,
           messageIds: frame.inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []),
           accepted: false, consumed: false, model: config.model, accountRef: config.accountRef, usage: {} };
@@ -360,9 +374,7 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
             enqueueHarnessReport(state, report) } : this.config!;
           const reports = translateClaudeControlLine(state.active, config, line, frame.sequence, Date.now(),
             consumptionId ? snapshot => reconcileResultUsage(state, consumptionId, snapshot, this.ports.modelUsageDifferences) : undefined, state);
-          if (reports.some(report => report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2'))
-            state.resumableSession = state.vendorSessionId;
-          enqueue(state, reports);
+          recordClaudeReports(state, reports, line, frame.sequence, opening?.session);
           if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
         }
         state.partialLine = bytes.subarray(start).toString('base64');

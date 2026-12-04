@@ -226,6 +226,31 @@ it.each(['before-spawn', 'proxy-only', 'proxy-exited'] as const)('releases a fai
   });
 }, 30_000);
 
+it('holds a candidate claim when its proxy exited before the agent identity was recorded', async () => {
+  await withPrograms(async ({ instance, account, pool, sample, ports, supervisor, release, request, claim, v1, v2, children }) => {
+    await release();
+    ports.connect = async (context, candidate) => {
+      await pool.reserve({ tree: candidate.tree, account, compatibilityVersion: claim.version.driverVersion });
+      const base = { tree: candidate.tree, controller: device, execution: device, bootId: 'fixture-boot',
+        executableDigest: context.executable.digest, controlSocket: 'fixture' };
+      await saveEntry(instance, base, true);
+      const peer = fork(context.executable.path, ['--proxy-only'], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], execArgv: [] });
+      children.set(candidate.tree.launchId, { peer, exited: once(peer, 'exit') });
+      await once(peer, 'message');
+      await saveEntry(instance, { ...base, proxy: (await sample()).get(peer.pid!)! }, false);
+      peer.send({ kind: 'detach' });
+      await children.get(candidate.tree.launchId)!.exited;
+      return { state: 'unconfirmed', reason: 'agentIdentityMissing' };
+    };
+    expect((await supervisor().restore({ ...request, claim })).state).toBe('unconfirmed');
+    await writeFile(v2.executable.path, await readFile(v1.executable.path));
+    expect((await supervisor().restore({ ...request, claim })).state).toBe('unconfirmed');
+    await expect(supervisor().restore({ ...request, claim: { ...claim, tree: tree('previous'), version: v1, destination: 'previous' } }))
+      .rejects.toThrow('Another launch holds');
+    expect((await pool.read(claim.tree.launchId))?.state).not.toBe('released');
+  });
+}, 30_000);
+
 it('accepts a new vendor program with the same pooled driver host and a new verified agent', async () => {
   await withPrograms(async ({ account, pool, supervisor, release, request, claim, old, v1 }) => {
     const peer = await pool.reserve({ tree: tree('other-session'), account, compatibilityVersion: v1.driverVersion });

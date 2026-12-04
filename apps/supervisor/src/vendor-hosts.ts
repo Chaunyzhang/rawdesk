@@ -59,16 +59,19 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
     const capacity = holderCapacity(instanceRoot, versionRoot);
     return { capacity, pool: new HostPool({ instanceRoot, versionRoot, execution: local, bootId: boot.stdout.trim() }, capacity) };
   }
-  return async (config: VendorConfig, versionRoot: string, open: OpenRound, challenge: TreeChallenge, cancelled: () => boolean) => {
+  function capacityFor(versionRoot: string) {
+    let existing = holders.get(versionRoot);
+    if (!existing) holders.set(versionRoot, existing = holder(versionRoot).catch(error => { holders.delete(versionRoot); throw error; }));
+    return existing;
+  }
+  async function allocate(config: VendorConfig, versionRoot: string, open: Pick<OpenRound, 'tree' | 'permit'>, challenge: TreeChallenge, cancelled: () => boolean) {
     const account = config.account;
     if (!account || !['codex', 'agy'].includes(account.registration.driverId)) return;
     // An app-data-dir alone does not identify agy's shared initialization cache.
     if (account.registration.driverId === 'agy' && !config.sharedRoot) throw Error('Missing agy shared state root in the holder profile');
     const agy = account.registration.driverId === 'agy' ? { officialRoot: config.configDir, sharedRoot: config.sharedRoot! } : undefined;
-    let existing = holders.get(versionRoot);
-    if (!existing) holders.set(versionRoot, existing = holder(versionRoot).catch(error => { holders.delete(versionRoot); throw error; }));
-    const { pool, capacity } = await existing;
-    const request = { tree: open.tree, account, compatibilityVersion: config.driverVersion, executable: config.executable };
+    const { pool, capacity } = await capacityFor(versionRoot);
+    const request = { tree: open.tree, account, compatibilityVersion: config.driverVersion, hostBuildRoot: versionRoot, executable: config.executable };
     let allocation = await pool.reserve(request);
     while (allocation.state === 'queued' && !cancelled()) { await delay(100); allocation = await pool.reserve(request); }
     if (cancelled()) { await pool.release(open.tree); throw Error('Vendor allocation closed'); }
@@ -113,7 +116,8 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
       },
       release: () => pool.release(open.tree),
     };
-  };
+  }
+  return Object.assign(allocate, { capacityFor });
 }
 
 export type VendorAllocation = NonNullable<Awaited<ReturnType<ReturnType<typeof vendorHosts>>>>;

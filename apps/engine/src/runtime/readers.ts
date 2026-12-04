@@ -227,7 +227,7 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       const tools = createSessionTools(groups, readTools(readers, ctx));
       yield await callCli(tools, identity, secret, ctx.caller.source, options.instance, command);
     },
-    'conversation.read': view, 'conversation.deliveryStatus': view, 'activity.query': view,
+    'occupancy.status': view, 'conversation.read': view, 'conversation.deliveryStatus': view, 'activity.query': view,
     'inbox.list': view, 'inbox.read': view, 'notifications.status': view,
     'revisions.read': view, 'revisions.list': view,
     async *'wakeups.status'(wire, ctx) {

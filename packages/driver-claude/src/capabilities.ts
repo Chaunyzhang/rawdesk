@@ -3,6 +3,8 @@ import { isDeepStrictEqual } from 'node:util';
 import type * as D from '@rawdesk/contracts/driver';
 import type { SkillRef } from '@rawdesk/contracts/organization';
 
+export const sessionEnvironment = Object.freeze({ DISABLE_AUTOUPDATER: '1' });
+
 type WithoutHeader<T> = Omit<T, 'header'>;
 
 export interface ClaudeLaunchEvidence {

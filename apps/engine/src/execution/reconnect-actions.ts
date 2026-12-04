@@ -53,7 +53,7 @@ export function roundWriterActions(deps: {
       else if (report.kind === 'driver.approvalPending') controls.permissions?.();
       else if (['driver.roundOpened', 'driver.roundOpenedV2', 'driver.cancelReady', 'driver.toolResult'].includes(report.kind)) controls.drive();
     }
-    if (report.kind === 'driver.terminal' || report.kind === 'driver.vendorReply' || report.kind === 'driver.subagent' ||
+    if (report.kind === 'driver.terminal' || report.kind === 'driver.approvalPending' || report.kind === 'driver.vendorReply' || report.kind === 'driver.subagent' ||
       (report.kind === 'driver.activity' && report.activity.kind === 'backgroundTask')) setImmediate(schedule);
     return result;
   }

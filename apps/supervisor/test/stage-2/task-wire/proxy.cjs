@@ -51,6 +51,7 @@ process.on('exit', () => child.kill());
       challenge, header: { ...header, sender: header.receiver, receiver: header.sender }, bootId: 'fixture-boot',
       fileDescriptorLimit: 128, unconfirmedBytes: 0, positions: [{ stream: 'rawOutput', consumer: 'driverHost', contiguousThrough: through, gaps: [] }] }) + '\n');
   }));
+  socket('m-url', s => s.end('http://127.0.0.1:12345/fixture-' + b.tree.launchId + '\n'));
   socket('m-engine', s => s.write('http://127.0.0.1:12345/fixture-' + b.tree.launchId + '\n'));
   socket('m-archive', () => {});
   socket('seal', (s, lines) => lines.once('line', () => s.end(JSON.stringify({ tree: b.tree, positions: [], segments: [], gaps: [] }))));

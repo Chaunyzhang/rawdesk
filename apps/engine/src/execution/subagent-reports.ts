@@ -225,6 +225,46 @@ function stopReceipt(child: Subagent, stop: Stop | undefined, end?: ResourceEnd)
 
 type StopHost = { link: AuthenticatedRoundLink; opened: D.RoundOpenedV2; session?: D.HostSession; child: D.SubagentRef;
   capabilities: D.HarnessCapabilities; evidence: HarnessEvidenceReader; commandVersions?: Readonly<Record<string, number>> };
+export type StopMeasurement = { runtime: D.RuntimeIdentity; feature: 'subagent.independentStop'; state: 'supported' | 'unsupported'; sourceRef: string };
+
+export function observedStopHost(db: DatabaseSync, tx: TransactionReader, childId: string, measured?: StopMeasurement): StopHost | undefined {
+  const child = readSubagent(tx, childId);
+  if (!child) return;
+  const attempt = child.target.round.attemptId;
+  const key = JSON.stringify([attempt]);
+  const row = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.report' AND id>=? AND id<?
+    AND value_json->>'$.fact.kind'='driver.roundOpenedV2' AND value_json->>'$.fact.target.round.attemptId'=? LIMIT 1`).get(key.slice(0,-1) + ',', key, attempt);
+  if (!row) return;
+  const { fact, header } = JSON.parse(String(row.value_json));
+  const opened: D.RoundOpenedV2 = { ...fact, header };
+  const serving = servingAttempt(tx, child.target, opened.session);
+  const session = serving && currentProviderSession(tx, serving);
+  const peer = tx.readRow({ domain: 'execution.hostCommands', id: opened.session.tree.launchId })?.value;
+  if (!session || !peer || !equal(peer.tree, session.tree)) return;
+  const unknown = { state: 'unknown' as const };
+  const match = measured?.feature === 'subagent.independentStop' && equal(measured.runtime, opened.runtime) && measured.sourceRef ? measured : undefined;
+  const versions = peer.commandVersions as Record<string,number>;
+  return { opened, session, child: child.child, link: peer.link as AuthenticatedRoundLink,
+    commandVersions: versions['harness.stopSubagent'] ? versions : {},
+    capabilities: { runtime: opened.runtime, runtimeSourceRef: opened.sourceRef, features: {}, subagents: { start: unknown, output: unknown,
+      terminal: unknown, preExecutionApproval: unknown, independentStop: match ? { state: match.state, sourceRef: match.sourceRef } : unknown } },
+    evidence: { runtime: ref => ref === opened.sourceRef ? { runtime: opened.runtime, opened } : undefined,
+      capability: ref => match && ref === match.sourceRef ? match : undefined } };
+}
+
+export function issuedSubagentStop(tx: TransactionReader, id: string, carrier: D.RoundRef, link: AuthenticatedRoundLink) {
+  const childId = tx.readRow({ domain: 'execution.childStopRequest', id })?.value.childId;
+  if (typeof childId !== 'string') return;
+  const stop = readStop(tx, childId);
+  const child = readSubagent(tx, childId);
+  if (!stop || !child || stop.requestId !== id || readResource(tx, childResource(child))?.end) return;
+  const { frame } = stop;
+  if (frame.header.engineLaunchId !== link.engineLaunchId || frame.header.connectionGeneration !== link.connectionGeneration ||
+      servingAttempt(tx, child.target, frame.session) !== carrier.attemptId || !currentRoundLink(tx, carrier.attemptId, link) ||
+      !equal(currentProviderSession(tx, carrier.attemptId), frame.session)) return;
+  return frame;
+}
+
 type Caller = AuthenticatedCaller & { session?: SessionToken<'wire'> };
 
 // Write the intent before handing the frame to the independently validated host.
@@ -278,6 +318,7 @@ export function takeSubagentStop(tx: WriteTransaction, request: HarnessRequest<'
     return { receipt: { ...unavailable, impact: 'unknown' } };
   const pending = { childId: child.subagentId, requestId, frame };
   saveStop(tx, pending);
+  put(tx, { domain: 'execution.childStopRequest', id: requestId }, { childId: child.subagentId });
   return { receipt: stopReceipt(child, pending), frame };
 }
 

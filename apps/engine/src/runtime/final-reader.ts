@@ -5,6 +5,10 @@ import { ApprovalError } from '@rawdesk/approvals/decision';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import { hasRole } from '@rawdesk/organization/workers';
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
+import type { RoleAddress } from '@rawdesk/contracts/base';
+import type { LiveResource } from '@rawdesk/contracts/driver';
+import { currentRef } from '@rawdesk/occupancy/attempt';
+import { occupancyStatus } from '../execution/wake.js';
 import { publicAccountRecovery } from '../execution/account-recovery.js';
 import { workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { readApprovalCard } from '@rawdesk/command-runtime/managed-action';
@@ -21,7 +25,9 @@ import { localFailure } from '@rawdesk/device-transport/local';
 import { originalId } from '@rawdesk/memory/originals';
 import { interruptCommandRef } from '@rawdesk/occupancy/interrupt';
 import { readOriginalGraph, workRecordId, type GraphAccess } from '@rawdesk/search-views/original-links';
-import { activitySnapshot, readRoleActivity } from '@rawdesk/search-views/role-activity';
+import { sessionBoundaryStatus } from '@rawdesk/occupancy/session-handoff';
+import { boundaryRoundVersion } from '../execution/round-boundary.js';
+import { activitySnapshot, activityUpdates, readRoleActivity } from '@rawdesk/search-views/role-activity';
 import {
   startCompanyThread, companyThreadClient, serveCompanyThread, verifyCompany, watermark, type CompanyDatabase,
 } from '@rawdesk/sqlite-store/company-db';
@@ -159,6 +165,15 @@ export function serveFinalReader(options: CompanyDatabase) {
     const r = byKey.get(ref.domain, ref.id);
     return r && { version: Number(r.version), value: JSON.parse(String(r.value_json)) };
   } };
+  function visibleBlockers(reader: ReturnType<typeof openRoleActivityRead>, resources: LiveResource[]) {
+    return resources.filter(resource => {
+      const id = resource.target.round.attemptId;
+      const child = resource.subagentId && row<{ startSourceRef?: string }>('occupancy.subagent', resource.subagentId);
+      return (!child || !child.startSourceRef || reader.canReadSourceRef(id, child.startSourceRef)) &&
+        reader.canReadSourceRef(id, resource.sourceRef) && (resource.kind !== 'queuedInput' || reader.mailIsVisible(resource.requestId)) &&
+        (resource.kind !== 'approval' || reader.canReadAction(resource.requestId) && reader.canReadId(resource.requestId) && reader.canReadRequest(id, resource.requestId));
+    });
+  }
   const readSnapshot = snapshotReader(db);
   serveCompanyThread<FinalQuery, unknown>(query => {
     if (query.kind === 'snapshot') return readSnapshot(query.query);
@@ -167,10 +182,12 @@ export function serveFinalReader(options: CompanyDatabase) {
       try {
         const snapshot = readRoleActivity(db, conversationViewer(company, caller, trustedOwner), {
           scope: { company, ...(typeof request.params.roleId === 'string' && { roleId: request.params.roleId }) },
-          snapshotId: request.commandId, connectionGeneration: 1,
+          snapshotId: request.commandId, connectionGeneration: () => row<{ writerEpoch: number }>('runtime.writer', 'current')?.writerEpoch ?? 1,
+          readVersion: round => boundaryRoundVersion(db, { ...tx, commitSequence: watermark(db), findReceipt: () => undefined }, round),
+          readHandoff: round => sessionBoundaryStatus(tx, round.role),
           ...(typeof request.params.cursor === 'string' && { cursor: request.params.cursor }), ...(after !== undefined && { afterSequence: after }),
         });
-        return request.method === 'activity.query' ? activitySnapshot(snapshot) : { position: snapshot.position, events: snapshot.events };
+        return request.method === 'activity.query' ? activitySnapshot(snapshot) : { position: snapshot.position, events: activityUpdates(snapshot, after ?? 0) };
       } catch (reason) { throw failure(reason, request.commandId); }
     }
     if (query.kind === 'graph') {
@@ -223,17 +240,29 @@ export function serveFinalReader(options: CompanyDatabase) {
             const result = publicAccountRecovery(db, { ...tx, commitSequence: watermark(db), findReceipt: () => undefined }, request);
             const reader = openRoleActivityRead(db, { company, roleId: role.roleId }, conversationViewer(company, caller, query.trustedOwner));
             if (result.pendingWakeId && !reader.canReadId(result.pendingWakeId)) delete result.pendingWakeId;
-            result.blockers = result.blockers.filter(resource => {
-              const id = resource.target.round.attemptId;
-              const child = resource.subagentId && row<{ startSourceRef?: string }>('occupancy.subagent', resource.subagentId);
-              return (!child || !child.startSourceRef || reader.canReadSourceRef(id, child.startSourceRef)) &&
-                reader.canReadSourceRef(id, resource.sourceRef) && reader.canReadRequest(id, resource.requestId);
-            });
+            result.blockers = visibleBlockers(reader, result.blockers);
             return result;
           } catch (reason) { throw failure(reason, request.commandId); }
         }
         case 'public':
-          try { return readCompanyView(db, tx, query); } catch (reason) { throw failure(reason, query.request.commandId); }
+          try {
+            if (query.request.method === 'occupancy.status') {
+              const role = query.request.target as RoleAddress, page = snapshot();
+              const ref = currentRef(role);
+              append(page, byKey.get(ref.domain, ref.id));
+              const id = tx.readRow(ref)?.value.attemptId;
+              if (typeof id === 'string') append(page, byKey.get('occupancy.attempt', id));
+              append(page, byKey.get('occupancy.dispatch', role.roleId));
+              const result = occupancyStatus(page, role);
+              const handoff = sessionBoundaryStatus(tx, role);
+              if (handoff && isDeepStrictEqual(handoff.target.round, result.attempt?.binding.round)) {
+                const reader = openRoleActivityRead(db, { company, roleId: role.roleId }, conversationViewer(company, query.caller, query.trustedOwner));
+                result.handoff = { ...handoff, blockers: visibleBlockers(reader, handoff.blockers) };
+              }
+              return result;
+            }
+            return readCompanyView(db, tx, query);
+          } catch (reason) { throw failure(reason, query.request.commandId); }
         case 'roundActivity': return readRoundActivity(db, query.request, query.caller,
           source => canReadEvidence(db, conversationViewer(company, query.caller, query.trustedOwner),
             { ...source, recordId: originalId(source) }));

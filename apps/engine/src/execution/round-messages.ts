@@ -1,3 +1,8 @@
+import { currentBoundaryCredentials } from './boundary-credentials.js';
+import { reconcileReservation } from '@rawdesk/budget/settle';
+import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
+import { revokeSessionTokens } from '@rawdesk/command-runtime/session-caller';
+import { requeueUnsentMail } from './wake.js';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -90,9 +95,24 @@ export const roundPermitMessages: Record<string, RoundMessageHandler> = {
     return { ...environment, RAWDESK_SESSION_TOKEN: cliSecret, RAWDESK_INSTANCE: company.instanceId, RAWDESK_INSTANCE_ROOT: root,
       RAWDESK_ROLE: JSON.stringify(role), RAWDESK_WORKSPACE: JSON.stringify(intent.workspace) };
   }),
-  consume: roundRequest(({ frame, commit, budget }, permit) => {
+  consume: roundRequest(({ frame, commit, budget, intent, credentials, db, schedule }, permit) => {
     if (!isDeepStrictEqual(permit, frame.permit)) throw new Error('Wrong open permit');
-    return commit('execution.consume', tx => consumeOpenPermit(tx, budget, frame.permit));
+    const result = commit('execution.consume', tx => {
+      const selection = tx.readRow({ domain: 'execution.sessionVersion', id: intent.round.attemptId })?.value;
+      if (selection && !selection.replacementTree && !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId }) &&
+          !currentBoundaryCredentials(tx, intent.tree.launchId, permit.binding.businessId, intent.execution, credentials)) {
+        // The host is blocked here before its checkpoint or first business input.
+        tx.apply(reconcileReservation(tx, permit.consumptionId, 'grantChanged/' + permit.permitId).changes);
+        tx.apply(releaseUnsentAttempt(tx, intent.round));
+        requeueUnsentMail(tx, intent);
+        const tokens = db.prepare("SELECT id FROM current_rows WHERE domain='session.token' AND value_json->>'$.tree.launchId'=? AND value_json->>'$.revoked'=0").all(intent.tree.launchId);
+        if (tokens.length) tx.apply(revokeSessionTokens(tx, tokens.map(r => String(r.id)), intent.round.sessionId));
+        return 'grantChanged';
+      }
+      return consumeOpenPermit(tx, budget, frame.permit);
+    });
+    if (result === 'grantChanged') schedule?.();
+    return result;
   }),
   confirm: roundRequest(async ({ intent, link, commit, publishEndpoint, startWatching }, identity) => {
     commit('execution.identity', tx => confirmTree(tx, intent.round.attemptId, link, identity));
@@ -164,7 +184,10 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
     if (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2') liveControls.set(roleId, controls);
     if (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.cancelReady' || report.kind === 'driver.toolResult')
       controls.drive();
-    if (report.kind === 'driver.approvalPending') controls.permissions?.();
+    if (report.kind === 'driver.approvalPending') {
+      controls.permissions?.();
+      if (context.schedule) setImmediate(context.schedule);
+    }
     if (finishing && ownsTerminal()) {
       liveControls.delete(roleId);
       context.terminalHandled = true;

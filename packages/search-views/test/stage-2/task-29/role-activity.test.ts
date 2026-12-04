@@ -386,6 +386,18 @@ it('protects blind source corrections, remote causes and approval receipts while
         originalAction: remote }),
     ] });
   });
+  // Neither the unrelated transport receipt nor the absence of a provider row
+  // proves a right to the message / managed action addressed by the blocker.
+  const blockers: HandoffStatus['blockers'] = [
+    { kind: 'queuedInput', requestId: 'to-worker', target: vendor(first), sourceRef: 'enqueue-receipt', state: 'unconfirmed' },
+    { kind: 'approval', requestId: 'approval-action', target: vendor(first), sourceRef: 'card-receipt', state: 'live' },
+  ];
+  const blocking = (who: Parameters<typeof readRoleActivity>[1]) => readRoleActivity(f.reader, who, {
+    scope: { company, roleId: worker.roleId }, connectionGeneration: 1, snapshotId: 'private-blockers',
+    readHandoff: () => ({ state: 'blocked', target: vendor(first), session, positions: [], blockers }),
+  }).roles[0]?.blockingCalls;
+  expect(blocking(outsider)).toEqual([]);
+  expect(blocking(viewer)).toEqual(blockers);
   const openChat = (role: RoleAddress, who: Parameters<typeof readRoleChat>[1]) =>
     readRoleChat(f.reader, who, { role, conversationId }, readGroupDeliveryStatus);
   expect(openChat(worker, outsider).history.corrections).toEqual([]);

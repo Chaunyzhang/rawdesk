@@ -1,4 +1,5 @@
 import { probeHostAccount } from './account-probe.js';
+import { versionHost } from './version-host.js';
 import { wakeHost } from './wake-host.js';
 import { vendorHosts, type VendorAllocation, type VendorConfig } from './vendor-hosts.js';
 import { fork } from 'node:child_process';
@@ -68,12 +69,14 @@ export function hostDispatch(deps: {
   key: string; local: InstanceAddress; supervisor: Awaited<ReturnType<typeof startSupervisor>>; instanceRoot: string;
   sockets: string; hosts: Map<string, Host>; resolvingSeats: Set<WorkerSeat>; stopping(): boolean;
   releaseSeatTree: ReturnType<typeof hostTrees>['releaseSeatTree']; serveHost: ReturnType<typeof hostSessions>;
+  verifyBuild?: Parameters<typeof versionHost>[5];
   recordHost?: Parameters<typeof vendorHosts>[2];
   handlers: ReadonlyMap<string, DispatchHandler>;
 }) {
   const { key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, handlers } = deps;
   const triggers = wakeHost(instanceRoot, local, sockets, hosts, releaseSeatTree);
   const allocate = vendorHosts(instanceRoot, local, deps.recordHost);
+  const versions = deps.verifyBuild && versionHost(instanceRoot, local, sockets, hosts, allocate, deps.verifyBuild, triggers.register);
   return async function serve(socket: Socket, versionRoot: string, engineLaunchId: string) {
     const input = createInterface({ input: socket });
     socket.once('close', () => input.close());
@@ -89,12 +92,26 @@ export function hostDispatch(deps: {
       const abort = new AbortController();
       socket.once('close', () => abort.abort());
       try {
+        if (initial.wakeHost.childStopMeasurement) {
+          const { session, runtime } = initial.wakeHost.childStopMeasurement;
+          const value = await versions?.childStopMeasurement(versionRoot, company, session, runtime);
+          socket.end(JSON.stringify({ value }) + '\n');
+          return;
+        }
+        if (initial.wakeHost.boundary) {
+          if (!versions) throw localFailure('PROTOCOL_UNSUPPORTED');
+          const value = await versions.control(versionRoot, company, initial.wakeHost.enginePid,
+            supervisor.endpointFor(company.companyId)!, initial.wakeHost.boundary);
+          socket.end(JSON.stringify({ value }) + '\n');
+          return;
+        }
         const wait = initial.wakeHost.wait;
         if (wait && wait.target.round.role.companyId !== company.companyId) throw localFailure('INSTANCE_MISMATCH');
         const probe = initial.wakeHost.accountProbe;
         if (probe && probe.session.round.role.companyId !== company.companyId) throw localFailure('INSTANCE_MISMATCH');
         const value = probe ? await probeHostAccount(instanceRoot, versionRoot, hosts, probe, abort.signal) : wait ? await triggers.releaseWait(wait.target, wait.session, versionRoot) : source ? await triggers.page(source, cursor, cwd, env, abort.signal)
-          : resolve ? await resolveWorkspace(instanceRoot, local, resolve) : await triggers.observe(company, versionRoot);
+          : resolve ? await resolveWorkspace(instanceRoot, local, resolve) : { ...await triggers.observe(company, versionRoot),
+            ...(versions && { boundaries: await versions.offers(company, versionRoot, initial.wakeHost.boundaryRoles ?? []) }) };
         socket.end(JSON.stringify({ value }) + '\n');
       } catch { socket.end(JSON.stringify(localFailure('EFFECT_UNKNOWN')) + '\n'); }
       return;
@@ -110,6 +127,13 @@ export function hostDispatch(deps: {
       !isDeepStrictEqual(open.header.sender, local) || !isDeepStrictEqual(open.header.receiver, local) ||
       !isDeepStrictEqual(open.tree, challenge.tree) || !isDeepStrictEqual(open.permit.binding.execution, local))
       throw localFailure('ACCESS_DENIED');
+    let replacementProgram: string | undefined;
+    if (initial.replacesPrepared) {
+      if (!versions) throw localFailure('PROTOCOL_UNSUPPORTED');
+      const selected = await versions.replacement(initial.replacesPrepared, open);
+      versionRoot = selected.directory;
+      replacementProgram = selected.executable;
+    }
     const { launchId } = open.tree;
     if (!/^[0-9a-f-]{36}$/.test(launchId)) throw localFailure('INVALID_ARGUMENT');
     const send = (message: object) => socket.write(JSON.stringify(message) + '\n');
@@ -156,10 +180,16 @@ export function hostDispatch(deps: {
       env: { PATH: process.env.PATH, RAWDESK_INSTANCE_ID: local.instanceId }, stdio: ['ignore', 'inherit', 'inherit', 'ipc']
     });
     previous?.socket?.end();
-    const current: Host = { child: host, ...(vendor && { vendor }), socket, header: previous?.header ?? challenge.header, seat,
+    const current: Host = { versionRoot: previous?.versionRoot ?? versionRoot, child: host, ...(vendor && { vendor }), socket, header: previous?.header ?? challenge.header, seat,
       open, credentialNames: initial.credentialNames ?? {}, environment: previous?.environment ?? {},
       tree: open.tree, registration, generation: open.header.connectionGeneration, verified: previous?.verified ?? false };
+    if (versions && !previous) {
+      const requested = (config as VendorConfig).executable;
+      const path = await versions.register(versionRoot, open, config as VendorConfig, current.credentialNames, replacementProgram)
+        .catch(error => { console.error('Session version evidence', launchId, String(error)); });
+      if (replacementProgram || path) current.pinnedProgram = { requested, path: replacementProgram ?? path! };
+    }
     triggers.register(current, previous);
-    return serveHost(current, previous, versionRoot, { lines, workspace, config, enginePid, challenge, wrapperPath, ...(initial.resume && { resume: initial.resume }) });
+    return serveHost(current, previous, current.versionRoot ?? versionRoot, { lines, workspace, config, enginePid, challenge, wrapperPath, ...(initial.resume && { resume: initial.resume }) });
   };
 }
