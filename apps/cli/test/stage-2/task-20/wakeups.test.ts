@@ -55,6 +55,7 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
   }>();
   const sockets = new Set<Socket>();
   const holderErrors: string[] = [];
+  const failures: unknown[] = [];
   let engine: ReturnType<typeof fork> | undefined;
   let engineExited: Promise<unknown> | undefined;
   let discovery: Awaited<ReturnType<typeof listenLocal>> | undefined;
@@ -125,14 +126,15 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     await ready;
 
     const client = engineAt(endpoint, launch);
-    async function setup<T>(method: string, target: TargetAddress, params: Record<string, unknown>, expectedVersion?: number): Promise<T> {
+    async function setup<T = unknown>(method: string, target: TargetAddress, params: Record<string, unknown>,
+      expectedVersion?: number): Promise<{ result: T; commitSequence: number }> {
       const receipt = await client.command({ protocolMajor: 1, commandId: randomUUID(), method, target, params,
         ...(expectedVersion !== undefined && { expectedVersion }) });
       expect(receipt).toMatchObject({ status: expect.stringMatching(/^(applied|received)$/) });
-      return receipt.result as T;
+      return { result: receipt.result as T, commitSequence: receipt.commitSequence };
     }
-    const { company } = await setup<{ company: CompanyAddress }>('organization.create', instance, { presetId: 'default', workspace });
-    const { accountRef } = await setup<{ accountRef: string }>('occupancy.registerAccount', company,
+    const { result: { company } } = await setup<{ company: CompanyAddress }>('organization.create', instance, { presetId: 'default', workspace });
+    const { result: { accountRef } } = await setup<{ accountRef: string }>('occupancy.registerAccount', company,
       { execution: instance, driverId: 'codex', configRef: 'fixture', authMode: 'subscription' });
     const scope = { scope: 'business', companyId: company.companyId, businessId: 'business' } as const;
     const pm = { ...company, roleId: 'pm' };
@@ -181,37 +183,6 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
       return occurrence;
     }
 
-    const initialRule: ScheduleRule = { ruleId: 'brief', scope, localTime: '2026-11-01T01:30:00',
-      timeZone: 'America/Los_Angeles', overlap: 'earlier', gap: 'skip', missed: 'catchUp', prompt: 'Initial prompt' };
-    const createRule = () => cli(['wakeups', 'schedule'], pm, initialRule, { id: 'create-brief' });
-    const creation = await createRule();
-    expect(creation).toMatchObject({ status: 'applied', result: { active: true, version: 1, rule: initialRule } });
-    const rule = { ...initialRule, localTime: '2026-11-01T01:35:00', prompt: 'Review the revised brief' };
-    const update = (version: number, active: boolean) =>
-      cli(['wakeups', 'update'], pm, { kind: 'schedule', active, rule }, { version });
-    expect(await update(1, true)).toMatchObject({ status: 'applied', result: { active: true, version: 2, rule } });
-    expect(await update(2, false)).toMatchObject({ status: 'applied', result: { active: false, version: 3 } });
-    expect((await status(pm, { ruleId: rule.ruleId })).schedules).toMatchObject([{ active: false, version: 3 }]);
-    expect(await update(3, true)).toMatchObject({ status: 'applied', result: { active: true, version: 4 } });
-    expect(await cli(['occupancy', 'pause'], pm, {}, { version: 0 })).toMatchObject({ status: 'applied' });
-    clock('2026-11-01T08:36:00Z');
-    expect(await createRule()).toEqual(creation);
-    const due = await until(async () => {
-      const view = await status(pm, { ruleId: rule.ruleId });
-      expect(view.pauseReason).toBe('Role dispatch paused');
-      expect(view.occurrences).toMatchObject([{ status: 'pending', scheduledAt: '2026-11-01T01:35:00-07:00', prompt: rule.prompt }]);
-      expect(view.occurrences[0]?.round).toBeUndefined();
-      expect(vendorInputs()).toHaveLength(0);
-      return view.occurrences[0]!;
-    });
-    expect(await cli(['occupancy', 'resume'], pm, {}, { version: 1 })).toMatchObject({ status: 'applied' });
-    const scheduled = await dispatched(pm, { ruleId: rule.ruleId }, { kind: 'schedule', ruleVersion: 4, receipt: due.receipt });
-    expect(await cli(['wakeups', 'remove'], pm, { ruleId: rule.ruleId }, { version: 4 }))
-      .toMatchObject({ status: 'applied', result: { active: false, version: 5 } });
-    expect(await status(pm, { occurrenceId: scheduled.occurrenceId })).toMatchObject({
-      schedules: [{ active: false, version: 5 }], occurrences: [scheduled],
-    });
-
     const openConversation = (conversationId: string) => setup('conversation.open', company, { conversationId, members: [
       { ...company, kind: 'owner', subjectId: 'owner' }, { ...company, kind: 'role', subjectId: leader.roleId },
     ] });
@@ -233,6 +204,40 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     }
 
     const expiredRound = await begin('deadline', 'trigger');
+
+    const initialRule: ScheduleRule = { ruleId: 'brief', scope, localTime: '2026-11-01T01:30:00',
+      timeZone: 'America/Los_Angeles', overlap: 'earlier', gap: 'skip', missed: 'catchUp', prompt: 'Initial prompt' };
+    const scheduleToken = expiredRound.token;
+    const createRule = () => cli(['wakeups', 'schedule'], pm, initialRule, { id: 'create-brief', token: scheduleToken });
+    const creation = await createRule();
+    expect(creation).toMatchObject({ status: 'applied', result: { active: true, version: 1, rule: initialRule } });
+    const rule = { ...initialRule, localTime: '2026-11-01T01:35:00', prompt: 'Review the revised brief' };
+    const update = (version: number, active: boolean) =>
+      cli(['wakeups', 'update'], pm, { kind: 'schedule', active, rule }, { version, token: scheduleToken });
+    expect(await update(1, true)).toMatchObject({ status: 'applied', result: { active: true, version: 2, rule } });
+    expect(await update(2, false)).toMatchObject({ status: 'applied', result: { active: false, version: 3 } });
+    expect((await status(pm, { ruleId: rule.ruleId })).schedules).toMatchObject([{ active: false, version: 3 }]);
+    expect(await update(3, true)).toMatchObject({ status: 'applied', result: { active: true, version: 4 } });
+    expect(await cli(['occupancy', 'pause'], pm, {}, { version: 0 })).toMatchObject({ status: 'applied' });
+    clock('2026-11-01T08:36:00Z');
+    // Replaying the receipt also kicks the scan after the clock moves past the due time.
+    expect(await createRule()).toEqual(creation);
+    const due = await until(async () => {
+      const view = await status(pm, { ruleId: rule.ruleId });
+      expect(view.pauseReason).toBe('Role dispatch paused');
+      expect(view.occurrences).toMatchObject([{ status: 'pending', scheduledAt: '2026-11-01T01:35:00-07:00', prompt: rule.prompt }]);
+      expect(view.occurrences[0]?.round).toBeUndefined();
+      expect(vendorInputs()).toMatchObject([{ messageId: 'deadline-first' }]);
+      return view.occurrences[0]!;
+    });
+    expect(await cli(['occupancy', 'resume'], pm, {}, { version: 1 })).toMatchObject({ status: 'applied' });
+    const scheduled = await dispatched(pm, { ruleId: rule.ruleId }, { kind: 'schedule', ruleVersion: 4, receipt: due.receipt });
+    expect(await cli(['wakeups', 'remove'], pm, { ruleId: rule.ruleId }, { version: 4, token: scheduleToken }))
+      .toMatchObject({ status: 'applied', result: { active: false, version: 5 } });
+    expect(await status(pm, { occurrenceId: scheduled.occurrenceId })).toMatchObject({
+      schedules: [{ active: false, version: 5 }], occurrences: [scheduled],
+    });
+
     const atMs = Date.parse('2026-11-01T08:35:00Z');
     const expiredParams: WaitParams = { scope, waitId: 'deadline', conversationId: 'deadline', condition: { kind: 'deadline', atMs } };
     const expire = () => cli(['wakeups', 'wait'], leader, expiredParams, { id: 'register-deadline' });
@@ -261,8 +266,12 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
       const end = db.prepare("SELECT value_json ->> '$.disposition' AS disposition FROM current_rows WHERE domain='wakeups.finishRound' AND id=?");
       await until(() => expect(end.get(pendingRound.round.attemptId)?.disposition).toBe('released'));
     } finally { db.close(); }
-    await post('answers', 'answers-duplicate', 'first', false);
-    expect((await status(leader, { waitId: 'answers' })).occurrences).toEqual([]);
+    const duplicate = await post('answers', 'answers-duplicate', 'first', false);
+    await until(async () => {
+      const view = await status(leader, { waitId: 'answers' });
+      expect(view).toMatchObject({ waits: [{ status: 'pending', seenSources: ['first'], missingSources: ['second'] }], occurrences: [] });
+      expect(view.waits[0]!.seenThrough).toBeGreaterThanOrEqual(duplicate.commitSequence);
+    });
     await post('answers', 'answers-second', 'second', false);
     const satisfied = await dispatched(leader, { waitId: 'answers' }, { kind: 'wait', reason: 'Waiting condition satisfied' });
     const completed = await status(leader, { waitId: 'answers' });
@@ -299,21 +308,37 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
       .toEqual([scheduled, expired, satisfied, fromSource].map(occurrence => occurrence.occurrenceId).sort());
     expect(vendorRounds()).toHaveLength(6);
     expect(holderErrors).toEqual([]);
+  } catch (error) {
+    failures.push(error);
   } finally {
-    for (const host of hosts.values()) {
-      const readyPath = socketRoot && join(socketRoot, host.tree.launchId, 'ready');
-      if (readyPath && existsSync(readyPath)) {
-        const { proxy } = JSON.parse(readFileSync(readyPath, 'utf8'));
-        try { process.kill(proxy.pid); } catch { /* Already released by the holder. */ }
-      }
-      host.child.kill?.('SIGTERM');
+    async function cleanup(action: () => unknown) {
+      try { await action(); } catch (error) { failures.push(error); }
     }
-    for (const socket of sockets) socket.destroy();
-    dispatch?.close();
-    await discovery?.close();
-    if (engine?.exitCode === null && engine.signalCode === null) engine.kill();
-    await engineExited;
-    if (socketRoot) rmSync(socketRoot, { recursive: true, force: true });
-    rmSync(home, { recursive: true, force: true });
+    await cleanup(async () => {
+      if (engine?.exitCode === null && engine.signalCode === null) engine.kill();
+      await engineExited;
+    });
+    for (const socket of sockets) await cleanup(() => socket.destroy());
+    const dispatchServer = dispatch;
+    await cleanup(() => dispatchServer?.listening && new Promise<void>((resolve, reject) => {
+      dispatchServer.close(error => error ? reject(error) : resolve());
+    }));
+    await cleanup(() => discovery?.close());
+    for (const host of hosts.values()) {
+      await cleanup(() => {
+        const readyPath = socketRoot && join(socketRoot, host.tree.launchId, 'ready');
+        if (readyPath && existsSync(readyPath)) {
+          const { proxy } = JSON.parse(readFileSync(readyPath, 'utf8'));
+          try { process.kill(proxy.pid); } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+          }
+        }
+      });
+      await cleanup(() => host.child.kill?.('SIGTERM'));
+    }
+    await cleanup(() => { if (socketRoot) rmSync(socketRoot, { recursive: true, force: true }); });
+    await cleanup(() => rmSync(home, { recursive: true, force: true }));
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, 'Wakeups fixture failed');
 }, 60_000);
