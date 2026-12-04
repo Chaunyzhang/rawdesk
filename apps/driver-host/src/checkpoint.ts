@@ -39,7 +39,14 @@ export interface SessionCheckpoint {
   admission?: { requestId: string; digest: string; permit: RoundPermit<'wire'>; receipt: SendEvidence; platformBudgetPending?: true;
     opened?: Omit<RoundOpened, 'header'> | Omit<RoundOpenedV2, 'header'> };
   // Claude's existing active.live and its SDK mappings stay in their original location.
+  childPermissions?: Record<string, { child: import('@rawdesk/contracts/driver').SubagentRef; target: LiveRound['target']; permit: RoundPermit<'wire'>;
+    toolCallId: string; parameterDigest: string }>;
+  sealedCut?: { target: import('@rawdesk/contracts/driver').VendorRoundRef; positions: import('@rawdesk/contracts/driver').StreamPosition[] };
+  previousCut?: import('@rawdesk/contracts/driver').StreamPosition[];
+  runningOpening?: Omit<RoundOpenedV2, 'header'>;
   protocolRound?: LiveRound;
+  children?: import('./child-observations.js').ChildIndex;
+  childCalls?: Record<string, LiveRound['target']>;
   mapping?: ProtocolMapping;
   forms?: FormPending[];
   commands?: { id: string; key: string; digest: string; receipt: SendEvidence }[];

@@ -38,7 +38,7 @@ import { assignmentSettings, budgetCommands } from './execution/round-config.js'
 import { type LiveControl, roundControls } from './execution/round-control.js';
 import { roundLinkMessages, roundPermitMessages, roundReportMessages } from './execution/round-messages.js';
 import { mailSchedule } from './execution/schedule.js';
-import { prepareMailWake } from './execution/wake.js';
+import { prepareBoundaryWake } from './execution/round-boundary.js';
 import { workCommands } from './execution/work-commands.js';
 import { callCli, createSessionTools } from './mcp/server.js';
 import { serveRuntimeControl } from './runtime/control-worker.js';
@@ -126,7 +126,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const placement = companyPlacement({ db, options, writer, commit, committed, idle, liveControls, closeWorker: assignments['occupancy.close'],
     toolDescriptions: () => JSON.stringify(tools.tools), schedule: () => schedule() });
   const { schedule, recover, close } = mailSchedule({ options, company, db, state, commit, committed, liveControls,
-    recoverPlacement: placement.recover, forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
+    toolDescriptions: () => JSON.stringify(tools.tools), recoverPlacement: placement.recover, forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
   const decisionsChanged = notifyDecisions(options, company, liveControls);
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
   const work = workCommands({
@@ -139,7 +139,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const tools = createSessionTools(groups, new Map([...readTools(companyReaders(options, control, finalReaders), readContext), ...writeHandlers]));
   const wakeDeps = {
     options, company, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule,
-    probes, prepareWake: prepareMailWake,
+    probes, prepareWake: prepareBoundaryWake,
     messages: new Map(Object.entries({
       ...roundLinkMessages,
       ...roundPermitMessages,

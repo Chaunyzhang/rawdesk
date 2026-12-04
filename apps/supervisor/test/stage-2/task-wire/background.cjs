@@ -21,6 +21,15 @@ createInterface({ input: process.stdin }).on('line', line => {
     is_error: false, result: 'round finished', usage: {}, modelUsage: {}, permission_denials: [] });
   frame('system', { subtype: 'init', model: 'fixture-model', tools: [], mcp_servers: [] });
   send({ ...msg, isReplay: true });
+  if (JSON.stringify(msg).includes('start-child') || JSON.stringify(msg).includes('finish-child')) {
+    const starting = JSON.stringify(msg).includes('start-child');
+    if (!starting) frame('assistant', { parent_tool_use_id: 'native-task-call', message: { id: 'child-msg', type: 'message',
+      role: 'assistant', model: 'fixture-child-model', content: [{ type: 'text', text: 'late child result' }],
+      usage: { input_tokens: 6, output_tokens: 2 } } });
+    frame('system', { tool_use_id: 'native-task-call', task_id: 'native-child', task_type: 'local_agent', subagent_type: 'fixture-agent',
+      subtype: starting ? 'task_started' : 'task_notification', ...(starting ? { description: 'child' } : { status: 'completed', summary: 'done' }) });
+    return finish();
+  }
   if (child || fs.existsSync('tool-done')) return finish();
   process.once('SIGINT', () => {
     fs.writeFileSync('parent-interrupted', msg.uuid);

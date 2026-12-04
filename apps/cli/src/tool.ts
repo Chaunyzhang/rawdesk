@@ -15,6 +15,7 @@ import { localFailure } from '@rawdesk/device-transport/local';
 export const catalog = { ...base, ...round, ...owner, ...work, ...intervention, ...original, ...approval,
   ...organization, ...collaboration, 'occupancy.registerAccount': harness['occupancy.registerAccount'],
   'occupancy.bindAccount': harness['occupancy.bindAccount'], 'actions.reconcile': harness['actions.reconcile'],
+    'occupancy.stopSubagent': harness['occupancy.stopSubagent'],
     'occupancy.start': harness['occupancy.start'],
     'occupancy.close': harness['occupancy.close'],
     'occupancy.replace': harness['occupancy.replace'],

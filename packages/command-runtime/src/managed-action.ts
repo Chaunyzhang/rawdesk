@@ -28,6 +28,9 @@ type ManagedAction = StoredAction<'wire'>;
 // parameterDigest identifies its actual tool and arguments. parameters are the resolved
 // operation's canonical fields for rule matching. The deadline belongs to that invocation.
 export interface LiveManagedAction {
+  // Supplied in-process by the authenticated native callback resolver only. It
+  // rechecks the child, original request, session and current seat in this transaction.
+  childAttempt?(reader: ApprovalReader): import('@rawdesk/contracts/round').RoundAttempt<'wire'> | undefined;
   binding: Omit<ActionBinding, 'ruleVersion' | 'grantVersion'>;
   parameters: Record<string, unknown>;
   // Selected reference and its privacy.grant row version frozen by the original attempt.
@@ -73,8 +76,10 @@ function bindingNow(tx: ApprovalReader, live: LiveManagedAction, ruleVersion: nu
   if ('state' in occupancy) return occupancy;
   const { binding, credential } = live;
   const { round, settingsVersion } = binding.originalAction;
-  const { current, attempt } = occupancy;
-  if (!current || !attempt || attempt.terminalSourceId !== undefined || !['starting', 'inRound', 'waitingOwner'].includes(attempt.state)) {
+  const { current } = occupancy;
+  const retained = binding.request.kind === 'vendor' && typeof live.childAttempt === 'function' ? live.childAttempt(tx) : undefined;
+  const attempt = retained ?? occupancy.attempt;
+  if (!current || !attempt || (!retained && (attempt.terminalSourceId !== undefined || !['starting', 'inRound', 'waitingOwner'].includes(attempt.state)))) {
     return { state: 'requestClosed', reason: '原轮已结束或已离开可执行状态。' };
   }
   if (!sameInstance(round.role, tx.company) || round.role.companyId !== tx.company.companyId ||

@@ -54,7 +54,7 @@ export interface AppliedConfig {
   windowUnit?(window: ClaudeWindow): ClaudeWindowUnit | undefined;
 }
 
-function tokens(raw: { input_tokens?: number; output_tokens?: number;
+export function tokens(raw: { input_tokens?: number; output_tokens?: number;
   cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null }): D.TokenUsage {
   const result: D.TokenUsage = {};
   if (raw.input_tokens != null) result.input = raw.input_tokens;

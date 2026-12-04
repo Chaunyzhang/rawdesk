@@ -64,6 +64,12 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   if (method === 'thread/start' || method === 'session/new') log('session-settings', { thread, params });
   if (method === 'thread/resume') thread = params.threadId;
+  if (method === 'thread/resume' && existsSync(join(process.cwd(), 'old-effect'))) {
+    const original = JSON.parse(readFileSync(join(process.cwd(), 'old-effect'), 'utf8'));
+    let oldAlive = true;
+    try { process.kill(original.pid, 0); } catch (error) { if (error.code === 'ESRCH') oldAlive = false; else throw error; }
+    log('resume-ownership', { oldAlive, old: original.pid, current: process.pid, thread });
+  }
   if (method === 'thread/start' || method === 'thread/resume') return response({ thread: { id: thread, path: join(process.cwd(), thread), cliVersion: 'fake-codex' }, model: params.model, cwd: params.cwd });
   if (method === 'session/resume' || method === 'session/load') {
     thread = params.sessionId;
@@ -71,6 +77,10 @@ createInterface({ input: process.stdin }).on('line', line => {
     send({ method: 'session/update', params: { sessionId: thread, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'history' } } } });
   }
   if (['session/new','session/resume','session/load'].includes(method)) return response({ sessionId: thread, models: { currentModelId: 'fixture-model', availableModels: [{ modelId: 'fixture-model' }] } });
+  if (method === 'session/cancel' && params.sessionId === 'native-child') {
+    log('child-stops', { child: params.sessionId, parent: thread });
+    return;
+  }
   if (method === 'turn/interrupt' || method === 'session/cancel') {
     if (codex) response({});
     interrupt(params);
@@ -92,6 +102,15 @@ createInterface({ input: process.stdin }).on('line', line => {
     const item = body.inputs[0].body === 'mail-leader' ? { type: 'userMessage', id: randomUUID(), content: params.input }
       : { type: 'agentMessage', id: randomUUID(), text: 'reviewed' };
     for (const method of ['item/started', 'item/completed']) send({ method, params: { threadId: thread, turnId: turn.id, item } });
+    if (['start-child','finish-child'].includes(body.inputs[0].body)) {
+      const start = body.inputs[0].body === 'start-child';
+      if (!start) for (const n of [3, 8, 8]) send({ method: 'thread/tokenUsage/updated', params: { threadId: 'native-child', turnId: 'native-child-turn',
+        tokenUsage: { total: { totalTokens: n, inputTokens: 1, cachedInputTokens: 0, outputTokens: n - 1 } } } });
+      send({ method: 'item/completed', params: { threadId: thread, turnId: turn.id,
+        item: { type: 'collabAgentToolCall', id: randomUUID(), tool: start ? 'spawnAgent' : 'wait',
+          senderThreadId: thread, receiverThreadIds: ['native-child'], agentsStates: { 'native-child': {
+            status: start ? 'running' : 'completed', message: start ? 'working' : 'finished' } } } } });
+    }
     const finish = status => send({ method: 'turn/completed', params: { threadId: thread, turnId: turn.id, turn: { ...turn, status } } });
     steer = params => {
       if (params.expectedTurnId !== turn.id || params.threadId !== thread) throw Error('Steer addressed another turn');
@@ -103,6 +122,14 @@ createInterface({ input: process.stdin }).on('line', line => {
     } else if (body.inputs[0].body === 'same-binding') {
       const gate = join(process.env.CODEX_HOME, 'in-turn');
       require('node:fs').writeFileSync(gate, '');
+      if (existsSync(join(process.env.CODEX_HOME, 'version-test'))) {
+        permission = (id, result) => {
+          if (id !== 410 || result.decision !== 'decline') throw Error('Wrong original permission');
+          log('old-effect', { pid: process.pid, decision: result.decision });
+          require('node:fs').unlinkSync(gate);
+        };
+        send({ id: 410, method: 'item/commandExecution/requestApproval', params: { threadId: thread, turnId: turn.id, itemId: 'old-tool', command: 'publish' } });
+      }
       const timer = setInterval(() => { if (!existsSync(gate)) { clearInterval(timer); finish('completed'); } }, 10);
     } else if (body.inputs[0].body === 'callbacks') callbacks(turn.id, () => finish('completed'));
     else if (body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence') interrupt = p => {
@@ -114,6 +141,26 @@ createInterface({ input: process.stdin }).on('line', line => {
       turn: { ...turn, status: 'failed', error: { codexErrorInfo: 'usageLimitExceeded', message: 'fixture ordinary quota exhausted' } } } });
     else finish('completed');
   } else {
+    if (body.inputs[0].body === 'start-child') {
+      const toolCallId = randomUUID();
+      for (const update of [{ sessionUpdate: 'tool_call', title: 'invoke_subagent', status: 'in_progress', toolCallId },
+        { sessionUpdate: 'tool_call_update', status: 'completed', toolCallId, rawOutput: { conversationId: 'native-child' } }])
+        send({ method: 'session/update', params: { sessionId: thread, update } });
+    }
+    if (body.inputs[0].body === 'finish-child') {
+      permission = (id, result) => {
+        log('late-permission', { id, result });
+        if (id === 222) send({ id: 223, method: 'session/request_permission', params: { sessionId: thread,
+          toolCall: { toolCallId: 'native-child/publish', name: 'shell', rawInput: { command: 'publish' } },
+          options: [{ kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }] } });
+      };
+      send({ id: 222, method: 'session/request_permission', params: { sessionId: thread, toolCall: { toolCallId: 'native-child/inspect',
+        name: 'shell', rawInput: { command: 'inspect' } }, options: [{ kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }] } });
+      for (const update of [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'late child output' } },
+        { sessionUpdate: 'tool_call', toolCallId: 'nested', title: 'invoke_subagent', status: 'in_progress' },
+        { sessionUpdate: 'tool_call_update', toolCallId: 'nested', status: 'completed', rawOutput: { conversationId: 'nested-child' } }])
+        send({ method: 'session/update', params: { sessionId: 'native-child', update } });
+    }
     if (body.inputs[0].body === 'resident') {
       const child = require('node:child_process').spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe','ignore','ignore'] });
       require('node:fs').writeFileSync('resident-pid', String(child.pid));

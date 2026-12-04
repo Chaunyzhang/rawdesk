@@ -36,6 +36,7 @@ export interface SessionProtocol {
   engine: EngineLink;
   occurrenceInputs: boolean;
   accountProbe?: boolean;
+  identityAnchor?: boolean;
   prepareOpen(frame: OpenRound, current: () => void): Promise<PreparedOpen>;
   encoders: Partial<Record<Command, Encoder>>;
   output?: ProtocolOutput;
@@ -47,9 +48,12 @@ export interface SessionProtocol {
 
 export function claudeProtocol(session: HostedSession<OpenRound>): SessionProtocol {
   return {
-    engine: session.engine, occurrenceInputs: true, accountProbe: true,
+    engine: session.engine, occurrenceInputs: true, accountProbe: true, identityAnchor: true,
     prepareOpen: (frame, current) => session.prepareOpen(frame, current),
-    encoders: { async intervene(frame, connection) {
+    encoders: { async stopSubagent(frame) {
+      if (frame.intent.kind !== 'stopSubagent') throw Error('Expected original child stop');
+      return session.stopTask(frame.intent.child.taskId, frame.header.requestId);
+    }, async intervene(frame, connection) {
       if (frame.intent.kind !== 'intervene') throw new Error('Expected intervention');
       let enteredSdk = false;
       const id = frame.header.requestId;
@@ -167,7 +171,10 @@ class SessionEndpoint {
         connection.peer.instanceId !== this.seat.role.instanceId) throw new Error('Engine does not own this seat');
     const versions: Record<string, number> = { 'harness.execute': 1 };
     for (const name of Object.keys(this.protocol.encoders)) versions['harness.' + name] = 1;
-    if (this.protocol.accountProbe) versions['driver.accountProbe'] = 1;
+    if (this.protocol.accountProbe) {
+      versions['driver.accountProbe'] = 1;
+      if (this.protocol.identityAnchor) versions['driver.accountIdentityAnchor'] = 1;
+    }
     if (this.protocol.occurrenceInputs) versions['driver.openRoundV2'] = 1;
     return this.protocol.engine.handshake(connection, request, versions, () => this.protocol.engineReconnected?.());
   }
@@ -230,12 +237,21 @@ class SessionEndpoint {
   execute(connection: EngineConnection, input: ExecutionFrame): Promise<SendEvidence> {
     const frame = structuredClone(input);
     const { header, intent } = frame;
+    const childKey = JSON.stringify([frame.target.round.attemptId, frame.originalRequestId]);
+    const retained = (state: SessionCheckpoint) => {
+      if (intent.kind === 'stopSubagent') return Object.values(state.children ?? {}).find(entry => !entry.ended && entry.permit &&
+        equal(entry.child, intent.child) && equal(entry.target, frame.target) && frame.originalRequestId === entry.child.taskId);
+      const record = state.childPermissions?.[childKey];
+      if (intent.kind !== 'permissionReply' || !record || !equal(intent.child, record.child) || !equal(frame.target, record.target) ||
+          record.toolCallId !== intent.toolCallId || record.parameterDigest !== frame.parameterDigest) return;
+      return record;
+    };
     const authorize = (state: SessionCheckpoint) => {
       this.protocol.engine.require(connection, header);
       const live = liveRound(state);
       const allowed = this.authority.execution(header.requestId);
-      if (!allowed || !equal(frame.session, this.address) || !equal(frame.permit, state.admission?.permit) ||
-          !equal(frame.target, live?.target)) throw new Error('No live execution for this request');
+      if (!allowed || !equal(frame.session, this.address) || !equal(frame.permit, retained(state)?.permit ?? state.admission?.permit) ||
+          !equal(frame.target, retained(state)?.target ?? live?.target)) throw new Error('No live execution for this request');
       const decision = allowed.permission;
       const checked = decision?.basis === 'ownerDecision'
         ? { ...allowed, permission: { ...decision, nowMs: Math.max(decision.nowMs, Date.now()) } } : allowed;
@@ -245,7 +261,7 @@ class SessionEndpoint {
     };
     const requirePending = (state: SessionCheckpoint, allowed: LiveExecution) => {
       const live = liveRound(state);
-      if (intent.kind === 'permissionReply' && !live?.pendingRequests.some(item => item.vendorRequestId === frame.originalRequestId &&
+      if (intent.kind === 'permissionReply' && !retained(state) && !live?.pendingRequests.some(item => item.vendorRequestId === frame.originalRequestId &&
           item.toolCallId === intent.toolCallId && item.parameterDigest === frame.parameterDigest)) throw new Error('Permission request expired');
       if (intent.kind === 'formReply') {
         const form = state.forms?.find(item => item.vendorRequestId === frame.originalRequestId);
@@ -291,6 +307,7 @@ class SessionEndpoint {
           return;
         }
         claim.receipt = evidence;
+        if (intent.kind === 'permissionReply' && next.childPermissions) delete next.childPermissions[childKey];
         const round = next.protocolRound;
         if (!round || !equal(round.target, frame.target)) return;
         if (intent.kind === 'permissionReply') round.pendingRequests = round.pendingRequests.filter(item => item.vendorRequestId !== frame.originalRequestId);

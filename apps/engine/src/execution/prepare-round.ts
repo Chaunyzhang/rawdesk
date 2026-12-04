@@ -14,6 +14,7 @@ import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, missingAccountNotice, resolveAccountConfig, type LaunchProfile } from './account-config.js';
 import { accountRecheckRef, ownerRequestedRecheck } from './account-recovery.js';
+import { restoredRound } from './version-schedule.js';
 import { safeWakeBoundary } from './wait-boundary.js';
 import { prepareRoleSession, settingsFor } from './role-input.js';
 import { executionConfig, budgetFor } from './round-config.js';
@@ -59,10 +60,14 @@ export function prepareRound(deps: {
     }
     // The Stage-1 profile describes exactly one local Claude installation. Never
     // use its executable, price, or credentials for a different registration.
-    const config = frozen ?? (account.source === 'legacy' ? account.config : account.source === 'explicit' &&
+    const profile = frozen ?? (account.source === 'legacy' ? account.config : account.source === 'explicit' &&
       isDeepStrictEqual(account.account.registration.execution, options.instance)
       ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection, local) : undefined) as LaunchConfig | undefined;
-    if (!config) return;
+    if (!profile) return;
+    const currentSession = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.sessionId;
+    const restored = typeof currentSession === 'string' ? restoredRound(tx, role.roleId, currentSession) : undefined;
+    const config = restored && restored.runtime.accountRef === profile.accountRef && restored.runtime.accountConfigVersion === profile.accountConfigVersion
+      ? { ...profile, driverVersion: restored.version.driverVersion } : profile;
     const model = !frozen && account.source === 'explicit' ? account.binding.selection.model ?? config.model : config.model;
     const input = unsent?.roleInput ?? settingsFor(tx, role, selected);
     const holder = unsent ? unsent.round : prepareRoleSession(db, tx, role, input, {
@@ -94,8 +99,12 @@ export function prepareRound(deps: {
       const versions = peer?.commandVersions as Record<string, number> | undefined;
       if (!isDeepStrictEqual(peer?.tree, reuse.tree) || (versions?.['driver.openRoundV2'] ?? 0) < 1) return;
     }
+    const selectedTree = restored && round.sessionId === currentSession && !db.prepare(`SELECT 1 FROM current_rows v JOIN current_rows r
+      ON r.domain='execution.report' AND r.id>=('[' || json_quote(v.id) || ',') AND r.id<json_array(v.id)
+      WHERE v.domain='execution.sessionVersion' AND r.value_json->>'$.fact.session.tree.launchId'=? LIMIT 1`).get(restored.session.tree.launchId)
+      ? restored.session.tree : undefined;
     const request: WakeRequest = {
-      round, ...(resume && { resume }), ...(trigger && { occurrence: trigger }), tree: unsent?.tree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+      round, ...(resume && { resume }), ...(trigger && { occurrence: trigger }), tree: unsent?.tree ?? selectedTree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
       workspace, roleInput: input, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
         intentId: unsent?.intentId ?? randomUUID(), currency: config.currency,
         estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
@@ -135,7 +144,7 @@ export function prepareRound(deps: {
     const recoveryTree = unsent?.resume && tx.readRow({ domain: 'execution.accountRecovery', id: round.attemptId })?.value.tree as OpenRound['tree'] | undefined;
     const retiringTree = previous ?? (recoveryTree && !isDeepStrictEqual(recoveryTree, intent.tree)
       ? { tree: recoveryTree, occupancyGeneration: round.occupancyGeneration } : undefined);
-    return { intent, scope, request, credentials, configuration, reuse, previous: retiringTree, systemPrompt,
+    return { intent, scope, request, credentials, configuration, reuse, boundaryTree: selectedTree, previous: retiringTree, systemPrompt,
       config: { ...config, model: bound.model }, budget };
   });
 }

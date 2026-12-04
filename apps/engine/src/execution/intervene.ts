@@ -1,3 +1,4 @@
+import { issuedSubagentStop } from './subagent-reports.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -126,6 +127,7 @@ function currentAttempt(tx: TransactionReader, round: RoundRef) {
 
 // Called in the company writer. Hand the returned batch to the original live handle only after commit.
 export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, round: RoundRef, mode: 'inRound' | 'nextRound') {
+  if (tx.readRow({ domain: 'occupancy.placement', id: round.role.roleId })?.value.sessionBoundaryId) return;
   const attempt = currentAttempt(tx, round);
   if (!attempt || !['inRound', 'waitingOwner'].includes(attempt.state) || tx.readRow(interruptRef(round.attemptId))) return;
   const target = tx.readRow(vendorRef(round.attemptId))?.value as D.VendorRoundRef | undefined;
@@ -267,11 +269,14 @@ function interventionInput(tx: TransactionReader, intent: MailIntent, session: D
 
 // The encoder looks up its authority by ID on the authenticated writer.
 export function issuedIntervention(tx: TransactionReader, id: string, round: RoundRef, link: AuthenticatedRoundLink) {
+  const stop = issuedSubagentStop(tx, id, round, link);
+  if (stop) return stop;
   const batch = tx.readRow(batchRef(id))?.value as Batch | undefined;
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
-  if (!batch && intent && currentAttempt(tx, round) && currentRoundLink(tx, round.attemptId, link)) {
+  if (!batch && intent && currentRoundLink(tx, round.attemptId, link)) {
     const permission = issuedPermission(tx, id, round, link);
     if (permission) return permission;
+    if (!currentAttempt(tx, round)) return;
     const cancel = tx.readRow(cancelSendRef(round.attemptId))?.value as D.InterruptRound | undefined;
     const session = currentProviderSession(tx, round.attemptId);
     if (session && cancel?.header.requestId === id && cancel.header.connectionGeneration === link.connectionGeneration &&

@@ -15,6 +15,7 @@ export type HostRequest = {
   tree: TreeRef;
   account: RegisteredAccount;
   compatibilityVersion: string;
+  hostBuildRoot?: string;
   executable?: string;
 };
 
@@ -40,6 +41,7 @@ export type HostAllocation = {
   execution: InstanceAddress;
   driverId: string;
   compatibilityVersion: string;
+  hostBuildRoot?: string;
   accountRef: string;
   accountVersion: number;
   configRef: string;
@@ -121,7 +123,7 @@ export class HostPool {
     const { authMode, configRef, driverId } = registration;
     const { tree, compatibilityVersion } = request;
     if (!isDeepStrictEqual(execution, registration.execution)) throw new Error('Account belongs to a different execution instance');
-    const identity = { tree, execution, driverId, compatibilityVersion, accountRef, accountVersion, configRef, authMode };
+    const identity = { tree, execution, driverId, compatibilityVersion, ...(request.hostBuildRoot && { hostBuildRoot: request.hostBuildRoot }), accountRef, accountVersion, configRef, authMode };
     return withInventoryLock(this.directory, async () => {
       const file = this.file(execution, tree.launchId);
       const { entries, supervisor } = await this.reconcile(await this.inventory());
@@ -129,6 +131,8 @@ export class HostPool {
       if (previous) {
         const { state, bootId: _boot, supervisor: _supervisor, idleTree: _idle, openRound: _round,
           hostLaunchId: _host, ...oldIdentity } = previous;
+        // An existing pre-build-cohort allocation can reattach only to its own tree.
+        if (!oldIdentity.hostBuildRoot && request.hostBuildRoot) delete (identity as Partial<typeof identity>).hostBuildRoot;
         if (!isDeepStrictEqual(identity, oldIdentity)) throw new Error('Existing host allocation differs');
         if (state !== 'queued' && !(resume && state === 'idle')) return previous;
       }
@@ -156,7 +160,7 @@ export class HostPool {
       const hostCounts = new Map<string, number>();
       for (const entry of entries) {
         if (isDeepStrictEqual(entry.execution, execution) && entry.driverId === driverId &&
-            entry.compatibilityVersion === compatibilityVersion) {
+            entry.compatibilityVersion === compatibilityVersion && entry.hostBuildRoot === request.hostBuildRoot) {
           const id = entry.hostLaunchId!;
           hostCounts.set(id, (hostCounts.get(id) ?? 0) + 1);
         }

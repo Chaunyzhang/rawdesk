@@ -33,6 +33,10 @@ export function launchMessages(deps: { local: InstanceAddress; instanceRoot: str
       }
       if (message.method === 'launch' && start.cwd !== workspace.cwd) throw new Error('CLI workspace mismatch');
       if (message.method === 'launch') {
+        if (current.pinnedProgram) {
+          if (start.command !== current.pinnedProgram.requested) throw Error('Launch does not match the measured vendor program');
+          start.command = current.pinnedProgram.path;
+        }
         current.environment = { ...start.env as NodeJS.ProcessEnv, PATH: wrapperPath };
         start.env = current.environment;
       }

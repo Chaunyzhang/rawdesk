@@ -1,6 +1,6 @@
 import { codexAccountStatus } from './account-probe.js';
 import { randomUUID } from 'node:crypto';
-import type { HostSession, TerminalFailure } from '@rawdesk/contracts/driver';
+import type { HostSession, TerminalFailure, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { AuthenticatedRoundLink, ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { AgyConnection } from '@rawdesk/driver-agy/acp';
@@ -9,12 +9,19 @@ import { CodexAppServer, initializeCodex, openCodexThread, type CodexStdio } fro
 import { fields, type Fields, type Evidence, type TurnBinding } from '@rawdesk/driver-codex/events';
 
 interface Ports {
+  generation?: number;
   resume?: { vendorSessionId: string; generation: number };
   session: HostSession; accountRef: string; cwd: string; systemPrompt: string; model?: string; url: string;
   live(frame: ExecutionFrame): { link: AuthenticatedRoundLink; execution: LiveExecution };
+  childSession?(id: string): VendorRoundRef | undefined;
+  childTarget?(sessionId: string, callId: string): VendorRoundRef | undefined;
   write(message: Fields): Promise<void>; report(report: SessionObservation, modelActivity?: boolean): void;
   milestone(step: object): Promise<void>;
 }
+export class NativeResumeRefused extends Error {
+  constructor(readonly reason: 'missingSession' | 'incompatible', readonly sourceRef: string) { super(reason); }
+}
+
 type Answer = { result: Fields; evidence: Evidence };
 
 export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
@@ -37,16 +44,26 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
     pending.set(id, rpc);
     return rpc.promise;
   };
+  const resumeRequests = new Set<number | string>();
+  function refused(id: number | string, raw: unknown, sourceRef: string) {
+    if (!p.resume || !raw || typeof raw !== 'object') return;
+    const error = raw as Fields, data = error.data as Fields | undefined;
+    const same = data && (data.sessionId === p.resume.vendorSessionId || data.threadId === p.resume.vendorSessionId);
+    const missing = same && (data.code === 'SESSION_NOT_FOUND' || data.code === 'THREAD_NOT_FOUND');
+    if (missing || error.code === -32601) pending.get(id)?.reject(new NativeResumeRefused(missing ? 'missingSession' : 'incompatible', sourceRef));
+  }
   function complete(id: unknown, message: Fields, evidence: Evidence) {
     if (typeof id !== 'number' && typeof id !== 'string') return;
     const rpc = pending.get(id);
     if (!rpc) return;
+    if (resumeRequests.delete(id)) refused(id, message.error, evidence.sourceRef);
     pending.delete(id);
     if (message.error || !message.result) rpc.reject(Error(JSON.stringify(message.error ?? 'Missing RPC result')));
     else rpc.resolve({ result: fields(message.result), evidence });
   }
   const io: CodexStdio = {
     request(method, params, id = randomUUID()) {
+      if (method === 'thread/resume') resumeRequests.add(id);
       const result = request(id);
       void p.write({ id, method, params }).catch(fail);
       if (method !== 'account/read' && method !== 'account/rateLimits/read') return result;
@@ -57,9 +74,10 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
     finishRequest(id, reply) { void p.write({ id, ...reply }).catch(fail); },
     async respond(id, result) { await p.write({ id, result }); return { state: 'possiblySent', sourceRef: String(id) }; },
   };
-  const generation = p.resume?.generation ?? 1;
+  const generation = p.generation ?? p.resume?.generation ?? 1;
   let outputSequence = 0;
-  const agy = driver === 'agy' ? new AgyConnection({ session: p.session, vendorConnectionGeneration: generation,
+  const agy = driver === 'agy' ? new AgyConnection({ session: p.session, vendorConnectionGeneration: generation, ...(p.childSession && { childSession: p.childSession }), ...(p.childTarget && { childTarget: p.childTarget }),
+    resumeRefused: refused,
     authorize(frame) { const { link, execution } = p.live(frame); return { link, live: execution }; },
     write(message) { void p.write(message).catch(fail); }, disconnect: fail }) : undefined;
   function acpObservation(event: Observation, e: Evidence) {
@@ -72,6 +90,11 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         if (event.target) {
           const content = event.update.sessionUpdate === 'agent_message_chunk' ? fields(event.update.content) : undefined;
           const text = content?.type === 'text' && typeof content.text === 'string' ? content.text : undefined;
+          if (event.sessionId !== event.target.vendorSessionId) {
+            p.report({ kind: 'driver.activity', target: event.target, header, sourceRef: event.sourceRef, activity: { kind: 'vendorEvent' },
+              body: JSON.stringify({ sessionId: event.sessionId, update: event.update }) });
+            break;
+          }
           if (text !== undefined) {
             const id = event.target.round.attemptId;
             const chunks = speech.get(id) ?? [];
@@ -162,7 +185,14 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         try { message = fields(JSON.parse(line)); } catch { continue; }
         const evidence = { ...e, sourceRef: e.sourceRef + '/' + index };
         if (message.method === undefined) complete(message.id, message, evidence);
-        else if (codex) for (const report of codex.observe(message, evidence)) p.report(report);
+        else if (codex) {
+          const params = message.params as Fields | undefined;
+          const child = typeof params?.threadId === 'string' && p.childSession?.(params.threadId);
+          if (child && ['item/completed', 'thread/tokenUsage/updated'].includes(String(message.method)))
+            p.report({ kind: 'driver.activity', target: child, header: evidence.header, sourceRef: evidence.sourceRef,
+              activity: { kind: 'vendorEvent' }, body: JSON.stringify(message) });
+          else for (const report of codex.observe(message, evidence)) p.report(report);
+        }
       }
       partial = partial.subarray(start);
     },

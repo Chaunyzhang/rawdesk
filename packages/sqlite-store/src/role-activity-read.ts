@@ -436,6 +436,6 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
   return {
     committedThrough: watermark(db), collection: row<CollectionPosition>('memory.collection', 'final')?.value,
     organizationVersion: row('organization.company', company.companyId)?.version,
-    roleIds, readRole, toolSources, controls, mailbox, canRead, canReadId, canReadSourceRef, canReadRequest, events,
+    roleIds, readRole, toolSources, controls, mailbox, messageLink, mailIsVisible, canRead, canReadId, canReadSourceRef, canReadRequest, events,
   };
 }

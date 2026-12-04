@@ -127,7 +127,10 @@ export function reportWithApprovals(db: ReportArgs[0], tx: ReportArgs[1], budget
     const match = report.kind === 'driver.terminal' ? [] : [report.vendorRequestId];
     const entries = db.prepare("SELECT id FROM current_rows WHERE domain='approvals.action' AND value_json->>'$.binding.originalAction.round.attemptId'=?" +
       (match.length ? " AND value_json->>'$.binding.request.vendorRequestId'=?" : '')).all(report.target.round.attemptId, ...match);
-    for (const entry of entries) tx.apply(refreshManagedApproval(tx, approvalIdFor(String(entry.id)), () => undefined));
+    for (const entry of entries) {
+      if (report.kind === 'driver.terminal' && nativePermission(tx, String(entry.id))?.child) continue;
+      tx.apply(refreshManagedApproval(tx, approvalIdFor(String(entry.id)), () => undefined));
+    }
   }
   return ack;
 }
@@ -174,7 +177,7 @@ export function approvalDecisionCommands(deps: {
     decisionsChanged(request.params.actionId);
     if (!('error' in receipt)) {
       committed.postMessage(receipt.commitSequence);
-      if (command.method === 'approvals.reject') setImmediate(schedule);
+      setImmediate(schedule);
     }
     return receipt;
   };

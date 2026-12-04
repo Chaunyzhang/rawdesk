@@ -25,6 +25,7 @@ export const publicGroups = [
   { operations: organization, getValidator: organizationValidator },
   { operations: { ...collaboration, ...collaborationVariants }, getValidator: collaborationValidator },
   { operations: {
+    'occupancy.stopSubagent': harness['occupancy.stopSubagent'],
     'occupancy.start': harness['occupancy.start'],
     'occupancy.close': harness['occupancy.close'],
     'occupancy.replace': harness['occupancy.replace'],

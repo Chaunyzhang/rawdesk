@@ -42,8 +42,9 @@ export interface BoundaryPorts {
   probe(version: SessionVersion, original: SessionConnection): Promise<{ compatible: boolean; sourceRef: string }>;
   observe(original: SessionConnection, target: VendorRoundRef): Promise<BoundaryObservation>;
   release(request: { handoffId: string; original: SessionConnection; target: VendorRoundRef; positions: StreamPosition[] }): Promise<Release>;
+  released?(tx: WriteTransaction, record: SessionTransfer, sourceRef: string): void;
   restore(request: ResumeSession): Promise<RestoreResult>;
-  carry(record: SessionTransfer): { target: CarryTarget; encoder?: HandoffEncoder; canReadArtifact(assignment: Assignment<'wire'>): boolean };
+  carry(record: SessionTransfer, tx: TransactionReader): undefined | { target: CarryTarget; encoder?: HandoffEncoder; canReadArtifact(assignment: Assignment<'wire'>): boolean };
 }
 
 function checkObservation(record: BoundaryIntent, status: Pick<HandoffStatus, 'target' | 'session' | 'positions'>) {
@@ -236,6 +237,7 @@ export function roundBoundaries(db: DatabaseSync, commit: Commit, ports: Boundar
       if (!released.sourceRef || !sameSessionPositions(cut.positions, released.positions)) throw new Error('Unconfirmed session release');
       return commit('execution.releaseSession', tx => {
         if (!equal(r, sessionTransfer(tx, id))) return sessionTransfer(tx, id)!;
+        ports.released?.(tx, r, released.sourceRef);
         if (released.exited) releaseExitedResources(db, tx, r.target.round.sessionId, r.original.session.tree, released.sourceRef);
         return update(r, { ...r, phase: 'released', releaseRef: released.sourceRef }, tx);
       });
@@ -259,7 +261,8 @@ export function roundBoundaries(db: DatabaseSync, commit: Commit, ports: Boundar
         const attempt = tx.readRow(attemptRef(r.target.round.attemptId))!.value as RoundAttempt<'wire'>;
         const ref = handoffInputRef(id);
         if (!tx.readRow(ref)) {
-          const profile = ports.carry(r);
+          const profile = ports.carry(r, tx);
+          if (!profile) return update(r, { ...r, reason: 'contextCapacityUnknown' }, tx);
           const material = prepareHandoffMaterial(db, tx, { ...profile, role, mode: 'carry', handoffId: id,
             selection: { scope: readExecutionScope(role.companyId, attempt.binding), workspace: r.cut!.workspace },
             sourceWatermark: r.cut!.sourceWatermark });
@@ -353,6 +356,7 @@ export function boundaryRoundVersion(db: DatabaseSync, tx: TransactionReader, ro
     if (equal(opened.target.round, round) && opened.target.vendorSessionId === connection.vendorSessionId &&
         opened.target.vendorConnectionGeneration === connection.generation && equal(opened.session, connection.session) &&
         equal(opened.runtime, connection.runtime))
-      return { handoffId: handoff.handoffId, previous: handoff.original, round, connection, sourceRef: opened.sourceRef };
+      return { handoffId: handoff.handoffId, previous: handoff.original, round, connection, sourceRef: opened.sourceRef,
+        ...(handoff.cut && { sourceWatermark: handoff.cut.sourceWatermark, positions: handoff.cut.positions }) };
   }
 }

@@ -1,3 +1,4 @@
+import { sessionEnvironment } from './capabilities.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
@@ -120,13 +121,16 @@ function proxyProcess(options: SpawnOptions, port: TreeProcessPort, callbacks: S
   };
 }
 
-export function startClaude(config: SessionConfig, sessionId: string, port: TreeProcessPort, callbacks: SessionCallbacks) {
+export function startClaude(config: SessionConfig, sessionId: string, port: TreeProcessPort, callbacks: SessionCallbacks): {
+  finished: Promise<void>; launchEvidence(): ClaudeLaunchEvidence | undefined; publishRawdeskMcp(url: string): Promise<void>;
+  send(uuid: ReturnType<typeof randomUUID>, body: string): void; stopTask?(id: string): Promise<void>;
+} {
   if (![config.executable, config.configDir, config.cwd].every(isAbsolute)) {
     throw new Error('Claude requires resolved local paths');
   }
   const { homedir, username } = userInfo();
   const env: Record<string, string> = { ...config.environment, HOME: homedir, USER: username,
-    LOGNAME: username, DISABLE_AUTOUPDATER: '1' };
+    LOGNAME: username, ...sessionEnvironment };
   if (resolve(config.configDir) === resolve(homedir, '.claude')) delete env.CLAUDE_CONFIG_DIR;
   else env.CLAUDE_CONFIG_DIR = config.configDir;
   const input = new PassThrough({ objectMode: true });
@@ -178,6 +182,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
   return {
     finished,
     launchEvidence: () => launch,
+    stopTask: (id: string) => sdk.stopTask(id),
     async publishRawdeskMcp(url: string): Promise<void> {
       await sdk.initializationResult();
       const result = await sdk.setMcpServers({ rawdesk: { type: 'http', url } });

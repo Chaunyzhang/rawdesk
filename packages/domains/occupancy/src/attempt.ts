@@ -39,7 +39,7 @@ export function assignOccupant(tx: Reader, role: RoleAddress, settings: Occupant
     if (placement?.state !== 'pendingHandoff' || placement.handoffId !== authority.handoffId) throw conflict('occupancy.placement');
   } else if (authority === 'start') {
     if (current?.sessionId || placement?.state === 'pendingHandoff') throw conflict('occupancy.placement');
-  } else if (placement) throw conflict('occupancy.placement');
+  } else if (placement && (placement.state !== 'active' || placement.handoffId || placement.sessionBoundaryId)) throw conflict('occupancy.placement');
   if ((current?.occupancyGeneration ?? 0) !== expectedGeneration) throw conflict('occupancy.generation');
   const occupant: Occupant = { ...settings, role, occupancyGeneration: expectedGeneration + 1 };
   return { rows: [change('occupancy.current', role.roleId, row?.version ?? 0, occupant)] };
@@ -60,10 +60,11 @@ export function prepareOccupant(tx: Reader, role: RoleAddress, desired: Omit<Occ
     return { sessionId, occupancyGeneration: 1, changes: assignOccupant(tx, role, { ...desired, sessionId }, 0) };
   }
   if (!current?.sessionId) return;
-  if (placement && (current.accountRef !== desired.accountRef || !isDeepStrictEqual(current.execution, desired.execution))) return;
+  const appointed = placement?.handoffId !== undefined;
+  if (appointed && (current.accountRef !== desired.accountRef || !isDeepStrictEqual(current.execution, desired.execution))) return;
   // The appointed model belongs to this placement across rounds. A role's
   // inherited settings may still contain the previous harness's model.
-  if (placement) desired = { ...desired, model: current.model };
+  if (appointed) desired = { ...desired, model: current.model };
   const { role: _role, attemptId, sessionId, occupancyGeneration, ...settings } = current;
   const { grantVersion: _grant, ruleVersion: _rules, ...oldSettings } = settings;
   const { grantVersion, ruleVersion, ...newSettings } = desired;

@@ -1,8 +1,9 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { isDeepStrictEqual as equal } from 'node:util';
+import { isDeepStrictEqual as equal, promisify } from 'node:util';
 import type { CapabilityEvidence, FormPending, HandoffStatus, HostSession, LiveResource, LiveRound, RuntimeIdentity, StreamPosition, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { ProcessIdentity, TreeRef } from '@rawdesk/contracts/tree';
 import type { BuildRef } from '@rawdesk/contracts/update';
@@ -66,6 +67,8 @@ export async function inspectSessionProgram(executable: string, version: Ports['
 type Checkpoint = {
   tree: TreeRef; vendorSessionId: string; vendorConnectionGeneration: number; contiguousThrough: number; partialLine: string;
   host?: { driverLaunchId: string }; active?: { live: LiveRound }; protocolRound?: LiveRound; forms?: FormPending[];
+  children?: Record<string, { target: VendorRoundRef; child: NonNullable<LiveResource['child']>; start: string; ended?: boolean }>;
+  childPermissions?: Record<string, { target: VendorRoundRef; toolCallId: string; child: NonNullable<LiveResource['child']> }>;
   reports: readonly unknown[]; extraReports?: readonly unknown[];
 };
 export function checkpointBoundary(checkpoint: Checkpoint, session: HostSession, target: VendorRoundRef,
@@ -79,6 +82,10 @@ export function checkpointBoundary(checkpoint: Checkpoint, session: HostSession,
     kind: 'approval', state: 'live', requestId: request.vendorRequestId, sourceRef: request.toolCallId ?? request.vendorRequestId });
   for (const form of checkpoint.forms ?? []) blockers.push({ target: form.target, kind: 'approval',
     state: 'live', requestId: form.vendorRequestId, sourceRef: form.sourceRef });
+  for (const entry of Object.values(checkpoint.children ?? {})) if (!entry.ended) blockers.push({ target: entry.target,
+    kind: 'subagent', state: 'live', child: entry.child, requestId: entry.child.taskId, sourceRef: entry.start });
+  for (const [key, entry] of Object.entries(checkpoint.childPermissions ?? {})) blockers.push({ target: entry.target,
+    kind: 'approval', state: 'live', child: entry.child, requestId: JSON.parse(key)[1], sourceRef: entry.toolCallId });
   const cursor = positions.find(p => p.stream === 'rawOutput' && p.consumer === 'driverHost');
   const draining = live || blockers.length || checkpoint.partialLine || checkpoint.reports.length || checkpoint.extraReports?.length ||
     cursor?.contiguousThrough !== checkpoint.contiguousThrough;
@@ -114,14 +121,27 @@ function matchesCut(actual: StreamPosition[], reserved: StreamPosition[]) {
 // supervisor restart or a lost RPC reply.
 export function sessionVersions(instanceRoot: string, versionRoot: string, pool: Pick<HostPool, 'read' | 'release'>,
   ports: Ports, processes = readProcessSnapshot, retire = releaseRegisteredTree) {
-  function contextFor(version: Version, runtime: RuntimeIdentity): Context {
-    return { versionRoot: join(instanceRoot, versionDirectory(version.build)), executable: version.executable,
-      environment: ports.sessionEnvironment?.(runtime, version) ?? {} };
+  async function contextFor(version: Version, runtime: RuntimeIdentity): Promise<Context> {
+    const root = join(instanceRoot, versionDirectory(version.build));
+    let environment = ports.sessionEnvironment?.(runtime, version);
+    if (!environment) {
+      const host = join(root, 'bin/driver-host.js');
+      // Retained hosts may predate the declaration. Never forward the daemon environment.
+      const response = await promisify(execFile)(process.execPath, [host, '--session-environment', runtime.driverId],
+        { env: {}, timeout: 5000 }).catch(() => undefined);
+      if (response?.stdout.trim()) {
+        const value = JSON.parse(response.stdout);
+        if (!value || Array.isArray(value) || typeof value !== 'object' ||
+            !Object.values(value).every(item => typeof item === 'string')) throw Error('Invalid driver session environment');
+        environment = value;
+      }
+    }
+    return { versionRoot: root, executable: version.executable, environment: environment ?? {} };
   }
   async function pin(version: Version, runtime: RuntimeIdentity): Promise<Context | undefined> {
-    const context = contextFor(version, runtime);
     try {
       await ports.verify(version.build);
+      const context = await contextFor(version, runtime);
       if (!isAbsolute(version.executable.path)) return;
       const executable = await inspectSessionProgram(version.executable.path, ports.version, context.environment);
       if (equal(executable, version.executable)) return context;
@@ -159,7 +179,7 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
     if (entry.agent && !gone(entry.agent)) return false;
     if (!entry.proxy) return startFailed;
     const proxy = entry.proxy;
-    return gone(proxy) && (entry.agent !== undefined || ![...live.values()].some(child =>
+    return gone(proxy) && (entry.agent !== undefined || startFailed && ![...live.values()].some(child =>
       child.parentPid === proxy.pid && child.startedAtUnixMicros >= proxy.startedAtUnixMicros));
   }
   async function probe(version: Version, original: Running) {
@@ -245,14 +265,18 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
         const allocation = await pool.read(tree.launchId);
         if (allocation && (!equal(allocation.tree, tree) || !equal(allocation.execution, original.runtime.execution) ||
             allocation.accountRef !== original.runtime.accountRef)) throw new Error('Candidate allocation differs from its claim');
+        let retired = false;
         if (relinquished && equal(relinquished.tree, tree) && allocation?.hostLaunchId === relinquished.driverLaunchId &&
             !await exited(tree, journal!.serving)) {
           // An explicit native close/refusal can leave the candidate CLI at
           // its idle prompt. Only retire the tree whose host surrendered it.
           const entry = await readLaunch(instanceRoot, tree.launchId);
-          if (entry?.proxy && equal(entry.tree, tree)) await retire(versionRoot, entry, request.target.round, true);
+          if (entry?.proxy && equal(entry.tree, tree)) {
+            await retire(versionRoot, entry, request.target.round, true);
+            retired = true;
+          }
         }
-        if (!await exited(tree, journal!.serving, startFailed && !!allocation)) return { ...address, state: 'unconfirmed' as const, reason: result.reason };
+        if (!await exited(tree, journal!.serving, (retired || startFailed) && !!allocation)) return { ...address, state: 'unconfirmed' as const, reason: result.reason };
         if (allocation && allocation.state !== 'released') await pool.release(tree);
         delete journal!.claim;
         delete journal!.serving;
@@ -261,7 +285,7 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
         return { ...address, state: 'vacant' as const, ...result };
       }
       const serving = journal.serving;
-      const context = serving ? contextFor(serving.version, original.runtime) : await pin(version, original.runtime);
+      const context = serving ? { versionRoot: join(instanceRoot, versionDirectory(serving.version.build)), executable: serving.version.executable, environment: {} } : await pin(version, original.runtime);
       if (!context) return failure({ reason: 'unavailable', sourceRef: 'program/' + tree.launchId });
       const attached = await ports.connect(context, { tree, sessionId: claim.sessionId, runtime: original.runtime,
         ...(claim.destination !== 'carry' && { vendorSessionId: original.vendorSessionId }),

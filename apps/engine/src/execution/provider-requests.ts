@@ -19,6 +19,8 @@ import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
 import type { InterruptReceipt, MessageDelivery } from '@rawdesk/contracts/intervention';
 import { interruptCommandRef, interruptRef } from '@rawdesk/occupancy/interrupt';
 import { record } from '@rawdesk/owner-inbox/item';
+import { findSubagent } from '@rawdesk/occupancy/subagents';
+import { readResource, sameResourceRound } from '@rawdesk/occupancy/live-resources';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { mailWakesRole } from '@rawdesk/sqlite-store/group-read';
@@ -99,6 +101,21 @@ function attemptKeys(attemptId: string): [string, string] {
   return [key.slice(0, -1) + ',', key];
 }
 
+function childCallback(tx: Pick<TransactionReader,'readRow'>, target: D.VendorRoundRef, id: string, entry?: RequestRow) {
+  const session = tx.readRow(sessionRef(target.round.attemptId))?.value as D.HostSession | undefined;
+  if (!entry?.child || !session || entry.closed) return;
+  const child = findSubagent(tx, session, target, entry.child);
+  if (!child || !sameResourceRound(child.target, target)) return;
+  const pending = readResource(tx, { kind: 'approval', target, requestId: id });
+  const occupied = readResource(tx, { kind: 'subagent', target, requestId: child.child.taskId, subagentId: child.subagentId });
+  if (!pending || pending.end || pending.resource.subagentId !== child.subagentId || !occupied || occupied.end) return;
+  const current = tx.readRow({ domain: 'occupancy.current', id: target.round.role.roleId })?.value;
+  if (current?.sessionId !== target.round.sessionId || current.occupancyGeneration !== target.round.occupancyGeneration ||
+      typeof current.attemptId !== 'string') return;
+  const tree = tx.readRow(intentRef(current.attemptId))?.value.tree;
+  return equal(tree, session.tree) ? current.attemptId : undefined;
+}
+
 export function closeProviderRequests(db: DatabaseSync, tx: TransactionReader, attemptId: string, nowMs: number): Change[] {
   const rows: Change[] = [];
   const requests = db.prepare(`SELECT id, value_json ->> '$.actionId' AS action, json_type(value_json,'$.form') AS form
@@ -106,6 +123,7 @@ export function closeProviderRequests(db: DatabaseSync, tx: TransactionReader, a
   for (const request of requests) {
     if (request.form) rows.push(...resolvedForm(tx, String(request.id)));
     if (typeof request.action === 'string') {
+      if (nativePermission(tx, request.action)?.child) continue;
       const id = approvalIdFor(request.action);
       if (tx.readRow(approvalRef(id))) rows.push(...(refreshManagedApproval(tx, id, () => undefined, nowMs).rows ?? []));
     }
@@ -183,12 +201,13 @@ function originalRequest(tx: WriteTransaction, link: AuthenticatedRoundLink, ses
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
   const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
   const holder = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
-  if (!entry || entry.closed || !intent || !attempt || !equal(attempt.binding.round, round) || attempt.terminalSourceId ||
-      !['inRound', 'waitingOwner'].includes(attempt.state) || holder?.attemptId !== round.attemptId ||
-      holder.sessionId !== round.sessionId || holder.occupancyGeneration !== round.occupancyGeneration ||
+  const childHolder = childCallback(tx, target, vendorRequestId, entry);
+  if (!entry || entry.closed || !intent || !attempt || !equal(attempt.binding.round, round) || (!childHolder &&
+      (attempt.terminalSourceId || !['inRound', 'waitingOwner'].includes(attempt.state) || holder?.attemptId !== round.attemptId)) ||
+      holder?.sessionId !== round.sessionId || holder.occupancyGeneration !== round.occupancyGeneration ||
       tx.readRow({ domain: 'occupancy.interrupt', id: round.attemptId }) ||
       link.local.instanceId !== tx.company.instanceId || link.local.deviceId !== tx.company.deviceId ||
-      !currentRoundLink(tx, round.attemptId, link) ||
+      !currentRoundLink(tx, childHolder ?? round.attemptId, link) ||
       !equal(link.peer, intent.execution) || !equal(session, currentProviderSession(tx, round.attemptId)) ||
       !equal(target, tx.readRow({ domain: 'execution.vendorRound', id: round.attemptId })?.value))
     throw new Error('Provider request is no longer live on this round');
@@ -323,7 +342,8 @@ export function nativePermission(tx: Pick<TransactionReader, 'company' | 'readRo
     LiveManagedAction['binding']['originalAction'];
   const attempt = tx.readRow(attemptRef(round.attemptId))!.value as RoundAttempt<'wire'>;
   const reconnect = tx.readRow(reconnectRef(round.attemptId))?.value;
-  if (attempt.terminalSourceId || reconnect?.hostLost || !['inRound', 'waitingOwner'].includes(attempt.state)) return;
+  if (reconnect?.hostLost || ((attempt.terminalSourceId || !['inRound', 'waitingOwner'].includes(attempt.state)) &&
+      !childCallback(tx, fact.target, fact.vendorRequestId, entry))) return;
   const request: D.ApprovalPending = { ...fact, header: entry.permissionHeader, kind: 'driver.approvalPending' };
   const parameters = request.input ?? {};
   const path = parameters.file_path ?? parameters.path ?? parameters.cwd;
@@ -333,15 +353,19 @@ export function nativePermission(tx: Pick<TransactionReader, 'company' | 'readRo
     request: { kind: 'vendor', vendorRequestId: fact.vendorRequestId, toolCallId: fact.toolCallId, target: fact.target },
     parameterDigest: fact.parameterDigest, expiresAtMs: Number(source.occurredAtMs) + 10_800_000,
     mailbox: { role: round.role, conversationId: String(source.conversationId), messageId: 'approval.mail/' + actionId } },
-    parameters, coverage: [] };
+    parameters, coverage: [], ...(entry.child && { childAttempt(reader: Pick<TransactionReader, 'company' | 'readRow'>) {
+      const current = reader.readRow(requestRef(round.attemptId, fact.vendorRequestId))?.value as RequestRow | undefined;
+      if (current?.actionId === actionId && !current.closed && childCallback(reader, fact.target, fact.vendorRequestId, current))
+        return reader.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+    } }) };
   return { request, action, child: entry.child };
 }
 
-export function takeNativePermissions(db: DatabaseSync, tx: WriteTransaction, round: D.RoundRef, link: AuthenticatedRoundLink) {
+export function takeNativePermissions(db: DatabaseSync, tx: WriteTransaction, round: D.RoundRef, link: AuthenticatedRoundLink, childOnly = false) {
   const frames: ExecutionFrame[] = [];
   let deadline: number | undefined;
   const session = currentProviderSession(tx, round.attemptId);
-  if (!session || !currentRoundLink(tx, round.attemptId, link) || tx.readRow(interruptRef(round.attemptId))) return { frames, deadline };
+  if (!session || (!childOnly && (!currentRoundLink(tx, round.attemptId, link) || tx.readRow(interruptRef(round.attemptId))))) return { frames, deadline };
   const pending = db.prepare(`SELECT value_json->>'$.actionId' AS action FROM current_rows
     WHERE domain='execution.providerRequest' AND id>=? AND id<? AND json_type(value_json,'$.permissionHeader') IS NOT NULL
     AND json_type(value_json,'$.closed') IS NULL AND (json_type(value_json,'$.answer') IS NULL OR value_json->>'$.answer.receipt.state'='notSent')`)
@@ -349,7 +373,8 @@ export function takeNativePermissions(db: DatabaseSync, tx: WriteTransaction, ro
   const now = Date.now();
   for (const row of pending) {
     const live = nativePermission(tx, String(row.action));
-    if (!live) continue;
+    if (!live || childOnly && (!live.child || !currentRoundLink(tx, childCallback(tx, live.request.target, live.request.vendorRequestId,
+      tx.readRow(requestRef(round.attemptId, live.request.vendorRequestId))?.value as RequestRow) ?? '', link))) continue;
     const next = takePermissionReply(tx, link, session, live.request, live.action, live.child, randomUUID(), now);
     if (next) {
       put(tx, { domain: 'execution.providerCommand', id: next.frame.header.requestId }, { authority: next.live, header: next.frame.header });
@@ -362,9 +387,10 @@ export function takeNativePermissions(db: DatabaseSync, tx: WriteTransaction, ro
 export function issuedPermission(tx: TransactionReader, id: string, round: D.RoundRef, link: AuthenticatedRoundLink) {
   const command = tx.readRow({ domain: 'execution.providerCommand', id })?.value;
   const live = command?.authority as LiveExecution | undefined;
-  if (!live || !equal(live.target.round, round) || !equal(live.session, currentProviderSession(tx, round.attemptId)) ||
-      tx.readRow(interruptRef(round.attemptId)) || !currentRoundLink(tx, round.attemptId, link)) return;
-  const request = tx.readRow(requestRef(round.attemptId, live.originalRequestId))?.value as RequestRow | undefined;
+  if (!live || !equal(live.session, currentProviderSession(tx, live.target.round.attemptId)) ||
+      tx.readRow(interruptRef(live.target.round.attemptId)) || !currentRoundLink(tx, round.attemptId, link)) return;
+  const request = tx.readRow(requestRef(live.target.round.attemptId, live.originalRequestId))?.value as RequestRow | undefined;
+  if (!equal(live.target.round, round) && childCallback(tx, live.target, live.originalRequestId, request) !== round.attemptId) return;
   if (!request?.closed && request?.answer && equal(request.answer.header, command!.header) &&
       request.answer.header.engineLaunchId === link.engineLaunchId && request.answer.header.connectionGeneration === link.connectionGeneration &&
       nativePermission(tx, request.actionId!)) return live;

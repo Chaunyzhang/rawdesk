@@ -16,11 +16,12 @@ export type RoleChatAddress = { role: RoleAddress; conversationId: string; messa
 export type ActivityRead = {
   scope: ActivityScope;
   snapshotId: string;
-  connectionGeneration: number;
+  connectionGeneration: number | (() => number);
   cursor?: string;
   afterSequence?: number;
   // Session release belongs to the session handoff owner. Process exit alone
   // is insufficient to report a safe release of a recoverable session.
+  readVersion?: (round: RoundRef) => object | undefined;
   readHandoff?: (round: RoundRef) => HandoffStatus | undefined;
 };
 
@@ -43,7 +44,7 @@ function mailChat(mail: MailboxRef): RoleChatAddress {
   return { role: mail.role, conversationId: mail.conversationId, messageId: mail.messageId };
 }
 
-function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, readHandoff: ActivityRead['readHandoff']) {
+function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readHandoff, readVersion }: ActivityRead) {
   const { role, worker, definition, occupant, attempt, vendor, account, waits, occurrences, resources,
     children, originalRequests, dispatch, processed, exit, deliveries, work } = facts;
   const round = attempt?.binding.round;
@@ -98,6 +99,7 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, readHan
     occupancyGeneration: occupant?.occupancyGeneration, sessionId: occupant?.sessionId, execution: occupant?.execution,
     vendorConnectionGeneration: vendor?.vendorConnectionGeneration, vendorRound: vendor,
     ...(round && { round, interrupt: reader.controls(role, { attemptId: round.attemptId }) }), attemptState: attempt?.state,
+    ...(round && readVersion && { version: readVersion(round) }),
     terminalSourceId: attempt?.terminalSourceId, verifiedExit: exit, paused: dispatch?.paused,
     accountState: account?.state,
     waits: waits.map(({ waitId, round, seenThrough, nextDueAtMs }) => ({ waitId, round, seenThrough, nextDueAtMs })),
@@ -166,14 +168,15 @@ function rolesAt(db: DatabaseSync, read: ActivityRead, reader: Reader) {
   return reader.roleIds().flatMap(id => {
     const facts = reader.readRole(id);
     if (!facts.definition && !facts.worker) return [];
-    return [projectRole(db, reader, facts, read.readHandoff)];
+    return [projectRole(db, reader, facts, read)];
   });
 }
 
 export function readRoleActivity(db: DatabaseSync, viewer: Viewer, read: ActivityRead): RoleActivitySnapshot {
   db.exec('BEGIN');
   try {
-    const { scope, connectionGeneration, snapshotId, cursor, afterSequence } = read;
+    const { scope, snapshotId, cursor, afterSequence } = read;
+    const connectionGeneration = typeof read.connectionGeneration === 'function' ? read.connectionGeneration() : read.connectionGeneration;
     const reader = openRoleActivityRead(db, scope, viewer);
     const { committedThrough, collection, organizationVersion } = reader;
     const boundary = eventBoundary(read, committedThrough);

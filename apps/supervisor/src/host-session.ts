@@ -29,6 +29,9 @@ export interface HostPeer extends EventEmitter {
   channel?: { unref(): void } | null | undefined;
 }
 export interface Host {
+  versionRoot?: string;
+  pinnedProgram?: { requested: string; path: string };
+  boundaryPrepared?: boolean;
   vendor?: import('./vendor-hosts.js').VendorAllocation;
   child: HostPeer; socket?: Socket; header: OpenRound['header']; seat: WorkerSeat;
   tree: OpenRound['tree']; registration: EngineEndpointRegistration; generation: number; verified: boolean;
@@ -124,7 +127,7 @@ export function hostSessions(deps: {
     if (previous && isDeepStrictEqual(previous.open.permit.binding.round, open.permit.binding.round)) {
       tools.adopt(previous, current);
     }
-    if (!previous) {
+    if (!previous || previous.boundaryPrepared) {
       const bridge = createServer(peer => {
         peer.on('error', () => peer.destroy());
         const active = hosts.get(launchId);

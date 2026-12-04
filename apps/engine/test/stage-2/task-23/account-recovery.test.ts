@@ -483,6 +483,8 @@ it('shows a pending wake as rechecking when its bound account has no verified id
   const f = fixture();
   try {
     const a = seat(f, editor, scope, repo, { verifyIdentity: false });
+    f.write(tx => tx.apply({ rows: [{ ref: { domain: 'execution.hostCommands', id: a.session.tree.launchId },
+      expectedVersion: 0, next: { version: 1, value: { tree: a.session.tree, commandVersions: { 'driver.accountIdentityAnchor': 1 } } } }] }));
     a.driverState({ state: 'available', observedAtMs: 1000, sourceRef: 'available' });
     f.finish(a.frame);
     a.mail('queued');
