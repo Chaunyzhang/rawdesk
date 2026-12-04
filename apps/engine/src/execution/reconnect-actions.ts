@@ -1,0 +1,93 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { BroadcastChannel } from 'node:worker_threads';
+import { registerSegment } from '@rawdesk/artifact-store/raw-segments';
+import type { WriterIdentity } from '@rawdesk/contracts/update';
+import type { createSessionIdentity } from '../mcp/identity.js';
+import { createSessionServer, type createSessionTools } from '../mcp/server.js';
+import { resumeCheckpoint } from '../runtime/handoff.js';
+import type { WriterAction, Commit } from '../runtime/writer-commands.js';
+import { reportWithApprovals } from './approval-commands.js';
+import { beginRoundReconnect, confirmRoundReconnect, markUnconfirmed, requireReconnectedReport } from './dispatch.js';
+import { driverHandshakeAck } from './ingest.js';
+import { ingestControlResponse, recordTreeControl } from './intervene.js';
+import { executionConfig, budgetFor } from './round-config.js';
+import type { LiveControl, roundControls } from './round-control.js';
+import type { MailIntent } from './wake.js';
+
+export function roundWriterActions(deps: {
+  db: DatabaseSync; commit: Commit; identity: WriterIdentity; root: string; liveControls: Map<string, LiveControl>;
+  controlForRound: ReturnType<typeof roundControls>; tools: ReturnType<typeof createSessionTools>;
+  sessions: ReturnType<typeof createSessionIdentity>; committed: BroadcastChannel; schedule(): void;
+}): Record<string, WriterAction> {
+  const { db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule } = deps;
+  function report(value: any, reconnect: boolean) {
+    const { report, tree, link } = value;
+    const budget = budgetFor(executionConfig(root));
+    const result = commit('execution.report', tx => {
+      if (reconnect) requireReconnectedReport(tx, value.attemptId, link, tree, report);
+      if (report.kind === 'driver.controlResponse') return ingestControlResponse(db, tx, budget, link, tree, value.attemptId, report);
+      return reportWithApprovals(db, tx, budget, link, tree, report);
+    });
+    committed.postMessage(result);
+    const round = report.target?.round;
+    if (round && report.kind === 'driver.roundOpened') liveControls.set(round.role.roleId, controlForRound(round, tree, link));
+    const controls = round && liveControls.get(round.role.roleId);
+    if (controls && controls.attemptId === round.attemptId) {
+      if (report.kind === 'driver.terminal') liveControls.delete(round.role.roleId);
+      else if (['driver.roundOpened', 'driver.cancelReady', 'driver.toolResult'].includes(report.kind)) controls.drive();
+    }
+    if (report.kind === 'driver.terminal') setImmediate(schedule);
+    return result;
+  }
+  return {
+    treeControlReceipt(value) {
+      commit('execution.treeControlReceipt', tx => recordTreeControl(tx, value));
+      return {};
+    },
+    markUnconfirmed(value) {
+      const { round, reason } = value as { round: MailIntent['round']; reason: string };
+      commit('execution.unconfirmed', tx => markUnconfirmed(tx, { attemptId: round.attemptId, reason, hostLost: true }));
+      if (liveControls.get(round.role.roleId)?.attemptId === round.attemptId) liveControls.delete(round.role.roleId);
+      setImmediate(schedule);
+      return {};
+    },
+    reconnectRounds() {
+      return { rounds: db.prepare(`SELECT send.id, send.value_json -> '$.identity.tree' AS tree
+        FROM current_rows holder JOIN current_rows send ON send.domain='execution.send'
+          AND send.id=holder.value_json->>'$.attemptId'
+        WHERE holder.domain='occupancy.current' AND holder.value_json->>'$.sessionId' IS NOT NULL
+          AND send.value_json->>'$.identity.agent.pid' IS NOT NULL`).all()
+        .map(row => ({ id: String(row.id), tree: JSON.parse(String(row.tree)) })) };
+    },
+    beginReconnect(value) {
+      return commit('execution.beginReconnect', tx => beginRoundReconnect(tx, value.attemptId, identity.engineLaunchId));
+    },
+    reconnectCheckpoint(value) {
+      const { round } = commit('execution.confirmReconnect', tx => confirmRoundReconnect(tx, value.attemptId,
+        value.link, value.identity, value.checkpoint));
+      const result = { handshake: driverHandshakeAck };
+      if (value.checkpoint.liveRound) liveControls.set(round.role.roleId,
+        controlForRound(round, value.identity.tree, value.link));
+      return result;
+    },
+    checkpoint(value) {
+      const resumed = commit('execution.reattach', tx => resumeCheckpoint(tx, identity, value.link,
+        value.challenge, value.checkpoint, value.proxy));
+      if (resumed.liveRound) {
+        const round = resumed.liveRound.target.round;
+        liveControls.set(round.role.roleId, controlForRound(round, value.proxy.tree, value.link));
+      }
+      return { ...resumed, handshake: driverHandshakeAck };
+    },
+    archive(value) {
+      return commit('execution.archive', tx => registerSegment(tx, value));
+    },
+    async mcp(value) {
+      const { request, digest, link } = value;
+      const session = sessions.authenticate(digest, link.peer);
+      return await createSessionServer(tools, sessions, link).forward(request, session);
+    },
+    report: value => report(value, false),
+    reconnectReport: value => report(value, true),
+  };
+}

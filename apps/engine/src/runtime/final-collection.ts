@@ -1,0 +1,128 @@
+import { randomUUID } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
+import { BroadcastChannel } from 'node:worker_threads';
+import { workScope } from '@rawdesk/command-runtime/assignment-commands';
+import type { AuthenticatedCaller, WriteTransaction, TransactionPort } from '@rawdesk/command-runtime/ports';
+import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
+import type { ManagedAction } from '@rawdesk/contracts/approval';
+import type { CompanyAddress, Message, RoleAddress } from '@rawdesk/contracts/base';
+import type { CollectionPosition } from '@rawdesk/contracts/original';
+import type { RoundAttempt } from '@rawdesk/contracts/round';
+import type { WriterIdentity } from '@rawdesk/contracts/update';
+import { recordDelivery, queuedDelivery, roundDeliveryRef } from '@rawdesk/conversations/delivery';
+import { collectControlEvent, indexRoundControls } from '../execution/round-activity.js';
+import { attemptRef, put } from '../execution/wake.js';
+import { consumeFinal, applyFinalCollection, type FinalChange, type FinalEntry } from '../memory/consume-final.js';
+import type { FinalReaders } from './final-reader.js';
+import { type Start, configurationBytes } from './writer-config.js';
+
+function indexMail(tx: WriteTransaction, mail: Message<'wire'>) {
+  const key = { domain: 'execution.mailCommand', id: mail.commandId };
+  const prior = tx.readRow(key)?.value.messageIds as string[] | undefined;
+  put(tx, key, { messageIds: [...prior ?? [], mail.messageId] });
+}
+
+export function startCollection({ finalReader, closeFinalReaders }: FinalReaders, options: Start, company: CompanyAddress, db: DatabaseSync, transactions: TransactionPort) {
+  const reader = finalReader(options, company.companyId);
+  const publications = new BroadcastChannel(options.launch + '/published');
+  const stopped = new AbortController();
+  let changed = new AbortController();
+  const writer: TransactionPort = { commit(command, caller, run) {
+    let sourceChanged = false;
+    let published = false;
+    const result = transactions.commit(command, caller, tx => run({ ...tx, apply(changes) {
+      tx.apply(changes);
+      if (changes.events?.length) {
+        sourceChanged = true;
+        for (const event of changes.events) collectControlEvent(db, tx, event, caller, Date.now());
+      }
+      for (const { ref, next } of changes.rows ?? []) {
+        if (ref.domain === 'runtime.build' || (ref.domain === 'approvals.result' &&
+            next.value.state === 'confirmed' && typeof next.value.resultCommit === 'string')) published = true;
+        if (ref.domain === 'occupancy.current' && next.value.sessionId) {
+          configurationBytes(tx, options, { execution: options.instance, kind: 'account', ownerId: String(next.value.accountRef),
+            version: String(next.value.accountConfigVersion) });
+        }
+        if (ref.domain === 'organization.role') {
+          configurationBytes(tx, options, { execution: options.instance, kind: 'settings', ownerId: ref.id, version: String(next.version) });
+        }
+        if ((ref.domain === 'organization.company' || ref.domain === 'organization.role') && typeof next.value.presetId === 'string') {
+          configurationBytes(tx, options, { execution: options.instance, kind: 'preset', ownerId: next.value.presetId,
+            version: String(next.value.presetVersion), ...(ref.domain === 'organization.role' && { roleKey: String(next.value.key) }) });
+        }
+        if (ref.domain === 'conversations.message') {
+          const mail = next.value as Message<'wire'>;
+          const approval = mail.causeKind === 'action' && mail.causeId && !mail.recipients.length
+            ? tx.readRow({ domain: 'approvals.action', id: mail.causeId })?.value as ManagedAction<'wire'> | undefined : undefined;
+          const original = approval?.binding.mailbox.conversationId === mail.conversationId ? approval.binding.originalAction : undefined;
+          const role = original?.round.role ?? (mail.sender.kind === 'role' ? { ...company, roleId: mail.sender.subjectId } : mail.recipients[0]);
+          const session = (caller as ReturnType<typeof sessionCaller>).session;
+          const scope = workScope(tx, mail.scope || mail.businessId ? mail : session ?? {}, mail.recipients[0] ?? role);
+          const owner = !mail.scope && scope.scope === 'business' ? { businessId: scope.businessId } : scope;
+          const attemptId = session && tx.readRow({ domain: 'occupancy.current', id: session.role.roleId })?.value.attemptId;
+          const attempt = typeof attemptId === 'string' && tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined;
+          const own = attempt && !attempt.terminalSourceId && isDeepStrictEqual(attempt.tree, session.tree) &&
+            isDeepStrictEqual(attempt.binding.round.role, role);
+          put(tx, { domain: 'execution.mailContext', id: ref.id }, { occurredAtMs: Date.now(), ...owner, role,
+            ...(original ? { round: original.round, settingsVersion: original.settingsVersion } : own && { round: attempt.binding.round, settingsVersion: attempt.binding.settingsVersion }) });
+          indexMail(tx, mail);
+          sourceChanged = true;
+        }
+        if (ref.domain === 'memory.roundSource' || ref.domain === 'approvals.action' || ref.domain === 'approvals.decision')
+          sourceChanged = true;
+        // Assignment and terminal-reply handlers also write wake markers. Each
+        // actually addressed letter must be available to the active round.
+        if (ref.domain === 'wakeups.mail' && next.value.status === 'pending' && typeof next.value.messageId === 'string') {
+          const role = next.value.recipient as RoleAddress;
+          const id = next.value.messageId;
+          if (!tx.readRow(roundDeliveryRef(id, role))) {
+            const mail = tx.readRow({ domain: 'conversations.message', id })?.value as Message | undefined;
+            if (mail?.commitSequence === tx.commitSequence) tx.apply(recordDelivery(tx, queuedDelivery(mail, role)));
+          }
+        }
+      }
+    } }));
+    if (published && !('error' in result)) publications.postMessage({ published: true });
+    if (sourceChanged && !('error' in result)) { changed.abort(); changed = new AbortController(); }
+    return result;
+  } };
+  const owner: AuthenticatedCaller = { principal: 'owner', subjectId: 'owner', sourceGeneration: 1, source: options.instance };
+  const internal = (method: string) => ({ protocolMajor: 1, commandId: randomUUID(), method, target: company, params: {} });
+  let finished: Promise<void> | undefined;
+  function start() {
+    if (finished) return;
+    const upgrade = internal('execution.indexMailCommands');
+    transactions.commit(upgrade, owner, tx => {
+      indexRoundControls(db, tx, owner);
+      const marker = { domain: 'execution.mailIndex', id: 'byCommand' };
+      if (!tx.readRow(marker)) {
+        for (const r of db.prepare("SELECT value_json FROM current_rows WHERE domain='conversations.message' ORDER BY commit_sequence,id").iterate()) {
+          indexMail(tx, JSON.parse(String(r.value_json)));
+        }
+        put(tx, marker, { indexed: true });
+      }
+      return { status: 'applied', commandId: upgrade.commandId, result: {}, commitSequence: tx.commitSequence };
+    });
+    finished = consumeFinal({
+      get sourceChanged() { return changed.signal; },
+      position: () => reader.request({ kind: 'position' }) as Promise<CollectionPosition>,
+      after: sequence => reader.request({ kind: 'changes', after: sequence }) as Promise<FinalChange[]>,
+      resolve: change => reader.request({ kind: 'resolve', change }) as Promise<FinalEntry[]>,
+      async write(batch) {
+        const cmd = internal('memory.collectFinal');
+        let position!: CollectionPosition;
+        transactions.commit(cmd, owner, tx => {
+          position = applyFinalCollection(tx, batch);
+          return { status: 'applied', commandId: cmd.commandId, result: {}, commitSequence: tx.commitSequence };
+        });
+        return position;
+      },
+    }, stopped.signal);
+    void finished.catch(error => console.error('Final collection', company.companyId, error));
+  }
+  return { writer, start, register: (writer: WriterIdentity) => publications.postMessage({ writer }), stop: () => stopped.abort(), async close() {
+    stopped.abort();
+    try { await finished; } finally { publications.close(); await closeFinalReaders(); }
+  } };
+}
