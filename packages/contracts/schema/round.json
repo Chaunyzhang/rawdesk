@@ -1,0 +1,427 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "round.json",
+  "title": "RawDesk round admission and running status",
+  "x-error": {"$ref": "base.json#/definitions/CommandError"},
+  "allOf": [
+    {"$ref": "base.json#/definitions/CommandEnvelope"},
+    {
+      "oneOf": [
+        {
+          "description": "Read the applicable money ledgers and subscription windows.",
+          "properties": {
+            "method": {"const": "budget.read"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ReadBudgetParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "budget",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/BudgetSnapshot"}
+        },
+        {
+          "description": "Read the committed execution state of the addressed role.",
+          "properties": {
+            "method": {"const": "occupancy.status"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/OccupancyStatusParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/OccupancyStatus"}
+        }
+      ]
+    }
+  ],
+  "definitions": {
+    "ToolProgressReading": {
+      "description": "Latest transient progress for this tool or task. sourceSequence is the CLI output sequence.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "toolCallId": {"type": "string"}, "taskId": {"type": "string"},
+        "sourceSequence": {"type": "integer", "minimum": 0}, "body": {"type": "string"}
+      },
+      "anyOf": [{"required": ["toolCallId"]}, {"required": ["taskId"]}],
+      "required": ["sourceSequence", "body"]
+    },
+    "ActivityDetail": {
+      "description": "Classification and correlations from this fact. Files name observed changes; vendorResult preserves the optional structured tool result as JSON.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["speech", "toolCall", "command", "toolResult", "fileChange", "subagent", "backgroundTask", "approval", "intervention", "interrupt", "message", "terminal", "vendorEvent"]},
+        "toolCallId": {"type": "string"},
+        "parentToolCallId": {"type": "string"},
+        "toolName": {"type": "string"},
+        "taskId": {"type": "string"},
+        "files": {"type": "array", "items": {"type": "string"}},
+        "vendorResult": {"type": "string"},
+        "isError": {"type": "boolean"}
+      },
+      "required": ["kind"]
+    },
+    "FrameHeader": {
+      "description": "Every frame is bound to both authenticated endpoints and the engine launch registered by the supervisor. A reply reverses the endpoints and echoes the request ID. A new handshake changes the link, never the vendor request.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocolMajor": {"type": "integer", "const": 1},
+        "sender": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "receiver": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "engineLaunchId": {"type": "string", "minLength": 1},
+        "connectionGeneration": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "requestId": {"type": "string", "minLength": 1}
+      },
+      "required": ["protocolMajor", "sender", "receiver", "engineLaunchId", "connectionGeneration", "requestId"]
+    },
+    "TreeRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "treeId": {"type": "string", "minLength": 1},
+        "launchId": {"type": "string", "minLength": 1},
+        "treeGeneration": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["treeId", "launchId", "treeGeneration"]
+    },
+    "RoundRef": {
+      "description": "Original RawDesk round attempt. The role address names the holding company. The execution endpoint is bound independently.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "occupancyGeneration": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "sessionId": {"type": "string", "minLength": 1},
+        "roundId": {"type": "string", "minLength": 1},
+        "attemptId": {"type": "string", "minLength": 1}
+      },
+      "required": ["role", "occupancyGeneration", "sessionId", "roundId", "attemptId"]
+    },
+    "RoundBinding": {
+      "description": "The writer fixes these facts for this attempt. An empty window list means the optional account brake does not apply.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "round": {"$ref": "#/definitions/RoundRef"},
+        "businessId": {"type": "string", "minLength": 1},
+        "relationVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "execution": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "accountRef": {"type": "string", "minLength": 1},
+        "accountConfigVersion": {"type": "string", "minLength": 1},
+        "accountWindowIds": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "model": {"type": "string", "minLength": 1},
+        "driverVersion": {"type": "string", "minLength": 1},
+        "settingsVersion": {"type": "string", "minLength": 1},
+        "ruleVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "grantVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": [
+        "round",
+        "relationVersion",
+        "execution",
+        "accountRef",
+        "accountConfigVersion",
+        "accountWindowIds",
+        "model",
+        "driverVersion",
+        "settingsVersion",
+        "ruleVersion",
+        "grantVersion"
+      ],
+      "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
+    },
+    "RoundPermit": {
+      "description": "Single-use credential issued with the reservation. Reattach reports the original attempt and consumption without presenting a new permit.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "permitId": {"type": "string", "minLength": 1},
+        "intentId": {"type": "string", "minLength": 1},
+        "reservationId": {"type": "string", "minLength": 1},
+        "consumptionId": {"type": "string", "minLength": 1},
+        "binding": {"$ref": "#/definitions/RoundBinding"}
+      },
+      "required": ["permitId", "intentId", "reservationId", "consumptionId", "binding"]
+    },
+    "LedgerScope": {
+      "description": "scopeId is the business, company or verified account reference. All money uses millionths of the company currency. Account credits use millionths of the official balance unit (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["business", "company", "accountWindow", "accountMoney", "accountCredits"]},
+        "scopeId": {"type": "string", "minLength": 1},
+        "currency": {"type": "string", "minLength": 1},
+        "windowId": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "scopeId"],
+      "oneOf": [
+        {
+          "properties": {"kind": {"type": "string", "enum": ["business", "company", "accountMoney", "accountCredits"]}},
+          "required": ["currency"],
+          "not": {"required": ["windowId"]}
+        },
+        {
+          "properties": {"kind": {"type": "string", "enum": ["accountWindow"]}},
+          "required": ["windowId"],
+          "not": {"required": ["currency"]}
+        }
+      ]
+    },
+    "UsageBasis": {
+      "description": "sourceRef identifies the original report or the estimation basis. Times are Unix milliseconds.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["reported", "estimated"]},
+        "sourceRef": {"type": "string", "minLength": 1},
+        "observedAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "sourceRef", "observedAtMs"],
+      "if": {
+        "properties": {"kind": {"const": "estimated"}}
+      },
+      "then": {"required": ["confidence", "reason"]}
+    },
+    "TokenUsage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "input": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "output": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "cacheRead": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "cacheCreation": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      }
+    },
+    "UsageReading": {
+      "description": "The source ID survives replay. Missing token components remain absent. Pricing and corrections refer back to this evidence.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sourceId": {"type": "string", "minLength": 1},
+        "consumptionId": {"type": "string", "minLength": 1},
+        "basis": {"$ref": "#/definitions/UsageBasis"},
+        "model": {"type": "string", "minLength": 1},
+        "tokens": {"$ref": "#/definitions/TokenUsage"},
+        "sourceSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "pricingVersion": {"type": "string", "minLength": 1},
+        "pricedModel": {"type": "string", "minLength": 1},
+        "accountWindows": {"type": "array", "items": {"$ref": "#/definitions/WindowReading"}}
+      },
+      "required": ["sourceId", "consumptionId", "basis", "model", "tokens"]
+    },
+    "WindowReading": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accountRef": {"type": "string", "minLength": 1},
+        "windowId": {"type": "string", "minLength": 1},
+        "usedBps": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "basis": {"$ref": "#/definitions/UsageBasis"}
+      },
+      "required": ["accountRef", "windowId", "usedBps", "basis"]
+    },
+    "BudgetReservation": {
+      "description": "The business and company share this monetary reservation. An applicable accountMoney ledger shares the same reservation. A company-only round has no business ledger. The reservation records the estimate made at admission. Its optional token vector, priced model and version identify the original quote. Subscription windows reserve basis points.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "permit": {"$ref": "#/definitions/RoundPermit"},
+        "state": {"type": "string", "enum": ["reserved", "settled", "released"]},
+        "currency": {"type": "string", "minLength": 1},
+        "reservedMicros": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "windows": {"type": "array", "items": {"$ref": "#/definitions/WindowReservation"}},
+        "basis": {"$ref": "#/definitions/UsageBasis"},
+        "tokens": {"$ref": "#/definitions/TokenUsage"},
+        "pricedModel": {"type": "string", "minLength": 1},
+        "pricingVersion": {"type": "string", "minLength": 1}
+      },
+      "required": ["permit", "state", "currency", "reservedMicros", "windows", "basis"]
+    },
+    "PermitUse": {
+      "description": "Record one use of the issued permit against its original binding before any vendor send.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "permitId": {"type": "string", "minLength": 1},
+        "intentId": {"type": "string", "minLength": 1},
+        "consumptionId": {"type": "string", "minLength": 1},
+        "attemptId": {"type": "string", "minLength": 1}
+      },
+      "required": ["permitId", "intentId", "consumptionId", "attemptId"]
+    },
+    "WindowReservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "windowId": {"type": "string", "minLength": 1},
+        "reservedBps": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["windowId", "reservedBps"]
+    },
+    "BudgetPosting": {
+      "description": "One posting per consumption, ledger and source. A correction is a signed delta. All applicable token-priced ledgers (business, company and accountMoney) share the original consumption ID.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "consumptionId": {"type": "string", "minLength": 1},
+        "scope": {"$ref": "#/definitions/LedgerScope"},
+        "sourceId": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "enum": ["used", "correction"]},
+        "amount": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991},
+        "basis": {"$ref": "#/definitions/UsageBasis"},
+        "pricingVersion": {"type": "string", "minLength": 1},
+        "pricedModel": {"type": "string", "minLength": 1},
+        "reading": {"$ref": "#/definitions/UsageReading"},
+        "repricing": {"$ref": "#/definitions/Repricing"}
+      },
+      "required": ["consumptionId", "scope", "sourceId", "kind", "amount", "basis"],
+      "if": {
+        "properties": {"kind": {"const": "used"}}
+      },
+      "then": {
+        "properties": {"amount": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}}
+      },
+      "dependencies": {
+        "repricing": {
+          "required": ["pricingVersion"],
+          "properties": {"kind": {"const": "correction"}, "scope": {"properties": {"kind": {"enum": ["business", "company", "accountMoney"]}}, "required": ["currency"]}}
+        }
+      }
+    },
+    "Repricing": {
+      "description": "previousNetMicros is the sum of all signed posting amounts for this consumption ID in this ledger. The signed price correction equals recalculatedMicros minus previousNetMicros. Each price version applies once to each applicable business, company or accountMoney ledger. Account credits track official balance changes and subscription windows track basis points.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "previousNetMicros": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "recalculatedMicros": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["previousNetMicros", "recalculatedMicros"]
+    },
+    "BudgetLimit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "#/definitions/LedgerScope"},
+        "limit": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "creditsEnabled": {"description": "Only on the accountCredits rule. Absent means disabled. Its limit is independent of the account money limit.", "type": "boolean", "default": false}
+      },
+      "required": ["scope", "limit"],
+      "dependencies": {"creditsEnabled": {"properties": {"scope": {"properties": {"kind": {"const": "accountCredits"}}}}}},
+      "if": {
+        "properties": {"scope": {"properties": {"kind": {"const": "accountWindow"}}}}
+      },
+      "then": {
+        "properties": {"limit": {"type": "integer", "minimum": 0, "maximum": 10000}}
+      }
+    },
+    "LedgerBalance": {
+      "description": "used includes the signed correction. reserved is still in flight. basis describes the latest usage posting and is absent until there is one.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "#/definitions/LedgerScope"},
+        "used": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "reserved": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "correction": {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991},
+        "limit": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "limitVersion": {
+          "description": "Version of this scope's budget.limit row. Starts at zero and increments only on a committed limit change. Use it for both budget.setLimit expectedVersion and the owner challenge targetVersion.",
+          "type": "integer", "minimum": 0, "maximum": 9007199254740991
+        },
+        "basis": {"$ref": "#/definitions/UsageBasis"},
+        "creditsEnabled": {"description": "Read projection of the accountCredits limit rule at limitVersion. Absent means disabled.", "type": "boolean"}
+      },
+      "required": ["scope", "used", "reserved", "correction", "limitVersion"],
+      "dependencies": {"creditsEnabled": {"properties": {"scope": {"properties": {"kind": {"const": "accountCredits"}}}}}}
+    },
+    "RoundAttempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "binding": {"$ref": "#/definitions/RoundBinding"},
+        "tree": {"$ref": "#/definitions/TreeRef"},
+        "state": {
+          "type": "string",
+          "enum": [
+            "starting",
+            "inRound",
+            "waitingOwner",
+            "waitingCondition",
+            "idle",
+            "released",
+            "paused",
+            "terminated",
+            "needsReconciliation"
+          ]
+        },
+        "inputState": {"type": "string", "enum": ["intentRecorded", "possiblySent", "vendorAccepted", "consumed"]},
+        "terminalSourceId": {"type": "string", "minLength": 1}
+      },
+      "required": ["binding", "state"]
+    },
+    "OriginalSource": {
+      "description": "The immutable original or its durable content reference, the holder and the settings actually in force.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "businessId": {"type": "string", "minLength": 1},
+        "sourceId": {"type": "string", "minLength": 1},
+        "commandId": {"type": "string", "minLength": 1},
+        "round": {"$ref": "#/definitions/RoundRef"},
+        "holder": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "causeId": {"type": "string", "minLength": 1},
+        "settingsVersion": {"type": "string", "minLength": 1},
+        "originalRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["sourceId", "commandId", "round", "holder", "causeId", "settingsVersion", "originalRef"],
+      "allOf": [{"$ref": "base.json#/definitions/OptionalScopeOwnership"}]
+    },
+    "ReadBudgetParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "businessId": {"type": "string", "minLength": 1},
+        "accountRef": {"type": "string", "minLength": 1}
+      },
+      "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
+    },
+    "BudgetSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "business": {"$ref": "#/definitions/LedgerBalance"},
+        "company": {"$ref": "#/definitions/LedgerBalance"},
+        "accountWindows": {"type": "array", "items": {"$ref": "#/definitions/LedgerBalance"}},
+        "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["company", "accountWindows", "commitSequence"]
+    },
+    "OccupancyStatusParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "OccupancyStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "occupancyGeneration": {"$ref": "#/definitions/RoundRef/properties/occupancyGeneration"},
+        "handoff": {"$ref": "driver.json#/definitions/HandoffStatus"},
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "paused": {"type": "boolean"},
+        "attempt": {"$ref": "#/definitions/RoundAttempt"},
+        "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["role", "paused", "commitSequence"]
+    }
+  }
+}

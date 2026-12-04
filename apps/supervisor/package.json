@@ -1,0 +1,19 @@
+{
+  "name": "@rawdesk/supervisor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {},
+  "main": "./target/src/main.js",
+  "dependencies": {
+    "@rawdesk/artifact-store": "workspace:*",
+    "@rawdesk/contracts": "workspace:*",
+    "@rawdesk/device-transport": "workspace:*",
+    "@rawdesk/diagnostics": "workspace:*",
+    "@rawdesk/process-platform": "workspace:*",
+    "@rawdesk/system-integrations": "workspace:*"
+  },
+  "devDependencies": {
+    "@rawdesk/sqlite-store": "workspace:*"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "@rawdesk/assignments",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./work": {
+      "types": "./target/src/work.d.ts",
+      "default": "./target/src/work.js"
+    },
+    "./todos": {
+      "types": "./target/src/todos.d.ts",
+      "default": "./target/src/todos.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

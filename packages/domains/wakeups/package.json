@@ -1,0 +1,31 @@
+{
+  "name": "@rawdesk/wakeups",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./mail": {
+      "types": "./target/src/mail.d.ts",
+      "default": "./target/src/mail.js"
+    },
+    "./conditions": {
+      "types": "./target/src/conditions.d.ts",
+      "default": "./target/src/conditions.js"
+    },
+    "./occurrences": {
+      "types": "./target/src/occurrences.d.ts",
+      "default": "./target/src/occurrences.js"
+    },
+    "./schedules": {
+      "types": "./target/src/schedules.d.ts",
+      "default": "./target/src/schedules.js"
+    },
+    "./sources": {
+      "types": "./target/src/sources.d.ts",
+      "default": "./target/src/sources.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

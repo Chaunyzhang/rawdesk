@@ -1,0 +1,443 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "approval.json",
+  "title": "RawDesk managed action, owner decision and single consumption",
+  "x-error": {"$ref": "base.json#/definitions/CommandError"},
+  "allOf": [
+    {"$ref": "base.json#/definitions/CommandEnvelope"},
+    {
+      "oneOf": [
+        {
+          "description": "Report before a tool call by omitting actionId and providing operation, target and report. The report also updates a matching pending card in your current round. With an actionId you can request a decision on the original live action. Put your own account of the work, reasons, tests and risks in report. For git.push the objectId is JSON.stringify([repository, targetBranches]) where repository is the lowercase owner/repo for GitHub (the exact absolute path for a local remote) and targetBranches is the sorted list of destination branches, including a one-element list for a single branch. A reportId means registered for a future intercept; approvalId identifies a card. Supply optional reply choices in options. A choice or free-text reply sends a correction to your role and does not approve the action.",
+          "properties": {
+            "method": {"const": "approvals.request"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ApprovalRequestInput"}
+          },
+          "x-kind": "command",
+          "x-owner": "approvals",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/ApprovalRequestResult"}
+        },
+        {
+          "description": "Read a visible decision by its original action, approval or shared inbox item.",
+          "properties": {
+            "method": {"const": "approvals.read"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ReadApprovalParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "approvals",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/ApprovalCard"}
+        },
+        {
+          "description": "Read the irreversible rule list for the trusted owner control.",
+          "properties": {
+            "method": {"const": "approvals.readRules"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/RuleListParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "approvals",
+          "x-callers": ["trustedOwner"],
+          "x-result": {"$ref": "#/definitions/RuleSet"}
+        },
+        {
+          "description": "Replace the observed irreversible rule list with a fresh owner proof.",
+          "properties": {
+            "method": {"const": "approvals.setRules"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/SetRulesParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "approvals",
+          "x-callers": ["trustedOwner"],
+          "x-result": {"$ref": "#/definitions/RuleSet"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Approve this action and its frozen target with a fresh owner proof.",
+          "properties": {
+            "method": {"const": "approvals.approve"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ApproveParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "approvals",
+          "x-callers": ["trustedOwner"],
+          "x-result": {"$ref": "#/definitions/ApprovalDecision"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Reject this action with a reason and a fresh owner proof.",
+          "properties": {
+            "method": {"const": "approvals.reject"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/RejectParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "approvals",
+          "x-callers": ["trustedOwner"],
+          "x-result": {"$ref": "#/definitions/ApprovalDecision"},
+          "required": ["expectedVersion"]
+        }
+      ]
+    }
+  ],
+  "definitions": {
+    "ObjectTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["object"]},
+        "objectId": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "objectId", "version"]
+    },
+    "MergeTarget": {
+      "description": "headSha is exact. If baseSha is present, execution requires atomic enforcement of both commits and branch protection.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["pullRequestMerge"]},
+        "pullRequest": {"$ref": "work.json#/definitions/PullRequestRef"},
+        "targetBranch": {"type": "string", "minLength": 1},
+        "headSha": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+        "baseSha": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+        "strategy": {"type": "string", "enum": ["merge", "squash", "rebase"]}
+      },
+      "required": ["kind", "pullRequest", "targetBranch", "headSha", "strategy"]
+    },
+    "ApprovalTarget": {"oneOf": [{"$ref": "#/definitions/ObjectTarget"}, {"$ref": "#/definitions/MergeTarget"}]},
+    "VendorInvocation": {
+      "description": "The original driver.approvalPending target, vendor request and tool call. The frame header requestId identifies transport reports and acknowledgements separately.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["vendor"]},
+        "target": {"$ref": "driver.json#/definitions/VendorRoundRef"},
+        "vendorRequestId": {"$ref": "driver.json#/definitions/ApprovalPending/properties/vendorRequestId"},
+        "toolCallId": {"$ref": "driver.json#/definitions/ApprovalPending/properties/toolCallId"}
+      },
+      "required": ["kind", "target", "vendorRequestId", "toolCallId"]
+    },
+    "SessionInvocation": {
+      "description": "Original authenticated session tool request. connectionId identifies the live session connection, independently of the engine launch.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["session"]},
+        "requestId": {"type": "string", "minLength": 1},
+        "connectionId": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "requestId", "connectionId"]
+    },
+    "LiveInvocation": {
+      "oneOf": [{"$ref": "#/definitions/VendorInvocation"}, {"$ref": "#/definitions/SessionInvocation"}]
+    },
+    "ActionBinding": {
+      "description": "Resolved by the receiver. The original source fixes the role, occupancy generation, session, attempt and settings. A vendor invocation must belong to that same round. All managed entry points resolve the same action.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "actionId": {"type": "string", "minLength": 1},
+        "originalAction": {"$ref": "round.json#/definitions/OriginalSource"},
+        "mailbox": {
+          "description": "The approval message written to the original role’s chat in the same transaction that creates the approval. messageId opens that message.",
+          "allOf": [{"$ref": "work.json#/definitions/MailboxRef"}]
+        },
+        "execution": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "businessId": {"type": "string", "minLength": 1},
+        "request": {"$ref": "#/definitions/LiveInvocation"},
+        "operation": {"type": "string", "minLength": 1},
+        "parameterDigest": {"$ref": "driver.json#/definitions/ApprovalPending/properties/parameterDigest"},
+        "target": {"$ref": "#/definitions/ApprovalTarget"},
+        "grantVersion": {"$ref": "round.json#/definitions/RoundBinding/properties/grantVersion"},
+        "ruleVersion": {"$ref": "round.json#/definitions/RoundBinding/properties/ruleVersion"},
+        "expiresAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": [
+        "actionId",
+        "originalAction",
+        "mailbox",
+        "execution",
+        "request",
+        "operation",
+        "parameterDigest",
+        "target",
+        "grantVersion",
+        "ruleVersion",
+        "expiresAtMs"
+      ],
+      "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
+    },
+    "CoverageObservation": {
+      "description": "One observed interception scope and the environment actually tested. An empty observation list supplies no coverage claim.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string", "enum": ["managedTool", "preToolUse", "canUseTool", "commandHook"]},
+        "scope": {"type": "string", "minLength": 1},
+        "outcome": {"type": "string", "enum": ["intercepted", "passedThrough", "unconfirmed"]},
+        "programVersion": {"type": "string", "minLength": 1},
+        "sdkVersion": {"type": "string", "minLength": 1},
+        "authMode": {"type": "string", "minLength": 1},
+        "hostVersion": {"type": "string", "minLength": 1},
+        "testedAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "evidenceRef": {"type": "string", "minLength": 1}
+      },
+      "required": [
+        "path",
+        "scope",
+        "outcome",
+        "programVersion",
+        "authMode",
+        "hostVersion",
+        "testedAtMs",
+        "evidenceRef"
+      ]
+    },
+    "ManagedAction": {
+      "description": "bindingDigest is lowercase SHA-256 of the binding encoded with the canonical JSON ordering used by the owner challenge.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "binding": {"$ref": "#/definitions/ActionBinding"},
+        "bindingDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "coverage": {"type": "array", "items": {"$ref": "#/definitions/CoverageObservation"}}
+      },
+      "required": ["binding", "bindingDigest", "coverage"]
+    },
+    "IrreversibleRule": {
+      "description": "Match the resolved operation and any specified repository, target branch and canonical parameter fields.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ruleId": {"type": "string", "minLength": 1},
+        "operation": {"type": "string", "minLength": 1},
+        "repository": {"type": "string", "minLength": 1},
+        "targetBranch": {"type": "string", "minLength": 1},
+        "parameters": {"type": "object", "additionalProperties": true}
+      },
+      "required": ["ruleId", "operation"]
+    },
+    "RuleSet": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "rules": {"type": "array", "items": {"$ref": "#/definitions/IrreversibleRule"}}
+      },
+      "required": ["version", "rules"]
+    },
+    "RuleListParams": {"type": "object", "additionalProperties": false, "properties": {}},
+    "SetRulesParams": {
+      "description": "The owner challenge names approvals.rules:<companyId> and the rule-list version read by the control. An unconfigured list has version zero.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rules": {"type": "array", "items": {"$ref": "#/definitions/IrreversibleRule"}},
+        "proof": {"$ref": "owner.json#/definitions/SignedProof"}
+      },
+      "required": ["rules", "proof"]
+    },
+    "ApprovalRequestInput": {"x-legacy": "RequestApprovalParams", "oneOf": [{"$ref": "#/definitions/RequestApprovalParams"}, {"$ref": "#/definitions/RoundReportParams"}]},
+    "ApprovalRequestResult": {"x-legacy": "Approval", "oneOf": [{"$ref": "#/definitions/Approval"}, {"$ref": "#/definitions/RegisteredReport"}]},
+    "RegisteredReport": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "reportId": {"type": "string"}, "attemptId": {"type": "string"}
+      },
+      "required": ["reportId", "attemptId"]
+    },
+    "RoundReportParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "operation": {"$ref": "#/definitions/RequestApprovalParams/properties/operation"},
+        "report": {"type": "string", "minLength": 1},
+        "options": {"$ref": "#/definitions/RequestApprovalParams/properties/options"},
+        "parameters": {"$ref": "#/definitions/RequestApprovalParams/properties/parameters"},
+        "target": {"$ref": "#/definitions/ReportTarget"}
+      },
+      "required": ["operation", "report", "target"]
+    },
+    "ReportTarget": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "kind": {"type": "string", "enum": ["object"]},
+            "objectId": {"$ref": "#/definitions/ObjectTarget/properties/objectId"},
+            "version": {"$ref": "#/definitions/ObjectTarget/properties/version"}
+          }, "required": ["kind", "objectId"]
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "kind": {"type": "string", "enum": ["pullRequestMerge"]},
+            "pullRequest": {"$ref": "work.json#/definitions/PullRequestRef"},
+            "targetBranch": {"$ref": "#/definitions/MergeTarget/properties/targetBranch"},
+            "baseSha": {"$ref": "#/definitions/MergeTarget/properties/baseSha"},
+            "headSha": {"$ref": "#/definitions/MergeTarget/properties/headSha"},
+            "strategy": {"$ref": "#/definitions/MergeTarget/properties/strategy"}
+          }, "required": ["kind", "pullRequest", "targetBranch"]
+        }
+      ]
+    },
+    "RequestApprovalParams": {
+      "description": "Ordinary caller intent. Resolve the actual request, subject, rule, grant, digest and target on the authenticated receiving side.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actionId": {"type": "string", "minLength": 1},
+        "report": {"type": "string", "description": "Your verbatim report to the owner."},
+        "options": {"type": "array", "items": {"type": "string"}, "description": "Custom reply texts for the owner to send to this agent."},
+        "operation": {"type": "string", "minLength": 1},
+        "parameters": {"type": "object", "additionalProperties": true},
+        "target": {"$ref": "#/definitions/ApprovalTarget"}
+      },
+      "required": ["actionId", "operation", "parameters", "target"]
+    },
+    "Approval": {
+      "description": "Both views resolve one owner-inbox item of kind approval with sourceId equal to actionId. Approval and rejection challenges name approvalId and the observed approval row version.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "approvalId": {"type": "string", "minLength": 1},
+        "actionId": {"type": "string", "minLength": 1},
+        "itemId": {"type": "string", "minLength": 1},
+        "state": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected", "expired", "targetChanged", "requestClosed"]
+        }
+      },
+      "required": ["approvalId", "actionId", "itemId", "state"]
+    },
+    "ApprovalDecision": {
+      "description": "decisionId references the committed single-use owner decision. Rejection retains the owner’s verbatim reason for the source mailbox.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "decisionId": {"type": "string", "minLength": 1},
+        "approvalId": {"type": "string", "minLength": 1},
+        "actionId": {"type": "string", "minLength": 1},
+        "outcome": {"type": "string", "enum": ["approved", "rejected"]},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["decisionId", "approvalId", "actionId", "outcome"],
+      "allOf": [
+        {
+          "if": {"properties": {"outcome": {"const": "rejected"}}, "required": ["outcome"]},
+          "then": {"required": ["reason"]}
+        }
+      ]
+    },
+    "ApprovalConsumption": {
+      "description": "Immutable claim on exactly one approved action, committed before external dispatch or releasing its original callback.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "consumptionId": {"type": "string", "minLength": 1},
+        "approvalId": {"type": "string", "minLength": 1},
+        "actionId": {"type": "string", "minLength": 1},
+        "decisionId": {"type": "string", "minLength": 1},
+        "commandId": {"type": "string", "minLength": 1},
+        "consumedAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "dispatchState": {"type": "string", "enum": ["possiblySent", "releasedUnconfirmed"]}
+      },
+      "required": [
+        "consumptionId",
+        "approvalId",
+        "actionId",
+        "decisionId",
+        "commandId",
+        "consumedAtMs",
+        "dispatchState"
+      ]
+    },
+    "ActionResult": {
+      "description": "A refusal before dispatch may have no consumption. Only an observed remote merge result supplies resultCommit. It may differ from the approved PR head.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actionId": {"type": "string", "minLength": 1},
+        "consumptionId": {"type": "string", "minLength": 1},
+        "state": {"type": "string", "enum": ["confirmed", "notApplied", "unknown"]},
+        "evidenceRef": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1},
+        "resultCommit": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}
+      },
+      "required": ["actionId", "state"],
+      "allOf": [
+        {
+          "if": {"properties": {"state": {"const": "confirmed"}}, "required": ["state"]},
+          "then": {"required": ["consumptionId", "evidenceRef"]}
+        },
+        {
+          "if": {"properties": {"state": {"const": "unknown"}}, "required": ["state"]},
+          "then": {"required": ["consumptionId"]}
+        },
+        {
+          "if": {"properties": {"state": {"const": "notApplied"}}, "required": ["state"]},
+          "then": {"required": ["reason"]}
+        }
+      ]
+    },
+    "ApprovalCard": {
+      "description": "Projection at the approval row version. Both UI entry points read the same action, conditions, decision and measured coverage.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "report": {"type": "string", "description": "Empty when the agent supplied no report."},
+        "options": {"type": "array", "items": {"type": "string"}},
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "latestSpeech": {"type": "string", "description": "Latest observed words from the original round when report is empty."},
+        "approval": {"$ref": "#/definitions/Approval"},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "action": {"$ref": "#/definitions/ManagedAction"},
+        "decision": {"$ref": "#/definitions/ApprovalDecision"},
+        "consumption": {"$ref": "#/definitions/ApprovalConsumption"},
+        "result": {"$ref": "#/definitions/ActionResult"},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["approval", "version", "action"]
+    },
+    "ReadApprovalParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {"type": "string", "minLength": 1},
+        "actionId": {"type": "string", "minLength": 1},
+        "approvalId": {"type": "string", "minLength": 1}
+      },
+      "oneOf": [{"required": ["approvalId"]}, {"required": ["itemId"]}, {"required": ["actionId"]}]
+    },
+    "ApproveParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "approvalId": {"type": "string", "minLength": 1},
+        "actionId": {"type": "string", "minLength": 1},
+        "bindingDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "proof": {"$ref": "owner.json#/definitions/SignedProof"}
+      },
+      "required": ["approvalId", "actionId", "bindingDigest", "proof"]
+    },
+    "RejectParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "approvalId": {"type": "string", "minLength": 1},
+        "actionId": {"type": "string", "minLength": 1},
+        "bindingDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "reason": {"type": "string", "minLength": 1},
+        "proof": {"$ref": "owner.json#/definitions/SignedProof"}
+      },
+      "required": ["approvalId", "actionId", "bindingDigest", "reason", "proof"]
+    }
+  }
+}

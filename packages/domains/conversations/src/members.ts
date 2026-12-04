@@ -1,0 +1,33 @@
+import type { CompanyAddress, Message, MessageAuthor, RoleAddress } from '@rawdesk/contracts/base';
+import type { MembershipSnapshot } from '@rawdesk/contracts/collaboration';
+
+export type ConversationMembership = Pick<MembershipSnapshot, 'members' | 'kind' | 'collector'>;
+
+export function membershipRef(conversationId: string) {
+  return { domain: 'conversations.membership', id: conversationId };
+}
+
+export function sameCompany(left: CompanyAddress, right: CompanyAddress) {
+  return left.companyId === right.companyId && left.instanceId === right.instanceId && left.deviceId === right.deviceId;
+}
+
+export function memberKey(author: MessageAuthor) {
+  return JSON.stringify([author.deviceId, author.instanceId, author.companyId, author.kind, author.subjectId]);
+}
+
+export function asMember({ deviceId, instanceId, companyId, roleId }: RoleAddress): MessageAuthor {
+  return { deviceId, instanceId, companyId, kind: 'role', subjectId: roleId };
+}
+
+export function addressedMembers(membership: ConversationMembership, sender: MessageAuthor): RoleAddress[] {
+  return membership.members.filter(member => member.kind === 'role' && memberKey(member) !== memberKey(sender))
+    .map(({ deviceId, instanceId, companyId, subjectId }) => ({ deviceId, instanceId, companyId, roleId: subjectId }));
+}
+
+// A receipt proves delivery even when an older implicit membership cannot be reconstructed.
+// In that case only a recorded mention proves that the recipient should wake.
+export function requestsWake(mail: Message<'wire'>, recipient: RoleAddress, membership?: ConversationMembership) {
+  const member = asMember(recipient);
+  return mail.mentions?.some(role => memberKey(asMember(role)) === memberKey(member)) === true ||
+    (membership !== undefined && !membership.kind && membership.members.length <= 2 && memberKey(mail.sender) !== memberKey(member));
+}

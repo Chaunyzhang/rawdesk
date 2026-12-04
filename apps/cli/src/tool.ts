@@ -1,0 +1,56 @@
+import { randomUUID } from 'node:crypto';
+import { parseArgs } from 'node:util';
+import { operations as base, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { operations as round } from '@rawdesk/contracts/round/operations';
+import { operations as owner } from '@rawdesk/contracts/owner/operations';
+import { operations as work } from '@rawdesk/contracts/work/operations';
+import { operations as intervention } from '@rawdesk/contracts/intervention/operations';
+import { operations as original } from '@rawdesk/contracts/original/operations';
+import { operations as approval } from '@rawdesk/contracts/approval/operations';
+import { localFailure } from '@rawdesk/device-transport/local';
+
+const catalog = { ...base, ...round, ...owner, ...work, ...intervention, ...original, ...approval };
+
+export type ConnectSessionCli = (instanceId: string, secret: string) => Promise<{
+  instance: InstanceAddress;
+  call(command: WireCommandEnvelope): Promise<unknown>;
+}>;
+
+function jsonObject(text: string | undefined, field: string, id: string) {
+  if (text !== undefined) {
+    try {
+      const value = JSON.parse(text);
+      if (value !== null && typeof value === 'object' && !Array.isArray(value)) return value;
+    } catch { /* Report the option name without echoing its contents. */ }
+  }
+  const { error } = localFailure('INVALID_ARGUMENT', id);
+  throw { error: { ...error, location: '/' + field } };
+}
+
+// The session transport authenticates the destination before presenting the environment token.
+export async function runToolCli(connect: ConnectSessionCli, argv = process.argv.slice(2), env = process.env) {
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
+    instance: { type: 'string' }, target: { type: 'string' }, params: { type: 'string' },
+    'command-id': { type: 'string' }, 'expected-version': { type: 'string' },
+  } });
+  const id = values['command-id'] ?? randomUUID();
+  const method = Object.entries(catalog).find(([, entry]) => entry.cli?.length === positionals.length &&
+    entry.cli.every((part, index) => part === positionals[index]))?.[0];
+  if (!method) throw localFailure('INVALID_ARGUMENT', id);
+  const secret = env.RAWDESK_SESSION_TOKEN;
+  if (!secret) throw localFailure('ACCESS_DENIED', id);
+  if (!values.instance) throw localFailure('INSTANCE_MISMATCH', id);
+  const target = jsonObject(values.target, 'target', id);
+  const params = jsonObject(values.params ?? '{}', 'params', id);
+  if (values.instance !== target.instanceId) throw localFailure('INSTANCE_MISMATCH', id);
+  const expected = values['expected-version'];
+  const client = await connect(values.instance, secret);
+  if (client.instance.instanceId !== values.instance) {
+    throw localFailure('INSTANCE_MISMATCH', id);
+  }
+  process.stderr.write(`RawDesk · ${values.instance}\n`);
+  const result = await client.call({ protocolMajor: 1, method, commandId: id, target, params,
+    ...(expected !== undefined && { expectedVersion: Number(expected) }) });
+  process.stdout.write(JSON.stringify(result) + '\n');
+  return result;
+}

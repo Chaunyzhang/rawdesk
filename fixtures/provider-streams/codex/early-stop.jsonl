@@ -1,0 +1,1 @@
+{"method":"turn/completed","params":{"threadId":"early-thread","turn":{"id":"early-turn","rootTurnId":"early-turn","items":[],"itemsView":"notLoaded","status":"interrupted","error":null,"startedAt":1796214614,"completedAt":1796214614,"durationMs":250}},"emittedAtMs":1796214614836}

@@ -1,0 +1,27 @@
+{
+  "name": "@rawdesk/conversations",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./mailbox": {
+      "types": "./target/src/mailbox.d.ts",
+      "default": "./target/src/mailbox.js"
+    },
+    "./delivery": {
+      "types": "./target/src/delivery.d.ts",
+      "default": "./target/src/delivery.js"
+    },
+    "./members": {
+      "types": "./target/src/members.d.ts",
+      "default": "./target/src/members.js"
+    },
+    "./visibility": {
+      "types": "./target/src/visibility.d.ts",
+      "default": "./target/src/visibility.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

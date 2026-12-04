@@ -1,0 +1,1742 @@
+/// Generated from packages/contracts/schema/driver.json by scripts/gen-contracts.mjs. Do not edit.
+
+use serde::{Serialize, Deserialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriverHandshake {
+    pub challenge: String,
+
+    pub header: FrameHeader,
+
+    pub kind: DriverHandshakeKind,
+
+    pub tree: TreeRef,
+}
+
+/// Every frame is bound to both authenticated endpoints and the engine launch registered by
+/// the supervisor. A reply reverses the endpoints and echoes the request ID. A new handshake
+/// changes the link, never the vendor request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameHeader {
+    pub connection_generation: i64,
+
+    pub engine_launch_id: String,
+
+    pub protocol_major: i64,
+
+    pub receiver: InstanceAddress,
+
+    pub request_id: String,
+
+    pub sender: InstanceAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum DriverHandshakeKind {
+    #[serde(rename = "driver.handshake")]
+    DriverHandshake,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeRef {
+    pub launch_id: String,
+
+    pub tree_generation: i64,
+
+    pub tree_id: String,
+}
+
+/// After re-handshake, report the persisted protocol position and any live callbacks under
+/// their original IDs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverCheckpoint {
+    pub challenge: String,
+
+    pub driver_launch_id: String,
+
+    pub header: FrameHeader,
+
+    pub kind: DriverCheckpointKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_round: Option<LiveRound>,
+
+    pub positions: Vec<StreamPosition>,
+
+    pub tree: TreeRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum DriverCheckpointKind {
+    #[serde(rename = "driver.checkpoint")]
+    DriverCheckpoint,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveRound {
+    pub consumption_id: String,
+
+    pub pending_requests: Vec<PendingVendorRequest>,
+
+    pub target: VendorRoundRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingVendorRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parameter_digest: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+
+    pub vendor_request_id: String,
+}
+
+/// The vendor connection has its own lifetime across engine re-handshakes. Keep the original
+/// vendor round ID when observed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorRoundRef {
+    pub round: RoundRef,
+
+    pub vendor_connection_generation: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor_round_id: Option<String>,
+
+    pub vendor_session_id: String,
+}
+
+/// Original RawDesk round attempt. The role address names the holding company. The execution
+/// endpoint is bound independently.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundRef {
+    pub attempt_id: String,
+
+    pub occupancy_generation: i64,
+
+    pub role: RoleAddress,
+
+    pub round_id: String,
+
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub role_id: String,
+}
+
+/// Only a durable contiguous prefix may be acknowledged. The enclosing frame fixes the tree
+/// and connection generations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamPosition {
+    pub consumer: Consumer,
+
+    pub contiguous_through: i64,
+
+    pub gaps: Vec<SequenceGap>,
+
+    pub stream: Stream,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Consumer {
+    Archive,
+
+    #[serde(rename = "driverHost")]
+    DriverHost,
+
+    Engine,
+}
+
+/// Inclusive missing sequence interval beyond the durable contiguous position.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SequenceGap {
+    pub first: i64,
+
+    pub last: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Stream {
+    #[serde(rename = "mcpRequest")]
+    McpRequest,
+
+    #[serde(rename = "rawOutput")]
+    RawOutput,
+}
+
+/// Send once on the authenticated execution connection. Only the workspace holder resolves a
+/// local directory.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenRound {
+    pub header: FrameHeader,
+
+    pub inputs: Vec<RoundInput>,
+
+    pub kind: OpenRoundKind,
+
+    pub permit: RoundPermit,
+
+    pub tree: TreeRef,
+
+    pub workspace: WorkspaceRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundInput {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_kind: Option<MessageCauseKind>,
+
+    pub conversation_id: String,
+
+    pub message_id: String,
+
+    pub recipients: Vec<RoleAddress>,
+
+    pub sender: MessageAuthor,
+
+    pub workspace: WorkspaceRef,
+}
+
+/// Meaning of causeId: a replied-to message, a related assignment, the original source being
+/// corrected, or an action referenced by approval mail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageCauseKind {
+    Action,
+
+    Assignment,
+
+    Correction,
+
+    Message,
+}
+
+/// The owner, role or system that sent the message. For a role, subjectId is its stable
+/// roleId.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAuthor {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub kind: SenderKind,
+
+    pub subject_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SenderKind {
+    Owner,
+
+    Role,
+
+    System,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRef {
+    pub owner_device_id: String,
+
+    /// POSIX path under the registered root. Use . for the root itself.
+    pub relative_path: String,
+
+    pub root_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum OpenRoundKind {
+    #[serde(rename = "driver.openRound")]
+    DriverOpenRound,
+}
+
+/// Single-use credential issued with the reservation. Reattach reports the original attempt
+/// and consumption without presenting a new permit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundPermit {
+    pub binding: RoundBinding,
+
+    pub consumption_id: String,
+
+    pub intent_id: String,
+
+    pub permit_id: String,
+
+    pub reservation_id: String,
+}
+
+/// The writer fixes these facts for this attempt. An empty window list means the optional
+/// account brake does not apply.
+///
+/// Existing business records may omit scope and companyId together. An explicit scope always
+/// identifies its company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundBinding {
+    pub account_config_version: String,
+
+    pub account_ref: String,
+
+    pub account_window_ids: Vec<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub driver_version: String,
+
+    pub execution: InstanceAddress,
+
+    pub grant_version: i64,
+
+    pub model: String,
+
+    pub relation_version: i64,
+
+    pub round: RoundRef,
+
+    pub rule_version: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    pub settings_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Business,
+
+    Company,
+}
+
+/// The driver-host verified that the original open input was never sent to the vendor. Echo
+/// the OpenRound header.requestId, permitId and attemptId so the engine can release that
+/// reservation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRoundRejected {
+    pub attempt_id: String,
+
+    pub dispatch: Dispatch,
+
+    pub error: CommandError,
+
+    pub header: FrameHeader,
+
+    pub kind: OpenRoundRejectedKind,
+
+    pub permit_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Dispatch {
+    #[serde(rename = "notSent")]
+    NotSent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandError {
+    pub code: ErrorCode,
+
+    pub correlation_id: String,
+
+    pub location: String,
+
+    pub retry: Retry,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    #[serde(rename = "ACCESS_DENIED")]
+    AccessDenied,
+
+    #[serde(rename = "ACCOUNT_LOGIN_REQUIRED")]
+    AccountLoginRequired,
+
+    #[serde(rename = "EFFECT_UNKNOWN")]
+    EffectUnknown,
+
+    #[serde(rename = "EXTERNAL_UNAVAILABLE")]
+    ExternalUnavailable,
+
+    #[serde(rename = "HOST_OFFLINE")]
+    HostOffline,
+
+    #[serde(rename = "INSTANCE_MISMATCH")]
+    InstanceMismatch,
+
+    #[serde(rename = "INVALID_ARGUMENT")]
+    InvalidArgument,
+
+    #[serde(rename = "NOT_FOUND")]
+    NotFound,
+
+    #[serde(rename = "PROTOCOL_UNSUPPORTED")]
+    ProtocolUnsupported,
+
+    #[serde(rename = "WRITE_CONFLICT")]
+    WriteConflict,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Retry {
+    #[serde(rename = "correctInput")]
+    CorrectInput,
+
+    #[serde(rename = "loginAgain")]
+    LoginAgain,
+
+    #[serde(rename = "reconcileFirst")]
+    ReconcileFirst,
+
+    #[serde(rename = "none")]
+    RetryNone,
+
+    #[serde(rename = "sameCommand")]
+    SameCommand,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum OpenRoundRejectedKind {
+    #[serde(rename = "driver.openRejected")]
+    DriverOpenRejected,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundOpened {
+    pub actual_account_config_version: String,
+
+    pub actual_account_ref: String,
+
+    pub actual_driver_version: String,
+
+    pub actual_model: String,
+
+    pub actual_settings_version: String,
+
+    pub header: FrameHeader,
+
+    pub kind: RoundOpenedKind,
+
+    pub target: VendorRoundRef,
+
+    pub tree: TreeRef,
+
+    pub workspace_identity: ResolvedWorkspace,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RoundOpenedKind {
+    #[serde(rename = "driver.roundOpened")]
+    DriverRoundOpened,
+}
+
+/// The workspace holder returns volume and file identifiers as lossless strings after
+/// resolving the reference locally.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedWorkspace {
+    pub file_id: String,
+
+    pub volume_id: String,
+
+    pub workspace: WorkspaceRef,
+}
+
+/// Acceptance acknowledges the input at the vendor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorAccepted {
+    pub evidence_ref: String,
+
+    pub header: FrameHeader,
+
+    pub kind: VendorAcceptedKind,
+
+    pub message_ids: Vec<String>,
+
+    pub target: VendorRoundRef,
+
+    pub vendor_request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum VendorAcceptedKind {
+    #[serde(rename = "driver.accepted")]
+    DriverAccepted,
+}
+
+/// Only original-round consumption evidence advances the mailbox consumption cursor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputConsumed {
+    pub evidence_ref: String,
+
+    pub header: FrameHeader,
+
+    pub kind: InputConsumedKind,
+
+    pub message_ids: Vec<String>,
+
+    pub target: VendorRoundRef,
+
+    pub vendor_request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum InputConsumedKind {
+    #[serde(rename = "driver.consumed")]
+    DriverConsumed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalPending {
+    pub header: FrameHeader,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<HashMap<String, Option<serde_json::Value>>>,
+
+    pub kind: ApprovalPendingKind,
+
+    pub parameter_digest: String,
+
+    pub source_ref: String,
+
+    pub target: VendorRoundRef,
+
+    pub tool_call_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+
+    pub vendor_request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ApprovalPendingKind {
+    #[serde(rename = "driver.approvalPending")]
+    DriverApprovalPending,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalAnswer {
+    pub decision: Decision,
+
+    pub decision_id: String,
+
+    pub header: FrameHeader,
+
+    pub kind: ApprovalAnswerKind,
+
+    pub parameter_digest: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    pub target: VendorRoundRef,
+
+    pub vendor_request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Allow,
+
+    Deny,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ApprovalAnswerKind {
+    #[serde(rename = "driver.approvalAnswer")]
+    DriverApprovalAnswer,
+}
+
+/// The driver-host reports evidence that the vendor has registered this round's input and
+/// the original round can now be interrupted. Its outcome is reported separately by
+/// RoundTerminal.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelReady {
+    pub evidence_ref: String,
+
+    pub header: FrameHeader,
+
+    pub kind: CancelReadyKind,
+
+    pub target: VendorRoundRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum CancelReadyKind {
+    #[serde(rename = "driver.cancelReady")]
+    DriverCancelReady,
+}
+
+/// After CancelReady, the engine claims the interrupt for this vendor attempt and sends its
+/// original ID through the tree control connection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InterruptRound {
+    pub header: FrameHeader,
+
+    pub kind: InterruptRoundKind,
+
+    pub target: VendorRoundRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum InterruptRoundKind {
+    #[serde(rename = "driver.interrupt")]
+    DriverInterrupt,
+}
+
+/// A CLI stdout control response has a request ID but no round ID. The company writer
+/// resolves the original send on the authenticated tree.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlResponse {
+    pub header: FrameHeader,
+
+    pub kind: ControlResponseKind,
+
+    pub source_sequence: i64,
+
+    pub subtype: Subtype,
+
+    pub vendor_connection_generation: i64,
+
+    pub vendor_request_id: String,
+
+    pub vendor_session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ControlResponseKind {
+    #[serde(rename = "driver.controlResponse")]
+    DriverControlResponse,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Subtype {
+    Error,
+
+    Success,
+}
+
+/// Vendor answer to the original pending request. It does not establish the terminal state
+/// of the round.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorReply {
+    pub header: FrameHeader,
+
+    pub kind: VendorReplyKind,
+
+    pub outcome: Outcome,
+
+    pub source_ref: String,
+
+    pub target: VendorRoundRef,
+
+    pub vendor_request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum VendorReplyKind {
+    #[serde(rename = "driver.vendorReply")]
+    DriverVendorReply,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Outcome {
+    Acknowledged,
+
+    Cancelled,
+
+    Disconnected,
+
+    Rejected,
+
+    #[serde(rename = "timedOut")]
+    TimedOut,
+}
+
+/// The registered engine advertises the report kinds and field versions it accepts in the
+/// reply to the authenticated checkpoint.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverHandshakeAck {
+    pub kind: DriverHandshakeAckKind,
+
+    pub report_versions: HashMap<String, i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum DriverHandshakeAckKind {
+    #[serde(rename = "driver.handshakeAck")]
+    DriverHandshakeAck,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolProgress {
+    pub header: FrameHeader,
+
+    pub kind: ToolProgressKind,
+
+    pub reading: ToolProgressReading,
+
+    pub target: VendorRoundRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ToolProgressKind {
+    #[serde(rename = "driver.toolProgress")]
+    DriverToolProgress,
+}
+
+/// Latest transient progress for this tool or task. sourceSequence is the CLI output
+/// sequence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolProgressReading {
+    pub body: String,
+
+    pub source_sequence: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundActivity {
+    pub activity: ActivityDetail,
+
+    pub body: String,
+
+    pub header: FrameHeader,
+
+    pub kind: RoundActivityKind,
+
+    pub source_ref: String,
+
+    pub target: VendorRoundRef,
+}
+
+/// Classification and correlations from this fact. Files name observed changes; vendorResult
+/// preserves the optional structured tool result as JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_error: Option<bool>,
+
+    pub kind: ActivityKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_tool_call_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor_result: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActivityKind {
+    Approval,
+
+    #[serde(rename = "backgroundTask")]
+    BackgroundTask,
+
+    Command,
+
+    #[serde(rename = "fileChange")]
+    FileChange,
+
+    Interrupt,
+
+    Intervention,
+
+    Message,
+
+    Speech,
+
+    Subagent,
+
+    Terminal,
+
+    #[serde(rename = "toolCall")]
+    ToolCall,
+
+    #[serde(rename = "toolResult")]
+    ToolResult,
+
+    #[serde(rename = "vendorEvent")]
+    VendorEvent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RoundActivityKind {
+    #[serde(rename = "driver.activity")]
+    DriverActivity,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<ActivityDetail>,
+
+    pub body: String,
+
+    pub header: FrameHeader,
+
+    pub kind: ToolResultKind,
+
+    pub source_ref: String,
+
+    pub target: VendorRoundRef,
+
+    pub tool_call_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ToolResultKind {
+    #[serde(rename = "driver.toolResult")]
+    DriverToolResult,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DriverUsage {
+    pub header: FrameHeader,
+
+    pub kind: DriverUsageKind,
+
+    pub reading: UsageReading,
+
+    pub target: VendorRoundRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum DriverUsageKind {
+    #[serde(rename = "driver.usage")]
+    DriverUsage,
+}
+
+/// The source ID survives replay. Missing token components remain absent. Pricing and
+/// corrections refer back to this evidence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageReading {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_windows: Option<Vec<WindowReading>>,
+
+    pub basis: UsageBasis,
+
+    pub consumption_id: String,
+
+    pub model: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priced_model: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing_version: Option<String>,
+
+    pub source_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_sequence: Option<i64>,
+
+    pub tokens: TokenUsage,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowReading {
+    pub account_ref: String,
+
+    pub basis: UsageBasis,
+
+    pub used_bps: i64,
+
+    pub window_id: String,
+}
+
+/// sourceRef identifies the original report or the estimation basis. Times are Unix
+/// milliseconds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageBasis {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<Confidence>,
+
+    pub kind: BasisKind,
+
+    pub observed_at_ms: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    pub source_ref: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Confidence {
+    High,
+
+    Low,
+
+    Medium,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BasisKind {
+    Estimated,
+
+    Reported,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_creation: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<i64>,
+}
+
+/// Observed terminal on the original vendor round; final output and measured usage are
+/// independently optional.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundTerminal {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity_version: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<TerminalFailure>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub final_text: Option<String>,
+
+    pub header: FrameHeader,
+
+    pub kind: RoundTerminalKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reading: Option<UsageReading>,
+
+    pub source_ref: String,
+
+    pub state: State,
+
+    pub target: VendorRoundRef,
+}
+
+/// Classified error on an observed failed round. Preserve the original vendor reason and its
+/// request ID when supplied. RoundTerminal.sourceRef identifies the evidence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalFailure {
+    pub code: Code,
+
+    pub evidence_level: EvidenceLevel,
+
+    pub vendor_reason: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Code {
+    #[serde(rename = "ACCOUNT_LOGIN_REQUIRED")]
+    AccountLoginRequired,
+
+    #[serde(rename = "ACCOUNT_QUOTA_EXHAUSTED")]
+    AccountQuotaExhausted,
+
+    #[serde(rename = "VENDOR_ERROR")]
+    VendorError,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceLevel {
+    Direct,
+
+    Indirect,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RoundTerminalKind {
+    #[serde(rename = "driver.terminal")]
+    DriverTerminal,
+}
+
+/// Preserve the public TS and Rust name State for RoundTerminal.state during generation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Completed,
+
+    Failed,
+
+    Interrupted,
+}
+
+/// The engine sends this after durably committing the driver report. Echo the report's
+/// header.requestId on the return connection and give the company commit sequence for that
+/// report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportAck {
+    pub commit_sequence: i64,
+
+    pub header: FrameHeader,
+
+    pub kind: ReportAckKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ReportAckKind {
+    #[serde(rename = "driver.reportAck")]
+    DriverReportAck,
+}
+
+/// The original occurrence in its execution scope. At least one of prompt and reason
+/// supplies this turn’s input.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OccurrenceInput {
+    pub kind: OccurrenceInputKind,
+
+    pub occurrence_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    pub scope: ExecutionScope,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OccurrenceInputKind {
+    Occurrence,
+}
+
+/// A workspace is selected separately. Company work omits businessId, business work
+/// identifies both owners.
+///
+/// Existing business records may omit scope and companyId together. An explicit scope always
+/// identifies its company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionScope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    pub company_id: String,
+
+    pub scope: ScopeKind,
+}
+
+/// Negotiated open for a batch that can include an occurrence. A peer with no occurrence
+/// input support retains the occurrence for a later dispatch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRoundV2 {
+    pub header: FrameHeader,
+
+    pub inputs: Vec<HarnessInput>,
+
+    pub kind: OpenRoundV2Kind,
+
+    /// Lowercase hexadecimal SHA-256 of the UTF-8 canonicalJson of {permit, tree, workspace,
+    /// inputs}. Input order is significant. Both endpoints use openRoundDigest.
+    pub parameter_digest: String,
+
+    pub permit: RoundPermit,
+
+    pub tree: TreeRef,
+
+    pub workspace: WorkspaceRef,
+}
+
+/// The original occurrence in its execution scope. At least one of prompt and reason
+/// supplies this turn’s input.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_kind: Option<MessageCauseKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipients: Option<Vec<RoleAddress>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender: Option<MessageAuthor>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<OccurrenceInputKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurrence_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ExecutionScope>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum OpenRoundV2Kind {
+    #[serde(rename = "driver.openRoundV2")]
+    DriverOpenRoundV2,
+}
+
+/// The original request, observed runtime and directory are independently addressable.
+/// Absence of a vendor round ID preserves the original RawDesk attempt.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundOpenedV2 {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actual_model: Option<String>,
+
+    pub header: FrameHeader,
+
+    pub kind: RoundOpenedV2Kind,
+
+    pub open_request_id: String,
+
+    pub runtime: RuntimeIdentity,
+
+    pub session: HostSession,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<SettingsEvidence>,
+
+    pub source_ref: String,
+
+    pub target: VendorRoundRef,
+
+    pub workspace_identity: ResolvedWorkspace,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RoundOpenedV2Kind {
+    #[serde(rename = "driver.roundOpenedV2")]
+    DriverRoundOpenedV2,
+}
+
+/// The registered driver and effective configuration select an evidence combination. Only
+/// observed running versions are populated. actualDriverVersion identifies the SDK or
+/// adapter, actualExecutableVersion the vendor program.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeIdentity {
+    pub account_config_version: String,
+
+    pub account_ref: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actual_driver_version: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actual_executable_version: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actual_host_build: Option<String>,
+
+    pub auth_mode: AuthMode,
+
+    pub configuration_digest: String,
+
+    pub driver_id: String,
+
+    pub execution: InstanceAddress,
+
+    pub platform: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthMode {
+    #[serde(rename = "apiKey")]
+    ApiKey,
+
+    Subscription,
+}
+
+/// The hosting process launch and original vendor process instance are independent of the
+/// engine connection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostSession {
+    pub driver_launch_id: String,
+
+    pub tree: TreeRef,
+
+    pub vendor_instance_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsEvidence {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_effective_round: Option<RoundRef>,
+
+    pub settings_version: String,
+
+    pub source_ref: String,
+
+    pub state: SettingsEvidenceState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsEvidenceState {
+    Effective,
+
+    Submitted,
+}
+
+/// A missing feature has no measurement. Each native child capability is reported
+/// separately, including unknowns.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessCapabilities {
+    pub features: Features,
+
+    pub runtime: RuntimeIdentity,
+
+    pub runtime_source_ref: String,
+
+    pub subagents: SubagentCapabilities,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Features {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork: Option<CapabilityEvidence>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interrupt: Option<CapabilityEvidence>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intervene: Option<CapabilityEvidence>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurrence_input: Option<CapabilityEvidence>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open: Option<CapabilityEvidence>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pre_execution_approval: Option<CapabilityEvidence>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe: Option<CapabilityEvidence>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reconcile: Option<CapabilityEvidence>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replay: Option<CapabilityEvidence>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply: Option<CapabilityEvidence>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume: Option<CapabilityEvidence>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<CapabilityEvidence>,
+}
+
+/// A conclusive claim must resolve to a matching measurement for this runtime and capability.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityEvidence {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
+
+    pub state: CapabilityEvidenceState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CapabilityEvidenceState {
+    #[serde(rename = "observedOnly")]
+    ObservedOnly,
+
+    Supported,
+
+    Unknown,
+
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentCapabilities {
+    pub independent_stop: CapabilityEvidence,
+
+    pub output: CapabilityEvidence,
+
+    pub pre_execution_approval: CapabilityEvidence,
+
+    pub start: CapabilityEvidence,
+
+    pub terminal: CapabilityEvidence,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentReport {
+    pub child: SubagentRef,
+
+    pub event: Event,
+
+    pub header: FrameHeader,
+
+    pub kind: SubagentReportKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+
+    pub session: HostSession,
+
+    pub source_ref: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_outcome: Option<StopOutcome>,
+
+    pub target: VendorRoundRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<Terminal>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<MeterReading>,
+}
+
+/// A native task ID is scoped to the vendor instance, session and its use generation. The
+/// enclosing target names the original parent round. For a nested task, parentTaskId and
+/// parentTaskGeneration identify its native parent in the same vendor instance and session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentRef {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_task_generation: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_task_id: Option<String>,
+
+    pub task_generation: i64,
+
+    pub task_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Event {
+    #[serde(rename = "approvalPending")]
+    ApprovalPending,
+
+    Output,
+
+    Start,
+
+    #[serde(rename = "stopReply")]
+    StopReply,
+
+    Terminal,
+
+    Usage,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum SubagentReportKind {
+    #[serde(rename = "driver.subagent")]
+    DriverSubagent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopOutcome {
+    Acknowledged,
+
+    Rejected,
+
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Terminal {
+    Completed,
+
+    Failed,
+
+    Stopped,
+}
+
+/// rawSourceId identifies the original measurement before normalization, meterSequence
+/// orders it on that meter. The normalized reading retains its consumption and source IDs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeterReading {
+    pub meter_sequence: i64,
+
+    pub parent_inclusion: ParentInclusion,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_source_id: Option<String>,
+
+    pub raw_source_id: String,
+
+    pub reading: UsageReading,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParentInclusion {
+    Included,
+
+    Independent,
+
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountReport {
+    pub account: AccountState,
+
+    pub header: FrameHeader,
+
+    pub kind: AccountReportKind,
+
+    pub session: HostSession,
+
+    pub target: VendorRoundRef,
+}
+
+/// Missing or stale readings keep their evidence and timestamp. A missing window is not a
+/// zero reading.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountState {
+    pub account_ref: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_at_ms: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at_ms: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
+
+    pub state: AccountStateState,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows: Option<Vec<WindowReading>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountStateState {
+    Available,
+
+    Cooldown,
+
+    Exhausted,
+
+    #[serde(rename = "loginRequired")]
+    LoginRequired,
+
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum AccountReportKind {
+    #[serde(rename = "driver.accountState")]
+    DriverAccountState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsageReport {
+    pub header: FrameHeader,
+
+    pub kind: UsageReportKind,
+
+    pub session: HostSession,
+
+    pub target: VendorRoundRef,
+
+    pub usage: MeterReading,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum UsageReportKind {
+    #[serde(rename = "driver.meterReading")]
+    DriverMeterReading,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HandoffStatus {
+    pub blockers: Vec<LiveResource>,
+
+    pub positions: Vec<StreamPosition>,
+
+    pub session: HostSession,
+
+    pub state: HandoffStatusState,
+
+    pub target: VendorRoundRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveResource {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child: Option<SubagentRef>,
+
+    pub kind: LiveResourceKind,
+
+    pub request_id: String,
+
+    pub source_ref: String,
+
+    pub state: LiveResourceState,
+
+    /// Engine-assigned ID for this generation of the native child, used with its parent target
+    /// by occupancy.stopSubagent. Omitted until assigned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_id: Option<String>,
+
+    pub target: VendorRoundRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveResourceKind {
+    Approval,
+
+    #[serde(rename = "queuedInput")]
+    QueuedInput,
+
+    Subagent,
+
+    Tool,
+
+    #[serde(rename = "unknownWrite")]
+    UnknownWrite,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveResourceState {
+    Live,
+
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HandoffStatusState {
+    Active,
+
+    Blocked,
+
+    #[serde(rename = "pendingRecovery")]
+    PendingRecovery,
+
+    Released,
+}
+
+/// Sent on the authenticated link after the engine advertises this report kind in its
+/// handshake ACK. An older peer receives its original checkpoint and mail protocol.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandCapabilities {
+    pub command_versions: HashMap<String, i64>,
+
+    pub driver_launch_id: String,
+
+    pub header: FrameHeader,
+
+    pub kind: CommandCapabilitiesKind,
+
+    pub tree: TreeRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum CommandCapabilitiesKind {
+    #[serde(rename = "driver.commandCapabilities")]
+    DriverCommandCapabilities,
+}
+
+/// An ordinary request for answers from the live vendor session. Secret fields expose their
+/// field IDs and accept only an authorized credential reference.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormPending {
+    pub fields: Vec<RequestedField>,
+
+    pub header: FrameHeader,
+
+    pub kind: FormPendingKind,
+
+    pub parameter_digest: String,
+
+    pub session: HostSession,
+
+    pub source_ref: String,
+
+    pub target: VendorRoundRef,
+
+    pub vendor_request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestedField {
+    pub field_id: String,
+
+    pub kind: RequestedFieldKind,
+
+    pub label: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<OptionElement>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestedFieldKind {
+    Choice,
+
+    Secret,
+
+    Text,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionElement {
+    pub label: String,
+
+    pub option_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum FormPendingKind {
+    #[serde(rename = "driver.formPending")]
+    DriverFormPending,
+}

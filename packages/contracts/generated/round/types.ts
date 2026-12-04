@@ -1,0 +1,486 @@
+// Generated from packages/contracts/schema/round.json by scripts/gen-contracts.mjs. Do not edit.
+
+/**
+ * Latest transient progress for this tool or task. sourceSequence is the CLI output
+ * sequence.
+ */
+export type ToolProgressReading = {
+    body:           string;
+    sourceSequence: number;
+    taskId?:        string;
+    toolCallId?:    string;
+}
+
+/**
+ * Classification and correlations from this fact. Files name observed changes; vendorResult
+ * preserves the optional structured tool result as JSON.
+ */
+export type ActivityDetail = {
+    files?:            string[];
+    isError?:          boolean;
+    kind:              ActivityDetailKind;
+    parentToolCallId?: string;
+    taskId?:           string;
+    toolCallId?:       string;
+    toolName?:         string;
+    vendorResult?:     string;
+}
+
+export type ActivityDetailKind = "speech" | "toolCall" | "command" | "toolResult" | "fileChange" | "subagent" | "backgroundTask" | "approval" | "intervention" | "interrupt" | "message" | "terminal" | "vendorEvent";
+
+/**
+ * Every frame is bound to both authenticated endpoints and the engine launch registered by
+ * the supervisor. A reply reverses the endpoints and echoes the request ID. A new handshake
+ * changes the link, never the vendor request.
+ */
+export type FrameHeader = {
+    connectionGeneration: number;
+    engineLaunchId:       string;
+    protocolMajor:        number;
+    receiver:             InstanceAddress;
+    requestId:            string;
+    sender:               InstanceAddress;
+}
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
+}
+
+/**
+ * The business and company share this monetary reservation. An applicable accountMoney
+ * ledger shares the same reservation. A company-only round has no business ledger. The
+ * reservation records the estimate made at admission. Its optional token vector, priced
+ * model and version identify the original quote. Subscription windows reserve basis points.
+ */
+export type BudgetReservation<View extends "legacy" | "wire" = "legacy"> = {
+    basis:           UsageBasis;
+    currency:        string;
+    permit:          RoundPermit<View>;
+    pricedModel?:    string;
+    pricingVersion?: string;
+    reservedMicros:  number;
+    state:           BudgetReservationState;
+    tokens?:         TokenUsage;
+    windows:         WindowReservation[];
+}
+
+/**
+ * sourceRef identifies the original report or the estimation basis. Times are Unix
+ * milliseconds.
+ */
+export type UsageBasis = {
+    confidence?:  Confidence;
+    kind:         UsageBasisKind;
+    observedAtMs: number;
+    reason?:      string;
+    sourceRef:    string;
+}
+
+export type Confidence = "low" | "medium" | "high";
+
+export type UsageBasisKind = "reported" | "estimated";
+
+/**
+ * Single-use credential issued with the reservation. Reattach reports the original attempt
+ * and consumption without presenting a new permit.
+ */
+export type RoundPermit<View extends "legacy" | "wire" = "legacy"> = {
+    binding:       RoundBinding<View>;
+    consumptionId: string;
+    intentId:      string;
+    permitId:      string;
+    reservationId: string;
+}
+
+/**
+ * The writer fixes these facts for this attempt. An empty window list means the optional
+ * account brake does not apply.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
+    accountConfigVersion: string;
+    accountRef:           string;
+    accountWindowIds:     string[];
+    businessId?:          string;
+    companyId?:           string;
+    driverVersion:        string;
+    execution:            InstanceAddress;
+    grantVersion:         number;
+    model:                string;
+    relationVersion:      number;
+    round:                RoundRef;
+    ruleVersion:          number;
+    scope?:               ScopeKind;
+    settingsVersion:      string;
+} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+
+/**
+ * Original RawDesk round attempt. The role address names the holding company. The execution
+ * endpoint is bound independently.
+ */
+export type RoundRef = {
+    attemptId:           string;
+    occupancyGeneration: number;
+    role:                RoleAddress;
+    roundId:             string;
+    sessionId:           string;
+}
+
+export type RoleAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+}
+
+export type ScopeKind = "company" | "business";
+
+export type BudgetReservationState = "reserved" | "settled" | "released";
+
+export type TokenUsage = {
+    cacheCreation?: number;
+    cacheRead?:     number;
+    input?:         number;
+    output?:        number;
+}
+
+export type WindowReservation = {
+    reservedBps: number;
+    windowId:    string;
+}
+
+/**
+ * Record one use of the issued permit against its original binding before any vendor send.
+ */
+export type PermitUse = {
+    attemptId:     string;
+    consumptionId: string;
+    intentId:      string;
+    permitId:      string;
+}
+
+/**
+ * One posting per consumption, ledger and source. A correction is a signed delta. All
+ * applicable token-priced ledgers (business, company and accountMoney) share the original
+ * consumption ID.
+ */
+export type BudgetPosting = {
+    amount:          number;
+    basis:           UsageBasis;
+    consumptionId:   string;
+    kind:            BudgetPostingKind;
+    pricedModel?:    string;
+    pricingVersion?: string;
+    reading?:        UsageReading;
+    repricing?:      Repricing;
+    scope:           LedgerScope;
+    sourceId:        string;
+}
+
+export type BudgetPostingKind = "used" | "correction";
+
+/**
+ * The source ID survives replay. Missing token components remain absent. Pricing and
+ * corrections refer back to this evidence.
+ */
+export type UsageReading = {
+    accountWindows?: WindowReading[];
+    basis:           UsageBasis;
+    consumptionId:   string;
+    model:           string;
+    pricedModel?:    string;
+    pricingVersion?: string;
+    sourceId:        string;
+    sourceSequence?: number;
+    tokens:          TokenUsage;
+}
+
+export type WindowReading = {
+    accountRef: string;
+    basis:      UsageBasis;
+    usedBps:    number;
+    windowId:   string;
+}
+
+/**
+ * previousNetMicros is the sum of all signed posting amounts for this consumption ID in
+ * this ledger. The signed price correction equals recalculatedMicros minus
+ * previousNetMicros. Each price version applies once to each applicable business, company
+ * or accountMoney ledger. Account credits track official balance changes and subscription
+ * windows track basis points.
+ */
+export type Repricing = {
+    previousNetMicros:  number;
+    recalculatedMicros: number;
+}
+
+/**
+ * scopeId is the business, company or verified account reference. All money uses millionths
+ * of the company currency. Account credits use millionths of the official balance unit
+ * (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.
+ */
+export type LedgerScope = {
+    currency?: string;
+    kind:      LedgerScopeKind;
+    scopeId:   string;
+    windowId?: string;
+}
+
+export type LedgerScopeKind = "business" | "company" | "accountWindow" | "accountMoney" | "accountCredits";
+
+export type BudgetLimit = {
+    /**
+     * Only on the accountCredits rule. Absent means disabled. Its limit is independent of the
+     * account money limit.
+     */
+    creditsEnabled?: boolean;
+    limit:           number;
+    scope:           LedgerScope;
+}
+
+/**
+ * The immutable original or its durable content reference, the holder and the settings
+ * actually in force.
+ *
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
+export type OriginalSource<View extends "legacy" | "wire" = "legacy"> = {
+    businessId?:     string;
+    causeId:         string;
+    commandId:       string;
+    companyId?:      string;
+    holder:          InstanceAddress;
+    originalRef:     string;
+    round:           RoundRef;
+    scope?:          ScopeKind;
+    settingsVersion: string;
+    sourceId:        string;
+} & (View extends "legacy" ? { scope?: "business" } : {})
+
+/**
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type ReadBudgetParams<View extends "legacy" | "wire" = "legacy"> = {
+    accountRef?: string;
+    businessId?: string;
+    companyId?:  string;
+    scope?:      ScopeKind;
+} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+
+export type BudgetSnapshot<View extends "legacy" | "wire" = "legacy"> = {
+    accountWindows: LedgerBalance[];
+    business?:      LedgerBalance;
+    commitSequence: number;
+    company:        LedgerBalance;
+} & (View extends "legacy" ? { business: LedgerBalance } : {})
+
+/**
+ * used includes the signed correction. reserved is still in flight. basis describes the
+ * latest usage posting and is absent until there is one.
+ */
+export type LedgerBalance = {
+    basis?:     UsageBasis;
+    correction: number;
+    /**
+     * Read projection of the accountCredits limit rule at limitVersion. Absent means disabled.
+     */
+    creditsEnabled?: boolean;
+    limit?:          number;
+    /**
+     * Version of this scope's budget.limit row. Starts at zero and increments only on a
+     * committed limit change. Use it for both budget.setLimit expectedVersion and the owner
+     * challenge targetVersion.
+     */
+    limitVersion: number;
+    reserved:     number;
+    scope:        LedgerScope;
+    used:         number;
+}
+
+export type OccupancyStatusParams = {
+}
+
+export type OccupancyStatus<View extends "legacy" | "wire" = "legacy"> = {
+    attempt?:             RoundAttempt<View>;
+    commitSequence:       number;
+    handoff?:             HandoffStatus;
+    occupancyGeneration?: number;
+    paused:               boolean;
+    role:                 RoleAddress;
+}
+
+export type RoundAttempt<View extends "legacy" | "wire" = "legacy"> = {
+    binding:           RoundBinding<View>;
+    inputState?:       InputState;
+    state:             RoundAttemptState;
+    terminalSourceId?: string;
+    tree?:             TreeRef;
+}
+
+export type InputState = "intentRecorded" | "possiblySent" | "vendorAccepted" | "consumed";
+
+export type RoundAttemptState = "starting" | "inRound" | "waitingOwner" | "waitingCondition" | "idle" | "released" | "paused" | "terminated" | "needsReconciliation";
+
+export type TreeRef = {
+    launchId:       string;
+    treeGeneration: number;
+    treeId:         string;
+}
+
+export type HandoffStatus = {
+    blockers:  LiveResource[];
+    positions: StreamPosition[];
+    session:   HostSession;
+    state:     HandoffState;
+    target:    VendorRoundRef;
+}
+
+export type LiveResource = {
+    child?:    SubagentRef;
+    kind:      BlockerKind;
+    requestId: string;
+    sourceRef: string;
+    state:     BlockerState;
+    /**
+     * Engine-assigned ID for this generation of the native child, used with its parent target
+     * by occupancy.stopSubagent. Omitted until assigned.
+     */
+    subagentId?: string;
+    target:      VendorRoundRef;
+}
+
+/**
+ * A native task ID is scoped to the vendor instance, session and its use generation. The
+ * enclosing target names the original parent round. For a nested task, parentTaskId and
+ * parentTaskGeneration identify its native parent in the same vendor instance and session.
+ */
+export type SubagentRef = {
+    parentTaskGeneration?: number;
+    parentTaskId?:         string;
+    taskGeneration:        number;
+    taskId:                string;
+}
+
+export type BlockerKind = "tool" | "subagent" | "approval" | "queuedInput" | "unknownWrite";
+
+export type BlockerState = "live" | "unconfirmed";
+
+/**
+ * The vendor connection has its own lifetime across engine re-handshakes. Keep the original
+ * vendor round ID when observed.
+ */
+export type VendorRoundRef = {
+    round:                      RoundClass;
+    vendorConnectionGeneration: number;
+    vendorRoundId?:             string;
+    vendorSessionId:            string;
+}
+
+/**
+ * Original RawDesk round attempt. The role address names the holding company. The execution
+ * endpoint is bound independently.
+ */
+export type RoundClass = {
+    attemptId:           string;
+    occupancyGeneration: number;
+    role:                RoleAddress;
+    roundId:             string;
+    sessionId:           string;
+}
+
+/**
+ * Only a durable contiguous prefix may be acknowledged. The enclosing frame fixes the tree
+ * and connection generations.
+ */
+export type StreamPosition = {
+    consumer:          Consumer;
+    contiguousThrough: number;
+    gaps:              SequenceGap[];
+    stream:            Stream;
+}
+
+export type Consumer = "engine" | "driverHost" | "archive";
+
+/**
+ * Inclusive missing sequence interval beyond the durable contiguous position.
+ */
+export type SequenceGap = {
+    first: number;
+    last:  number;
+}
+
+export type Stream = "rawOutput" | "mcpRequest";
+
+/**
+ * The hosting process launch and original vendor process instance are independent of the
+ * engine connection.
+ */
+export type HostSession = {
+    driverLaunchId:   string;
+    tree:             TreeClass;
+    vendorInstanceId: string;
+}
+
+export type TreeClass = {
+    launchId:       string;
+    treeGeneration: number;
+    treeId:         string;
+}
+
+export type HandoffState = "active" | "released" | "pendingRecovery" | "blocked";
+
+const tokenKinds = ['input', 'output', 'cacheRead', 'cacheCreation'] as const;
+
+function quantity(n: number): number {
+  if (!Number.isSafeInteger(n) || n < 0) throw new RangeError('Expected a non-negative safe integer budget quantity');
+  return n;
+}
+
+// A session counter epoch changes on reset. A known zero baseline can represent
+// the start of a fresh session. Drivers normalize cumulative counters to TokenUsage.
+export type ModelUsageSnapshot = {
+  sessionEpoch: string; sourceId: string; models: Readonly<Record<string, TokenUsage>>;
+};
+
+function isZeroUsage(tokens: TokenUsage): boolean {
+  const counts = Object.values(tokens);
+  return counts.length > 0 && counts.every(count => count === 0);
+}
+
+export function modelSourceId(consumptionId: string, model: string) {
+  return JSON.stringify(['budget.modelTotal', consumptionId, model]);
+}
+
+export function modelUsageDifferences(
+  consumptionId: string, previous: ModelUsageSnapshot | undefined,
+  current: ModelUsageSnapshot & { previousSourceId: string; basis: UsageBasis; sourceSequence?: number },
+): UsageReading[] | undefined {
+  if (!previous || previous.sessionEpoch !== current.sessionEpoch || previous.sourceId !== current.previousSourceId ||
+      previous.sourceId === current.sourceId) return undefined;
+  if (Object.keys(previous.models).some(model => !Object.hasOwn(current.models, model))) return undefined;
+  const readings: UsageReading[] = [];
+  let zeroReading: UsageReading | undefined;
+  for (const [model, cumulative] of Object.entries(current.models)) {
+    const before = Object.hasOwn(previous.models, model) ? previous.models[model] : undefined;
+    const tokens: TokenUsage = {};
+    for (const key of tokenKinds) {
+      const oldCount = before ? before[key] : 0;
+      const count = cumulative[key];
+      if (count === undefined && before?.[key] === undefined) continue;
+      if (oldCount === undefined || count === undefined || quantity(count) < quantity(oldCount)) return undefined;
+      tokens[key] = count - oldCount;
+    }
+    if (!Object.keys(tokens).length) return undefined;
+    const reading: UsageReading = { consumptionId, model, tokens, sourceId: modelSourceId(consumptionId, model),
+      basis: { ...current.basis, sourceRef: JSON.stringify([previous.sourceId, current.sourceId, current.basis.sourceRef]) },
+      ...(current.sourceSequence !== undefined && { sourceSequence: current.sourceSequence }) };
+    if (!isZeroUsage(tokens)) readings.push(reading);
+    else if (!zeroReading || model < zeroReading.model) zeroReading = reading;
+  }
+  if (!readings.length && zeroReading) readings.push(zeroReading);
+  return readings;
+}

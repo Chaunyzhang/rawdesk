@@ -1,0 +1,192 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
+import { userInfo } from 'node:os';
+import { PassThrough, Readable, Writable } from 'node:stream';
+import type { EventEmitter } from 'node:events';
+import { query, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+import type * as Tree from '@rawdesk/contracts/tree';
+import type { ResolvedWorkspace } from '@rawdesk/contracts/driver';
+import { claudeMaxBudgetUsd, claudePromptDigest, type ClaudeApiBudget, type ClaudeLaunchEvidence } from './capabilities.js';
+import type { PreToolUseHooks } from './pre-tool.js';
+
+export const claudeDriverVersion = '0.3.316';
+
+export interface SessionConfig {
+  executable: string;
+  configDir: string;
+  cwd: string;
+  model: string;
+  systemPrompt: string;
+  workspaceIdentity?: ResolvedWorkspace;
+  apiBudget?: ClaudeApiBudget;
+  // Already selected on the holder. Never inherit the shared host's environment.
+  environment: Record<string, string>;
+}
+
+export interface ProxyChild {
+  events: EventEmitter;
+  output: AsyncIterable<Tree.TreeOutput>;
+  readonly killed: boolean;
+  readonly exitCode: number | null;
+  kill(signal: NodeJS.Signals): boolean;
+  endInput(): Promise<void>;
+}
+
+export interface TreeLaunch {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string | undefined>;
+  signal: AbortSignal;
+}
+
+export interface TreeProcessPort {
+  tree: Tree.TreeRef;
+  // Header and peer identity come from this authenticated proxy connection.
+  header(requestId: string): Tree.FrameHeader;
+  launch(options: TreeLaunch): ProxyChild;
+  write(input: Tree.TreeInput): Promise<void>;
+  acknowledge(frame: Tree.StreamACK): Promise<void>;
+}
+
+export interface PermissionCall {
+  requestId: string;
+  toolUseId: string;
+  tool: string;
+  input: Record<string, unknown>;
+  signal: AbortSignal;
+}
+export type PermissionDecision = { behavior: 'allow' } | { behavior: 'deny'; message: string };
+
+interface SessionCallbacks {
+  hooks?: PreToolUseHooks;
+  // Persist protocol effects and the contiguous cursor before giving a record to the SDK.
+  record(frame: Tree.TreeOutput): Promise<'new' | 'replayed'>;
+  disconnected(): void;
+  answered(requestId: string): Promise<void>;
+  permission(call: PermissionCall): Promise<PermissionDecision>;
+}
+
+export async function writeSdkInput(port: Pick<TreeProcessPort, 'write' | 'header' | 'tree'>, chunk: Buffer) {
+  // Task-8 accepts newline-delimited frames up to 1 MiB, including JSON and base64.
+  // Split bytes, preserving the SDK's single write completion for the entire record.
+  const fragmentSize = 64 * 1024;
+  for (let offset = 0; offset < chunk.length; offset += fragmentSize) {
+    await port.write({ kind: 'tree.stdin', header: port.header(randomUUID()), tree: port.tree,
+      bytesBase64: chunk.subarray(offset, offset + fragmentSize).toString('base64'),
+      continued: offset + fragmentSize < chunk.length });
+  }
+}
+
+function proxyProcess(options: SpawnOptions, port: TreeProcessPort, callbacks: SessionCallbacks, closed: () => void): SpawnedProcess {
+  if (!options.cwd) throw new Error('Missing resolved Claude working directory');
+  const child = port.launch({ ...options, cwd: options.cwd });
+  child.events.once('exit', closed);
+  child.events.once('error', closed);
+  async function writeInput(chunk: Buffer) {
+    await writeSdkInput(port, chunk);
+    // ProcessTransport writes complete JSON lines. The response has now left this writer.
+    for (const line of chunk.toString('utf8').trim().split('\n')) {
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.type === 'control_response') await callbacks.answered(msg.response.request_id);
+    }
+  }
+  const stdin = new Writable({
+    write(chunk: Buffer, _encoding, done) { writeInput(chunk).then(() => done(), done); },
+    final(done) { child.endInput().then(() => done(), done); },
+  });
+  async function* readFrames() {
+    for await (const frame of child.output) {
+      const header = port.header(frame.header.requestId);
+      const status = await callbacks.record(frame);
+      await port.acknowledge({ header, tree: port.tree, kind: 'tree.ack', position: {
+        consumer: 'driverHost', stream: 'rawOutput', contiguousThrough: frame.sequence, gaps: [],
+      } });
+      if (status === 'new' && frame.stream === 'stdout') yield Buffer.from(frame.bytesBase64, 'base64');
+    }
+  }
+  async function* output() {
+    try { yield* readFrames(); }
+    finally { closed(); }
+  }
+  return {
+    stdin, stdout: Readable.from(output(), { objectMode: false }),
+    get killed() { return child.killed; }, get exitCode() { return child.exitCode; },
+    kill: signal => child.kill(signal),
+    on: child.events.on.bind(child.events), once: child.events.once.bind(child.events), off: child.events.off.bind(child.events),
+  };
+}
+
+export function startClaude(config: SessionConfig, sessionId: string, port: TreeProcessPort, callbacks: SessionCallbacks) {
+  if (![config.executable, config.configDir, config.cwd].every(isAbsolute)) {
+    throw new Error('Claude requires resolved local paths');
+  }
+  const { homedir, username } = userInfo();
+  const env: Record<string, string> = { ...config.environment, HOME: homedir, USER: username,
+    LOGNAME: username, DISABLE_AUTOUPDATER: '1' };
+  if (resolve(config.configDir) === resolve(homedir, '.claude')) delete env.CLAUDE_CONFIG_DIR;
+  else env.CLAUDE_CONFIG_DIR = config.configDir;
+  const input = new PassThrough({ objectMode: true });
+  let launch: ClaudeLaunchEvidence | undefined;
+  const maxBudgetUsd = claudeMaxBudgetUsd(config.apiBudget);
+  const sdk = query({ prompt: input, options: {
+    sessionId, cwd: config.cwd, pathToClaudeCodeExecutable: config.executable,
+    ...(callbacks.hooks && { hooks: callbacks.hooks }),
+    env,
+    // The append belongs to this query. To change it, reopen at a round
+    // boundary with the new settings and resume the original session.
+    model: config.model, systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
+    tools: { type: 'preset', preset: 'claude_code' }, mcpServers: {}, strictMcpConfig: true, settingSources: [],
+    settings: { autoMemoryEnabled: false },
+    ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
+    extraArgs: { 'system-prompt-snapshot': 'off', 'replay-user-messages': null },
+    canUseTool: (tool, args, ctx) => callbacks.permission({
+      tool, input: args, requestId: ctx.requestId, toolUseId: ctx.toolUseID, signal: ctx.signal,
+    }),
+    spawnClaudeCodeProcess: options => {
+      const cwd = options.cwd;
+      if (!cwd) throw new Error('Missing resolved Claude working directory');
+      if (config.workspaceIdentity) {
+        const stat = statSync(cwd, { bigint: true });
+        if (!stat.isDirectory() || String(stat.dev) !== config.workspaceIdentity.volumeId ||
+          String(stat.ino) !== config.workspaceIdentity.fileId) throw new Error('Claude working directory identity changed before launch');
+      }
+      // The SDK may put the full system prompt in argv. Keep only the actual
+      // setting switches from this spawn and refer to the prompt by digest.
+      const args = options.args.flatMap((arg, index) => {
+        if (['--strict-mcp-config', '--replay-user-messages'].includes(arg)) return [arg];
+        if (arg.startsWith('--setting-sources=') || arg.startsWith('--max-budget-usd=')) return [arg];
+        if (['--setting-sources', '--system-prompt-snapshot', '--max-budget-usd', '--settings'].includes(arg))
+          return [arg, options.args[index + 1] ?? ''];
+        return [];
+      });
+      const sdkManifest = new URL('./package.json', import.meta.resolve('@anthropic-ai/claude-agent-sdk'));
+      const { version } = JSON.parse(readFileSync(sdkManifest, 'utf8')) as { version: string };
+      launch = { sdkVersion: version, cwd, args, promptDigest: claudePromptDigest(config.systemPrompt) };
+      return proxyProcess(options, port, callbacks, () => {
+        callbacks.disconnected();
+        input.end();
+      });
+    },
+  } });
+  // Drive the SDK and its live control callbacks. Reports are correlated at the
+  // byte boundary above, where the proxy's exact durable sequence is still available.
+  const finished = (async () => { for await (const _message of sdk) { /* consumed on the wire */ } })();
+  return {
+    finished,
+    launchEvidence: () => launch,
+    async publishRawdeskMcp(url: string): Promise<void> {
+      await sdk.initializationResult();
+      const result = await sdk.setMcpServers({ rawdesk: { type: 'http', url } });
+      if (Object.hasOwn(result.errors, 'rawdesk') || !result.added.includes('rawdesk')) {
+        throw new Error('Claude did not add the RawDesk MCP server');
+      }
+    },
+    send(uuid: ReturnType<typeof randomUUID>, body: string) {
+      input.write({ type: 'user', uuid, session_id: sessionId, parent_tool_use_id: null,
+        message: { role: 'user', content: body } } satisfies SDKUserMessage);
+    },
+  };
+}

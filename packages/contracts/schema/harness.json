@@ -1,0 +1,474 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "harness.json",
+  "title": "RawDesk harness operations and trusted execution",
+  "x-error": {"$ref": "base.json#/definitions/CommandError"},
+  "allOf": [
+    {"$ref": "base.json#/definitions/CommandEnvelope"},
+    {
+      "oneOf": [
+        {
+          "description": "Read one interruption using the original command or the original attempt.",
+          "properties": {
+            "method": {"const": "occupancy.interruptStatus"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "intervention.json#/definitions/InterruptStatusLookup"}
+          }
+        },
+        {
+          "description": "Close a temporary worker using the existing command, or end an explicitly selected permanent placement.",
+          "properties": {
+            "method": {"const": "occupancy.close"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/CloseOccupancyParams"}
+          },
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Start the addressed role at its observed placement generation.",
+          "properties": {
+            "method": {"const": "occupancy.start"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/StartOccupancyParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/PlacementReceipt"}
+        },
+        {
+          "description": "Replace an occupant with the explicitly selected account and handoff mode.",
+          "properties": {
+            "method": {"const": "occupancy.replace"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/ReplaceOccupancyParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/PlacementReceipt"}
+        },
+        {
+          "description": "Start a clear session for the current occupant and keep the role mailbox.",
+          "properties": {
+            "method": {"const": "occupancy.reset"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/ResetOccupancyParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/PlacementReceipt"}
+        },
+        {
+          "description": "Register an official account configuration reference on its execution instance.",
+          "properties": {
+            "method": {"const": "occupancy.registerAccount"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/AccountRegistration"}
+          },
+          "x-kind": "command",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/RegisteredAccount"}
+        },
+        {
+          "description": "Conditionally bind the selected account to this role and execution scope.",
+          "properties": {
+            "method": {"const": "occupancy.bindAccount"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/BindAccountParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/AccountBinding"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Request a stop of the selected native child under its original parent round.",
+          "properties": {
+            "method": {"const": "occupancy.stopSubagent"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/StopSubagentParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/SubagentStopReceipt"}
+        },
+        {
+          "description": "Recheck an original action or explicitly abandon the attempt.",
+          "properties": {
+            "method": {"const": "actions.reconcile"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/ReconcileParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "actions",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/Reconciliation"}
+        },
+        {
+          "description": "Read the measured capabilities of the selected runtime combination.",
+          "properties": {
+            "method": {"const": "occupancy.capabilities"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/CapabilityQuery"}
+          },
+          "x-kind": "query",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "driver.json#/definitions/HarnessCapabilities"}
+        },
+        {
+          "description": "Read capacity and authenticated process tree readings on the execution instance.",
+          "properties": {
+            "method": {"const": "occupancy.capacity"},
+            "target": {"$ref": "base.json#/definitions/InstanceAddress"},
+            "params": {"$ref": "#/definitions/CapacityParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/CapacityStatus"}
+        },
+        {
+          "description": "Read the original account, pending wake and reasons blocking recovery.",
+          "properties": {
+            "method": {"const": "occupancy.recoveryStatus"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/AccountLookup"}
+          },
+          "x-kind": "query",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/RecoveryStatus"}
+        }
+      ]
+    }
+  ],
+  "definitions": {
+    "ClosePlacementParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["placement"]},
+        "occupancyGeneration": {"$ref": "round.json#/definitions/RoundRef/properties/occupancyGeneration"}
+      },
+      "required": ["kind", "occupancyGeneration"]
+    },
+    "CloseOccupancyParams": {
+      "oneOf": [{"$ref": "work.json#/definitions/CloseWorkerParams"}, {"$ref": "#/definitions/ClosePlacementParams"}]
+    },
+    "CloseOccupancyResult": {
+      "oneOf": [{"$ref": "work.json#/definitions/Worker"}, {"$ref": "#/definitions/PlacementReceipt"}]
+    },
+    "AccountRegistration": {
+      "description": "Reference to the official configuration on its device. Identity evidence may link a verified account, while aliases without evidence remain separate.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "execution": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "driverId": {"type": "string", "minLength": 1},
+        "configRef": {"type": "string", "minLength": 1},
+        "authMode": {"type": "string", "enum": ["subscription", "apiKey"]},
+        "identityEvidenceRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["execution", "driverId", "configRef", "authMode"]
+    },
+    "RegisteredAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accountRef": {"type": "string", "minLength": 1},
+        "registration": {"$ref": "#/definitions/AccountRegistration"},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["accountRef", "registration", "version"]
+    },
+    "HarnessSelection": {
+      "description": "An omitted model preserves the previous selection, null selects the official default, and a string explicitly selects a model.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accountRef": {"type": "string", "minLength": 1},
+        "driverId": {"type": "string", "minLength": 1},
+        "model": {"type": ["string", "null"], "minLength": 1}
+      },
+      "required": ["accountRef"]
+    },
+    "StartOccupancyParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "occupancyGeneration": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "selection": {"$ref": "#/definitions/HarnessSelection"},
+        "deviceId": {"type": "string", "minLength": 1}
+      },
+      "required": ["occupancyGeneration"]
+    },
+    "ReplaceOccupancyParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "occupancyGeneration": {"$ref": "round.json#/definitions/RoundRef/properties/occupancyGeneration"},
+        "selection": {"$ref": "#/definitions/HarnessSelection"},
+        "mode": {"type": "string", "enum": ["carry", "clear"]},
+        "deviceId": {"type": "string", "minLength": 1}
+      },
+      "required": ["occupancyGeneration", "selection", "mode"]
+    },
+    "ResetOccupancyParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "occupancyGeneration": {"$ref": "round.json#/definitions/RoundRef/properties/occupancyGeneration"}
+      },
+      "required": ["occupancyGeneration"]
+    },
+    "PlacementReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "occupancyGeneration": {"$ref": "round.json#/definitions/RoundRef/properties/occupancyGeneration"},
+        "state": {"type": "string", "enum": ["starting", "active", "closed", "pendingHandoff"]},
+        "sessionId": {"type": "string", "minLength": 1},
+        "handoffId": {"type": "string", "minLength": 1}
+      },
+      "required": ["role", "occupancyGeneration", "state"],
+      "allOf": [{"if": {"properties": {"state": {"const": "pendingHandoff"}}, "required": ["state"]}, "then": {"required": ["handoffId"]}}]
+    },
+    "BindAccountParams": {
+      "description": "On an occupied role the caller explicitly chooses a handoff mode.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "selection": {"$ref": "#/definitions/HarnessSelection"},
+        "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "occupancyGeneration": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "mode": {"type": "string", "enum": ["carry", "clear"]}
+      },
+      "required": ["selection", "scope", "occupancyGeneration"],
+      "allOf": [{"if": {"properties": {"occupancyGeneration": {"minimum": 1}}}, "then": {"required": ["mode"]}}]
+    },
+    "AccountBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "selection": {"$ref": "#/definitions/HarnessSelection"},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "occupancyGeneration": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "handoffId": {"type": "string", "minLength": 1}
+      },
+      "required": ["role", "scope", "selection", "version", "occupancyGeneration"]
+    },
+    "StopSubagentParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "parent": {"$ref": "driver.json#/definitions/VendorRoundRef"},
+        "subagentId": {"description": "Engine-assigned child ID as exposed by the parent's live resource.", "type": "string", "minLength": 1}
+      },
+      "required": ["parent", "subagentId"]
+    },
+    "SubagentStopReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "parent": {"$ref": "driver.json#/definitions/VendorRoundRef"},
+        "subagentId": {"description": "Engine-assigned child ID as exposed by the parent's live resource.", "type": "string", "minLength": 1},
+        "state": {"type": "string", "enum": ["requested", "stopped", "unconfirmed", "cannotStopIndependently"]},
+        "impact": {"type": "string", "enum": ["childOnly", "wholeRound", "unknown"]},
+        "sourceRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["parent", "subagentId", "state", "impact"],
+      "allOf": [
+        {"if": {"properties": {"state": {"const": "stopped"}}}, "then": {"required": ["sourceRef"]}},
+        {"if": {"properties": {"state": {"enum": ["requested", "stopped"]}}}, "then": {"properties": {"impact": {"const": "childOnly"}}}},
+        {"if": {"properties": {"state": {"const": "cannotStopIndependently"}}}, "then": {"properties": {"impact": {"enum": ["wholeRound", "unknown"]}}}}
+      ]
+    },
+    "ReconcileParams": {
+      "description": "An authenticated owner or company role can recheck or explicitly abandon the original attempt. Abandonment leaves any unknown external effect in the record.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "originalRequestId": {"type": "string", "minLength": 1},
+        "actionId": {"type": "string", "minLength": 1},
+        "disposition": {"type": "string", "enum": ["check", "abandon"]},
+        "sourceRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["round", "originalRequestId", "disposition"]
+    },
+    "Reconciliation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "originalRequestId": {"type": "string", "minLength": 1},
+        "actionId": {"type": "string", "minLength": 1},
+        "state": {"type": "string", "enum": ["pending", "confirmed", "notApplied", "unknown", "abandoned"]},
+        "sourceRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["round", "originalRequestId", "state"],
+      "allOf": [
+        {"if": {"properties": {"state": {"const": "confirmed"}}, "required": ["state"]}, "then": {"required": ["sourceRef"]}},
+        {"if": {"properties": {"state": {"const": "notApplied"}}, "required": ["state"]}, "then": {"required": ["sourceRef"]}}
+      ]
+    },
+    "AccountLookup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accountRef": {"type": "string", "minLength": 1}
+      }
+    },
+    "RecoveryStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "account": {"$ref": "driver.json#/definitions/AccountState"},
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "session": {"$ref": "driver.json#/definitions/VendorRoundRef"},
+        "state": {"type": "string", "enum": ["available", "waiting", "rechecking", "needsOfficialLogin", "unknown"]},
+        "pendingWakeId": {"type": "string", "minLength": 1},
+        "blockers": {"type": "array", "items": {"$ref": "driver.json#/definitions/LiveResource"}},
+        "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["account", "role", "state", "blockers", "commitSequence"]
+    },
+    "CapacityParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "CapacityStatus": {
+      "description": "Memory readings are in bytes when measured. Per-tree quota and unconfirmed bytes come from the authenticated identity sample.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "execution": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "activeTrees": {"type": "array", "items": {"$ref": "tree.json#/definitions/TreeIdentityReport"}},
+        "sampledAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "availableBytes": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "reservedBytes": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "queuedLaunchIds": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      },
+      "required": ["execution", "activeTrees", "queuedLaunchIds"]
+    },
+    "CapabilityQuery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accountRef": {"type": "string", "minLength": 1}
+      }
+    },
+    "SubmitInputIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["submit"]},
+        "inputs": {"type": "array", "items": {"$ref": "driver.json#/definitions/HarnessInput"}, "minItems": 1}
+      },
+      "required": ["kind", "inputs"]
+    },
+    "InterveneIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["intervene"]},
+        "inputs": {"type": "array", "items": {"$ref": "driver.json#/definitions/RoundInput"}, "minItems": 1}
+      },
+      "required": ["kind", "inputs"]
+    },
+    "InterruptIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["interrupt"]}
+      },
+      "required": ["kind"]
+    },
+    "StopChildIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["stopSubagent"]},
+        "child": {"$ref": "driver.json#/definitions/SubagentRef"}
+      },
+      "required": ["kind", "child"]
+    },
+    "FormField": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "fieldId": {"type": "string", "minLength": 1},
+        "text": {"type": "string"},
+        "optionId": {"type": "string", "minLength": 1},
+        "credentialRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["fieldId"],
+      "oneOf": [{"required": ["text"]}, {"required": ["optionId"]}, {"required": ["credentialRef"]}]
+    },
+    "FormReplyIntent": {
+      "description": "Ordinary form fields and selected options retain their original IDs. A secret answer travels only as an authorized credential reference.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["formReply"]},
+        "answers": {"type": "array", "items": {"$ref": "#/definitions/FormField"}}
+      },
+      "required": ["kind", "answers"]
+    },
+    "PermissionReplyIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["permissionReply"]},
+        "toolCallId": {"$ref": "driver.json#/definitions/ApprovalPending/properties/toolCallId"},
+        "actionId": {"type": "string", "minLength": 1},
+        "basis": {"type": "string", "enum": ["ownerDecision", "notListed", "expired", "cancelled", "invalid"]},
+        "decisionId": {"type": "string", "minLength": 1},
+        "decision": {"type": "string", "enum": ["allow", "deny"]},
+        "child": {"$ref": "driver.json#/definitions/SubagentRef"}
+      },
+      "required": ["kind", "toolCallId", "actionId", "basis", "decision"],
+      "allOf": [
+        {"if": {"properties": {"basis": {"const": "ownerDecision"}}}, "then": {"required": ["decisionId"]}, "else": {"not": {"required": ["decisionId"]}}},
+        {"if": {"properties": {"basis": {"const": "notListed"}}}, "then": {"properties": {"decision": {"const": "allow"}}}},
+        {"if": {"properties": {"basis": {"enum": ["expired", "cancelled", "invalid"]}}}, "then": {"properties": {"decision": {"const": "deny"}}}}
+      ]
+    },
+    "CloseIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["close"]}
+      },
+      "required": ["kind"]
+    },
+    "ExecutionIntent": {
+      "oneOf": [{"$ref": "#/definitions/SubmitInputIntent"}, {"$ref": "#/definitions/InterveneIntent"}, {"$ref": "#/definitions/InterruptIntent"}, {"$ref": "#/definitions/StopChildIntent"}, {"$ref": "#/definitions/FormReplyIntent"}, {"$ref": "#/definitions/PermissionReplyIntent"}, {"$ref": "#/definitions/CloseIntent"}]
+    },
+    "ExecutionFrame": {
+      "description": "The original request digest and permit are matched against the receiver’s live binding. A translator supplies intent only. Only the trusted host encodes and sends it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["harness.execute"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "session": {"$ref": "driver.json#/definitions/HostSession"},
+        "target": {"$ref": "driver.json#/definitions/VendorRoundRef"},
+        "permit": {"$ref": "round.json#/definitions/RoundPermit"},
+        "originalRequestId": {"type": "string", "minLength": 1},
+        "parameterDigest": {"description": "formReply and permissionReply echo the original vendor request digest. For submit, intervene, interrupt, close and stopSubagent use executionDigest: lowercase hexadecimal SHA-256 of the UTF-8 canonicalJson of {session, target, permit, originalRequestId, intent}.", "type": "string", "minLength": 1},
+        "intent": {"$ref": "#/definitions/ExecutionIntent"}
+      },
+      "required": ["kind", "header", "session", "target", "permit", "originalRequestId", "parameterDigest", "intent"]
+    }
+  }
+}

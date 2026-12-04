@@ -1,0 +1,198 @@
+{
+  "tool": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+      "sessionId": "session-A",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tool-command",
+        "name": "run_command",
+        "args": {
+          "CommandLine": "./match.sh",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Run match.sh script"
+        },
+        "status": "in_progress",
+        "kind": "execute",
+        "title": "./match.sh",
+        "rawInput": {
+          "CommandLine": "./match.sh",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Run match.sh script"
+        }
+      }
+    }
+  },
+  "permission": {
+    "jsonrpc": "2.0",
+    "method": "session/request_permission",
+    "params": {
+      "sessionId": "session-A",
+      "toolCall": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tool-command",
+        "name": "run_command",
+        "args": {
+          "CommandLine": "./match.sh",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Run match.sh script"
+        },
+        "status": "pending",
+        "kind": "execute",
+        "title": "./match.sh",
+        "rawInput": {
+          "CommandLine": "./match.sh",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Run match.sh script"
+        }
+      },
+      "options": [
+        {
+          "optionId": "allow",
+          "name": "Allow",
+          "kind": "allow_once"
+        },
+        {
+          "optionId": "deny",
+          "name": "Deny",
+          "kind": "reject_once"
+        }
+      ]
+    },
+    "id": "1"
+  },
+  "completedTool": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+      "sessionId": "session-A",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tool-command",
+        "name": "run_command",
+        "args": {
+          "CommandLine": "./match.sh",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Run match.sh script"
+        },
+        "status": "completed",
+        "kind": "execute",
+        "title": "./match.sh",
+        "rawInput": {
+          "CommandLine": "./match.sh",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Run match.sh script"
+        },
+        "rawOutput": {
+          "output": "Created At: 2026-12-02T04:30:48-08:00\nCompleted At: 2026-12-02T04:30:51-08:00\nCommand exited with code 0.\n\nNo output from the command.",
+          "exit_code": 0
+        },
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "Created At: 2026-12-02T04:30:48-08:00\nCompleted At: 2026-12-02T04:30:51-08:00\nCommand exited with code 0.\n\nNo output from the command."
+            }
+          }
+        ]
+      }
+    }
+  },
+  "context": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+      "sessionId": "session-A",
+      "update": {
+        "sessionUpdate": "usage_update",
+        "used": 15257,
+        "size": 1048576
+      }
+    }
+  },
+  "usage": {
+    "jsonrpc": "2.0",
+    "result": {
+      "stopReason": "end_turn",
+      "usage": {
+        "inputTokens": 16165,
+        "outputTokens": 158,
+        "cachedReadTokens": 11845,
+        "cachedWriteTokens": 0,
+        "thoughtTokens": 107,
+        "totalTokens": 28168
+      }
+    },
+    "id": 4
+  },
+  "cancelled": {
+    "jsonrpc": "2.0",
+    "result": {
+      "stopReason": "cancelled"
+    },
+    "id": 5
+  },
+  "endpoint": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+      "sessionId": "session-A",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tool-endpoint",
+        "name": "mcp_rd-local_stage_stamp",
+        "args": {
+          "toolSummary": "Get local experimental stamp"
+        },
+        "status": "completed",
+        "kind": "other",
+        "title": "Run mcp_rd-local_stage_stamp",
+        "rawInput": {
+          "toolSummary": "Get local experimental stamp"
+        },
+        "rawOutput": "B-bc0c36e0",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "B-bc0c36e0"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "deadlineReply": {
+    "jsonrpc": "2.0",
+    "id": "1",
+    "result": {
+      "outcome": {
+        "outcome": "cancelled"
+      }
+    }
+  },
+  "endpointStart": {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+      "sessionId": "session-A",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tool-endpoint",
+        "name": "mcp_rd-local_stage_stamp",
+        "args": {
+          "toolSummary": "Get local experimental stamp"
+        },
+        "status": "in_progress",
+        "kind": "other",
+        "title": "Run mcp_rd-local_stage_stamp",
+        "rawInput": {
+          "toolSummary": "Get local experimental stamp"
+        }
+      }
+    }
+  }
+}

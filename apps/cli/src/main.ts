@@ -1,0 +1,172 @@
+import { runRuntimeCli } from './runtime.js';
+import { operations as updateOps } from '@rawdesk/contracts/update/operations';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, realpathSync } from 'node:fs';
+import { createConnection, createServer, type Socket } from 'node:net';
+import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { constants, homedir } from 'node:os';
+import { parseArgs } from 'node:util';
+import { macOSLayout, operations as baseOps, type RequestEnvelope, type TargetAddress } from '@rawdesk/contracts/base';
+import { operations as roundOps } from '@rawdesk/contracts/round/operations';
+import { operations as ownerOps } from '@rawdesk/contracts/owner/operations';
+import { connectLocal, connectSupervisor, localFailure } from '@rawdesk/device-transport/local';
+import { operations as workOps } from '@rawdesk/contracts/work/operations';
+import { operations as interventionOps } from '@rawdesk/contracts/intervention/operations';
+import { operations as originalOps } from '@rawdesk/contracts/original/operations';
+import { operations as approvalOps } from '@rawdesk/contracts/approval/operations';
+import { runToolCli } from './tool.js';
+import { presentOwner } from './owner-output.js';
+import { runMailCli } from './mail.js';
+
+type Wire = RequestEnvelope<string, TargetAddress, Record<string, unknown>>;
+// The holder selects the pinned executable. Only approved local execution needs
+// the three streams bridged back from the holder.
+async function managedTool(path: string, tool: string, args: string[]) {
+  const streams: Socket[] = [];
+  const output: Promise<void>[] = [];
+  let server: ReturnType<typeof createServer> | undefined;
+  const socket = createConnection(path);
+  try {
+    await once(socket, 'connect');
+    const lines = createInterface({ input: socket });
+    socket.write(JSON.stringify({ token: process.env.RAWDESK_SESSION_TOKEN, tool, args, cwd: process.cwd(), environment: process.env,
+      bindingToken: process.env.RAWDESK_TOOL_CALL }) + '\n');
+    for await (const line of lines) {
+      const reply = JSON.parse(line);
+      if (reply.kind === 'unlisted') {
+        const env = { ...process.env };
+        if (reply.path === undefined) delete env.PATH;
+        else env.PATH = reply.path;
+        socket.destroy();
+        const child = spawn(reply.executable, args, { stdio: 'inherit', env });
+        // The cleanup below touches stdin, which the child is still using.
+        await once(child, 'exit');
+        return child.exitCode ?? (child.signalCode ? 128 + constants.signals[child.signalCode] : 1);
+      }
+      if (reply.stdio) {
+        const io = randomUUID();
+        server = createServer(peer => {
+          const index = streams.push(peer) - 1;
+          peer.on('error', () => peer.destroy());
+          if (index === 0) process.stdin.pipe(peer);
+          else {
+            output.push(new Promise(done => peer.once('end', done).once('close', done)));
+            peer.pipe(index === 1 ? process.stdout : process.stderr, { end: false });
+          }
+        });
+        server.listen(join(dirname(dirname(path)), io + '.io'));
+        await once(server, 'listening');
+        socket.write(JSON.stringify({ io }) + '\n');
+        continue;
+      }
+      await Promise.all(output);
+      if (reply.ghOutput?.stdout) process.stdout.write(reply.ghOutput.stdout);
+      if (reply.ghOutput?.stderr) {
+        process.stderr.write(reply.ghOutput.stderr);
+        if (!reply.ghOutput.stderr.endsWith('\n')) process.stderr.write('\n');
+      }
+      if (reply.reason) process.stderr.write(reply.reason + '\n');
+      if (reply.mergeSummary) process.stderr.write(reply.mergeSummary + '\n');
+      if (reply.receiptId) process.stderr.write('RawDesk 回执 ' + reply.receiptId + '\n');
+      return reply.exitCode as number;
+    }
+    throw localFailure('EFFECT_UNKNOWN');
+  } finally {
+    process.stdin.unpipe();
+    process.stdin.pause();
+    for (const stream of streams) stream.destroy();
+    server?.close();
+    socket.destroy();
+  }
+}
+const catalog = { ...baseOps, ...roundOps, ...ownerOps, ...workOps, ...interventionOps, ...originalOps, ...approvalOps };
+function openInstance(instanceId: string, instanceRoot = macOSLayout.instanceRoot(homedir(), instanceId)) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(instanceId)) throw localFailure('INSTANCE_MISMATCH');
+  return connectLocal({ instanceId, instanceRoot });
+}
+const scoped = process.env.RAWDESK_SESSION_TOKEN !== undefined;
+const wrapper = process.argv[2] === '--managed-tool';
+const runtimeArgs = parseArgs({ ...(wrapper && { args: [] }), allowPositionals: true, strict: false, options: { instance: { type: 'string' },
+  'update-id': { type: 'string' }, 'command-id': { type: 'string' } } });
+const requestedId = runtimeArgs.values.instance;
+function checkInstance(requestedId: string) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(requestedId) ||
+      [process.env.RAWDESK_INSTANCE_ID, process.env.RAWDESK_INSTANCE].some(id => id !== undefined && id !== requestedId)) {
+    throw localFailure('INSTANCE_MISMATCH');
+  }
+  const root = process.env.RAWDESK_INSTANCE_ROOT;
+  const registered = macOSLayout.instanceRoot(homedir(), requestedId);
+  // Scoped sessions can have a different HOME. Their authenticated root is supplied by the engine.
+  if (!scoped && root !== undefined && (!existsSync(root) || !existsSync(registered) ||
+      realpathSync.native(root) !== realpathSync.native(registered))) throw localFailure('INSTANCE_MISMATCH');
+}
+const ownerCommand = !wrapper && runtimeArgs.positionals[0] === 'owner';
+if (!ownerCommand && typeof requestedId === 'string') checkInstance(requestedId);
+const runtimeMethod = Object.entries(updateOps).find(([, op]) => op.cli.join(' ') === runtimeArgs.positionals.join(' '))?.[0];
+if (wrapper) {
+  process.exitCode = await managedTool(process.argv[3]!, process.argv[4]!, process.argv.slice(5));
+} else if (ownerCommand) {
+  const { runOwnerCli } = await import('./owner.js');
+  process.exitCode = await presentOwner(() => runOwnerCli(process.argv.slice(2), checkInstance), process.argv.includes('--json'));
+} else if (scoped) {
+  await runToolCli(async (instanceId, secret) => {
+    const client = await openInstance(instanceId, process.env.RAWDESK_INSTANCE_ROOT);
+    return { instance: client.instance, async call(command) {
+      const kind = catalog[command.method as keyof typeof catalog]?.kind;
+      if (kind !== 'command' && kind !== 'query') throw localFailure('ACCESS_DENIED', command.commandId);
+      const send = client[kind] as (wire: Wire) => Promise<unknown>;
+      return send({ protocolMajor: 1, commandId: command.commandId, target: command.target,
+        method: 'session.' + kind, params: { secret, command } });
+    } };
+  });
+} else if (runtimeMethod) {
+  await runRuntimeCli(connectSupervisor);
+} else if (process.argv.slice(2).some(arg => arg === '--target' || arg.startsWith('--target='))) {
+  const { values, positionals } = parseArgs({ allowPositionals: true, options: {
+    instance: { type: 'string' }, target: { type: 'string' }, params: { type: 'string' },
+    'command-id': { type: 'string' }, 'expected-version': { type: 'string' },
+  } });
+  const selected = Object.entries(catalog).find(([, op]) => op.cli?.join(' ') === positionals.join(' '));
+  if (!values.instance || !values.target || !selected) throw localFailure('INVALID_ARGUMENT');
+  const [method, op] = selected;
+  if (op.kind === 'subscription' || !(op.callers as readonly string[]).includes('owner')) throw localFailure('ACCESS_DENIED');
+  const commandId = values['command-id'] ?? randomUUID();
+  const client = await openInstance(values.instance);
+  const send = client[op.kind] as (wire: Wire) => Promise<unknown>;
+  console.log(JSON.stringify(await send({ protocolMajor: 1, commandId, method,
+    target: JSON.parse(values.target), params: JSON.parse(values.params ?? '{}'),
+    ...(values['expected-version'] !== undefined && { expectedVersion: Number(values['expected-version']) }) })));
+} else {
+  const { values, positionals } = parseArgs({
+    allowPositionals: true, options: {
+      instance: { type: 'string' }, company: { type: 'string' }, role: { type: 'string' }, conversation: { type: 'string' },
+      business: { type: 'string' }, account: { type: 'string' }, item: { type: 'string' },
+    }
+  });
+  const methods = { ...roundOps, 'inbox.read': ownerOps['inbox.read'], 'inbox.list': ownerOps['inbox.list'] };
+  const method = Object.entries(methods).find(([, op]) => op.cli.join(' ') === positionals.join(' '))?.[0];
+  if (!method) await runMailCli();
+  else {
+    const id = values.instance;
+    if (!id || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) throw localFailure('INSTANCE_MISMATCH');
+    const client = await connectLocal({ instanceId: id, instanceRoot: macOSLayout.instanceRoot(homedir(), id) });
+    const base = { protocolMajor: 1, commandId: randomUUID() };
+    let companyId = values.company;
+    if (!companyId) {
+      const { companies } = await client.query({ ...base, target: client.instance, method: 'organization.read', params: {} });
+      if (companies.length !== 1) throw localFailure('INVALID_ARGUMENT');
+      companyId = companies[0]!.company.companyId;
+    }
+    const target = { ...client.instance, companyId, ...(method === 'occupancy.status' && { roleId: values.role }) };
+    const params = {
+      ...(values.business && { businessId: values.business }), ...(values.account && { accountRef: values.account }),
+      ...(values.item && { itemId: values.item })
+    };
+    const query = client.query as (request: RequestEnvelope<string, TargetAddress, Record<string, unknown>>) => Promise<unknown>;
+    process.stderr.write('RawDesk · ' + id + '\n');
+    console.log(JSON.stringify(await query({ ...base, commandId: randomUUID(), method, target, params })));
+  }
+}

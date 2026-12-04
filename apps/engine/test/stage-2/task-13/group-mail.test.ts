@@ -1,0 +1,423 @@
+import { expect, it, onTestFinished } from 'vitest';
+import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
+import { execute } from '@rawdesk/command-runtime/execute';
+import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
+import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
+import { sessionCaller } from '@rawdesk/command-runtime/session-caller';
+import type { Message, MessageAuthor, RoleAddress } from '@rawdesk/contracts/base';
+import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
+import type { ConversationViewer } from '@rawdesk/conversations/visibility';
+import { canReadMailSource, mailWakesRole, readBlindReply, readGroupDeliveryStatus, readGroupMailbox, readMailOriginal } from '@rawdesk/sqlite-store/group-read';
+import { originalRecord } from '@rawdesk/memory/originals';
+import { mailWakeupRef } from '@rawdesk/wakeups/mail';
+import { ingestInterventionReport, interventionMailHandler } from '../../../src/execution/intervene.js';
+import { advanceMailPosition, available, deliveryRef, nextMailSelection, put, terminalMail } from '../../../src/execution/wake.js';
+import { mailEvidence } from '../../../src/memory/mail-evidence.js';
+import { resolveFinalChange } from '../../../src/memory/consume-final.js';
+import { mailHandlers } from '../../../src/server.js';
+import { business, ceo, company, editor, fixture, host, owner, repo, shop, studio } from '../task-4/fixture.js';
+
+const reviewer = { ...company, roleId: 'reviewer' };
+const artist = { ...company, roleId: 'artist' };
+const author = (role: RoleAddress): MessageAuthor => ({ ...company, kind: 'role', subjectId: role.roleId });
+const viewer = (role: RoleAddress) => ({ author: author(role) });
+const asCaller = (role: RoleAddress): AuthenticatedCaller => ({ ...owner, principal: 'role', subjectId: role.roleId });
+const boss = { author: { ...company, kind: 'owner', subjectId: 'owner' } as const, trustedOwner: true };
+const phase = 'panel';
+const blindAnswer = { conversationId: phase, kind: 'blindReply', replyId: 'answer', body: 'private answer' };
+
+function groupFixture() {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  f.write(tx => f.configure(tx, reviewer, business('a'), '审稿', 1));
+  const handlers = groupHandlers({ readBlindReply: (...args) => readBlindReply(f.db, ...args),
+    trustedOwner: caller => caller === owner, now: () => 1234 });
+  function command(method: keyof typeof handlers, id: string, params: Record<string, unknown>, caller: AuthenticatedCaller = owner,
+    expectedVersion?: number) {
+    return execute(f.writer, { method, commandId: id, protocolMajor: 1, target: company, params,
+      ...(expectedVersion !== undefined && { expectedVersion }) }, caller, handlers[method]);
+  }
+  const postGroup = (id: string, mentions: RoleAddress[] = []) => command('conversation.send', id,
+    { kind: 'post', body: id, conversationId: phase, messageId: id, mentions }, asCaller(reviewer));
+  const read = (role: RoleAddress, afterSequence = 0, who: ConversationViewer = viewer(role), conversationId = phase) =>
+    readGroupMailbox(f.db, who, { role, conversationId, afterSequence });
+  const row = (domain: string, id: string) => f.write(tx => tx.readRow({ domain, id }));
+  return { ...f, command, postGroup, read, row };
+}
+
+function openBlind(f: ReturnType<typeof groupFixture>, members = [editor, reviewer, ceo]) {
+  expect(f.command('conversation.open', 'blind', { conversationId: phase, members: members.map(author), collector: author(reviewer) }))
+    .toMatchObject({ status: 'applied' });
+}
+
+function sendLegacy(f: ReturnType<typeof groupFixture>, conversationId: string, id: string, caller: AuthenticatedCaller = owner) {
+  const send = interventionMailHandler(mailHandlers('presets', company)('conversation.send'));
+  return execute(f.writer, { method: 'conversation.send', target: company, protocolMajor: 1, commandId: id,
+    params: { conversationId, workspace: studio, body: id, messageId: id, recipients: [editor] } }, caller, send);
+}
+
+function terminal(f: ReturnType<typeof groupFixture>, frame: ReturnType<ReturnType<typeof fixture>['open']>['frame']) {
+  const round = frame.permit.binding.round;
+  const header = { ...frame.header, requestId: 'terminal/' + round.attemptId };
+  const sourceRef = 'final/' + round.attemptId;
+  f.write(tx => ingestInterventionReport(f.db, tx, f.budget, { local: host, peer: host, ...header }, frame.tree, {
+    kind: 'driver.terminal', header, target: { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 },
+    state: 'completed', sourceRef, finalText: '完成',
+  }, 4567));
+  return JSON.stringify([round.attemptId, 'reply', sourceRef, null]);
+}
+
+it('freezes each post’s recipients and reads an unmentioned group post once on another conversation’s wake', () => {
+  const f = groupFixture();
+  const send = (messageId: string, mentions: RoleAddress[] = []) => {
+    const receipt = f.postGroup(messageId, mentions);
+    expect(receipt).toMatchObject({ status: 'received' });
+    return receipt;
+  };
+  expect(f.command('conversation.open', 'open', { conversationId: phase, members: [reviewer, ceo].map(author) })).toMatchObject({ status: 'applied' });
+  send('before-join');
+  expect(f.command('conversation.setMembers', 'join', { conversationId: phase, members: [reviewer, editor, ceo].map(author) }, owner, 1))
+    .toMatchObject({ result: { memberVersion: 2 } });
+  const post = send('while-member', [ceo]);
+  expect(f.postGroup('while-member', [ceo])).toEqual(post);
+  expect(f.command('conversation.setMembers', 'leave', { conversationId: phase, members: [reviewer, ceo].map(author) }, owner, 2))
+    .toMatchObject({ result: { memberVersion: 3 } });
+  send('after-leave');
+  expect(f.read(editor).messages.map(mail => mail.messageId)).toEqual(['while-member']);
+  expect(f.row('conversations.membershipVersion', membershipVersionRef(phase, 2).id)?.value.members).toContainEqual(author(editor));
+  expect(f.row('wakeups.mail', editor.roleId)).toBeUndefined();
+  expect(f.row('wakeups.mail', ceo.roleId)?.value.messageId).toBe('while-member');
+  expect(f.write(tx => nextMailSelection(f.db, tx, editor))).toBeUndefined();
+  expect(f.post(business('a'), 'different-root', repo, editor).status).toBe('received');
+  const separate = f.open(editor, business('a'), repo);
+  expect(separate.intent.messageIds).toEqual(['different-root']);
+  f.accept(separate.frame);
+  f.finish(separate.frame);
+  expect(f.post(business('a'), 'wake', studio, editor).status).toBe('received');
+  const first = f.open(editor, business('a'), studio);
+  expect(first.intent).toMatchObject({ conversationId: 'desk/editor', causeId: 'wake', messageIds: ['while-member', 'wake'] });
+  expect(first.frame.inputs.map(input => ({ id: input.messageId, conversation: input.conversationId }))).toEqual([
+    { id: 'while-member', conversation: phase }, { id: 'wake', conversation: 'desk/editor' },
+  ]);
+  f.accept(first.frame);
+  const final = terminal(f, first.frame);
+  expect(f.row('conversations.message', final)?.value).toMatchObject({ conversationId: 'desk/editor', causeId: 'wake' });
+  expect(f.read(editor).messages.map(mail => mail.messageId)).toEqual(['while-member']);
+  expect(f.post(business('a'), 'next', studio, editor).status).toBe('received');
+  expect(f.open(editor, business('a'), studio).intent.messageIds).toEqual(['next']);
+  const context = f.row('execution.mailContext', 'while-member')?.value;
+  expect(context).toMatchObject({ occurredAtMs: 1234, role: reviewer, scope: 'business', businessId: 'a', workspace: studio });
+  const sequence = f.read(editor).messages[0]!.commitSequence;
+  const entries = resolveFinalChange(f.db, { domain: 'conversations.message', sourceId: 'while-member', commitSequence: sequence },
+    { mail: mailEvidence(f.db, company.companyId), round: () => { throw Error('Unexpected round'); },
+      approval: () => { throw Error('Unexpected approval'); }, owner: () => boss.author, event: () => [] });
+  expect(entries[0]?.record).toMatchObject({ role: reviewer, occurredAtMs: 1234, sourceId: 'while-member', body: 'while-member' });
+});
+
+it('keeps the role cursor at 4 while delivery 5 is pending and skips consumed delivery 6', () => {
+  const f = groupFixture();
+  f.write(tx => put(tx, { domain: 'proof', id: 'start' }, {}));
+  expect(f.db.prepare('SELECT commit_sequence FROM company_state').get()?.commit_sequence).toBe(3);
+  // Seed the three delivery facts in three successive company transactions.
+  for (const id of ['4', '5', '6']) {
+    f.write(tx => {
+      const prior = tx.readRow(membershipRef('owner/editor'));
+      const sent = sendMessage({ method: 'conversation.send', protocolMajor: 1, target: company, commandId: id,
+        params: { conversationId: 'owner/editor', body: id, messageId: id, recipients: [editor], workspace: studio } },
+      { sender: boss.author, workspace: studio, commitSequence: tx.commitSequence, hasRole: () => true,
+        ...(prior && { membership: { version: prior.version, value: prior.value as ConversationMembership } }) });
+      tx.apply(id === '5' ? { ...sent.changes, rows: sent.changes.rows.filter(row => row.ref.domain !== 'conversations.delivery') } : sent.changes);
+      if (id !== '5') put(tx, deliveryRef(id, editor.roleId), { ...sent.result.deliveries[0]!, status: 'consumed' });
+    });
+  }
+  f.write(tx => advanceMailPosition(f.db, tx, editor));
+  expect(f.row('conversations.consumePosition', editor.roleId)?.value.throughSequence).toBe(4);
+  expect(available(f.db, editor)).toEqual([]);
+  expect(available(f.db, ceo)).toEqual([]);
+  f.write(tx => {
+    const mail = tx.readRow({ domain: 'conversations.message', id: '5' })!.value as Message<'wire'>;
+    put(tx, deliveryRef('5', editor.roleId), { messageId: '5', recipient: editor, status: 'pending',
+      commitSequence: mail.commitSequence, memberVersion: mail.memberVersion });
+  });
+  expect(available(f.db, editor).map(m => m.messageId)).toEqual(['5']);
+  f.write(tx => {
+    const ref = deliveryRef('5', editor.roleId);
+    put(tx, ref, { ...tx.readRow(ref)!.value, status: 'consumed' });
+    advanceMailPosition(f.db, tx, editor);
+  });
+  expect(f.row('conversations.consumePosition', editor.roleId)?.value.throughSequence).toBe(6);
+  expect(available(f.db, editor)).toEqual([]);
+});
+
+it('uses the actual viewer for blind text, evidence, counts and subscription windows, and publishes once per selected role', () => {
+  const f = groupFixture();
+  openBlind(f);
+  const record = originalRecord({ holder: host, sourceId: 'private-action', author: author(editor), role: editor,
+    kind: 'action', body: 'private action', commandId: 'output', occurredAtMs: 42 });
+  const { holder, sourceId, recordId } = record;
+  const source = { holder, sourceId, recordId };
+  f.write(tx => put(tx, { domain: 'memory.original', id: recordId }, record));
+  const before = f.read(ceo).position.watermark;
+  const blind = { ...blindAnswer, sourceRefs: [{ holder, sourceId }] };
+  expect(f.command('conversation.send', 'file-as-other', blind, asCaller(ceo)))
+    .toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.sourceRefs' } });
+  const filed = f.command('conversation.send', 'file', blind, asCaller(editor));
+  expect(filed.status).toBe('received');
+  expect(f.command('conversation.send', 'file', blind, asCaller(editor))).toEqual(filed);
+  expect(f.command('conversation.send', 'file-again', blind, asCaller(editor))).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+  for (const allowed of [viewer(editor), viewer(reviewer), boss]) {
+    expect(readBlindReply(f.db, allowed, phase, blind.replyId)?.body).toBe(blind.body);
+    expect(f.read(editor, before, allowed).blindReplies).toHaveLength(1);
+    expect(canReadMailSource(f.db, allowed, source)).toBe(true);
+    expect(readMailOriginal(f.db, allowed, source.recordId)?.body).toBe('private action');
+  }
+  for (const denied of [viewer(ceo), { ...boss, trustedOwner: false }]) {
+    expect(readBlindReply(f.db, denied, phase, blind.replyId)).toBeUndefined();
+    expect(readMailOriginal(f.db, denied, source.recordId)).toBeUndefined();
+    expect(f.read(editor, 0, denied).blindReplies ?? []).toHaveLength(0);
+    expect(f.read(editor, before, denied).blindReplies ?? []).toHaveLength(0);
+    expect(canReadMailSource(f.db, denied, { ...source, sourceId: 'read-by-record' })).toBe(false);
+    expect(canReadMailSource(f.db, denied, { holder: host, sourceId: source.sourceId })).toBe(false);
+  }
+  expect(f.db.prepare('SELECT event_json FROM events').all()).toEqual([]);
+  expect(f.row('conversations.message', 'answer')).toBeUndefined();
+  const reveal = { conversationId: phase, kind: 'reveal', replyId: blind.replyId, messageId: 'revealed', recipients: [ceo], memberVersion: 1 };
+  expect(f.command('conversation.send', 'author-reveal', reveal, asCaller(editor))).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  const revealed = f.command('conversation.send', 'reveal', reveal, asCaller(reviewer));
+  expect(revealed).toMatchObject({ status: 'applied', result: { deliveries: [{ mail: { role: ceo, messageId: 'revealed' } }] } });
+  expect(f.command('conversation.send', 'reveal-again', { ...reveal, messageId: 'new' }, asCaller(reviewer)))
+    .toMatchObject({ result: 'result' in revealed && revealed.result });
+  expect(f.read(ceo, before).messages.map(mail => mail.body)).toEqual([blind.body]);
+  expect(f.read(ceo, before).blindReplies).toBeUndefined();
+  expect(f.read(ceo, before, { ...boss, trustedOwner: false }).messages).toEqual([]);
+  expect(f.row('conversations.message', 'new')).toBeUndefined();
+  expect(f.row('wakeups.mail', ceo.roleId)).toBeUndefined();
+});
+
+it('projects a terminal reply in a two-role chat as next-round through either lookup and consumes it on a different wake', () => {
+  const f = groupFixture();
+  const conversationId = 'two-roles';
+  const receipt = sendLegacy(f, conversationId, 'start', asCaller(reviewer));
+  expect(receipt.status).toBe('received');
+  const first = f.open(editor, business('a'), studio);
+  f.accept(first.frame);
+  const id = terminal(f, first.frame);
+  expect(f.row('wakeups.mail', reviewer.roleId)).toBeUndefined();
+  const reply = f.read(reviewer, 0, viewer(reviewer), conversationId).messages.find(mail => mail.messageId === id)!;
+  expect(reply).toMatchObject({ body: '完成', recipients: [reviewer] });
+  expect(mailWakesRole(f.db, reviewer, reply as Message<'wire'>)).toBe(false);
+  const byCommand = readGroupDeliveryStatus(f.db, viewer(reviewer), reviewer, { commandId: reply.commandId });
+  const byConversation = readGroupDeliveryStatus(f.db, viewer(reviewer), reviewer, { conversationId });
+  expect(byCommand.messages).toEqual(byConversation.messages);
+  expect(byCommand.messages).toMatchObject([{ state: 'nextRound', message: { messageId: id } }]);
+  expect(f.post(business('a'), 'trigger', studio, reviewer).status).toBe('received');
+  const next = f.open(reviewer, business('a'), studio);
+  expect(next.intent).toMatchObject({ conversationId: 'desk/reviewer', causeId: 'trigger', messageIds: [id, 'trigger'] });
+  f.accept(next.frame);
+  expect(available(f.db, reviewer)).toEqual([]);
+});
+
+
+it('addresses a terminal group reply using the triggering snapshot after membership changes', () => {
+  const f = groupFixture();
+  f.command('conversation.open', 'open', { conversationId: phase, members: [editor, reviewer, ceo].map(author) });
+  f.postGroup('group-wake', [editor]);
+  const { intent } = f.open(editor, business('a'), studio);
+  f.command('conversation.setMembers', 'leave', { conversationId: phase, members: [editor, reviewer].map(author) }, owner, 1);
+  f.write(tx => {
+    put(tx, { domain: 'execution.mailSource', id: 'group-terminal' }, { round: intent.round });
+    tx.apply(terminalMail(tx, intent, 'group-terminal', '完成'));
+  });
+  const reply = f.read(ceo).messages.find(mail => mail.messageId === 'group-terminal')!;
+  expect(reply).toMatchObject({ conversationId: phase, memberVersion: 1, recipients: [reviewer, ceo], causeId: 'group-wake' });
+  for (const recipient of [reviewer, ceo]) {
+    expect(f.row('wakeups.mail', recipient.roleId)).toBeUndefined();
+    expect(mailWakesRole(f.db, recipient, reply)).toBe(false);
+    expect(available(f.db, recipient).some(mail => mail.messageId === reply.messageId)).toBe(true);
+  }
+});
+
+it('keeps the collector’s read, delivery status and original access after revealing only to another role', () => {
+  const f = groupFixture();
+  f.write(tx => f.configure(tx, artist, business('a'), '美术', 1));
+  openBlind(f, [editor, reviewer, ceo, artist]);
+  expect(f.command('conversation.send', 'file', blindAnswer, asCaller(editor)).status).toBe('received');
+  const after = f.read(ceo).position.watermark;
+  const reveal = { conversationId: phase, kind: 'reveal', replyId: 'answer', messageId: 'shown', recipients: [ceo], memberVersion: 1 };
+  expect(f.command('conversation.send', 'publish', reveal, asCaller(reviewer)).status).toBe('applied');
+
+  const shown = f.read(ceo).messages[0]!;
+  const record = originalRecord({ ...mailEvidence(f.db, company.companyId)(shown.messageId, shown.commitSequence),
+    holder: host, sourceId: shown.messageId, author: shown.sender, conversationId: phase, kind: 'message',
+    body: shown.body, commandId: shown.commandId });
+  f.write(tx => put(tx, { domain: 'memory.original', id: record.recordId }, record));
+  for (const who of [viewer(reviewer), viewer(editor), viewer(ceo), boss]) {
+    expect(f.read(ceo, 0, who).messages).toEqual([shown]);
+    expect(f.read(ceo, after, who).messages).toEqual([shown]);
+    const byCommand = readGroupDeliveryStatus(f.db, who, ceo, { commandId: 'publish' });
+    expect(byCommand.messages).toMatchObject([{ state: 'nextRound', message: { messageId: 'shown', role: ceo } }]);
+    expect(readGroupDeliveryStatus(f.db, who, ceo, { conversationId: phase }).messages).toEqual(byCommand.messages);
+    expect(canReadMailSource(f.db, who, record)).toBe(true);
+    expect(readMailOriginal(f.db, who, record.recordId)?.body).toBe(blindAnswer.body);
+  }
+  for (const who of [viewer(artist), { ...boss, trustedOwner: false }]) {
+    expect(f.read(ceo, after, who).messages).toEqual([]);
+    expect(readGroupDeliveryStatus(f.db, who, ceo, { commandId: 'publish' }).messages).toEqual([]);
+    expect(readMailOriginal(f.db, who, record.recordId)).toBeUndefined();
+  }
+});
+
+it('keeps the cause’s record ID in the reply reference and leaves the new message’s record ID unset', () => {
+  const f = groupFixture();
+  expect(f.command('conversation.open', 'open', { conversationId: phase, members: [editor, reviewer].map(author) }).status).toBe('applied');
+  expect(f.postGroup('cause').status).toBe('received');
+  const origin = originalRecord({ holder: host, sourceId: 'cause', author: author(reviewer), role: reviewer,
+    kind: 'message', body: 'cause', commandId: 'cause', occurredAtMs: 1234 });
+  f.write(tx => put(tx, { domain: 'memory.original', id: origin.recordId }, origin));
+  const params = { kind: 'post', conversationId: phase, messageId: 'response', body: 'reply',
+    causeKind: 'message', causeId: origin.sourceId, recordId: origin.recordId };
+  expect(f.command('conversation.send', 'reply', params, asCaller(editor)).status).toBe('received');
+  const message = f.row('conversations.message', 'response')!.value as Message<'wire'>;
+  expect(message).toMatchObject({ causeKind: 'message', causeId: 'cause' });
+  expect(message).not.toHaveProperty('recordId');
+  const replyTo = { holder: host, sourceId: origin.sourceId, recordId: origin.recordId };
+  expect(f.row('execution.mailContext', 'response')?.value.replyTo).toEqual(replyTo);
+  expect(mailEvidence(f.db, company.companyId)('response', message.commitSequence).replyTo).toEqual(replyTo);
+});
+
+it('shows the origin copy of an open assignment without inventing a next-round delivery', () => {
+  const f = groupFixture();
+  const conversationId = 'offers';
+  const result = execute(f.writer, { method: 'assignments.dispatch', target: ceo, protocolMajor: 1, commandId: 'open-offer',
+    params: { ...business('a'), conversationId, messageId: 'open-offer', body: 'Available work', workspace: studio } },
+  owner, f.assignments['assignments.dispatch']);
+  expect(result.status).toBe('applied');
+  expect(f.read(ceo, 0, boss, conversationId).messages).toMatchObject([{ messageId: 'open-offer' }]);
+  expect(f.row('conversations.delivery', deliveryRef('open-offer', ceo.roleId).id)?.value.status).toBe('pending');
+  for (const lookup of [{ commandId: 'open-offer' }, { conversationId }]) {
+    expect(readGroupDeliveryStatus(f.db, boss, ceo, lookup).messages).toEqual([]);
+  }
+  expect(available(f.db, ceo)).toEqual([]);
+});
+
+it('uses the author’s scope for a reveal executed from a collector’s different business session', () => {
+  const f = groupFixture();
+  f.write(tx => f.configure(tx, artist, business('a'), '美术', 1));
+  openBlind(f, [editor, reviewer, artist]);
+  const caller = sessionCaller({ ...business('b'), role: reviewer, tokenDigest: 'a'.repeat(64), revoked: false,
+    sessionId: 'review-session', occupancyGeneration: 1, execution: host, tree: { treeId: 'tree', launchId: 'launch', treeGeneration: 1 } });
+  expect(f.command('conversation.open', 'control-group', { conversationId: 'session-group', members: [ceo, reviewer].map(author) }).status).toBe('applied');
+  expect(f.command('conversation.send', 'from-session', { kind: 'post', conversationId: 'session-group',
+    messageId: 'from-session', body: 'Collector’s own post' }, caller).status).toBe('received');
+  expect(f.row('conversations.message', 'from-session')?.value).toMatchObject({ businessId: 'b', workspace: shop });
+
+  expect(f.command('conversation.send', 'file', blindAnswer, asCaller(editor)).status).toBe('received');
+  const reveal = { conversationId: phase, kind: 'reveal', replyId: 'answer', messageId: 'shown', recipients: [artist], memberVersion: 1 };
+  expect(f.command('conversation.send', 'publish', reveal, caller).status).toBe('applied');
+  expect(f.row('conversations.message', 'shown')?.value).toMatchObject({ sender: author(editor), businessId: 'a', workspace: studio });
+  expect(f.row('execution.mailContext', 'shown')?.value).toMatchObject({ role: editor, scope: 'business', businessId: 'a', workspace: studio });
+  expect(f.post(business('a'), 'wake', studio, artist).status).toBe('received');
+  const wake = f.open(artist, business('a'), studio);
+  expect(wake.intent.messageIds).toEqual(['shown', 'wake']);
+  f.accept(wake.frame);
+  expect(f.row('conversations.consumePosition', artist.roleId)?.value.throughSequence)
+    .toBe(f.row('conversations.message', 'wake')?.value.commitSequence);
+});
+
+it('keeps private replies out of unrelated and later-added role mailboxes, including incremental reads by the trusted owner', () => {
+  const f = groupFixture();
+  f.write(tx => f.configure(tx, artist, business('a'), '美术', 1));
+  openBlind(f);
+  const before = f.read(editor).position.watermark;
+  expect(f.command('conversation.send', 'file', blindAnswer, asCaller(editor)).status).toBe('received');
+  expect(f.command('conversation.setMembers', 'change', { conversationId: phase, members: [artist, editor, reviewer].map(author) }, owner, 1))
+    .toMatchObject({ result: { memberVersion: 2 } });
+  for (const afterSequence of [0, before]) {
+    for (const who of [boss, viewer(editor), viewer(reviewer)]) {
+      expect(readGroupMailbox(f.db, who, { role: artist, afterSequence }).blindReplies).toBeUndefined();
+    }
+    for (const role of [editor, reviewer, ceo]) {
+      expect(readGroupMailbox(f.db, boss, { role, afterSequence }).blindReplies)
+        .toMatchObject([{ replyId: 'answer', body: blindAnswer.body, memberVersion: 1 }]);
+    }
+    expect(readGroupMailbox(f.db, { ...boss, trustedOwner: false }, { role: editor, afterSequence }).blindReplies).toBeUndefined();
+  }
+});
+
+it('uses the original terminal source time and retains the recorded reply target', () => {
+  const f = groupFixture();
+  expect(sendLegacy(f, 'two-roles', 'start', asCaller(reviewer)).status).toBe('received');
+  const first = f.open(editor, business('a'), studio);
+  f.accept(first.frame);
+  const id = terminal(f, first.frame);
+  const { recordId } = originalRecord({ holder: host, sourceId: 'start', author: author(reviewer), role: reviewer,
+    kind: 'message', body: 'start', commandId: 'start', occurredAtMs: 1000 });
+  const replyTo = { holder: host, sourceId: 'start', recordId };
+  f.write(tx => put(tx, { domain: 'execution.mailContext', id }, { ...business('a'), occurredAtMs: 7890, role: editor, replyTo }));
+  const sequence = Number(f.row('conversations.message', id)!.value.commitSequence);
+  expect(mailEvidence(f.db, company.companyId)(id, sequence)).toMatchObject({ occurredAtMs: 4567, role: editor, round: first.round,
+    settingsVersion: first.frame.permit.binding.settingsVersion, replyTo });
+});
+
+it('compares expectedVersion with current group membership for both posts and blind replies', () => {
+  const f = groupFixture();
+  openBlind(f);
+  const post = { kind: 'post', conversationId: phase, messageId: 'note', body: 'note' };
+  for (const [params, success] of [[post, 'received'], [blindAnswer, 'received']] as const) {
+    const commandId = 'versioned/' + params.kind;
+    expect(f.command('conversation.send', commandId + '/stale', params, asCaller(editor), 0))
+      .toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'expectedVersion' } });
+    expect(f.command('conversation.send', commandId, params, asCaller(editor), 1)).toMatchObject({ status: success });
+  }
+});
+
+it('replies through current explicit membership when the triggering legacy snapshot is absent', () => {
+  const f = groupFixture();
+  expect(sendLegacy(f, phase, 'before-migration', asCaller(reviewer)).status).toBe('received');
+  const { intent } = f.open(editor, business('a'), studio);
+  expect(f.command('conversation.setMembers', 'make-group', { conversationId: phase, members: [editor, ceo].map(author) }, owner, 1))
+    .toMatchObject({ result: { memberVersion: 2, kind: 'group' } });
+  const old = membershipVersionRef(phase, 1);
+  f.db.prepare('DELETE FROM current_rows WHERE domain=? AND id=?').run(old.domain, old.id);
+  f.write(tx => {
+    put(tx, { domain: 'execution.mailSource', id: 'after-migration' }, { round: intent.round });
+    tx.apply(terminalMail(tx, intent, 'after-migration', '完成'));
+  });
+  const published = f.read(ceo).messages.find(mail => mail.messageId === 'after-migration')!;
+  expect(published).toMatchObject({ memberVersion: 2, recipients: [ceo], causeId: 'before-migration' });
+  expect(f.row('conversations.delivery', deliveryRef('after-migration', reviewer.roleId).id)).toBeUndefined();
+  expect(mailWakesRole(f.db, ceo, published)).toBe(false);
+});
+
+it('reuses the existing reveal delivery and publishes only to the new recipient on an overlapping reveal', () => {
+  const f = groupFixture();
+  f.write(tx => f.configure(tx, artist, business('a'), '美术', 1));
+  openBlind(f, [editor, reviewer, ceo, artist]);
+  expect(f.command('conversation.send', 'file', blindAnswer, asCaller(editor)).status).toBe('received');
+  const reveal = { conversationId: phase, kind: 'reveal', replyId: 'answer', messageId: 'first', recipients: [ceo], memberVersion: 1 };
+  expect(f.command('conversation.send', 'publish', reveal, asCaller(reviewer)).status).toBe('applied');
+  const overlap = { ...reveal, messageId: 'second', recipients: [ceo, artist] };
+  const receipt = f.command('conversation.send', 'overlap', overlap, asCaller(reviewer));
+  expect(receipt).toMatchObject({ status: 'applied', result: { deliveries: [
+    { mail: { messageId: 'first', role: ceo }, receipt: { commandId: 'publish' } },
+    { mail: { messageId: 'second', role: artist }, receipt: { commandId: 'overlap' } },
+  ] } });
+  expect(f.command('conversation.send', 'overlap', overlap, asCaller(reviewer))).toEqual(receipt);
+  expect(f.read(ceo).messages.map(mail => mail.messageId)).toEqual(['first']);
+  expect(f.read(artist).messages.map(mail => mail.messageId)).toEqual(['second']);
+  expect(f.read(artist).deliveries).toMatchObject([{ messageId: 'second', recipient: artist }]);
+});
+
+it('keeps one receipt per legacy owner-chat letter when implicit membership expands', () => {
+  const f = groupFixture();
+  const conversationId = 'owner/editor';
+  const direct = sendLegacy(f, conversationId, 'first');
+  expect(direct).toMatchObject({ status: 'received', result: { deliveries: [{ messageId: 'first', recipient: editor, memberVersion: 1 }] } });
+  const second = sendLegacy(f, conversationId, 'second', asCaller(reviewer));
+  expect(second).toMatchObject({ status: 'received', result: { deliveries: [{ messageId: 'second', recipient: editor, memberVersion: 2 }] } });
+  const read = f.read(editor, 0, boss, conversationId);
+  expect(read.messages.map(mail => mail.memberVersion)).toEqual([1, 2]);
+  expect(read.deliveries.map(delivery => delivery.messageId)).toEqual(['first', 'second']);
+  const membership = f.row('conversations.membership', conversationId);
+  expect(membership?.value).toEqual({ members: [boss.author, author(editor), author(reviewer)] });
+});

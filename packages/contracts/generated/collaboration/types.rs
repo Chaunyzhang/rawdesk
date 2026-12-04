@@ -1,0 +1,1280 @@
+/// Generated from packages/contracts/schema/collaboration.json by scripts/gen-contracts.mjs. Do not edit.
+
+use serde::{Serialize, Deserialize};
+
+pub type SourceCursor = Option<serde_json::Value>;
+
+/// Providing a collector opens a blind discussion. Membership changes preserve the original
+/// collector of each earlier reply.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenConversationParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collector: Option<MessageAuthor>,
+
+    pub conversation_id: String,
+
+    pub members: Vec<MessageAuthor>,
+}
+
+/// The owner, role or system that sent the message. For a role, subjectId is its stable
+/// roleId.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAuthor {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub kind: RecipientKind,
+
+    pub subject_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecipientKind {
+    Owner,
+
+    Role,
+
+    System,
+}
+
+/// Replace the named membership at expectedVersion. Existing letters retain their original
+/// version.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetMembersParams {
+    pub conversation_id: String,
+
+    pub members: Vec<MessageAuthor>,
+}
+
+/// Absence of kind denotes legacy expanding membership. Blind groups name the collector;
+/// only positive historical evidence yields a snapshot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MembershipSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collector: Option<MessageAuthor>,
+
+    pub conversation_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<MembershipSnapshotKind>,
+
+    pub members: Vec<MessageAuthor>,
+
+    pub member_version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MembershipSnapshotKind {
+    Blind,
+
+    Group,
+}
+
+/// Post to the frozen group membership. Only mentions request a wake.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupPostParams {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_kind: Option<MessageCauseKind>,
+
+    pub conversation_id: String,
+
+    pub kind: GroupPostParamsKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mentions: Option<Vec<RoleAddress>>,
+
+    pub message_id: String,
+
+    /// Original record referred to by causeId, when already collected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+}
+
+/// Meaning of causeId: a replied-to message, a related assignment, the original source being
+/// corrected, or an action referenced by approval mail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageCauseKind {
+    Action,
+
+    Assignment,
+
+    Correction,
+
+    Message,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupPostParamsKind {
+    Post,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub role_id: String,
+}
+
+/// File the text and restricted source references only in conversations_blind_reply. Resolve
+/// author and collector on the writer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlindReplyParams {
+    pub body: String,
+
+    pub conversation_id: String,
+
+    pub kind: BlindReplyParamsKind,
+
+    pub reply_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_refs: Option<Vec<RecordSourceRef>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BlindReplyParamsKind {
+    #[serde(rename = "blindReply")]
+    BlindReply,
+}
+
+/// Use holder and sourceId before the original collector has assigned a recordId.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordSourceRef {
+    pub holder: InstanceAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+
+    pub source_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+/// The designated collector publishes to the selected recipients in this snapshot. Each
+/// recipient gets one delivery even on overlapping reveals.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealParams {
+    pub conversation_id: String,
+
+    pub kind: RevealParamsKind,
+
+    pub member_version: i64,
+
+    pub message_id: String,
+
+    pub recipients: Vec<RoleAddress>,
+
+    pub reply_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RevealParamsKind {
+    Reveal,
+}
+
+/// The public replay record contains only non-sensitive identifiers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlindReplyReceipt {
+    pub conversation_id: String,
+
+    pub receipt: ReceiptRef,
+
+    pub reply_id: String,
+}
+
+/// The original command receipt on this company writer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptRef {
+    pub command_id: String,
+
+    pub commit_sequence: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealReceipt {
+    pub conversation_id: String,
+
+    pub deliveries: Vec<RevealDelivery>,
+
+    pub reply_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealDelivery {
+    pub conversation_id: String,
+
+    pub mail: MailboxRef,
+
+    pub member_version: i64,
+
+    pub receipt: ReceiptRef,
+
+    pub reply_id: String,
+}
+
+/// A message in a particular role mailbox. The stable role stays the addressee after its
+/// occupant or session changes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailboxRef {
+    pub conversation_id: String,
+
+    pub message_id: String,
+
+    pub role: RoleAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferParams {
+    pub action_id: String,
+
+    pub assignment_id: String,
+
+    pub reason: String,
+
+    /// Expected assignments.state row version. Until that row exists, compare the original
+    /// assignments.assignment row version.
+    pub state_version: i64,
+
+    pub to_role: RoleAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WithdrawAssignmentParams {
+    pub action_id: String,
+
+    pub assignment_id: String,
+
+    pub reason: String,
+
+    /// Expected assignments.state row version. Until that row exists, compare the original
+    /// assignments.assignment row version.
+    pub state_version: i64,
+}
+
+/// Use VersionedDeliveryParams only when an assignments.state row exists. stateVersion
+/// identifies that row's version. Use DeliverParams without stateVersion for an assignment
+/// without a state row. The sender is recorded independently of the assignee. claimVersion,
+/// if supplied, identifies the first claim.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionedDeliveryParams {
+    pub artifacts: Vec<ArtifactVersionRef>,
+
+    pub assignment_id: String,
+
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claim_version: Option<i64>,
+
+    pub message_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reported: Option<ReportedWork>,
+
+    pub state_version: i64,
+}
+
+/// One immutable version. digest is SHA-256 of the artifact bytes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactVersionRef {
+    pub artifact_id: String,
+
+    pub digest: String,
+
+    pub holder: InstanceAddress,
+
+    pub version: i64,
+}
+
+/// References supplied by the delivery author. Holder-verified artifact versions are
+/// returned in artifacts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportedWork {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<PullRequestRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tests: Option<Vec<TestResult>>,
+}
+
+/// Canonical remote repository identity and the PR number within it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PullRequestRef {
+    pub number: i64,
+
+    pub repository: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TestResult {
+    pub command: String,
+
+    pub result: String,
+}
+
+/// The role writes its report in body and may offer its own reply options. Address an owner
+/// decision or an ordinary question to a selected role.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AskParams {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_kind: Option<MessageCauseKind>,
+
+    pub conversation_id: String,
+
+    pub item_id: String,
+
+    pub message_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+
+    pub recipient: MessageAuthor,
+
+    /// Original record referred to by causeId, when already collected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_kind: Option<RequestKind>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestKind {
+    Decision,
+
+    Question,
+}
+
+/// List each requested material with its reason.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestMaterialParams {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_kind: Option<MessageCauseKind>,
+
+    pub conversation_id: String,
+
+    pub item_id: String,
+
+    pub materials: Vec<MaterialRequest>,
+
+    pub message_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+
+    pub recipient: MessageAuthor,
+
+    /// Original record referred to by causeId, when already collected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MaterialRequest {
+    pub content: String,
+
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForwardItemParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+
+    pub cause_id: String,
+
+    pub cause_kind: MessageCauseKind,
+
+    pub invitee: RoleAddress,
+
+    pub item_id: String,
+
+    pub kind: ForwardItemParamsKind,
+
+    pub message_id: String,
+
+    /// Original record referred to by causeId, when already collected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForwardItemParamsKind {
+    Forward,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpinionParams {
+    pub body: String,
+
+    pub cause_id: String,
+
+    pub cause_kind: MessageCauseKind,
+
+    pub item_id: String,
+
+    pub kind: OpinionParamsKind,
+
+    pub message_id: String,
+
+    /// Original record referred to by causeId, when already collected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpinionParamsKind {
+    Opinion,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerItemParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+
+    pub cause_id: String,
+
+    pub cause_kind: MessageCauseKind,
+
+    pub item_id: String,
+
+    pub kind: AnswerItemParamsKind,
+
+    pub message_id: String,
+
+    #[serde(rename = "option")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer_item_params_option: Option<String>,
+
+    /// Original record referred to by causeId, when already collected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerItemParamsKind {
+    Answer,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecideItemParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+
+    pub cause_id: String,
+
+    pub cause_kind: MessageCauseKind,
+
+    pub item_id: String,
+
+    pub kind: DecideItemParamsKind,
+
+    pub message_id: String,
+
+    #[serde(rename = "option")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decide_item_params_option: Option<String>,
+
+    /// Original record referred to by causeId, when already collected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecideItemParamsKind {
+    Decision,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WithdrawItemParams {
+    pub cause_id: String,
+
+    pub cause_kind: MessageCauseKind,
+
+    pub item_id: String,
+
+    pub message_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    /// Original record referred to by causeId, when already collected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitParams {
+    pub condition: WaitCondition,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+
+    pub scope: ExecutionScope,
+
+    pub wait_id: String,
+}
+
+/// A deadline is an absolute UTC time in milliseconds. A quorum counts matching distinct
+/// replies from the named sources.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitCondition {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conditions: Option<Vec<WaitCondition>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dedupe_key: Option<String>,
+
+    pub kind: WaitConditionKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WaitConditionKind {
+    #[serde(rename = "allOf")]
+    AllOf,
+
+    #[serde(rename = "anyOf")]
+    AnyOf,
+
+    Deadline,
+
+    Quorum,
+}
+
+/// A workspace is selected separately. Company work omits businessId, business work
+/// identifies both owners.
+///
+/// Existing business records may omit scope and companyId together. An explicit scope always
+/// identifies its company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionScope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    pub company_id: String,
+
+    pub scope: ScopeKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Business,
+
+    Company,
+}
+
+/// One JSON object on stdout. Neighboring pages may overlap. The event ID is stable within
+/// its source.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourcePage {
+    pub events: Vec<SourceEvent>,
+
+    pub next_cursor: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceEvent {
+    pub event_id: String,
+
+    /// UTC Unix milliseconds supplied by the source.
+    pub occurred_at: i64,
+
+    pub payload: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateScheduleParams {
+    pub active: bool,
+
+    pub kind: UpdateScheduleParamsKind,
+
+    pub rule: ScheduleRule,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateScheduleParamsKind {
+    Schedule,
+}
+
+/// localTime is the first local date/time in the named IANA timeZone. Omit recurrence for a
+/// single occurrence or supply an RFC 5545 RRULE.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRule {
+    pub gap: Gap,
+
+    pub local_time: String,
+
+    pub missed: Missed,
+
+    pub overlap: Overlap,
+
+    pub prompt: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recurrence: Option<String>,
+
+    pub rule_id: String,
+
+    pub scope: ExecutionScope,
+
+    pub time_zone: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Gap {
+    #[serde(rename = "nextValid")]
+    NextValid,
+
+    Skip,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Missed {
+    #[serde(rename = "catchUp")]
+    CatchUp,
+
+    Coalesce,
+
+    Skip,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Overlap {
+    Both,
+
+    Earlier,
+
+    Later,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateSourceParams {
+    pub active: bool,
+
+    pub kind: UpdateSourceParamsKind,
+
+    pub source: SourceDefinition,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateSourceParamsKind {
+    Source,
+}
+
+/// The target role owns this local command in the named company and workspace. Only business
+/// grants can be requested. Credentials are references.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceDefinition {
+    pub argv: Vec<String>,
+
+    pub credential_refs: Vec<String>,
+
+    pub executable: String,
+
+    pub scope: ExecutionScope,
+
+    pub source_id: String,
+
+    pub workspace: WorkspaceRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRef {
+    pub owner_device_id: String,
+
+    /// POSIX path under the registered root. Use . for the root itself.
+    pub relative_path: String,
+
+    pub root_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateLoopParams {
+    pub kind: UpdateLoopParamsKind,
+
+    #[serde(rename = "loop")]
+    pub update_loop_params_loop: LoopRule,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateLoopParamsKind {
+    Loop,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopRule {
+    pub active: bool,
+
+    pub loop_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+
+    pub scope: ExecutionScope,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveWakeParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loop_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+}
+
+/// Omit the selector to read all wakeups for the addressed role.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeStatusParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loop_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurrence_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeStatus {
+    pub loops: Vec<LoopRegistration>,
+
+    pub occurrences: Vec<WakeOccurrence>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause_reason: Option<String>,
+
+    pub schedules: Vec<ScheduleRegistration>,
+
+    pub sources: Vec<SourceRegistration>,
+
+    pub waits: Vec<WaitRegistration>,
+
+    pub watermark: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LoopRegistration {
+    #[serde(rename = "loop")]
+    pub loop_registration_loop: LoopRule,
+
+    pub role: RoleAddress,
+
+    pub version: i64,
+}
+
+/// The original receipt and source identity stay with this occurrence across admission and
+/// replay. scheduledAt includes its UTC offset.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeOccurrence {
+    pub action_id: String,
+
+    pub due_at_ms: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_position: Option<i64>,
+
+    pub kind: WakeOccurrenceKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loop_id: Option<String>,
+
+    pub occurred_at: i64,
+
+    pub occurrence_id: String,
+
+    pub payload: Option<serde_json::Value>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    pub receipt: ReceiptRef,
+
+    pub role: RoleAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<RoundRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_version: Option<i64>,
+
+    /// Local scheduled time with an explicit UTC offset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_at: Option<String>,
+
+    pub scope: ExecutionScope,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
+
+    pub status: WakeOccurrenceStatus,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_attempt_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeOccurrenceKind {
+    Loop,
+
+    Schedule,
+
+    Source,
+
+    Wait,
+}
+
+/// Original RawDesk round attempt. The role address names the holding company. The execution
+/// endpoint is bound independently.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundRef {
+    pub attempt_id: String,
+
+    pub occupancy_generation: i64,
+
+    pub role: RoleAddress,
+
+    pub round_id: String,
+
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeOccurrenceStatus {
+    Dispatched,
+
+    Pending,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRegistration {
+    pub active: bool,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_due_at_ms: Option<i64>,
+
+    pub role: RoleAddress,
+
+    pub rule: ScheduleRule,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceRegistration {
+    pub active: bool,
+
+    pub cursor: Option<serde_json::Value>,
+
+    pub role: RoleAddress,
+
+    pub source: SourceDefinition,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitRegistration {
+    pub condition: WaitCondition,
+
+    pub missing_sources: Vec<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_due_at_ms: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurrence_id: Option<String>,
+
+    pub role: RoleAddress,
+
+    pub round: RoundRef,
+
+    pub scope: ExecutionScope,
+
+    pub seen_sources: Vec<String>,
+
+    pub seen_through: i64,
+
+    pub status: WaitRegistrationStatus,
+
+    pub wait_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitRegistrationStatus {
+    Expired,
+
+    Pending,
+
+    Satisfied,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotificationStatus {
+    pub settings: NotificationSettings,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotificationSettings {
+    pub enabled: bool,
+
+    pub sound: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotificationStatusParams {
+}
+
+/// Deduplicate by itemId, itemVersion and target. Resolve visible content only for its
+/// authenticated reader.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationIntent {
+    pub conversation_id: String,
+
+    pub item_id: String,
+
+    pub item_version: i64,
+
+    pub source_role: RoleAddress,
+
+    pub target: MessageAuthor,
+}
+
+/// The role chat and the unified inbox display this same item ID. Owner-private items
+/// require the trusted control connection.
+///
+/// Existing business records may omit scope and companyId together. An explicit scope always
+/// identifies its company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxItem {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub conversation_id: String,
+
+    pub item_id: String,
+
+    pub kind: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub materials: Option<Vec<MaterialRequest>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<MailboxRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<ReceiptRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<MessageAuthor>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub responses: Option<Vec<ItemResponse>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    pub source_id: String,
+
+    pub source_role: RoleAddress,
+
+    pub status: InboxItemStatus,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<i64>,
+
+    pub visibility: Visibility,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Resolution {
+    Answered,
+
+    Withdrawn,
+}
+
+/// Each response belongs to the original item. A forwarded opinion is distinct from the
+/// authenticated owner’s final decision.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemResponse {
+    pub author: MessageAuthor,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+
+    pub cause_id: String,
+
+    pub cause_kind: MessageCauseKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invitee: Option<RoleAddress>,
+
+    pub kind: ItemResponseKind,
+
+    pub mail: MailboxRef,
+
+    #[serde(rename = "option")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_response_option: Option<String>,
+
+    pub receipt: ReceiptRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemResponseKind {
+    Answer,
+
+    Decision,
+
+    Forward,
+
+    Opinion,
+
+    Withdraw,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxItemStatus {
+    Open,
+
+    Resolved,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    Business,
+
+    Company,
+
+    Owner,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoGraph {
+    pub assignment_id: String,
+
+    pub edges: Vec<TodoDependency>,
+}
+
+/// An optional caller-selected status and dispatch describe the requested follow-up.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoDependency {
+    pub dependent_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dispatch: Option<DispatchParams>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_status: Option<String>,
+
+    pub prerequisite_id: String,
+}
+
+/// Some Stage-1 messages and original source references had no ownership fields at all.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DispatchParams {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub conversation_id: String,
+
+    pub message_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offered_to: Option<RoleAddress>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    pub workspace: WorkspaceRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ReplyItemParams {
+    ForwardItemParams(ForwardItemParams),
+    OpinionParams(OpinionParams),
+    AnswerItemParams(AnswerItemParams),
+    DecideItemParams(DecideItemParams),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UpdateWakeParams {
+    UpdateScheduleParams(UpdateScheduleParams),
+    UpdateSourceParams(UpdateSourceParams),
+    UpdateLoopParams(UpdateLoopParams),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum WakeRegistration {
+    ScheduleRegistration(ScheduleRegistration),
+    SourceRegistration(SourceRegistration),
+    LoopRegistration(LoopRegistration),
+}

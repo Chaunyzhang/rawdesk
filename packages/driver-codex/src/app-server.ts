@@ -1,0 +1,338 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual as equal } from 'node:util';
+import { canonicalJson } from '@rawdesk/contracts/base';
+import type { AccountReport, ApprovalPending, FormPending, HostSession, RequestedField, VendorRoundRef } from '@rawdesk/contracts/driver';
+import { checkExecutionFrame, type AuthenticatedRoundLink, type ExecutionFrame, type LiveExecution,
+  type SendEvidence, type SessionObservation, type TrustedExecutionPort } from '@rawdesk/contracts/harness';
+import { accountSnapshot, CodexMeter, fields, string, turnObservations, vendorEvent, windowReadings,
+  type AccountSnapshot, type Evidence, type Fields, type MeterCheckpoint, type TurnBinding } from './events.js';
+
+type RpcId = string | number;
+type Received = { result: Fields; evidence: Evidence };
+
+// Implemented by the trusted host on its registered stdio endpoint. request
+// resolves only the matching response and rejects RPC errors and disconnects.
+// The host dispatches each server request without a threadId to exactly one
+// CodexAppServer instance on the receiving connection.
+export interface CodexStdio {
+  request(method: string, params: Fields, id?: RpcId): Promise<Received>;
+  // Enqueue this JSON-RPC reply on the receiving connection before reading the
+  // next frame. Transport write failures follow the host's stdio error path.
+  finishRequest(id: RpcId, reply: { result: Fields } | { error: { code: number; message: string } }): void;
+  initialized(): Promise<void>;
+  respond(id: RpcId, result: Fields): Promise<SendEvidence>;
+}
+export async function initializeCodex(io: CodexStdio) {
+  const response = await io.request('initialize', { clientInfo: { name: 'rawdesk', version: '1' },
+    capabilities: { experimentalApi: true } });
+  await io.initialized();
+  return response;
+}
+export type ThreadSettings = { cwd: string; model?: string; baseInstructions: string;
+  skillPaths: readonly string[]; roleMcp: { name: string; url: string } };
+export async function openCodexThread(io: CodexStdio, settings: ThreadSettings, resumeId?: string) {
+  const { roleMcp, skillPaths } = settings;
+  const baseInstructions = [settings.baseInstructions, ...skillPaths].join('\n');
+  const { result, evidence } = await io.request(resumeId ? 'thread/resume' : 'thread/start', {
+    ...(resumeId && { threadId: resumeId }), cwd: settings.cwd, ...(settings.model && { model: settings.model }),
+    sandbox: 'danger-full-access', approvalPolicy: 'untrusted', approvalsReviewer: 'user', baseInstructions,
+    config: { ['mcp_servers.' + roleMcp.name]: { url: roleMcp.url, enabled: true } },
+  });
+  const thread = fields(result.thread);
+  const threadId = string(thread.id);
+  if (resumeId && threadId !== resumeId) throw Error('Codex resumed a different thread');
+  return { threadId, history: Array.isArray(thread.turns) ? thread.turns : [], evidence,
+    cliVersion: thread.cliVersion, model: result.model, cwd: result.cwd, sandbox: result.sandbox,
+    approvalPolicy: result.approvalPolicy, approvalsReviewer: result.approvalsReviewer };
+}
+
+export interface CodexHost {
+  readonly session: HostSession;
+  readonly vendorConnectionGeneration: number;
+  readonly accountRef: string;
+  // Re-read the registered connection, request, permit and decision at dispatch.
+  live(frame: ExecutionFrame): { link: AuthenticatedRoundLink; execution: LiveExecution };
+  // Durable compare-and-claim before I/O. For submit this consumes the permit;
+  // interrupt is keyed by the original attempt. Return the prior receipt on replay.
+  claim(frame: ExecutionFrame): SendEvidence | undefined;
+  // Upsert the original pair, including subsequent observed model changes.
+  bindTurn(binding: TurnBinding): void;
+  lookupTurn(threadId: string, turnId: string): TurnBinding | undefined;
+  activeTurn(threadId: string): TurnBinding | undefined;
+  // Publish evidence at session scope when the vendor supplied no bound round.
+  sessionEvent(frame: Fields, evidence: Evidence): void;
+  report(observation: SessionObservation): void;
+  credential(ref: string): string;
+}
+
+type Pending = { id: RpcId; method: string; params: Fields; report: ApprovalPending | FormPending; otherQuestions: Map<string, string>; sent?: boolean };
+const permissionMethods = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval']);
+
+function requestedFields(p: Fields, otherQuestions: Map<string, string>): RequestedField[] {
+  if (!Array.isArray(p.questions) || !p.questions.length) throw Error('Missing Codex questions');
+  const questions = p.questions.map(fields);
+  const ids = new Set(questions.map(q => string(q.id)));
+  return questions.flatMap((q): RequestedField[] => {
+    const fieldId = string(q.id);
+    if (q.isSecret === true) return [{ kind: 'secret', fieldId, label: fieldId }];
+    const label = [q.header, string(q.question)].filter(Boolean).join(' — ');
+    if (!Array.isArray(q.options) || !q.options.length) return [{ kind: 'text', fieldId, label }];
+    const options = q.options.map(o => {
+      const option = fields(o);
+      return { optionId: string(option.label), label: [option.label, option.description].filter(Boolean).join(' — ') };
+    });
+    const choice: RequestedField = { kind: 'choice', fieldId, label, options: [options[0]!, ...options.slice(1)] };
+    if (!q.isOther) return [choice];
+    let otherId = fieldId + '.other';
+    while (ids.has(otherId)) otherId += '.other';
+    ids.add(otherId);
+    otherQuestions.set(otherId, fieldId);
+    return [choice, { kind: 'text', fieldId: otherId, label: label + '（其他）' }];
+  });
+}
+
+function elicitedFields(p: Fields): RequestedField[] | undefined {
+  if (!['form', 'openai/form', 'openaiForm'].includes(String(p.mode))) return;
+  const properties = fields(fields(p.requestedSchema).properties);
+  const result: RequestedField[] = [];
+  for (const [fieldId, raw] of Object.entries(properties)) {
+    const property = fields(raw);
+    if (property.type !== 'string') return;
+    const label = typeof property.title === 'string' && property.title ? property.title : fieldId;
+    const options = Array.isArray(property.oneOf) ? property.oneOf.map(o => {
+      const entry = fields(o);
+      return { optionId: string(entry.const), label: string(entry.title) };
+    }) : Array.isArray(property.enum) ? property.enum.map(o => ({ optionId: string(o), label: string(o) })) : [];
+    result.push(options.length ? { kind: 'choice', fieldId, label, options: [options[0]!, ...options.slice(1)] }
+      : { kind: 'text', fieldId, label });
+  }
+  return result;
+}
+
+// One instance per bound account, thread and vendor connection. A reconnect to
+// the engine keeps this object; a new app-server never inherits a live callback.
+export class CodexAppServer implements TrustedExecutionPort {
+  readonly meter: CodexMeter;
+  private readonly pending = new Map<string, Pending>();
+  private readonly interrupts = new Map<string, Promise<SendEvidence>>();
+  private starting = 0;
+  private readonly awaitingBinding: { frame: Fields; evidence: Evidence }[] = [];
+  account?: AccountSnapshot;
+  constructor(private readonly io: CodexStdio, private readonly host: CodexHost,
+    readonly threadId: string, origin: 'start' | 'resume', checkpoint?: MeterCheckpoint) {
+    if (checkpoint && checkpoint.threadId !== threadId) throw Error('Codex checkpoint thread mismatch');
+    this.meter = new CodexMeter(checkpoint ?? { threadId }, origin === 'start');
+  }
+
+  async setModel(model: string) {
+    return this.io.request('thread/settings/update', { threadId: this.threadId, model });
+  }
+  async reloadMcp() { return this.io.request('config/mcpServer/reload', {}); }
+
+  async readRateLimits() {
+    const { result, evidence } = await this.io.request('account/rateLimits/read', {});
+    this.account = accountSnapshot(this.host.accountRef, 'account/rateLimits/read', result, evidence);
+    const report = this.accountReport(this.account, evidence);
+    if (report) this.host.report(report);
+    return this.account;
+  }
+
+  private accountReport(snapshot: AccountSnapshot, evidence: Evidence): AccountReport | undefined {
+    const binding = this.host.activeTurn(this.threadId);
+    if (!binding || binding.target.vendorSessionId !== this.threadId ||
+        binding.target.vendorConnectionGeneration !== this.host.vendorConnectionGeneration) return;
+    return { kind: 'driver.accountState', header: evidence.header, session: this.host.session, target: binding.target,
+      account: { accountRef: snapshot.accountRef, state: 'unknown', observedAtMs: snapshot.observedAtMs,
+        sourceRef: snapshot.sourceRef, windows: windowReadings(snapshot) } };
+  }
+
+  private unsupported(frame: Fields, evidence: Evidence, binding?: TurnBinding): SessionObservation[] {
+    // Secret questions expose only their IDs, including when no round can own them.
+    if (frame.method === 'item/tool/requestUserInput' && frame.params && typeof frame.params === 'object' && !Array.isArray(frame.params)) {
+      const p = fields(frame.params);
+      if (Array.isArray(p.questions)) {
+        frame = { ...frame, params: { ...p, questions: p.questions.map(q => q?.isSecret ? { id: q.id, isSecret: true } : q) } };
+      }
+    }
+    const observations = binding ? [vendorEvent(frame, binding.target, evidence)] : [];
+    if (!binding) this.host.sessionEvent(frame, evidence);
+    if (typeof frame.id === 'number' || typeof frame.id === 'string') {
+      if (frame.method === 'mcpServer/elicitation/request') {
+        this.io.finishRequest(frame.id, { result: { action: 'cancel', content: null, _meta: null } });
+      } else if (frame.method === 'item/tool/call') {
+        this.io.finishRequest(frame.id, { result: { success: false, contentItems: [{ type: 'inputText', text: 'Unsupported Codex tool call' }] } });
+      } else {
+        this.io.finishRequest(frame.id, { error: { code: -32601, message: 'Unsupported Codex request: ' + frame.method } });
+      }
+    }
+    return observations;
+  }
+
+  observe(frame: Fields, evidence: Evidence): SessionObservation[] {
+    const method = string(frame.method);
+    const p = frame.params && typeof frame.params === 'object' && !Array.isArray(frame.params) ? fields(frame.params) : {};
+    if (p.threadId != null && p.threadId !== this.threadId) return [];
+    if (method === 'account/rateLimits/updated') {
+      this.account = accountSnapshot(this.host.accountRef, method, p, evidence, this.account);
+      const report = this.accountReport(this.account, evidence);
+      return report ? [report] : this.unsupported(frame, evidence);
+    }
+    if (method === 'serverRequest/resolved') {
+      const key = JSON.stringify(p.requestId);
+      const request = this.pending.get(key);
+      if (request) {
+        this.pending.delete(key);
+        return [vendorEvent(frame, request.report.target, evidence)];
+      }
+    }
+    const turnId = p.turnId ?? (p.turn && typeof p.turn === 'object' && !Array.isArray(p.turn) ? fields(p.turn).id : undefined);
+    // Only elicitation permits a nullable turn in the official request protocol.
+    if ('id' in frame && (permissionMethods.has(method) || method === 'item/tool/requestUserInput') &&
+        (p.threadId !== this.threadId || typeof turnId !== 'string')) return this.unsupported(frame, evidence);
+    // A resolution has only the RPC ID; it can follow a held request in the same read.
+    if (this.starting && this.awaitingBinding.length && method === 'serverRequest/resolved' && p.threadId === this.threadId) {
+      this.awaitingBinding.push({ frame, evidence });
+      return [];
+    }
+    const binding = typeof turnId === 'string' ? this.host.lookupTurn(this.threadId, turnId) : this.host.activeTurn(this.threadId);
+    if (!binding || (turnId != null && binding.target.vendorRoundId !== turnId) ||
+        binding.target.vendorSessionId !== this.threadId || binding.target.vendorConnectionGeneration !== this.host.vendorConnectionGeneration) {
+      if (this.starting && p.threadId === this.threadId && (typeof turnId === 'string' || method === 'mcpServer/elicitation/request')) {
+        this.awaitingBinding.push({ frame, evidence });
+        return [];
+      }
+      return this.unsupported(frame, evidence);
+    }
+    if ('id' in frame) {
+      const id = frame.id;
+      if (typeof id !== 'string' && typeof id !== 'number') throw Error('Invalid Codex request id');
+      const vendorRequestId = JSON.stringify(id);
+      const parameterDigest = createHash('sha256').update(canonicalJson({ method, params: p })).digest('hex');
+      const base = { vendorRequestId, parameterDigest, target: binding.target, header: evidence.header, sourceRef: evidence.sourceRef };
+      const otherQuestions = new Map<string, string>();
+      let report: ApprovalPending | FormPending;
+      if (method === 'item/tool/requestUserInput' || method === 'mcpServer/elicitation/request') {
+        let questions: RequestedField[] | undefined;
+        try {
+          questions = method === 'item/tool/requestUserInput' ? requestedFields(p, otherQuestions) : elicitedFields(p);
+        } catch {
+          return this.unsupported(frame, evidence, binding);
+        }
+        if (!questions) return this.unsupported(frame, evidence, binding);
+        report = { kind: 'driver.formPending', ...base, session: this.host.session, fields: questions };
+      } else if (permissionMethods.has(method)) {
+        report = { kind: 'driver.approvalPending', ...base, toolCallId: string(p.itemId), toolName: method, input: p };
+      } else return this.unsupported(frame, evidence, binding);
+      const prior = this.pending.get(vendorRequestId);
+      if (prior) {
+        if (prior.report.parameterDigest !== parameterDigest) throw Error('Codex reused a live request id');
+        return [];
+      }
+      this.pending.set(vendorRequestId, { id, method, params: p, report, otherQuestions });
+      if (method !== 'mcpServer/elicitation/request') return [report];
+      const activityEvidence = { ...evidence, header: { ...evidence.header,
+        requestId: JSON.stringify([evidence.header.requestId, 'driver.activity']) } };
+      return [vendorEvent(frame, binding.target, activityEvidence), report];
+    }
+    if (typeof turnId !== 'string' || p.threadId !== this.threadId) return [vendorEvent(frame, binding.target, evidence)];
+    if (method === 'model/rerouted' && typeof p.toModel === 'string') this.host.bindTurn({ ...binding, model: p.toModel });
+    const reports = turnObservations(method, p, binding, this.meter, this.host.session, evidence, frame);
+    if (method === 'turn/completed') this.interrupts.delete(turnId);
+    return reports;
+  }
+
+  async execute(frame: ExecutionFrame): Promise<SendEvidence> {
+    const { link, execution } = this.host.live(frame);
+    const error = checkExecutionFrame(link, frame, execution);
+    if (error) throw Error(error);
+    const { target, intent } = frame;
+    if (!equal(frame.session, this.host.session) || frame.permit.binding.accountRef !== this.host.accountRef ||
+        target.vendorSessionId !== this.threadId || target.vendorConnectionGeneration !== this.host.vendorConnectionGeneration) {
+      throw Error('Codex connection mismatch');
+    }
+    if (intent.kind === 'permissionReply' || intent.kind === 'formReply') return this.reply(frame, intent);
+    if (intent.kind !== 'submit' && intent.kind !== 'intervene' && intent.kind !== 'interrupt') {
+      throw Error('Unsupported Codex execution intent: ' + intent.kind);
+    }
+    if (intent.kind !== 'submit' && !target.vendorRoundId) throw Error('Codex turn id pending');
+    if (intent.kind === 'interrupt') {
+      const inFlight = this.interrupts.get(target.vendorRoundId!);
+      if (inFlight) return inFlight;
+    }
+    const previous = this.host.claim(frame);
+    if (previous) return previous;
+    const requestId = frame.header.requestId;
+    const threadId = this.threadId;
+    if (intent.kind === 'interrupt') {
+      const sent = this.io.request('turn/interrupt', { threadId, turnId: target.vendorRoundId }, requestId).then(({ evidence }) => {
+        this.host.report({ kind: 'driver.vendorReply', target, vendorRequestId: requestId, outcome: 'acknowledged',
+          header: evidence.header, sourceRef: evidence.sourceRef });
+        return { state: 'vendorAccepted' as const, sourceRef: evidence.sourceRef };
+      });
+      this.interrupts.set(target.vendorRoundId!, sent);
+      return sent;
+    }
+    const inputs = intent.inputs.map(i => 'sender' in i && i.sender.kind === 'owner' ? { ...i, priority: '老板，优先' } : i);
+    const text = intent.kind === 'submit' ? JSON.stringify({ self: target.round.role, inputs })
+      : '以下为轮中来信。\n' + JSON.stringify(inputs);
+    const input = [{ type: 'text', text, text_elements: [] }];
+    if (intent.kind === 'submit') {
+      this.starting++;
+      try {
+        const { result, evidence } = await this.io.request('turn/start', { threadId, input }, requestId);
+        const opened = { ...target, vendorRoundId: string(fields(result.turn).id) };
+        this.host.bindTurn({ target: opened, consumptionId: frame.permit.consumptionId });
+        this.host.report({ kind: 'driver.cancelReady', target: opened, evidenceRef: evidence.sourceRef, header: evidence.header });
+        return { state: 'vendorAccepted', sourceRef: evidence.sourceRef };
+      } finally {
+        // A stdout read may deliver later frames before the request promise resumes.
+        this.starting--;
+        for (const held of this.awaitingBinding.splice(0)) {
+          for (const report of this.observe(held.frame, held.evidence)) this.host.report(report);
+        }
+      }
+    }
+    const { evidence } = await this.io.request('turn/steer', { threadId, expectedTurnId: target.vendorRoundId, input }, requestId);
+    const [first, ...rest] = intent.inputs;
+    this.host.report({ kind: 'driver.accepted', target, header: evidence.header, evidenceRef: evidence.sourceRef,
+      vendorRequestId: requestId, messageIds: [first.messageId, ...rest.map(i => i.messageId)] });
+    return { state: 'vendorAccepted', sourceRef: evidence.sourceRef };
+  }
+
+  private async reply(frame: ExecutionFrame, intent: Extract<ExecutionFrame['intent'], { kind: 'permissionReply' | 'formReply' }>) {
+    const pending = this.pending.get(frame.originalRequestId);
+    if (!pending || pending.sent || !equal(pending.report.target, frame.target) ||
+        pending.report.parameterDigest !== frame.parameterDigest) throw Error('Codex request no longer matches');
+    let result: Fields;
+    if (intent.kind === 'permissionReply') {
+      if (pending.report.kind !== 'driver.approvalPending' || pending.report.toolCallId !== intent.toolCallId) throw Error('Codex approval mismatch');
+      if (pending.method === 'item/permissions/requestApproval') {
+        const permissions = fields(pending.params.permissions);
+        result = { permissions: intent.decision === 'allow'
+          ? Object.fromEntries(Object.entries(permissions).filter(([, v]) => v != null)) : {}, scope: 'turn' };
+      } else result = { decision: intent.decision === 'allow' ? 'accept' : 'decline' };
+    } else {
+      if (pending.report.kind !== 'driver.formPending') throw Error('Codex form mismatch');
+      const form = pending.report;
+      const answers: Record<string, { answers: string[] }> = Object.create(null);
+      const content: Fields = Object.create(null);
+      for (const a of intent.answers) {
+        const field = form.fields.find(f => f.fieldId === a.fieldId);
+        if (!field) throw Error('Unknown Codex field');
+        const value = field.kind === 'secret' && a.credentialRef ? this.host.credential(a.credentialRef)
+          : field.kind === 'choice' && field.options?.some(o => o.optionId === a.optionId) ? a.optionId
+          : field.kind === 'text' ? a.text : undefined;
+        if (value === undefined) throw Error('Invalid Codex answer');
+        if (pending.method === 'item/tool/requestUserInput') {
+          const questionId = pending.otherQuestions.get(a.fieldId) ?? a.fieldId;
+          (answers[questionId] ??= { answers: [] }).answers.push(value);
+        } else content[a.fieldId] = value;
+      }
+      result = pending.method === 'item/tool/requestUserInput' ? { answers } : { action: 'accept', content, _meta: null };
+    }
+    const previous = this.host.claim(frame);
+    if (previous) return previous;
+    pending.sent = true;
+    return this.io.respond(pending.id, result);
+  }
+}

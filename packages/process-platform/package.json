@@ -1,0 +1,15 @@
+{
+  "name": "@rawdesk/process-platform",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./darwin/process-identity": {
+      "types": "./target/src/darwin/process-identity.d.ts",
+      "default": "./target/src/darwin/process-identity.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

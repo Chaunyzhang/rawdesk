@@ -1,0 +1,23 @@
+{
+  "name": "@rawdesk/privacy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./grant": {
+      "types": "./target/src/grant.d.ts",
+      "default": "./target/src/grant.js"
+    },
+    "./injection": {
+      "types": "./target/src/injection.d.ts",
+      "default": "./target/src/injection.js"
+    },
+    "./source-credentials": {
+      "types": "./target/src/source-credentials.d.ts",
+      "default": "./target/src/source-credentials.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

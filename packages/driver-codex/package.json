@@ -1,0 +1,23 @@
+{
+  "name": "@rawdesk/driver-codex",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./app-server": {
+      "types": "./target/src/app-server.d.ts",
+      "default": "./target/src/app-server.js"
+    },
+    "./events": {
+      "types": "./target/src/events.d.ts",
+      "default": "./target/src/events.js"
+    },
+    "./capabilities": {
+      "types": "./target/src/capabilities.d.ts",
+      "default": "./target/src/capabilities.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

@@ -1,0 +1,209 @@
+{
+  "name": "@rawdesk/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./base": {
+      "types": "./target/src/base.d.ts",
+      "default": "./target/src/base.js"
+    },
+    "./base/operations": {
+      "types": "./target/generated/base/operations.d.ts",
+      "default": "./target/generated/base/operations.js"
+    },
+    "./base/validate": {
+      "types": "./target/generated/base/validate.d.ts",
+      "default": "./target/generated/base/validate.js"
+    },
+    "./schema/base.json": "./schema/base.json",
+    "./round": {
+      "types": "./target/generated/round/types.d.ts",
+      "default": "./target/generated/round/types.js"
+    },
+    "./round/operations": {
+      "types": "./target/generated/round/operations.d.ts",
+      "default": "./target/generated/round/operations.js"
+    },
+    "./round/validate": {
+      "types": "./target/generated/round/validate.d.ts",
+      "default": "./target/generated/round/validate.js"
+    },
+    "./schema/round.json": "./schema/round.json",
+    "./tree": {
+      "types": "./target/generated/tree/types.d.ts",
+      "default": "./target/generated/tree/types.js"
+    },
+    "./tree/operations": {
+      "types": "./target/generated/tree/operations.d.ts",
+      "default": "./target/generated/tree/operations.js"
+    },
+    "./tree/validate": {
+      "types": "./target/generated/tree/validate.d.ts",
+      "default": "./target/generated/tree/validate.js"
+    },
+    "./schema/tree.json": "./schema/tree.json",
+    "./driver": {
+      "types": "./target/generated/driver/types.d.ts",
+      "default": "./target/generated/driver/types.js"
+    },
+    "./driver/operations": {
+      "types": "./target/generated/driver/operations.d.ts",
+      "default": "./target/generated/driver/operations.js"
+    },
+    "./driver/validate": {
+      "types": "./target/generated/driver/validate.d.ts",
+      "default": "./target/generated/driver/validate.js"
+    },
+    "./schema/driver.json": "./schema/driver.json",
+    "./owner": {
+      "types": "./target/generated/owner/types.d.ts",
+      "default": "./target/generated/owner/types.js"
+    },
+    "./owner/operations": {
+      "types": "./target/generated/owner/operations.d.ts",
+      "default": "./target/generated/owner/operations.js"
+    },
+    "./owner/validate": {
+      "types": "./target/generated/owner/validate.d.ts",
+      "default": "./target/generated/owner/validate.js"
+    },
+    "./schema/owner.json": "./schema/owner.json",
+    "./work": {
+      "types": "./target/generated/work/types.d.ts",
+      "default": "./target/generated/work/types.js"
+    },
+    "./work/operations": {
+      "types": "./target/generated/work/operations.d.ts",
+      "default": "./target/generated/work/operations.js"
+    },
+    "./work/validate": {
+      "types": "./target/generated/work/validate.d.ts",
+      "default": "./target/generated/work/validate.js"
+    },
+    "./schema/work.json": "./schema/work.json",
+    "./intervention": {
+      "types": "./target/generated/intervention/types.d.ts",
+      "default": "./target/generated/intervention/types.js"
+    },
+    "./intervention/operations": {
+      "types": "./target/generated/intervention/operations.d.ts",
+      "default": "./target/generated/intervention/operations.js"
+    },
+    "./intervention/validate": {
+      "types": "./target/generated/intervention/validate.d.ts",
+      "default": "./target/generated/intervention/validate.js"
+    },
+    "./schema/intervention.json": "./schema/intervention.json",
+    "./original": {
+      "types": "./target/generated/original/types.d.ts",
+      "default": "./target/generated/original/types.js"
+    },
+    "./original/operations": {
+      "types": "./target/generated/original/operations.d.ts",
+      "default": "./target/generated/original/operations.js"
+    },
+    "./original/validate": {
+      "types": "./target/generated/original/validate.d.ts",
+      "default": "./target/generated/original/validate.js"
+    },
+    "./schema/original.json": "./schema/original.json",
+    "./approval": {
+      "types": "./target/generated/approval/types.d.ts",
+      "default": "./target/generated/approval/types.js"
+    },
+    "./approval/operations": {
+      "types": "./target/generated/approval/operations.d.ts",
+      "default": "./target/generated/approval/operations.js"
+    },
+    "./approval/validate": {
+      "types": "./target/generated/approval/validate.d.ts",
+      "default": "./target/generated/approval/validate.js"
+    },
+    "./schema/approval.json": "./schema/approval.json",
+    "./update": {
+      "types": "./target/generated/update/types.d.ts",
+      "default": "./target/generated/update/types.js"
+    },
+    "./update/operations": {
+      "types": "./target/generated/update/operations.d.ts",
+      "default": "./target/generated/update/operations.js"
+    },
+    "./update/validate": {
+      "types": "./target/generated/update/validate.d.ts",
+      "default": "./target/generated/update/validate.js"
+    },
+    "./schema/update.json": "./schema/update.json",
+    "./organization": {
+      "types": "./target/generated/organization/types.d.ts",
+      "default": "./target/generated/organization/types.js"
+    },
+    "./organization/types": {
+      "types": "./target/generated/organization/types.d.ts",
+      "default": "./target/generated/organization/types.js"
+    },
+    "./organization/operations": {
+      "types": "./target/generated/organization/operations.d.ts",
+      "default": "./target/generated/organization/operations.js"
+    },
+    "./organization/validate": {
+      "types": "./target/generated/organization/validate.d.ts",
+      "default": "./target/generated/organization/validate.js"
+    },
+    "./schema/organization.json": "./schema/organization.json",
+    "./harness": {
+      "types": "./target/src/harness.d.ts",
+      "default": "./target/src/harness.js"
+    },
+    "./harness/types": {
+      "types": "./target/generated/harness/types.d.ts",
+      "default": "./target/generated/harness/types.js"
+    },
+    "./harness/operations": {
+      "types": "./target/generated/harness/operations.d.ts",
+      "default": "./target/generated/harness/operations.js"
+    },
+    "./harness/validate": {
+      "types": "./target/generated/harness/validate.d.ts",
+      "default": "./target/generated/harness/validate.js"
+    },
+    "./schema/harness.json": "./schema/harness.json",
+    "./collaboration": {
+      "types": "./target/generated/collaboration/types.d.ts",
+      "default": "./target/generated/collaboration/types.js"
+    },
+    "./collaboration/types": {
+      "types": "./target/generated/collaboration/types.d.ts",
+      "default": "./target/generated/collaboration/types.js"
+    },
+    "./collaboration/operations": {
+      "types": "./target/generated/collaboration/operations.d.ts",
+      "default": "./target/generated/collaboration/operations.js"
+    },
+    "./collaboration/validate": {
+      "types": "./target/generated/collaboration/validate.d.ts",
+      "default": "./target/generated/collaboration/validate.js"
+    },
+    "./schema/collaboration.json": "./schema/collaboration.json",
+    "./accounting": {
+      "types": "./target/generated/accounting/types.d.ts",
+      "default": "./target/generated/accounting/types.js"
+    },
+    "./accounting/types": {
+      "types": "./target/generated/accounting/types.d.ts",
+      "default": "./target/generated/accounting/types.js"
+    },
+    "./accounting/operations": {
+      "types": "./target/generated/accounting/operations.d.ts",
+      "default": "./target/generated/accounting/operations.js"
+    },
+    "./accounting/validate": {
+      "types": "./target/generated/accounting/validate.d.ts",
+      "default": "./target/generated/accounting/validate.js"
+    },
+    "./schema/accounting.json": "./schema/accounting.json"
+  },
+  "dependencies": {
+    "ajv": "8.20.0"
+  }
+}

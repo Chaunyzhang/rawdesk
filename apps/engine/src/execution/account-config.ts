@@ -1,0 +1,102 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { PriceTable } from '@rawdesk/budget/settle';
+import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
+import type { HarnessSelection } from '@rawdesk/contracts/harness';
+import type { InboxItem } from '@rawdesk/contracts/owner';
+import type { WindowReservation } from '@rawdesk/contracts/round';
+import type { TransactionReader } from '@rawdesk/command-runtime/ports';
+import { readAccountBinding, readRegisteredAccount } from '@rawdesk/occupancy/accounts';
+import { occupancyOf } from '@rawdesk/occupancy/close-worker';
+import { canAppointRole } from '@rawdesk/organization/workers';
+import { record } from '@rawdesk/owner-inbox/item';
+
+export interface LegacyExecutionConfig {
+  executable: string;
+  configDir: string;
+  model: string;
+  accountRef: string;
+  accountConfigVersion: string;
+  driverVersion: string;
+  currency: string;
+  estimatedMicros: number;
+  estimateSource: string;
+  windows: WindowReservation[];
+  priceTable?: PriceTable;
+  // References to the injection port and their destination environment names.
+  credentials?: Record<string, Record<string, string>>;
+}
+
+// Stage-1's instance-owned input. The public assembly can use this same
+// reader for account-specific budget data even when there is no wake to run.
+export function readLegacyExecutionConfig(root: string): LegacyExecutionConfig | undefined {
+  try {
+    const document: unknown = JSON.parse(readFileSync(join(root, 'execution.json'), 'utf8'));
+    if (!document || typeof document !== 'object' || Array.isArray(document)) return;
+    const { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
+      estimateSource, windows, priceTable, credentials } = document as LegacyExecutionConfig;
+    if (![executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimateSource]
+      .every(value => typeof value === 'string' && value.length > 0) ||
+      !Number.isSafeInteger(estimatedMicros) || estimatedMicros < 0 || !Array.isArray(windows)) return;
+    return { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
+      estimateSource, windows, ...(priceTable !== undefined && { priceTable }), ...(credentials !== undefined && { credentials }) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+function sameCompany(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {
+  return tx.company.companyId === scope.companyId && role.companyId === scope.companyId &&
+    role.deviceId === tx.company.deviceId && role.instanceId === tx.company.instanceId;
+}
+
+export function legacyAccountSelection(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope,
+  config: LegacyExecutionConfig | undefined): HarnessSelection | undefined {
+  if (!config || !sameCompany(tx, role, scope) || !canAppointRole(tx, role)) return;
+  const company = tx.readRow({ domain: 'organization.company', id: role.companyId })?.value;
+  const definition = tx.readRow({ domain: 'organization.role', id: role.roleId })!.value;
+  const originalBusiness = company?.businessId;
+  if (scope.scope === 'company' ? definition.businessId !== undefined :
+    scope.businessId !== originalBusiness || (definition.businessId !== undefined && definition.businessId !== originalBusiness)) return;
+
+  const { current } = occupancyOf(tx, role, false);
+  const presetRole = typeof company?.presetId === 'string' && definition.presetId === company.presetId;
+  const previouslyUsingLegacy = current?.accountRef === config.accountRef &&
+    (current.businessId === originalBusiness || (scope.scope === 'company' && current.businessId === undefined));
+  if (presetRole || previouslyUsingLegacy) return { accountRef: config.accountRef, driverId: 'claude', model: config.model };
+}
+
+export function resolveAccountConfig(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope,
+  legacy: LegacyExecutionConfig | undefined) {
+  if (!sameCompany(tx, role, scope)) return { source: 'missing' } as const;
+  const binding = readAccountBinding(tx, role, scope);
+  if (binding) {
+    const registered = readRegisteredAccount(tx, binding.selection.accountRef);
+    if (!registered) return { source: 'unavailable', binding } as const;
+    if (registered.suspectedIdentitySourceRef) {
+      return { source: 'suspectedIdentityChange', binding, ...registered } as const;
+    }
+    return { source: 'explicit', binding, account: registered.account } as const;
+  }
+  const selection = legacyAccountSelection(tx, role, scope, legacy);
+  if (legacy && selection) {
+    return { source: 'legacy', selection, config: legacy,
+      execution: { deviceId: tx.company.deviceId, instanceId: tx.company.instanceId }, version: 0 } as const;
+  }
+  return { source: 'missing' } as const;
+}
+
+// Reuse the Stage-1 item identity so repeated wakes and upgrade do not file a
+// second notice. The wake remains pending and the mailbox is untouched.
+export function missingAccountNotice(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {
+  const { businessId } = scope;
+  const kind = 'execution.accountMissing';
+  const itemId = JSON.stringify([kind, businessId ?? null, role.roleId]);
+  const ref = { domain: 'owner-inbox.item', id: itemId };
+  if (tx.readRow(ref)) return { rows: [] };
+  const notice = { itemId, sourceId: itemId, kind, body: '未配置执行账号', status: 'open' as const,
+    sourceRole: role, conversationId: 'owner/' + role.roleId };
+  if (businessId !== undefined) return record(tx, { ...notice, businessId, visibility: 'business' });
+  const item: InboxItem<'wire'> = { ...notice, scope: 'company', companyId: role.companyId, visibility: 'company' };
+  return { rows: [{ ref, expectedVersion: 0, next: { version: 1, value: item } }] };
+}

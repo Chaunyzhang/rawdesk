@@ -1,0 +1,98 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import type { InstanceAddress } from '@rawdesk/contracts/base';
+import type { RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
+import { grantRef, type CredentialScope, type PrivacyReader } from './grant.js';
+
+// The host builds this port from the authenticated, live session. Its sink belongs
+// to that process, including when several businesses share a device and driver-host.
+export interface AuthenticatedExecution {
+  peer: InstanceAddress;
+  businessId: string;
+  round: RoundRef;
+  // Synchronous handoff to this session's process environment.
+  inject(credentialRef: string, secret: string): void;
+}
+
+export type InjectionResult = 'injected' | 'executionMismatch' | 'notGranted' | 'credentialUnavailable' | 'effectUnknown';
+
+export type InjectionAudit = {
+  auditId: string;
+  operation: 'privacy.inject';
+  identityKind: 'role';
+  subjectId: string;
+  attemptId: string;
+  roundId: string;
+  sessionId: string;
+  occupancyGeneration: number;
+  scope: CredentialScope;
+  authorizationVersion: number;
+  decisionId?: string;
+  result: InjectionResult;
+};
+
+type AuditChanges = {
+  rows: { ref: { domain: string; id: string }; expectedVersion: number; next: { version: number; value: InjectionAudit } }[];
+};
+
+// Occupancy supplies its confirmed attempt independently of the live session port.
+// For this business and execution the holder freezes requested refs with their
+// grants[].version at bind time (0 for an absent row). Keep this selection on reconnect.
+export function injectCredentials(
+  tx: PrivacyReader, attempt: Pick<RoundAttempt<'wire'>, 'state' | 'binding'> | undefined, connection: AuthenticatedExecution, requested: ReadonlyMap<string, number>,
+  resolve: (scope: CredentialScope) => string | undefined,
+) {
+  const { peer, businessId, round } = connection;
+  const role = round.role;
+  const bound = attempt !== undefined &&
+    (attempt.state === 'starting' || attempt.state === 'inRound' || attempt.state === 'waitingOwner') &&
+    isDeepStrictEqual(attempt.binding.round, round) && isDeepStrictEqual(attempt.binding.execution, peer) &&
+    attempt.binding.businessId === businessId && role.companyId === tx.company.companyId &&
+    role.deviceId === tx.company.deviceId && role.instanceId === tx.company.instanceId;
+  const outcomes: { credentialRef: string; result: InjectionResult }[] = [];
+  const changes: AuditChanges = { rows: [] };
+  for (const [credentialRef, frozenVersion] of requested) {
+    const scope: CredentialScope = { businessId, execution: { deviceId: peer.deviceId, instanceId: peer.instanceId }, credentialRef };
+    const grant = bound ? tx.readRow(grantRef(scope)) : undefined;
+    const value = grant?.value;
+    let result: InjectionResult = bound ? 'notGranted' : 'executionMismatch';
+    if (bound && value?.granted === true && grant?.version === frozenVersion) {
+      result = deliver(scope, connection, resolve);
+    }
+    const audit: InjectionAudit = {
+      auditId: randomUUID(),
+      operation: 'privacy.inject', identityKind: 'role', subjectId: role.roleId, scope,
+      attemptId: round.attemptId, roundId: round.roundId, sessionId: round.sessionId, occupancyGeneration: round.occupancyGeneration,
+      authorizationVersion: grant?.version ?? 0,
+      ...(typeof value?.decisionId === 'string' && { decisionId: value.decisionId }), result,
+    };
+    changes.rows.push({
+      ref: { domain: 'privacy.injectionAudit', id: audit.auditId }, expectedVersion: 0, next: { version: 1, value: audit },
+    });
+    outcomes.push({ credentialRef, result });
+  }
+  return { outcomes, changes };
+}
+
+function deliver(
+  scope: CredentialScope, connection: AuthenticatedExecution, resolve: (scope: CredentialScope) => string | undefined,
+): InjectionResult {
+  let secret: string | undefined;
+  try {
+    secret = resolve(scope);
+  } catch {
+    return 'credentialUnavailable';
+  }
+  if (secret === undefined) return 'credentialUnavailable';
+  try {
+    connection.inject(scope.credentialRef, secret);
+    return 'injected';
+  } catch {
+    return 'effectUnknown';
+  }
+}
+
+// Only the approved work fields from the role settings participate in prompt assembly.
+export function workPrompt(settings: { responsibility: string; contextHint: string; escalationHint: string }) {
+  return [settings.responsibility, settings.contextHint, settings.escalationHint].filter(Boolean).join('\n\n');
+}

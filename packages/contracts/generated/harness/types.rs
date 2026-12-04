@@ -1,0 +1,1166 @@
+/// Generated from packages/contracts/schema/harness.json by scripts/gen-contracts.mjs. Do not edit.
+
+use serde::{Serialize, Deserialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClosePlacementParams {
+    pub kind: ClosePlacementParamsKind,
+
+    pub occupancy_generation: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClosePlacementParamsKind {
+    Placement,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseOccupancyParams {
+    pub occupancy_generation: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ClosePlacementParamsKind>,
+}
+
+/// Existing business records may omit scope and companyId together. An explicit scope always
+/// identifies its company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseOccupancyResult {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<RoleAddress>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset_role_key: Option<String>,
+
+    pub role: RoleAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occupancy_generation: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<CloseOccupancyResultState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub role_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Business,
+
+    Company,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloseOccupancyResultState {
+    Active,
+
+    Closed,
+
+    #[serde(rename = "pendingHandoff")]
+    PendingHandoff,
+
+    Starting,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisteredAccount {
+    pub account_ref: String,
+
+    pub registration: AccountRegistration,
+
+    pub version: i64,
+}
+
+/// Reference to the official configuration on its device. Identity evidence may link a
+/// verified account, while aliases without evidence remain separate.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRegistration {
+    pub auth_mode: AuthMode,
+
+    pub config_ref: String,
+
+    pub driver_id: String,
+
+    pub execution: InstanceAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity_evidence_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthMode {
+    #[serde(rename = "apiKey")]
+    ApiKey,
+
+    Subscription,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartOccupancyParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+
+    pub occupancy_generation: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<HarnessSelection>,
+}
+
+/// An omitted model preserves the previous selection, null selects the official default, and
+/// a string explicitly selects a model.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessSelection {
+    pub account_ref: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaceOccupancyParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+
+    pub mode: Mode,
+
+    pub occupancy_generation: i64,
+
+    pub selection: HarnessSelection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Carry,
+
+    Clear,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResetOccupancyParams {
+    pub occupancy_generation: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacementReceipt {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_id: Option<String>,
+
+    pub occupancy_generation: i64,
+
+    pub role: RoleAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+
+    pub state: CloseOccupancyResultState,
+}
+
+/// On an occupied role the caller explicitly chooses a handoff mode.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BindAccountParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+
+    pub occupancy_generation: i64,
+
+    pub scope: ExecutionScope,
+
+    pub selection: HarnessSelection,
+}
+
+/// A workspace is selected separately. Company work omits businessId, business work
+/// identifies both owners.
+///
+/// Existing business records may omit scope and companyId together. An explicit scope always
+/// identifies its company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionScope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    pub company_id: String,
+
+    pub scope: ScopeKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountBinding {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_id: Option<String>,
+
+    pub occupancy_generation: i64,
+
+    pub role: RoleAddress,
+
+    pub scope: ExecutionScope,
+
+    pub selection: HarnessSelection,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopSubagentParams {
+    pub parent: VendorRoundRef,
+
+    /// Engine-assigned child ID as exposed by the parent's live resource.
+    pub subagent_id: String,
+}
+
+/// The vendor connection has its own lifetime across engine re-handshakes. Keep the original
+/// vendor round ID when observed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorRoundRef {
+    pub round: RoundRef,
+
+    pub vendor_connection_generation: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor_round_id: Option<String>,
+
+    pub vendor_session_id: String,
+}
+
+/// Original RawDesk round attempt. The role address names the holding company. The execution
+/// endpoint is bound independently.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundRef {
+    pub attempt_id: String,
+
+    pub occupancy_generation: i64,
+
+    pub role: RoleAddress,
+
+    pub round_id: String,
+
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentStopReceipt {
+    pub impact: Impact,
+
+    pub parent: VendorRoundRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
+
+    pub state: SubagentStopReceiptState,
+
+    /// Engine-assigned child ID as exposed by the parent's live resource.
+    pub subagent_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Impact {
+    #[serde(rename = "childOnly")]
+    ChildOnly,
+
+    Unknown,
+
+    #[serde(rename = "wholeRound")]
+    WholeRound,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SubagentStopReceiptState {
+    #[serde(rename = "cannotStopIndependently")]
+    CannotStopIndependently,
+
+    Requested,
+
+    Stopped,
+
+    Unconfirmed,
+}
+
+/// An authenticated owner or company role can recheck or explicitly abandon the original
+/// attempt. Abandonment leaves any unknown external effect in the record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconcileParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_id: Option<String>,
+
+    pub disposition: Disposition,
+
+    pub original_request_id: String,
+
+    pub round: RoundRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Disposition {
+    Abandon,
+
+    Check,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reconciliation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_id: Option<String>,
+
+    pub original_request_id: String,
+
+    pub round: RoundRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
+
+    pub state: ReconciliationState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReconciliationState {
+    Abandoned,
+
+    Confirmed,
+
+    #[serde(rename = "notApplied")]
+    NotApplied,
+
+    Pending,
+
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLookup {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryStatus {
+    pub account: AccountState,
+
+    pub blockers: Vec<LiveResource>,
+
+    pub commit_sequence: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_wake_id: Option<String>,
+
+    pub role: RoleAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<VendorRoundRef>,
+
+    pub state: RecoveryStatusState,
+}
+
+/// Missing or stale readings keep their evidence and timestamp. A missing window is not a
+/// zero reading.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountState {
+    pub account_ref: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_at_ms: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at_ms: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_ref: Option<String>,
+
+    pub state: AccountStateEnum,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows: Option<Vec<WindowReading>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AccountStateEnum {
+    Available,
+
+    Cooldown,
+
+    Exhausted,
+
+    #[serde(rename = "loginRequired")]
+    LoginRequired,
+
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowReading {
+    pub account_ref: String,
+
+    pub basis: UsageBasis,
+
+    pub used_bps: i64,
+
+    pub window_id: String,
+}
+
+/// sourceRef identifies the original report or the estimation basis. Times are Unix
+/// milliseconds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageBasis {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<Confidence>,
+
+    pub kind: BasisKind,
+
+    pub observed_at_ms: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    pub source_ref: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Confidence {
+    High,
+
+    Low,
+
+    Medium,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BasisKind {
+    Estimated,
+
+    Reported,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveResource {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child: Option<SubagentRef>,
+
+    pub kind: BlockerKind,
+
+    pub request_id: String,
+
+    pub source_ref: String,
+
+    pub state: BlockerState,
+
+    /// Engine-assigned ID for this generation of the native child, used with its parent target
+    /// by occupancy.stopSubagent. Omitted until assigned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_id: Option<String>,
+
+    pub target: VendorRoundRef,
+}
+
+/// A native task ID is scoped to the vendor instance, session and its use generation. The
+/// enclosing target names the original parent round. For a nested task, parentTaskId and
+/// parentTaskGeneration identify its native parent in the same vendor instance and session.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentRef {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_task_generation: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_task_id: Option<String>,
+
+    pub task_generation: i64,
+
+    pub task_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BlockerKind {
+    Approval,
+
+    #[serde(rename = "queuedInput")]
+    QueuedInput,
+
+    Subagent,
+
+    Tool,
+
+    #[serde(rename = "unknownWrite")]
+    UnknownWrite,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockerState {
+    Live,
+
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RecoveryStatusState {
+    Available,
+
+    #[serde(rename = "needsOfficialLogin")]
+    NeedsOfficialLogin,
+
+    Rechecking,
+
+    Unknown,
+
+    Waiting,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CapacityParams {
+}
+
+/// Memory readings are in bytes when measured. Per-tree quota and unconfirmed bytes come
+/// from the authenticated identity sample.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapacityStatus {
+    pub active_trees: Vec<TreeIdentityReport>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_bytes: Option<i64>,
+
+    pub execution: InstanceAddress,
+
+    pub queued_launch_ids: Vec<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reserved_bytes: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sampled_at_ms: Option<i64>,
+}
+
+/// The sender is the verifying execution device. agent is absent before the CLI starts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeIdentityReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_round: Option<RoundRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<ProcessIdentity>,
+
+    pub boot_id: String,
+
+    pub challenge: String,
+
+    pub executable_digest: String,
+
+    pub file_descriptor_limit: i64,
+
+    pub header: FrameHeader,
+
+    pub kind: ActiveTreeKind,
+
+    pub positions: Vec<StreamPosition>,
+
+    pub proxy: ProcessIdentity,
+
+    pub tree: TreeRef,
+
+    /// Bytes currently charged to the tree's shared raw output and MCP quota, including
+    /// outstanding reservations.
+    pub unconfirmed_bytes: i64,
+}
+
+/// Kernel process identity read on the running device. PID and start time together identify
+/// this process.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessIdentity {
+    pub parent_pid: i64,
+
+    pub pid: i64,
+
+    pub process_group_id: i64,
+
+    pub started_at_unix_micros: i64,
+}
+
+/// Every frame is bound to both authenticated endpoints and the engine launch registered by
+/// the supervisor. A reply reverses the endpoints and echoes the request ID. A new handshake
+/// changes the link, never the vendor request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameHeader {
+    pub connection_generation: i64,
+
+    pub engine_launch_id: String,
+
+    pub protocol_major: i64,
+
+    pub receiver: InstanceAddress,
+
+    pub request_id: String,
+
+    pub sender: InstanceAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ActiveTreeKind {
+    #[serde(rename = "tree.identity")]
+    TreeIdentity,
+}
+
+/// Only a durable contiguous prefix may be acknowledged. The enclosing frame fixes the tree
+/// and connection generations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamPosition {
+    pub consumer: Consumer,
+
+    pub contiguous_through: i64,
+
+    pub gaps: Vec<SequenceGap>,
+
+    pub stream: Stream,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Consumer {
+    Archive,
+
+    #[serde(rename = "driverHost")]
+    DriverHost,
+
+    Engine,
+}
+
+/// Inclusive missing sequence interval beyond the durable contiguous position.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SequenceGap {
+    pub first: i64,
+
+    pub last: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Stream {
+    #[serde(rename = "mcpRequest")]
+    McpRequest,
+
+    #[serde(rename = "rawOutput")]
+    RawOutput,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeRef {
+    pub launch_id: String,
+
+    pub tree_generation: i64,
+
+    pub tree_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityQuery {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubmitInputIntent {
+    pub inputs: Vec<Input>,
+
+    pub kind: SubmitInputIntentKind,
+}
+
+/// The original occurrence in its execution scope. At least one of prompt and reason
+/// supplies this turn’s input.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Input {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_kind: Option<MessageCauseKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipients: Option<Vec<RoleAddress>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender: Option<MessageAuthor>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<InputKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occurrence_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ExecutionScope>,
+}
+
+/// Meaning of causeId: a replied-to message, a related assignment, the original source being
+/// corrected, or an action referenced by approval mail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageCauseKind {
+    Action,
+
+    Assignment,
+
+    Correction,
+
+    Message,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputKind {
+    Occurrence,
+}
+
+/// The owner, role or system that sent the message. For a role, subjectId is its stable
+/// roleId.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAuthor {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub kind: SenderKind,
+
+    pub subject_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SenderKind {
+    Owner,
+
+    Role,
+
+    System,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRef {
+    pub owner_device_id: String,
+
+    /// POSIX path under the registered root. Use . for the root itself.
+    pub relative_path: String,
+
+    pub root_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubmitInputIntentKind {
+    Submit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InterveneIntent {
+    pub inputs: Vec<RoundInput>,
+
+    pub kind: InterveneIntentKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundInput {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_kind: Option<MessageCauseKind>,
+
+    pub conversation_id: String,
+
+    pub message_id: String,
+
+    pub recipients: Vec<RoleAddress>,
+
+    pub sender: MessageAuthor,
+
+    pub workspace: WorkspaceRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterveneIntentKind {
+    Intervene,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InterruptIntent {
+    pub kind: InterruptIntentKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptIntentKind {
+    Interrupt,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StopChildIntent {
+    pub child: SubagentRef,
+
+    pub kind: StopChildIntentKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StopChildIntentKind {
+    #[serde(rename = "stopSubagent")]
+    StopSubagent,
+}
+
+/// Ordinary form fields and selected options retain their original IDs. A secret answer
+/// travels only as an authorized credential reference.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FormReplyIntent {
+    pub answers: Vec<FormField>,
+
+    pub kind: FormReplyIntentKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormField {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential_ref: Option<String>,
+
+    pub field_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FormReplyIntentKind {
+    #[serde(rename = "formReply")]
+    FormReply,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionReplyIntent {
+    pub action_id: String,
+
+    pub basis: Basis,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child: Option<SubagentRef>,
+
+    pub decision: Decision,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_id: Option<String>,
+
+    pub kind: PermissionReplyIntentKind,
+
+    pub tool_call_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Basis {
+    Cancelled,
+
+    Expired,
+
+    Invalid,
+
+    #[serde(rename = "notListed")]
+    NotListed,
+
+    #[serde(rename = "ownerDecision")]
+    OwnerDecision,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Allow,
+
+    Deny,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionReplyIntentKind {
+    #[serde(rename = "permissionReply")]
+    PermissionReply,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloseIntent {
+    pub kind: CloseIntentKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseIntentKind {
+    Close,
+}
+
+/// The original request digest and permit are matched against the receiver’s live binding. A
+/// translator supplies intent only. Only the trusted host encodes and sends it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionFrame {
+    pub header: FrameHeader,
+
+    pub intent: ExecutionIntent,
+
+    pub kind: ExecutionFrameKind,
+
+    pub original_request_id: String,
+
+    /// formReply and permissionReply echo the original vendor request digest. For submit,
+    /// intervene, interrupt, close and stopSubagent use executionDigest: lowercase hexadecimal
+    /// SHA-256 of the UTF-8 canonicalJson of {session, target, permit, originalRequestId,
+    /// intent}.
+    pub parameter_digest: String,
+
+    pub permit: RoundPermit,
+
+    pub session: HostSession,
+
+    pub target: VendorRoundRef,
+}
+
+/// Ordinary form fields and selected options retain their original IDs. A secret answer
+/// travels only as an authorized credential reference.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionIntent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Vec<Input>>,
+
+    pub kind: ExecutionIntentKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child: Option<SubagentRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answers: Option<Vec<FormField>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub basis: Option<Basis>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<Decision>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExecutionIntentKind {
+    Close,
+
+    #[serde(rename = "formReply")]
+    FormReply,
+
+    Interrupt,
+
+    Intervene,
+
+    #[serde(rename = "permissionReply")]
+    PermissionReply,
+
+    #[serde(rename = "stopSubagent")]
+    StopSubagent,
+
+    Submit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ExecutionFrameKind {
+    #[serde(rename = "harness.execute")]
+    HarnessExecute,
+}
+
+/// Single-use credential issued with the reservation. Reattach reports the original attempt
+/// and consumption without presenting a new permit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundPermit {
+    pub binding: RoundBinding,
+
+    pub consumption_id: String,
+
+    pub intent_id: String,
+
+    pub permit_id: String,
+
+    pub reservation_id: String,
+}
+
+/// The writer fixes these facts for this attempt. An empty window list means the optional
+/// account brake does not apply.
+///
+/// Existing business records may omit scope and companyId together. An explicit scope always
+/// identifies its company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundBinding {
+    pub account_config_version: String,
+
+    pub account_ref: String,
+
+    pub account_window_ids: Vec<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub driver_version: String,
+
+    pub execution: InstanceAddress,
+
+    pub grant_version: i64,
+
+    pub model: String,
+
+    pub relation_version: i64,
+
+    pub round: RoundRef,
+
+    pub rule_version: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    pub settings_version: String,
+}
+
+/// The hosting process launch and original vendor process instance are independent of the
+/// engine connection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostSession {
+    pub driver_launch_id: String,
+
+    pub tree: TreeRef,
+
+    pub vendor_instance_id: String,
+}

@@ -1,0 +1,43 @@
+{
+  "name": "@rawdesk/system-integrations",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:owner-cli": "sh native/macos/owner-cli/build.sh"
+  },
+  "exports": {
+    "./darwin/owner-port": {
+      "types": "./target/src/darwin/owner-port.d.ts",
+      "default": "./target/src/darwin/owner-port.js"
+    },
+    "./git/resolve": {
+      "types": "./target/src/git/resolve.d.ts",
+      "default": "./target/src/git/resolve.js"
+    },
+    "./git/worktree": {
+      "types": "./target/src/git/worktree.d.ts",
+      "default": "./target/src/git/worktree.js"
+    },
+    "./git/managed-tools": {
+      "types": "./target/src/git/managed-tools.d.ts",
+      "default": "./target/src/git/managed-tools.js"
+    },
+    "./git/merge": {
+      "types": "./target/src/git/merge.d.ts",
+      "default": "./target/src/git/merge.js"
+    },
+    "./skills/local-package": {
+      "types": "./target/src/skills/local-package.d.ts",
+      "default": "./target/src/skills/local-package.js"
+    },
+    "./sources/local-command": {
+      "types": "./target/src/sources/local-command.d.ts",
+      "default": "./target/src/sources/local-command.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/command-runtime": "workspace:*",
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

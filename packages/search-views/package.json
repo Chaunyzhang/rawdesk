@@ -1,0 +1,25 @@
+{
+  "name": "@rawdesk/search-views",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./original-links": {
+      "types": "./target/src/original-links.d.ts",
+      "default": "./target/src/original-links.js"
+    },
+    "./role-activity": {
+      "types": "./target/src/role-activity.d.ts",
+      "default": "./target/src/role-activity.js"
+    },
+    "./tool-rows": {
+      "types": "./target/src/tool-rows.d.ts",
+      "default": "./target/src/tool-rows.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*",
+    "@rawdesk/memory": "workspace:*",
+    "@rawdesk/sqlite-store": "workspace:*"
+  }
+}

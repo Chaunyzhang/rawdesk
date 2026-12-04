@@ -1,0 +1,121 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { workerData } from 'node:worker_threads';
+import type { CompanyAddress, Receipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { execute, RowVersionConflict, type CommandHandler } from '@rawdesk/command-runtime/execute';
+import type {
+  AuthenticatedCaller, CheckWriteAuthority, CommandKey, StoredReceipt, TransactionPort, WriteTransaction,
+} from '@rawdesk/command-runtime/ports';
+import {
+  openCompanyDatabase, serveCompanyThread, startCompanyThread, watermark, type CompanyDatabase,
+} from './company-db.js';
+
+function keyValues(key: CommandKey) {
+  return [key.companyId, key.sourceDeviceId, key.principal, key.subjectId, key.sourceGeneration, key.commandId];
+}
+
+export function companyTransactions(
+  db: DatabaseSync, company: CompanyAddress, checkWriteAuthority: CheckWriteAuthority = () => {},
+): TransactionPort {
+  const read = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
+  const receipt = db.prepare(`SELECT request_digest, receipt_json FROM command_receipts
+    WHERE company_id=? AND source_device_id=? AND principal=? AND subject_id=? AND source_generation=? AND command_id=?`);
+  const putRow = db.prepare(`INSERT INTO current_rows (domain, id, version, value_json, commit_sequence)
+    VALUES (?, ?, ?, ?, ?) ON CONFLICT(domain, id) DO UPDATE SET version=excluded.version,
+    value_json=excluded.value_json, commit_sequence=excluded.commit_sequence`);
+  const putEvent = db.prepare('INSERT INTO events(event_id, commit_sequence, event_json) VALUES (?, ?, ?)');
+  const putAction = db.prepare(`INSERT INTO outbox(action_id, command_id, kind, payload_json, commit_sequence)
+    VALUES (?, ?, ?, ?, ?)`);
+  const putReceipt = db.prepare(`INSERT INTO command_receipts(company_id, source_device_id, principal, subject_id,
+    source_generation, command_id, request_digest, request_json, caller_json, receipt_json, commit_sequence)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const advance = db.prepare('UPDATE company_state SET commit_sequence=? WHERE singleton=1');
+
+  return {
+    commit<Result extends Record<string, unknown>>(
+      command: WireCommandEnvelope, caller: AuthenticatedCaller, run: (tx: WriteTransaction) => Receipt<Result>,
+    ): Receipt<Result> {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const commitSequence = watermark(db) + 1;
+        let changed = false;
+        const tx: WriteTransaction = {
+          company, commitSequence,
+          readRow(ref) {
+            const row = read.get(ref.domain, ref.id);
+            return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
+          },
+          findReceipt(key) {
+            const row = receipt.get(...keyValues(key));
+            return row && { requestDigest: String(row.request_digest), receipt: JSON.parse(String(row.receipt_json)) };
+          },
+          apply(changes) {
+            db.exec('SAVEPOINT domain_changes');
+            try {
+              for (const { ref, expectedVersion, next } of changes.rows ?? []) {
+                if (expectedVersion !== undefined && (tx.readRow(ref)?.version ?? 0) !== expectedVersion) {
+                  throw new RowVersionConflict(`${ref.domain}/${ref.id}`);
+                }
+                putRow.run(ref.domain, ref.id, next.version, JSON.stringify(next.value), commitSequence);
+              }
+              for (const event of changes.events ?? []) {
+                putEvent.run(event.eventId, commitSequence, JSON.stringify({ ...event, commitSequence }));
+              }
+              for (const action of changes.outbox ?? []) {
+                putAction.run(action.actionId, action.commandId, action.kind, JSON.stringify(action.payload), commitSequence);
+              }
+              db.exec('RELEASE domain_changes');
+              changed = true;
+            } catch (error) {
+              // A conditional write may fail after earlier changes in the same decision.
+              if (db.isTransaction) db.exec('ROLLBACK TO domain_changes; RELEASE domain_changes');
+              throw error;
+            }
+          },
+          saveReceipt(key, record: StoredReceipt) {
+            putReceipt.run(...keyValues(key), record.requestDigest, JSON.stringify(command), JSON.stringify(caller),
+              JSON.stringify(record.receipt), commitSequence);
+            changed = true;
+          },
+        };
+
+        checkWriteAuthority(tx, command, caller);
+        const target = command.target;
+        if (target.deviceId !== company.deviceId || target.instanceId !== company.instanceId ||
+            (target.companyId !== undefined && target.companyId !== company.companyId)) {
+          db.exec('ROLLBACK');
+          return { commandId: command.commandId, status: 'failed', error: {
+            code: 'INSTANCE_MISMATCH', correlationId: command.commandId, location: 'target', retry: 'correctInput',
+          } };
+        }
+        const result = run(tx);
+        if (changed) {
+          advance.run(commitSequence);
+          db.exec('COMMIT');
+        } else {
+          db.exec('ROLLBACK');
+        }
+        return result;
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  };
+}
+
+interface WriteRequest { command: WireCommandEnvelope; caller: AuthenticatedCaller }
+
+// The engine's trusted worker entry statically imports the domain and authority implementations.
+export function startCompanyWriter<Options extends CompanyDatabase = CompanyDatabase>(options: Options, workerEntry: URL) {
+  return startCompanyThread<WriteRequest, Receipt, Options>(workerEntry, options);
+}
+
+export function serveCompanyWriter(
+  handlerFor: (method: string) => CommandHandler, checkWriteAuthority?: CheckWriteAuthority,
+): void {
+  const options: CompanyDatabase = workerData;
+  const db = openCompanyDatabase(options);
+  const transactions = companyTransactions(db, options.company, checkWriteAuthority);
+  serveCompanyThread<WriteRequest, Receipt>(({ command, caller }) =>
+    execute(transactions, command, caller, handlerFor(command.method)), () => db.close());
+}

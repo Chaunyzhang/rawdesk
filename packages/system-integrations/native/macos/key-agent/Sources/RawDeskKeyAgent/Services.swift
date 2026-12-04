@@ -1,0 +1,183 @@
+import Foundation
+import KeyAgentIPC
+import KeyAgentSupport
+import Security
+import XPC
+
+private func nonempty(_ value: Any?) throws -> String {
+    guard let text = value as? String, !text.isEmpty else { throw Failure("INVALID_ARGUMENT") }
+    return text
+}
+private func integer(_ value: Any?) throws -> Int64 {
+    guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue >= 0,
+          n.doubleValue <= 9_007_199_254_740_991, n.doubleValue == Double(n.int64Value) else { throw Failure("INVALID_ARGUMENT") }
+    return n.int64Value
+}
+func controlID(_ point: Data) -> String { "control-" + digest(point) }
+// V2 transports the engine's original challenge and the canonical operation as
+// separate UTF-8 strings. Only the original challenge bytes are signed.
+private let cliOwnerVersion = UInt64(RD_KEY_OWNER_CLI_VERSION)
+
+private func displayJSON(_ value: Any) throws -> String {
+    String(decoding: try json(value), as: UTF8.self)
+}
+
+private func cliSummary(_ packet: Object, request: Object, company: Object) throws -> String {
+    let bytes = Data(try nonempty(packet["details"]).utf8)
+    try check(digest(bytes) == request["operationDigest"] as? String, "OWNER_DIGEST_MISMATCH")
+    let details = try object(bytes)
+    guard let method = details["method"] as? String, method == request["operation"] as? String,
+          let target = details["target"] as? NSDictionary, target.isEqual(to: company),
+          let params = details["params"] as? Object else { throw Failure("OWNER_DIGEST_MISMATCH") }
+    try check(try integer(details["expectedVersion"]) == integer(request["targetVersion"]), "OWNER_DIGEST_MISMATCH")
+    switch method {
+    case "approvals.approve", "approvals.reject":
+        let raw = Data(try nonempty(packet["binding"]).utf8)
+        try check(digest(raw) == params["bindingDigest"] as? String, "OWNER_DIGEST_MISMATCH")
+        let binding = try object(raw)
+        guard let action = binding["actionId"] as? String, action == params["actionId"] as? String,
+              let boundTarget = binding["target"] as? Object else { throw Failure("OWNER_DIGEST_MISMATCH") }
+        var lines = [try nonempty(binding["operation"]), try displayJSON(boundTarget)]
+        if method == "approvals.reject" { lines.append("驳回原因 " + (try nonempty(params["reason"]))) }
+        return lines.joined(separator: "\n")
+    case "budget.setLimit":
+        guard let limit = params["limit"] as? Object, let scope = limit["scope"] as? Object else { throw Failure("INVALID_ARGUMENT") }
+        let amount = NSDecimalNumber(value: try integer(limit["limit"]))
+        let percent = scope["kind"] as? String == "accountWindow"
+        let unit = percent ? "%" : try nonempty(scope["currency"])
+        return "上限 " + amount.dividing(by: percent ? 100 : 1_000_000).stringValue + " " + unit + "\n" + (try displayJSON(scope))
+    case "privacy.setGrant", "approvals.setRules":
+        return try displayJSON(params)
+    default: throw Failure("INVALID_ARGUMENT")
+    }
+}
+
+func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instanceId: String, control: String,
+                        presence: (String) throws -> Void, signature: (Data) throws -> Data) throws -> Data {
+    let challenge = try object(data)
+    guard let company = challenge["company"] as? Object, let request = challenge["request"] as? Object else { throw Failure("INVALID_ARGUMENT") }
+    try check(company["instanceId"] as? String == instanceId, "INSTANCE_MISMATCH")
+    try check(challenge["controlId"] as? String == control, "OWNER_KEY_UNAVAILABLE")
+    let operation = try nonempty(request["operation"]), target = try nonempty(request["targetId"])
+    let version = try integer(request["targetVersion"]), expiry = try integer(challenge["expiresAtMs"])
+    var reason = "确认 \(operation)，目标 \(target)，版本 \(version)（实例 \(instanceId)）"
+    if let cliPacket {
+        reason += "\n" + (try cliSummary(cliPacket, request: request, company: company))
+        reason += "\n" + (try displayJSON(company))
+    } else {
+        try check(shown != nil && validHex(shown!, count: 64) && request["operationDigest"] as? String == shown, "OWNER_DIGEST_MISMATCH")
+    }
+    func fresh() throws { try check(Date().timeIntervalSince1970 * 1000 < Double(expiry), "OWNER_CHALLENGE_EXPIRED") }
+    try fresh()
+    try presence(reason)
+    try fresh()
+    return try signature(data)
+}
+
+func ownerResponse(_ op: String, data: Data, digest shown: String?, vault: Vault, hash: String, cli: Bool = false) throws -> Data {
+    let instance = vault.instance
+    if op == "enroll" {
+        return try withInstallationLock(instance, nonblocking: true) { _ in
+            try confirm("为 RawDesk 实例 \(instance.id) 登记本人控制端", instance: instance)
+            var key = try vault.key(.control)
+            if key == nil {
+                try check(try vault.record("control") == nil && !exists(instance.directory.appendingPathComponent("owner-control.json")), "OWNER_KEY_UNAVAILABLE")
+                key = try vault.createKey(.control, hash: hash)
+            }
+            let original = try vault.record("control")
+            let pub = try vault.publicPoint(.control, registered: original)
+            if original == nil { try vault.store(pub, as: "control") }
+            return try json(["controlId": controlID(pub), "publicKey": pub.base64EncodedString()])
+        }
+    }
+    guard op == "confirm" else { throw Failure("INVALID_ARGUMENT") }
+    guard let pub = try vault.record("control") else { throw Failure("OWNER_KEY_UNAVAILABLE") }
+    let packet = cli ? try object(data) : nil
+    let challenge = try packet.map { Data(try nonempty($0["challenge"]).utf8) } ?? data
+    let key = try vault.requireKey(.control)
+    return try confirmedChallenge(challenge, shown: shown, cliPacket: packet, instanceId: instance.id, control: controlID(pub),
+                                  presence: { try confirm($0, instance: instance) },
+                                  signature: { try sign($0, with: key) })
+}
+
+private func listen(_ vault: Vault, registration: Registration, owner: Bool) throws -> xpc_connection_t {
+    let name = vault.instance.label + (owner ? ".owner" : ".build")
+    let version = UInt64(owner ? RD_KEY_OWNER_VERSION : RD_KEY_BUILD_VERSION)
+    let queue = DispatchQueue(label: name)
+    let listener = xpc_connection_create_mach_service(name, queue, UInt64(XPC_CONNECTION_MACH_SERVICE_LISTENER))
+    let role = owner ? desktopID : updaterID
+    let rule = "identifier \"\(role)\" and certificate leaf = H\"\(fingerprint(registration.cert))\""
+    let legacyDesktop = owner ? try requirement(rule) : nil
+    if !owner {
+        try check(xpc_connection_set_peer_code_signing_requirement(listener, rule) == 0, "Cannot install \(role) signing requirement")
+    }
+    xpc_connection_set_event_handler(listener) { peer in
+        guard xpc_get_type(peer) == XPC_TYPE_CONNECTION else { return }
+        xpc_connection_set_target_queue(peer, queue)
+        xpc_connection_set_event_handler(peer) { message in
+            guard xpc_get_type(message) == XPC_TYPE_DICTIONARY, let reply = xpc_dictionary_create_reply(message) else { return }
+            let required = xpc_dictionary_get_uint64(message, "version")
+            let cli = owner && required == cliOwnerVersion
+            let negotiated = cli ? cliOwnerVersion : version
+            xpc_dictionary_set_uint64(reply, "version", negotiated)
+            xpc_dictionary_set_uint64(reply, "requiredVersion", required)
+            do {
+                try check(required == negotiated, "PROTOCOL_UNSUPPORTED")
+                // Only the signed desktop may use v1's shorter prompt. Check the
+                // sender of this message, never a PID or caller-supplied mode.
+                if let legacyDesktop, !cli {
+                    var sender: SecCode?
+                    guard SecCodeCreateWithXPCMessage(message, [], &sender) == errSecSuccess, let sender,
+                          SecCodeCheckValidity(sender, [], legacyDesktop) == errSecSuccess else { throw Failure("ACCESS_DENIED") }
+                }
+                guard let id = xpc_dictionary_get_string(message, "instance"), String(cString: id) == vault.instance.id else { throw Failure("INSTANCE_MISMATCH") }
+                guard let operation = xpc_dictionary_get_string(message, "operation") else { throw Failure("INVALID_ARGUMENT") }
+                let op = String(cString: operation)
+                if op != "version" {
+                    if op != "enroll" {
+                        guard let payload = xpc_dictionary_get_value(message, "data"), xpc_get_type(payload) == XPC_TYPE_DATA else {
+                            throw Failure("INVALID_ARGUMENT")
+                        }
+                    }
+                    var length = 0
+                    let buffer = xpc_dictionary_get_data(message, "data", &length)
+                    if !owner && op == "manifest" { try check(length <= Int(RD_KEY_MANIFEST_MAX), "INVALID_ARGUMENT") }
+                    let data = buffer.map { Data(bytes: $0, count: length) } ?? Data()
+                    let result: Data
+                    if owner {
+                        let digest = xpc_dictionary_get_string(message, "digest").map { String(cString: $0) }
+                        result = try ownerResponse(op, data: data, digest: digest, vault: vault, hash: registration.hash, cli: cli)
+                    } else if op == "manifest" {
+                        result = try sign(data, with: vault.requireKey(.build))
+                    } else if op == "code" {
+                        try signPlan(data, instance: vault.instance, signer: CodeSigner(vault, cert: registration.cert))
+                        result = Data()
+                    } else { throw Failure("INVALID_ARGUMENT") }
+                    result.withUnsafeBytes { xpc_dictionary_set_data(reply, "data", $0.baseAddress, $0.count) }
+                }
+                xpc_dictionary_set_bool(reply, "ok", true)
+            } catch {
+                xpc_dictionary_set_bool(reply, "ok", false)
+                let detail = (error as? Failure)?.description
+                let ownerErrors = ["ACCESS_DENIED", "INVALID_ARGUMENT", "INSTANCE_MISMATCH", "PROTOCOL_UNSUPPORTED", "OWNER_KEY_UNAVAILABLE",
+                                   "OWNER_AUTH_UNAVAILABLE", "OWNER_CANCELLED", "OWNER_DIGEST_MISMATCH", "OWNER_CHALLENGE_EXPIRED"]
+                let reason = owner ? detail.flatMap { ownerErrors.contains($0) ? $0 : nil } ?? "OWNER_KEY_UNAVAILABLE" :
+                    detail ?? "SIGNING_UNAVAILABLE"
+                xpc_dictionary_set_string(reply, "error", reason)
+            }
+            xpc_connection_send_message(peer, reply)
+        }
+        xpc_connection_activate(peer)
+    }
+    return listener
+}
+func serve(_ vault: Vault, hash: String) throws -> Never {
+    let reg = try Registration(vault)
+    try check(reg.hash == hash, "Unregistered agent CDHash")
+    _ = try reg.originalBuildPoint()
+    try reg.checkPublished(vault.instance)
+    let owner = try listen(vault, registration: reg, owner: true), build = try listen(vault, registration: reg, owner: false)
+    xpc_connection_activate(owner)
+    xpc_connection_activate(build)
+    return withExtendedLifetime((owner, build)) { dispatchMain() }
+}

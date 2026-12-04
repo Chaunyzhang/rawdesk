@@ -1,0 +1,77 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "target",
+    "tsBuildInfoFile": "./target/.tsbuildinfo"
+  },
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts"
+  ],
+  "references": [
+    {
+      "path": "../../packages/domains/approvals"
+    },
+    {
+      "path": "../../packages/artifact-store"
+    },
+    {
+      "path": "../../packages/domains/assignments"
+    },
+    {
+      "path": "../../packages/domains/budget"
+    },
+    {
+      "path": "../../packages/command-runtime"
+    },
+    {
+      "path": "../../packages/contracts"
+    },
+    {
+      "path": "../../packages/domains/conversations"
+    },
+    {
+      "path": "../../packages/device-transport"
+    },
+    {
+      "path": "../../packages/diagnostics"
+    },
+    {
+      "path": "../../packages/domains/extensions"
+    },
+    {
+      "path": "../../packages/domains/memory"
+    },
+    {
+      "path": "../../packages/domains/occupancy"
+    },
+    {
+      "path": "../../packages/domains/organization"
+    },
+    {
+      "path": "../../packages/domains/owner-inbox"
+    },
+    {
+      "path": "../../packages/domains/privacy"
+    },
+    {
+      "path": "../../packages/process-platform"
+    },
+    {
+      "path": "../../packages/search-views"
+    },
+    {
+      "path": "../../packages/sqlite-store"
+    },
+    {
+      "path": "../../packages/system-integrations"
+    },
+    {
+      "path": "../../packages/domains/wakeups"
+    },
+    {
+      "path": "../../packages/domains/workspaces"
+    }
+  ]
+}

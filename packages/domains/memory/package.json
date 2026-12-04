@@ -1,0 +1,19 @@
+{
+  "name": "@rawdesk/memory",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./originals": {
+      "types": "./target/src/originals.d.ts",
+      "default": "./target/src/originals.js"
+    },
+    "./relations": {
+      "types": "./target/src/relations.d.ts",
+      "default": "./target/src/relations.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

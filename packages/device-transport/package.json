@@ -1,0 +1,15 @@
+{
+  "name": "@rawdesk/device-transport",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./local": {
+      "types": "./target/src/local.d.ts",
+      "default": "./target/src/local.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

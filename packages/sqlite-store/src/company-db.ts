@@ -1,0 +1,127 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { findPackageJSON } from 'node:module';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { Worker, parentPort } from 'node:worker_threads';
+import type { CompanyAddress } from '@rawdesk/contracts/base';
+
+export interface CompanyDatabase {
+  path: string;
+  company: CompanyAddress;
+}
+
+export type PageSize = 4096 | 16384;
+// Lower P99 across 500 measured commits after warmup on macOS, Node 24.22.1 / SQLite 3.53.4.
+export const companyPageSize: PageSize = 4096;
+
+export function verifyCompany(db: DatabaseSync, company: CompanyAddress): void {
+  const row = db.prepare('SELECT device_id, instance_id, company_id FROM company_state').get();
+  if (row?.device_id !== company.deviceId || row.instance_id !== company.instanceId ||
+      row.company_id !== company.companyId) throw new Error('Company database address mismatch');
+}
+
+export function openCompanyDatabase({ path, company }: CompanyDatabase, pageSize = companyPageSize): DatabaseSync {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA busy_timeout=500');
+    const currentVersion = Number(db.prepare('PRAGMA user_version').get()!.user_version);
+    if (currentVersion === 0) db.exec(`PRAGMA page_size=${pageSize}; PRAGMA auto_vacuum=INCREMENTAL`);
+    else verifyCompany(db, company);
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;' +
+      'PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0');
+    const directory = join(dirname(findPackageJSON('./', import.meta.url)!), 'migrations');
+    const pending = readdirSync(directory).flatMap(file => {
+      const match = /^(\d+)-.*\.sql$/.exec(file);
+      const version = match ? Number(match[1]) : 0;
+      return version > currentVersion ? [{ file, version }] : [];
+    }).sort((a, b) => a.version - b.version);
+    for (const { file, version } of pending) {
+      const migration = readFileSync(join(directory, file), 'utf8');
+      db.exec('BEGIN IMMEDIATE');
+      db.exec(migration);
+      if (version === 1) {
+        db.prepare('INSERT INTO company_state(singleton, device_id, instance_id, company_id) VALUES(1, ?, ?, ?)')
+          .run(company.deviceId, company.instanceId, company.companyId);
+      }
+      db.exec(`PRAGMA user_version=${version}`);
+      db.exec('COMMIT');
+    }
+    if (currentVersion === 0) verifyCompany(db, company);
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+export function watermark(db: DatabaseSync): number {
+  return Number(db.prepare('SELECT commit_sequence FROM company_state').get()!.commit_sequence);
+}
+
+// Called by maintenance on a separate connection. SQLite reports active readers for TRUNCATE.
+export function checkpointCompany(path: string, mode: 'PASSIVE' | 'TRUNCATE' = 'PASSIVE') {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec('PRAGMA synchronous=FULL; PRAGMA fullfsync=ON');
+    return db.prepare(`PRAGMA wal_checkpoint(${mode})`).get()!;
+  } finally {
+    db.close();
+  }
+}
+
+// Worker entries install their trusted handlers locally. Only data crosses a thread boundary.
+export function startCompanyThread<Input, Output, Options extends CompanyDatabase = CompanyDatabase>(entry: URL, options: Options) {
+  const worker = new Worker(entry, { workerData: options });
+  const pending = new Map<number, { resolve(value: Output): void; reject(reason: Error): void }>();
+  let nextId = 0;
+  let stopped: Error | undefined;
+  worker.on('message', (reply: { id: number; result: Output } | { id: number; error: Error }) => {
+    const request = pending.get(reply.id)!;
+    pending.delete(reply.id);
+    if ('error' in reply) request.reject(reply.error);
+    else request.resolve(reply.result);
+  });
+  worker.on('error', error => { stopped = error; });
+  const exited = new Promise<void>(resolve => worker.once('exit', code => {
+    stopped ??= new Error(`Company worker exited (${code})`);
+    for (const request of pending.values()) request.reject(stopped);
+    pending.clear();
+    resolve();
+  }));
+  return {
+    request(input: Input): Promise<Output> {
+      return new Promise((resolve, reject) => {
+        if (stopped) return reject(stopped);
+        const id = ++nextId;
+        worker.postMessage({ id, input });
+        pending.set(id, { resolve, reject });
+      });
+    },
+    close(): Promise<void> {
+      if (!stopped) {
+        stopped = new Error('Company worker is closing');
+        worker.postMessage(null);
+      }
+      return exited;
+    },
+  };
+}
+
+export function serveCompanyThread<Input, Output>(
+  handle: (input: Input) => Output, close: () => void,
+): void {
+  if (!parentPort) throw new Error('Company worker entry requires a dedicated thread');
+  const port = parentPort;
+  port.on('message', (message: { id: number; input: Input } | null) => {
+    if (message === null) {
+      close();
+      port.close();
+      return;
+    }
+    try {
+      port.postMessage({ id: message.id, result: handle(message.input) });
+    } catch (error) {
+      port.postMessage({ id: message.id, error });
+    }
+  });
+}

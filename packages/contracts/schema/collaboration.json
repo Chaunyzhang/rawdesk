@@ -1,0 +1,1031 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "collaboration.json",
+  "title": "RawDesk conversations, work, inbox and wakeups",
+  "x-error": {"$ref": "base.json#/definitions/CommandError"},
+  "allOf": [
+    {"$ref": "base.json#/definitions/CommandEnvelope"},
+    {
+      "oneOf": [
+        {
+          "description": "Open a named group with an optional blind collector.",
+          "properties": {
+            "method": {"const": "conversation.open"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/OpenConversationParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "conversations",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/MembershipSnapshot"}
+        },
+        {
+          "description": "Replace the current member snapshot.",
+          "properties": {
+            "method": {"const": "conversation.setMembers"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/SetMembersParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "conversations",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/MembershipSnapshot"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Commit ordinary or group mail, a private reply, or its reveal using the same method.",
+          "properties": {
+            "method": {"const": "conversation.send"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {
+              "oneOf": [
+                {"$ref": "base.json#/definitions/SendMessageParams"},
+                {"$ref": "#/definitions/GroupPostParams"},
+                {"$ref": "#/definitions/BlindReplyParams"},
+                {"$ref": "#/definitions/RevealParams"}
+              ]
+            }
+          },
+          "x-result": {
+            "oneOf": [
+              {"$ref": "base.json#/definitions/SentMessage"},
+              {"$ref": "#/definitions/BlindReplyReceipt"},
+              {"$ref": "#/definitions/RevealReceipt"}
+            ]
+          }
+        },
+        {
+          "description": "Transfer the original assignment at its current ownership version.",
+          "properties": {
+            "method": {"const": "assignments.transfer"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/TransferParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "assignments",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "work.json#/definitions/AssignmentAction"},
+          "not": {"required": ["expectedVersion"]}
+        },
+        {
+          "description": "Withdraw an assignment and preserve its original claim.",
+          "properties": {
+            "method": {"const": "assignments.withdraw"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/WithdrawAssignmentParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "assignments",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "work.json#/definitions/AssignmentAction"},
+          "not": {"required": ["expectedVersion"]}
+        },
+        {
+          "description": "Deliver to the original mailbox with optional explicit ownership evidence.",
+          "properties": {
+            "method": {"const": "assignments.deliver"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {
+              "oneOf": [
+                {"$ref": "work.json#/definitions/DeliverParams"},
+                {"$ref": "#/definitions/VersionedDeliveryParams"}
+              ]
+            }
+          }
+        },
+        {
+          "description": "Save the caller’s todo and display status.",
+          "properties": {
+            "method": {"const": "assignments.putTodo"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "work.json#/definitions/Todo"}
+          },
+          "x-kind": "command",
+          "x-owner": "assignments",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "work.json#/definitions/Todo"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Save the caller’s dependencies and explicitly selected follow-up work.",
+          "properties": {
+            "method": {"const": "assignments.setGraph"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/TodoGraph"}
+          },
+          "x-kind": "command",
+          "x-owner": "assignments",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/TodoGraph"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Ask for materials and identify the originating role and chat.",
+          "properties": {
+            "method": {"const": "inbox.requestMaterial"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/RequestMaterialParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "owner-inbox",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/InboxItem"}
+        },
+        {
+          "description": "Send a question or decision card to the selected recipient.",
+          "properties": {
+            "method": {"const": "inbox.ask"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/AskParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "owner-inbox",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/InboxItem"}
+        },
+        {
+          "description": "Forward the same item, give an invited opinion, answer a question, or make an authenticated owner decision.",
+          "properties": {
+            "method": {"const": "inbox.reply"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ReplyItemParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "owner-inbox",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/InboxItem"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Withdraw the open question, keeping its original chat and history.",
+          "properties": {
+            "method": {"const": "inbox.withdraw"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/WithdrawItemParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "owner-inbox",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/InboxItem"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Register the condition against the already-seen position and return its wait ID immediately.",
+          "properties": {
+            "method": {"const": "wakeups.wait"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/WaitParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "wakeups",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/WaitRegistration"}
+        },
+        {
+          "description": "Register a prompt schedule in its local time zone.",
+          "properties": {
+            "method": {"const": "wakeups.schedule"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/ScheduleRule"}
+          },
+          "x-kind": "command",
+          "x-owner": "wakeups",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/ScheduleRegistration"}
+        },
+        {
+          "description": "Register a versioned local command source with an opaque cursor.",
+          "properties": {
+            "method": {"const": "wakeups.subscribeSource"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/SourceDefinition"}
+          },
+          "x-kind": "command",
+          "x-owner": "wakeups",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/SourceRegistration"}
+        },
+        {
+          "description": "Configure self-loop wakeups from a confirmed terminal round.",
+          "properties": {
+            "method": {"const": "wakeups.setLoop"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/LoopRule"}
+          },
+          "x-kind": "command",
+          "x-owner": "wakeups",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/LoopRegistration"}
+        },
+        {
+          "description": "Change or pause the selected versioned rule or source.",
+          "properties": {
+            "method": {"const": "wakeups.update"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/UpdateWakeParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "wakeups",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/WakeRegistration"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Disable the identified schedule, source or loop at its current version.",
+          "properties": {
+            "method": {"const": "wakeups.remove"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/RemoveWakeParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "wakeups",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/WakeRegistration"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Read wait progress, configuration and actual occurrence evidence.",
+          "properties": {
+            "method": {"const": "wakeups.status"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/WakeStatusParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "wakeups",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/WakeStatus"}
+        },
+        {
+          "description": "Set local system notifications and sound.",
+          "properties": {
+            "method": {"const": "notifications.configure"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/NotificationSettings"}
+          },
+          "x-kind": "command",
+          "x-owner": "owner-inbox",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/NotificationStatus"}
+        },
+        {
+          "description": "Read the configured notification and sound settings.",
+          "properties": {
+            "method": {"const": "notifications.status"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/NotificationStatusParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "owner-inbox",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/NotificationStatus"}
+        }
+      ]
+    }
+  ],
+  "definitions": {
+    "OpenConversationParams": {
+      "description": "Providing a collector opens a blind discussion. Membership changes preserve the original collector of each earlier reply.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "conversationId": {"type": "string", "minLength": 1},
+        "members": {
+          "type": "array",
+          "items": {"$ref": "base.json#/definitions/MessageAuthor"},
+          "uniqueItems": true
+        },
+        "collector": {"$ref": "base.json#/definitions/MessageAuthor"}
+      },
+      "required": ["conversationId", "members"]
+    },
+    "SetMembersParams": {
+      "description": "Replace the named membership at expectedVersion. Existing letters retain their original version.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "conversationId": {"type": "string", "minLength": 1},
+        "members": {
+          "type": "array",
+          "items": {"$ref": "base.json#/definitions/MessageAuthor"},
+          "uniqueItems": true
+        }
+      },
+      "required": ["conversationId", "members"]
+    },
+    "MembershipSnapshot": {
+      "description": "Absence of kind denotes legacy expanding membership. Blind groups name the collector; only positive historical evidence yields a snapshot.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "conversationId": {"type": "string", "minLength": 1},
+        "memberVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "members": {
+          "type": "array",
+          "items": {"$ref": "base.json#/definitions/MessageAuthor"},
+          "uniqueItems": true
+        },
+        "kind": {"type": "string", "enum": ["group", "blind"]},
+        "collector": {"$ref": "base.json#/definitions/MessageAuthor"}
+      },
+      "required": ["conversationId", "memberVersion", "members"],
+      "if": {
+        "properties": {
+          "kind": {"type": "string", "enum": ["blind"]}
+        },
+        "required": ["kind"]
+      },
+      "then": {"required": ["collector"]},
+      "else": {
+        "not": {"required": ["collector"]}
+      }
+    },
+    "GroupPostParams": {
+      "description": "Post to the frozen group membership. Only mentions request a wake.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["post"]},
+        "conversationId": {"type": "string", "minLength": 1},
+        "messageId": {"type": "string", "minLength": 1},
+        "body": {"type": "string"},
+        "mentions": {
+          "type": "array",
+          "items": {"$ref": "base.json#/definitions/RoleAddress"},
+          "uniqueItems": true
+        },
+        "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"},
+        "causeId": {"type": "string", "minLength": 1},
+        "recordId": {"type": "string", "minLength": 1, "description": "Original record referred to by causeId, when already collected."}
+      },
+      "required": ["kind", "conversationId", "messageId", "body"],
+      "dependencies": {"causeKind": ["causeId"]}
+    },
+    "BlindReplyParams": {
+      "description": "File the text and restricted source references only in conversations_blind_reply. Resolve author and collector on the writer.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["blindReply"]},
+        "conversationId": {"type": "string", "minLength": 1},
+        "replyId": {"type": "string", "minLength": 1},
+        "body": {"type": "string"},
+        "sourceRefs": {
+          "type": "array",
+          "items": {"$ref": "base.json#/definitions/RecordSourceRef"}
+        }
+      },
+      "required": ["kind", "conversationId", "replyId", "body"]
+    },
+    "RevealParams": {
+      "description": "The designated collector publishes to the selected recipients in this snapshot. Each recipient gets one delivery even on overlapping reveals.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["reveal"]},
+        "conversationId": {"type": "string", "minLength": 1},
+        "replyId": {"type": "string", "minLength": 1},
+        "memberVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "recipients": {
+          "type": "array",
+          "items": {"$ref": "base.json#/definitions/RoleAddress"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "messageId": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "conversationId", "replyId", "memberVersion", "recipients", "messageId"]
+    },
+    "BlindReplyReceipt": {
+      "description": "The public replay record contains only non-sensitive identifiers.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "conversationId": {"type": "string", "minLength": 1},
+        "replyId": {"type": "string", "minLength": 1},
+        "receipt": {"$ref": "base.json#/definitions/ReceiptRef"}
+      },
+      "required": ["conversationId", "replyId", "receipt"]
+    },
+    "RevealDelivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "conversationId": {"type": "string", "minLength": 1},
+        "replyId": {"type": "string", "minLength": 1},
+        "memberVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "mail": {"$ref": "work.json#/definitions/MailboxRef"},
+        "receipt": {"$ref": "base.json#/definitions/ReceiptRef"}
+      },
+      "required": ["conversationId", "replyId", "memberVersion", "mail", "receipt"]
+    },
+    "RevealReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "conversationId": {"type": "string", "minLength": 1},
+        "replyId": {"type": "string", "minLength": 1},
+        "deliveries": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/RevealDelivery"}
+        }
+      },
+      "required": ["conversationId", "replyId", "deliveries"]
+    },
+    "TransferParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actionId": {"type": "string", "minLength": 1},
+        "stateVersion": {
+          "description": "Expected assignments.state row version. Until that row exists, compare the original assignments.assignment row version.",
+          "type": "integer", "minimum": 1, "maximum": 9007199254740991
+        },
+        "assignmentId": {"type": "string", "minLength": 1},
+        "toRole": {"$ref": "base.json#/definitions/RoleAddress"},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["actionId", "assignmentId", "stateVersion", "toRole", "reason"]
+    },
+    "WithdrawAssignmentParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actionId": {"type": "string", "minLength": 1},
+        "stateVersion": {
+          "description": "Expected assignments.state row version. Until that row exists, compare the original assignments.assignment row version.",
+          "type": "integer", "minimum": 1, "maximum": 9007199254740991
+        },
+        "assignmentId": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["actionId", "assignmentId", "stateVersion", "reason"]
+    },
+    "VersionedDeliveryParams": {
+      "description": "Use VersionedDeliveryParams only when an assignments.state row exists. stateVersion identifies that row's version. Use DeliverParams without stateVersion for an assignment without a state row. The sender is recorded independently of the assignee. claimVersion, if supplied, identifies the first claim.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assignmentId": {"$ref": "work.json#/definitions/DeliverParams/properties/assignmentId"},
+        "claimVersion": {"$ref": "work.json#/definitions/DeliverParams/properties/claimVersion"},
+        "messageId": {"$ref": "work.json#/definitions/DeliverParams/properties/messageId"},
+        "body": {"$ref": "work.json#/definitions/DeliverParams/properties/body"},
+        "reported": {"$ref": "work.json#/definitions/DeliverParams/properties/reported"},
+        "artifacts": {"$ref": "work.json#/definitions/DeliverParams/properties/artifacts"},
+        "stateVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["assignmentId", "messageId", "body", "artifacts", "stateVersion"]
+    },
+    "AskParams": {
+      "description": "The role writes its report in body and may offer its own reply options. Address an owner decision or an ordinary question to a selected role.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {"type": "string", "minLength": 1},
+        "conversationId": {"type": "string", "minLength": 1},
+        "messageId": {"type": "string", "minLength": 1},
+        "body": {"type": "string"},
+        "recipient": {"$ref": "base.json#/definitions/MessageAuthor"},
+        "options": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"},
+        "causeId": {"type": "string", "minLength": 1},
+        "recordId": {"type": "string", "minLength": 1, "description": "Original record referred to by causeId, when already collected."},
+        "requestKind": {"type": "string", "enum": ["question", "decision"]}
+      },
+      "required": ["itemId", "conversationId", "messageId", "body", "recipient"],
+      "dependencies": {"causeKind": ["causeId"]},
+      "if": {
+        "properties": {
+          "requestKind": {"type": "string", "enum": ["decision"]}
+        },
+        "required": ["requestKind"]
+      },
+      "then": {
+        "properties": {
+          "recipient": {
+            "properties": {
+              "kind": {"type": "string", "enum": ["owner"]}
+            }
+          }
+        }
+      }
+    },
+    "RequestMaterialParams": {
+      "description": "List each requested material with its reason.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {"type": "string", "minLength": 1},
+        "conversationId": {"type": "string", "minLength": 1},
+        "messageId": {"type": "string", "minLength": 1},
+        "body": {"type": "string"},
+        "recipient": {"$ref": "base.json#/definitions/MessageAuthor"},
+        "options": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"},
+        "causeId": {"type": "string", "minLength": 1},
+        "recordId": {"type": "string", "minLength": 1, "description": "Original record referred to by causeId, when already collected."},
+        "materials": {
+          "type": "array",
+          "items": {"$ref": "owner.json#/definitions/MaterialRequest"},
+          "minItems": 1
+        }
+      },
+      "required": ["itemId", "conversationId", "messageId", "body", "materials", "recipient"],
+      "dependencies": {"causeKind": ["causeId"]}
+    },
+    "ForwardItemParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["forward"]},
+        "itemId": {"type": "string", "minLength": 1},
+        "messageId": {"type": "string", "minLength": 1},
+        "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"},
+        "causeId": {"type": "string", "minLength": 1},
+        "recordId": {"type": "string", "minLength": 1, "description": "Original record referred to by causeId, when already collected."},
+        "invitee": {"$ref": "base.json#/definitions/RoleAddress"},
+        "body": {"type": "string"}
+      },
+      "required": ["kind", "itemId", "messageId", "causeKind", "causeId", "invitee"]
+    },
+    "OpinionParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["opinion"]},
+        "itemId": {"type": "string", "minLength": 1},
+        "messageId": {"type": "string", "minLength": 1},
+        "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"},
+        "causeId": {"type": "string", "minLength": 1},
+        "recordId": {"type": "string", "minLength": 1, "description": "Original record referred to by causeId, when already collected."},
+        "body": {"type": "string"}
+      },
+      "required": ["kind", "itemId", "messageId", "causeKind", "causeId", "body"]
+    },
+    "AnswerItemParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["answer"]},
+        "itemId": {"type": "string", "minLength": 1},
+        "messageId": {"type": "string", "minLength": 1},
+        "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"},
+        "causeId": {"type": "string", "minLength": 1},
+        "recordId": {"type": "string", "minLength": 1, "description": "Original record referred to by causeId, when already collected."},
+        "body": {"type": "string"},
+        "option": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "itemId", "messageId", "causeKind", "causeId"],
+      "anyOf": [{"required": ["body"]}, {"required": ["option"]}]
+    },
+    "DecideItemParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["decision"]},
+        "itemId": {"type": "string", "minLength": 1},
+        "messageId": {"type": "string", "minLength": 1},
+        "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"},
+        "causeId": {"type": "string", "minLength": 1},
+        "recordId": {"type": "string", "minLength": 1, "description": "Original record referred to by causeId, when already collected."},
+        "body": {"type": "string"},
+        "option": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "itemId", "messageId", "causeKind", "causeId"],
+      "anyOf": [{"required": ["body"]}, {"required": ["option"]}]
+    },
+    "ReplyItemParams": {
+      "oneOf": [
+        {"$ref": "#/definitions/ForwardItemParams"},
+        {"$ref": "#/definitions/OpinionParams"},
+        {"$ref": "#/definitions/AnswerItemParams"},
+        {"$ref": "#/definitions/DecideItemParams"}
+      ]
+    },
+    "WithdrawItemParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {"type": "string", "minLength": 1},
+        "messageId": {"type": "string", "minLength": 1},
+        "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"},
+        "causeId": {"type": "string", "minLength": 1},
+        "recordId": {"type": "string", "minLength": 1, "description": "Original record referred to by causeId, when already collected."},
+        "reason": {"type": "string"}
+      },
+      "required": ["itemId", "messageId", "causeKind", "causeId"]
+    },
+    "WaitCondition": {
+      "description": "A deadline is an absolute UTC time in milliseconds. A quorum counts matching distinct replies from the named sources.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["allOf", "anyOf", "quorum", "deadline"]},
+        "conditions": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/WaitCondition"},
+          "minItems": 1
+        },
+        "sources": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "dedupeKey": {"type": "string", "minLength": 1},
+        "count": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "atMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["kind"],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {"type": "string", "enum": ["allOf", "anyOf"]}
+          },
+          "required": ["conditions"],
+          "not": {"anyOf": [{"required": ["sources"]}, {"required": ["dedupeKey"]}, {"required": ["count"]}, {"required": ["atMs"]}]}
+        },
+        {
+          "properties": {
+            "kind": {"type": "string", "enum": ["quorum"]}
+          },
+          "required": ["sources", "dedupeKey", "count"],
+          "not": {"anyOf": [{"required": ["conditions"]}, {"required": ["atMs"]}]}
+        },
+        {
+          "properties": {
+            "kind": {"type": "string", "enum": ["deadline"]}
+          },
+          "required": ["atMs"],
+          "not": {
+            "anyOf": [
+              {"required": ["conditions"]},
+              {"required": ["sources"]},
+              {"required": ["dedupeKey"]},
+              {"required": ["count"]}
+            ]
+          }
+        }
+      ]
+    },
+    "WaitParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "waitId": {"type": "string", "minLength": 1},
+        "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "conversationId": {"type": "string", "minLength": 1},
+        "condition": {"$ref": "#/definitions/WaitCondition"}
+      },
+      "required": ["waitId", "scope", "condition"]
+    },
+    "WaitRegistration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "waitId": {"type": "string", "minLength": 1},
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "condition": {"$ref": "#/definitions/WaitCondition"},
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "seenThrough": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "seenSources": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "uniqueItems": true
+        },
+        "missingSources": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "uniqueItems": true
+        },
+        "status": {"type": "string", "enum": ["pending", "satisfied", "expired"]},
+        "nextDueAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "occurrenceId": {"type": "string", "minLength": 1}
+      },
+      "required": ["waitId", "role", "scope", "condition", "round", "seenThrough", "seenSources", "missingSources", "status"]
+    },
+    "ScheduleRule": {
+      "description": "localTime is the first local date/time in the named IANA timeZone. Omit recurrence for a single occurrence or supply an RFC 5545 RRULE.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ruleId": {"type": "string", "minLength": 1},
+        "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "localTime": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d)?$"},
+        "timeZone": {"type": "string", "minLength": 1},
+        "recurrence": {"type": "string", "minLength": 1},
+        "overlap": {"type": "string", "enum": ["earlier", "later", "both"]},
+        "gap": {"type": "string", "enum": ["skip", "nextValid"]},
+        "missed": {"type": "string", "enum": ["catchUp", "coalesce", "skip"]},
+        "prompt": {"type": "string", "minLength": 1}
+      },
+      "required": ["ruleId", "scope", "localTime", "timeZone", "overlap", "gap", "missed", "prompt"]
+    },
+    "ScheduleRegistration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rule": {"$ref": "#/definitions/ScheduleRule"},
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "active": {"type": "boolean"},
+        "nextDueAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["rule", "role", "version", "active"]
+    },
+    "SourceDefinition": {
+      "description": "The target role owns this local command in the named company and workspace. Only business grants can be requested. Credentials are references.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sourceId": {"type": "string", "minLength": 1},
+        "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "executable": {"type": "string", "minLength": 1},
+        "argv": {
+          "type": "array",
+          "items": {"type": "string"}
+        },
+        "credentialRefs": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "uniqueItems": true
+        }
+      },
+      "required": ["sourceId", "scope", "workspace", "executable", "argv", "credentialRefs"],
+      "if": {
+        "properties": {
+          "scope": {
+            "properties": {
+              "scope": {"type": "string", "enum": ["company"]}
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "credentialRefs": {"maxItems": 0}
+        }
+      }
+    },
+    "SourceCursor": {"description": "One opaque JSON value on stdin, initially null. Pass the committed value back unchanged."},
+    "SourceEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "eventId": {"type": "string", "minLength": 1},
+        "occurredAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "UTC Unix milliseconds supplied by the source."
+        },
+        "payload": {}
+      },
+      "required": ["eventId", "occurredAt", "payload"]
+    },
+    "SourcePage": {
+      "description": "One JSON object on stdout. Neighboring pages may overlap. The event ID is stable within its source.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "events": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/SourceEvent"}
+        },
+        "nextCursor": {"$ref": "#/definitions/SourceCursor"}
+      },
+      "required": ["events", "nextCursor"]
+    },
+    "SourceRegistration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {"$ref": "#/definitions/SourceDefinition"},
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "cursor": {"$ref": "#/definitions/SourceCursor"},
+        "active": {"type": "boolean"}
+      },
+      "required": ["source", "role", "version", "cursor", "active"]
+    },
+    "LoopRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "loopId": {"type": "string", "minLength": 1},
+        "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "active": {"type": "boolean"},
+        "prompt": {"type": "string", "minLength": 1}
+      },
+      "required": ["loopId", "scope", "active"]
+    },
+    "LoopRegistration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "loop": {"$ref": "#/definitions/LoopRule"},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "role": {"$ref": "base.json#/definitions/RoleAddress"}
+      },
+      "required": ["loop", "version", "role"]
+    },
+    "UpdateScheduleParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["schedule"]},
+        "rule": {"$ref": "#/definitions/ScheduleRule"},
+        "active": {"type": "boolean"}
+      },
+      "required": ["kind", "rule", "active"]
+    },
+    "UpdateSourceParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["source"]},
+        "source": {"$ref": "#/definitions/SourceDefinition"},
+        "active": {"type": "boolean"}
+      },
+      "required": ["kind", "source", "active"]
+    },
+    "UpdateLoopParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["loop"]},
+        "loop": {"$ref": "#/definitions/LoopRule"}
+      },
+      "required": ["kind", "loop"]
+    },
+    "UpdateWakeParams": {
+      "oneOf": [
+        {"$ref": "#/definitions/UpdateScheduleParams"},
+        {"$ref": "#/definitions/UpdateSourceParams"},
+        {"$ref": "#/definitions/UpdateLoopParams"}
+      ]
+    },
+    "WakeRegistration": {
+      "oneOf": [
+        {"$ref": "#/definitions/ScheduleRegistration"},
+        {"$ref": "#/definitions/SourceRegistration"},
+        {"$ref": "#/definitions/LoopRegistration"}
+      ]
+    },
+    "RemoveWakeParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ruleId": {"type": "string", "minLength": 1},
+        "sourceId": {"type": "string", "minLength": 1},
+        "loopId": {"type": "string", "minLength": 1}
+      },
+      "oneOf": [{"required": ["ruleId"]}, {"required": ["sourceId"]}, {"required": ["loopId"]}]
+    },
+    "WakeOccurrence": {
+      "description": "The original receipt and source identity stay with this occurrence across admission and replay. scheduledAt includes its UTC offset.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "occurrenceId": {"type": "string", "minLength": 1},
+        "actionId": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "enum": ["wait", "schedule", "source", "loop"]},
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "occurredAt": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "dueAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "status": {"type": "string", "enum": ["pending", "dispatched"]},
+        "reason": {"type": "string", "minLength": 1},
+        "prompt": {"type": "string", "minLength": 1},
+        "receipt": {"$ref": "base.json#/definitions/ReceiptRef"},
+        "sourceId": {"type": "string", "minLength": 1},
+        "eventId": {"type": "string", "minLength": 1},
+        "payload": {},
+        "waitId": {"type": "string", "minLength": 1},
+        "ruleId": {"type": "string", "minLength": 1},
+        "ruleVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "scheduledAt": {
+          "type": "string",
+          "description": "Local scheduled time with an explicit UTC offset.",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?(Z|[+-]\\d{2}:\\d{2})$"
+        },
+        "loopId": {"type": "string", "minLength": 1},
+        "terminalAttemptId": {"type": "string", "minLength": 1},
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "inputPosition": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["occurrenceId", "actionId", "kind", "role", "scope", "occurredAt", "dueAtMs", "status", "receipt"],
+      "anyOf": [{"required": ["reason"]}, {"required": ["prompt"]}],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {"type": "string", "enum": ["source"]}
+          },
+          "required": ["sourceId", "eventId", "payload", "workspace"]
+        },
+        {
+          "properties": {
+            "kind": {"type": "string", "enum": ["schedule"]}
+          },
+          "required": ["ruleId", "ruleVersion", "scheduledAt"]
+        },
+        {
+          "properties": {
+            "kind": {"type": "string", "enum": ["wait"]}
+          },
+          "required": ["waitId"]
+        },
+        {
+          "properties": {
+            "kind": {"type": "string", "enum": ["loop"]}
+          },
+          "required": ["loopId", "terminalAttemptId"]
+        }
+      ]
+    },
+    "WakeStatusParams": {
+      "description": "Omit the selector to read all wakeups for the addressed role.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ruleId": {"type": "string", "minLength": 1},
+        "sourceId": {"type": "string", "minLength": 1},
+        "loopId": {"type": "string", "minLength": 1},
+        "waitId": {"type": "string", "minLength": 1},
+        "occurrenceId": {"type": "string", "minLength": 1}
+      },
+      "maxProperties": 1
+    },
+    "WakeStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "watermark": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "waits": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/WaitRegistration"}
+        },
+        "schedules": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/ScheduleRegistration"}
+        },
+        "sources": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/SourceRegistration"}
+        },
+        "loops": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/LoopRegistration"}
+        },
+        "occurrences": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/WakeOccurrence"}
+        },
+        "pauseReason": {"type": "string", "minLength": 1}
+      },
+      "required": ["watermark", "waits", "schedules", "sources", "loops", "occurrences"]
+    },
+    "NotificationSettings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "sound": {"type": "boolean"}
+      },
+      "required": ["enabled", "sound"]
+    },
+    "NotificationStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "settings": {"$ref": "#/definitions/NotificationSettings"},
+        "version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["settings", "version"]
+    },
+    "NotificationStatusParams": {"type": "object", "additionalProperties": false, "properties": {}},
+    "NotificationIntent": {
+      "description": "Deduplicate by itemId, itemVersion and target. Resolve visible content only for its authenticated reader.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "itemId": {"type": "string", "minLength": 1},
+        "itemVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "target": {"$ref": "base.json#/definitions/MessageAuthor"},
+        "conversationId": {"type": "string", "minLength": 1},
+        "sourceRole": {"$ref": "base.json#/definitions/RoleAddress"}
+      },
+      "required": ["itemId", "itemVersion", "target", "conversationId", "sourceRole"]
+    },
+    "InboxItem": {"$ref": "owner.json#/definitions/InboxItem"},
+    "TodoGraph": {"$ref": "work.json#/definitions/TodoGraph"}
+  }
+}

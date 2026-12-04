@@ -1,0 +1,277 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "update.json",
+  "title": "RawDesk build provenance, writer handoff and version selection",
+  "x-error": {"$ref": "base.json#/definitions/CommandError"},
+  "allOf": [
+    {"$ref": "base.json#/definitions/CommandEnvelope"},
+    {"oneOf": [
+      {
+        "description": "Read the running build, supervisor selection and company activation for the current or named update.",
+        "properties": {
+          "method": {"const": "runtime.updateStatus"},
+          "target": {"$ref": "base.json#/definitions/InstanceAddress"},
+          "params": {"$ref": "#/definitions/UpdateLookup"}
+        },
+        "x-kind": "query", "x-owner": "supervisor", "x-callers": ["owner", "role"],
+        "x-result": {"$ref": "#/definitions/UpdateStatus"}
+      },
+      {
+        "description": "Follow the supervisor selection and company activation. A desktop identifies its loaded version directory on its lifetime connection.",
+        "properties": {
+          "method": {"const": "runtime.watchStatus"},
+          "target": {"$ref": "base.json#/definitions/InstanceAddress"},
+          "params": {"$ref": "#/definitions/WatchStatusParams"}
+        },
+        "x-kind": "subscription", "x-owner": "supervisor", "x-callers": ["owner", "role"],
+        "x-result": {"$ref": "#/definitions/UpdateStatus"}
+      },
+      {
+        "description": "Ask the supervisor to select the previous healthy build on the current company database.",
+        "properties": {
+          "method": {"const": "runtime.rollback"},
+          "target": {"$ref": "base.json#/definitions/InstanceAddress"},
+          "params": {"$ref": "#/definitions/UpdateLookup"}
+        },
+        "x-kind": "command", "x-owner": "supervisor", "x-callers": ["owner", "role"],
+        "x-result": {"$ref": "#/definitions/UpdateStatus"}
+      }
+    ]}
+  ],
+  "definitions": {
+    "Id": {"type": "string", "minLength": 1},
+    "Digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "GitOid": {"$ref": "approval.json#/definitions/ActionResult/properties/resultCommit"},
+    "Sequence": {"$ref": "base.json#/definitions/ActivityEvent/properties/commitSequence"},
+    "Generation": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "ConfirmedMergeReceipt": {
+      "description": "The remote result of this consumed PR merge. resultCommit is the checkout commit.",
+      "allOf": [
+        {"$ref": "approval.json#/definitions/ActionResult"},
+        {"type": "object", "properties": {"state": {"enum": ["confirmed"]}},
+         "required": ["state", "consumptionId", "evidenceRef", "resultCommit"]}
+      ]
+    },
+    "UpdateTicket": {
+      "description": "Only a confirmed merge of the running build's sourceRepository may register an update. The target retains that canonical repository identity and the approved PR conditions.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "updateId": {"$ref": "#/definitions/Id"},
+        "company": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "target": {"$ref": "approval.json#/definitions/MergeTarget"},
+        "bindingDigest": {"$ref": "approval.json#/definitions/ManagedAction/properties/bindingDigest"},
+        "consumption": {"$ref": "approval.json#/definitions/ApprovalConsumption"},
+        "mergeReceipt": {"$ref": "#/definitions/ConfirmedMergeReceipt"}
+      },
+      "required": ["updateId", "company", "target", "bindingDigest", "consumption", "mergeReceipt"]
+    },
+    "BaselineReference": {
+      "description": "ref is the pinned file's POSIX path relative to this update's baseline directory, under files/. Read the file at that path and verify digest against its bytes. Each component is a name, including the source file/version identity as needed.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["asset", "segment", "configuration"]},
+        "ref": {"type": "string", "pattern": "^files(?:/(?!\\.{1,2}(?:/|$))[^/\\\\\\u0000]+)+$"},
+        "digest": {"$ref": "#/definitions/Digest"}
+      },
+      "required": ["kind", "ref", "digest"]
+    },
+    "BaselineManifest": {
+      "description": "The updater resolves the consumed ticket by updateId. At the instance root the baseline directory is baselines/<lowercase hex SHA-256 of the UTF-8 updateId>/. Its company.sqlite supplies commitSequence S and databaseDigest. Each references[].ref resolves relative to that same directory.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "updateId": {"$ref": "#/definitions/Id"},
+        "commitSequence": {"$ref": "#/definitions/Sequence"},
+        "databaseDigest": {"$ref": "#/definitions/Digest"},
+        "references": {"type": "array", "items": {"$ref": "#/definitions/BaselineReference"}}
+      },
+      "required": ["updateId", "commitSequence", "databaseDigest", "references"]
+    },
+    "ManifestSignature": {
+      "description": "Both baseline and build manifests use ECDSA P-256 with SHA-256 over the canonical UTF-8 manifest JSON specified by owner.ChallengeRequest. Sign the message bytes using ecdsaSignatureMessageX962SHA256. manifestDigest is lowercase hex SHA-256 of those bytes. signature is the X9.62 DER SEQUENCE of INTEGER r and s, encoded with standard padded RFC 4648 base64 and no whitespace. Read build-public-key.x963 at the instance root. Its 65 raw bytes are the ANSI X9.63 uncompressed P-256 public point: 0x04 followed by X and Y, each 32 bytes big-endian. Match publicKeyRef to 'sha256:' plus lowercase hex SHA-256 of those 65 bytes before verifying.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "manifestDigest": {"$ref": "#/definitions/Digest"},
+        "publicKeyRef": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "signature": {"type": "string", "minLength": 4, "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"}
+      },
+      "required": ["manifestDigest", "publicKeyRef", "signature"]
+    },
+    "SignedBaseline": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "manifest": {"$ref": "#/definitions/BaselineManifest"},
+        "proof": {"$ref": "#/definitions/ManifestSignature"}
+      },
+      "required": ["manifest", "proof"]
+    },
+    "BuildRef": {
+      "description": "Installed under macOSLayout.versionDirectory(buildId, artifactDigest). artifactDigest is SHA-256 of the platform artifact bytes before attaching build-manifest.json. runtimeBuildId(build) returns the directory basename reported by base.RuntimeStatus.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "buildId": {"type": "string", "pattern": "^[^/\\u0000]+$"},
+        "artifactDigest": {"$ref": "#/definitions/Digest"}
+      },
+      "required": ["buildId", "artifactDigest"]
+    },
+    "BuildUpdate": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "updateId": {"$ref": "#/definitions/Id"},
+        "firstBaselineDigest": {"$ref": "#/definitions/Digest"}
+      },
+      "required": ["updateId", "firstBaselineDigest"]
+    },
+    "BuildManifest": {
+      "description": "Every build, including the initial install, names its canonical sourceRepository using the identity in work.PullRequestRef.repository. For a self-update this equals the ticket's target.pullRequest.repository and sourceCommit equals mergeReceipt.resultCommit. sourceTree is that commit's Git tree OID. Packaging reads the ordered database read/write compatibility version from the candidate source's engineVersion export in @rawdesk/command-runtime/update-ports. The initial install omits update.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "build": {"$ref": "#/definitions/BuildRef"},
+        "engineVersion": {"$ref": "#/definitions/Generation"},
+        "platform": {"enum": ["darwin"]},
+        "arch": {"enum": ["arm64", "x64"]},
+        "sourceRepository": {"$ref": "work.json#/definitions/PullRequestRef/properties/repository"},
+        "sourceCommit": {"$ref": "#/definitions/GitOid"},
+        "sourceTree": {"$ref": "#/definitions/GitOid"},
+        "update": {"$ref": "#/definitions/BuildUpdate"}
+      },
+      "required": ["build", "engineVersion", "platform", "arch", "sourceRepository", "sourceCommit", "sourceTree"]
+    },
+    "SignedBuild": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "manifest": {"$ref": "#/definitions/BuildManifest"},
+        "proof": {"$ref": "#/definitions/ManifestSignature"}
+      },
+      "required": ["manifest", "proof"]
+    },
+    "DatabaseCompatibility": {
+      "description": "schemaVersion is PRAGMA user_version. minimumEngineVersion is company_state.minimum_engine_version. Additive migrations leave the minimum in place.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "schemaVersion": {"$ref": "#/definitions/Generation"},
+        "minimumEngineVersion": {"$ref": "#/definitions/Generation"}
+      },
+      "required": ["schemaVersion", "minimumEngineVersion"]
+    },
+    "WriterIdentity": {
+      "description": "Engine endpoint and epoch of the single writer of the named company database.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "company": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "build": {"$ref": "#/definitions/BuildRef"},
+        "engineLaunchId": {"$ref": "base.json#/definitions/RuntimeStatus/properties/engineLaunchId"},
+        "writerEpoch": {"$ref": "#/definitions/Generation"}
+      },
+      "required": ["company", "build", "engineLaunchId", "writerEpoch"]
+    },
+    "ProxyWatermark": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "positions": {"type": "array", "items": {"$ref": "tree.json#/definitions/StreamPosition"}}
+      },
+      "required": ["tree", "positions"]
+    },
+    "HandoffTicket": {
+      "description": "Issued after stopping new claims. commitSequence and proxy watermarks are the handoff cut, independent of the earlier backup S.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "ticketId": {"$ref": "#/definitions/Id"},
+        "updateId": {"$ref": "#/definitions/Id"},
+        "previousWriter": {"$ref": "#/definitions/WriterIdentity"},
+        "nextBuild": {"$ref": "#/definitions/BuildRef"},
+        "nextEngineLaunchId": {"$ref": "#/definitions/Id"},
+        "expiresAtMs": {"$ref": "#/definitions/Sequence"},
+        "commitSequence": {"$ref": "#/definitions/Sequence"},
+        "proxyWatermarks": {"type": "array", "items": {"$ref": "#/definitions/ProxyWatermark"}}
+      },
+      "required": ["ticketId", "updateId", "previousWriter", "nextBuild", "nextEngineLaunchId", "expiresAtMs", "commitSequence", "proxyWatermarks"]
+    },
+    "WriterAcquired": {
+      "description": "Company writer's durable receipt for taking the lock under a new epoch. Existing requests can complete before activation.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "ticketId": {"$ref": "#/definitions/Id"},
+        "updateId": {"$ref": "#/definitions/Id"},
+        "writer": {"$ref": "#/definitions/WriterIdentity"}
+      },
+      "required": ["ticketId", "updateId", "writer"]
+    },
+    "VersionSelection": {
+      "description": "Supervisor-owned durable selection. current points to the selected writer's version directory for both RawDesk.app and bin/RawDeskUpdater.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "updateId": {"$ref": "#/definitions/Id"},
+        "writer": {"$ref": "#/definitions/WriterIdentity"},
+        "previousHealthyBuild": {"$ref": "#/definitions/BuildRef"}
+      },
+      "required": ["updateId", "writer", "previousHealthyBuild"]
+    },
+    "Activation": {
+      "description": "Committed in the current company database after matching the supervisor selection. Rollback creates another epoch for the same update.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "updateId": {"$ref": "#/definitions/Id"},
+        "writer": {"$ref": "#/definitions/WriterIdentity"},
+        "commitSequence": {"$ref": "#/definitions/Sequence"}
+      },
+      "required": ["updateId", "writer", "commitSequence"]
+    },
+    "ExecutionState": {
+      "description": "Read the current writer and the latest committed activation for the requested update in one company snapshot.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "updateId": {"$ref": "#/definitions/Id"},
+        "writer": {"$ref": "#/definitions/WriterIdentity"},
+        "activation": {"$ref": "#/definitions/Activation"}
+      },
+      "required": ["updateId", "writer"]
+    },
+    "UpdateObservation": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "updateId": {"$ref": "#/definitions/Id"},
+        "writer": {"$ref": "#/definitions/WriterIdentity"},
+        "outcome": {"enum": ["observing", "healthy", "failed", "rolledBack"]},
+        "observedAtMs": {"$ref": "#/definitions/Sequence"},
+        "reason": {"$ref": "#/definitions/Id"},
+        "crashRef": {"$ref": "#/definitions/Id"}
+      },
+      "required": ["updateId", "writer", "outcome", "observedAtMs"],
+      "if": {"properties": {"outcome": {"enum": ["failed", "rolledBack"]}}},
+      "then": {"required": ["reason"]}
+    },
+    "UpdateLookup": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"updateId": {"$ref": "#/definitions/Id"}}
+    },
+    "WatchStatusParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"updateId": {"$ref": "#/definitions/Id"}, "desktopBuild": {"$ref": "#/definitions/Id"}}
+    },
+    "UpdateStatus": {
+      "description": "Actual engine report, supervisor selection and current-database activation are independently sourced. Compare running.buildId with runtimeBuildId(candidate) or runtimeBuildId(selection.writer.build). The supervisor can answer while the engine is offline.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "instance": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "updateId": {"$ref": "#/definitions/Id"},
+        "stage": {"enum": ["idle", "building", "staged", "prepared", "handedOff", "selected", "activated", "observing", "healthy", "failed", "rolledBack"]},
+        "running": {"$ref": "base.json#/definitions/RuntimeStatus"},
+        "candidate": {"$ref": "#/definitions/BuildRef"},
+        "selection": {"$ref": "#/definitions/VersionSelection"},
+        "writer": {"$ref": "#/definitions/WriterIdentity"},
+        "activation": {"$ref": "#/definitions/Activation"},
+        "observation": {"$ref": "#/definitions/UpdateObservation"},
+        "reason": {"$ref": "#/definitions/Id"}
+      },
+      "required": ["instance", "stage"],
+      "allOf": [
+        {"if": {"properties": {"stage": {"const": "idle"}}}, "else": {"required": ["updateId"]}},
+        {"if": {"properties": {"stage": {"const": "selected"}}}, "then": {"required": ["selection"]}},
+        {"if": {"properties": {"stage": {"enum": ["activated", "observing", "healthy", "rolledBack"]}}},
+         "then": {"required": ["selection", "activation"]}},
+        {"if": {"properties": {"stage": {"enum": ["failed", "rolledBack"]}}}, "then": {"required": ["reason"]}}
+      ]
+    }
+  }
+}

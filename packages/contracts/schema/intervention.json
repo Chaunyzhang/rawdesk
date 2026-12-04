@@ -1,0 +1,238 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "intervention.json",
+  "title": "RawDesk in-round mail delivery and targeted interrupt evidence",
+  "x-error": {"$ref": "base.json#/definitions/CommandError"},
+  "allOf": [
+    {"$ref": "base.json#/definitions/CommandEnvelope"},
+    {
+      "oneOf": [
+        {
+          "description": "Read the target role's delivery and correction evidence by send command or conversation.",
+          "properties": {
+            "method": {"const": "conversation.deliveryStatus"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/DeliveryLookup"}
+          },
+          "x-kind": "query",
+          "x-owner": "conversations",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/DeliveryStatus"}
+        },
+        {
+          "description": "Record a cancel intent for this exact occupancy generation, session and attempt.",
+          "properties": {
+            "method": {"const": "occupancy.interrupt"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/InterruptParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/InterruptReceipt"}
+        },
+        {
+          "description": "Read the cancel acknowledgement and original terminal evidence by command.",
+          "properties": {
+            "method": {"const": "occupancy.interruptStatus"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/CommandLookup"}
+          },
+          "x-kind": "query",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/InterruptReceipt"}
+        },
+        {
+          "description": "Read the original round's live tree watermarks, memory and latest interrupt evidence.",
+          "properties": {
+            "method": {"const": "occupancy.controlReadings"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/InterruptParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/ControlReadings"}
+        }
+      ]
+    }
+  ],
+  "definitions": {
+    "Correction": {
+      "description": "The message references the committed delivery to the original action’s role. Owner-only mail creates no role delivery. The correction text stays in the message.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "message": {"$ref": "work.json#/definitions/MailboxRef"},
+        "commandId": {"type": "string", "minLength": 1},
+        "originalAction": {"$ref": "round.json#/definitions/OriginalSource"}
+      },
+      "required": ["message", "commandId", "originalAction"]
+    },
+    "MessageDelivery": {
+      "description": "Each recipient and message keeps its own evidence, including when several messages enter one round together.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "message": {"$ref": "work.json#/definitions/MailboxRef"},
+        "commandId": {"type": "string", "minLength": 1},
+        "state": {
+          "type": "string",
+          "enum": ["queued", "dispatching", "vendorAccepted", "consumed", "nextRound", "needsReconciliation"]
+        },
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "evidenceRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["message", "commandId", "state"],
+      "allOf": [
+        {
+          "if": {"properties": {"state": {"const": "vendorAccepted"}}, "required": ["state"]},
+          "then": {"required": ["evidenceRef", "round"]}
+        },
+        {
+          "if": {"properties": {"state": {"const": "consumed"}}, "required": ["state"]},
+          "then": {"required": ["evidenceRef", "round"]}
+        }
+      ]
+    },
+    "DeliveryStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "messages": {"type": "array", "items": {"$ref": "#/definitions/MessageDelivery"}},
+        "corrections": {"type": "array", "items": {"$ref": "#/definitions/Correction"}},
+        "position": {"$ref": "base.json#/definitions/SnapshotPosition"}
+      },
+      "required": ["messages", "corrections", "position"]
+    },
+    "DeliveryLookup": {
+      "oneOf": [
+        {"$ref": "#/definitions/CommandLookup"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"conversationId": {"type": "string", "minLength": 1}},
+          "required": ["conversationId"]
+        }
+      ]
+    },
+    "CommandLookup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"commandId": {"type": "string", "minLength": 1}},
+      "required": ["commandId"]
+    },
+    "InterruptParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"round": {"$ref": "round.json#/definitions/RoundRef"}},
+      "required": ["round"]
+    },
+    "RoundEnd": {
+      "description": "Terminal evidence from the selected driver.terminal report. Preserve the classified vendor error on failure.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {"$ref": "driver.json#/definitions/RoundTerminal/properties/state"},
+        "sourceRef": {"$ref": "driver.json#/definitions/RoundTerminal/properties/sourceRef"},
+        "error": {"$ref": "driver.json#/definitions/TerminalFailure"}
+      },
+      "required": ["state", "sourceRef"],
+      "if": {"properties": {"state": {"const": "failed"}}},
+      "then": {"required": ["error"]},
+      "else": {"not": {"required": ["error"]}}
+    },
+    "TreeControlEvidence": {
+      "description": "controlMs runs from opening the independent control connection to the matching OS response. commitMs is measured through the company writer's commit acknowledgement.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "receipt": {"$ref": "tree.json#/definitions/TreeControlReceipt"},
+        "controlMs": {"type": "number", "minimum": 0},
+        "commitMs": {"type": "number", "minimum": 0},
+        "awaitingVendor": {
+          "description": "Raw-output consumer positions sampled immediately after the OS response, before confirming vendor termination.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "round": {"$ref": "round.json#/definitions/RoundRef"},
+            "positions": {"type": ["array", "null"], "items": {"$ref": "tree.json#/definitions/StreamPosition"}},
+            "reason": {"type": "string"}
+          },
+          "required": ["round", "positions"]
+        }
+      },
+      "required": ["receipt", "controlMs", "awaitingVendor"]
+    },
+    "ProcessMemory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "process": {"type": "string", "enum": ["supervisor", "engine", "driverHost", "proxy", "cli"]},
+        "pid": {"$ref": "tree.json#/definitions/ProcessIdentity/properties/pid"},
+        "rssBytes": {"description": "Resident bytes at sampling time. Null when the OS could not supply a reading.", "type": ["integer", "null"], "minimum": 0}
+      },
+      "required": ["process", "pid", "rssBytes"]
+    },
+    "LiveControlReadings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "unconfirmedBytes": {"$ref": "tree.json#/definitions/TreeIdentityReport/properties/unconfirmedBytes"},
+        "positions": {"$ref": "tree.json#/definitions/TreeIdentityReport/properties/positions"},
+        "processes": {"type": "array", "items": {"$ref": "#/definitions/ProcessMemory"}}
+      },
+      "required": ["tree", "unconfirmedBytes", "positions", "processes"]
+    },
+    "ControlReadings": {
+      "description": "The last control is kept with the addressed round. Live readings are present while the supervisor can sample that same tree and round.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "live": {"$ref": "#/definitions/LiveControlReadings"},
+        "lastControl": {"$ref": "#/definitions/InterruptReceipt"}
+      },
+      "required": ["round"]
+    },
+    "InterruptReceipt": {
+      "description": "A cancel reply and the terminal report for the selected original round are independent and can arrive in either order.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commandId": {"type": "string", "minLength": 1},
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "cancelState": {
+          "type": "string",
+          "enum": ["withdrawnBeforeSend", "awaitingReady", "sent", "vendorAcknowledged", "unconfirmed"]
+        },
+        "replyRef": {"type": "string", "minLength": 1},
+        "treeControl": {"$ref": "#/definitions/TreeControlEvidence"},
+        "terminal": {"$ref": "#/definitions/RoundEnd"}
+      },
+      "required": ["commandId", "round", "cancelState"],
+      "allOf": [
+        {
+          "if": {
+            "properties": {"cancelState": {"const": "vendorAcknowledged"}},
+            "required": ["cancelState"]
+          },
+          "then": {"required": ["replyRef"]}
+        }
+      ]
+    },
+    "AttemptLookup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "attemptId": {"$ref": "round.json#/definitions/RoundRef/properties/attemptId"}
+      },
+      "required": ["attemptId"]
+    },
+    "InterruptStatusLookup": {
+      "oneOf": [{"$ref": "#/definitions/CommandLookup"}, {"$ref": "#/definitions/AttemptLookup"}]
+    }
+  }
+}

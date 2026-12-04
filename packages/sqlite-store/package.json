@@ -1,0 +1,45 @@
+{
+  "name": "@rawdesk/sqlite-store",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./company-db": {
+      "types": "./target/src/company-db.d.ts",
+      "default": "./target/src/company-db.js"
+    },
+    "./writer": {
+      "types": "./target/src/writer.d.ts",
+      "default": "./target/src/writer.js"
+    },
+    "./read-worker": {
+      "types": "./target/src/read-worker.d.ts",
+      "default": "./target/src/read-worker.js"
+    },
+    "./backup/snapshot": {
+      "types": "./target/src/backup/snapshot.d.ts",
+      "default": "./target/src/backup/snapshot.js"
+    },
+    "./backup/verify": {
+      "types": "./target/src/backup/verify.d.ts",
+      "default": "./target/src/backup/verify.js"
+    },
+    "./writer-epoch": {
+      "types": "./target/src/writer-epoch.d.ts",
+      "default": "./target/src/writer-epoch.js"
+    },
+    "./group-read": {
+      "types": "./target/src/group-read.d.ts",
+      "default": "./target/src/group-read.js"
+    },
+    "./role-activity-read": {
+      "types": "./target/src/role-activity-read.d.ts",
+      "default": "./target/src/role-activity-read.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/command-runtime": "workspace:*",
+    "@rawdesk/contracts": "workspace:*",
+    "@rawdesk/conversations": "workspace:*"
+  }
+}

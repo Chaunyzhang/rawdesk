@@ -1,0 +1,605 @@
+// Generated from packages/contracts/schema/harness.json by scripts/gen-contracts.mjs. Do not edit.
+
+export type ClosePlacementParams = {
+    kind:                ClosePlacementParamsKind;
+    occupancyGeneration: number;
+}
+
+export type ClosePlacementParamsKind = "placement";
+
+export type CloseOccupancyParams = {
+    occupancyGeneration: number;
+    kind?:               ClosePlacementParamsKind;
+}
+
+/**
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type CloseOccupancyResult<View extends "legacy" | "wire" = "legacy"> = {
+    archived?:            boolean;
+    businessId?:          string;
+    companyId?:           string;
+    parent?:              RoleAddress;
+    presetRoleKey?:       string;
+    role:                 RoleAddress;
+    scope?:               ScopeKind;
+    version?:             number;
+    handoffId?:           string;
+    occupancyGeneration?: number;
+    sessionId?:           string;
+    state?:               CloseOccupancyResultState;
+} & (View extends "legacy" ? { scope?: "business" } : {})
+
+export type RoleAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+}
+
+export type ScopeKind = "company" | "business";
+
+export type CloseOccupancyResultState = "starting" | "active" | "closed" | "pendingHandoff";
+
+export type RegisteredAccount = {
+    accountRef:   string;
+    registration: AccountRegistration;
+    version:      number;
+}
+
+/**
+ * Reference to the official configuration on its device. Identity evidence may link a
+ * verified account, while aliases without evidence remain separate.
+ */
+export type AccountRegistration = {
+    authMode:             AuthMode;
+    configRef:            string;
+    driverId:             string;
+    execution:            InstanceAddress;
+    identityEvidenceRef?: string;
+}
+
+export type AuthMode = "subscription" | "apiKey";
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
+}
+
+export type StartOccupancyParams = {
+    deviceId?:           string;
+    occupancyGeneration: number;
+    selection?:          HarnessSelection;
+}
+
+/**
+ * An omitted model preserves the previous selection, null selects the official default, and
+ * a string explicitly selects a model.
+ */
+export type HarnessSelection = {
+    accountRef: string;
+    driverId?:  string;
+    model?:     null | string;
+}
+
+export type ReplaceOccupancyParams = {
+    deviceId?:           string;
+    mode:                Mode;
+    occupancyGeneration: number;
+    selection:           HarnessSelection;
+}
+
+export type Mode = "carry" | "clear";
+
+export type ResetOccupancyParams = {
+    occupancyGeneration: number;
+}
+
+export type PlacementReceipt = {
+    handoffId?:          string;
+    occupancyGeneration: number;
+    role:                RoleAddress;
+    sessionId?:          string;
+    state:               CloseOccupancyResultState;
+}
+
+/**
+ * On an occupied role the caller explicitly chooses a handoff mode.
+ */
+export type BindAccountParams = {
+    mode?:               Mode;
+    occupancyGeneration: number;
+    scope:               ExecutionScope;
+    selection:           HarnessSelection;
+}
+
+/**
+ * A workspace is selected separately. Company work omits businessId, business work
+ * identifies both owners.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type ExecutionScope = {
+    businessId?: string;
+    companyId:   string;
+    scope:       ScopeKind;
+}
+
+export type AccountBinding = {
+    handoffId?:          string;
+    occupancyGeneration: number;
+    role:                RoleAddress;
+    scope:               ExecutionScope;
+    selection:           HarnessSelection;
+    version:             number;
+}
+
+export type StopSubagentParams = {
+    parent: VendorRoundRef;
+    /**
+     * Engine-assigned child ID as exposed by the parent's live resource.
+     */
+    subagentId: string;
+}
+
+/**
+ * The vendor connection has its own lifetime across engine re-handshakes. Keep the original
+ * vendor round ID when observed.
+ */
+export type VendorRoundRef = {
+    round:                      RoundRef;
+    vendorConnectionGeneration: number;
+    vendorRoundId?:             string;
+    vendorSessionId:            string;
+}
+
+/**
+ * Original RawDesk round attempt. The role address names the holding company. The execution
+ * endpoint is bound independently.
+ */
+export type RoundRef = {
+    attemptId:           string;
+    occupancyGeneration: number;
+    role:                RoleAddress;
+    roundId:             string;
+    sessionId:           string;
+}
+
+export type SubagentStopReceipt = {
+    impact:     Impact;
+    parent:     VendorRoundRef;
+    sourceRef?: string;
+    state:      SubagentStopReceiptState;
+    /**
+     * Engine-assigned child ID as exposed by the parent's live resource.
+     */
+    subagentId: string;
+}
+
+export type Impact = "childOnly" | "wholeRound" | "unknown";
+
+export type SubagentStopReceiptState = "requested" | "stopped" | "unconfirmed" | "cannotStopIndependently";
+
+/**
+ * An authenticated owner or company role can recheck or explicitly abandon the original
+ * attempt. Abandonment leaves any unknown external effect in the record.
+ */
+export type ReconcileParams = {
+    actionId?:         string;
+    disposition:       Disposition;
+    originalRequestId: string;
+    round:             RoundRef;
+    sourceRef?:        string;
+}
+
+export type Disposition = "check" | "abandon";
+
+export type Reconciliation = {
+    actionId?:         string;
+    originalRequestId: string;
+    round:             RoundRef;
+    sourceRef?:        string;
+    state:             ReconciliationState;
+}
+
+export type ReconciliationState = "pending" | "confirmed" | "notApplied" | "unknown" | "abandoned";
+
+export type AccountLookup = {
+    accountRef?: string;
+}
+
+export type RecoveryStatus = {
+    account:        AccountState;
+    blockers:       LiveResource[];
+    commitSequence: number;
+    pendingWakeId?: string;
+    role:           RoleAddress;
+    session?:       VendorRoundRef;
+    state:          RecoveryStatusState;
+}
+
+/**
+ * Missing or stale readings keep their evidence and timestamp. A missing window is not a
+ * zero reading.
+ */
+export type AccountState = {
+    accountRef:    string;
+    observedAtMs?: number;
+    retryAtMs?:    number;
+    sourceRef?:    string;
+    state:         AccountStateEnum;
+    windows?:      WindowReading[];
+}
+
+export type AccountStateEnum = "available" | "cooldown" | "exhausted" | "loginRequired" | "unknown";
+
+export type WindowReading = {
+    accountRef: string;
+    basis:      UsageBasis;
+    usedBps:    number;
+    windowId:   string;
+}
+
+/**
+ * sourceRef identifies the original report or the estimation basis. Times are Unix
+ * milliseconds.
+ */
+export type UsageBasis = {
+    confidence?:  Confidence;
+    kind:         BasisKind;
+    observedAtMs: number;
+    reason?:      string;
+    sourceRef:    string;
+}
+
+export type Confidence = "low" | "medium" | "high";
+
+export type BasisKind = "reported" | "estimated";
+
+export type LiveResource = {
+    child?:    SubagentRef;
+    kind:      BlockerKind;
+    requestId: string;
+    sourceRef: string;
+    state:     BlockerState;
+    /**
+     * Engine-assigned ID for this generation of the native child, used with its parent target
+     * by occupancy.stopSubagent. Omitted until assigned.
+     */
+    subagentId?: string;
+    target:      VendorRoundRef;
+}
+
+/**
+ * A native task ID is scoped to the vendor instance, session and its use generation. The
+ * enclosing target names the original parent round. For a nested task, parentTaskId and
+ * parentTaskGeneration identify its native parent in the same vendor instance and session.
+ */
+export type SubagentRef = {
+    parentTaskGeneration?: number;
+    parentTaskId?:         string;
+    taskGeneration:        number;
+    taskId:                string;
+}
+
+export type BlockerKind = "tool" | "subagent" | "approval" | "queuedInput" | "unknownWrite";
+
+export type BlockerState = "live" | "unconfirmed";
+
+export type RecoveryStatusState = "available" | "waiting" | "rechecking" | "needsOfficialLogin" | "unknown";
+
+export type CapacityParams = {
+}
+
+/**
+ * Memory readings are in bytes when measured. Per-tree quota and unconfirmed bytes come
+ * from the authenticated identity sample.
+ */
+export type CapacityStatus = {
+    activeTrees:     TreeIdentityReport[];
+    availableBytes?: number;
+    execution:       InstanceAddress;
+    queuedLaunchIds: string[];
+    reservedBytes?:  number;
+    sampledAtMs?:    number;
+}
+
+/**
+ * The sender is the verifying execution device. agent is absent before the CLI starts.
+ */
+export type TreeIdentityReport = {
+    activeRound?:        RoundRef;
+    agent?:              ProcessIdentity;
+    bootId:              string;
+    challenge:           string;
+    executableDigest:    string;
+    fileDescriptorLimit: number;
+    header:              FrameHeader;
+    kind:                ActiveTreeKind;
+    positions:           StreamPosition[];
+    proxy:               ProcessIdentity;
+    tree:                TreeRef;
+    /**
+     * Bytes currently charged to the tree's shared raw output and MCP quota, including
+     * outstanding reservations.
+     */
+    unconfirmedBytes: number;
+}
+
+/**
+ * Kernel process identity read on the running device. PID and start time together identify
+ * this process.
+ */
+export type ProcessIdentity = {
+    parentPid:           number;
+    pid:                 number;
+    processGroupId:      number;
+    startedAtUnixMicros: number;
+}
+
+/**
+ * Every frame is bound to both authenticated endpoints and the engine launch registered by
+ * the supervisor. A reply reverses the endpoints and echoes the request ID. A new handshake
+ * changes the link, never the vendor request.
+ */
+export type FrameHeader = {
+    connectionGeneration: number;
+    engineLaunchId:       string;
+    protocolMajor:        number;
+    receiver:             InstanceAddress;
+    requestId:            string;
+    sender:               InstanceAddress;
+}
+
+export type ActiveTreeKind = "tree.identity";
+
+/**
+ * Only a durable contiguous prefix may be acknowledged. The enclosing frame fixes the tree
+ * and connection generations.
+ */
+export type StreamPosition = {
+    consumer:          Consumer;
+    contiguousThrough: number;
+    gaps:              SequenceGap[];
+    stream:            Stream;
+}
+
+export type Consumer = "engine" | "driverHost" | "archive";
+
+/**
+ * Inclusive missing sequence interval beyond the durable contiguous position.
+ */
+export type SequenceGap = {
+    first: number;
+    last:  number;
+}
+
+export type Stream = "rawOutput" | "mcpRequest";
+
+export type TreeRef = {
+    launchId:       string;
+    treeGeneration: number;
+    treeId:         string;
+}
+
+export type CapabilityQuery = {
+    accountRef?: string;
+}
+
+export type SubmitInputIntent = {
+    inputs: [Input, ...Input[]];
+    kind:   SubmitInputIntentKind;
+}
+
+/**
+ * The original occurrence in its execution scope. At least one of prompt and reason
+ * supplies this turn’s input.
+ */
+export type Input = {
+    body?:           string;
+    causeId?:        string;
+    causeKind?:      MessageCauseKind;
+    conversationId?: string;
+    messageId?:      string;
+    recipients?:     RoleAddress[];
+    sender?:         MessageAuthor;
+    workspace?:      WorkspaceRef;
+    kind?:           InputKind;
+    occurrenceId?:   string;
+    prompt?:         string;
+    reason?:         string;
+    scope?:          ExecutionScope;
+}
+
+/**
+ * Meaning of causeId: a replied-to message, a related assignment, the original source being
+ * corrected, or an action referenced by approval mail.
+ */
+export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
+
+export type InputKind = "occurrence";
+
+/**
+ * The owner, role or system that sent the message. For a role, subjectId is its stable
+ * roleId.
+ */
+export type MessageAuthor = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    kind:       SenderKind;
+    subjectId:  string;
+}
+
+export type SenderKind = "owner" | "role" | "system";
+
+export type WorkspaceRef = {
+    ownerDeviceId: string;
+    /**
+     * POSIX path under the registered root. Use . for the root itself.
+     */
+    relativePath: string;
+    rootId:       string;
+}
+
+export type SubmitInputIntentKind = "submit";
+
+export type InterveneIntent = {
+    inputs: [RoundInput, ...RoundInput[]];
+    kind:   InterveneIntentKind;
+}
+
+export type RoundInput = {
+    body:           string;
+    causeId?:       string;
+    causeKind?:     MessageCauseKind;
+    conversationId: string;
+    messageId:      string;
+    recipients:     RoleAddress[];
+    sender:         MessageAuthor;
+    workspace:      WorkspaceRef;
+}
+
+export type InterveneIntentKind = "intervene";
+
+export type InterruptIntent = {
+    kind: InterruptIntentKind;
+}
+
+export type InterruptIntentKind = "interrupt";
+
+export type StopChildIntent = {
+    child: SubagentRef;
+    kind:  StopChildIntentKind;
+}
+
+export type StopChildIntentKind = "stopSubagent";
+
+/**
+ * Ordinary form fields and selected options retain their original IDs. A secret answer
+ * travels only as an authorized credential reference.
+ */
+export type FormReplyIntent = {
+    answers: FormField[];
+    kind:    FormReplyIntentKind;
+}
+
+export type FormField = {
+    credentialRef?: string;
+    fieldId:        string;
+    optionId?:      string;
+    text?:          string;
+}
+
+export type FormReplyIntentKind = "formReply";
+
+export type PermissionReplyIntent = {
+    actionId:    string;
+    basis:       Basis;
+    child?:      SubagentRef;
+    decision:    Decision;
+    decisionId?: string;
+    kind:        PermissionReplyIntentKind;
+    toolCallId:  string;
+}
+
+export type Basis = "ownerDecision" | "notListed" | "expired" | "cancelled" | "invalid";
+
+export type Decision = "allow" | "deny";
+
+export type PermissionReplyIntentKind = "permissionReply";
+
+export type CloseIntent = {
+    kind: CloseIntentKind;
+}
+
+export type CloseIntentKind = "close";
+
+/**
+ * The original request digest and permit are matched against the receiver’s live binding. A
+ * translator supplies intent only. Only the trusted host encodes and sends it.
+ */
+export type ExecutionFrame<View extends "legacy" | "wire" = "legacy"> = {
+    header:            FrameHeader;
+    intent:            ExecutionIntent;
+    kind:              ExecutionFrameKind;
+    originalRequestId: string;
+    /**
+     * formReply and permissionReply echo the original vendor request digest. For submit,
+     * intervene, interrupt, close and stopSubagent use executionDigest: lowercase hexadecimal
+     * SHA-256 of the UTF-8 canonicalJson of {session, target, permit, originalRequestId,
+     * intent}.
+     */
+    parameterDigest: string;
+    permit:          RoundPermit<View>;
+    session:         HostSession;
+    target:          VendorRoundRef;
+}
+
+/**
+ * Ordinary form fields and selected options retain their original IDs. A secret answer
+ * travels only as an authorized credential reference.
+ */
+export type ExecutionIntent = {
+    inputs?:     [Input, ...Input[]];
+    kind:        ExecutionIntentKind;
+    child?:      SubagentRef;
+    answers?:    FormField[];
+    actionId?:   string;
+    basis?:      Basis;
+    decision?:   Decision;
+    decisionId?: string;
+    toolCallId?: string;
+}
+
+export type ExecutionIntentKind = "submit" | "intervene" | "interrupt" | "stopSubagent" | "formReply" | "permissionReply" | "close";
+
+export type ExecutionFrameKind = "harness.execute";
+
+/**
+ * Single-use credential issued with the reservation. Reattach reports the original attempt
+ * and consumption without presenting a new permit.
+ */
+export type RoundPermit<View extends "legacy" | "wire" = "legacy"> = {
+    binding:       RoundBinding<View>;
+    consumptionId: string;
+    intentId:      string;
+    permitId:      string;
+    reservationId: string;
+}
+
+/**
+ * The writer fixes these facts for this attempt. An empty window list means the optional
+ * account brake does not apply.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
+    accountConfigVersion: string;
+    accountRef:           string;
+    accountWindowIds:     string[];
+    businessId?:          string;
+    companyId?:           string;
+    driverVersion:        string;
+    execution:            InstanceAddress;
+    grantVersion:         number;
+    model:                string;
+    relationVersion:      number;
+    round:                RoundRef;
+    ruleVersion:          number;
+    scope?:               ScopeKind;
+    settingsVersion:      string;
+} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+
+/**
+ * The hosting process launch and original vendor process instance are independent of the
+ * engine connection.
+ */
+export type HostSession = {
+    driverLaunchId:   string;
+    tree:             TreeRef;
+    vendorInstanceId: string;
+}

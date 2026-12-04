@@ -1,0 +1,17 @@
+{
+  "name": "@rawdesk/driver-host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {},
+  "main": "./target/src/main.js",
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*",
+    "@rawdesk/device-transport": "workspace:*",
+    "@rawdesk/diagnostics": "workspace:*",
+    "@rawdesk/driver-agy": "workspace:*",
+    "@rawdesk/driver-claude": "workspace:*",
+    "@rawdesk/driver-codex": "workspace:*",
+    "@rawdesk/process-platform": "workspace:*"
+  }
+}

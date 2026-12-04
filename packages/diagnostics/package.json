@@ -1,0 +1,19 @@
+{
+  "name": "@rawdesk/diagnostics",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./local-log": {
+      "types": "./target/src/local-log.d.ts",
+      "default": "./target/src/local-log.js"
+    },
+    "./control-timing": {
+      "types": "./target/src/control-timing.d.ts",
+      "default": "./target/src/control-timing.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

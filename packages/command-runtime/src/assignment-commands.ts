@@ -1,0 +1,445 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { readExecutionScope, type ExecutionScope, type CommandError, type FailedReceipt, type Message, type MessageAuthor,
+  type RoleAddress, type WireCommandEnvelope, type WorkspaceRef } from '@rawdesk/contracts/base';
+import type { ArtifactVersion, ArtifactVersionRef, Assignment, AssignmentAction, AssignmentParticipant, AssignmentView, Delivery,
+  SessionToken, Todo, TodoGraph, Worker, WorkerList, WorkerView, Worktree } from '@rawdesk/contracts/work';
+import * as work from '@rawdesk/assignments/work';
+import { followUpDispatches, graphOriginRef, graphRef, todoDispatchRef, todoRef, updateTodo } from '@rawdesk/assignments/todos';
+import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
+import { membershipRef, sendMessage, withinWorkspace, type ConversationMembership } from '@rawdesk/conversations/mailbox';
+import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
+import { closeOccupant, dispatchRef, dispatchStatus, executionBusiness, occupancyOf, setDispatch } from '@rawdesk/occupancy/close-worker';
+import { archiveWorker, canReceiveOffer, hasRole, roleBusiness, spawnWorker } from '@rawdesk/organization/workers';
+import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
+import { organizationObject } from '@rawdesk/organization/relations';
+import { organizationReadPort } from './organization-commands.js';
+import { admitRound } from './admit-round.js';
+import { recordedAssignmentAction, type CollaborationRequest } from './collaboration-ports.js';
+import type { CommandHandler } from './execute.js';
+import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionReader, VersionedRow } from './ports.js';
+import type { ArtifactPort, SessionCallPort, WorkerPort, WorkRequest } from './work-ports.js';
+
+interface AssignmentServices {
+  // Resolve the installed settings for the selected preset and execution device inside the writer.
+  settingsFor(tx: TransactionReader, worker: Worker, deviceId: string): Omit<OccupantSettings, 'sessionId' | 'businessId'>;
+  sessions: Pick<SessionCallPort, 'revoke'>;
+  artifacts: Pick<ArtifactPort, 'registered'>;
+}
+
+function combine(...changes: DomainChanges[]): DomainChanges {
+  return { rows: changes.flatMap(c => c.rows ?? []), events: changes.flatMap(c => c.events ?? []),
+    outbox: changes.flatMap(c => c.outbox ?? []) };
+}
+
+function invalid(location: string, message = location) {
+  return Object.assign(new Error(message), { code: 'INVALID_ARGUMENT', retry: 'correctInput', location });
+}
+
+type OwnerFields = Pick<Message<'wire'>, 'scope' | 'companyId' | 'businessId'>;
+
+export function workScope(tx: TransactionReader, fields: OwnerFields, role?: RoleAddress): ExecutionScope {
+  const companyId = tx.company.companyId;
+  if (fields.scope === undefined && fields.companyId === undefined && fields.businessId === undefined) {
+    if (role) {
+      const seat = tx.readRow({ domain: 'organization.role', id: role.roleId });
+      if (seat?.value.scope || seat?.value.organization) {
+        const state = organizationObject(tx, { kind: 'role', id: role.roleId });
+        if (state?.values.executionScope) return readExecutionScope(companyId, state.values.executionScope);
+      }
+      return readExecutionScope(companyId, { businessId: roleBusiness(tx, role, executionBusiness(tx, role)) });
+    }
+    return { scope: 'company', companyId };
+  }
+  try { return readExecutionScope(companyId, fields); }
+  catch { throw invalid('params.scope'); }
+}
+
+export function workDirectory(tx: TransactionReader, owner: ExecutionScope, role?: RoleAddress, selected?: WorkspaceRef) {
+  const office = organizationReadPort.office(tx)?.value;
+  const business = owner.scope === 'business' ? organizationReadPort.roots(tx, owner)?.value : undefined;
+  if (owner.scope === 'business' && !business?.preferredRoot) throw invalid('params.businessId');
+  const roots = [...(business?.roots.map(entry => entry.workspace) ?? []), ...(office ? [office] : [])];
+  const registered = (ref: WorkspaceRef) => roots.some(root => withinWorkspace(root, ref));
+  const seat = role && organizationObject(tx, { kind: 'role', id: role.roleId });
+  const preferred = seat?.values.executionScope?.scope === owner.scope &&
+    seat.values.executionScope.businessId === owner.businessId ? seat.values.defaultRoot : undefined;
+  const workspace = selected ?? (preferred && registered(preferred) ? preferred : business?.preferredRoot ?? office);
+  if (!workspace || !registered(workspace)) throw invalid('params.workspace');
+  return { workspace, roots };
+}
+
+function requireRole(tx: TransactionReader, caller: AuthenticatedCaller, role: RoleAddress) {
+  ownRole(caller, role);
+  if (!hasRole(tx, role)) throw invalid('target.roleId');
+}
+
+function ownRole(caller: AuthenticatedCaller, role: RoleAddress) {
+  if (caller.principal === 'role' && caller.subjectId !== role.roleId) {
+    throw Object.assign(new Error('target.roleId'), { code: 'ACCESS_DENIED', location: 'target.roleId', retry: 'none' });
+  }
+}
+
+function author(tx: TransactionReader, caller: AuthenticatedCaller): MessageAuthor {
+  return { ...tx.company, kind: caller.principal, subjectId: caller.subjectId };
+}
+
+function participant(tx: TransactionReader, role: RoleAddress, caller: AuthenticatedCaller): AssignmentParticipant {
+  if (!hasRole(tx, role)) throw invalid('target.roleId');
+  const self = caller.principal === 'role' && caller.subjectId === role.roleId;
+  const token = self && 'session' in caller ? caller.session as SessionToken : undefined;
+  const { current, attempt } = occupancyOf(tx, role, token !== undefined);
+  if (typeof current?.occupancyGeneration !== 'number' || typeof current.sessionId !== 'string') {
+    throw invalid('target.roleId');
+  }
+  if (self && (current.occupancyGeneration !== caller.sourceGeneration || (token && token.sessionId !== current.sessionId))) {
+    throw Object.assign(new Error('session'), { code: 'ACCESS_DENIED', location: 'session', retry: 'none' });
+  }
+  const seat = { role, occupancyGeneration: current.occupancyGeneration };
+  if (token && attempt && !attempt.terminalSourceId && isDeepStrictEqual(attempt.tree, token.tree) &&
+      (attempt.state === 'starting' || attempt.state === 'inRound' || attempt.state === 'waitingOwner')) {
+    return { ...seat, round: attempt.binding.round };
+  }
+  return seat;
+}
+
+// Mail remains pending during a pause. The wake executor calls this at redemption
+// in the same transaction as the budget permit and send intent, including after resume.
+export function admitWorkRound(...args: Parameters<typeof admitRound>) {
+  const [tx, , round] = args;
+  if (dispatchStatus(tx, round.role).paused) return { paused: true } as const;
+  return admitRound(...args);
+}
+
+function workerPort(services: AssignmentServices): WorkerPort {
+  return {
+    spawn(tx, request) {
+      const parent = request.target;
+      const businessId = roleBusiness(tx, parent, executionBusiness(tx, parent));
+      const worker = spawnWorker(tx, parent, request.params, businessId);
+      const deviceId = request.params.deviceId ?? tx.company.deviceId;
+      const settings = services.settingsFor(tx, worker.result, deviceId);
+      if (settings.execution.deviceId !== deviceId) throw invalid('params.deviceId');
+      const placement = assignOccupant(tx, worker.result.role, { ...settings,
+        sessionId: randomUUID(), businessId: worker.result.businessId }, 0);
+      return { result: worker.result, changes: combine(worker.changes, placement) };
+    },
+    close(tx, request) {
+      const generation = request.params.occupancyGeneration;
+      const archived = archiveWorker(tx, request.target, request.expectedVersion);
+      const event = { kind: 'occupancy.closed', eventId: JSON.stringify(['occupancy.closed', request.target.roleId, generation]),
+        commandId: request.commandId, target: request.target, data: { occupancyGeneration: generation } };
+      return { result: archived.result, changes: combine({ events: [event] }, archived.changes, closeOccupant(tx, request.target, generation),
+        services.sessions.revoke(tx, request.target, generation)) };
+    },
+    setDispatch(tx, request) {
+      if (!hasRole(tx, request.target)) throw invalid('target.roleId');
+      return setDispatch(tx, request.target, request.method === 'occupancy.pause', request.expectedVersion);
+    },
+  };
+}
+
+function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: MessageAuthor, assignment: Assignment<'wire'>,
+  message: { messageId: string; conversationId: string; body: string }, recipients: RoleAddress[], mentions: RoleAddress[]) {
+  const membership = tx.readRow(membershipRef(message.conversationId));
+  const owner = readExecutionScope(tx.company.companyId, assignment);
+  const sent = sendMessage({
+    protocolMajor: request.protocolMajor, commandId: request.commandId, method: 'conversation.send', target: tx.company,
+    params: { ...message, ...owner, recipients, mentions,
+      ...(request.method !== 'assignments.deliver' && { workspace: assignment.workspace }), causeKind: 'assignment', causeId: assignment.assignmentId },
+  }, {
+    sender,
+    workspace: assignment.workspace, hasRole: role => hasRole(tx, role), commitSequence: tx.commitSequence,
+    ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
+  });
+  // Filing the origin copy of an open offer does not address a worker.
+  const addressed = sent.wakeRecipients.filter(to => mentions.some(role => isDeepStrictEqual(role, to)));
+  return combine(sent.changes, ...addressed.flatMap(to => [
+    markMailPending(sent.message, to, tx.readRow(mailWakeupRef(to))?.version ?? 0),
+    recordDelivery(tx, queuedDelivery(sent.message, to)),
+  ]));
+}
+
+type DispatchOrigin = { target: RoleAddress; sender: MessageAuthor; ownerFields: OwnerFields };
+
+function sessionOwnerFields(caller: AuthenticatedCaller): OwnerFields {
+  return (caller as AuthenticatedCaller & { session?: SessionToken<'wire'> }).session ?? {};
+}
+
+function hasOwnership(fields: OwnerFields) {
+  return fields.scope !== undefined || fields.businessId !== undefined || fields.companyId !== undefined;
+}
+
+function dispatchOwnership(tx: TransactionReader, target: RoleAddress, fields: OwnerFields) {
+  const owner = workScope(tx, fields, target);
+  const ownership = fields.scope === undefined && owner.scope === 'business' ? { businessId: owner.businessId } : owner;
+  return { owner, ownership };
+}
+
+function dispatchAssignment(tx: TransactionReader, request: Omit<WorkRequest<'assignments.dispatch', 'wire'>, 'target'>,
+  source: DispatchOrigin) {
+  if (!hasRole(tx, source.target)) throw invalid('target.roleId');
+  const { offeredTo, body } = request.params;
+  if (offeredTo && !canReceiveOffer(tx, offeredTo)) throw invalid('params.offeredTo');
+  const fields = hasOwnership(request.params) ? request.params : source.ownerFields;
+  const { owner, ownership } = dispatchOwnership(tx, source.target, fields);
+  workDirectory(tx, owner, source.target, request.params.workspace);
+  const dispatch = work.dispatchOwned(source.target, ownership, request.commandId, request.params);
+  const { origin } = dispatch.result;
+  const recipients = offeredTo ? [offeredTo] : [origin.role];
+  if (source.sender.kind === 'owner' && offeredTo && !isDeepStrictEqual(origin.role, offeredTo)) recipients.push(origin.role);
+  const letter = mail(tx, { ...request, target: source.target }, source.sender, dispatch.result, { conversationId: origin.conversationId,
+    messageId: origin.messageId, body }, recipients, offeredTo ? [offeredTo] : []);
+  return { result: dispatch.result, changes: combine(dispatch.changes, letter) };
+}
+
+function assignmentAction(tx: TransactionReader, request: CollaborationRequest<'assignments.transfer' | 'assignments.withdraw'>,
+  caller: AuthenticatedCaller) {
+  requireRole(tx, caller, request.target);
+  const actor = author(tx, caller);
+  const recorded = recordedAssignmentAction(tx, request, actor);
+  if (recorded) return recorded;
+  const { actionId, assignmentId, reason } = request.params;
+  const toRole = request.method === 'assignments.transfer' ? request.params.toRole : undefined;
+  if (toRole && !canReceiveOffer(tx, toRole)) throw invalid('params.toRole');
+  // recordedAssignmentAction has checked the expected ownership version in this transaction.
+  return work.recordAction(tx, { actionId, assignmentId, actor, reason,
+    receipt: { commandId: request.commandId, commitSequence: tx.commitSequence } }, toRole);
+}
+
+function registeredArtifacts(tx: TransactionReader, services: AssignmentServices, assignmentId: string, refs: readonly ArtifactVersionRef[]) {
+  return refs.map(ref => {
+    const item = services.artifacts.registered(tx, ref);
+    if (!item || item.assignmentId !== assignmentId) throw invalid('params.artifacts');
+    const tree = tx.readRow({ domain: 'workspaces.worktree', id: item.worktreeId })?.value as Worktree | undefined;
+    if (!tree || !isDeepStrictEqual(tree.holder, ref.holder) || (tree.assignmentId && tree.assignmentId !== assignmentId))
+      throw invalid('params.artifacts');
+    return item;
+  });
+}
+
+function putTodo(tx: TransactionReader, request: CollaborationRequest<'assignments.putTodo'>, caller: AuthenticatedCaller,
+  services: AssignmentServices) {
+  requireRole(tx, caller, request.target);
+  const todo = request.params;
+  const { assignmentId } = todo;
+  work.readAssignment(tx, assignmentId);
+  if (todo.artifacts) registeredArtifacts(tx, services, assignmentId, todo.artifacts);
+  const ref = todoRef(todo);
+  const saved = updateTodo(ref, todo, request.expectedVersion);
+  const previous = tx.readRow(ref)?.value as Todo | undefined;
+  const graph = tx.readRow(graphRef(assignmentId));
+  const dispatches = followUpDispatches(todo, previous, graph?.value as TodoGraph<'wire'> | undefined);
+  if (!dispatches.length) return saved;
+  const origin = tx.readRow(graphOriginRef(assignmentId));
+  if (!origin || origin.version !== graph?.version)
+    throw invalid('params.status', '请重新保存依赖图，登记后续派单的来源岗位和作者');
+  const source = origin.value as DispatchOrigin;
+
+  // Several edges can send to the same chat or role in one commit. Resolve their
+  // membership and wake versions against earlier writes in this same decision.
+  const pending = new Map<string, VersionedRow>();
+  const key = ({ domain, id }: RowRef) => JSON.stringify([domain, id]);
+  const staged: TransactionReader = { ...tx, readRow(row) { return pending.get(key(row)) ?? tx.readRow(row); } };
+  const changes: DomainChanges[] = [saved.changes];
+  for (const dispatch of dispatches) {
+    const intent = todoDispatchRef(assignmentId, dispatch.messageId);
+    const prior = staged.readRow(intent);
+    if (prior) {
+      if (!isDeepStrictEqual(prior.value.dispatch, dispatch))
+        throw invalid('params.status', '这个消息号已经派过另一份内容，请在依赖图里换新消息号');
+      continue;
+    }
+    const next = dispatchAssignment(staged, { ...request, method: 'assignments.dispatch',
+      params: { ...dispatch, causeId: dispatch.causeId ?? assignmentId } }, source);
+    const value = { dispatch, assignmentId: next.result.assignmentId, commandId: request.commandId };
+    const receipt = { ref: intent, expectedVersion: 0, next: { version: 1, value } };
+    changes.push(next.changes, { rows: [receipt] });
+    pending.set(key(intent), receipt.next);
+    for (const row of next.changes.rows ?? []) pending.set(key(row.ref), row.next);
+  }
+  return { result: saved.result, changes: combine(...changes) };
+}
+
+function setGraph(tx: TransactionReader, request: CollaborationRequest<'assignments.setGraph'>, caller: AuthenticatedCaller) {
+  const { target, params, expectedVersion } = request;
+  requireRole(tx, caller, target);
+  work.readAssignment(tx, params.assignmentId);
+  const saved = updateTodo(graphRef(params.assignmentId), params, expectedVersion);
+  const dispatches = params.edges.flatMap(edge => edge.dispatch ? [edge.dispatch] : []);
+  if (!dispatches.length) return saved;
+
+  // Implicit dispatch ownership belongs to the session that configured the graph.
+  const ownerFields = dispatches.some(dispatch => !hasOwnership(dispatch))
+    ? dispatchOwnership(tx, target, sessionOwnerFields(caller)).ownership : {};
+  const origin: DispatchOrigin = { target, sender: author(tx, caller), ownerFields };
+  const ref = graphOriginRef(params.assignmentId);
+  return { result: saved.result, changes: combine(saved.changes, { rows: [{
+    ref, expectedVersion: tx.readRow(ref)?.version ?? 0, next: { version: expectedVersion + 1, value: origin },
+  }] }) };
+}
+
+type CollaborationMutation = 'assignments.transfer' | 'assignments.withdraw' | 'assignments.deliver' |
+  'assignments.putTodo' | 'assignments.setGraph';
+type LegacyMutation = 'organization.spawnWorker' | 'occupancy.close' | 'occupancy.pause' | 'occupancy.resume' |
+  'assignments.dispatch' | 'assignments.claim' | 'assignments.returnForRework';
+type Mutation = LegacyMutation | CollaborationMutation;
+type MutationRequest<M extends Mutation> = ({
+  [K in CollaborationMutation]: CollaborationRequest<K>;
+} & {
+  [K in LegacyMutation]: WorkRequest<K, 'wire'>;
+})[M];
+
+function handler<M extends Mutation, Result extends Record<string, unknown>>(
+  method: M, decide: (tx: TransactionReader, request: MutationRequest<M>, caller: AuthenticatedCaller) =>
+    { result: Result; changes: DomainChanges } | FailedReceipt, versionedRow?: (request: MutationRequest<M>) => RowRef,
+): CommandHandler {
+  return {
+    ...(versionedRow && { versionedRow: wire => versionedRow(wire as MutationRequest<M>) }),
+    decide(tx, wire, caller) {
+      if (wire.method !== method) throw new Error('Wrong assignment handler');
+      try {
+        const decision = decide(tx, wire as MutationRequest<M>, caller);
+        return 'error' in decision ? decision : { status: 'applied', ...decision };
+      } catch (reason) {
+        const err = reason as Partial<CommandError> | null;
+        if (!err?.location || !err.retry ||
+            (err.code !== 'WRITE_CONFLICT' && err.code !== 'INVALID_ARGUMENT' && err.code !== 'ACCESS_DENIED')) throw reason;
+        return { status: 'failed', commandId: wire.commandId, error: { code: err.code, location: err.location, retry: err.retry,
+          correlationId: wire.commandId } } satisfies FailedReceipt;
+      }
+    },
+  };
+}
+
+// Install with execute() on the company writer. The shared command runtime owns CAS,
+// replay and the receipt. A lost claim is reconciled by assignments.read on the original ID.
+export function assignmentHandlers(services: AssignmentServices) {
+  const workers = workerPort(services);
+  const key = (request: { params: { assignmentId: string } }) => work.assignmentRef(request.params.assignmentId);
+  return {
+    'organization.spawnWorker': handler('organization.spawnWorker', workers.spawn),
+    'occupancy.close': handler('occupancy.close', workers.close, r => ({ domain: 'organization.worker', id: r.target.roleId })),
+    'occupancy.pause': handler('occupancy.pause', workers.setDispatch, r => dispatchRef(r.target)),
+    'occupancy.resume': handler('occupancy.resume', workers.setDispatch, r => dispatchRef(r.target)),
+    'assignments.dispatch': handler('assignments.dispatch', (tx, request, caller) => {
+      ownRole(caller, request.target);
+      const { result, changes } = dispatchAssignment(tx, request,
+        { target: request.target, sender: author(tx, caller), ownerFields: sessionOwnerFields(caller) });
+      return { changes, result: { assignment: result, version: 1, deliveries: [], worktrees: [] } };
+    }),
+    'assignments.claim': handler('assignments.claim', (tx, request, caller) => {
+      ownRole(caller, request.target);
+      return work.claim(tx, request.params.assignmentId, request.expectedVersion, request.commandId, participant(tx, request.target, caller));
+    }, key),
+    'assignments.transfer': handler('assignments.transfer', assignmentAction),
+    'assignments.withdraw': handler('assignments.withdraw', assignmentAction),
+    'assignments.deliver': handler('assignments.deliver', (tx, request, caller) => {
+      const sender = participant(tx, request.target, caller);
+      const { assignmentId } = request.params;
+      const { assignment, version } = work.readAssignment(tx, assignmentId);
+      const claim = work.readClaim(tx, assignmentId);
+      const state = work.readState(tx, assignmentId);
+      const artifacts = registeredArtifacts(tx, services, assignmentId, request.params.artifacts);
+      const initiator = author(tx, caller);
+      const delivery = work.deliver(assignment, claim, sender, initiator, request.commandId, request.expectedVersion ?? version,
+        request.params, artifacts, state);
+      const { messageId, conversationId, role } = delivery.result.mail;
+      const letter = mail(tx, request, initiator, assignment, { messageId, conversationId, body: request.params.body }, [role], [role]);
+      return { result: delivery.result, changes: combine(delivery.changes, letter) };
+    }, key),
+    'assignments.returnForRework': handler('assignments.returnForRework', (tx, request, caller) => {
+      requireRole(tx, caller, request.target);
+      const { assignmentId, body } = request.params;
+      const { assignment, version } = work.readAssignment(tx, assignmentId);
+      const recipient = work.assignee(work.readState(tx, assignmentId), work.readClaim(tx, assignmentId));
+      if (!recipient) throw invalid('params.assignmentId');
+      const reply = work.returnForRework(assignment, recipient, request.target, request.expectedVersion ?? version, request.params.messageId);
+      const { messageId, conversationId, role } = reply.result;
+      const letter = mail(tx, request, author(tx, caller), assignment, { messageId, conversationId, body }, [role], [role]);
+      return { result: reply.result, changes: combine(reply.changes, letter) };
+    }, key),
+    'assignments.putTodo': handler('assignments.putTodo', (tx, request, caller) => putTodo(tx, request, caller, services),
+      request => todoRef(request.params)),
+    'assignments.setGraph': handler('assignments.setGraph', setGraph, request => graphRef(request.params.assignmentId)),
+  } satisfies Record<Mutation, CommandHandler>;
+}
+
+type WorkRead = 'organization.listWorkers' | 'occupancy.dispatchStatus' | 'assignments.read';
+export const workReadDomains = {
+  'organization.listWorkers': ['organization.role', 'organization.worker', 'occupancy.current', 'occupancy.attempt', 'occupancy.dispatch'],
+  'occupancy.dispatchStatus': ['organization.role', 'occupancy.dispatch'],
+  'assignments.read': ['assignments.assignment', 'assignments.claim', 'assignments.state', 'assignments.action', 'assignments.todo',
+    'assignments.graph', 'assignments.delivery', 'artifacts.version', 'workspaces.worktree', 'conversations.message'],
+} satisfies Record<WorkRead, string[]>;
+
+type Snapshot = { watermark: number; rows: readonly { ref: RowRef; row: VersionedRow }[] };
+
+// All joins use one committed company snapshot. The reader supplies Task-19's
+// visibility-checked original-record lookup from the same snapshot.
+export function workViews(snapshot: Snapshot, recordId: (source: Assignment<'wire'> | Delivery) => string | undefined) {
+  const domains = new Map<string, Map<string, VersionedRow>>();
+  for (const { ref, row } of snapshot.rows) {
+    const rows = domains.get(ref.domain) ?? new Map<string, VersionedRow>();
+    rows.set(ref.id, row);
+    domains.set(ref.domain, rows);
+  }
+  const reader = { readRow: (ref: RowRef) => domains.get(ref.domain)?.get(ref.id) };
+  function values<T>(domain: string) {
+    return Array.from(domains.get(domain)?.values() ?? [], row => row.value as T);
+  }
+
+  return {
+    'organization.listWorkers'(request: WorkRequest<'organization.listWorkers'>, connectionGeneration: number): WorkerList {
+      if (request.params.cursor !== undefined) throw invalid('params.cursor');
+      const workers = values<Worker>('organization.worker').map((worker): WorkerView => {
+        const { role } = worker;
+        const seat = reader.readRow({ domain: 'organization.role', id: role.roleId });
+        const { current, attempt } = occupancyOf(reader, role);
+        const generation = current?.occupancyGeneration;
+        if (typeof seat?.value.displayName !== 'string' || (!worker.archived && typeof generation !== 'number')) {
+          throw new Error('Missing placement for worker ' + role.roleId);
+        }
+        return { worker, displayName: seat.value.displayName, conversationId: 'owner/' + role.roleId,
+          ...(!worker.archived && typeof generation === 'number' && { occupancyGeneration: generation }),
+          occupancy: { role, paused: dispatchStatus(reader, role).paused, commitSequence: snapshot.watermark, ...(attempt && { attempt }) } };
+      });
+      return { workers, position: { snapshotId: request.commandId, target: request.target,
+        filter: request.params, watermark: snapshot.watermark, complete: true, connectionGeneration } };
+    },
+    'occupancy.dispatchStatus'(request: WorkRequest<'occupancy.dispatchStatus'>) {
+      if (!reader.readRow({ domain: 'organization.role', id: request.target.roleId })) throw invalid('target.roleId');
+      return dispatchStatus(reader, request.target);
+    },
+    'assignments.read'(request: WorkRequest<'assignments.read'>): AssignmentView<'wire'> {
+      const id = request.params.assignmentId;
+      const { assignment, version } = work.readAssignment(reader, id);
+      const claim = work.readClaim(reader, id);
+      const state = work.readState(reader, id);
+      const actions = values<AssignmentAction>('assignments.action').filter(action => action.assignmentId === id)
+        .sort((a, b) => a.stateVersion - b.stateVersion);
+      const todos = values<Todo>('assignments.todo').filter(todo => todo.assignmentId === id);
+      const graph = reader.readRow(graphRef(id))?.value as TodoGraph<'wire'> | undefined;
+      const deliveries = values<Delivery>('assignments.delivery').filter(d => d.assignmentId === id).map(delivery => {
+        const artifacts = delivery.artifacts.map(ref => {
+          const key = JSON.stringify([ref.holder.deviceId, ref.holder.instanceId, ref.artifactId, ref.version]);
+          const item = reader.readRow({ domain: 'artifacts.version', id: key })?.value as ArtifactVersion | undefined;
+          if (!item || item.assignmentId !== id || !isDeepStrictEqual(item.ref, ref)) throw new Error('Missing delivery artifact ' + key);
+          return item;
+        });
+        const original = recordId(delivery);
+        const message = reader.readRow({ domain: 'conversations.message', id: delivery.mail.messageId })?.value as Message | undefined;
+        return { delivery, artifacts, ...(message && { message }), ...(original && { recordId: original }) };
+      });
+      const workers = [assignment.offeredTo, claim?.claimant.role, state?.assignee,
+        ...actions.flatMap(action => [action.fromRole, action.toRole]), ...deliveries.map(d => d.delivery.sender.role)];
+      const deliveredTrees = new Set(deliveries.flatMap(d => d.artifacts.map(a => a.worktreeId)));
+      const worktrees = values<Worktree>('workspaces.worktree').filter(tree => tree.assignmentId === id ||
+        deliveredTrees.has(tree.worktreeId) || (!tree.assignmentId && isDeepStrictEqual(tree.checkout.workspace, assignment.workspace) &&
+          workers.some(worker => isDeepStrictEqual(tree.worker, worker))));
+      const original = recordId(assignment);
+      return { assignment, version, worktrees, deliveries, ...(claim && { claim }), ...(original && { recordId: original }),
+        ...(state && { state }), ...(actions.length && { actions }), ...(todos.length && { todos }), ...(graph && { graph }) };
+    },
+  };
+}

@@ -1,0 +1,536 @@
+/// Generated from packages/contracts/schema/owner.json by scripts/gen-contracts.mjs. Do not edit.
+
+use serde::{Serialize, Deserialize};
+use std::collections::HashMap;
+
+/// The committed, single consumption of the verified challenge.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerDecision {
+    pub challenge_id: String,
+
+    pub command_id: String,
+
+    pub control_id: String,
+
+    pub decided_at_ms: i64,
+
+    pub decision_id: String,
+
+    pub operation: String,
+
+    pub operation_digest: String,
+
+    pub target_id: String,
+
+    pub target_version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListGrantsParams {
+    pub business_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+/// Grants for one business, ordered by execution device, instance and credential reference.
+/// Include revoked grants with their current version. A target absent from the complete
+/// snapshot has granted=false and version zero.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrantSnapshot {
+    pub grants: Vec<VersionedGrant>,
+
+    pub position: SnapshotPosition,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VersionedGrant {
+    pub grant: ScopeGrant,
+
+    /// Committed privacy.grant row version for this exact business, device, instance and
+    /// credential reference. Each committed grant change increments it by one.
+    pub version: i64,
+}
+
+/// The reference names one credential on the authenticated execution device for one
+/// business. Secret bytes do not travel in this command.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopeGrant {
+    pub business_id: String,
+
+    pub credential_ref: String,
+
+    pub execution: InstanceAddress,
+
+    pub granted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotPosition {
+    pub complete: bool,
+
+    pub connection_generation: i64,
+
+    pub filter: HashMap<String, Option<serde_json::Value>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+
+    pub snapshot_id: String,
+
+    pub target: TargetAddress,
+
+    pub watermark: i64,
+}
+
+/// Each operation specifies the address at which its owner accepts the request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetAddress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<String>,
+}
+
+/// Original handler for business, company and subscription window rules. The accounting
+/// handler also checks the established unit of account money and credits.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetLimitParams {
+    pub limit: BudgetLimit,
+
+    pub proof: SignedProof,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetLimit {
+    /// Only on the accountCredits rule. Absent means disabled. Its limit is independent of the
+    /// account money limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credits_enabled: Option<bool>,
+
+    pub limit: i64,
+
+    pub scope: LedgerScope,
+}
+
+/// scopeId is the business, company or verified account reference. All money uses millionths
+/// of the company currency. Account credits use millionths of the official balance unit
+/// (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LedgerScope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+
+    pub kind: Kind,
+
+    pub scope_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    #[serde(rename = "accountCredits")]
+    AccountCredits,
+
+    #[serde(rename = "accountMoney")]
+    AccountMoney,
+
+    #[serde(rename = "accountWindow")]
+    AccountWindow,
+
+    Business,
+
+    Company,
+}
+
+/// Base64 signature of the complete challenge serialized as UTF-8 JSON with the same
+/// canonical ordering as the operation digest. Use the registered control key after this
+/// operation’s presence confirmation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignedProof {
+    pub challenge: OwnerChallenge,
+
+    pub signature: String,
+}
+
+/// challengeId is a fresh random nonce. The signature covers the complete challenge,
+/// including the control, target, version, digest and expiry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerChallenge {
+    pub challenge_id: String,
+
+    pub company: CompanyAddress,
+
+    pub control_id: String,
+
+    pub expires_at_ms: i64,
+
+    pub request: ChallengeRequest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanyAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+/// Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
+/// proof omitted from params. Sort object keys recursively by UTF-16 code unit, preserve
+/// array order, use JSON.stringify escaping with no whitespace. Control identity comes from
+/// the connection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChallengeRequest {
+    pub operation: String,
+
+    pub operation_digest: String,
+
+    /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
+    /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
+    /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For
+    /// privacy.setGrant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
+    pub target_id: String,
+
+    /// Use the target's limitVersion from budget.read or its grant version from
+    /// privacy.listGrants, zero before the first change. The signed command carries the same
+    /// expectedVersion.
+    pub target_version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetGrantParams {
+    pub grant: ScopeGrant,
+
+    pub proof: SignedProof,
+}
+
+/// version is the target's committed limit or grant version after consuming the challenge.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerChangeReceipt {
+    pub decision_id: String,
+
+    pub version: i64,
+}
+
+/// Keep actor and authorization references even on denial. Do not store credential bytes or
+/// signatures.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerAudit {
+    pub audit_id: String,
+
+    pub authorization_version: i64,
+
+    pub command_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_id: Option<String>,
+
+    pub identity_kind: IdentityKind,
+
+    pub operation: String,
+
+    pub result: ResultEnum,
+
+    pub subject_id: String,
+
+    pub target_ref: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdentityKind {
+    Owner,
+
+    Role,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultEnum {
+    Applied,
+
+    Denied,
+}
+
+/// Some Stage-1 messages and original source references had no ownership fields at all.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListInboxParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Business,
+
+    Company,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadInboxParams {
+    pub item_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InboxSnapshot {
+    pub items: Vec<InboxItem>,
+
+    pub position: SnapshotPosition,
+}
+
+/// The role chat and the unified inbox display this same item ID. Owner-private items
+/// require the trusted control connection.
+///
+/// Existing business records may omit scope and companyId together. An explicit scope always
+/// identifies its company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxItem {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub conversation_id: String,
+
+    pub item_id: String,
+
+    pub kind: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub materials: Option<Vec<MaterialRequest>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub options: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<MailboxRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<ReceiptRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<MessageAuthor>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub responses: Option<Vec<ItemResponse>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    pub source_id: String,
+
+    pub source_role: RoleAddress,
+
+    pub status: Status,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<i64>,
+
+    pub visibility: Visibility,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MaterialRequest {
+    pub content: String,
+
+    pub reason: String,
+}
+
+/// A message in a particular role mailbox. The stable role stays the addressee after its
+/// occupant or session changes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailboxRef {
+    pub conversation_id: String,
+
+    pub message_id: String,
+
+    pub role: RoleAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub role_id: String,
+}
+
+/// The original command receipt on this company writer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptRef {
+    pub command_id: String,
+
+    pub commit_sequence: i64,
+}
+
+/// The owner, role or system that sent the message. For a role, subjectId is its stable
+/// roleId.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAuthor {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub kind: AuthorKind,
+
+    pub subject_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorKind {
+    Owner,
+
+    Role,
+
+    System,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Resolution {
+    Answered,
+
+    Withdrawn,
+}
+
+/// Each response belongs to the original item. A forwarded opinion is distinct from the
+/// authenticated owner’s final decision.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemResponse {
+    pub author: MessageAuthor,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+
+    pub cause_id: String,
+
+    pub cause_kind: MessageCauseKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invitee: Option<RoleAddress>,
+
+    pub kind: ItemResponseKind,
+
+    pub mail: MailboxRef,
+
+    #[serde(rename = "option")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_response_option: Option<String>,
+
+    pub receipt: ReceiptRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+}
+
+/// Meaning of causeId: a replied-to message, a related assignment, the original source being
+/// corrected, or an action referenced by approval mail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageCauseKind {
+    Action,
+
+    Assignment,
+
+    Correction,
+
+    Message,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemResponseKind {
+    Answer,
+
+    Decision,
+
+    Forward,
+
+    Opinion,
+
+    Withdraw,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Open,
+
+    Resolved,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    Business,
+
+    Company,
+
+    Owner,
+}

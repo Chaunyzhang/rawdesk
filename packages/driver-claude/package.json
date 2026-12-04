@@ -1,0 +1,37 @@
+{
+  "name": "@rawdesk/driver-claude",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./sdk": {
+      "types": "./target/src/sdk.d.ts",
+      "default": "./target/src/sdk.js"
+    },
+    "./events": {
+      "types": "./target/src/events.d.ts",
+      "default": "./target/src/events.js"
+    },
+    "./control": {
+      "types": "./target/src/control.d.ts",
+      "default": "./target/src/control.js"
+    },
+    "./reattach": {
+      "types": "./target/src/reattach.d.ts",
+      "default": "./target/src/reattach.js"
+    },
+    "./pre-tool": {
+      "types": "./target/src/pre-tool.d.ts",
+      "default": "./target/src/pre-tool.js"
+    },
+    "./capabilities": {
+      "types": "./target/src/capabilities.d.ts",
+      "default": "./target/src/capabilities.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*",
+    "@rawdesk/device-transport": "workspace:*",
+    "@anthropic-ai/claude-agent-sdk": "0.3.316"
+  }
+}

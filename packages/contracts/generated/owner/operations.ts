@@ -1,0 +1,130 @@
+// Generated from packages/contracts/schema/owner.json by scripts/gen-contracts.mjs. Do not edit.
+
+export const schemaFile = "@rawdesk/contracts/schema/owner.json";
+export const operations = {
+  "owner.challenge": {
+    "description": "Issue a single challenge to the authenticated trusted desktop control.",
+    "kind": "command",
+    "owner": "owner-control",
+    "callers": [
+      "trustedOwner"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/ChallengeRequest",
+    "result": "#/definitions/OwnerChallenge",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
+  "budget.setLimit": {
+    "description": "Change one budget limit from a trusted control with a fresh owner proof.",
+    "kind": "command",
+    "owner": "budget",
+    "callers": [
+      "trustedOwner"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/SetLimitParams",
+    "result": "#/definitions/OwnerChangeReceipt",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
+  "privacy.setGrant": {
+    "description": "Change a scoped credential grant with a fresh trusted owner proof.",
+    "kind": "command",
+    "owner": "privacy",
+    "callers": [
+      "trustedOwner"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/SetGrantParams",
+    "result": "#/definitions/OwnerChangeReceipt",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
+  "privacy.listGrants": {
+    "description": "Read credential grant states and their individual versions for one business from a trusted owner control.",
+    "kind": "query",
+    "owner": "privacy",
+    "callers": [
+      "trustedOwner"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/ListGrantsParams",
+    "result": "#/definitions/GrantSnapshot",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
+  "inbox.list": {
+    "description": "List visible business items. Only a trusted owner connection may also see owner-private items.",
+    "kind": "query",
+    "owner": "owner-inbox",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/ListInboxParams",
+    "result": "#/definitions/InboxSnapshot",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "inbox",
+      "list"
+    ],
+    "mcp": "inbox_list"
+  },
+  "inbox.read": {
+    "description": "Read the same item as its source chat within the authenticated business or trusted owner scope.",
+    "kind": "query",
+    "owner": "owner-inbox",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/ReadInboxParams",
+    "result": "#/definitions/InboxItem",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "inbox",
+      "read"
+    ],
+    "mcp": "inbox_read"
+  }
+} as const;
+
+export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
+  "owner.challenge": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").ChallengeRequest;
+    result: import("./types.js").OwnerChallenge;
+  };
+  "budget.setLimit": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").SetLimitParams;
+    result: import("./types.js").OwnerChangeReceipt;
+  };
+  "privacy.setGrant": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").SetGrantParams;
+    result: import("./types.js").OwnerChangeReceipt;
+  };
+  "privacy.listGrants": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").ListGrantsParams;
+    result: import("./types.js").GrantSnapshot;
+  };
+  "inbox.list": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").ListInboxParams<View>;
+    result: import("./types.js").InboxSnapshot<View>;
+  };
+  "inbox.read": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").ReadInboxParams;
+    result: import("./types.js").InboxItem<View>;
+  };
+}

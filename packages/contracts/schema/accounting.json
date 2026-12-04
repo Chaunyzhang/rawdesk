@@ -1,0 +1,185 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "accounting.json",
+  "title": "RawDesk token prices, consumption evidence and account limits",
+  "x-error": {"$ref": "base.json#/definitions/CommandError"},
+  "allOf": [
+    {"$ref": "base.json#/definitions/CommandEnvelope"},
+    {"oneOf": [
+      {
+        "description": "Publish an immutable price version for a source the authenticated caller may maintain.",
+        "properties": {
+          "method": {"const": "pricing.publish"},
+          "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+          "params": {"$ref": "#/definitions/PublishPricesParams"}
+        },
+        "x-kind": "command", "x-owner": "budget", "x-callers": ["owner", "role"],
+        "x-result": {"$ref": "#/definitions/PriceVersionRef"}
+      },
+      {
+        "description": "Read the original budget snapshot, optionally requesting account limits or one consumption with its applicable prices.",
+        "properties": {
+          "method": {"const": "budget.read"},
+          "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+          "params": {"$ref": "#/definitions/ReadAccountingParams"}
+        },
+        "x-result": {"$ref": "#/definitions/AccountingSnapshot"}
+      },
+      {
+        "description": "Set a budget rule through the registered owner control, including the account unit and independent credits limit.",
+        "properties": {
+          "method": {"const": "budget.setLimit"},
+          "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+          "params": {"$ref": "#/definitions/SetAccountingLimitParams"}
+        },
+        "required": ["expectedVersion"],
+        "x-result": {"$ref": "owner.json#/definitions/OwnerChangeReceipt"}
+      }
+    ]}
+  ],
+  "definitions": {
+    "PriceVersionRef": {
+      "description": "A version identifies one table in the vendor and currency. sourceRef names the source whose grant is checked at publication.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "vendor": {"type": "string", "minLength": 1},
+        "currency": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1},
+        "sourceRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["vendor", "currency", "version", "sourceRef"]
+    },
+    "PublishedPriceTable": {
+      "description": "Rates are integer currency millionths per 1,000,000 tokens. priceUsage sums all component products before rounding half up once. The original usage time selects [effectiveFromMs, effectiveUntilMs) in Unix milliseconds. An omitted end is open.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "vendor": {"$ref": "#/definitions/PriceVersionRef/properties/vendor"},
+        "currency": {"$ref": "#/definitions/PriceVersionRef/properties/currency"},
+        "version": {"$ref": "#/definitions/PriceVersionRef/properties/version"},
+        "sourceRef": {"$ref": "#/definitions/PriceVersionRef/properties/sourceRef"},
+        "effectiveFromMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "effectiveUntilMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "tokensPerUnit": {"type": "integer", "const": 1000000},
+        "models": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/ModelPrice"}}
+      },
+      "required": ["vendor", "currency", "version", "sourceRef", "effectiveFromMs", "tokensPerUnit", "models"]
+    },
+    "ModelPrice": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "model": {"type": "string", "minLength": 1},
+        "rates": {"$ref": "#/definitions/TokenRates"}
+      },
+      "required": ["model", "rates"]
+    },
+    "TokenRates": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "input": {"$ref": "round.json#/definitions/TokenUsage/properties/input"},
+        "output": {"$ref": "round.json#/definitions/TokenUsage/properties/output"},
+        "cacheRead": {"$ref": "round.json#/definitions/TokenUsage/properties/cacheRead"},
+        "cacheCreation": {"$ref": "round.json#/definitions/TokenUsage/properties/cacheCreation"}
+      },
+      "required": ["input", "output", "cacheRead", "cacheCreation"]
+    },
+    "PublishPricesParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"table": {"$ref": "#/definitions/PublishedPriceTable"}},
+      "required": ["table"]
+    },
+    "ReadAccountingParams": {
+      "description": "Only an explicit consumptionId requests consumption detail. With accountRef, includeAccountLimits requests the money and credits balances and rule versions. Other requests retain the original snapshot shape.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "companyId": {"$ref": "round.json#/definitions/ReadBudgetParams/properties/companyId"},
+        "businessId": {"$ref": "round.json#/definitions/ReadBudgetParams/properties/businessId"},
+        "accountRef": {"$ref": "round.json#/definitions/ReadBudgetParams/properties/accountRef"},
+        "includeAccountLimits": {"type": "boolean"},
+        "consumptionId": {"$ref": "round.json#/definitions/UsageReading/properties/consumptionId"}
+      },
+      "dependencies": {"includeAccountLimits": ["accountRef"]},
+      "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
+    },
+    "SetAccountingLimitParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "limit": {"$ref": "round.json#/definitions/BudgetLimit"},
+        "proof": {"$ref": "owner.json#/definitions/SignedProof"}
+      },
+      "required": ["limit", "proof"]
+    },
+    "AccountingSnapshot": {
+      "description": "Account limits and consumption detail are returned only when requested. Each balance and its rule version come from this commit sequence.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "business": {"$ref": "round.json#/definitions/LedgerBalance"},
+        "company": {"$ref": "round.json#/definitions/LedgerBalance"},
+        "accountWindows": {"$ref": "round.json#/definitions/BudgetSnapshot/properties/accountWindows"},
+        "commitSequence": {"$ref": "round.json#/definitions/BudgetSnapshot/properties/commitSequence"},
+        "accountMoney": {"$ref": "round.json#/definitions/LedgerBalance"},
+        "accountCredits": {"$ref": "round.json#/definitions/LedgerBalance"},
+        "consumption": {"$ref": "#/definitions/ConsumptionDetail"}
+      },
+      "required": ["company", "accountWindows", "commitSequence"],
+      "dependencies": {
+        "business": {"properties": {"business": {"properties": {"scope": {"properties": {"kind": {"const": "business"}}}}}}},
+        "company": {"properties": {"company": {"properties": {"scope": {"properties": {"kind": {"const": "company"}}}}}}},
+        "accountWindows": {"properties": {"accountWindows": {"items": {"properties": {"scope": {"properties": {"kind": {"const": "accountWindow"}}}}}}}},
+        "accountMoney": {"properties": {"accountMoney": {"properties": {"scope": {"properties": {"kind": {"const": "accountMoney"}}}}}}},
+        "accountCredits": {"properties": {"accountCredits": {"properties": {"scope": {"properties": {"kind": {"const": "accountCredits"}}}}}}}
+      }
+    },
+    "UsageQuote": {
+      "description": "Original amount in currency millionths and the basis used at the time, even when no comparable price was available.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "amount": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "basis": {"$ref": "round.json#/definitions/UsageBasis"},
+        "tokens": {"$ref": "round.json#/definitions/TokenUsage"},
+        "pricedModel": {"type": "string", "minLength": 1},
+        "pricingVersion": {"type": "string", "minLength": 1}
+      },
+      "required": ["amount", "basis"]
+    },
+    "UsageEvidence": {
+      "description": "The original budget.usage quote and model reading. A normalized meter delta also carries the driver's raw source, watermark and parent evidence. When provided, rawTokens holds the counters before driver normalization. Missing counters remain absent. A pending child can carry its evidence without a charge.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "reading": {"$ref": "round.json#/definitions/UsageReading"},
+        "rawSourceId": {"$ref": "driver.json#/definitions/MeterReading/properties/rawSourceId"},
+        "meterSequence": {"$ref": "driver.json#/definitions/MeterReading/properties/meterSequence"},
+        "parentInclusion": {"$ref": "driver.json#/definitions/MeterReading/properties/parentInclusion"},
+        "parentSourceId": {"$ref": "driver.json#/definitions/MeterReading/properties/parentSourceId"},
+        "rawTokens": {"$ref": "round.json#/definitions/TokenUsage"},
+        "amount": {"$ref": "#/definitions/UsageQuote/properties/amount"},
+        "basis": {"$ref": "round.json#/definitions/UsageBasis"},
+        "pricedModel": {"$ref": "#/definitions/UsageQuote/properties/pricedModel"},
+        "pricingVersion": {"$ref": "#/definitions/UsageQuote/properties/pricingVersion"}
+      },
+      "required": ["reading"],
+      "dependencies": {
+        "rawSourceId": ["meterSequence", "parentInclusion"], "meterSequence": ["rawSourceId", "parentInclusion"],
+        "parentInclusion": ["rawSourceId", "meterSequence"], "parentSourceId": ["parentInclusion"],
+        "amount": ["basis"], "basis": ["amount"]
+      },
+      "if": {"required": ["parentInclusion"], "properties": {"parentInclusion": {"const": "included"}}},
+      "then": {"required": ["parentSourceId"]}
+    },
+    "ConsumptionDetail": {
+      "description": "All rows refer to the original consumption. The original estimate and per-source quotes survive later postings. priceTables supplies the published versions used to reproduce the estimate and corrections.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "consumptionId": {"$ref": "round.json#/definitions/UsageReading/properties/consumptionId"},
+        "model": {"$ref": "round.json#/definitions/UsageReading/properties/model"},
+        "accountRef": {"$ref": "round.json#/definitions/RoundBinding/properties/accountRef"},
+        "currency": {"$ref": "#/definitions/PriceVersionRef/properties/currency"},
+        "originalEstimate": {"$ref": "#/definitions/UsageQuote"},
+        "usage": {"type": "array", "items": {"$ref": "#/definitions/UsageEvidence"}},
+        "postings": {"type": "array", "items": {"$ref": "round.json#/definitions/BudgetPosting"}},
+        "priceTables": {"type": "array", "items": {"$ref": "#/definitions/PublishedPriceTable"}}
+      },
+      "required": ["consumptionId", "model", "accountRef", "currency", "originalEstimate", "usage", "postings", "priceTables"]
+    }
+  }
+}

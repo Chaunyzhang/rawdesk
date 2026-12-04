@@ -1,0 +1,9 @@
+packages:
+  - apps/*
+  - packages/*
+  - packages/domains/*
+
+engineStrict: true
+allowBuilds:
+  electron: true
+  esbuild: true

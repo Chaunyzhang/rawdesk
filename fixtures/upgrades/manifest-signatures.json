@@ -1,0 +1,45 @@
+{
+  "baseline": {
+    "manifest": {
+      "commitSequence": 7,
+      "databaseDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+      "references": [
+        {
+          "digest": "5555555555555555555555555555555555555555555555555555555555555555",
+          "kind": "asset",
+          "ref": "files/assets/report"
+        }
+      ],
+      "updateId": "update-one"
+    },
+    "proof": {
+      "manifestDigest": "41e0a37f769527f241d3c91c4ce9f3317b65c304b199a88aa0215f183f5c15a3",
+      "publicKeyRef": "sha256:522811210d7232130f505824571307838c2dc6a2df7df6f9847dc96da7a88832",
+      "signature": "MEUCIDDAx9YmRzhM/HyqkToxG19o1DCxaPws9HhZ6+MGGiHhAiEAs3TnXYBRcaYScDcVY3aBVWMdl6cevbBYSQ0ppqggKAk="
+    }
+  },
+  "build": {
+    "manifest": {
+      "arch": "arm64",
+      "build": {
+        "artifactDigest": "8888888888888888888888888888888888888888888888888888888888888888",
+        "buildId": "v1+test"
+      },
+      "engineVersion": 1,
+      "platform": "darwin",
+      "sourceCommit": "2222222222222222222222222222222222222222",
+      "sourceRepository": "example/rawdesk",
+      "sourceTree": "7777777777777777777777777777777777777777",
+      "update": {
+        "firstBaselineDigest": "41e0a37f769527f241d3c91c4ce9f3317b65c304b199a88aa0215f183f5c15a3",
+        "updateId": "update-one"
+      }
+    },
+    "proof": {
+      "manifestDigest": "268e2468911296915ae2cc256e35612a280b1b940ac9ab37d0689522468c1c68",
+      "publicKeyRef": "sha256:522811210d7232130f505824571307838c2dc6a2df7df6f9847dc96da7a88832",
+      "signature": "MEQCIB4XhuRPVIAOXlt8/qDm2y6Krp5BJjzyLIisyJMp0RZ2AiBEBJHvoYIT1p6c65JcFDBWfhEZn2YxbwXuEBAauNhY6Q=="
+    }
+  },
+  "publicKeyX963Hex": "0489b37bfb09acb1dd5fad6534df92c0c72dd40bac8491c106016b68aaa2578fdc37757435f00afc07ad4b52d4ce6fa0c50d8d92e31fbf753b41cd641f0ac60540"
+}

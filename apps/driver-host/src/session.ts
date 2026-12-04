@@ -1,0 +1,425 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import type { EngineEndpointRegistration } from '@rawdesk/contracts/base';
+import type * as D from '@rawdesk/contracts/driver';
+import { getValidator } from '@rawdesk/contracts/driver/validate';
+import { openRoundDigest, type OpenRound, type SendEvidence } from '@rawdesk/contracts/harness';
+import type { TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
+import { parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/driver-claude/events';
+import { sendClaudeMail, translateClaudeControlLine } from '@rawdesk/driver-claude/control';
+import { claudeDriverVersion, startClaude, type SessionConfig, type TreeProcessPort,
+  type PermissionCall, type PermissionDecision } from '@rawdesk/driver-claude/sdk';
+import type { AttachedPipe } from '@rawdesk/driver-claude/reattach';
+import { CheckpointFile, enqueue, liveRound, reconcileResultUsage, type SessionCheckpoint, type ModelUsageDifferences } from './checkpoint.js';
+import { checkHeader, EngineLink, type EngineConnection } from './engine-link.js';
+import { ClaudePermissions } from './permission.js';
+import { reattachSession, SessionHandoff } from './reattach.js';
+
+export type HolderConfig = SessionConfig & AppliedConfig & { grantVersion: number };
+const validMailOpen = getValidator('#/definitions/OpenRound');
+
+// A live query can serve several permits. A query-wide SDK limit cannot
+// express their separate amounts. Each open still consumes its reservation.
+function sharedQueryConfig(config: HolderConfig) {
+  const launch = { ...config };
+  if ('apiBudget' in launch) delete launch.apiBudget;
+  return launch;
+}
+
+export interface PreparedOpen {
+  record?(state: SessionCheckpoint, live: D.LiveRound): void;
+  send(): Promise<SendEvidence>;
+}
+
+// Shared by the legacy open and the negotiated endpoints. The disk claim precedes
+// the first byte. An uncertain send keeps its receipt across engine and host changes.
+export async function openOnce(store: CheckpointFile, frame: OpenRound, requireCurrent: () => void,
+  consume: (permit: D.RoundPermit<'wire'>) => Promise<'consumed' | 'alreadyUsed'>,
+  prepare: () => Promise<PreparedOpen>) {
+  requireCurrent();
+  const { permit, header: { requestId } } = frame;
+  const digest = openRoundDigest(frame);
+  const prior = store.snapshot().admission;
+  if (prior?.requestId === requestId) {
+    if (prior.digest !== digest || !isDeepStrictEqual(prior.permit, permit)) throw new Error('Conflicting open request');
+    return prior.receipt;
+  }
+  return store.openingRound(async () => {
+    if (liveRound(store.snapshot())) throw new Error('Session already has an active round');
+    const writer = await prepare();
+    requireCurrent();
+    if (await consume(permit) !== 'consumed') throw new Error('Round permit already used');
+    const receipt: SendEvidence = { state: 'possiblySent', sourceRef: requestId };
+    await store.update(next => {
+      const live = { target: { round: permit.binding.round, vendorSessionId: next.vendorSessionId,
+        vendorConnectionGeneration: next.vendorConnectionGeneration }, consumptionId: permit.consumptionId, pendingRequests: [] };
+      next.admission = { permit, requestId, digest, receipt };
+      delete next.commands;
+      if (writer.record) writer.record(next, live);
+      else next.protocolRound = live;
+    });
+    const finish = (evidence: SendEvidence) => store.update(next => {
+      if (next.admission?.requestId !== requestId) return;
+      if (evidence.state === 'notSent') {
+        delete next.protocolRound;
+        delete next.active;
+      }
+      if (next.admission.receipt.state !== 'vendorAccepted') next.admission.receipt = evidence;
+    });
+    try { requireCurrent(); }
+    catch (error) {
+      await finish({ state: 'notSent', sourceRef: requestId });
+      throw error;
+    }
+    const evidence = await writer.send();
+    if (!isDeepStrictEqual(evidence, receipt)) await finish(evidence);
+    return evidence;
+  });
+}
+
+export type MailOpen = Pick<D.OpenRound, 'tree' | 'workspace' | 'inputs' | 'header' | 'kind'> & {
+  permit: Omit<D.RoundPermit<'wire'>, 'binding'> & { binding: Omit<D.RoundBinding<'wire'>, never> };
+};
+
+export interface SessionPorts<Frame extends MailOpen = D.OpenRound> {
+  proxy: TreeProcessPort;
+  // Supply the bound descriptors when the cold SDK tree can be handed off.
+  pipe?: Pick<AttachedPipe, 'hasUnreadOutput' | 'detach'>;
+  registration(): Promise<EngineEndpointRegistration>;
+  // The holder resolves the workspace and selects this binding's authorized account,
+  // settings and process environment. No path or credential is accepted from an open frame.
+  resolve(open: Frame): Promise<HolderConfig>;
+  // On a new SDK session, resolve the holder's URL only after the listener is bound,
+  // the tree identity is verified and the engine has committed the token digest.
+  rawdeskMcpUrl?(open: Frame): Promise<string>;
+  // Atomically verify the entire issued binding and consume the original one-use permit.
+  consumePermit(permit: Frame['permit']): Promise<'consumed' | 'alreadyUsed'>;
+  // Supply Task-7's pure modelUsageDifferences. The host only emits usage frames;
+  // pricing and ledger writes stay on the company writer.
+  modelUsageDifferences: ModelUsageDifferences;
+  // Owned by the trusted permission path. A new engine link does not replace this call.
+  decide(target: D.VendorRoundRef, call: PermissionCall): Promise<PermissionDecision>;
+  admit: ConstructorParameters<typeof ClaudePermissions>[2];
+  bindWrapperDispatch: ConstructorParameters<typeof ClaudePermissions>[4];
+}
+
+export class HostedSession<Frame extends MailOpen = D.OpenRound> {
+  readonly engine: EngineLink;
+  readonly permissions: ClaudePermissions;
+  private config?: HolderConfig;
+  private sdk?: Pick<ReturnType<typeof startClaude>, 'send'>;
+  private handoff?: SessionHandoff;
+  private transfer?: Promise<SessionCheckpoint>;
+  private readonly queuedInputs = new Set<string>();
+  private readonly inputParts: Buffer[] = [];
+  private writingFragments = false;
+  private readonly disconnected = new AbortController();
+  private initializing = false;
+  private owner?: D.RoundRef;
+
+  constructor(private store: CheckpointFile, private ports: SessionPorts<Frame>, driverLaunchId: string) {
+    this.engine = new EngineLink(store, driverLaunchId, () => ports.registration(),
+      () => this.vendorLive(), () => this.permissions.engineDetached());
+    if (ports.pipe) {
+      const pipe = ports.pipe;
+      this.handoff = new SessionHandoff(store, {
+        hasUnreadOutput: () => this.hasPendingIo(pipe),
+        detach: () => pipe.detach(),
+      });
+    }
+    this.permissions = new ClaudePermissions(store, this.disconnected.signal, ports.admit,
+      () => this.engine.flush(), ports.bindWrapperDispatch);
+  }
+
+  vendorLive() {
+    return !!this.sdk && !this.initializing && !this.store.openInProgress && !this.disconnected.signal.aborted && !this.handoff?.signal.aborted;
+  }
+
+  io<T>(work: () => Promise<T>) {
+    return this.handoff ? this.handoff.io(work) : work();
+  }
+
+  async open(connection: EngineConnection, frame: Frame) {
+    if (!validMailOpen(frame)) throw new Error('Invalid mail open frame');
+    const current = () => this.engine.require(connection, frame.header);
+    const wire = { ...frame, permit: { ...frame.permit, binding: { ...frame.permit.binding } } };
+    const work = () => openOnce(this.store, wire, current, () => this.ports.consumePermit(frame.permit),
+      () => this.prepareOpen(frame, current));
+    const evidence = await (this.handoff ? this.handoff.io(work) : work());
+    if (evidence.state === 'notSent') throw new Error('Claude input was not sent');
+  }
+
+  // The registered SDK encoder receives the holder's resolved configuration.
+  // Other protocols can prepare their own encoder behind the same openOnce.
+  async prepareOpen(frame: Frame, current: () => void): Promise<PreparedOpen> {
+    const { binding } = frame.permit;
+    const state = this.store.snapshot();
+    const role = binding.round.role;
+    if (this.disconnected.signal.aborted || this.handoff?.signal.aborted || (!this.sdk && state.contiguousThrough) ||
+        !isDeepStrictEqual(frame.header.receiver, this.ports.proxy.header(frame.header.requestId).sender) ||
+        !isDeepStrictEqual(frame.tree, this.ports.proxy.tree) || !isDeepStrictEqual(frame.tree, state.tree) ||
+        !isDeepStrictEqual(binding.execution, frame.header.receiver) || frame.workspace.ownerDeviceId !== binding.execution.deviceId ||
+        role.deviceId !== frame.header.sender.deviceId || role.instanceId !== frame.header.sender.instanceId ||
+        (this.owner && (!isDeepStrictEqual(role, this.owner.role) || binding.round.sessionId !== this.owner.sessionId ||
+          binding.round.occupancyGeneration !== this.owner.occupancyGeneration))) throw new Error('Round permit does not address this session');
+
+    const resolved = await this.ports.resolve(frame);
+    const platformBudget = 'apiBudget' in resolved && resolved.apiBudget !== undefined;
+    const config = sharedQueryConfig(resolved);
+    if (!isDeepStrictEqual(config.workspaceIdentity.workspace, frame.workspace) || !isDeepStrictEqual(config.tree, frame.tree) ||
+        config.accountRef !== binding.accountRef || config.accountConfigVersion !== binding.accountConfigVersion ||
+        config.grantVersion !== binding.grantVersion || config.settingsVersion !== binding.settingsVersion ||
+        config.driverVersion !== claudeDriverVersion || config.driverVersion !== binding.driverVersion ||
+        config.model !== binding.model || (this.config && !isDeepStrictEqual(this.config, config))) {
+      throw new Error('Resolved launch configuration does not match the permit or running CLI');
+    }
+    const promptId = randomUUID();
+    return {
+      record(next, live) {
+        next.active = { live, openRequestId: frame.header.requestId, promptId,
+          messageIds: [frame.inputs[0].messageId, ...frame.inputs.slice(1).map(input => input.messageId)],
+          accepted: false, consumed: false, model: config.model, accountRef: config.accountRef, usage: {} };
+        if (platformBudget && next.admission) next.admission.platformBudgetPending = true;
+      },
+      send: async () => {
+        let entered = false;
+        const enter = () => {
+          entered = true;
+          this.config = config;
+          this.owner = binding.round;
+        };
+        try {
+          this.disconnected.signal.throwIfAborted();
+          if (!this.sdk) {
+            this.initializing = true;
+            try {
+              const sdk = startClaude(config, state.vendorSessionId, this.coldPipe(enter), {
+                hooks: this.permissions.hooks, record: frame => this.io(() => this.record(frame)), permission: call => this.permission(call),
+                answered: id => this.io(() => this.answered(id)), disconnected: () => this.disconnectVendor(),
+              });
+              this.finished = sdk.finished.finally(() => this.vendorClosed());
+              void this.finished.catch(() => {});
+              if (this.ports.rawdeskMcpUrl) {
+                const url = await this.ports.rawdeskMcpUrl(frame);
+                current();
+                await sdk.publishRawdeskMcp(url);
+              }
+              this.sdk = sdk;
+            } finally { this.initializing = false; }
+          }
+          current();
+          this.disconnected.signal.throwIfAborted();
+          const body = JSON.stringify({ self: role, inputs: frame.inputs });
+          enter();
+          this.send(promptId, body);
+          return { state: 'possiblySent', sourceRef: frame.header.requestId };
+        } catch (error) {
+          if (entered) throw error;
+          return { state: 'notSent', sourceRef: frame.header.requestId };
+        }
+      },
+    };
+  }
+
+  private coldPipe(beforeLaunch: () => void): TreeProcessPort {
+    const port = this.ports.proxy;
+    return { tree: port.tree, header: id => port.header(id),
+      launch: options => { beforeLaunch(); return port.launch(options); },
+      write: frame => this.io(() => this.writeInput(port, frame)),
+      acknowledge: frame => this.io(() => port.acknowledge(frame)) };
+  }
+
+  private hasPendingIo(pipe: Pick<AttachedPipe, 'hasUnreadOutput'>) {
+    return pipe.hasUnreadOutput() || this.writingFragments || this.queuedInputs.size > 0;
+  }
+
+  private async writeInput(port: Pick<TreeProcessPort, 'write'>, frame: Parameters<TreeProcessPort['write']>[0]) {
+    await port.write(frame);
+    // A queued SDK user message may span several proxy writes. Keep its writer
+    // until the UUID's final fragment reaches the pipe, including after reattach.
+    if (this.queuedInputs.size && (!this.writingFragments || this.inputParts.length)) {
+      this.inputParts.push(Buffer.from(frame.bytesBase64, 'base64'));
+    }
+    this.writingFragments = !!frame.continued;
+    if (this.writingFragments || !this.inputParts.length) return;
+    for (const line of Buffer.concat(this.inputParts).toString('utf8').trim().split('\n')) {
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.type === 'user') this.queuedInputs.delete(msg.uuid);
+    }
+    this.inputParts.length = 0;
+  }
+
+  private send(id: ReturnType<typeof randomUUID>, body: string) {
+    if (this.handoff) this.queuedInputs.add(id);
+    try { this.sdk!.send(id, body); }
+    catch (error) { this.queuedInputs.delete(id); throw error; }
+  }
+
+  // The supervisor has challenged the old tree and bound this host's data sockets.
+  // Initialize on those descriptors. Reopening a live attempt never resends its prompt.
+  async reattach(verified: TreeIdentityReport, resolved: HolderConfig, pipe: AttachedPipe) {
+    if (this.sdk || this.initializing) throw new Error('Session already attached');
+    const config = sharedQueryConfig(resolved);
+    const state = this.store.snapshot();
+    const binding = state.admission?.permit.binding;
+    if (state.active && config.accountRef !== state.active.accountRef) throw new Error('Original account mismatch');
+    if (binding && (config.accountRef !== binding.accountRef || config.accountConfigVersion !== binding.accountConfigVersion ||
+        config.grantVersion !== binding.grantVersion || config.settingsVersion !== binding.settingsVersion ||
+        config.model !== binding.model)) throw new Error('Original session configuration mismatch');
+    // SDK initialization can surface a callback before the successor's engine
+    // handshake. Keep PreToolUse on its original request until that link is live.
+    this.permissions.engineDetached();
+    this.initializing = true;
+    try {
+      const attached = reattachSession(this.store, verified, config, { ...pipe,
+        write: frame => this.writeInput(pipe, frame), hasUnreadOutput: () => this.hasPendingIo(pipe),
+      }, { hooks: this.permissions.hooks,
+        decide: this.ports.decide, modelUsageDifferences: this.ports.modelUsageDifferences, flush: () => this.engine.flush() });
+      this.handoff = attached.handoff;
+      const signal = attached.handoff.signal;
+      if (signal.aborted) this.disconnected.abort(signal.reason);
+      else signal.addEventListener('abort', () => this.disconnected.abort(signal.reason), { once: true });
+      this.finished = attached.finished.finally(() => this.vendorClosed());
+      void this.finished.catch(() => {});
+      await attached.initialized;
+      this.config = config;
+      const owner = state.active?.live.target.round ?? binding?.round;
+      if (owner) this.owner = owner;
+      this.sdk = attached;
+    } finally { this.initializing = false; }
+  }
+
+  async releaseAtSafePoint() {
+    if (!this.handoff) throw new Error('Session has no bound handoff pipe');
+    this.transfer ??= this.handoff.releaseAtSafePoint();
+    await this.transfer;
+  }
+
+  intervene(connection: EngineConnection, header: D.FrameHeader, target: D.VendorRoundRef, inputs: D.RoundInput[], beforeSend?: () => void) {
+    const promptId = randomUUID();
+    let registered = false, enteredSdk = false;
+    const handleFor: Parameters<typeof sendClaudeMail>[1] = (h, t) => {
+      const handle = this.handle(connection, h, t, () => { enteredSdk = true; beforeSend?.(); });
+      return { send(id, body) { registered = true; handle.send(id, body); } };
+    };
+    // A queued CLI result must see either a dispatched batch or its completed rollback.
+    return this.store.exclusive(async writer => {
+      try { await sendClaudeMail(writer, handleFor, header, { target, promptId, inputs }); }
+      catch (error) {
+        if (registered && !enteredSdk) await writer.update(state => {
+          const round: Parameters<typeof translateClaudeControlLine>[0] = state.active;
+          const mail = round?.interventionMail;
+          if (mail && isDeepStrictEqual(round?.live.target, target)) mail.batches = mail.batches.filter(batch => batch.promptId !== promptId);
+        });
+        throw error;
+      }
+    });
+  }
+
+  finished?: Promise<void>;
+
+  // Expose operations bound to this exact live attempt to the trusted control path.
+  handle(connection: EngineConnection, header: D.FrameHeader, target: D.VendorRoundRef, beforeSend?: () => void) {
+    const check = () => {
+      this.engine.require(connection, header);
+      if (!this.sdk || !this.vendorLive() || !isDeepStrictEqual(target, this.store.snapshot().active?.live.target)) {
+        throw new Error('Vendor round is no longer live');
+      }
+      return this.sdk;
+    };
+    check();
+    return {
+      send: (id: ReturnType<typeof randomUUID>, body: string) => {
+        check();
+        beforeSend?.();
+        this.send(id, body);
+      }
+    };
+  }
+
+  private async record(frame: TreeOutput): Promise<'new' | 'replayed'> {
+    checkHeader(frame.header, this.ports.proxy.header(frame.header.requestId));
+    const result = await this.store.record(frame, state => {
+      if (frame.stream === 'stdout') {
+        const bytes = Buffer.concat([Buffer.from(state.partialLine, 'base64'), Buffer.from(frame.bytesBase64, 'base64')]);
+        let start = 0;
+        for (let end = bytes.indexOf(10); end !== -1; end = bytes.indexOf(10, start)) {
+          const line = bytes.toString('utf8', start, end).trim();
+          start = end + 1;
+          if (!line) continue;
+          const consumptionId = state.active?.live.consumptionId;
+          const reports = translateClaudeControlLine(state.active, this.config!, line, frame.sequence, Date.now(),
+            consumptionId ? snapshot => reconcileResultUsage(state, consumptionId, snapshot, this.ports.modelUsageDifferences) : undefined, state);
+          enqueue(state, reports);
+          if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
+        }
+        state.partialLine = bytes.subarray(start).toString('base64');
+      }
+    });
+    this.engine.flush();
+    return result;
+  }
+
+  private async permission(call: PermissionCall): Promise<PermissionDecision> {
+    const signal = AbortSignal.any([call.signal, this.disconnected.signal]);
+    const round = this.store.snapshot().active;
+    const request = round?.live.pendingRequests.find(item => item.vendorRequestId === call.requestId);
+    if (!round || !request || request.toolCallId !== call.toolUseId ||
+        request.parameterDigest !== parameterDigest(call.tool, call.input)) throw new Error('Permission request mismatch');
+    const aborted = Promise.withResolvers<never>();
+    const onAbort = () => aborted.reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    try {
+      signal.throwIfAborted();
+      const decision = await Promise.race([this.ports.decide(round.live.target, { ...call, signal }), aborted.promise]);
+      signal.throwIfAborted();
+      const live = this.store.snapshot().active?.live;
+      if (!isDeepStrictEqual(live?.target, round.live.target) ||
+          !live?.pendingRequests.some(item => isDeepStrictEqual(item, request))) throw new Error('Permission request expired');
+      return decision;
+    } catch (error) {
+      if (signal.aborted && !await this.transferred()) {
+        const outcome = this.disconnected.signal.aborted ? 'disconnected' :
+          signal.reason?.name === 'TimeoutError' ? 'timedOut' : 'cancelled';
+        await this.store.update(state => {
+          if (state.active?.live.target.round.attemptId === round.live.target.round.attemptId) {
+            enqueue(state, withdrawRequest(state.active, call.requestId, outcome));
+          }
+        });
+        this.engine.flush();
+      }
+      throw error;
+    } finally { signal.removeEventListener('abort', onAbort); }
+  }
+
+  private async answered(id: string) {
+    await this.store.update(state => {
+      if (state.active) state.active.live.pendingRequests = state.active.live.pendingRequests.filter(item => item.vendorRequestId !== id);
+    });
+  }
+
+  // A requested transfer can still fail while waiting on a hook or an active write.
+  // Only a successfully fenced and detached writer leaves requests to its successor.
+  private async transferred() {
+    if (!this.handoff?.signal.aborted || !this.transfer) return false;
+    try { await this.transfer; return true; } catch { return false; }
+  }
+
+  private disconnectVendor() {
+    this.handoff?.disconnect(new Error('Vendor connection closed'));
+    this.disconnected.abort();
+  }
+
+  private async vendorClosed() {
+    this.disconnectVendor();
+    if (await this.transferred()) return;
+    await this.store.update(state => {
+      const round = state.active;
+      if (round) for (const request of [...round.live.pendingRequests]) {
+        enqueue(state, withdrawRequest(round, request.vendorRequestId, 'disconnected'));
+      }
+    });
+    this.engine.flush();
+  }
+}

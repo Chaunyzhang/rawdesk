@@ -1,0 +1,503 @@
+/// Generated from packages/contracts/schema/intervention.json by scripts/gen-contracts.mjs. Do not edit.
+
+use serde::{Serialize, Deserialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeliveryStatus {
+    pub corrections: Vec<Correction>,
+
+    pub messages: Vec<MessageDelivery>,
+
+    pub position: SnapshotPosition,
+}
+
+/// The message references the committed delivery to the original action’s role. Owner-only
+/// mail creates no role delivery. The correction text stays in the message.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Correction {
+    pub command_id: String,
+
+    pub message: MailboxRef,
+
+    pub original_action: OriginalSource,
+}
+
+/// A message in a particular role mailbox. The stable role stays the addressee after its
+/// occupant or session changes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailboxRef {
+    pub conversation_id: String,
+
+    pub message_id: String,
+
+    pub role: RoleAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub role_id: String,
+}
+
+/// The immutable original or its durable content reference, the holder and the settings
+/// actually in force.
+///
+/// Some Stage-1 messages and original source references had no ownership fields at all.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OriginalSource {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    pub cause_id: String,
+
+    pub command_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub holder: InstanceAddress,
+
+    pub original_ref: String,
+
+    pub round: RoundRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    pub settings_version: String,
+
+    pub source_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+/// Original RawDesk round attempt. The role address names the holding company. The execution
+/// endpoint is bound independently.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundRef {
+    pub attempt_id: String,
+
+    pub occupancy_generation: i64,
+
+    pub role: RoleAddress,
+
+    pub round_id: String,
+
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Business,
+
+    Company,
+}
+
+/// Each recipient and message keeps its own evidence, including when several messages enter
+/// one round together.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageDelivery {
+    pub command_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence_ref: Option<String>,
+
+    pub message: MailboxRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<RoundRef>,
+
+    pub state: MessageDeliveryState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MessageDeliveryState {
+    Consumed,
+
+    Dispatching,
+
+    #[serde(rename = "needsReconciliation")]
+    NeedsReconciliation,
+
+    #[serde(rename = "nextRound")]
+    NextRound,
+
+    Queued,
+
+    #[serde(rename = "vendorAccepted")]
+    VendorAccepted,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotPosition {
+    pub complete: bool,
+
+    pub connection_generation: i64,
+
+    pub filter: HashMap<String, Option<serde_json::Value>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+
+    pub snapshot_id: String,
+
+    pub target: TargetAddress,
+
+    pub watermark: i64,
+}
+
+/// Each operation specifies the address at which its owner accepts the request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetAddress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryLookup {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandLookup {
+    pub command_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InterruptParams {
+    pub round: RoundRef,
+}
+
+/// The last control is kept with the addressed round. Live readings are present while the
+/// supervisor can sample that same tree and round.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlReadings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_control: Option<InterruptReceipt>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live: Option<LiveControlReadings>,
+
+    pub round: RoundRef,
+}
+
+/// A cancel reply and the terminal report for the selected original round are independent
+/// and can arrive in either order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterruptReceipt {
+    pub cancel_state: CancelState,
+
+    pub command_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_ref: Option<String>,
+
+    pub round: RoundRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<RoundEnd>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tree_control: Option<TreeControlEvidence>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CancelState {
+    #[serde(rename = "awaitingReady")]
+    AwaitingReady,
+
+    Sent,
+
+    Unconfirmed,
+
+    #[serde(rename = "vendorAcknowledged")]
+    VendorAcknowledged,
+
+    #[serde(rename = "withdrawnBeforeSend")]
+    WithdrawnBeforeSend,
+}
+
+/// Terminal evidence from the selected driver.terminal report. Preserve the classified
+/// vendor error on failure.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundEnd {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<TerminalFailure>,
+
+    pub source_ref: String,
+
+    pub state: RoundEndState,
+}
+
+/// Classified error on an observed failed round. Preserve the original vendor reason and its
+/// request ID when supplied. RoundTerminal.sourceRef identifies the evidence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalFailure {
+    pub code: Code,
+
+    pub evidence_level: EvidenceLevel,
+
+    pub vendor_reason: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vendor_request_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Code {
+    #[serde(rename = "ACCOUNT_LOGIN_REQUIRED")]
+    AccountLoginRequired,
+
+    #[serde(rename = "ACCOUNT_QUOTA_EXHAUSTED")]
+    AccountQuotaExhausted,
+
+    #[serde(rename = "VENDOR_ERROR")]
+    VendorError,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceLevel {
+    Direct,
+
+    Indirect,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoundEndState {
+    Completed,
+
+    Failed,
+
+    Interrupted,
+}
+
+/// controlMs runs from opening the independent control connection to the matching OS
+/// response. commitMs is measured through the company writer's commit acknowledgement.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeControlEvidence {
+    /// Raw-output consumer positions sampled immediately after the OS response, before
+    /// confirming vendor termination.
+    pub awaiting_vendor: AwaitingVendor,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_ms: Option<f64>,
+
+    pub control_ms: f64,
+
+    pub receipt: TreeControlReceipt,
+}
+
+/// Raw-output consumer positions sampled immediately after the OS response, before
+/// confirming vendor termination.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AwaitingVendor {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub positions: Option<Vec<StreamPosition>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    pub round: RoundRef,
+}
+
+/// Only a durable contiguous prefix may be acknowledged. The enclosing frame fixes the tree
+/// and connection generations.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamPosition {
+    pub consumer: Consumer,
+
+    pub contiguous_through: i64,
+
+    pub gaps: Vec<SequenceGap>,
+
+    pub stream: Stream,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Consumer {
+    Archive,
+
+    #[serde(rename = "driverHost")]
+    DriverHost,
+
+    Engine,
+}
+
+/// Inclusive missing sequence interval beyond the durable contiguous position.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SequenceGap {
+    pub first: i64,
+
+    pub last: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Stream {
+    #[serde(rename = "mcpRequest")]
+    McpRequest,
+
+    #[serde(rename = "rawOutput")]
+    RawOutput,
+}
+
+/// The OS control response and durable round termination are independent facts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TreeControlReceipt {
+    pub header: FrameHeader,
+
+    pub kind: Kind,
+
+    pub outcome: Outcome,
+
+    pub persisted: bool,
+
+    pub round: RoundRef,
+
+    pub tree: TreeRef,
+}
+
+/// Every frame is bound to both authenticated endpoints and the engine launch registered by
+/// the supervisor. A reply reverses the endpoints and echoes the request ID. A new handshake
+/// changes the link, never the vendor request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameHeader {
+    pub connection_generation: i64,
+
+    pub engine_launch_id: String,
+
+    pub protocol_major: i64,
+
+    pub receiver: InstanceAddress,
+
+    pub request_id: String,
+
+    pub sender: InstanceAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Kind {
+    #[serde(rename = "tree.controlReceipt")]
+    TreeControlReceipt,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Outcome {
+    #[serde(rename = "osAcknowledged")]
+    OsAcknowledged,
+
+    Unconfirmed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeRef {
+    pub launch_id: String,
+
+    pub tree_generation: i64,
+
+    pub tree_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveControlReadings {
+    pub positions: Vec<StreamPosition>,
+
+    pub processes: Vec<ProcessMemory>,
+
+    pub tree: TreeRef,
+
+    pub unconfirmed_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessMemory {
+    pub pid: i64,
+
+    pub process: Process,
+
+    /// Resident bytes at sampling time. Null when the OS could not supply a reading.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rss_bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Process {
+    Cli,
+
+    #[serde(rename = "driverHost")]
+    DriverHost,
+
+    Engine,
+
+    Proxy,
+
+    Supervisor,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttemptLookup {
+    pub attempt_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterruptStatusLookup {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+}

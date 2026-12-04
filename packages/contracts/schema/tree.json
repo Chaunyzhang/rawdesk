@@ -1,0 +1,221 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "tree.json",
+  "title": "RawDesk tree control, byte streams and MCP relay",
+  "oneOf": [
+    {"$ref": "#/definitions/TreeChallenge"},
+    {"$ref": "#/definitions/TreeIdentityReport"},
+    {"$ref": "#/definitions/TreeStop"},
+    {"$ref": "#/definitions/TreeInterrupt"},
+    {"$ref": "#/definitions/TreeControlReceipt"},
+    {"$ref": "#/definitions/TreeInput"},
+    {"$ref": "#/definitions/TreeOutput"},
+    {"$ref": "#/definitions/StreamAck"},
+    {"$ref": "#/definitions/McpRequest"},
+    {"$ref": "#/definitions/McpReply"}
+  ],
+  "definitions": {
+    "SequenceGap": {
+      "description": "Inclusive missing sequence interval beyond the durable contiguous position.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "first": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "last": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["first", "last"]
+    },
+    "StreamPosition": {
+      "description": "Only a durable contiguous prefix may be acknowledged. The enclosing frame fixes the tree and connection generations.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stream": {"type": "string", "enum": ["rawOutput", "mcpRequest"]},
+        "consumer": {"type": "string", "enum": ["engine", "driverHost", "archive"]},
+        "contiguousThrough": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "gaps": {"type": "array", "items": {"$ref": "#/definitions/SequenceGap"}}
+      },
+      "required": ["stream", "consumer", "contiguousThrough", "gaps"]
+    },
+    "ProcessIdentity": {
+      "description": "Kernel process identity read on the running device. PID and start time together identify this process.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pid": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "parentPid": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "processGroupId": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "startedAtUnixMicros": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["pid", "parentPid", "processGroupId", "startedAtUnixMicros"]
+    },
+    "TreeChallenge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["tree.challenge"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "challenge": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "header", "tree", "challenge"]
+    },
+    "TreeIdentityReport": {
+      "description": "The sender is the verifying execution device. agent is absent before the CLI starts.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["tree.identity"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "challenge": {"type": "string", "minLength": 1},
+        "bootId": {"type": "string", "minLength": 1},
+        "proxy": {"$ref": "#/definitions/ProcessIdentity"},
+        "agent": {"$ref": "#/definitions/ProcessIdentity"},
+        "activeRound": {"$ref": "round.json#/definitions/RoundRef"},
+        "executableDigest": {"type": "string", "minLength": 1},
+        "fileDescriptorLimit": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "unconfirmedBytes": {"description": "Bytes currently charged to the tree's shared raw output and MCP quota, including outstanding reservations.", "type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "positions": {"type": "array", "items": {"$ref": "#/definitions/StreamPosition"}}
+      },
+      "required": [
+        "kind",
+        "header",
+        "tree",
+        "challenge",
+        "bootId",
+        "proxy",
+        "executableDigest",
+        "fileDescriptorLimit",
+        "unconfirmedBytes",
+        "positions"
+      ]
+    },
+    "TreeStop": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["tree.stop"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "round": {"$ref": "round.json#/definitions/RoundRef"}
+      },
+      "required": ["kind", "header", "tree", "round"]
+    },
+    "TreeInterrupt": {
+      "description": "Write the interrupt record for this round to the CLI's stdin, using header.requestId as its vendor request ID.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["tree.interrupt"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "round": {"$ref": "round.json#/definitions/RoundRef"}
+      },
+      "required": ["kind", "header", "tree", "round"]
+    },
+    "TreeControlReceipt": {
+      "description": "The OS control response and durable round termination are independent facts.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["tree.controlReceipt"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "outcome": {"type": "string", "enum": ["osAcknowledged", "unconfirmed"]},
+        "persisted": {"type": "boolean"}
+      },
+      "required": ["kind", "header", "tree", "round", "outcome", "persisted"]
+    },
+    "TreeInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["tree.stdin"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "bytesBase64": {"type": "string"},
+        "continued": {"description": "More bytes of this stdin record follow on the same input connection. Publish only the complete record.", "type": "boolean"}
+      },
+      "required": ["kind", "header", "tree", "bytesBase64"]
+    },
+    "TreeOutput": {
+      "description": "Raw bytes. continued means another fragment follows. The tree assigns the sequence independently of the consumer.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["tree.output"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "sequence": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "stream": {"type": "string", "enum": ["stdout", "stderr"]},
+        "bytesBase64": {"type": "string"},
+        "continued": {"type": "boolean"}
+      },
+      "required": ["kind", "header", "tree", "sequence", "stream", "bytesBase64", "continued"]
+    },
+    "StreamAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["tree.ack"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "position": {"$ref": "#/definitions/StreamPosition"}
+      },
+      "required": ["kind", "header", "tree", "position"]
+    },
+    "McpRequest": {
+      "description": "Opaque MCP bytes. The original command ID is derived from the proxy identity and request sequence and is echoed in the reply.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["tree.mcpRequest"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "sequence": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "commandId": {"type": "string", "minLength": 1},
+        "bytesBase64": {"type": "string"}
+      },
+      "required": ["kind", "header", "tree", "sequence", "commandId", "bytesBase64"]
+    },
+    "McpReply": {
+      "description": "Opaque MCP bytes. The original command ID is derived from the proxy identity and request sequence and is echoed in the reply.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["tree.mcpReply"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "sequence": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "commandId": {"type": "string", "minLength": 1},
+        "bytesBase64": {"type": "string"}
+      },
+      "required": ["kind", "header", "tree", "sequence", "commandId", "bytesBase64"]
+    },
+    "ManagedEndpoint": {
+      "description": "A session-scoped handle to a registered endpoint or file template. The trusted host resolves its address, method and encoding.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "endpointId": {"type": "string", "minLength": 1},
+        "transport": {"type": "string", "enum": ["stdio", "loopbackHttp", "sse", "unixSocket", "namedPipe", "sessionFile", "sdkCallback"]}
+      },
+      "required": ["endpointId", "transport"]
+    },
+    "EndpointRecord": {
+      "description": "A received record from a registered callback, file or local protocol endpoint. The archive reference and sequence identify its original contents.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "endpointId": {"type": "string", "minLength": 1},
+        "sequence": {"$ref": "#/definitions/TreeOutput/properties/sequence"},
+        "sourceRef": {"type": "string", "minLength": 1},
+        "bytesBase64": {"$ref": "#/definitions/TreeOutput/properties/bytesBase64"},
+        "continued": {"$ref": "#/definitions/TreeOutput/properties/continued"}
+      },
+      "required": ["endpointId", "sequence", "sourceRef", "bytesBase64"]
+    }
+  }
+}

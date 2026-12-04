@@ -1,0 +1,396 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "organization.json",
+  "title": "RawDesk organization revisions and local Skills",
+  "x-error": {"$ref": "base.json#/definitions/CommandError"},
+  "allOf": [
+    {"$ref": "base.json#/definitions/CommandEnvelope"},
+    {
+      "oneOf": [
+        {
+          "description": "Update organization fields or restore an earlier version.",
+          "properties": {
+            "method": {"const": "organization.update"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/UpdateOrganizationParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "organization",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/RevisionSummary"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Archive an organization object and retain its history.",
+          "properties": {
+            "method": {"const": "organization.archive"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/SubjectParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "organization",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/RevisionSummary"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Revise desired settings or restore their earlier version.",
+          "properties": {
+            "method": {"const": "organization.reviseSettings"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ReviseSettingsParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "organization",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/RevisionSummary"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Install a local Skill package.",
+          "properties": {
+            "method": {"const": "extensions.installSkill"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/InstallSkillParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "extensions",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/InstalledSkillVersion"}
+        },
+        {
+          "description": "Install a new exact version of a Skill package.",
+          "properties": {
+            "method": {"const": "extensions.updateSkill"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/UpdateSkillParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "extensions",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/InstalledSkillVersion"}
+        },
+        {
+          "description": "Export the selected version to a local destination.",
+          "properties": {
+            "method": {"const": "extensions.shareSkill"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ShareSkillParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "extensions",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/SharedSkill"}
+        },
+        {
+          "description": "List the revisions of an organization object.",
+          "properties": {
+            "method": {"const": "revisions.list"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ListRevisionsParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "organization",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/RevisionList"}
+        },
+        {
+          "description": "Read an organization object at the requested revision.",
+          "properties": {
+            "method": {"const": "revisions.read"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ReadRevisionParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "organization",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/OrganizationRevision"}
+        }
+      ]
+    }
+  ],
+  "definitions": {
+    "OrganizationSubject": {
+      "description": "Stable object inside the addressed company.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["company", "node", "role"]},
+        "id": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "id"]
+    },
+    "CreateMemberParams": {
+      "description": "Create at version zero. The receiver checks the scope against the addressed company.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["node", "role"]},
+        "id": {"type": "string", "minLength": 1},
+        "displayName": {"type": "string", "minLength": 1},
+        "executionScope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "responsibility": {"type": "string"}
+      },
+      "required": ["kind", "id", "displayName", "executionScope"]
+    },
+    "CreatedMember": {
+      "description": "The stable ID and first committed version of the new node or role.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["node", "role"]},
+        "id": {"type": "string", "minLength": 1},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["kind", "id", "version"]
+    },
+    "OrganizationRelation": {
+      "description": "A named, directed edge. Responsibility belongs to this relationship.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "relationId": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "minLength": 1},
+        "from": {"$ref": "#/definitions/OrganizationSubject"},
+        "to": {"$ref": "#/definitions/OrganizationSubject"},
+        "responsibility": {"type": "string"}
+      },
+      "required": ["relationId", "kind", "from", "to"]
+    },
+    "WorkspaceRoot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["folder", "repository"]},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"}
+      },
+      "required": ["kind", "workspace"]
+    },
+    "WorkspaceRoots": {
+      "description": "The organization transaction keeps the legacy business.workspace equal to preferredRoot.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "roots": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/WorkspaceRoot"},
+          "minItems": 1,
+          "uniqueItems": true
+        },
+        "preferredRoot": {"$ref": "base.json#/definitions/WorkspaceRef"}
+      },
+      "required": ["roots", "preferredRoot"]
+    },
+    "SkillRef": {
+      "description": "An exact installed content version, independent of the current package pointer.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"packageId": {"type": "string", "minLength": 1}, "version": {"type": "string", "minLength": 1}},
+      "required": ["packageId", "version"]
+    },
+    "InstalledSkillVersion": {
+      "description": "The immutable version directory on the holding instance, including the metadata used in a work prompt.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "packageId": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1},
+        "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "name": {"type": "string", "minLength": 1},
+        "purpose": {"type": "string"},
+        "installedPath": {"type": "string", "minLength": 1},
+        "source": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "roleIds": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+      },
+      "required": ["packageId", "version", "digest", "name", "purpose", "installedPath", "source", "roleIds"]
+    },
+    "NamedConfiguration": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "harness": {"type": "string", "minLength": 1},
+        "model": {"type": "string", "minLength": 1},
+        "reasoningEffort": {"type": "string", "minLength": 1},
+        "roleDescription": {"type": "string"}
+      },
+      "required": ["name", "harness", "model"]
+    },
+    "RoleSettings": {
+      "description": "Desired settings. The occupancy records their observed application independently.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "soul": {"type": "string"},
+        "prompt": {"type": "string"},
+        "businessRules": {"type": "string"},
+        "configurations": {"type": "array", "items": {"$ref": "#/definitions/NamedConfiguration"}},
+        "selectedConfiguration": {"type": "string", "minLength": 1},
+        "skills": {"type": "array", "items": {"$ref": "#/definitions/SkillRef"}, "uniqueItems": true}
+      },
+      "minProperties": 1
+    },
+    "OrganizationChanges": {
+      "description": "Editable fields. A supplied roots or relations collection replaces the collection for this object.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "displayName": {"type": "string", "minLength": 1},
+        "executionScope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "responsibility": {"type": "string"},
+        "permissionTags": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "office": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "roots": {"$ref": "#/definitions/WorkspaceRoots"},
+        "defaultRoot": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "relations": {"type": "array", "items": {"$ref": "#/definitions/OrganizationRelation"}}
+      },
+      "minProperties": 1
+    },
+    "OrganizationObject": {
+      "description": "Each object has one revision sequence. A relationship or settings change increments version by one. settingsVersion is the object revision at which its settings last changed.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subject": {"$ref": "#/definitions/OrganizationSubject"},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "archived": {"type": "boolean"},
+        "values": {"$ref": "#/definitions/OrganizationChanges"},
+        "settingsVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "settings": {"$ref": "#/definitions/RoleSettings"}
+      },
+      "required": ["subject", "version", "archived", "values"],
+      "dependencies": {"settings": ["settingsVersion"], "settingsVersion": ["settings"]}
+    },
+    "OrganizationStructure": {
+      "description": "The current objects of the company next to the Stage-1 role list and preferred workspace.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"objects": {"type": "array", "items": {"$ref": "#/definitions/OrganizationObject"}}},
+      "required": ["objects"]
+    },
+    "UpdateOrganizationParams": {
+      "description": "Apply the supplied value or restore a historical version as a new version.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subject": {"$ref": "#/definitions/OrganizationSubject"},
+        "changes": {"$ref": "#/definitions/OrganizationChanges"},
+        "restoreVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["subject"],
+      "oneOf": [{"required": ["changes"]}, {"required": ["restoreVersion"]}]
+    },
+    "ReviseSettingsParams": {
+      "description": "Apply settings or restore the settings recorded at restoreVersion. The envelope's expectedVersion is the current object version. A restore creates the next object revision and records it as settingsVersion.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subject": {"$ref": "#/definitions/OrganizationSubject"},
+        "settings": {"$ref": "#/definitions/RoleSettings"},
+        "restoreVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["subject"],
+      "oneOf": [{"required": ["settings"]}, {"required": ["restoreVersion"]}]
+    },
+    "SubjectParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"subject": {"$ref": "#/definitions/OrganizationSubject"}},
+      "required": ["subject"]
+    },
+    "RevisionSummary": {
+      "description": "Relationship and settings changes share one revision sequence per object and each advance it by one. For either restore operation, expectedVersion is the current object version and restoreVersion selects a historical revision of that object. The previous revision and originating owner item remain addressable.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subject": {"$ref": "#/definitions/OrganizationSubject"},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "previousVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "restoredFrom": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "author": {"$ref": "base.json#/definitions/MessageAuthor"},
+        "changedFields": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "itemId": {"type": "string", "minLength": 1},
+        "original": {"$ref": "original.json#/definitions/GraphParams/properties/source"}
+      },
+      "required": ["subject", "version", "author", "changedFields", "itemId"]
+    },
+    "ReadRevisionParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subject": {"$ref": "#/definitions/OrganizationSubject"},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["subject", "version"]
+    },
+    "ListRevisionsParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subject": {"$ref": "#/definitions/OrganizationSubject"},
+        "cursor": {"type": "string", "minLength": 1}
+      },
+      "required": ["subject"]
+    },
+    "RevisionList": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revisions": {"type": "array", "items": {"$ref": "#/definitions/RevisionSummary"}},
+        "position": {"$ref": "base.json#/definitions/SnapshotPosition"}
+      },
+      "required": ["revisions", "position"]
+    },
+    "OrganizationRevision": {
+      "description": "Full state at the requested revision.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "summary": {"$ref": "#/definitions/RevisionSummary"},
+        "state": {"$ref": "#/definitions/OrganizationObject"}
+      },
+      "required": ["summary", "state"]
+    },
+    "InstallSkillParams": {
+      "description": "The prepared package manifest supplies its stable ID, version and digest.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "roleIds": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+      },
+      "required": ["source"]
+    },
+    "UpdateSkillParams": {
+      "description": "Install a new version from source for this package; existing version references remain readable.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "packageId": {"type": "string", "minLength": 1},
+        "source": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "roleIds": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+      },
+      "required": ["packageId", "source"]
+    },
+    "ShareSkillParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "skill": {"$ref": "#/definitions/SkillRef"},
+        "destination": {"$ref": "base.json#/definitions/WorkspaceRef"}
+      },
+      "required": ["skill", "destination"]
+    },
+    "SharedSkill": {
+      "description": "The exported package at the selected destination.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "skill": {"$ref": "#/definitions/SkillRef"},
+        "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "destination": {"$ref": "base.json#/definitions/WorkspaceRef"}
+      },
+      "required": ["skill", "digest", "destination"]
+    }
+  }
+}

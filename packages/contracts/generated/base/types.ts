@@ -1,0 +1,469 @@
+// Generated from packages/contracts/schema/base.json by scripts/gen-contracts.mjs. Do not edit.
+
+type OptionalScopeOwnership = unknown;
+
+/**
+ * A workspace is selected separately. Company work omits businessId, business work
+ * identifies both owners.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type ExecutionScope = {
+    businessId?: string;
+    companyId:   string;
+    scope:       ScopeKind;
+}
+
+export type ScopeKind = "company" | "business";
+
+export type DeviceAddress = {
+    deviceId: string;
+}
+
+/**
+ * The receiving connection supplies the authenticated caller independently of this request.
+ */
+export type CommandEnvelope = {
+    commandId:        string;
+    expectedVersion?: number;
+    method:           string;
+    params:           { [key: string]: unknown };
+    protocolMajor:    number;
+    target:           TargetAddress;
+}
+
+/**
+ * Each operation specifies the address at which its owner accepts the request.
+ */
+export type TargetAddress = {
+    companyId?: string;
+    deviceId:   string;
+    instanceId: string;
+    roleId?:    string;
+}
+
+/**
+ * The sequence identifies the durable company commit. Result is the registered operation’s
+ * response data.
+ */
+export type CommittedReceipt = {
+    actionId?:      string;
+    commandId:      string;
+    commitSequence: number;
+    result:         { [key: string]: unknown };
+    status:         CommittedReceiptStatus;
+}
+
+export type CommittedReceiptStatus = "received" | "applied";
+
+export type FailedReceipt = {
+    actionId?: string;
+    commandId: string;
+    error:     CommandError;
+    status:    FailedReceiptStatus;
+}
+
+export type CommandError = {
+    code:          ErrorCode;
+    correlationId: string;
+    location:      string;
+    retry:         Retry;
+}
+
+export type ErrorCode = "HOST_OFFLINE" | "ACCOUNT_LOGIN_REQUIRED" | "PROTOCOL_UNSUPPORTED" | "WRITE_CONFLICT" | "EFFECT_UNKNOWN" | "INSTANCE_MISMATCH" | "INVALID_ARGUMENT" | "ACCESS_DENIED" | "EXTERNAL_UNAVAILABLE" | "NOT_FOUND";
+
+export type Retry = "sameCommand" | "reconcileFirst" | "loginAgain" | "correctInput" | "none";
+
+export type FailedReceiptStatus = "failed" | "needsReconciliation";
+
+/**
+ * The sequence identifies the durable company commit. Result is the registered operation’s
+ * response data.
+ */
+export type Receipt = {
+    actionId?:       string;
+    commandId:       string;
+    commitSequence?: number;
+    result?:         { [key: string]: unknown };
+    status:          ReceiptStatus;
+    error?:          CommandError;
+}
+
+export type ReceiptStatus = "received" | "applied" | "failed" | "needsReconciliation";
+
+export type CreateOrganizationParams = {
+    presetId:  string;
+    workspace: WorkspaceRef;
+}
+
+export type WorkspaceRef = {
+    ownerDeviceId: string;
+    /**
+     * POSIX path under the registered root. Use . for the root itself.
+     */
+    relativePath: string;
+    rootId:       string;
+}
+
+export type ReadOrganizationParams = {
+}
+
+export type OrganizationSnapshot = {
+    companies: CreatedOrganization[];
+}
+
+export type CreatedOrganization = {
+    company:    CompanyAddress;
+    roles:      RoleSummary[];
+    structure?: OrganizationStructure;
+    version:    number;
+    workspace:  WorkspaceRef;
+}
+
+export type CompanyAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+}
+
+export type RoleSummary = {
+    address:     RoleAddress;
+    displayName: string;
+}
+
+export type RoleAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+}
+
+/**
+ * The current objects of the company next to the Stage-1 role list and preferred workspace.
+ */
+export type OrganizationStructure = {
+    objects: OrganizationObject[];
+}
+
+/**
+ * Each object has one revision sequence. A relationship or settings change increments
+ * version by one. settingsVersion is the object revision at which its settings last changed.
+ */
+export type OrganizationObject = {
+    archived:         boolean;
+    settings?:        RoleSettings;
+    settingsVersion?: number;
+    subject:          OrganizationSubject;
+    values:           OrganizationChanges;
+    version:          number;
+}
+
+/**
+ * Desired settings. The occupancy records their observed application independently.
+ */
+export type RoleSettings = {
+    businessRules?:         string;
+    configurations?:        NamedConfiguration[];
+    prompt?:                string;
+    selectedConfiguration?: string;
+    skills?:                SkillRef[];
+    soul?:                  string;
+}
+
+export type NamedConfiguration = {
+    harness:          string;
+    model:            string;
+    name:             string;
+    reasoningEffort?: string;
+    roleDescription?: string;
+}
+
+/**
+ * An exact installed content version, independent of the current package pointer.
+ */
+export type SkillRef = {
+    packageId: string;
+    version:   string;
+}
+
+/**
+ * Stable object inside the addressed company.
+ */
+export type OrganizationSubject = {
+    id:   string;
+    kind: SubjectKind;
+}
+
+export type SubjectKind = "company" | "node" | "role";
+
+/**
+ * Editable fields. A supplied roots or relations collection replaces the collection for
+ * this object.
+ */
+export type OrganizationChanges = {
+    defaultRoot?:    DefaultRootClass;
+    displayName?:    string;
+    executionScope?: ExecutionScopeClass;
+    office?:         DefaultRootClass;
+    permissionTags?: string[];
+    relations?:      OrganizationRelation[];
+    responsibility?: string;
+    roots?:          WorkspaceRoots;
+}
+
+export type DefaultRootClass = {
+    ownerDeviceId: string;
+    /**
+     * POSIX path under the registered root. Use . for the root itself.
+     */
+    relativePath: string;
+    rootId:       string;
+}
+
+/**
+ * A workspace is selected separately. Company work omits businessId, business work
+ * identifies both owners.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type ExecutionScopeClass = {
+    businessId?: string;
+    companyId:   string;
+    scope:       ScopeKind;
+}
+
+/**
+ * A named, directed edge. Responsibility belongs to this relationship.
+ */
+export type OrganizationRelation = {
+    from:            OrganizationSubject;
+    kind:            string;
+    relationId:      string;
+    responsibility?: string;
+    to:              OrganizationSubject;
+}
+
+/**
+ * The organization transaction keeps the legacy business.workspace equal to preferredRoot.
+ */
+export type WorkspaceRoots = {
+    preferredRoot: DefaultRootClass;
+    roots:         [WorkspaceRoot, ...WorkspaceRoot[]];
+}
+
+export type WorkspaceRoot = {
+    kind:      RootKind;
+    workspace: DefaultRootClass;
+}
+
+export type RootKind = "folder" | "repository";
+
+/**
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
+export type SendMessageParams<View extends "legacy" | "wire" = "legacy"> = {
+    body:           string;
+    businessId?:    string;
+    causeId?:       string;
+    causeKind?:     MessageCauseKind;
+    companyId?:     string;
+    conversationId: string;
+    mentions?:      RoleAddress[];
+    messageId:      string;
+    /**
+     * Recipient roles. An empty list sends only to the company owner in this conversation.
+     */
+    recipients: RoleAddress[];
+    scope?:     ScopeKind;
+    workspace?: WorkspaceRef;
+} & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
+
+/**
+ * Meaning of causeId: a replied-to message, a related assignment, the original source being
+ * corrected, or an action referenced by approval mail.
+ */
+export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
+
+export type SentMessage = {
+    deliveries: RecipientReceipt[];
+    messageId:  string;
+}
+
+export type RecipientReceipt = {
+    commitSequence: number;
+    memberVersion:  number;
+    messageId:      string;
+    recipient:      RoleAddress;
+    status:         RecipientReceiptStatus;
+}
+
+export type RecipientReceiptStatus = "pending" | "received" | "consumed";
+
+export type ReadConversationParams = {
+    conversationId?: string;
+    cursor?:         string;
+}
+
+export type SubscribeConversationParams = {
+    afterSequence:   number;
+    conversationId?: string;
+}
+
+export type ConversationSnapshot<View extends "legacy" | "wire" = "legacy"> = {
+    blindReplies?: BlindReplyView[];
+    deliveries:    RecipientReceipt[];
+    itemIds?:      string[];
+    messages:      Message<View>[];
+    position:      SnapshotPosition;
+}
+
+/**
+ * Before reveal, the private reply is readable by its author, the designated collector, and
+ * the owner authenticated over a trusted connection. Never an ordinary Message or activity
+ * event.
+ */
+export type BlindReplyView = {
+    author:         MessageAuthor;
+    body:           string;
+    collector:      MessageAuthor;
+    conversationId: string;
+    memberVersion:  number;
+    receipt:        ReceiptRef;
+    replyId:        string;
+    sourceRefs:     RecordSourceRef[];
+}
+
+/**
+ * The owner, role or system that sent the message. For a role, subjectId is its stable
+ * roleId.
+ */
+export type MessageAuthor = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    kind:       Kind;
+    subjectId:  string;
+}
+
+export type Kind = "owner" | "role" | "system";
+
+/**
+ * The original command receipt on this company writer.
+ */
+export type ReceiptRef = {
+    commandId:      string;
+    commitSequence: number;
+}
+
+/**
+ * Use holder and sourceId before the original collector has assigned a recordId.
+ */
+export type RecordSourceRef = {
+    holder:    InstanceAddress;
+    recordId?: string;
+    sourceId:  string;
+}
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
+}
+
+/**
+ * Sender comes from the authenticated connection. Recipients and membership version are
+ * fixed on commit.
+ *
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
+export type Message<View extends "legacy" | "wire" = "legacy"> = {
+    body:           string;
+    businessId?:    string;
+    causeId?:       string;
+    causeKind?:     MessageCauseKind;
+    commandId:      string;
+    commitSequence: number;
+    companyId?:     string;
+    conversationId: string;
+    memberVersion:  number;
+    mentions?:      RoleAddress[];
+    messageId:      string;
+    /**
+     * An empty list records a message for the company owner with no per-role delivery.
+     */
+    recipients: RoleAddress[];
+    /**
+     * This letter’s original record once collected.
+     */
+    recordId?:  string;
+    scope?:     ScopeKind;
+    sender:     MessageAuthor;
+    workspace?: WorkspaceRef;
+} & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
+
+export type SnapshotPosition = {
+    complete:             boolean;
+    connectionGeneration: number;
+    filter:               { [key: string]: unknown };
+    nextCursor?:          string;
+    snapshotId:           string;
+    target:               TargetAddress;
+    watermark:            number;
+}
+
+export type ConversationUpdate<View extends "legacy" | "wire" = "legacy"> = {
+    blindReplies?:  BlindReplyView[];
+    commitSequence: number;
+    deliveries:     RecipientReceipt[];
+    itemIds?:       string[];
+    messages:       Message<View>[];
+}
+
+export type QueryActivityParams = {
+    cursor?: string;
+    roleId?: string;
+}
+
+export type SubscribeActivityParams = {
+    afterSequence: number;
+    roleId?:       string;
+}
+
+export type ActivitySnapshot = {
+    events:   ActivityEvent[];
+    position: SnapshotPosition;
+}
+
+export type ActivityEvent = {
+    causeId?:       string;
+    causeKind?:     MessageCauseKind;
+    commandId:      string;
+    commitSequence: number;
+    data:           { [key: string]: unknown };
+    eventId:        string;
+    kind:           string;
+    recordId?:      string;
+    target:         TargetAddress;
+}
+
+export type RuntimeStatusParams = {
+}
+
+export type RuntimeStatus = {
+    buildId:        string;
+    companies:      CompanyRuntimeStatus[];
+    engineLaunchId: string;
+    instance:       InstanceAddress;
+}
+
+export type CompanyRuntimeStatus = {
+    commitSequence: number;
+    company:        CompanyAddress;
+}
+
+export type OrganizationCreateTarget = CompanyAddress | InstanceAddress;
+
+export type OrganizationCreateParams = CreateOrganizationParams | import("../organization/types.js").CreateMemberParams;
+
+export type OrganizationCreateResult = CreatedOrganization | import("../organization/types.js").CreatedMember;

@@ -1,0 +1,177 @@
+import { readExecutionScope, type ActivityEvent, type CompanyAddress, type RoleAddress } from '@rawdesk/contracts/base';
+import type { OwnerDecision } from '@rawdesk/contracts/owner';
+import type { BudgetLimit, BudgetSnapshot, LedgerBalance, LedgerScope, ReadBudgetParams, UsageBasis } from '@rawdesk/contracts/round';
+
+type Ref = { domain: string; id: string };
+type Row = { version: number; value: Record<string, unknown> };
+
+// The company writer supplies its current read view. The budget domain has no DB handle.
+export interface BudgetReader {
+  company: CompanyAddress;
+  commitSequence: number;
+  readRow(ref: Ref): Row | undefined;
+}
+
+export function rowChange(domain: string, id: string, version: number, value: Record<string, unknown>) {
+  return { ref: { domain, id }, expectedVersion: version, next: { version: version + 1, value } };
+}
+
+export type BudgetEvent = Omit<ActivityEvent, 'commitSequence'>;
+export type BudgetChanges = { rows: ReturnType<typeof rowChange>[]; events: BudgetEvent[] };
+export type BudgetSource = {
+  role: RoleAddress; businessId?: string; companyId?: string; scope?: 'company' | 'business'; intentId: string; consumptionId: string; sourceId: string;
+};
+
+export function quantity(n: number): number {
+  if (!Number.isSafeInteger(n) || n < 0) throw new RangeError('Expected a non-negative safe integer budget quantity');
+  return n;
+}
+
+export function budgetConflict(location: string) {
+  return Object.assign(new Error(location), { code: 'WRITE_CONFLICT', location, retry: 'reconcileFirst' });
+}
+
+export function estimated(basis: UsageBasis, reason: string): UsageBasis {
+  return { ...basis, kind: 'estimated', confidence: basis.confidence ?? 'low',
+    reason: basis.reason ? `${reason}（${basis.reason}）` : reason };
+}
+
+export function ledgerId({ kind, scopeId, windowId }: LedgerScope): string {
+  return JSON.stringify([kind, scopeId, windowId ?? null]);
+}
+
+// This is the target reference signed by the trusted desktop. Storage keys keep the tuple lossless.
+export function limitTargetId({ kind, scopeId, windowId }: LedgerScope): string {
+  return ['budget.limit', kind, scopeId, ...(windowId === undefined ? [] : [windowId])].join(':');
+}
+
+type StoredLedger = LedgerBalance & {
+  limitChangedAt?: number;
+  notified?: 80 | 100;
+  lastSource?: BudgetSource;
+  windowObservedAtMs?: number;
+  windowCycle?: number;
+};
+
+function ledgerState(scope: LedgerScope, stored: Row | undefined, limitRow: Row | undefined) {
+  const rule = limitRow?.value as BudgetLimit | undefined;
+  const usage = stored?.value as StoredLedger | undefined;
+  if ((usage && usage.scope.currency !== scope.currency) || (rule && rule.scope.currency !== scope.currency)) {
+    throw budgetConflict('budget.ledger.currency');
+  }
+  const value: StoredLedger = { scope, used: 0, reserved: 0, correction: 0, ...usage, limitVersion: limitRow?.version ?? 0 };
+  if (rule) value.limit = rule.limit;
+  else delete value.limit;
+  return { id: ledgerId(scope), version: stored?.version ?? 0, value };
+}
+
+export function readLedger(tx: BudgetReader, scope: LedgerScope) {
+  const id = ledgerId(scope);
+  return ledgerState(scope, tx.readRow({ domain: 'budget.ledger', id }), tx.readRow({ domain: 'budget.limit', id }));
+}
+
+// Both domains come from the same committed reader snapshot. Include windows with
+// only a limit and project just the public fields of each balance.
+type BudgetRows = { watermark: number; rows: readonly { ref: Ref; row: Row }[] };
+
+export function readBudget(company: CompanyAddress, currency: string, params: ReadBudgetParams, snapshot: BudgetRows): BudgetSnapshot;
+export function readBudget(company: CompanyAddress, currency: string, params: ReadBudgetParams<'wire'>, snapshot: BudgetRows): BudgetSnapshot<'wire'>;
+export function readBudget(
+  company: CompanyAddress, currency: string, params: ReadBudgetParams<'wire'>, snapshot: BudgetRows,
+): BudgetSnapshot<'wire'> {
+  const owner = readExecutionScope(company.companyId, params);
+  const usages = new Map<string, Row>();
+  const limits = new Map<string, Row>();
+  const windows = new Map<string, LedgerScope>();
+  for (const { ref, row } of snapshot.rows) {
+    if (ref.domain === 'budget.ledger') usages.set(ref.id, row);
+    else if (ref.domain === 'budget.limit') limits.set(ref.id, row);
+    else continue;
+    const scope = row.value.scope as LedgerScope;
+    if (scope.kind === 'accountWindow' && scope.scopeId === params.accountRef) windows.set(ref.id, scope);
+  }
+  function balance(scope: LedgerScope): LedgerBalance {
+    const id = ledgerId(scope);
+    const { used, reserved, correction, limitVersion, limit, basis } = ledgerState(scope, usages.get(id), limits.get(id)).value;
+    return { scope, used, reserved, correction, limitVersion, ...(limit !== undefined && { limit }), ...(basis && { basis }) };
+  }
+  return { ...(owner.scope === 'business' && { business: balance({ kind: 'business', scopeId: owner.businessId, currency }) }),
+    company: balance({ kind: 'company', scopeId: company.companyId, currency }),
+    accountWindows: [...windows.values()].map(balance), commitSequence: snapshot.watermark };
+}
+
+type Ledger = ReturnType<typeof readLedger>;
+
+export function atLimit(balance: LedgerBalance, additional = 0): boolean {
+  if (balance.limit === undefined) return false;
+  const committed = BigInt(balance.used) + BigInt(balance.reserved);
+  return committed >= BigInt(balance.limit) || committed + BigInt(additional) > BigInt(balance.limit);
+}
+
+export function thresholdLevel(balance: LedgerBalance): 0 | 80 | 100 {
+  if (balance.limit === undefined) return 0;
+  const committed = BigInt(balance.used) + BigInt(balance.reserved);
+  const limit = BigInt(balance.limit);
+  if (committed >= limit) return 100;
+  return committed * 100n >= limit * 80n ? 80 : 0;
+}
+
+// Derive the dispatch brake and its durable alert from the same used + reserved quantities.
+export function saveLedger(changes: BudgetChanges, ledger: Ledger, source = ledger.value.lastSource, basis = ledger.value.basis): void {
+  const balance = ledger.value;
+  quantity(balance.used);
+  quantity(balance.reserved);
+  if (!Number.isSafeInteger(balance.correction)) throw new RangeError('Budget correction exceeds the integer range');
+  if (source) {
+    balance.lastSource = source;
+    if (balance.limit !== undefined) {
+      const level = thresholdLevel(balance);
+      for (const threshold of [80, 100] as const) {
+        if (threshold === 80 && balance.limit === 0) continue;
+        if ((balance.notified ?? 0) >= threshold || level < threshold) continue;
+        balance.notified = threshold;
+        const cycle = balance.scope.kind === 'accountWindow' ? [balance.windowCycle ?? 0] : [];
+        changes.events.push({
+          eventId: JSON.stringify(['budget.threshold', ledger.id, balance.limitVersion, ...cycle, threshold]),
+          kind: 'budget.threshold', target: source.role, commandId: source.intentId, causeId: source.sourceId,
+          data: { scope: balance.scope, threshold, limit: balance.limit, used: balance.used, reserved: balance.reserved,
+            ...(source.businessId && { businessId: source.businessId }),
+            ...(source.scope && { sourceScope: source.scope, companyId: source.companyId }), consumptionId: source.consumptionId, ...(basis && { basis }) },
+        });
+      }
+    }
+  }
+  const { limit, ...usage } = balance;
+  changes.rows.push(rowChange('budget.ledger', ledger.id, ledger.version, usage));
+}
+
+export function limitTarget(scope: LedgerScope) {
+  return { targetId: limitTargetId(scope), row: { domain: 'budget.limit', id: ledgerId(scope) } };
+}
+
+// The command runtime consumes the verified owner challenge in this same transaction.
+export function setLimit(tx: BudgetReader, request: BudgetLimit, decision: OwnerDecision): BudgetChanges {
+  const { scope, limit } = request;
+  quantity(limit);
+  if ((scope.kind === 'accountWindow' && limit > 10000) ||
+      (scope.kind === 'company' && scope.scopeId !== tx.company.companyId)) {
+    throw new RangeError('Invalid limit for this budget scope');
+  }
+  const ledger = readLedger(tx, scope);
+  const version = ledger.value.limitVersion;
+  if (decision.operation !== 'budget.setLimit' || decision.targetId !== limitTargetId(scope) ||
+      decision.targetVersion !== version) throw budgetConflict('budget.limit.authorization');
+  ledger.value.limit = limit;
+  ledger.value.limitVersion = version + 1;
+  ledger.value.limitChangedAt = tx.commitSequence;
+  const level = thresholdLevel(ledger.value);
+  if (!level) delete ledger.value.notified;
+  else if (ledger.value.notified && ledger.value.notified > level) ledger.value.notified = level;
+  const changes: BudgetChanges = { rows: [rowChange('budget.limit', ledger.id, version, request)], events: [{
+    eventId: JSON.stringify(['budget.limitChanged', decision.decisionId]), kind: 'budget.limitChanged',
+    target: tx.company, commandId: decision.commandId, causeId: decision.decisionId,
+    data: { scope, limit, version: version + 1 },
+  }] };
+  saveLedger(changes, ledger);
+  return changes;
+}

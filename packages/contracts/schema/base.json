@@ -1,0 +1,604 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "base.json",
+  "title": "RawDesk first-letter requests",
+  "x-error": {"$ref": "#/definitions/CommandError"},
+  "allOf": [
+    {"$ref": "#/definitions/CommandEnvelope"},
+    {
+      "oneOf": [
+        {
+          "description": "Create a company from a preset on the local owner connection, or a node or role in the authenticated company.",
+          "properties": {
+            "method": {"const": "organization.create"},
+            "target": {"$ref": "#/definitions/OrganizationCreateTarget"},
+            "params": {"$ref": "#/definitions/OrganizationCreateParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "organization",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/OrganizationCreateResult"},
+          "oneOf": [
+            {
+              "properties": {
+                "target": {"$ref": "#/definitions/InstanceAddress"},
+                "params": {"$ref": "#/definitions/CreateOrganizationParams"}
+              }
+            },
+            {
+              "properties": {
+                "target": {"$ref": "#/definitions/CompanyAddress"},
+                "params": {"$ref": "organization.json#/definitions/CreateMemberParams"},
+                "expectedVersion": {"const": 0}
+              },
+              "required": ["expectedVersion"]
+            }
+          ]
+        },
+        {
+          "description": "List the companies on this instance with their current organization version, workspace and role roster.",
+          "properties": {
+            "method": {"const": "organization.read"},
+            "target": {"$ref": "#/definitions/InstanceAddress"},
+            "params": {"$ref": "#/definitions/ReadOrganizationParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "organization",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/OrganizationSnapshot"}
+        },
+        {
+          "description": "Commit a message. An empty recipient list sends only to the company owner in this conversation and creates no role delivery.",
+          "properties": {
+            "method": {"const": "conversation.send"},
+            "target": {"$ref": "#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/SendMessageParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "conversations",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/SentMessage"}
+        },
+        {
+          "description": "Read a page of a role’s mailbox at a committed watermark. With a conversationId, include every message visible to that role in the conversation, including its own outgoing messages.",
+          "properties": {
+            "method": {"const": "conversation.read"},
+            "target": {"$ref": "#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/ReadConversationParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "conversations",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/ConversationSnapshot"}
+        },
+        {
+          "description": "Follow a role’s mailbox after the snapshot watermark.",
+          "properties": {
+            "method": {"const": "conversation.subscribe"},
+            "target": {"$ref": "#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/SubscribeConversationParams"}
+          },
+          "x-kind": "subscription",
+          "x-owner": "conversations",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/ConversationUpdate"}
+        },
+        {
+          "description": "Read committed activity in stable order.",
+          "properties": {
+            "method": {"const": "activity.query"},
+            "target": {"$ref": "#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/QueryActivityParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "search-views",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/ActivitySnapshot"}
+        },
+        {
+          "description": "Follow committed activity after the snapshot watermark.",
+          "properties": {
+            "method": {"const": "activity.subscribe"},
+            "target": {"$ref": "#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/SubscribeActivityParams"}
+          },
+          "x-kind": "subscription",
+          "x-owner": "search-views",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/ActivityEvent"}
+        },
+        {
+          "description": "Read the running build and the committed sequence for each company on the instance.",
+          "properties": {
+            "method": {"const": "runtime.status"},
+            "target": {"$ref": "#/definitions/InstanceAddress"},
+            "params": {"$ref": "#/definitions/RuntimeStatusParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "engine",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/RuntimeStatus"}
+        }
+      ]
+    }
+  ],
+  "definitions": {
+    "Kind": {"$ref": "#/definitions/MessageAuthor/properties/kind"},
+    "ScopeKind": {"type": "string", "enum": ["company", "business"]},
+    "ExecutionScope": {
+      "description": "A workspace is selected separately. Company work omits businessId, business work identifies both owners.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "businessId": {"type": "string", "minLength": 1}
+      },
+      "required": ["scope", "companyId"],
+      "allOf": [{"$ref": "#/definitions/ScopeOwnership"}]
+    },
+    "ScopeOwnership": {
+      "description": "Existing business records may omit scope and companyId together. An explicit scope always identifies its company.",
+      "type": "object",
+      "dependencies": {"scope": ["companyId"], "companyId": ["scope"]},
+      "if": {"required": ["scope"], "properties": {"scope": {"const": "company"}}},
+      "then": {"not": {"required": ["businessId"]}},
+      "else": {"required": ["businessId"]}
+    },
+    "OptionalScopeOwnership": {
+      "description": "Some Stage-1 messages and original source references had no ownership fields at all.",
+      "if": {"anyOf": [{"required": ["scope"]}, {"required": ["companyId"]}, {"required": ["businessId"]}]},
+      "then": {"$ref": "#/definitions/ScopeOwnership"}
+    },
+    "OrganizationCreateTarget": {"oneOf": [{"$ref": "#/definitions/CompanyAddress"}, {"$ref": "#/definitions/InstanceAddress"}]},
+    "OrganizationCreateParams": {
+      "oneOf": [
+        {"$ref": "#/definitions/CreateOrganizationParams"},
+        {"$ref": "organization.json#/definitions/CreateMemberParams"}
+      ]
+    },
+    "OrganizationCreateResult": {
+      "oneOf": [
+        {"$ref": "#/definitions/CreatedOrganization"},
+        {"$ref": "organization.json#/definitions/CreatedMember"}
+      ]
+    },
+    "DeviceAddress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"deviceId": {"type": "string", "minLength": 1}},
+      "required": ["deviceId"]
+    },
+    "InstanceAddress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": {"type": "string", "minLength": 1},
+        "instanceId": {"type": "string", "minLength": 1}
+      },
+      "required": ["deviceId", "instanceId"]
+    },
+    "CompanyAddress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": {"type": "string", "minLength": 1},
+        "instanceId": {"type": "string", "minLength": 1},
+        "companyId": {"type": "string", "minLength": 1}
+      },
+      "required": ["deviceId", "instanceId", "companyId"]
+    },
+    "RoleAddress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": {"type": "string", "minLength": 1},
+        "instanceId": {"type": "string", "minLength": 1},
+        "companyId": {"type": "string", "minLength": 1},
+        "roleId": {"type": "string", "minLength": 1}
+      },
+      "required": ["deviceId", "instanceId", "companyId", "roleId"]
+    },
+    "MessageAuthor": {
+      "description": "The owner, role or system that sent the message. For a role, subjectId is its stable roleId.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": {"type": "string", "minLength": 1},
+        "instanceId": {"type": "string", "minLength": 1},
+        "companyId": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "enum": ["owner", "role", "system"]},
+        "subjectId": {"type": "string", "minLength": 1}
+      },
+      "required": ["deviceId", "instanceId", "companyId", "kind", "subjectId"]
+    },
+    "TargetAddress": {
+      "description": "Each operation specifies the address at which its owner accepts the request.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": {"type": "string", "minLength": 1},
+        "instanceId": {"type": "string", "minLength": 1},
+        "companyId": {"type": "string", "minLength": 1},
+        "roleId": {"type": "string", "minLength": 1}
+      },
+      "required": ["deviceId", "instanceId"]
+    },
+    "WorkspaceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ownerDeviceId": {"type": "string", "minLength": 1},
+        "rootId": {"type": "string", "minLength": 1},
+        "relativePath": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^(?!/)(?![A-Za-z]:)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\\\\\u0000]+$",
+          "description": "POSIX path under the registered root. Use . for the root itself."
+        }
+      },
+      "required": ["ownerDeviceId", "rootId", "relativePath"]
+    },
+    "CommandEnvelope": {
+      "description": "The receiving connection supplies the authenticated caller independently of this request.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocolMajor": {"type": "integer", "const": 1},
+        "commandId": {"type": "string", "minLength": 1},
+        "target": {"$ref": "#/definitions/TargetAddress"},
+        "method": {"type": "string", "minLength": 1},
+        "params": {"type": "object", "additionalProperties": true},
+        "expectedVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["protocolMajor", "commandId", "target", "method", "params"]
+    },
+    "ErrorCode": {
+      "type": "string",
+      "enum": ["HOST_OFFLINE", "ACCOUNT_LOGIN_REQUIRED", "PROTOCOL_UNSUPPORTED", "WRITE_CONFLICT", "EFFECT_UNKNOWN", "INSTANCE_MISMATCH", "INVALID_ARGUMENT", "ACCESS_DENIED", "EXTERNAL_UNAVAILABLE", "NOT_FOUND"]
+    },
+    "CommandError": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {"$ref": "#/definitions/ErrorCode"},
+        "location": {"type": "string"},
+        "correlationId": {"type": "string", "minLength": 1},
+        "retry": {
+          "type": "string",
+          "enum": ["sameCommand", "reconcileFirst", "loginAgain", "correctInput", "none"]
+        }
+      },
+      "required": ["code", "location", "correlationId", "retry"]
+    },
+    "CommittedReceipt": {
+      "description": "The sequence identifies the durable company commit. Result is the registered operation’s response data.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commandId": {"type": "string", "minLength": 1},
+        "status": {"type": "string", "enum": ["received", "applied"]},
+        "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "result": {"type": "object", "additionalProperties": true},
+        "actionId": {"type": "string", "minLength": 1}
+      },
+      "required": ["commandId", "status", "commitSequence", "result"]
+    },
+    "FailedReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commandId": {"type": "string", "minLength": 1},
+        "status": {"type": "string", "enum": ["failed", "needsReconciliation"]},
+        "error": {"$ref": "#/definitions/CommandError"},
+        "actionId": {"type": "string", "minLength": 1}
+      },
+      "required": ["commandId", "status", "error"]
+    },
+    "Receipt": {
+      "oneOf": [{"$ref": "#/definitions/CommittedReceipt"}, {"$ref": "#/definitions/FailedReceipt"}]
+    },
+    "RoleSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"address": {"$ref": "#/definitions/RoleAddress"}, "displayName": {"type": "string"}},
+      "required": ["address", "displayName"]
+    },
+    "CreateOrganizationParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "presetId": {"type": "string", "minLength": 1},
+        "workspace": {"$ref": "#/definitions/WorkspaceRef"}
+      },
+      "required": ["presetId", "workspace"]
+    },
+    "CreatedOrganization": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "structure": {"$ref": "organization.json#/definitions/OrganizationStructure"},
+        "company": {"$ref": "#/definitions/CompanyAddress"},
+        "roles": {"type": "array", "items": {"$ref": "#/definitions/RoleSummary"}},
+        "workspace": {"$ref": "#/definitions/WorkspaceRef"},
+        "version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["company", "roles", "workspace", "version"]
+    },
+    "ReadOrganizationParams": {"type": "object", "additionalProperties": false, "properties": {}},
+    "OrganizationSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "companies": {"type": "array", "items": {"$ref": "#/definitions/CreatedOrganization"}}
+      },
+      "required": ["companies"]
+    },
+    "MessageCauseKind": {
+      "description": "Meaning of causeId: a replied-to message, a related assignment, the original source being corrected, or an action referenced by approval mail.",
+      "type": "string",
+      "enum": ["message", "assignment", "correction", "action"]
+    },
+    "SendMessageParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "businessId": {"type": "string", "minLength": 1},
+        "messageId": {"type": "string", "minLength": 1},
+        "conversationId": {"type": "string", "minLength": 1},
+        "body": {"type": "string"},
+        "workspace": {"$ref": "#/definitions/WorkspaceRef"},
+        "recipients": {
+          "type": "array",
+          "description": "Recipient roles. An empty list sends only to the company owner in this conversation.",
+          "uniqueItems": true,
+          "items": {"$ref": "#/definitions/RoleAddress"}
+        },
+        "mentions": {"type": "array", "items": {"$ref": "#/definitions/RoleAddress"}},
+        "causeKind": {"$ref": "#/definitions/MessageCauseKind"},
+        "causeId": {"type": "string", "minLength": 1}
+      },
+      "dependencies": {"causeKind": ["causeId"]},
+      "required": ["messageId", "conversationId", "body", "recipients"],
+      "allOf": [
+        {"$ref": "#/definitions/OptionalScopeOwnership"},
+        {"if": {"not": {"required": ["scope"]}}, "then": {"required": ["workspace"]}}
+      ]
+    },
+    "Message": {
+      "description": "Sender comes from the authenticated connection. Recipients and membership version are fixed on commit.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recordId": {"type": "string", "minLength": 1, "description": "This letter’s original record once collected."},
+        "scope": {"$ref": "#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "businessId": {"type": "string", "minLength": 1},
+        "messageId": {"type": "string", "minLength": 1},
+        "conversationId": {"type": "string", "minLength": 1},
+        "body": {"type": "string"},
+        "workspace": {"$ref": "#/definitions/WorkspaceRef"},
+        "recipients": {
+          "type": "array",
+          "description": "An empty list records a message for the company owner with no per-role delivery.",
+          "uniqueItems": true,
+          "items": {"$ref": "#/definitions/RoleAddress"}
+        },
+        "mentions": {"type": "array", "items": {"$ref": "#/definitions/RoleAddress"}},
+        "causeKind": {"$ref": "#/definitions/MessageCauseKind"},
+        "causeId": {"type": "string", "minLength": 1},
+        "sender": {"$ref": "#/definitions/MessageAuthor"},
+        "memberVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "commandId": {"type": "string", "minLength": 1},
+        "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "dependencies": {"causeKind": ["causeId"]},
+      "required": [
+        "messageId",
+        "conversationId",
+        "body",
+        "recipients",
+        "sender",
+        "memberVersion",
+        "commandId",
+        "commitSequence"
+      ],
+      "allOf": [
+        {"$ref": "#/definitions/OptionalScopeOwnership"},
+        {"if": {"not": {"required": ["scope"]}}, "then": {"required": ["workspace"]}}
+      ]
+    },
+    "RecipientReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "messageId": {"type": "string", "minLength": 1},
+        "recipient": {"$ref": "#/definitions/RoleAddress"},
+        "memberVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "status": {"type": "string", "enum": ["pending", "received", "consumed"]},
+        "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["messageId", "recipient", "memberVersion", "status", "commitSequence"]
+    },
+    "SentMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "messageId": {"type": "string", "minLength": 1},
+        "deliveries": {"type": "array", "items": {"$ref": "#/definitions/RecipientReceipt"}}
+      },
+      "required": ["messageId", "deliveries"]
+    },
+    "ReadConversationParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "conversationId": {"type": "string", "minLength": 1},
+        "cursor": {"type": "string", "minLength": 1}
+      }
+    },
+    "SubscribeConversationParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "conversationId": {"type": "string", "minLength": 1},
+        "afterSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["afterSequence"]
+    },
+    "SnapshotPosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshotId": {"type": "string", "minLength": 1},
+        "target": {"$ref": "#/definitions/TargetAddress"},
+        "filter": {"type": "object", "additionalProperties": true},
+        "watermark": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "connectionGeneration": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "complete": {"type": "boolean"},
+        "nextCursor": {"type": "string", "minLength": 1}
+      },
+      "required": ["snapshotId", "target", "filter", "watermark", "connectionGeneration", "complete"]
+    },
+    "ConversationSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "itemIds": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "uniqueItems": true
+        },
+        "blindReplies": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/BlindReplyView"}
+        },
+        "position": {"$ref": "#/definitions/SnapshotPosition"},
+        "messages": {"type": "array", "items": {"$ref": "#/definitions/Message"}},
+        "deliveries": {"type": "array", "items": {"$ref": "#/definitions/RecipientReceipt"}}
+      },
+      "required": ["position", "messages", "deliveries"]
+    },
+    "ConversationUpdate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "itemIds": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "uniqueItems": true
+        },
+        "blindReplies": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/BlindReplyView"}
+        },
+        "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "messages": {"type": "array", "items": {"$ref": "#/definitions/Message"}},
+        "deliveries": {"type": "array", "items": {"$ref": "#/definitions/RecipientReceipt"}}
+      },
+      "required": ["commitSequence", "messages", "deliveries"]
+    },
+    "QueryActivityParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"roleId": {"type": "string", "minLength": 1}, "cursor": {"type": "string", "minLength": 1}}
+    },
+    "SubscribeActivityParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "roleId": {"type": "string", "minLength": 1},
+        "afterSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["afterSequence"]
+    },
+    "ActivityEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "causeKind": {"$ref": "#/definitions/MessageCauseKind"},
+        "recordId": {"type": "string", "minLength": 1},
+        "eventId": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "minLength": 1},
+        "target": {"$ref": "#/definitions/TargetAddress"},
+        "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "commandId": {"type": "string", "minLength": 1},
+        "causeId": {"type": "string", "minLength": 1},
+        "data": {"type": "object", "additionalProperties": true}
+      },
+      "required": ["eventId", "kind", "target", "commitSequence", "commandId", "data"]
+    },
+    "ActivitySnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "position": {"$ref": "#/definitions/SnapshotPosition"},
+        "events": {"type": "array", "items": {"$ref": "#/definitions/ActivityEvent"}}
+      },
+      "required": ["position", "events"]
+    },
+    "RuntimeStatusParams": {"type": "object", "additionalProperties": false, "properties": {}},
+    "CompanyRuntimeStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "company": {"$ref": "#/definitions/CompanyAddress"},
+        "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["company", "commitSequence"]
+    },
+    "RuntimeStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "instance": {"$ref": "#/definitions/InstanceAddress"},
+        "engineLaunchId": {"type": "string", "minLength": 1},
+        "buildId": {"type": "string", "minLength": 1},
+        "companies": {"type": "array", "items": {"$ref": "#/definitions/CompanyRuntimeStatus"}}
+      },
+      "required": ["instance", "engineLaunchId", "buildId", "companies"]
+    },
+    "ReceiptRef": {
+      "description": "The original command receipt on this company writer.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commandId": {"type": "string", "minLength": 1},
+        "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["commandId", "commitSequence"]
+    },
+    "RecordSourceRef": {
+      "description": "Use holder and sourceId before the original collector has assigned a recordId.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "holder": {"$ref": "#/definitions/InstanceAddress"},
+        "sourceId": {"type": "string", "minLength": 1},
+        "recordId": {"type": "string", "minLength": 1}
+      },
+      "required": ["holder", "sourceId"]
+    },
+    "BlindReplyView": {
+      "description": "Before reveal, the private reply is readable by its author, the designated collector, and the owner authenticated over a trusted connection. Never an ordinary Message or activity event.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "conversationId": {"type": "string", "minLength": 1},
+        "replyId": {"type": "string", "minLength": 1},
+        "memberVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "author": {"$ref": "#/definitions/MessageAuthor"},
+        "collector": {"$ref": "#/definitions/MessageAuthor"},
+        "body": {"type": "string"},
+        "sourceRefs": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/RecordSourceRef"}
+        },
+        "receipt": {"$ref": "#/definitions/ReceiptRef"}
+      },
+      "required": ["conversationId", "replyId", "memberVersion", "author", "collector", "body", "sourceRefs", "receipt"]
+    }
+  }
+}

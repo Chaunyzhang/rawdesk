@@ -1,0 +1,253 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "original.json",
+  "title": "RawDesk committed originals and explicit record relationships",
+  "x-error": {"$ref": "base.json#/definitions/CommandError"},
+  "allOf": [
+    {"$ref": "base.json#/definitions/CommandEnvelope"},
+    {
+      "oneOf": [
+        {
+          "description": "Read a role or temporary worker’s round activity. Read the latest 20 by default and pass position.nextCursor as cursor for older history. Poll with the last watermark to receive complete replacement snapshots of changed rounds. MCP defaults to maxBytes=16000. Use sourceId to read one original. For oversized originals, concatenate sourceChunk.text in order and parse the JSON to recover the original item or progress reading. Pass nextPart as part to continue after the last listed entry. Poll from the first page’s watermark for changes made during pagination. For progress chunks reuse position.filter.atSourceSequence on subsequent parts to keep the same reading. Restart the list if its entry leaves the window, or restart the source if its reading changes (WRITE_CONFLICT). Use item.recordId for memory.graph and item.sourceId as conversation.send’s correction causeId.",
+          "properties": {
+            "method": {"const": "conversation.readRounds"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/ReadRoundsParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "conversations",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/RoundActivitySnapshot"}
+        },
+        {
+          "description": "Read original text and authorized relationships. Use a recordId from a work view, a local message or source ID, or an explicit holder and source ID.",
+          "properties": {
+            "method": {"const": "memory.graph"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/GraphParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "memory",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/GraphResult"}
+        }
+      ]
+    }
+  ],
+  "definitions": {
+    "ReadRoundsParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "maxBytes": {"type": "integer", "minimum": 2048, "maximum": 9007199254740991},
+        "sourceId": {"type": "string", "minLength": 1},
+        "atSourceSequence": {"type": "integer", "minimum": 0, "description": "This progress reading’s sourceSequence, returned in position.filter.atSourceSequence."},
+        "atWatermark": {"type": "integer", "minimum": 0},
+        "part": {"type": "integer", "minimum": 0},
+        "attemptId": {"type": "string", "minLength": 1},
+        "cursor": {"type": "string", "minLength": 1, "description": "Previous page position.nextCursor. History pages contain up to 20 rounds."},
+        "afterSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      }
+    },
+    "RoundActivityItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "sourceId": {"type": "string"},
+        "relatedSourceIds": {"type": "array", "items": {"type": "string"}},
+        "recordId": {"type": "string"},
+        "holder": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "activity": {"$ref": "round.json#/definitions/ActivityDetail"},
+        "body": {"type": "string"},
+        "commitSequence": {"type": "integer", "minimum": 0}
+      },
+      "required": ["round", "sourceId", "recordId", "holder", "activity", "body", "commitSequence"]
+    },
+    "RoundActivityView": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "state": {"$ref": "round.json#/definitions/RoundAttempt/properties/state"},
+        "terminalSourceId": {"type": "string"},
+        "items": {"type": "array", "items": {"$ref": "#/definitions/RoundActivityItem"}},
+        "latestProgress": {"description": "Latest progress for tools whose final result has not arrived (a background launch's placeholder result does not count) and tasks without a completion notification. Omitted when no such progress is available.", "type": "array", "items": {"$ref": "round.json#/definitions/ToolProgressReading"}},
+        "unavailable": {"type": "array", "items": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "field": {"type": "string"},
+            "toolCallId": {"type": "string"},
+            "reason": {"type": "string", "enum": ["厂商未提供"]}
+          },
+          "required": ["field", "reason"]
+        }}
+      },
+      "required": ["round", "state", "items", "unavailable"]
+    },
+    "RoundActivitySnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rounds": {"type": "array", "items": {"$ref": "#/definitions/RoundActivityView"}},
+        "sourceChunk": {
+          "description": "UTF-8 slice of the serialized item or progress reading for the requested source. offsetBytes and totalBytes refer to that JSON. bodyBytes and vendorResultBytes refer to the original unescaped fields.",
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "sourceId": {"type": "string"}, "text": {"type": "string"},
+            "offsetBytes": {"type": "integer"}, "totalBytes": {"type": "integer"},
+            "bodyBytes": {"type": "integer"}, "vendorResultBytes": {"type": "integer"}
+          },
+          "required": ["sourceId", "text", "offsetBytes", "totalBytes", "bodyBytes"]
+        },
+        "nextPart": {"type": "integer", "minimum": 1},
+        "position": {"$ref": "base.json#/definitions/SnapshotPosition"}
+      },
+      "required": ["rounds", "position"]
+    },
+    "OriginalRecord": {
+      "description": "A holder assigns one record ID per source object, independent of text. Preserve the verbatim final body and the context known at commit, including messages written before a round.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "recordId": {"type": "string", "minLength": 1},
+        "holder": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "sourceId": {"$ref": "round.json#/definitions/OriginalSource/properties/sourceId"},
+        "kind": {
+          "type": "string",
+          "enum": [
+            "message",
+            "reply",
+            "assignment",
+            "delivery",
+            "action",
+            "result",
+            "correction",
+            "approval",
+            "rejection"
+          ]
+        },
+        "businessId": {"type": "string", "minLength": 1},
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "author": {"$ref": "base.json#/definitions/MessageAuthor"},
+        "commandId": {"$ref": "round.json#/definitions/OriginalSource/properties/commandId"},
+        "occurredAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "body": {"type": "string"},
+        "conversationId": {"type": "string", "minLength": 1},
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "settingsVersion": {"$ref": "round.json#/definitions/OriginalSource/properties/settingsVersion"},
+        "originalRef": {"$ref": "round.json#/definitions/OriginalSource/properties/originalRef"},
+        "causeId": {"$ref": "round.json#/definitions/OriginalSource/properties/causeId"}
+      },
+      "required": [
+        "recordId",
+        "holder",
+        "sourceId",
+        "kind",
+        "role",
+        "author",
+        "commandId",
+        "occurredAtMs",
+        "body"
+      ],
+      "allOf": [
+        {"$ref": "base.json#/definitions/ScopeOwnership"},
+        {
+          "if": {"properties": {"kind": {"const": "action"}}, "required": ["kind"]},
+          "then": {"required": ["round", "settingsVersion", "causeId", "originalRef"]}
+        }
+      ]
+    },
+    "RelationKind": {
+      "type": "string",
+      "enum": ["reply", "dispatchDelivery", "approvalAction", "corrects", "supplements"]
+    },
+    "OriginalRelation": {
+      "description": "Directed from the reply, delivery, approval or correction to the original record. Both IDs name records in this company.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "edgeId": {"type": "string", "minLength": 1},
+        "kind": {"$ref": "#/definitions/RelationKind"},
+        "fromRecordId": {"type": "string", "minLength": 1},
+        "toRecordId": {"type": "string", "minLength": 1}
+      },
+      "required": ["edgeId", "kind", "fromRecordId", "toRecordId"]
+    },
+    "CollectionPosition": {
+      "description": "Durable contiguous sequence for final-source collection. A failed source can be located without rolling back its original transaction.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "throughSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "gapSequence": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "gapSourceId": {"type": "string", "minLength": 1}
+      },
+      "required": ["throughSequence"]
+    },
+    "GraphParams": {
+      "description": "Identify the start by record ID or by its source on the holder. The receiver authorizes the start, each explicit edge and each returned endpoint.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recordId": {"type": "string", "minLength": 1},
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "holder": {"$ref": "base.json#/definitions/InstanceAddress"},
+            "sourceId": {"$ref": "#/definitions/OriginalRecord/properties/sourceId"}
+          },
+          "required": ["holder", "sourceId"]
+        },
+        "direction": {"type": "string", "enum": ["incoming", "outgoing", "both"]},
+        "relations": {"type": "array", "items": {"$ref": "#/definitions/RelationKind"}},
+        "cursor": {"type": "string", "minLength": 1}
+      },
+      "oneOf": [{"required": ["recordId"]}, {"required": ["source"]}]
+    },
+    "GraphResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "retrievalType": {"type": "string", "enum": ["graph"]},
+        "status": {"type": "string", "enum": ["ok", "empty", "error"]},
+        "items": {"type": "array", "items": {"$ref": "#/definitions/OriginalRecord"}},
+        "edges": {"type": "array", "items": {"$ref": "#/definitions/OriginalRelation"}},
+        "position": {"$ref": "base.json#/definitions/SnapshotPosition"},
+        "error": {"$ref": "base.json#/definitions/CommandError"}
+      },
+      "required": ["retrievalType", "status", "items", "edges", "position"],
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"const": "error"}}, "required": ["status"]},
+          "then": {"required": ["error"]}
+        },
+        {
+          "if": {"properties": {"status": {"enum": ["empty", "error"]}}},
+          "then": {"properties": {"items": {"maxItems": 0}, "edges": {"maxItems": 0}}}
+        }
+      ]
+    },
+    "MailContext": {
+      "description": "execution.mailContext is keyed by messageId. Capture the first authoritative commit time, source role and ownership. Include the original round, effective settings and replied-to source only when evidenced. Existing business-only rows use businessId.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "businessId": {"type": "string", "minLength": 1},
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "occurredAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "settingsVersion": {"$ref": "round.json#/definitions/OriginalSource/properties/settingsVersion"},
+        "replyTo": {"$ref": "base.json#/definitions/RecordSourceRef"}
+      },
+      "required": ["role", "occurredAtMs"],
+      "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "start": {
+    "sessionUpdate": "tool_call",
+    "status": "in_progress",
+    "name": "read_file",
+    "kind": "read",
+    "toolCallId": "skill-read",
+    "rawInput": {
+      "Path": "/work/skills/v2/SKILL.md"
+    }
+  },
+  "completed": {
+    "sessionUpdate": "tool_call_update",
+    "status": "completed",
+    "toolCallId": "skill-read",
+    "name": "read_file",
+    "rawInput": {
+      "Path": "/work/skills/v2/SKILL.md"
+    },
+    "rawOutput": "Showing lines 1-1 of 1\n1: The verification marker is RD-SKILL-FIXTURE\n(no newline at end of file)"
+  }
+}

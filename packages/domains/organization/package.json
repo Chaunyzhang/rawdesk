@@ -1,0 +1,27 @@
+{
+  "name": "@rawdesk/organization",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./preset": {
+      "types": "./target/src/preset.d.ts",
+      "default": "./target/src/preset.js"
+    },
+    "./workers": {
+      "types": "./target/src/workers.d.ts",
+      "default": "./target/src/workers.js"
+    },
+    "./relations": {
+      "types": "./target/src/relations.d.ts",
+      "default": "./target/src/relations.js"
+    },
+    "./settings": {
+      "types": "./target/src/settings.d.ts",
+      "default": "./target/src/settings.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

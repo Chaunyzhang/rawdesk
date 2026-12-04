@@ -1,0 +1,55 @@
+{
+  "name": "@rawdesk/occupancy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./attempt": {
+      "types": "./target/src/attempt.d.ts",
+      "default": "./target/src/attempt.js"
+    },
+    "./close-worker": {
+      "types": "./target/src/close-worker.d.ts",
+      "default": "./target/src/close-worker.js"
+    },
+    "./interrupt": {
+      "types": "./target/src/interrupt.d.ts",
+      "default": "./target/src/interrupt.js"
+    },
+    "./applied-settings": {
+      "types": "./target/src/applied-settings.d.ts",
+      "default": "./target/src/applied-settings.js"
+    },
+    "./accounts": {
+      "types": "./target/src/accounts.d.ts",
+      "default": "./target/src/accounts.js"
+    },
+    "./account-status": {
+      "types": "./target/src/account-status.d.ts",
+      "default": "./target/src/account-status.js"
+    },
+    "./handoff-input": {
+      "types": "./target/src/handoff-input.d.ts",
+      "default": "./target/src/handoff-input.js"
+    },
+    "./handoff": {
+      "types": "./target/src/handoff.d.ts",
+      "default": "./target/src/handoff.js"
+    },
+    "./subagents": {
+      "types": "./target/src/subagents.d.ts",
+      "default": "./target/src/subagents.js"
+    },
+    "./live-resources": {
+      "types": "./target/src/live-resources.d.ts",
+      "default": "./target/src/live-resources.js"
+    },
+    "./session-handoff": {
+      "types": "./target/src/session-handoff.d.ts",
+      "default": "./target/src/session-handoff.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

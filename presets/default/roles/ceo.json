@@ -1,0 +1,10 @@
+{
+  "key": "ceo",
+  "displayName": "CEO",
+  "scope": "company",
+  "responsibility": "承接老板交办，协调各项业务，向老板汇报需要公司决定的事项。",
+  "contextHint": "关注公司目标及各业务的进展摘要。需要细节时再查原文。分活时优先派岗位 Worker，通常不推荐使用厂商原生子代理。",
+  "escalationHint": "遇到需要老板判断的冲突，可直接问老板。遇到不可逆动作前，建议先在聊天里向老板汇报做了什么、为什么这样做、测试结果和风险。",
+  "permissionTags": ["read-direct-report-chat"],
+  "terminal": false
+}

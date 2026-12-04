@@ -1,0 +1,853 @@
+/// Generated from packages/contracts/schema/base.json by scripts/gen-contracts.mjs. Do not edit.
+
+use serde::{Serialize, Deserialize};
+use std::collections::HashMap;
+
+pub type ScopeOwnership = HashMap<String, Option<serde_json::Value>>;
+pub type OptionalScopeOwnership = Option<serde_json::Value>;
+
+/// A workspace is selected separately. Company work omits businessId, business work
+/// identifies both owners.
+///
+/// Existing business records may omit scope and companyId together. An explicit scope always
+/// identifies its company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionScope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    pub company_id: String,
+
+    pub scope: ScopeKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Business,
+
+    Company,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceAddress {
+    pub device_id: String,
+}
+
+/// The receiving connection supplies the authenticated caller independently of this request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandEnvelope {
+    pub command_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<i64>,
+
+    pub method: String,
+
+    pub params: HashMap<String, Option<serde_json::Value>>,
+
+    pub protocol_major: i64,
+
+    pub target: TargetAddress,
+}
+
+/// Each operation specifies the address at which its owner accepts the request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetAddress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<String>,
+}
+
+/// The sequence identifies the durable company commit. Result is the registered operation’s
+/// response data.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommittedReceipt {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_id: Option<String>,
+
+    pub command_id: String,
+
+    pub commit_sequence: i64,
+
+    pub result: HashMap<String, Option<serde_json::Value>>,
+
+    pub status: CommittedReceiptStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommittedReceiptStatus {
+    Applied,
+
+    Received,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedReceipt {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_id: Option<String>,
+
+    pub command_id: String,
+
+    pub error: CommandError,
+
+    pub status: FailedReceiptStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandError {
+    pub code: ErrorCode,
+
+    pub correlation_id: String,
+
+    pub location: String,
+
+    pub retry: Retry,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    #[serde(rename = "ACCESS_DENIED")]
+    AccessDenied,
+
+    #[serde(rename = "ACCOUNT_LOGIN_REQUIRED")]
+    AccountLoginRequired,
+
+    #[serde(rename = "EFFECT_UNKNOWN")]
+    EffectUnknown,
+
+    #[serde(rename = "EXTERNAL_UNAVAILABLE")]
+    ExternalUnavailable,
+
+    #[serde(rename = "HOST_OFFLINE")]
+    HostOffline,
+
+    #[serde(rename = "INSTANCE_MISMATCH")]
+    InstanceMismatch,
+
+    #[serde(rename = "INVALID_ARGUMENT")]
+    InvalidArgument,
+
+    #[serde(rename = "NOT_FOUND")]
+    NotFound,
+
+    #[serde(rename = "PROTOCOL_UNSUPPORTED")]
+    ProtocolUnsupported,
+
+    #[serde(rename = "WRITE_CONFLICT")]
+    WriteConflict,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Retry {
+    #[serde(rename = "correctInput")]
+    CorrectInput,
+
+    #[serde(rename = "loginAgain")]
+    LoginAgain,
+
+    #[serde(rename = "reconcileFirst")]
+    ReconcileFirst,
+
+    #[serde(rename = "none")]
+    RetryNone,
+
+    #[serde(rename = "sameCommand")]
+    SameCommand,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FailedReceiptStatus {
+    Failed,
+
+    #[serde(rename = "needsReconciliation")]
+    NeedsReconciliation,
+}
+
+/// The sequence identifies the durable company commit. Result is the registered operation’s
+/// response data.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_id: Option<String>,
+
+    pub command_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_sequence: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<HashMap<String, Option<serde_json::Value>>>,
+
+    pub status: ReceiptStatus,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<CommandError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReceiptStatus {
+    Applied,
+
+    Failed,
+
+    #[serde(rename = "needsReconciliation")]
+    NeedsReconciliation,
+
+    Received,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateOrganizationParams {
+    pub preset_id: String,
+
+    pub workspace: WorkspaceRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRef {
+    pub owner_device_id: String,
+
+    /// POSIX path under the registered root. Use . for the root itself.
+    pub relative_path: String,
+
+    pub root_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadOrganizationParams {
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationSnapshot {
+    pub companies: Vec<CreatedOrganization>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatedOrganization {
+    pub company: CompanyAddress,
+
+    pub roles: Vec<RoleSummary>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub structure: Option<OrganizationStructure>,
+
+    pub version: i64,
+
+    pub workspace: WorkspaceRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanyAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleSummary {
+    pub address: RoleAddress,
+
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub role_id: String,
+}
+
+/// The current objects of the company next to the Stage-1 role list and preferred workspace.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationStructure {
+    pub objects: Vec<OrganizationObject>,
+}
+
+/// Each object has one revision sequence. A relationship or settings change increments
+/// version by one. settingsVersion is the object revision at which its settings last changed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganizationObject {
+    pub archived: bool,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings: Option<RoleSettings>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings_version: Option<i64>,
+
+    pub subject: OrganizationSubject,
+
+    pub values: OrganizationChanges,
+
+    pub version: i64,
+}
+
+/// Desired settings. The occupancy records their observed application independently.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_rules: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub configurations: Option<Vec<NamedConfiguration>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_configuration: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<SkillRef>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub soul: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedConfiguration {
+    pub harness: String,
+
+    pub model: String,
+
+    pub name: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_description: Option<String>,
+}
+
+/// An exact installed content version, independent of the current package pointer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillRef {
+    pub package_id: String,
+
+    pub version: String,
+}
+
+/// Stable object inside the addressed company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationSubject {
+    pub id: String,
+
+    pub kind: SubjectKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubjectKind {
+    Company,
+
+    Node,
+
+    Role,
+}
+
+/// Editable fields. A supplied roots or relations collection replaces the collection for
+/// this object.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganizationChanges {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_root: Option<DefaultRootClass>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_scope: Option<ExecutionScopeClass>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub office: Option<DefaultRootClass>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_tags: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relations: Option<Vec<OrganizationRelation>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub responsibility: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roots: Option<WorkspaceRoots>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DefaultRootClass {
+    pub owner_device_id: String,
+
+    /// POSIX path under the registered root. Use . for the root itself.
+    pub relative_path: String,
+
+    pub root_id: String,
+}
+
+/// A workspace is selected separately. Company work omits businessId, business work
+/// identifies both owners.
+///
+/// Existing business records may omit scope and companyId together. An explicit scope always
+/// identifies its company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionScopeClass {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    pub company_id: String,
+
+    pub scope: ScopeKind,
+}
+
+/// A named, directed edge. Responsibility belongs to this relationship.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrganizationRelation {
+    pub from: OrganizationSubject,
+
+    pub kind: String,
+
+    pub relation_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub responsibility: Option<String>,
+
+    pub to: OrganizationSubject,
+}
+
+/// The organization transaction keeps the legacy business.workspace equal to preferredRoot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRoots {
+    pub preferred_root: DefaultRootClass,
+
+    pub roots: Vec<WorkspaceRoot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceRoot {
+    pub kind: RootKind,
+
+    pub workspace: DefaultRootClass,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RootKind {
+    Folder,
+
+    Repository,
+}
+
+/// Some Stage-1 messages and original source references had no ownership fields at all.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendMessageParams {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_kind: Option<MessageCauseKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub conversation_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mentions: Option<Vec<RoleAddress>>,
+
+    pub message_id: String,
+
+    /// Recipient roles. An empty list sends only to the company owner in this conversation.
+    pub recipients: Vec<RoleAddress>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+}
+
+/// Meaning of causeId: a replied-to message, a related assignment, the original source being
+/// corrected, or an action referenced by approval mail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageCauseKind {
+    Action,
+
+    Assignment,
+
+    Correction,
+
+    Message,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SentMessage {
+    pub deliveries: Vec<RecipientReceipt>,
+
+    pub message_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipientReceipt {
+    pub commit_sequence: i64,
+
+    pub member_version: i64,
+
+    pub message_id: String,
+
+    pub recipient: RoleAddress,
+
+    pub status: RecipientReceiptStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecipientReceiptStatus {
+    Consumed,
+
+    Pending,
+
+    Received,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadConversationParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscribeConversationParams {
+    pub after_sequence: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blind_replies: Option<Vec<BlindReplyView>>,
+
+    pub deliveries: Vec<RecipientReceipt>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_ids: Option<Vec<String>>,
+
+    pub messages: Vec<Message>,
+
+    pub position: SnapshotPosition,
+}
+
+/// Before reveal, the private reply is readable by its author, the designated collector, and
+/// the owner authenticated over a trusted connection. Never an ordinary Message or activity
+/// event.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlindReplyView {
+    pub author: MessageAuthor,
+
+    pub body: String,
+
+    pub collector: MessageAuthor,
+
+    pub conversation_id: String,
+
+    pub member_version: i64,
+
+    pub receipt: ReceiptRef,
+
+    pub reply_id: String,
+
+    pub source_refs: Vec<RecordSourceRef>,
+}
+
+/// The owner, role or system that sent the message. For a role, subjectId is its stable
+/// roleId.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAuthor {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub kind: Kind,
+
+    pub subject_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Owner,
+
+    Role,
+
+    System,
+}
+
+/// The original command receipt on this company writer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptRef {
+    pub command_id: String,
+
+    pub commit_sequence: i64,
+}
+
+/// Use holder and sourceId before the original collector has assigned a recordId.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordSourceRef {
+    pub holder: InstanceAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+
+    pub source_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+/// Sender comes from the authenticated connection. Recipients and membership version are
+/// fixed on commit.
+///
+/// Some Stage-1 messages and original source references had no ownership fields at all.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_kind: Option<MessageCauseKind>,
+
+    pub command_id: String,
+
+    pub commit_sequence: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub conversation_id: String,
+
+    pub member_version: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mentions: Option<Vec<RoleAddress>>,
+
+    pub message_id: String,
+
+    /// An empty list records a message for the company owner with no per-role delivery.
+    pub recipients: Vec<RoleAddress>,
+
+    /// This letter’s original record once collected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    pub sender: MessageAuthor,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotPosition {
+    pub complete: bool,
+
+    pub connection_generation: i64,
+
+    pub filter: HashMap<String, Option<serde_json::Value>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+
+    pub snapshot_id: String,
+
+    pub target: TargetAddress,
+
+    pub watermark: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationUpdate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blind_replies: Option<Vec<BlindReplyView>>,
+
+    pub commit_sequence: i64,
+
+    pub deliveries: Vec<RecipientReceipt>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_ids: Option<Vec<String>>,
+
+    pub messages: Vec<Message>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryActivityParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscribeActivityParams {
+    pub after_sequence: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivitySnapshot {
+    pub events: Vec<ActivityEvent>,
+
+    pub position: SnapshotPosition,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityEvent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_kind: Option<MessageCauseKind>,
+
+    pub command_id: String,
+
+    pub commit_sequence: i64,
+
+    pub data: HashMap<String, Option<serde_json::Value>>,
+
+    pub event_id: String,
+
+    pub kind: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_id: Option<String>,
+
+    pub target: TargetAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeStatusParams {
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeStatus {
+    pub build_id: String,
+
+    pub companies: Vec<CompanyRuntimeStatus>,
+
+    pub engine_launch_id: String,
+
+    pub instance: InstanceAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanyRuntimeStatus {
+    pub commit_sequence: i64,
+
+    pub company: CompanyAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum OrganizationCreateTarget {
+    CompanyAddress(CompanyAddress),
+    InstanceAddress(InstanceAddress),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum OrganizationCreateParams {
+    CreateOrganizationParams(CreateOrganizationParams),
+    CreateMemberParams(super::organization::CreateMemberParams),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum OrganizationCreateResult {
+    CreatedOrganization(CreatedOrganization),
+    CreatedMember(super::organization::CreatedMember),
+}

@@ -1,0 +1,27 @@
+{
+  "name": "@rawdesk/budget",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./reserve": {
+      "types": "./target/src/reserve.d.ts",
+      "default": "./target/src/reserve.js"
+    },
+    "./settle": {
+      "types": "./target/src/settle.d.ts",
+      "default": "./target/src/settle.js"
+    },
+    "./limits": {
+      "types": "./target/src/limits.d.ts",
+      "default": "./target/src/limits.js"
+    },
+    "./prices": {
+      "types": "./target/src/prices.d.ts",
+      "default": "./target/src/prices.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

@@ -1,0 +1,678 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "driver.json",
+  "title": "RawDesk trusted driver-host protocol",
+  "oneOf": [
+    {"$ref": "#/definitions/DriverHandshake"},
+    {"$ref": "#/definitions/DriverCheckpoint"},
+    {"$ref": "#/definitions/OpenRound"},
+    {"$ref": "#/definitions/OpenRoundV2"},
+    {"$ref": "#/definitions/RoundOpenedV2"},
+    {"$ref": "#/definitions/SubagentReport"},
+    {"$ref": "#/definitions/AccountReport"},
+    {"$ref": "#/definitions/UsageReport"},
+    {"$ref": "#/definitions/RoundOpened"},
+    {"$ref": "#/definitions/OpenRoundRejected"},
+    {"$ref": "#/definitions/VendorAccepted"},
+    {"$ref": "#/definitions/InputConsumed"},
+    {"$ref": "#/definitions/ApprovalPending"},
+    {"$ref": "#/definitions/ApprovalAnswer"},
+    {"$ref": "#/definitions/CancelReady"},
+    {"$ref": "#/definitions/InterruptRound"},
+    {"$ref": "#/definitions/VendorReply"},
+    {"$ref": "#/definitions/ControlResponse"},
+    {"$ref": "#/definitions/ToolResult"},
+    {"$ref": "#/definitions/RoundActivity"},
+    {"$ref": "#/definitions/ToolProgress"},
+    {"$ref": "#/definitions/DriverHandshakeAck"},
+    {"$ref": "#/definitions/CommandCapabilities"},
+    {"$ref": "#/definitions/FormPending"},
+    {"$ref": "#/definitions/DriverUsage"},
+    {"$ref": "#/definitions/RoundTerminal"},
+    {"$ref": "#/definitions/ReportAck"}
+  ],
+  "definitions": {
+    "RoundInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "messageId": {"type": "string", "minLength": 1},
+        "conversationId": {"type": "string", "minLength": 1},
+        "sender": {"$ref": "base.json#/definitions/MessageAuthor"},
+        "recipients": {"type": "array", "items": {"$ref": "base.json#/definitions/RoleAddress"}},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"},
+        "causeId": {"type": "string", "minLength": 1},
+        "body": {"type": "string"}
+      },
+      "dependencies": {"causeKind": ["causeId"]},
+      "required": ["messageId", "conversationId", "sender", "recipients", "workspace", "body"]
+    },
+    "ResolvedWorkspace": {
+      "description": "The workspace holder returns volume and file identifiers as lossless strings after resolving the reference locally.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "volumeId": {"type": "string", "minLength": 1},
+        "fileId": {"type": "string", "minLength": 1}
+      },
+      "required": ["workspace", "volumeId", "fileId"]
+    },
+    "VendorRoundRef": {
+      "description": "The vendor connection has its own lifetime across engine re-handshakes. Keep the original vendor round ID when observed.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "round": {"$ref": "round.json#/definitions/RoundRef"},
+        "vendorSessionId": {"type": "string", "minLength": 1},
+        "vendorConnectionGeneration": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "vendorRoundId": {"type": "string", "minLength": 1}
+      },
+      "required": ["round", "vendorSessionId", "vendorConnectionGeneration"]
+    },
+    "PendingVendorRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vendorRequestId": {"type": "string", "minLength": 1},
+        "toolCallId": {"type": "string", "minLength": 1},
+        "parameterDigest": {"type": "string", "minLength": 1}
+      },
+      "required": ["vendorRequestId"]
+    },
+    "LiveRound": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "consumptionId": {"type": "string", "minLength": 1},
+        "pendingRequests": {"type": "array", "items": {"$ref": "#/definitions/PendingVendorRequest"}}
+      },
+      "required": ["target", "consumptionId", "pendingRequests"]
+    },
+    "DriverHandshake": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.handshake"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "challenge": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "header", "tree", "challenge"]
+    },
+    "DriverCheckpoint": {
+      "description": "After re-handshake, report the persisted protocol position and any live callbacks under their original IDs.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.checkpoint"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "challenge": {"type": "string", "minLength": 1},
+        "driverLaunchId": {"type": "string", "minLength": 1},
+        "liveRound": {"$ref": "#/definitions/LiveRound"},
+        "positions": {"type": "array", "items": {"$ref": "tree.json#/definitions/StreamPosition"}}
+      },
+      "required": ["kind", "header", "tree", "challenge", "driverLaunchId", "positions"]
+    },
+    "OpenRound": {
+      "description": "Send once on the authenticated execution connection. Only the workspace holder resolves a local directory.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.openRound"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "permit": {"$ref": "round.json#/definitions/RoundPermit"},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "inputs": {"type": "array", "items": {"$ref": "#/definitions/RoundInput"}, "minItems": 1}
+      },
+      "required": ["kind", "header", "tree", "permit", "workspace", "inputs"]
+    },
+    "OpenRoundRejected": {
+      "description": "The driver-host verified that the original open input was never sent to the vendor. Echo the OpenRound header.requestId, permitId and attemptId so the engine can release that reservation.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.openRejected"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "permitId": {"type": "string", "minLength": 1},
+        "attemptId": {"type": "string", "minLength": 1},
+        "dispatch": {"type": "string", "enum": ["notSent"]},
+        "error": {"$ref": "base.json#/definitions/CommandError"}
+      },
+      "required": ["kind", "header", "permitId", "attemptId", "dispatch", "error"]
+    },
+    "RoundOpened": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.roundOpened"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "workspaceIdentity": {"$ref": "#/definitions/ResolvedWorkspace"},
+        "actualSettingsVersion": {"type": "string", "minLength": 1},
+        "actualDriverVersion": {"type": "string", "minLength": 1},
+        "actualModel": {"type": "string", "minLength": 1},
+        "actualAccountRef": {"type": "string", "minLength": 1},
+        "actualAccountConfigVersion": {"type": "string", "minLength": 1}
+      },
+      "required": [
+        "kind",
+        "header",
+        "tree",
+        "target",
+        "workspaceIdentity",
+        "actualSettingsVersion",
+        "actualDriverVersion",
+        "actualModel",
+        "actualAccountRef",
+        "actualAccountConfigVersion"
+      ]
+    },
+    "VendorAccepted": {
+      "description": "Acceptance acknowledges the input at the vendor.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.accepted"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "vendorRequestId": {"type": "string", "minLength": 1},
+        "messageIds": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
+        "evidenceRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "header", "target", "vendorRequestId", "messageIds", "evidenceRef"]
+    },
+    "InputConsumed": {
+      "description": "Only original-round consumption evidence advances the mailbox consumption cursor.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.consumed"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "vendorRequestId": {"type": "string", "minLength": 1},
+        "messageIds": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1},
+        "evidenceRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "header", "target", "vendorRequestId", "messageIds", "evidenceRef"]
+    },
+    "ApprovalPending": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.approvalPending"]},
+        "toolName": {"type": "string"},
+        "input": {"type": "object", "additionalProperties": true},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "vendorRequestId": {"type": "string", "minLength": 1},
+        "toolCallId": {"type": "string", "minLength": 1},
+        "parameterDigest": {"type": "string", "minLength": 1},
+        "sourceRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "header", "target", "vendorRequestId", "toolCallId", "parameterDigest", "sourceRef"]
+    },
+    "ApprovalAnswer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.approvalAnswer"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "vendorRequestId": {"type": "string", "minLength": 1},
+        "decisionId": {"type": "string", "minLength": 1},
+        "parameterDigest": {"type": "string", "minLength": 1},
+        "decision": {"type": "string", "enum": ["allow", "deny"]},
+        "reason": {"type": "string"}
+      },
+      "required": ["kind", "header", "target", "vendorRequestId", "decisionId", "parameterDigest", "decision"]
+    },
+    "CancelReady": {
+      "description": "The driver-host reports evidence that the vendor has registered this round's input and the original round can now be interrupted. Its outcome is reported separately by RoundTerminal.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.cancelReady"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "evidenceRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "header", "target", "evidenceRef"]
+    },
+    "InterruptRound": {
+      "description": "After CancelReady, the engine claims the interrupt for this vendor attempt and sends its original ID through the tree control connection.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.interrupt"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"}
+      },
+      "required": ["kind", "header", "target"]
+    },
+    "ControlResponse": {
+      "description": "A CLI stdout control response has a request ID but no round ID. The company writer resolves the original send on the authenticated tree.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.controlResponse"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "vendorSessionId": {"type": "string", "minLength": 1},
+        "vendorConnectionGeneration": {"type": "integer", "minimum": 1},
+        "vendorRequestId": {"type": "string", "minLength": 1},
+        "sourceSequence": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "subtype": {"type": "string", "enum": ["success", "error"]}
+      },
+      "required": ["kind", "header", "vendorSessionId", "vendorConnectionGeneration", "vendorRequestId", "sourceSequence", "subtype"]
+    },
+    "VendorReply": {
+      "description": "Vendor answer to the original pending request. It does not establish the terminal state of the round.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.vendorReply"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "vendorRequestId": {"type": "string", "minLength": 1},
+        "sourceRef": {"type": "string", "minLength": 1},
+        "outcome": {"type": "string", "enum": ["acknowledged", "rejected", "cancelled", "timedOut", "disconnected"]}
+      },
+      "required": ["kind", "header", "target", "vendorRequestId", "sourceRef", "outcome"]
+    },
+    "DriverHandshakeAck": {
+      "description": "The registered engine advertises the report kinds and field versions it accepts in the reply to the authenticated checkpoint.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.handshakeAck"]},
+        "reportVersions": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}}
+      },
+      "required": ["kind", "reportVersions"]
+    },
+    "ToolProgress": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.toolProgress"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "reading": {"$ref": "round.json#/definitions/ToolProgressReading"}
+      },
+      "required": ["kind", "header", "target", "reading"]
+    },
+    "RoundActivity": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.activity"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "sourceRef": {"type": "string", "minLength": 1},
+        "activity": {"$ref": "round.json#/definitions/ActivityDetail"},
+        "body": {"type": "string"}
+      },
+      "required": ["kind", "header", "target", "sourceRef", "activity", "body"]
+    },
+    "ToolResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.toolResult"]},
+        "activity": {"$ref": "round.json#/definitions/ActivityDetail"},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "toolCallId": {"type": "string", "minLength": 1},
+        "sourceRef": {"type": "string", "minLength": 1},
+        "body": {"type": "string"}
+      },
+      "required": ["kind", "header", "target", "toolCallId", "sourceRef", "body"]
+    },
+    "DriverUsage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.usage"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "reading": {"$ref": "round.json#/definitions/UsageReading"}
+      },
+      "required": ["kind", "header", "target", "reading"]
+    },
+    "TerminalFailure": {
+      "description": "Classified error on an observed failed round. Preserve the original vendor reason and its request ID when supplied. RoundTerminal.sourceRef identifies the evidence.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "code": {"type": "string", "enum": ["ACCOUNT_LOGIN_REQUIRED", "ACCOUNT_QUOTA_EXHAUSTED", "VENDOR_ERROR"]},
+        "vendorReason": {"type": "string", "minLength": 1},
+        "vendorRequestId": {"type": "string", "minLength": 1},
+        "evidenceLevel": {"type": "string", "enum": ["direct", "indirect"]}
+      },
+      "required": ["code", "vendorReason", "evidenceLevel"]
+    },
+    "State": {"description": "Preserve the public TS and Rust name State for RoundTerminal.state during generation.", "$ref": "#/definitions/RoundTerminal/properties/state"},
+    "RoundTerminal": {
+      "description": "Observed terminal on the original vendor round; final output and measured usage are independently optional.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.terminal"]},
+        "activityVersion": {"type": "integer", "minimum": 1},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "state": {"type": "string", "enum": ["completed", "interrupted", "failed"]},
+        "sourceRef": {"type": "string", "minLength": 1},
+        "error": {"$ref": "#/definitions/TerminalFailure"},
+        "finalText": {"type": "string"},
+        "reading": {"$ref": "round.json#/definitions/UsageReading"}
+      },
+      "required": ["kind", "header", "target", "state", "sourceRef"],
+      "if": {"properties": {"state": {"const": "failed"}}},
+      "then": {"required": ["error"]},
+      "else": {"not": {"required": ["error"]}}
+    },
+    "ReportAck": {
+      "description": "The engine sends this after durably committing the driver report. Echo the report's header.requestId on the return connection and give the company commit sequence for that report.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.reportAck"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "commitSequence": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["kind", "header", "commitSequence"]
+    },
+    "OccurrenceInput": {
+      "description": "The original occurrence in its execution scope. At least one of prompt and reason supplies this turn’s input.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["occurrence"]},
+        "occurrenceId": {"type": "string", "minLength": 1},
+        "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "prompt": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "occurrenceId", "scope"],
+      "anyOf": [{"required": ["prompt"]}, {"required": ["reason"]}]
+    },
+    "HarnessInput": {
+      "oneOf": [{"$ref": "#/definitions/RoundInput"}, {"$ref": "#/definitions/OccurrenceInput"}]
+    },
+    "OpenRoundV2": {
+      "description": "Negotiated open for a batch that can include an occurrence. A peer with no occurrence input support retains the occurrence for a later dispatch.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.openRoundV2"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "permit": {"$ref": "round.json#/definitions/RoundPermit"},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "parameterDigest": {"description": "Lowercase hexadecimal SHA-256 of the UTF-8 canonicalJson of {permit, tree, workspace, inputs}. Input order is significant. Both endpoints use openRoundDigest.", "type": "string", "minLength": 1},
+        "inputs": {"type": "array", "items": {"$ref": "#/definitions/HarnessInput"}, "minItems": 1}
+      },
+      "required": ["kind", "header", "tree", "permit", "workspace", "parameterDigest", "inputs"]
+    },
+    "HostSession": {
+      "description": "The hosting process launch and original vendor process instance are independent of the engine connection.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "driverLaunchId": {"type": "string", "minLength": 1},
+        "vendorInstanceId": {"type": "string", "minLength": 1}
+      },
+      "required": ["tree", "driverLaunchId", "vendorInstanceId"]
+    },
+    "RuntimeIdentity": {
+      "description": "The registered driver and effective configuration select an evidence combination. Only observed running versions are populated. actualDriverVersion identifies the SDK or adapter, actualExecutableVersion the vendor program.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "execution": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "driverId": {"type": "string", "minLength": 1},
+        "platform": {"type": "string", "minLength": 1},
+        "authMode": {"type": "string", "enum": ["subscription", "apiKey"]},
+        "accountRef": {"type": "string", "minLength": 1},
+        "accountConfigVersion": {"type": "string", "minLength": 1},
+        "configurationDigest": {"type": "string", "minLength": 1},
+        "actualHostBuild": {"type": "string", "minLength": 1},
+        "actualDriverVersion": {"type": "string", "minLength": 1},
+        "actualExecutableVersion": {"type": "string", "minLength": 1}
+      },
+      "required": ["execution", "driverId", "platform", "authMode", "accountRef", "accountConfigVersion", "configurationDigest"]
+    },
+    "SettingsEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "settingsVersion": {"type": "string", "minLength": 1},
+        "state": {"type": "string", "enum": ["submitted", "effective"]},
+        "sourceRef": {"type": "string", "minLength": 1},
+        "firstEffectiveRound": {"$ref": "round.json#/definitions/RoundRef"}
+      },
+      "required": ["settingsVersion", "state", "sourceRef"],
+      "allOf": [{"if": {"properties": {"state": {"const": "effective"}}, "required": ["state"]}, "then": {"required": ["firstEffectiveRound"]}, "else": {"not": {"anyOf": [{"required": ["firstEffectiveRound"]}]}}}]
+    },
+    "RoundOpenedV2": {
+      "description": "The original request, observed runtime and directory are independently addressable. Absence of a vendor round ID preserves the original RawDesk attempt.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.roundOpenedV2"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "session": {"$ref": "#/definitions/HostSession"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "openRequestId": {"type": "string", "minLength": 1},
+        "workspaceIdentity": {"$ref": "#/definitions/ResolvedWorkspace"},
+        "runtime": {"$ref": "#/definitions/RuntimeIdentity"},
+        "sourceRef": {"type": "string", "minLength": 1},
+        "actualModel": {"type": "string", "minLength": 1},
+        "settings": {"$ref": "#/definitions/SettingsEvidence"}
+      },
+      "required": ["kind", "header", "session", "target", "openRequestId", "workspaceIdentity", "runtime", "sourceRef"]
+    },
+    "CapabilityEvidence": {
+      "description": "A conclusive claim must resolve to a matching measurement for this runtime and capability.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {"type": "string", "enum": ["supported", "observedOnly", "unsupported", "unknown"]},
+        "sourceRef": {"type": "string", "minLength": 1}
+      },
+      "required": ["state"],
+      "allOf": [{"if": {"properties": {"state": {"const": "unknown"}}, "required": ["state"]}, "then": {}, "else": {"required": ["sourceRef"]}}]
+    },
+    "SubagentCapabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "start": {"$ref": "#/definitions/CapabilityEvidence"},
+        "output": {"$ref": "#/definitions/CapabilityEvidence"},
+        "terminal": {"$ref": "#/definitions/CapabilityEvidence"},
+        "preExecutionApproval": {"$ref": "#/definitions/CapabilityEvidence"},
+        "independentStop": {"$ref": "#/definitions/CapabilityEvidence"}
+      },
+      "required": ["start", "output", "terminal", "preExecutionApproval", "independentStop"]
+    },
+    "HarnessCapabilities": {
+      "description": "A missing feature has no measurement. Each native child capability is reported separately, including unknowns.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "runtime": {"$ref": "#/definitions/RuntimeIdentity"},
+        "runtimeSourceRef": {"type": "string", "minLength": 1},
+        "features": {"type": "object", "additionalProperties": false, "properties": {"probe": {"$ref": "#/definitions/CapabilityEvidence"}, "open": {"$ref": "#/definitions/CapabilityEvidence"}, "resume": {"$ref": "#/definitions/CapabilityEvidence"}, "occurrenceInput": {"$ref": "#/definitions/CapabilityEvidence"}, "intervene": {"$ref": "#/definitions/CapabilityEvidence"}, "interrupt": {"$ref": "#/definitions/CapabilityEvidence"}, "reply": {"$ref": "#/definitions/CapabilityEvidence"}, "reconcile": {"$ref": "#/definitions/CapabilityEvidence"}, "fork": {"$ref": "#/definitions/CapabilityEvidence"}, "replay": {"$ref": "#/definitions/CapabilityEvidence"}, "settings": {"$ref": "#/definitions/CapabilityEvidence"}, "preExecutionApproval": {"$ref": "#/definitions/CapabilityEvidence"}}},
+        "subagents": {"$ref": "#/definitions/SubagentCapabilities"}
+      },
+      "required": ["runtime", "runtimeSourceRef", "features", "subagents"]
+    },
+    "MeterReading": {
+      "description": "rawSourceId identifies the original measurement before normalization, meterSequence orders it on that meter. The normalized reading retains its consumption and source IDs.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reading": {"$ref": "round.json#/definitions/UsageReading"},
+        "rawSourceId": {"type": "string", "minLength": 1},
+        "meterSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "parentInclusion": {"type": "string", "enum": ["included", "independent", "unknown"]},
+        "parentSourceId": {"type": "string", "minLength": 1}
+      },
+      "required": ["reading", "rawSourceId", "meterSequence", "parentInclusion"],
+      "allOf": [{"if": {"properties": {"parentInclusion": {"const": "included"}}, "required": ["parentInclusion"]}, "then": {"required": ["parentSourceId"]}}]
+    },
+    "SubagentRef": {
+      "description": "A native task ID is scoped to the vendor instance, session and its use generation. The enclosing target names the original parent round. For a nested task, parentTaskId and parentTaskGeneration identify its native parent in the same vendor instance and session.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "taskId": {"type": "string", "minLength": 1},
+        "taskGeneration": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "parentTaskId": {"type": "string", "minLength": 1},
+        "parentTaskGeneration": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["taskId", "taskGeneration"],
+      "dependencies": {"parentTaskId": ["parentTaskGeneration"], "parentTaskGeneration": ["parentTaskId"]}
+    },
+    "SubagentReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.subagent"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "session": {"$ref": "#/definitions/HostSession"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "child": {"$ref": "#/definitions/SubagentRef"},
+        "sourceRef": {"type": "string", "minLength": 1},
+        "event": {"type": "string", "enum": ["start", "output", "terminal", "approvalPending", "stopReply", "usage"]},
+        "output": {"type": "string"},
+        "terminal": {"type": "string", "enum": ["completed", "failed", "stopped"]},
+        "requestId": {"type": "string", "minLength": 1},
+        "stopOutcome": {"type": "string", "enum": ["acknowledged", "rejected", "unconfirmed"]},
+        "usage": {"$ref": "#/definitions/MeterReading"}
+      },
+      "required": ["kind", "header", "session", "target", "child", "sourceRef", "event"],
+      "allOf": [
+        {"if": {"properties": {"event": {"const": "output"}}, "required": ["event"]}, "then": {"required": ["output"]}},
+        {"if": {"properties": {"event": {"const": "terminal"}}, "required": ["event"]}, "then": {"required": ["terminal"]}},
+        {"if": {"properties": {"event": {"const": "approvalPending"}}, "required": ["event"]}, "then": {"required": ["requestId"]}},
+        {"if": {"properties": {"event": {"const": "stopReply"}}, "required": ["event"]}, "then": {"required": ["requestId", "stopOutcome"]}},
+        {"if": {"properties": {"event": {"const": "usage"}}, "required": ["event"]}, "then": {"required": ["usage"]}}
+      ]
+    },
+    "AccountState": {
+      "description": "Missing or stale readings keep their evidence and timestamp. A missing window is not a zero reading.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accountRef": {"type": "string", "minLength": 1},
+        "state": {"type": "string", "enum": ["available", "cooldown", "exhausted", "loginRequired", "unknown"]},
+        "sourceRef": {"type": "string", "minLength": 1},
+        "observedAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "retryAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "windows": {"type": "array", "items": {"$ref": "round.json#/definitions/WindowReading"}}
+      },
+      "required": ["accountRef", "state"],
+      "allOf": [{"if": {"properties": {"state": {"const": "unknown"}}, "required": ["state"]}, "then": {}, "else": {"required": ["sourceRef", "observedAtMs"]}}]
+    },
+    "AccountReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.accountState"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "session": {"$ref": "#/definitions/HostSession"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "account": {"$ref": "#/definitions/AccountState"}
+      },
+      "required": ["kind", "header", "session", "target", "account"]
+    },
+    "LiveResource": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["tool", "subagent", "approval", "queuedInput", "unknownWrite"]},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "requestId": {"type": "string", "minLength": 1},
+        "sourceRef": {"type": "string", "minLength": 1},
+        "subagentId": {"description": "Engine-assigned ID for this generation of the native child, used with its parent target by occupancy.stopSubagent. Omitted until assigned.", "type": "string", "minLength": 1},
+        "child": {"$ref": "#/definitions/SubagentRef"},
+        "state": {"type": "string", "enum": ["live", "unconfirmed"]}
+      },
+      "required": ["kind", "target", "requestId", "sourceRef", "state"],
+      "allOf": [{"if": {"properties": {"kind": {"const": "subagent"}}, "required": ["kind"]}, "then": {"required": ["child"]}}]
+    },
+    "UsageReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.meterReading"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "session": {"$ref": "#/definitions/HostSession"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "usage": {"$ref": "#/definitions/MeterReading"}
+      },
+      "required": ["kind", "header", "session", "target", "usage"]
+    },
+    "HandoffStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session": {"$ref": "#/definitions/HostSession"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "state": {"type": "string", "enum": ["active", "released", "pendingRecovery", "blocked"]},
+        "blockers": {"type": "array", "items": {"$ref": "#/definitions/LiveResource"}},
+        "positions": {"type": "array", "items": {"$ref": "tree.json#/definitions/StreamPosition"}}
+      },
+      "required": ["session", "target", "state", "blockers", "positions"]
+    },
+    "CommandCapabilities": {
+      "description": "Sent on the authenticated link after the engine advertises this report kind in its handshake ACK. An older peer receives its original checkpoint and mail protocol.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["driver.commandCapabilities"], "type": "string"},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "driverLaunchId": {"type": "string", "minLength": 1},
+        "commandVersions": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}}
+      },
+      "required": ["kind", "header", "tree", "driverLaunchId", "commandVersions"]
+    },
+    "FormPending": {
+      "description": "An ordinary request for answers from the live vendor session. Secret fields expose their field IDs and accept only an authorized credential reference.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.formPending"]},
+        "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "session": {"$ref": "#/definitions/HostSession"},
+        "target": {"$ref": "#/definitions/VendorRoundRef"},
+        "vendorRequestId": {"type": "string", "minLength": 1},
+        "parameterDigest": {"type": "string", "minLength": 1},
+        "sourceRef": {"type": "string", "minLength": 1},
+        "fields": {"type": "array", "items": {"$ref": "#/definitions/RequestedField"}}
+      },
+      "required": ["kind", "header", "session", "target", "vendorRequestId", "parameterDigest", "sourceRef", "fields"]
+    },
+    "RequestedField": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "fieldId": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "enum": ["text", "choice", "secret"]},
+        "label": {"type": "string"},
+        "options": {"type": "array", "minItems": 1, "items": {
+          "type": "object", "additionalProperties": false,
+          "properties": {"optionId": {"type": "string", "minLength": 1}, "label": {"type": "string"}},
+          "required": ["optionId", "label"]
+        }}
+      },
+      "required": ["fieldId", "kind", "label"],
+      "if": {"properties": {"kind": {"const": "choice"}}},
+      "then": {"required": ["options"]}, "else": {"not": {"required": ["options"]}}
+    }
+  }
+}

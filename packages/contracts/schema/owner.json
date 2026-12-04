@@ -1,0 +1,384 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "owner.json",
+  "title": "RawDesk trusted owner control and scoped inbox",
+  "x-error": {"$ref": "base.json#/definitions/CommandError"},
+  "allOf": [
+    {"$ref": "base.json#/definitions/CommandEnvelope"},
+    {
+      "oneOf": [
+        {
+          "description": "Issue a single challenge to the authenticated trusted desktop control.",
+          "properties": {
+            "method": {"const": "owner.challenge"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ChallengeRequest"}
+          },
+          "x-kind": "command",
+          "x-owner": "owner-control",
+          "x-callers": ["trustedOwner"],
+          "x-result": {"$ref": "#/definitions/OwnerChallenge"}
+        },
+        {
+          "description": "Change one budget limit from a trusted control with a fresh owner proof.",
+          "properties": {
+            "method": {"const": "budget.setLimit"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/SetLimitParams"}
+          },
+          "required": ["expectedVersion"],
+          "x-kind": "command",
+          "x-owner": "budget",
+          "x-callers": ["trustedOwner"],
+          "x-result": {"$ref": "#/definitions/OwnerChangeReceipt"}
+        },
+        {
+          "description": "Change a scoped credential grant with a fresh trusted owner proof.",
+          "properties": {
+            "method": {"const": "privacy.setGrant"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/SetGrantParams"}
+          },
+          "required": ["expectedVersion"],
+          "x-kind": "command",
+          "x-owner": "privacy",
+          "x-callers": ["trustedOwner"],
+          "x-result": {"$ref": "#/definitions/OwnerChangeReceipt"}
+        },
+        {
+          "description": "Read credential grant states and their individual versions for one business from a trusted owner control.",
+          "properties": {
+            "method": {"const": "privacy.listGrants"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ListGrantsParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "privacy",
+          "x-callers": ["trustedOwner"],
+          "x-result": {"$ref": "#/definitions/GrantSnapshot"}
+        },
+        {
+          "description": "List visible business items. Only a trusted owner connection may also see owner-private items.",
+          "properties": {
+            "method": {"const": "inbox.list"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ListInboxParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "owner-inbox",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/InboxSnapshot"}
+        },
+        {
+          "description": "Read the same item as its source chat within the authenticated business or trusted owner scope.",
+          "properties": {
+            "method": {"const": "inbox.read"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ReadInboxParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "owner-inbox",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/InboxItem"}
+        }
+      ]
+    }
+  ],
+  "definitions": {
+    "Kind": {"$ref": "round.json#/definitions/LedgerScope/properties/kind"},
+    "IdentityKind": {"$ref": "#/definitions/OwnerAudit/properties/identityKind"},
+    "ChallengeRequest": {
+      "description": "Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with proof omitted from params. Sort object keys recursively by UTF-16 code unit, preserve array order, use JSON.stringify escaping with no whitespace. Control identity comes from the connection.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operation": {"type": "string", "minLength": 1},
+        "operationDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "targetId": {
+          "description": "For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The operation digest binds the limit, unit, creditsEnabled and expectedVersion. For privacy.setGrant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.",
+          "type": "string", "minLength": 1
+        },
+        "targetVersion": {
+          "description": "Use the target's limitVersion from budget.read or its grant version from privacy.listGrants, zero before the first change. The signed command carries the same expectedVersion.",
+          "type": "integer", "minimum": 0, "maximum": 9007199254740991
+        }
+      },
+      "required": ["operation", "operationDigest", "targetId", "targetVersion"]
+    },
+    "OwnerChallenge": {
+      "description": "challengeId is a fresh random nonce. The signature covers the complete challenge, including the control, target, version, digest and expiry.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "challengeId": {"type": "string", "minLength": 1},
+        "controlId": {"type": "string", "minLength": 1},
+        "company": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "request": {"$ref": "#/definitions/ChallengeRequest"},
+        "expiresAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["challengeId", "controlId", "company", "request", "expiresAtMs"]
+    },
+    "SignedProof": {
+      "description": "Base64 signature of the complete challenge serialized as UTF-8 JSON with the same canonical ordering as the operation digest. Use the registered control key after this operation’s presence confirmation.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "challenge": {"$ref": "#/definitions/OwnerChallenge"},
+        "signature": {"type": "string", "minLength": 1}
+      },
+      "required": ["challenge", "signature"]
+    },
+    "OwnerDecision": {
+      "description": "The committed, single consumption of the verified challenge.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "decisionId": {"type": "string", "minLength": 1},
+        "challengeId": {"type": "string", "minLength": 1},
+        "commandId": {"type": "string", "minLength": 1},
+        "controlId": {"type": "string", "minLength": 1},
+        "operation": {"type": "string", "minLength": 1},
+        "operationDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "targetId": {"type": "string", "minLength": 1},
+        "targetVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "decidedAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": [
+        "decisionId",
+        "challengeId",
+        "commandId",
+        "controlId",
+        "operation",
+        "operationDigest",
+        "targetId",
+        "targetVersion",
+        "decidedAtMs"
+      ]
+    },
+    "ScopeGrant": {
+      "description": "The reference names one credential on the authenticated execution device for one business. Secret bytes do not travel in this command.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "businessId": {"type": "string", "minLength": 1},
+        "execution": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "credentialRef": {"type": "string", "minLength": 1},
+        "granted": {"type": "boolean"}
+      },
+      "required": ["businessId", "execution", "credentialRef", "granted"]
+    },
+    "ListGrantsParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "businessId": {"type": "string", "minLength": 1},
+        "cursor": {"type": "string", "minLength": 1}
+      },
+      "required": ["businessId"]
+    },
+    "VersionedGrant": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "grant": {"$ref": "#/definitions/ScopeGrant"},
+        "version": {
+          "description": "Committed privacy.grant row version for this exact business, device, instance and credential reference. Each committed grant change increments it by one.",
+          "type": "integer", "minimum": 1, "maximum": 9007199254740991
+        }
+      },
+      "required": ["grant", "version"]
+    },
+    "GrantSnapshot": {
+      "description": "Grants for one business, ordered by execution device, instance and credential reference. Include revoked grants with their current version. A target absent from the complete snapshot has granted=false and version zero.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "grants": {"type": "array", "items": {"$ref": "#/definitions/VersionedGrant"}},
+        "position": {"$ref": "base.json#/definitions/SnapshotPosition"}
+      },
+      "required": ["grants", "position"]
+    },
+    "SetLimitParams": {
+      "description": "Original handler for business, company and subscription window rules. The accounting handler also checks the established unit of account money and credits.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "limit": {"$ref": "round.json#/definitions/BudgetLimit"},
+        "proof": {"$ref": "#/definitions/SignedProof"}
+      },
+      "required": ["limit", "proof"],
+      "not": {"properties": {"limit": {"properties": {"scope": {"properties": {"kind": {"enum": ["accountMoney", "accountCredits"]}}}}}}}
+    },
+    "SetGrantParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"grant": {"$ref": "#/definitions/ScopeGrant"}, "proof": {"$ref": "#/definitions/SignedProof"}},
+      "required": ["grant", "proof"]
+    },
+    "OwnerChangeReceipt": {
+      "description": "version is the target's committed limit or grant version after consuming the challenge.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "decisionId": {"type": "string", "minLength": 1},
+        "version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["decisionId", "version"]
+    },
+    "OwnerAudit": {
+      "description": "Keep actor and authorization references even on denial. Do not store credential bytes or signatures.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "auditId": {"type": "string", "minLength": 1},
+        "commandId": {"type": "string", "minLength": 1},
+        "identityKind": {"type": "string", "enum": ["owner", "role"]},
+        "subjectId": {"type": "string", "minLength": 1},
+        "decisionId": {"type": "string", "minLength": 1},
+        "controlId": {"type": "string", "minLength": 1},
+        "operation": {"type": "string", "minLength": 1},
+        "targetRef": {"type": "string", "minLength": 1},
+        "authorizationVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "result": {"type": "string", "enum": ["applied", "denied"]}
+      },
+      "required": [
+        "auditId",
+        "commandId",
+        "identityKind",
+        "subjectId",
+        "operation",
+        "targetRef",
+        "authorizationVersion",
+        "result"
+      ],
+      "if": {
+        "properties": {"result": {"const": "applied"}}
+      },
+      "then": {
+        "properties": {"identityKind": {"const": "owner"}},
+        "required": ["controlId", "decisionId"]
+      }
+    },
+    "InboxItem": {
+      "description": "The role chat and the unified inbox display this same item ID. Owner-private items require the trusted control connection.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "origin": {"$ref": "work.json#/definitions/MailboxRef"},
+        "recordId": {"type": "string", "minLength": 1},
+        "recipient": {"$ref": "base.json#/definitions/MessageAuthor"},
+        "materials": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/MaterialRequest"}
+        },
+        "options": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "responses": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/ItemResponse"}
+        },
+        "resolution": {"type": "string", "enum": ["answered", "withdrawn"]},
+        "receipt": {"$ref": "base.json#/definitions/ReceiptRef"},
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "itemId": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "minLength": 1},
+        "visibility": {"type": "string", "enum": ["business", "company", "owner"]},
+        "businessId": {"type": "string", "minLength": 1},
+        "sourceRole": {"$ref": "base.json#/definitions/RoleAddress"},
+        "conversationId": {"type": "string", "minLength": 1},
+        "sourceId": {"type": "string", "minLength": 1},
+        "body": {"type": "string"},
+        "status": {"type": "string", "enum": ["open", "resolved"]}
+      },
+      "required": [
+        "itemId",
+        "kind",
+        "visibility",
+        "sourceRole",
+        "conversationId",
+        "sourceId",
+        "body",
+        "status"
+      ],
+      "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
+    },
+    "ListInboxParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "businessId": {"type": "string", "minLength": 1},
+        "cursor": {"type": "string", "minLength": 1}
+      },
+      "allOf": [{"$ref": "base.json#/definitions/OptionalScopeOwnership"}]
+    },
+    "ReadInboxParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"itemId": {"type": "string", "minLength": 1}},
+      "required": ["itemId"]
+    },
+    "InboxSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "items": {"type": "array", "items": {"$ref": "#/definitions/InboxItem"}},
+        "position": {"$ref": "base.json#/definitions/SnapshotPosition"}
+      },
+      "required": ["items", "position"]
+    },
+    "MaterialRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "content": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["content", "reason"]
+    },
+    "ItemResponse": {
+      "description": "Each response belongs to the original item. A forwarded opinion is distinct from the authenticated owner’s final decision.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["forward", "opinion", "answer", "decision", "withdraw"]},
+        "author": {"$ref": "base.json#/definitions/MessageAuthor"},
+        "invitee": {"$ref": "base.json#/definitions/RoleAddress"},
+        "body": {"type": "string"},
+        "option": {"type": "string", "minLength": 1},
+        "mail": {"$ref": "work.json#/definitions/MailboxRef"},
+        "receipt": {"$ref": "base.json#/definitions/ReceiptRef"},
+        "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"},
+        "causeId": {"type": "string", "minLength": 1},
+        "recordId": {"type": "string", "minLength": 1}
+      },
+      "required": ["kind", "author", "mail", "causeKind", "causeId", "receipt"],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {"type": "string", "enum": ["forward"]}
+          },
+          "required": ["invitee"]
+        },
+        {
+          "properties": {
+            "kind": {"type": "string", "enum": ["opinion", "answer", "decision"]}
+          },
+          "not": {"required": ["invitee"]},
+          "anyOf": [{"required": ["body"]}, {"required": ["option"]}]
+        },
+        {
+          "properties": {
+            "kind": {"type": "string", "enum": ["withdraw"]}
+          },
+          "not": {"required": ["invitee"]}
+        }
+      ]
+    }
+  }
+}

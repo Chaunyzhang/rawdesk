@@ -1,0 +1,115 @@
+{
+  "name": "@rawdesk/command-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./ports": {
+      "types": "./target/src/ports.d.ts",
+      "default": "./target/src/ports.js"
+    },
+    "./execute": {
+      "types": "./target/src/execute.d.ts",
+      "default": "./target/src/execute.js"
+    },
+    "./round-ports": {
+      "types": "./target/src/round-ports.d.ts",
+      "default": "./target/src/round-ports.js"
+    },
+    "./admit-round": {
+      "types": "./target/src/admit-round.d.ts",
+      "default": "./target/src/admit-round.js"
+    },
+    "./owner-authorize": {
+      "types": "./target/src/owner-authorize.d.ts",
+      "default": "./target/src/owner-authorize.js"
+    },
+    "./work-ports": {
+      "types": "./target/src/work-ports.d.ts",
+      "default": "./target/src/work-ports.js"
+    },
+    "./assignment-commands": {
+      "types": "./target/src/assignment-commands.d.ts",
+      "default": "./target/src/assignment-commands.js"
+    },
+    "./session-caller": {
+      "types": "./target/src/session-caller.d.ts",
+      "default": "./target/src/session-caller.js"
+    },
+    "./managed-action": {
+      "types": "./target/src/managed-action.d.ts",
+      "default": "./target/src/managed-action.js"
+    },
+    "./update-ports": {
+      "types": "./target/src/update-ports.d.ts",
+      "default": "./target/src/update-ports.js"
+    },
+    "./activation": {
+      "types": "./target/src/activation.d.ts",
+      "default": "./target/src/activation.js"
+    },
+    "./organization-ports": {
+      "types": "./target/src/organization-ports.d.ts",
+      "default": "./target/src/organization-ports.js"
+    },
+    "./organization-commands": {
+      "types": "./target/src/organization-commands.d.ts",
+      "default": "./target/src/organization-commands.js"
+    },
+    "./skill-commands": {
+      "types": "./target/src/skill-commands.d.ts",
+      "default": "./target/src/skill-commands.js"
+    },
+    "./harness-ports": {
+      "types": "./target/src/harness-ports.d.ts",
+      "default": "./target/src/harness-ports.js"
+    },
+    "./collaboration-ports": {
+      "types": "./target/src/collaboration-ports.d.ts",
+      "default": "./target/src/collaboration-ports.js"
+    },
+    "./group-commands": {
+      "types": "./target/src/group-commands.d.ts",
+      "default": "./target/src/group-commands.js"
+    },
+    "./inbox-commands": {
+      "types": "./target/src/inbox-commands.d.ts",
+      "default": "./target/src/inbox-commands.js"
+    },
+    "./wait-commands": {
+      "types": "./target/src/wait-commands.d.ts",
+      "default": "./target/src/wait-commands.js"
+    },
+    "./account-commands": {
+      "types": "./target/src/account-commands.d.ts",
+      "default": "./target/src/account-commands.js"
+    },
+    "./occupancy-commands": {
+      "types": "./target/src/occupancy-commands.d.ts",
+      "default": "./target/src/occupancy-commands.js"
+    },
+    "./pricing-ports": {
+      "types": "./target/src/pricing-ports.d.ts",
+      "default": "./target/src/pricing-ports.js"
+    },
+    "./pricing-commands": {
+      "types": "./target/src/pricing-commands.d.ts",
+      "default": "./target/src/pricing-commands.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/approvals": "workspace:*",
+    "@rawdesk/assignments": "workspace:*",
+    "@rawdesk/budget": "workspace:*",
+    "@rawdesk/contracts": "workspace:*",
+    "@rawdesk/conversations": "workspace:*",
+    "@rawdesk/extensions": "workspace:*",
+    "@rawdesk/memory": "workspace:*",
+    "@rawdesk/occupancy": "workspace:*",
+    "@rawdesk/organization": "workspace:*",
+    "@rawdesk/owner-inbox": "workspace:*",
+    "@rawdesk/privacy": "workspace:*",
+    "@rawdesk/wakeups": "workspace:*",
+    "@rawdesk/workspaces": "workspace:*"
+  }
+}

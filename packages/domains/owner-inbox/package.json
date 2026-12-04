@@ -1,0 +1,31 @@
+{
+  "name": "@rawdesk/owner-inbox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./item": {
+      "types": "./target/src/item.d.ts",
+      "default": "./target/src/item.js"
+    },
+    "./budget-alert": {
+      "types": "./target/src/budget-alert.d.ts",
+      "default": "./target/src/budget-alert.js"
+    },
+    "./approval-item": {
+      "types": "./target/src/approval-item.d.ts",
+      "default": "./target/src/approval-item.js"
+    },
+    "./questions": {
+      "types": "./target/src/questions.d.ts",
+      "default": "./target/src/questions.js"
+    },
+    "./notifications": {
+      "types": "./target/src/notifications.d.ts",
+      "default": "./target/src/notifications.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

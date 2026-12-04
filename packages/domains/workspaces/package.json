@@ -1,0 +1,15 @@
+{
+  "name": "@rawdesk/workspaces",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./trees": {
+      "types": "./target/src/trees.d.ts",
+      "default": "./target/src/trees.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

@@ -1,0 +1,639 @@
+// Generated from packages/contracts/schema/work.json by scripts/gen-contracts.mjs. Do not edit.
+
+export type WorkerListParams = {
+    cursor?: string;
+}
+
+export type WorkerList<View extends "legacy" | "wire" = "legacy"> = {
+    position: SnapshotPosition;
+    workers:  WorkerView<View>[];
+}
+
+export type SnapshotPosition = {
+    complete:             boolean;
+    connectionGeneration: number;
+    filter:               { [key: string]: unknown };
+    nextCursor?:          string;
+    snapshotId:           string;
+    target:               TargetAddress;
+    watermark:            number;
+}
+
+/**
+ * Each operation specifies the address at which its owner accepts the request.
+ */
+export type TargetAddress = {
+    companyId?: string;
+    deviceId:   string;
+    instanceId: string;
+    roleId?:    string;
+}
+
+/**
+ * An active worker exposes its current placement even before its first round.
+ * occupancyGeneration comes from occupancy.current, independently of any attempt. Older
+ * snapshots may omit it on the nested occupancy status.
+ */
+export type WorkerView<View extends "legacy" | "wire" = "legacy"> = {
+    conversationId:       string;
+    displayName:          string;
+    occupancy:            OccupancyStatus<View>;
+    occupancyGeneration?: number;
+    worker:               Worker<View>;
+}
+
+export type OccupancyStatus<View extends "legacy" | "wire" = "legacy"> = {
+    attempt?:             RoundAttempt<View>;
+    commitSequence:       number;
+    handoff?:             HandoffStatus;
+    occupancyGeneration?: number;
+    paused:               boolean;
+    role:                 RoleAddress;
+}
+
+export type RoundAttempt<View extends "legacy" | "wire" = "legacy"> = {
+    binding:           RoundBinding<View>;
+    inputState?:       InputState;
+    state:             AttemptState;
+    terminalSourceId?: string;
+    tree?:             TreeRef;
+}
+
+/**
+ * The writer fixes these facts for this attempt. An empty window list means the optional
+ * account brake does not apply.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
+    accountConfigVersion: string;
+    accountRef:           string;
+    accountWindowIds:     string[];
+    businessId?:          string;
+    companyId?:           string;
+    driverVersion:        string;
+    execution:            InstanceAddress;
+    grantVersion:         number;
+    model:                string;
+    relationVersion:      number;
+    round:                RoundRef;
+    ruleVersion:          number;
+    scope?:               ScopeKind;
+    settingsVersion:      string;
+} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
+}
+
+/**
+ * Original RawDesk round attempt. The role address names the holding company. The execution
+ * endpoint is bound independently.
+ */
+export type RoundRef = {
+    attemptId:           string;
+    occupancyGeneration: number;
+    role:                RoleAddress;
+    roundId:             string;
+    sessionId:           string;
+}
+
+export type RoleAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+}
+
+export type ScopeKind = "company" | "business";
+
+export type InputState = "intentRecorded" | "possiblySent" | "vendorAccepted" | "consumed";
+
+export type AttemptState = "starting" | "inRound" | "waitingOwner" | "waitingCondition" | "idle" | "released" | "paused" | "terminated" | "needsReconciliation";
+
+export type TreeRef = {
+    launchId:       string;
+    treeGeneration: number;
+    treeId:         string;
+}
+
+export type HandoffStatus = {
+    blockers:  LiveResource[];
+    positions: StreamPosition[];
+    session:   HostSession;
+    state:     HandoffState;
+    target:    VendorRoundRef;
+}
+
+export type LiveResource = {
+    child?:    SubagentRef;
+    kind:      KindEnum;
+    requestId: string;
+    sourceRef: string;
+    state:     BlockerState;
+    /**
+     * Engine-assigned ID for this generation of the native child, used with its parent target
+     * by occupancy.stopSubagent. Omitted until assigned.
+     */
+    subagentId?: string;
+    target:      VendorRoundRef;
+}
+
+/**
+ * A native task ID is scoped to the vendor instance, session and its use generation. The
+ * enclosing target names the original parent round. For a nested task, parentTaskId and
+ * parentTaskGeneration identify its native parent in the same vendor instance and session.
+ */
+export type SubagentRef = {
+    parentTaskGeneration?: number;
+    parentTaskId?:         string;
+    taskGeneration:        number;
+    taskId:                string;
+}
+
+export type KindEnum = "tool" | "subagent" | "approval" | "queuedInput" | "unknownWrite";
+
+export type BlockerState = "live" | "unconfirmed";
+
+/**
+ * The vendor connection has its own lifetime across engine re-handshakes. Keep the original
+ * vendor round ID when observed.
+ */
+export type VendorRoundRef = {
+    round:                      RoundRef;
+    vendorConnectionGeneration: number;
+    vendorRoundId?:             string;
+    vendorSessionId:            string;
+}
+
+/**
+ * Only a durable contiguous prefix may be acknowledged. The enclosing frame fixes the tree
+ * and connection generations.
+ */
+export type StreamPosition = {
+    consumer:          Consumer;
+    contiguousThrough: number;
+    gaps:              SequenceGap[];
+    stream:            Stream;
+}
+
+export type Consumer = "engine" | "driverHost" | "archive";
+
+/**
+ * Inclusive missing sequence interval beyond the durable contiguous position.
+ */
+export type SequenceGap = {
+    first: number;
+    last:  number;
+}
+
+export type Stream = "rawOutput" | "mcpRequest";
+
+/**
+ * The hosting process launch and original vendor process instance are independent of the
+ * engine connection.
+ */
+export type HostSession = {
+    driverLaunchId:   string;
+    tree:             TreeRef;
+    vendorInstanceId: string;
+}
+
+export type HandoffState = "active" | "released" | "pendingRecovery" | "blocked";
+
+/**
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type Worker<View extends "legacy" | "wire" = "legacy"> = {
+    archived:      boolean;
+    businessId?:   string;
+    companyId?:    string;
+    parent:        RoleAddress;
+    presetRoleKey: string;
+    role:          RoleAddress;
+    scope?:        ScopeKind;
+    version:       number;
+} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+
+export type SpawnWorkerParams = {
+    deviceId?:     string;
+    displayName:   string;
+    presetRoleKey: string;
+}
+
+export type CloseWorkerParams = {
+    occupancyGeneration: number;
+}
+
+/**
+ * Version zero means new rounds have never been paused for this role. Mail, running work
+ * and child roles keep their own state.
+ */
+export type DispatchStatus = {
+    paused:  boolean;
+    role:    RoleAddress;
+    version: number;
+}
+
+export type RoleControlParams = {
+}
+
+export type AssignmentList<View extends "legacy" | "wire" = "legacy"> = {
+    assignments: Assignment<View>[];
+    position:    SnapshotPosition;
+}
+
+/**
+ * The original role and message fix the return mailbox. The writer row version controls
+ * conditional changes. Memory identifies this dispatch by the origin role’s holding
+ * instance and assignmentId.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type Assignment<View extends "legacy" | "wire" = "legacy"> = {
+    assignmentId:      string;
+    businessId?:       string;
+    companyId?:        string;
+    dispatchCommandId: string;
+    offeredTo?:        RoleAddress;
+    origin:            MailboxRef;
+    scope?:            ScopeKind;
+    workspace:         WorkspaceRef;
+} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+
+/**
+ * A message in a particular role mailbox. The stable role stays the addressee after its
+ * occupant or session changes.
+ */
+export type MailboxRef = {
+    conversationId: string;
+    messageId:      string;
+    role:           RoleAddress;
+}
+
+export type WorkspaceRef = {
+    ownerDeviceId: string;
+    /**
+     * POSIX path under the registered root. Use . for the root itself.
+     */
+    relativePath: string;
+    rootId:       string;
+}
+
+export type AssignmentView<View extends "legacy" | "wire" = "legacy"> = {
+    actions?:   AssignmentAction[];
+    assignment: Assignment<View>;
+    claim?:     AssignmentClaim;
+    deliveries: DeliveryView<View>[];
+    graph?:     TodoGraph<View>;
+    recordId?:  string;
+    state?:     AssignmentState;
+    todos?:     Todo[];
+    version:    number;
+    worktrees:  Worktree[];
+}
+
+export type AssignmentAction = {
+    actionId:     string;
+    actor:        MessageAuthor;
+    assignmentId: string;
+    fromRole?:    RoleAddress;
+    kind:         AssignmentActionKind;
+    reason:       string;
+    receipt:      ReceiptRef;
+    stateVersion: number;
+    toRole?:      RoleAddress;
+}
+
+/**
+ * The owner, role or system that sent the message. For a role, subjectId is its stable
+ * roleId.
+ */
+export type MessageAuthor = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    kind:       Kind;
+    subjectId:  string;
+}
+
+/**
+ * Preserve the public TS and Rust name Kind for MessageAuthor.kind during generation.
+ */
+export type Kind = "owner" | "role" | "system";
+
+export type AssignmentActionKind = "transfer" | "withdraw";
+
+/**
+ * The original command receipt on this company writer.
+ */
+export type ReceiptRef = {
+    commandId:      string;
+    commitSequence: number;
+}
+
+/**
+ * One claim per assignment. claimVersion is the assignment version committed by the winning
+ * conditional write.
+ */
+export type AssignmentClaim = {
+    assignmentId: string;
+    claimant:     AssignmentParticipant;
+    claimVersion: number;
+    commandId:    string;
+}
+
+/**
+ * The target role and its current occupancy generation. Include the original round only
+ * when the role itself invokes the operation in that round.
+ */
+export type AssignmentParticipant = {
+    occupancyGeneration: number;
+    role:                RoleAddress;
+    round?:              RoundRef;
+}
+
+/**
+ * recordId is the memory.graph starting record once its committed source has been collected.
+ */
+export type DeliveryView<View extends "legacy" | "wire" = "legacy"> = {
+    artifacts: ArtifactVersion[];
+    delivery:  Delivery;
+    message?:  Message<View>;
+    recordId?: string;
+}
+
+/**
+ * Content and provenance as registered by the holder, independently of the lifetime of the
+ * worker and checkout.
+ */
+export type ArtifactVersion = {
+    assignmentId: string;
+    byteLength:   number;
+    commit:       string;
+    contentRef:   string;
+    pullRequest?: PullRequestRef;
+    ref:          ArtifactVersionRef;
+    tests:        TestResult[];
+    worktreeId:   string;
+}
+
+/**
+ * Canonical remote repository identity and the PR number within it.
+ */
+export type PullRequestRef = {
+    number:     number;
+    repository: string;
+}
+
+/**
+ * One immutable version. digest is SHA-256 of the artifact bytes.
+ */
+export type ArtifactVersionRef = {
+    artifactId: string;
+    digest:     string;
+    holder:     InstanceAddress;
+    version:    number;
+}
+
+export type TestResult = {
+    command: string;
+    result:  string;
+}
+
+/**
+ * sender identifies the addressed role. initiator is the authenticated author of the
+ * delivery message in the dispatching role’s original mailbox. The delivery and the mail
+ * carry the assignment as their cause. An optional claimVersion refers to the recorded
+ * claim. Resolve the original record by the mailbox’s holding instance and deliveryId.
+ */
+export type Delivery = {
+    artifacts:     ArtifactVersionRef[];
+    assignmentId:  string;
+    claimVersion?: number;
+    commandId:     string;
+    deliveryId:    string;
+    initiator:     MessageAuthor;
+    mail:          MailboxRef;
+    reported?:     ReportedWork;
+    sender:        AssignmentParticipant;
+    stateVersion?: number;
+}
+
+/**
+ * References supplied by the delivery author. Holder-verified artifact versions are
+ * returned in artifacts.
+ */
+export type ReportedWork = {
+    commit?:      string;
+    pullRequest?: PullRequestRef;
+    tests?:       TestResult[];
+}
+
+/**
+ * Sender comes from the authenticated connection. Recipients and membership version are
+ * fixed on commit.
+ *
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
+export type Message<View extends "legacy" | "wire" = "legacy"> = {
+    body:           string;
+    businessId?:    string;
+    causeId?:       string;
+    causeKind?:     MessageCauseKind;
+    commandId:      string;
+    commitSequence: number;
+    companyId?:     string;
+    conversationId: string;
+    memberVersion:  number;
+    mentions?:      RoleAddress[];
+    messageId:      string;
+    /**
+     * An empty list records a message for the company owner with no per-role delivery.
+     */
+    recipients: RoleAddress[];
+    /**
+     * This letter’s original record once collected.
+     */
+    recordId?:  string;
+    scope?:     ScopeKind;
+    sender:     MessageAuthor;
+    workspace?: WorkspaceRef;
+} & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
+
+/**
+ * Meaning of causeId: a replied-to message, a related assignment, the original source being
+ * corrected, or an action referenced by approval mail.
+ */
+export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
+
+export type TodoGraph<View extends "legacy" | "wire" = "legacy"> = {
+    assignmentId: string;
+    edges:        TodoDependency<View>[];
+}
+
+/**
+ * An optional caller-selected status and dispatch describe the requested follow-up.
+ */
+export type TodoDependency<View extends "legacy" | "wire" = "legacy"> = {
+    dependentId:    string;
+    dispatch?:      DispatchParams<View>;
+    onStatus?:      string;
+    prerequisiteId: string;
+}
+
+/**
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
+export type DispatchParams<View extends "legacy" | "wire" = "legacy"> = {
+    body:           string;
+    businessId?:    string;
+    causeId?:       string;
+    companyId?:     string;
+    conversationId: string;
+    messageId:      string;
+    offeredTo?:     RoleAddress;
+    scope?:         ScopeKind;
+    workspace:      WorkspaceRef;
+} & (View extends "legacy" ? { scope?: "business" } : {})
+
+/**
+ * Current ownership. The first winning claim and the original return mailbox remain
+ * separate immutable evidence.
+ */
+export type AssignmentState = {
+    assignee?:    RoleAddress;
+    assignmentId: string;
+    status:       Status;
+    version:      number;
+}
+
+export type Status = "offered" | "claimed" | "withdrawn";
+
+/**
+ * The caller supplies the display status and any acceptance criteria.
+ */
+export type Todo = {
+    acceptance?:  string;
+    artifacts?:   ArtifactVersionRef[];
+    assignmentId: string;
+    blocker?:     string;
+    nextStep?:    string;
+    priority?:    string;
+    source?:      MailboxRef;
+    status:       string;
+    title:        string;
+    todoId:       string;
+}
+
+/**
+ * The holder resolves both references and records the checked-out base and file identities.
+ * A released checkout remains referencable.
+ */
+export type Worktree = {
+    assignmentId?: string;
+    baseCommit:    string;
+    checkout:      ResolvedWorkspace;
+    holder:        InstanceAddress;
+    repository:    ResolvedWorkspace;
+    state:         WorktreeState;
+    version:       number;
+    worker:        RoleAddress;
+    worktreeId:    string;
+}
+
+/**
+ * The workspace holder returns volume and file identifiers as lossless strings after
+ * resolving the reference locally.
+ */
+export type ResolvedWorkspace = {
+    fileId:    string;
+    volumeId:  string;
+    workspace: WorkspaceRef;
+}
+
+export type WorktreeState = "active" | "released";
+
+export type AssignmentKey = {
+    assignmentId: string;
+}
+
+/**
+ * The receiver loads the original return mailbox and registered artifact versions. Use
+ * reported for the author's commit, tests or PR. Older text-only deliveries are also
+ * readable.
+ */
+export type DeliverParams = {
+    artifacts:     ArtifactVersionRef[];
+    assignmentId:  string;
+    body:          string;
+    claimVersion?: number;
+    messageId:     string;
+    reported?:     ReportedWork;
+}
+
+export type ReworkParams = {
+    assignmentId: string;
+    body:         string;
+    messageId:    string;
+}
+
+export type CreateWorktreeParams = {
+    assignmentId?: string;
+    baseRevision:  string;
+    branch?:       string;
+    checkout:      WorkspaceRef;
+    repository:    WorkspaceRef;
+}
+
+export type WorktreeKey = {
+    worktreeId: string;
+}
+
+export type RegisterArtifactParams = {
+    artifactId?:  string;
+    assignmentId: string;
+    commit:       string;
+    file:         WorkspaceRef;
+    pullRequest?: PullRequestRef;
+    tests:        TestResult[];
+    worktreeId:   string;
+}
+
+export type ReadArtifactParams = {
+    length?: number;
+    offset?: number;
+    ref:     ArtifactVersionRef;
+}
+
+export type ArtifactChunk = {
+    artifact:    ArtifactVersion;
+    bytesBase64: string;
+    complete:    boolean;
+    nextOffset?: number;
+    offset:      number;
+}
+
+/**
+ * Receiver-side binding of a role credential to its session, executing device and proxy.
+ * Only the digest is stored.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type SessionToken<View extends "legacy" | "wire" = "legacy"> = {
+    businessId?:         string;
+    companyId?:          string;
+    execution:           InstanceAddress;
+    occupancyGeneration: number;
+    revoked:             boolean;
+    role:                RoleAddress;
+    scope?:              ScopeKind;
+    sessionId:           string;
+    tokenDigest:         string;
+    tree:                TreeRef;
+} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})

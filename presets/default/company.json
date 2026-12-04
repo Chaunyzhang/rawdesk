@@ -1,0 +1,11 @@
+{
+  "id": "default",
+  "version": 2,
+  "businessKey": "business",
+  "roles": ["ceo", "leader", "pm", "worker"],
+  "relations": [
+    { "kind": "supervises", "from": "ceo", "to": "leader" },
+    { "kind": "supervises", "from": "leader", "to": "pm" },
+    { "kind": "supervises", "from": "pm", "to": "worker" }
+  ]
+}

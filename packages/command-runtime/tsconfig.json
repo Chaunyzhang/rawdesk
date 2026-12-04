@@ -1,0 +1,53 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "target",
+    "tsBuildInfoFile": "./target/.tsbuildinfo"
+  },
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts"
+  ],
+  "references": [
+    {
+      "path": "../domains/approvals"
+    },
+    {
+      "path": "../domains/assignments"
+    },
+    {
+      "path": "../domains/budget"
+    },
+    {
+      "path": "../contracts"
+    },
+    {
+      "path": "../domains/conversations"
+    },
+    {
+      "path": "../domains/extensions"
+    },
+    {
+      "path": "../domains/memory"
+    },
+    {
+      "path": "../domains/occupancy"
+    },
+    {
+      "path": "../domains/organization"
+    },
+    {
+      "path": "../domains/owner-inbox"
+    },
+    {
+      "path": "../domains/privacy"
+    },
+    {
+      "path": "../domains/wakeups"
+    },
+    {
+      "path": "../domains/workspaces"
+    }
+  ]
+}

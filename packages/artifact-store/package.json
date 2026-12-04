@@ -1,0 +1,24 @@
+{
+  "name": "@rawdesk/artifact-store",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./raw-segments": {
+      "types": "./target/src/raw-segments.d.ts",
+      "default": "./target/src/raw-segments.js"
+    },
+    "./delivery": {
+      "types": "./target/src/delivery.d.ts",
+      "default": "./target/src/delivery.js"
+    },
+    "./pin-references": {
+      "types": "./target/src/pin-references.d.ts",
+      "default": "./target/src/pin-references.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/command-runtime": "workspace:*",
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

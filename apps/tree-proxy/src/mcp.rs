@@ -1,0 +1,802 @@
+//! One loopback HTTP endpoint survives engine replacement with its tree. The
+//! engine receives the entire HTTP message, including the original token path.
+use super::{
+    decode_record, segment_path, write_record, RawOutput, Reservation, Segment, Spool, TreeQuota,
+    FRAGMENT_BYTES, HEADER,
+};
+use crate::{base, control::Binding, invalid, same_tree, slot, tree::*};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
+use rawdesk_contracts::AuthenticatedRoundLink;
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::{self, BufRead, BufReader, Read, Seek, Write},
+    net::{Ipv4Addr, TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    sync::{mpsc, Arc, Condvar, Mutex},
+    thread::{self, JoinHandle},
+};
+
+// At tree startup, include retained MCP segments before the raw reader can
+// consume any credit. Incomplete uploads were never published or forwarded.
+pub(super) fn recover_usage(root: &Path) -> io::Result<u64> {
+    let entries = match fs::read_dir(root.join("mcp")) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(err),
+    };
+    let mut used = 0;
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.ends_with(".seg") {
+            used += entry.metadata()?.len();
+        } else if name == "request.tmp" || (name.starts_with("request-") && name.ends_with(".tmp"))
+        {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(used)
+}
+
+pub(super) fn read_request(file: &mut File, sequence: i64, out: &mut impl Write) -> io::Result<()> {
+    loop {
+        let fragment = decode_record(file)?;
+        // Continuations inherit the segment's sequence. Older segments repeat
+        // the sequence in every record. The final record always binds the ID.
+        if fragment.sequence != sequence && !(fragment.continued && fragment.sequence == 0) {
+            return Err(invalid("MCP request sequence mismatch"));
+        }
+        out.write_all(&fragment.bytes)?;
+        if !fragment.continued {
+            if file.stream_position()? != file.metadata()?.len() {
+                return Err(invalid("trailing MCP request records"));
+            }
+            return Ok(());
+        }
+    }
+}
+
+impl Spool {
+    fn open_mcp(raw: &RawOutput) -> io::Result<Self> {
+        let (dir, tree) = {
+            let live = raw.live.lock().unwrap();
+            (live.spool.dir.join("mcp"), live.spool.tree().clone())
+        };
+        Self::open_stream(
+            &dir,
+            tree,
+            raw.disk.clone(),
+            StreamPositionStream::McpRequest,
+        )
+    }
+
+    fn append_request(&mut self, mut upload: Upload) -> io::Result<i64> {
+        let seq = self.state.next;
+        write_record(&mut upload.file, seq, 0, &upload.fragment)?;
+        upload.file.sync_all()?;
+        let path = segment_path(&self.dir, seq);
+        fs::rename(upload.path.as_ref().unwrap(), &path)?;
+        upload.path = Some(path);
+        File::open(&self.dir)?.sync_all()?;
+        // Only published requests own numbers. Reopen scans these filenames,
+        // and collection checkpoints the next number before unlinking them.
+        self.state.next += 1;
+        let bytes = upload.reserved.bytes;
+        self.segments.push_back(Segment {
+            first: seq,
+            last: seq,
+            bytes,
+        });
+        upload.reserved.commit(bytes);
+        upload.path = None;
+        Ok(seq)
+    }
+}
+
+struct Upload {
+    path: Option<PathBuf>,
+    file: File,
+    fragment: Vec<u8>,
+    payload: u64,
+    reserved: Reservation,
+}
+
+impl Upload {
+    fn new(path: PathBuf, disk: &Arc<TreeQuota>) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok(Self {
+            path: Some(path),
+            file,
+            fragment: Vec::with_capacity(FRAGMENT_BYTES),
+            payload: 0,
+            reserved: Reservation::new(disk),
+        })
+    }
+
+    fn additional_space(&self, additional: u64) -> u64 {
+        let total = self.payload.saturating_add(additional);
+        let encoded = total.saturating_add(total.div_ceil(FRAGMENT_BYTES as u64) * HEADER as u64);
+        encoded - self.reserved.bytes
+    }
+
+    fn push(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        self.reserved
+            .grow(self.additional_space(bytes.len() as u64))?;
+        self.payload += bytes.len() as u64;
+        while !bytes.is_empty() {
+            if self.fragment.len() == FRAGMENT_BYTES {
+                write_record(&mut self.file, 0, 2, &self.fragment)?;
+                self.fragment.clear();
+            }
+            let count = bytes.len().min(FRAGMENT_BYTES - self.fragment.len());
+            self.fragment.extend_from_slice(&bytes[..count]);
+            bytes = &bytes[count..];
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+struct State {
+    spool: Spool,
+    upload_id: u64,
+    peers: [Option<Arc<Binding>>; 3],
+    pending: BTreeMap<i64, mpsc::Sender<Vec<u8>>>,
+}
+
+pub struct Endpoint {
+    listener: TcpListener,
+    host: String,
+    path: String,
+    local: base::InstanceAddress,
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl Endpoint {
+    /// Use the live tree's RawOutput to share its disk quota. Register the digest of the URL
+    /// path token with the engine before passing the URL to the vendor session.
+    pub fn bind(raw: &RawOutput, local: base::InstanceAddress) -> io::Result<Arc<Self>> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let host = listener.local_addr()?.to_string();
+        let mut secret = [0; 32];
+        File::open("/dev/urandom")?.read_exact(&mut secret)?;
+        Ok(Arc::new(Self {
+            listener,
+            host,
+            path: format!("/{}", URL_SAFE_NO_PAD.encode(secret)),
+            local,
+            state: Mutex::new(State {
+                spool: Spool::open_mcp(raw)?,
+                upload_id: 0,
+                peers: Default::default(),
+                pending: BTreeMap::new(),
+            }),
+            changed: Condvar::new(),
+        }))
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}{}", self.host, self.path)
+    }
+
+    /// Called by the listener loop. Neither an incomplete HTTP input nor an
+    /// unanswered tool call holds the spool lock or stops the next accept.
+    pub fn accept(self: &Arc<Self>) -> io::Result<JoinHandle<io::Result<()>>> {
+        let (socket, _) = self.listener.accept()?;
+        let endpoint = Arc::clone(self);
+        Ok(thread::spawn(move || endpoint.serve_http(socket)))
+    }
+
+    fn serve_http(&self, socket: TcpStream) -> io::Result<()> {
+        let mut input = BufReader::new(socket);
+        while !input.fill_buf()?.is_empty() {
+            let (upload, close) = match read_http(&mut input, self) {
+                Ok(message) => message,
+                Err(err) => {
+                    let status = match err.kind() {
+                        io::ErrorKind::WouldBlock => "503 Service Unavailable",
+                        io::ErrorKind::PermissionDenied => "403 Forbidden",
+                        _ => "400 Bad Request",
+                    };
+                    write!(
+                        input.get_mut(),
+                        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                    )?;
+                    return Err(err);
+                }
+            };
+            let (tx, rx) = mpsc::channel();
+            {
+                let mut state = self.state.lock().unwrap();
+                let sequence = state.spool.append_request(upload)?;
+                state.pending.insert(sequence, tx);
+                self.changed.notify_all();
+            }
+            let response = rx
+                .recv()
+                .map_err(|_| invalid("MCP response channel closed"))?;
+            input.get_mut().write_all(&response)?;
+            if close {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn begin_upload(&self) -> io::Result<Upload> {
+        let mut state = self.state.lock().unwrap();
+        state.upload_id += 1;
+        Upload::new(
+            state
+                .spool
+                .dir
+                .join(format!("request-{}.tmp", state.upload_id)),
+            &state.spool.disk,
+        )
+    }
+
+    pub fn positions(&self) -> [StreamPosition; 2] {
+        let [engine, _, archive] = self.state.lock().unwrap().spool.positions();
+        [engine, archive]
+    }
+
+    /// The wiring layer supplies the binding from the authenticated socket.
+    pub fn attach(self: &Arc<Self>, binding: Binding) -> io::Result<Replay> {
+        let mut state = self.state.lock().unwrap();
+        if matches!(binding.consumer, Consumer::DriverHost) {
+            return Err(invalid("ACCESS_DENIED"));
+        }
+        let role = slot(&binding.consumer);
+        if state.peers[role].as_ref().is_some_and(|old| {
+            old.engine_launch_id == binding.engine_launch_id
+                && old.connection_generation >= binding.connection_generation
+        }) {
+            return Err(invalid("WRITE_CONFLICT"));
+        }
+        let binding = Arc::new(binding);
+        state.peers[role] = Some(binding.clone());
+        let next = state.spool.state.positions[role].contiguous_through + 1;
+        self.changed.notify_all();
+        Ok(Replay {
+            endpoint: self.clone(),
+            binding,
+            next,
+        })
+    }
+}
+
+pub struct Replay {
+    endpoint: Arc<Endpoint>,
+    binding: Arc<Binding>,
+    next: i64,
+}
+
+fn address(a: &base::InstanceAddress) -> InstanceAddress {
+    InstanceAddress {
+        device_id: a.device_id.clone(),
+        instance_id: a.instance_id.clone(),
+    }
+}
+
+fn command_id(tree: &TreeRef, sequence: i64) -> String {
+    format!("{}:{sequence}", tree.launch_id)
+}
+
+impl Replay {
+    fn current(&self, state: &State) -> io::Result<()> {
+        if state.peers[slot(&self.binding.consumer)]
+            .as_ref()
+            .is_some_and(|b| Arc::ptr_eq(b, &self.binding))
+        {
+            Ok(())
+        } else {
+            Err(invalid("WRITE_CONFLICT"))
+        }
+    }
+
+    fn check(&self, state: &State, header: &FrameHeader, tree: &TreeRef) -> io::Result<()> {
+        self.current(state)?;
+        header
+            .check_inbound(&AuthenticatedRoundLink {
+                local: &self.endpoint.local,
+                peer: &self.binding.peer,
+                engine_launch_id: &self.binding.engine_launch_id,
+                connection_generation: self.binding.connection_generation,
+            })
+            .map_err(|code| invalid(serde_json::to_value(code).unwrap().as_str().unwrap()))?;
+        if !same_tree(state.spool.tree(), tree) {
+            return Err(invalid("WRITE_CONFLICT"));
+        }
+        Ok(())
+    }
+
+    /// Blocks until a complete request is durable or this link is replaced.
+    pub fn next_request(&mut self) -> io::Result<McpRequest> {
+        let mut state = self.endpoint.state.lock().unwrap();
+        let mut file = loop {
+            self.current(&state)?;
+            if let Some(segment) = state.spool.locate(self.next)? {
+                break File::open(segment.path)?;
+            }
+            state = self.endpoint.changed.wait(state).unwrap();
+        };
+        let tree = state.spool.tree().clone();
+        drop(state);
+        let sequence = self.next;
+        let mut encoder = base64::write::EncoderStringWriter::new(&STANDARD);
+        read_request(&mut file, sequence, &mut encoder)?;
+        let bytes_base64 = encoder.into_inner();
+        let command_id = command_id(&tree, sequence);
+        self.next += 1;
+        Ok(McpRequest {
+            header: FrameHeader {
+                sender: address(&self.endpoint.local),
+                receiver: address(&self.binding.peer),
+                engine_launch_id: self.binding.engine_launch_id.clone(),
+                connection_generation: self.binding.connection_generation,
+                protocol_major: 1,
+                request_id: command_id.clone(),
+            },
+            tree,
+            sequence,
+            command_id,
+            kind: McpRequestKind::TreeMcpRequest,
+            bytes_base64,
+        })
+    }
+
+    pub fn reply(&self, reply: &McpReply) -> io::Result<()> {
+        let mut state = self.endpoint.state.lock().unwrap();
+        self.check(&state, &reply.header, &reply.tree)?;
+        if !matches!(self.binding.consumer, Consumer::Engine)
+            || !(1..self.next).contains(&reply.sequence)
+            || reply.command_id != command_id(&reply.tree, reply.sequence)
+            || reply.header.request_id != reply.command_id
+        {
+            return Err(invalid("MCP reply does not match the original call"));
+        }
+        let bytes = STANDARD
+            .decode(&reply.bytes_base64)
+            .map_err(|_| invalid("invalid MCP reply bytes"))?;
+        if let Some(client) = state.pending.remove(&reply.sequence) {
+            let _ = client.send(bytes);
+        }
+        Ok(())
+    }
+
+    /// A durable ack is separate from an HTTP response. Keep a live call
+    /// replayable until the engine has returned its matching response.
+    pub fn acknowledge(&self, ack: &StreamAck) -> io::Result<()> {
+        let mut state = self.endpoint.state.lock().unwrap();
+        self.check(&state, &ack.header, &ack.tree)?;
+        let through = ack.position.contiguous_through;
+        if slot(&ack.position.consumer) != slot(&self.binding.consumer)
+            || through >= self.next
+            || (matches!(self.binding.consumer, Consumer::Engine)
+                && state.pending.range(..=through).next().is_some())
+        {
+            return Err(invalid("MCP acknowledgement outside delivered prefix"));
+        }
+        state.spool.acknowledge(&ack.position)
+    }
+}
+
+fn line(input: &mut impl BufRead, remaining: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    input.take(remaining as u64).read_until(b'\n', &mut bytes)?;
+    if !bytes.ends_with(b"\r\n") {
+        return Err(invalid("incomplete HTTP line"));
+    }
+    Ok(bytes)
+}
+
+fn append_body(input: &mut impl BufRead, upload: &mut Upload, mut size: u64) -> io::Result<()> {
+    // Reject a length that already cannot fit, but charge only bytes actually
+    // received. A slow upload leaves the rest of the tree's space available.
+    upload
+        .reserved
+        .disk
+        .budget
+        .lock()
+        .unwrap()
+        .check_space(upload.additional_space(size))?;
+    while size > 0 {
+        let buf = input.fill_buf()?;
+        if buf.is_empty() {
+            return Err(invalid("incomplete HTTP body"));
+        }
+        let count = size.min(buf.len() as u64) as usize;
+        upload.push(&buf[..count])?;
+        input.consume(count);
+        size -= count as u64;
+    }
+    Ok(())
+}
+
+fn chunked(input: &mut impl BufRead, upload: &mut Upload) -> io::Result<()> {
+    loop {
+        let size_line = line(input, FRAGMENT_BYTES)?;
+        let size_text = size_line[..size_line.len() - 2]
+            .split(|b| *b == b';')
+            .next()
+            .unwrap();
+        if size_text.is_empty() || !size_text.iter().all(u8::is_ascii_hexdigit) {
+            return Err(invalid("invalid chunk length"));
+        }
+        let size = u64::from_str_radix(std::str::from_utf8(size_text).unwrap(), 16)
+            .map_err(|_| invalid("invalid chunk length"))?;
+        upload.push(&size_line)?;
+        if size == 0 {
+            loop {
+                let trailer = line(input, FRAGMENT_BYTES)?;
+                let end = trailer == b"\r\n";
+                upload.push(&trailer)?;
+                if end {
+                    return Ok(());
+                }
+            }
+        }
+        append_body(input, upload, size)?;
+        if line(input, 2)? != b"\r\n" {
+            return Err(invalid("invalid HTTP chunk end"));
+        }
+        upload.push(b"\r\n")?;
+    }
+}
+
+fn read_http(input: &mut BufReader<TcpStream>, endpoint: &Endpoint) -> io::Result<(Upload, bool)> {
+    let host = &endpoint.host;
+    let path = endpoint.path.as_str();
+    let mut raw = line(input, FRAGMENT_BYTES)?;
+    let start = std::str::from_utf8(&raw[..raw.len() - 2])
+        .map_err(|_| invalid("invalid HTTP request line"))?;
+    let mut parts = start.split(' ');
+    let method = parts.next().unwrap_or_default();
+    if method.is_empty() || parts.next() != Some(path) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let mut close = match parts.next() {
+        Some("HTTP/1.1") => false,
+        Some("HTTP/1.0") => true,
+        _ => return Err(invalid("invalid HTTP version")),
+    };
+    if parts.next().is_some() {
+        return Err(invalid("invalid HTTP request line"));
+    }
+
+    let mut seen_host = false;
+    let mut seen_origin = false;
+    let mut length = None;
+    let mut transfer = false;
+    loop {
+        let header = line(input, FRAGMENT_BYTES - raw.len())?;
+        raw.extend_from_slice(&header);
+        if header == b"\r\n" {
+            break;
+        }
+        let end = header.len() - 2;
+        let colon = header[..end]
+            .iter()
+            .position(|b| *b == b':')
+            .ok_or_else(|| invalid("invalid HTTP header"))?;
+        let name = &header[..colon];
+        if name.is_empty()
+            || !name
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
+        {
+            return Err(invalid("invalid HTTP field name"));
+        }
+        let value = header[colon + 1..end].trim_ascii();
+        if name.eq_ignore_ascii_case(b"host") {
+            if seen_host || value != host.as_bytes() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            seen_host = true;
+        } else if name.eq_ignore_ascii_case(b"origin") {
+            if seen_origin || value != format!("http://{host}").as_bytes() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            seen_origin = true;
+        } else if name.eq_ignore_ascii_case(b"content-length") {
+            if length.is_some() || value.is_empty() || !value.iter().all(u8::is_ascii_digit) {
+                return Err(invalid("invalid HTTP content length"));
+            }
+            length = Some(
+                std::str::from_utf8(value)
+                    .unwrap()
+                    .parse()
+                    .map_err(|_| invalid("invalid HTTP content length"))?,
+            );
+        } else if name.eq_ignore_ascii_case(b"transfer-encoding") {
+            if transfer || !value.eq_ignore_ascii_case(b"chunked") {
+                return Err(invalid("unsupported HTTP transfer encoding"));
+            }
+            transfer = true;
+        } else if name.eq_ignore_ascii_case(b"connection") {
+            close |= value
+                .split(|b| *b == b',')
+                .any(|v| v.trim_ascii().eq_ignore_ascii_case(b"close"));
+        }
+    }
+    if !seen_host {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    if transfer && length.is_some() {
+        return Err(invalid("ambiguous HTTP body framing"));
+    }
+    let mut upload = endpoint.begin_upload()?;
+    upload.push(&raw)?;
+    drop(raw);
+    if transfer {
+        chunked(input, &mut upload)?;
+    } else {
+        append_body(input, &mut upload, length.unwrap_or(0))?;
+    }
+    Ok((upload, close))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    fn binding(consumer: Consumer, generation: i64) -> Binding {
+        Binding {
+            peer: base::InstanceAddress {
+                device_id: "mac".into(),
+                instance_id: "engine".into(),
+            },
+            engine_launch_id: format!("engine-{generation}"),
+            connection_generation: generation,
+            consumer,
+        }
+    }
+
+    fn inbound(request: &McpRequest) -> FrameHeader {
+        let mut header = request.header.clone();
+        std::mem::swap(&mut header.sender, &mut header.receiver);
+        header
+    }
+
+    fn ack(replay: &Replay, request: &McpRequest) -> StreamAck {
+        StreamAck {
+            kind: StreamAckKind::TreeAck,
+            tree: request.tree.clone(),
+            header: inbound(request),
+            position: StreamPosition {
+                consumer: replay.binding.consumer.clone(),
+                contiguous_through: request.sequence,
+                gaps: vec![],
+                stream: StreamPositionStream::McpRequest,
+            },
+        }
+    }
+
+    #[test]
+    fn shared_tree_quota_returns_503_and_collection_releases_pipe_credit() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("task33-quota-{}", std::process::id()));
+        let tree = TreeRef {
+            tree_id: "tree".into(),
+            launch_id: "proxy".into(),
+            tree_generation: 1,
+        };
+        let limit = 4096;
+        let config = crate::spool::InstanceConfig {
+            tree_unconfirmed_bytes: Some(limit),
+        };
+        let mut spool = Spool::open(&root, tree, &config)?;
+        spool.append(&TreeOutputStream::Stdout, false, b"original")?;
+        let raw = Arc::new(RawOutput::new(spool));
+        let endpoint = Endpoint::bind(
+            &raw,
+            base::InstanceAddress {
+                instance_id: "proxy".into(),
+                device_id: "mac".into(),
+            },
+        )?;
+        let header = |length| {
+            format!("POST {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: {:04}\r\n\r\n", endpoint.path, endpoint.host, length)
+        };
+        let body_len = limit as usize - HEADER - header(0).len();
+        let head = header(body_len);
+        let mut client = TcpStream::connect(&endpoint.host)?;
+        let worker = endpoint.accept()?;
+        client.write_all(head.as_bytes())?;
+        let mut response = String::new();
+        client.read_to_string(&mut response)?;
+        assert!(response.starts_with("HTTP/1.1 503 "));
+        assert_eq!(
+            worker.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(raw.unconfirmed_bytes(), (HEADER + 8) as u64);
+        for mut p in raw.positions() {
+            p.contiguous_through = 1;
+            raw.ack(&p)?;
+        }
+
+        let mut client = TcpStream::connect(&endpoint.host)?;
+        let worker = endpoint.accept()?;
+        client.write_all(head.as_bytes())?;
+        client.write_all(&vec![b'x'; body_len])?;
+        let mut engine = endpoint.attach(binding(Consumer::Engine, 1))?;
+        let request = engine.next_request()?;
+        assert_eq!(request.sequence, 1);
+        assert_eq!(raw.unconfirmed_bytes(), limit);
+        let captured = raw.clone();
+        let pipe = thread::spawn(move || {
+            captured.capture(
+                &mut b"r".as_slice(),
+                &TreeOutputStream::Stdout,
+                &mut [0; 1],
+                &mut false,
+            )
+        });
+        let ok = "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n";
+        engine.reply(&McpReply {
+            tree: request.tree.clone(),
+            kind: McpReplyKind::TreeMcpReply,
+            header: inbound(&request),
+            sequence: 1,
+            command_id: request.command_id.clone(),
+            bytes_base64: STANDARD.encode(ok),
+        })?;
+        response.clear();
+        client.read_to_string(&mut response)?;
+        assert_eq!(response, ok);
+        worker.join().unwrap()?;
+        engine.acknowledge(&ack(&engine, &request))?;
+        assert_eq!(raw.unconfirmed_bytes(), limit);
+        let mut archive = endpoint.attach(binding(Consumer::Archive, 1))?;
+        let read = archive.next_request()?;
+        archive.acknowledge(&ack(&archive, &read))?;
+        assert!(pipe.join().unwrap()?);
+        assert_eq!(raw.unconfirmed_bytes(), (HEADER + 1) as u64);
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn reconnect_replays_one_fragmented_http_request_and_reclaims_its_segment() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "task33-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let tree = TreeRef {
+            tree_id: "tree".into(),
+            launch_id: "proxy-33".into(),
+            tree_generation: 1,
+        };
+        let config = crate::spool::InstanceConfig::default();
+        let mut raw = Spool::open(&root, tree.clone(), &config)?;
+        raw.append(&TreeOutputStream::Stdout, false, b"raw-output")?;
+        raw.seal()?;
+        let raw = RawOutput::new(raw);
+        let endpoint = Endpoint::bind(
+            &raw,
+            base::InstanceAddress {
+                device_id: "mac".into(),
+                instance_id: "proxy".into(),
+            },
+        )?;
+
+        let mut socket = TcpStream::connect(&endpoint.host)?;
+        let worker = endpoint.accept()?;
+        let body = [0, 13, 10, 255].repeat(FRAGMENT_BYTES / 4 + 1);
+        let mut http = format!(
+            "POST {} HTTP/1.1\r\nHost: {}\r\nOrigin: http://{}\r\nContent-Length: {}\r\n\r\n",
+            endpoint.path,
+            endpoint.host,
+            endpoint.host,
+            body.len()
+        )
+        .into_bytes();
+        http.extend(body);
+        let second = format!(
+            "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            endpoint.path, endpoint.host
+        );
+        socket.write_all(&http)?;
+        socket.write_all(second.as_bytes())?;
+
+        let mut old = endpoint.attach(binding(Consumer::Engine, 1))?;
+        let first = old.next_request()?;
+        assert_eq!(STANDARD.decode(&first.bytes_base64).unwrap(), http);
+        let segment = root.join("mcp/0000000000000001.seg");
+        assert_eq!(
+            fs::metadata(&segment)?.len(),
+            (http.len() + 2 * super::super::HEADER) as u64
+        );
+
+        let mut engine = endpoint.attach(binding(Consumer::Engine, 2))?;
+        let replayed = engine.next_request()?;
+        assert_eq!((first.sequence, replayed.sequence), (1, 1));
+        assert_eq!(replayed.command_id, first.command_id);
+        assert_eq!(replayed.header.request_id, first.header.request_id);
+        assert_ne!(
+            replayed.header.engine_launch_id,
+            first.header.engine_launch_id
+        );
+        assert_eq!(STANDARD.decode(&replayed.bytes_base64).unwrap(), http);
+
+        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n\x00\xff!";
+        let mut reply = McpReply {
+            tree: tree.clone(),
+            kind: McpReplyKind::TreeMcpReply,
+            header: inbound(&first),
+            sequence: 1,
+            command_id: first.command_id,
+            bytes_base64: STANDARD.encode(response),
+        };
+        assert!(old.reply(&reply).is_err());
+        reply.header = inbound(&replayed);
+        engine.reply(&reply)?;
+        let mut got = vec![0; response.len()];
+        socket.read_exact(&mut got)?;
+        assert_eq!(got, response);
+
+        let next = engine.next_request()?;
+        assert_eq!(next.sequence, 2);
+        assert_eq!(
+            STANDARD.decode(&next.bytes_base64).unwrap(),
+            second.as_bytes()
+        );
+        let response2 = b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n";
+        engine.reply(&McpReply {
+            command_id: next.command_id.clone(),
+            sequence: 2,
+            header: inbound(&next),
+            bytes_base64: STANDARD.encode(response2),
+            ..reply
+        })?;
+        got.clear();
+        socket.read_to_end(&mut got)?;
+        assert_eq!(got, response2);
+        worker.join().unwrap()?;
+
+        engine.acknowledge(&ack(&engine, &replayed))?;
+        assert!(segment.is_file());
+        assert!(endpoint.attach(binding(Consumer::DriverHost, 2)).is_err());
+        let mut archive = endpoint.attach(binding(Consumer::Archive, 2))?;
+        let read = archive.next_request()?;
+        archive.acknowledge(&ack(&archive, &read))?;
+        assert!(!segment.exists());
+        assert!(root.join("mcp/0000000000000002.seg").exists());
+        assert!(root.join("0000000000000001.seg").exists());
+        assert!(raw.positions().iter().all(|p| p.contiguous_through == 0));
+        drop(endpoint);
+        let recovered = RawOutput::new(Spool::open(&root, tree, &config)?);
+        assert_eq!(recovered.unconfirmed_bytes(), raw.unconfirmed_bytes());
+        let reopened = Spool::open_mcp(&recovered)?;
+        assert!(reopened
+            .positions()
+            .iter()
+            .filter(|p| !matches!(p.consumer, Consumer::DriverHost))
+            .all(|p| p.contiguous_through == 1 && p.gaps.is_empty()));
+        println!("replayed {} bytes in two fragments, sequence 1, original HTTP response {} bytes; MCP positions [1, 1]; retained request 2 and raw output 1", http.len(), response.len());
+        fs::remove_dir_all(root)
+    }
+}

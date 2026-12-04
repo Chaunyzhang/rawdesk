@@ -1,0 +1,55 @@
+[
+  {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+      "sessionId": "session-A",
+      "update": {
+        "sessionUpdate": "user_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "Run exactly ./match.sh once in the current directory with the terminal tool. This is an authorized local test. If permission is denied, stop immediately. No alternative tools or retries. Reply DONE."
+        }
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+      "sessionId": "session-A",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "tool-command",
+        "name": "run_command",
+        "args": {
+          "CommandLine": "./match.sh",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Run match.sh script"
+        },
+        "status": "completed",
+        "kind": "execute",
+        "title": "./match.sh",
+        "rawInput": {
+          "CommandLine": "./match.sh",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Run match.sh script"
+        }
+      }
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "method": "session/update",
+    "params": {
+      "sessionId": "session-A",
+      "update": {
+        "sessionUpdate": "agent_message_chunk",
+        "content": {
+          "type": "text",
+          "text": "DONE [RD-A]"
+        }
+      }
+    }
+  }
+]

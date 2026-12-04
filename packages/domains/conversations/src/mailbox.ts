@@ -1,0 +1,94 @@
+import { posix } from 'node:path';
+import { readExecutionScope } from '@rawdesk/contracts/base';
+import type {
+  CommandEnvelope, CommandError, Message, MessageAuthor, RecipientReceipt, RoleAddress, SentMessage, WorkspaceRef,
+} from '@rawdesk/contracts/base';
+
+import { asMember, memberKey, membershipRef, requestsWake, sameCompany, type ConversationMembership } from './members.js';
+
+export { membershipRef, type ConversationMembership } from './members.js';
+type MailContext = {
+  sender: MessageAuthor;
+  workspace: WorkspaceRef;
+  roots?: readonly WorkspaceRef[];
+  hasRole: (address: RoleAddress) => boolean;
+  commitSequence: number;
+  membership?: { version: number; value: ConversationMembership };
+};
+
+// A root can itself be a subdirectory of the registered device root.
+export function withinWorkspace(root: WorkspaceRef, selected: WorkspaceRef): boolean {
+  if (root.ownerDeviceId !== selected.ownerDeviceId || root.rootId !== selected.rootId ||
+      posix.isAbsolute(selected.relativePath) || selected.relativePath.split('/').includes('..')) return false;
+  const path = posix.relative(posix.resolve('/', root.relativePath), posix.resolve('/', selected.relativePath));
+  return path !== '..' && !path.startsWith('../');
+}
+
+// The writer supplies the authenticated sender, business binding, allocated
+// commit sequence and current membership from the same transaction.
+export function sendMessage(command: CommandEnvelope<'conversation.send', 'wire'>, context: MailContext) {
+  const { sender, workspace, commitSequence, membership } = context;
+  const params = command.params;
+  const invalidArgument = (location: string, message: string) => Object.assign(new Error(message), {
+    code: 'INVALID_ARGUMENT', location, retry: 'correctInput', correlationId: command.commandId,
+  } satisfies CommandError);
+  if (params.scope !== undefined || params.companyId !== undefined || params.businessId !== undefined) {
+    try { readExecutionScope(command.target.companyId, params); }
+    catch { throw invalidArgument('params.scope', 'Message ownership differs from the addressed company'); }
+  }
+  const selected = params.workspace ?? workspace;
+  if (!(context.roots ?? [workspace]).some(root => withinWorkspace(root, selected))) {
+    throw invalidArgument('params.workspace', 'Message workspace is outside the registered roots');
+  }
+  if (params.recipients.some(role => !sameCompany(command.target, role))) {
+    throw invalidArgument('params.recipients', 'Recipient address is outside the target company');
+  }
+  if (params.recipients.some(role => !context.hasRole(role))) {
+    throw invalidArgument('params.recipients', 'Unknown recipient role');
+  }
+
+  const members = new Map(membership?.value.members.map(author => [memberKey(author), author]));
+  const previousSize = members.size;
+  if (membership?.value.kind) {
+    if (params.recipients.some(role => !members.has(memberKey(asMember(role))))) {
+      throw invalidArgument('params.recipients', 'Recipient is outside the selected membership');
+    }
+  } else {
+    for (const author of [...(sender.kind === 'system' ? [] : [sender]), ...params.recipients.map(asMember)]) {
+      members.set(memberKey(author), author);
+    }
+  }
+  const previousVersion = membership?.version ?? 0;
+  const expanded = members.size > previousSize;
+  const memberVersion = expanded ? previousVersion + 1 : previousVersion;
+  const message = {
+    ...params, ...(params.workspace || params.scope === undefined ? { workspace: selected } : {}), sender, commandId: command.commandId, commitSequence, memberVersion,
+  } satisfies Message<'wire'>;
+  const deliveries: RecipientReceipt[] = message.recipients.map(recipient => ({
+    messageId: message.messageId, memberVersion, recipient, commitSequence, status: 'pending',
+  }));
+  const result: SentMessage = { messageId: message.messageId, deliveries };
+  const rows = [
+    ...(expanded ? [{
+      ref: membershipRef(message.conversationId), expectedVersion: previousVersion,
+      next: { version: memberVersion, value: { members: [...members.values()] } },
+    }] : []),
+    {
+      ref: { domain: 'conversations.message', id: message.messageId }, expectedVersion: 0,
+      next: { version: 1, value: message },
+    },
+    ...deliveries.map(delivery => ({
+      ref: { domain: 'conversations.delivery', id: JSON.stringify([delivery.messageId, delivery.recipient.roleId]) },
+      expectedVersion: 0, next: { version: 1, value: delivery },
+    })),
+  ];
+  const events = [{
+    eventId: JSON.stringify(['conversation.sent', message.messageId]), kind: 'conversation.sent',
+    target: command.target, commandId: command.commandId,
+    ...(message.causeId === undefined ? {} : { causeId: message.causeId }),
+    data: { messageId: message.messageId, conversationId: message.conversationId, memberVersion },
+  }];
+  const selectedMembership = membership?.value.kind ? membership.value : { members: [...members.values()] };
+  const wakeRecipients = message.recipients.filter(recipient => requestsWake(message, recipient, selectedMembership));
+  return { message, result, changes: { rows, events }, wakeRecipients };
+}

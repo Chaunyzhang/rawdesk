@@ -1,0 +1,15 @@
+{
+  "name": "@rawdesk/approvals",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./decision": {
+      "types": "./target/src/decision.d.ts",
+      "default": "./target/src/decision.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

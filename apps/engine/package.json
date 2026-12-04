@@ -1,0 +1,31 @@
+{
+  "name": "@rawdesk/engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {},
+  "main": "./target/src/main.js",
+  "dependencies": {
+    "@rawdesk/approvals": "workspace:*",
+    "@rawdesk/artifact-store": "workspace:*",
+    "@rawdesk/assignments": "workspace:*",
+    "@rawdesk/budget": "workspace:*",
+    "@rawdesk/command-runtime": "workspace:*",
+    "@rawdesk/contracts": "workspace:*",
+    "@rawdesk/conversations": "workspace:*",
+    "@rawdesk/device-transport": "workspace:*",
+    "@rawdesk/diagnostics": "workspace:*",
+    "@rawdesk/extensions": "workspace:*",
+    "@rawdesk/memory": "workspace:*",
+    "@rawdesk/occupancy": "workspace:*",
+    "@rawdesk/organization": "workspace:*",
+    "@rawdesk/owner-inbox": "workspace:*",
+    "@rawdesk/privacy": "workspace:*",
+    "@rawdesk/process-platform": "workspace:*",
+    "@rawdesk/search-views": "workspace:*",
+    "@rawdesk/sqlite-store": "workspace:*",
+    "@rawdesk/system-integrations": "workspace:*",
+    "@rawdesk/wakeups": "workspace:*",
+    "@rawdesk/workspaces": "workspace:*"
+  }
+}

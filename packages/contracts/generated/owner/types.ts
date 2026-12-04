@@ -1,0 +1,321 @@
+// Generated from packages/contracts/schema/owner.json by scripts/gen-contracts.mjs. Do not edit.
+
+/**
+ * The committed, single consumption of the verified challenge.
+ */
+export type OwnerDecision = {
+    challengeId:     string;
+    commandId:       string;
+    controlId:       string;
+    decidedAtMs:     number;
+    decisionId:      string;
+    operation:       string;
+    operationDigest: string;
+    targetId:        string;
+    targetVersion:   number;
+}
+
+export type ListGrantsParams = {
+    businessId: string;
+    cursor?:    string;
+}
+
+/**
+ * Grants for one business, ordered by execution device, instance and credential reference.
+ * Include revoked grants with their current version. A target absent from the complete
+ * snapshot has granted=false and version zero.
+ */
+export type GrantSnapshot = {
+    grants:   VersionedGrant[];
+    position: SnapshotPosition;
+}
+
+export type VersionedGrant = {
+    grant: ScopeGrant;
+    /**
+     * Committed privacy.grant row version for this exact business, device, instance and
+     * credential reference. Each committed grant change increments it by one.
+     */
+    version: number;
+}
+
+/**
+ * The reference names one credential on the authenticated execution device for one
+ * business. Secret bytes do not travel in this command.
+ */
+export type ScopeGrant = {
+    businessId:    string;
+    credentialRef: string;
+    execution:     InstanceAddress;
+    granted:       boolean;
+}
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
+}
+
+export type SnapshotPosition = {
+    complete:             boolean;
+    connectionGeneration: number;
+    filter:               { [key: string]: unknown };
+    nextCursor?:          string;
+    snapshotId:           string;
+    target:               TargetAddress;
+    watermark:            number;
+}
+
+/**
+ * Each operation specifies the address at which its owner accepts the request.
+ */
+export type TargetAddress = {
+    companyId?: string;
+    deviceId:   string;
+    instanceId: string;
+    roleId?:    string;
+}
+
+/**
+ * Original handler for business, company and subscription window rules. The accounting
+ * handler also checks the established unit of account money and credits.
+ */
+export type SetLimitParams = {
+    limit: BudgetLimit;
+    proof: SignedProof;
+}
+
+export type BudgetLimit = {
+    /**
+     * Only on the accountCredits rule. Absent means disabled. Its limit is independent of the
+     * account money limit.
+     */
+    creditsEnabled?: boolean;
+    limit:           number;
+    scope:           LedgerScope;
+}
+
+/**
+ * scopeId is the business, company or verified account reference. All money uses millionths
+ * of the company currency. Account credits use millionths of the official balance unit
+ * (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.
+ */
+export type LedgerScope = {
+    currency?: string;
+    kind:      Kind;
+    scopeId:   string;
+    windowId?: string;
+}
+
+export type Kind = "business" | "company" | "accountWindow" | "accountMoney" | "accountCredits";
+
+/**
+ * Base64 signature of the complete challenge serialized as UTF-8 JSON with the same
+ * canonical ordering as the operation digest. Use the registered control key after this
+ * operation’s presence confirmation.
+ */
+export type SignedProof = {
+    challenge: OwnerChallenge;
+    signature: string;
+}
+
+/**
+ * challengeId is a fresh random nonce. The signature covers the complete challenge,
+ * including the control, target, version, digest and expiry.
+ */
+export type OwnerChallenge = {
+    challengeId: string;
+    company:     CompanyAddress;
+    controlId:   string;
+    expiresAtMs: number;
+    request:     ChallengeRequest;
+}
+
+export type CompanyAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+}
+
+/**
+ * Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
+ * proof omitted from params. Sort object keys recursively by UTF-16 code unit, preserve
+ * array order, use JSON.stringify escaping with no whitespace. Control identity comes from
+ * the connection.
+ */
+export type ChallengeRequest = {
+    operation:       string;
+    operationDigest: string;
+    /**
+     * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
+     * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
+     * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For
+     * privacy.setGrant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
+     */
+    targetId: string;
+    /**
+     * Use the target's limitVersion from budget.read or its grant version from
+     * privacy.listGrants, zero before the first change. The signed command carries the same
+     * expectedVersion.
+     */
+    targetVersion: number;
+}
+
+export type SetGrantParams = {
+    grant: ScopeGrant;
+    proof: SignedProof;
+}
+
+/**
+ * version is the target's committed limit or grant version after consuming the challenge.
+ */
+export type OwnerChangeReceipt = {
+    decisionId: string;
+    version:    number;
+}
+
+/**
+ * Keep actor and authorization references even on denial. Do not store credential bytes or
+ * signatures.
+ */
+export type OwnerAudit = {
+    auditId:              string;
+    authorizationVersion: number;
+    commandId:            string;
+    controlId?:           string;
+    decisionId?:          string;
+    identityKind:         IdentityKind;
+    operation:            string;
+    result:               Result;
+    subjectId:            string;
+    targetRef:            string;
+}
+
+export type IdentityKind = "owner" | "role";
+
+export type Result = "applied" | "denied";
+
+/**
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
+export type ListInboxParams<View extends "legacy" | "wire" = "legacy"> = {
+    businessId?: string;
+    companyId?:  string;
+    cursor?:     string;
+    scope?:      ScopeKind;
+} & (View extends "legacy" ? { scope?: "business" } : {})
+
+export type ScopeKind = "company" | "business";
+
+export type ReadInboxParams = {
+    itemId: string;
+}
+
+export type InboxSnapshot<View extends "legacy" | "wire" = "legacy"> = {
+    items:    InboxItem<View>[];
+    position: SnapshotPosition;
+}
+
+/**
+ * The role chat and the unified inbox display this same item ID. Owner-private items
+ * require the trusted control connection.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type InboxItem<View extends "legacy" | "wire" = "legacy"> = {
+    body:           string;
+    businessId?:    string;
+    companyId?:     string;
+    conversationId: string;
+    itemId:         string;
+    kind:           string;
+    materials?:     MaterialRequest[];
+    options?:       string[];
+    origin?:        MailboxRef;
+    receipt?:       ReceiptRef;
+    recipient?:     MessageAuthor;
+    recordId?:      string;
+    resolution?:    Resolution;
+    responses?:     ItemResponse[];
+    scope?:         ScopeKind;
+    sourceId:       string;
+    sourceRole:     RoleAddress;
+    status:         Status;
+    version?:       number;
+    visibility:     Visibility;
+} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+
+export type MaterialRequest = {
+    content: string;
+    reason:  string;
+}
+
+/**
+ * A message in a particular role mailbox. The stable role stays the addressee after its
+ * occupant or session changes.
+ */
+export type MailboxRef = {
+    conversationId: string;
+    messageId:      string;
+    role:           RoleAddress;
+}
+
+export type RoleAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+}
+
+/**
+ * The original command receipt on this company writer.
+ */
+export type ReceiptRef = {
+    commandId:      string;
+    commitSequence: number;
+}
+
+/**
+ * The owner, role or system that sent the message. For a role, subjectId is its stable
+ * roleId.
+ */
+export type MessageAuthor = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    kind:       RecipientKind;
+    subjectId:  string;
+}
+
+export type RecipientKind = "owner" | "role" | "system";
+
+export type Resolution = "answered" | "withdrawn";
+
+/**
+ * Each response belongs to the original item. A forwarded opinion is distinct from the
+ * authenticated owner’s final decision.
+ */
+export type ItemResponse = {
+    author:    MessageAuthor;
+    body?:     string;
+    causeId:   string;
+    causeKind: MessageCauseKind;
+    invitee?:  RoleAddress;
+    kind:      ItemResponseKind;
+    mail:      MailboxRef;
+    option?:   string;
+    receipt:   ReceiptRef;
+    recordId?: string;
+}
+
+/**
+ * Meaning of causeId: a replied-to message, a related assignment, the original source being
+ * corrected, or an action referenced by approval mail.
+ */
+export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
+
+export type ItemResponseKind = "forward" | "opinion" | "answer" | "decision" | "withdraw";
+
+export type Status = "open" | "resolved";
+
+export type Visibility = "business" | "company" | "owner";

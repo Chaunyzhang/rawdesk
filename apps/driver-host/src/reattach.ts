@@ -1,0 +1,249 @@
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createConnection } from 'node:net';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { isDeepStrictEqual } from 'node:util';
+import type { PendingVendorRequest, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { FrameHeader, TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
+import { translateClaudeControlLine } from '@rawdesk/driver-claude/control';
+import { parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/driver-claude/events';
+import { denyPreToolUse, type PreToolRound, type PreToolUseHooks } from '@rawdesk/driver-claude/pre-tool';
+import { attachClaude, listedPermissions, type AttachedPipe } from '@rawdesk/driver-claude/reattach';
+import { claudeDriverVersion, type PermissionCall, type PermissionDecision, type SessionConfig } from '@rawdesk/driver-claude/sdk';
+import { CheckpointFile, enqueue, reconcileResultUsage, type ModelUsageDifferences, type SessionCheckpoint } from './checkpoint.js';
+import { checkHeader } from './engine-link.js';
+
+function pendingHook(round?: PreToolRound) {
+  return round?.preToolUse?.some(hook => round.live.pendingRequests.some(req => req.vendorRequestId === hook.vendorRequestId));
+}
+
+// The old host enters io() on receipt, before the first asynchronous checkpoint/write.
+// Waiting on a human decision itself never occupies this section.
+export class SessionHandoff {
+  private busy = 0;
+  private readonly detached = new AbortController();
+  get signal(): AbortSignal { return this.detached.signal; }
+  private changed = Promise.withResolvers<void>();
+  private readonly ended = Promise.withResolvers<void>();
+
+  constructor(private store: CheckpointFile, private pipe: Pick<AttachedPipe, 'hasUnreadOutput' | 'detach'>) {}
+
+  disconnect(reason: unknown) {
+    if (this.signal.aborted) return;
+    this.detached.abort(reason);
+    this.changed.resolve();
+    this.ended.resolve();
+  }
+
+  async io<T>(work: () => Promise<T>): Promise<T> {
+    this.signal.throwIfAborted();
+    this.busy++;
+    try { return await work(); }
+    finally {
+      this.busy--;
+      this.changed.resolve();
+      this.changed = Promise.withResolvers<void>();
+    }
+  }
+
+  async releaseAtSafePoint(prepare?: () => Promise<void>) {
+    for (;;) {
+      this.signal.throwIfAborted();
+      const state = this.store.snapshot();
+      if (!this.busy && !this.pipe.hasUnreadOutput() && !pendingHook(state.active)) {
+        if (prepare) {
+          await Promise.race([prepare(), this.ended.promise]);
+          prepare = undefined;
+          continue; // Receive callbacks during successor preparation, then recheck.
+        }
+        // Fence old readers/writers synchronously with the final check. Drain
+        // their proxy socket before authorizing the successor's generation.
+        this.disconnect(new Error('Session handed off'));
+        await this.pipe.detach();
+        return state;
+      }
+      await this.changed.promise;
+    }
+  }
+}
+
+// Called in the authorized replacement process. End just its sockets on detach.
+export async function openAttachedPipe(sockets: string, tree: AttachedPipe['tree'], header: AttachedPipe['header']) {
+  const input = createConnection(join(sockets, 'input-ack.sock'));
+  const output = createConnection(join(sockets, 'output.sock'));
+  // Write callbacks carry the error to the affected SDK session. Keep listening
+  // for subsequent errors on this same socket throughout its lifetime.
+  input.on('error', () => {});
+  const closed = new Promise<void>(resolve => input.once('close', resolve));
+  try { await Promise.all([once(input, 'connect'), once(output, 'connect')]); }
+  catch (error) { input.destroy(); output.destroy(); throw error; }
+  // readline can already hold another callback while the preceding frame is
+  // syncing. Include those received frames in the old host's safe-point check.
+  let unread = 0;
+  const reader = createInterface({ input: output });
+  output.once('close', () => reader.close());
+  // This socket carries no reply bytes. Observe its peer's FIN even when
+  // there is no write in flight and the output socket is still open.
+  input.resume();
+  void closed.then(() => output.destroy());
+  reader.on('line', () => unread++);
+  const lines = reader[Symbol.asyncIterator]();
+  async function* frames() {
+    for await (const line of lines) yield JSON.parse(line) as TreeOutput;
+    if (input.errored) throw input.errored;
+  }
+  const send = (frame: object) => new Promise<void>((ok, fail) =>
+    input.write(JSON.stringify(frame) + '\n', error => error ? fail(error) : ok()));
+  output.write(JSON.stringify({ kind: 'tree.challenge', tree, header: header(randomUUID()), challenge: randomUUID() }) + '\n');
+  return { tree, header, output: frames(), write: send, hasUnreadOutput: () => unread > 0,
+    async acknowledge(frame) {
+      await send(frame);
+      unread--;
+    },
+    async detach() {
+      output.destroy();
+      if (!input.destroyed) input.end();
+      await closed;
+      if (input.errored) throw input.errored;
+    },
+  } satisfies AttachedPipe;
+}
+
+interface Recovery {
+  target: VendorRoundRef;
+  initializeId: string;
+  sequence: number;
+  requests: { original: PendingVendorRequest; status: 'listed' | 'unconfirmed' | 'answered' }[];
+}
+
+type RecoveryState = SessionCheckpoint & { recovery?: Recovery };
+
+export function reattachSession(store: CheckpointFile, verified: TreeIdentityReport,
+  config: AppliedConfig & Pick<SessionConfig, 'executable' | 'model' | 'systemPrompt'>,
+  pipe: AttachedPipe, ports: {
+    hooks: PreToolUseHooks;
+    decide(target: VendorRoundRef, call: PermissionCall): Promise<PermissionDecision>;
+    modelUsageDifferences: ModelUsageDifferences;
+    flush(): void;
+  }) {
+  const initial = store.snapshot();
+  const target = initial.active?.live.target;
+  if (!verified.agent || !isDeepStrictEqual(verified.tree, initial.tree) || !isDeepStrictEqual(pipe.tree, initial.tree) ||
+      !isDeepStrictEqual(config.tree, initial.tree) || config.driverVersion !== claudeDriverVersion ||
+      (target && (!isDeepStrictEqual(verified.activeRound, target.round) || target.vendorSessionId !== initial.vendorSessionId ||
+        target.vendorConnectionGeneration !== initial.vendorConnectionGeneration))) throw new Error('Original live tree or round mismatch');
+
+  const inherited = initial.active?.live.pendingRequests ?? [];
+  const oldHooks = (initial.active as PreToolRound | undefined)?.preToolUse ?? [];
+  const lostHookIds = new Set(oldHooks.map(hook => hook.vendorRequestId));
+  const lostTools = new Set(inherited.filter(req => lostHookIds.has(req.vendorRequestId)).map(req => req.toolCallId));
+  const deciding = new Set<string>();
+  const handoff = new SessionHandoff(store, pipe);
+  function current(call: PermissionCall) {
+    const state: RecoveryState = store.snapshot();
+    const live = state.active?.live;
+    if (!live || call.signal.aborted || !live.pendingRequests.some(req => req.vendorRequestId === call.requestId &&
+        req.toolCallId === call.toolUseId && req.parameterDigest === parameterDigest(call.tool, call.input))) return;
+    if (isDeepStrictEqual(live.target, target) && inherited.some(req => req.vendorRequestId === call.requestId)) {
+      if (!state.recovery || state.recovery.initializeId !== thisInitialize ||
+          !state.recovery.requests.some(r => r.original.vendorRequestId === call.requestId && r.status === 'listed')) return;
+    }
+    return live.target;
+  }
+  let thisInitialize: string | undefined;
+  const sdk = attachClaude(config, initial.vendorSessionId, pipe, {
+    hooks: { PreToolUse: [{ ...ports.hooks.PreToolUse[0], hooks: ports.hooks.PreToolUse[0].hooks.map(hook =>
+      async (input, toolId, context) => {
+        try {
+          if (input.hook_event_name === 'PreToolUse' && input.session_id === initial.vendorSessionId && lostTools.has(input.tool_use_id)) {
+            return denyPreToolUse('无法核实本次审批，未执行。');
+          }
+          return await hook(input, toolId, context);
+        } catch {
+          return denyPreToolUse('无法核实本次审批，未执行。');
+        }
+      }),
+    }] }, io: work => handoff.io(work), disconnected: reason => handoff.disconnect(reason),
+    async permission(call) {
+      call = { ...call, signal: AbortSignal.any([call.signal, handoff.signal]) };
+      const original = current(call);
+      if (!original || deciding.has(call.requestId)) return null;
+      deciding.add(call.requestId);
+      try {
+        const decision = await ports.decide(original, call);
+        // Keep the claim until the serialized SDK reply has left this writer.
+        if (isDeepStrictEqual(original, current(call))) return decision;
+        deciding.delete(call.requestId);
+        return null;
+      } catch (error) {
+        deciding.delete(call.requestId);
+        if (!isDeepStrictEqual(original, current(call))) return null;
+        throw error;
+      }
+    },
+    async record(frame, initializeId) {
+      checkHeader(frame.header, pipe.header(frame.header.requestId));
+      if (!isDeepStrictEqual(frame.tree, initial.tree)) throw new Error('Unexpected output tree');
+      const lines = await store.update((state: RecoveryState) => {
+        if (frame.sequence <= state.contiguousThrough) return [];
+        if (frame.sequence !== state.contiguousThrough + 1) throw new Error('Non-contiguous tree output');
+        state.contiguousThrough = frame.sequence;
+        if (frame.stream !== 'stdout') return [];
+        const bytes = Buffer.concat([Buffer.from(state.partialLine, 'base64'), Buffer.from(frame.bytesBase64, 'base64')]);
+        const end = bytes.lastIndexOf(10) + 1;
+        state.partialLine = bytes.subarray(end).toString('base64');
+        const lines = bytes.toString('utf8', 0, end).split('\n').filter(line => line.trim());
+        for (const line of lines) {
+          const msg = JSON.parse(line);
+          const round = state.active;
+          const reports = translateClaudeControlLine(round, config, line, frame.sequence, Date.now(),
+            round ? reading => reconcileResultUsage(state, round.live.consumptionId, reading, ports.modelUsageDifferences) : undefined, state);
+          enqueue(state, reports);
+          if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
+          if (msg.type === 'control_response') {
+            const listed = listedPermissions(msg, initializeId);
+            if (listed && initializeId && target) {
+              // The CLI can cancel the orphan or end its round before replying
+              // to initialize. Its original ID still belongs in the recovery record.
+              const originalRound = state.active && isDeepStrictEqual(state.active.live.target, target) ? state.active : undefined;
+              state.recovery = { target, initializeId, sequence: frame.sequence, requests: inherited.map(original => ({
+                original, status: !lostHookIds.has(original.vendorRequestId) &&
+                  originalRound?.live.pendingRequests.some(req => isDeepStrictEqual(req, original)) &&
+                  listed.filter(req => req.vendorRequestId === original.vendorRequestId).length === 1 &&
+                  listed.some(req => isDeepStrictEqual(req, original)) ? 'listed' : 'unconfirmed',
+              })) };
+              if (originalRound) {
+                for (const { original, status } of state.recovery.requests) {
+                  if (status === 'unconfirmed') enqueue(state, withdrawRequest(originalRound, original.vendorRequestId, 'disconnected'));
+                }
+                const hooks = originalRound as PreToolRound;
+                if (hooks.preToolUse) hooks.preToolUse = hooks.preToolUse.filter(hook => !lostHookIds.has(hook.vendorRequestId));
+              }
+            }
+          }
+        }
+        return lines;
+      });
+      thisInitialize = initializeId;
+      ports.flush();
+      return lines;
+    },
+    async answered(id, ok) {
+      await store.update((state: RecoveryState) => {
+        const round = state.active;
+        if (!round) return;
+        const { live } = round;
+        if (ok) live.pendingRequests = live.pendingRequests.filter(req => req.vendorRequestId !== id);
+        else enqueue(state, withdrawRequest(round, id, 'disconnected'));
+        const match = state.recovery?.requests.find(r => r.original.vendorRequestId === id);
+        if (match?.status === 'listed' && isDeepStrictEqual(live.target, state.recovery?.target)) {
+          match.status = ok ? 'answered' : 'unconfirmed';
+        }
+      });
+      deciding.delete(id);
+      if (!ok) ports.flush();
+    },
+  });
+  return { ...sdk, handoff };
+}

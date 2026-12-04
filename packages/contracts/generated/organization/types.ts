@@ -1,0 +1,301 @@
+// Generated from packages/contracts/schema/organization.json by scripts/gen-contracts.mjs. Do not edit.
+
+/**
+ * Create at version zero. The receiver checks the scope against the addressed company.
+ */
+export type CreateMemberParams = {
+    displayName:     string;
+    executionScope:  ExecutionScope;
+    id:              string;
+    kind:            CreateMemberParamsKind;
+    responsibility?: string;
+}
+
+/**
+ * A workspace is selected separately. Company work omits businessId, business work
+ * identifies both owners.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type ExecutionScope = {
+    businessId?: string;
+    companyId:   string;
+    scope:       ScopeKind;
+}
+
+export type ScopeKind = "company" | "business";
+
+export type CreateMemberParamsKind = "node" | "role";
+
+/**
+ * The stable ID and first committed version of the new node or role.
+ */
+export type CreatedMember = {
+    id:      string;
+    kind:    CreateMemberParamsKind;
+    version: number;
+}
+
+/**
+ * The immutable version directory on the holding instance, including the metadata used in a
+ * work prompt.
+ */
+export type InstalledSkillVersion = {
+    digest:        string;
+    installedPath: string;
+    name:          string;
+    packageId:     string;
+    purpose:       string;
+    roleIds:       string[];
+    source:        WorkspaceRef;
+    version:       string;
+}
+
+export type WorkspaceRef = {
+    ownerDeviceId: string;
+    /**
+     * POSIX path under the registered root. Use . for the root itself.
+     */
+    relativePath: string;
+    rootId:       string;
+}
+
+/**
+ * The current objects of the company next to the Stage-1 role list and preferred workspace.
+ */
+export type OrganizationStructure = {
+    objects: OrganizationObject[];
+}
+
+/**
+ * Each object has one revision sequence. A relationship or settings change increments
+ * version by one. settingsVersion is the object revision at which its settings last changed.
+ */
+export type OrganizationObject = {
+    archived:         boolean;
+    settings?:        RoleSettings;
+    settingsVersion?: number;
+    subject:          OrganizationSubject;
+    values:           OrganizationChanges;
+    version:          number;
+}
+
+/**
+ * Desired settings. The occupancy records their observed application independently.
+ */
+export type RoleSettings = {
+    businessRules?:         string;
+    configurations?:        NamedConfiguration[];
+    prompt?:                string;
+    selectedConfiguration?: string;
+    skills?:                SkillRef[];
+    soul?:                  string;
+}
+
+export type NamedConfiguration = {
+    harness:          string;
+    model:            string;
+    name:             string;
+    reasoningEffort?: string;
+    roleDescription?: string;
+}
+
+/**
+ * An exact installed content version, independent of the current package pointer.
+ */
+export type SkillRef = {
+    packageId: string;
+    version:   string;
+}
+
+/**
+ * Stable object inside the addressed company.
+ */
+export type OrganizationSubject = {
+    id:   string;
+    kind: OrganizationSubjectKind;
+}
+
+export type OrganizationSubjectKind = "company" | "node" | "role";
+
+/**
+ * Editable fields. A supplied roots or relations collection replaces the collection for
+ * this object.
+ */
+export type OrganizationChanges = {
+    defaultRoot?:    WorkspaceRef;
+    displayName?:    string;
+    executionScope?: ExecutionScope;
+    office?:         WorkspaceRef;
+    permissionTags?: string[];
+    relations?:      OrganizationRelation[];
+    responsibility?: string;
+    roots?:          WorkspaceRoots;
+}
+
+/**
+ * A named, directed edge. Responsibility belongs to this relationship.
+ */
+export type OrganizationRelation = {
+    from:            OrganizationSubject;
+    kind:            string;
+    relationId:      string;
+    responsibility?: string;
+    to:              OrganizationSubject;
+}
+
+/**
+ * The organization transaction keeps the legacy business.workspace equal to preferredRoot.
+ */
+export type WorkspaceRoots = {
+    preferredRoot: WorkspaceRef;
+    roots:         [WorkspaceRoot, ...WorkspaceRoot[]];
+}
+
+export type WorkspaceRoot = {
+    kind:      WorkspaceRootKind;
+    workspace: WorkspaceRef;
+}
+
+export type WorkspaceRootKind = "folder" | "repository";
+
+/**
+ * Apply the supplied value or restore a historical version as a new version.
+ */
+export type UpdateOrganizationParams = {
+    changes?:        OrganizationChanges;
+    restoreVersion?: number;
+    subject:         OrganizationSubject;
+}
+
+/**
+ * Apply settings or restore the settings recorded at restoreVersion. The envelope's
+ * expectedVersion is the current object version. A restore creates the next object revision
+ * and records it as settingsVersion.
+ */
+export type ReviseSettingsParams = {
+    restoreVersion?: number;
+    settings?:       RoleSettings;
+    subject:         OrganizationSubject;
+}
+
+export type SubjectParams = {
+    subject: OrganizationSubject;
+}
+
+export type ReadRevisionParams = {
+    subject: OrganizationSubject;
+    version: number;
+}
+
+export type ListRevisionsParams = {
+    cursor?: string;
+    subject: OrganizationSubject;
+}
+
+export type RevisionList = {
+    position:  SnapshotPosition;
+    revisions: RevisionSummary[];
+}
+
+export type SnapshotPosition = {
+    complete:             boolean;
+    connectionGeneration: number;
+    filter:               { [key: string]: unknown };
+    nextCursor?:          string;
+    snapshotId:           string;
+    target:               TargetAddress;
+    watermark:            number;
+}
+
+/**
+ * Each operation specifies the address at which its owner accepts the request.
+ */
+export type TargetAddress = {
+    companyId?: string;
+    deviceId:   string;
+    instanceId: string;
+    roleId?:    string;
+}
+
+/**
+ * Relationship and settings changes share one revision sequence per object and each advance
+ * it by one. For either restore operation, expectedVersion is the current object version
+ * and restoreVersion selects a historical revision of that object. The previous revision
+ * and originating owner item remain addressable.
+ */
+export type RevisionSummary = {
+    author:           MessageAuthor;
+    changedFields:    string[];
+    itemId:           string;
+    original?:        Original;
+    previousVersion?: number;
+    restoredFrom?:    number;
+    subject:          OrganizationSubject;
+    version:          number;
+}
+
+/**
+ * The owner, role or system that sent the message. For a role, subjectId is its stable
+ * roleId.
+ */
+export type MessageAuthor = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    kind:       AuthorKind;
+    subjectId:  string;
+}
+
+export type AuthorKind = "owner" | "role" | "system";
+
+export type Original = {
+    holder:   InstanceAddress;
+    sourceId: string;
+}
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
+}
+
+/**
+ * Full state at the requested revision.
+ */
+export type OrganizationRevision = {
+    state:   OrganizationObject;
+    summary: RevisionSummary;
+}
+
+/**
+ * The prepared package manifest supplies its stable ID, version and digest.
+ */
+export type InstallSkillParams = {
+    roleIds?: string[];
+    source:   WorkspaceRef;
+}
+
+/**
+ * Install a new version from source for this package; existing version references remain
+ * readable.
+ */
+export type UpdateSkillParams = {
+    packageId: string;
+    roleIds?:  string[];
+    source:    WorkspaceRef;
+}
+
+export type ShareSkillParams = {
+    destination: WorkspaceRef;
+    skill:       SkillRef;
+}
+
+/**
+ * The exported package at the selected destination.
+ */
+export type SharedSkill = {
+    destination: WorkspaceRef;
+    digest:      string;
+    skill:       SkillRef;
+}

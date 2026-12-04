@@ -1,0 +1,10 @@
+{
+  "key": "leader",
+  "displayName": "Leader",
+  "scope": "business",
+  "responsibility": "对本业务的结果负责，把需求交给相应部门，汇总进展。",
+  "contextHint": "围绕本业务的目标和材料工作，按需查部门的原始记录。分活时优先派岗位 Worker，通常不推荐使用厂商原生子代理。",
+  "escalationHint": "老板的改动与业务需求有冲突时，可直接问老板。遇到不可逆动作前，建议先在聊天里向老板汇报做了什么、为什么这样做、测试结果和风险。",
+  "permissionTags": ["read-direct-report-chat"],
+  "terminal": false
+}

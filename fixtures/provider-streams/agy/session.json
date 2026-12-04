@@ -1,0 +1,51 @@
+{
+  "initialize": {
+    "jsonrpc": "2.0",
+    "result": {
+      "protocolVersion": 1,
+      "agentCapabilities": {
+        "loadSession": true,
+        "sessionCapabilities": {
+          "resume": {},
+          "close": {},
+          "load": {},
+          "list": {},
+          "additionalDirectories": {}
+        },
+        "_meta": {
+          "antigravity": {
+            "tier": true,
+            "systemPrompt": {
+              "append": true
+            }
+          }
+        }
+      },
+      "agentInfo": {
+        "name": "Antigravity ACP Server",
+        "version": "1.5.22"
+      }
+    },
+    "id": 1
+  },
+  "opened": {
+    "jsonrpc": "2.0",
+    "result": {
+      "sessionId": "session-A",
+      "models": {
+        "currentModelId": "gemini-4-neon-high",
+        "availableModels": [
+          {
+            "modelId": "gemini-4-carbon-medium",
+            "name": "Gemini 4 Carbon (Medium)"
+          },
+          {
+            "modelId": "gemini-4-hydrogen-low",
+            "name": "Gemini 4 Hydrogen (Low)"
+          }
+        ]
+      }
+    },
+    "id": 2
+  }
+}

@@ -1,0 +1,718 @@
+// Generated from packages/contracts/schema/collaboration.json by scripts/gen-contracts.mjs. Do not edit.
+
+type SourceCursor = unknown;
+
+/**
+ * Providing a collector opens a blind discussion. Membership changes preserve the original
+ * collector of each earlier reply.
+ */
+export type OpenConversationParams = {
+    collector?:     MessageAuthor;
+    conversationId: string;
+    members:        MessageAuthor[];
+}
+
+/**
+ * The owner, role or system that sent the message. For a role, subjectId is its stable
+ * roleId.
+ */
+export type MessageAuthor = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    kind:       CollectorKind;
+    subjectId:  string;
+}
+
+export type CollectorKind = "owner" | "role" | "system";
+
+/**
+ * Replace the named membership at expectedVersion. Existing letters retain their original
+ * version.
+ */
+export type SetMembersParams = {
+    conversationId: string;
+    members:        MessageAuthor[];
+}
+
+/**
+ * Absence of kind denotes legacy expanding membership. Blind groups name the collector;
+ * only positive historical evidence yields a snapshot.
+ */
+export type MembershipSnapshot = {
+    collector?:     MessageAuthor;
+    conversationId: string;
+    kind?:          MembershipSnapshotKind;
+    members:        MessageAuthor[];
+    memberVersion:  number;
+}
+
+export type MembershipSnapshotKind = "group" | "blind";
+
+/**
+ * Post to the frozen group membership. Only mentions request a wake.
+ */
+export type GroupPostParams = {
+    body:           string;
+    causeId?:       string;
+    causeKind?:     MessageCauseKind;
+    conversationId: string;
+    kind:           GroupPostParamsKind;
+    mentions?:      RoleAddress[];
+    messageId:      string;
+    /**
+     * Original record referred to by causeId, when already collected.
+     */
+    recordId?: string;
+}
+
+/**
+ * Meaning of causeId: a replied-to message, a related assignment, the original source being
+ * corrected, or an action referenced by approval mail.
+ */
+export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
+
+export type GroupPostParamsKind = "post";
+
+export type RoleAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+}
+
+/**
+ * File the text and restricted source references only in conversations_blind_reply. Resolve
+ * author and collector on the writer.
+ */
+export type BlindReplyParams = {
+    body:           string;
+    conversationId: string;
+    kind:           BlindReplyParamsKind;
+    replyId:        string;
+    sourceRefs?:    RecordSourceRef[];
+}
+
+export type BlindReplyParamsKind = "blindReply";
+
+/**
+ * Use holder and sourceId before the original collector has assigned a recordId.
+ */
+export type RecordSourceRef = {
+    holder:    InstanceAddress;
+    recordId?: string;
+    sourceId:  string;
+}
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
+}
+
+/**
+ * The designated collector publishes to the selected recipients in this snapshot. Each
+ * recipient gets one delivery even on overlapping reveals.
+ */
+export type RevealParams = {
+    conversationId: string;
+    kind:           RevealParamsKind;
+    memberVersion:  number;
+    messageId:      string;
+    recipients:     [RoleAddress, ...RoleAddress[]];
+    replyId:        string;
+}
+
+export type RevealParamsKind = "reveal";
+
+/**
+ * The public replay record contains only non-sensitive identifiers.
+ */
+export type BlindReplyReceipt = {
+    conversationId: string;
+    receipt:        ReceiptRef;
+    replyId:        string;
+}
+
+/**
+ * The original command receipt on this company writer.
+ */
+export type ReceiptRef = {
+    commandId:      string;
+    commitSequence: number;
+}
+
+export type RevealReceipt = {
+    conversationId: string;
+    deliveries:     RevealDelivery[];
+    replyId:        string;
+}
+
+export type RevealDelivery = {
+    conversationId: string;
+    mail:           MailboxRef;
+    memberVersion:  number;
+    receipt:        ReceiptRef;
+    replyId:        string;
+}
+
+/**
+ * A message in a particular role mailbox. The stable role stays the addressee after its
+ * occupant or session changes.
+ */
+export type MailboxRef = {
+    conversationId: string;
+    messageId:      string;
+    role:           RoleAddress;
+}
+
+export type TransferParams = {
+    actionId:     string;
+    assignmentId: string;
+    reason:       string;
+    /**
+     * Expected assignments.state row version. Until that row exists, compare the original
+     * assignments.assignment row version.
+     */
+    stateVersion: number;
+    toRole:       RoleAddress;
+}
+
+export type WithdrawAssignmentParams = {
+    actionId:     string;
+    assignmentId: string;
+    reason:       string;
+    /**
+     * Expected assignments.state row version. Until that row exists, compare the original
+     * assignments.assignment row version.
+     */
+    stateVersion: number;
+}
+
+/**
+ * Use VersionedDeliveryParams only when an assignments.state row exists. stateVersion
+ * identifies that row's version. Use DeliverParams without stateVersion for an assignment
+ * without a state row. The sender is recorded independently of the assignee. claimVersion,
+ * if supplied, identifies the first claim.
+ */
+export type VersionedDeliveryParams = {
+    artifacts:     ArtifactVersionRef[];
+    assignmentId:  string;
+    body:          string;
+    claimVersion?: number;
+    messageId:     string;
+    reported?:     ReportedWork;
+    stateVersion:  number;
+}
+
+/**
+ * One immutable version. digest is SHA-256 of the artifact bytes.
+ */
+export type ArtifactVersionRef = {
+    artifactId: string;
+    digest:     string;
+    holder:     InstanceAddress;
+    version:    number;
+}
+
+/**
+ * References supplied by the delivery author. Holder-verified artifact versions are
+ * returned in artifacts.
+ */
+export type ReportedWork = {
+    commit?:      string;
+    pullRequest?: PullRequestRef;
+    tests?:       TestResult[];
+}
+
+/**
+ * Canonical remote repository identity and the PR number within it.
+ */
+export type PullRequestRef = {
+    number:     number;
+    repository: string;
+}
+
+export type TestResult = {
+    command: string;
+    result:  string;
+}
+
+/**
+ * The role writes its report in body and may offer its own reply options. Address an owner
+ * decision or an ordinary question to a selected role.
+ */
+export type AskParams = {
+    body:           string;
+    causeId?:       string;
+    causeKind?:     MessageCauseKind;
+    conversationId: string;
+    itemId:         string;
+    messageId:      string;
+    options?:       string[];
+    recipient:      MessageAuthor;
+    /**
+     * Original record referred to by causeId, when already collected.
+     */
+    recordId?:    string;
+    requestKind?: RequestKind;
+}
+
+export type RequestKind = "question" | "decision";
+
+/**
+ * List each requested material with its reason.
+ */
+export type RequestMaterialParams = {
+    body:           string;
+    causeId?:       string;
+    causeKind?:     MessageCauseKind;
+    conversationId: string;
+    itemId:         string;
+    materials:      [MaterialRequest, ...MaterialRequest[]];
+    messageId:      string;
+    options?:       string[];
+    recipient:      MessageAuthor;
+    /**
+     * Original record referred to by causeId, when already collected.
+     */
+    recordId?: string;
+}
+
+export type MaterialRequest = {
+    content: string;
+    reason:  string;
+}
+
+export type ForwardItemParams = {
+    body?:     string;
+    causeId:   string;
+    causeKind: MessageCauseKind;
+    invitee:   RoleAddress;
+    itemId:    string;
+    kind:      ForwardItemParamsKind;
+    messageId: string;
+    /**
+     * Original record referred to by causeId, when already collected.
+     */
+    recordId?: string;
+}
+
+export type ForwardItemParamsKind = "forward";
+
+export type OpinionParams = {
+    body:      string;
+    causeId:   string;
+    causeKind: MessageCauseKind;
+    itemId:    string;
+    kind:      OpinionParamsKind;
+    messageId: string;
+    /**
+     * Original record referred to by causeId, when already collected.
+     */
+    recordId?: string;
+}
+
+export type OpinionParamsKind = "opinion";
+
+export type AnswerItemParams = {
+    body?:     string;
+    causeId:   string;
+    causeKind: MessageCauseKind;
+    itemId:    string;
+    kind:      AnswerItemParamsKind;
+    messageId: string;
+    option?:   string;
+    /**
+     * Original record referred to by causeId, when already collected.
+     */
+    recordId?: string;
+}
+
+export type AnswerItemParamsKind = "answer";
+
+export type DecideItemParams = {
+    body?:     string;
+    causeId:   string;
+    causeKind: MessageCauseKind;
+    itemId:    string;
+    kind:      DecideItemParamsKind;
+    messageId: string;
+    option?:   string;
+    /**
+     * Original record referred to by causeId, when already collected.
+     */
+    recordId?: string;
+}
+
+export type DecideItemParamsKind = "decision";
+
+export type WithdrawItemParams = {
+    causeId:   string;
+    causeKind: MessageCauseKind;
+    itemId:    string;
+    messageId: string;
+    reason?:   string;
+    /**
+     * Original record referred to by causeId, when already collected.
+     */
+    recordId?: string;
+}
+
+export type WaitParams = {
+    condition:       WaitCondition;
+    conversationId?: string;
+    scope:           ExecutionScope;
+    waitId:          string;
+}
+
+/**
+ * A deadline is an absolute UTC time in milliseconds. A quorum counts matching distinct
+ * replies from the named sources.
+ */
+export type WaitCondition = {
+    atMs?:       number;
+    conditions?: [WaitCondition, ...WaitCondition[]];
+    count?:      number;
+    dedupeKey?:  string;
+    kind:        WaitConditionKind;
+    sources?:    [string, ...string[]];
+}
+
+export type WaitConditionKind = "allOf" | "anyOf" | "quorum" | "deadline";
+
+/**
+ * A workspace is selected separately. Company work omits businessId, business work
+ * identifies both owners.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type ExecutionScope = {
+    businessId?: string;
+    companyId:   string;
+    scope:       ScopeKind;
+}
+
+export type ScopeKind = "company" | "business";
+
+/**
+ * One JSON object on stdout. Neighboring pages may overlap. The event ID is stable within
+ * its source.
+ */
+export type SourcePage = {
+    events:     SourceEvent[];
+    nextCursor: unknown;
+}
+
+export type SourceEvent = {
+    eventId: string;
+    /**
+     * UTC Unix milliseconds supplied by the source.
+     */
+    occurredAt: number;
+    payload:    unknown;
+}
+
+export type UpdateScheduleParams = {
+    active: boolean;
+    kind:   UpdateScheduleParamsKind;
+    rule:   ScheduleRule;
+}
+
+export type UpdateScheduleParamsKind = "schedule";
+
+/**
+ * localTime is the first local date/time in the named IANA timeZone. Omit recurrence for a
+ * single occurrence or supply an RFC 5545 RRULE.
+ */
+export type ScheduleRule = {
+    gap:         Gap;
+    localTime:   string;
+    missed:      Missed;
+    overlap:     Overlap;
+    prompt:      string;
+    recurrence?: string;
+    ruleId:      string;
+    scope:       ExecutionScope;
+    timeZone:    string;
+}
+
+export type Gap = "skip" | "nextValid";
+
+export type Missed = "catchUp" | "coalesce" | "skip";
+
+export type Overlap = "earlier" | "later" | "both";
+
+export type UpdateSourceParams = {
+    active: boolean;
+    kind:   UpdateSourceParamsKind;
+    source: SourceDefinition;
+}
+
+export type UpdateSourceParamsKind = "source";
+
+/**
+ * The target role owns this local command in the named company and workspace. Only business
+ * grants can be requested. Credentials are references.
+ */
+export type SourceDefinition = {
+    argv:           string[];
+    credentialRefs: string[];
+    executable:     string;
+    scope:          ExecutionScope;
+    sourceId:       string;
+    workspace:      WorkspaceRef;
+}
+
+export type WorkspaceRef = {
+    ownerDeviceId: string;
+    /**
+     * POSIX path under the registered root. Use . for the root itself.
+     */
+    relativePath: string;
+    rootId:       string;
+}
+
+export type UpdateLoopParams = {
+    kind: UpdateLoopParamsKind;
+    loop: LoopRule;
+}
+
+export type UpdateLoopParamsKind = "loop";
+
+export type LoopRule = {
+    active:  boolean;
+    loopId:  string;
+    prompt?: string;
+    scope:   ExecutionScope;
+}
+
+export type RemoveWakeParams = {
+    loopId?:   string;
+    ruleId?:   string;
+    sourceId?: string;
+}
+
+/**
+ * Omit the selector to read all wakeups for the addressed role.
+ */
+export type WakeStatusParams = {
+    loopId?:       string;
+    occurrenceId?: string;
+    ruleId?:       string;
+    sourceId?:     string;
+    waitId?:       string;
+}
+
+export type WakeStatus = {
+    loops:        LoopRegistration[];
+    occurrences:  WakeOccurrence[];
+    pauseReason?: string;
+    schedules:    ScheduleRegistration[];
+    sources:      SourceRegistration[];
+    waits:        WaitRegistration[];
+    watermark:    number;
+}
+
+export type LoopRegistration = {
+    loop:    LoopRule;
+    role:    RoleAddress;
+    version: number;
+}
+
+/**
+ * The original receipt and source identity stay with this occurrence across admission and
+ * replay. scheduledAt includes its UTC offset.
+ */
+export type WakeOccurrence = {
+    actionId:       string;
+    dueAtMs:        number;
+    eventId?:       string;
+    inputPosition?: number;
+    kind:           WakeOccurrenceKind;
+    loopId?:        string;
+    occurredAt:     number;
+    occurrenceId:   string;
+    payload?:       unknown;
+    prompt?:        string;
+    reason?:        string;
+    receipt:        ReceiptRef;
+    role:           RoleAddress;
+    round?:         RoundRef;
+    ruleId?:        string;
+    ruleVersion?:   number;
+    /**
+     * Local scheduled time with an explicit UTC offset.
+     */
+    scheduledAt?:       string;
+    scope:              ExecutionScope;
+    sourceId?:          string;
+    status:             WakeOccurrenceStatus;
+    terminalAttemptId?: string;
+    waitId?:            string;
+    workspace?:         WorkspaceRef;
+}
+
+export type WakeOccurrenceKind = "wait" | "schedule" | "source" | "loop";
+
+/**
+ * Original RawDesk round attempt. The role address names the holding company. The execution
+ * endpoint is bound independently.
+ */
+export type RoundRef = {
+    attemptId:           string;
+    occupancyGeneration: number;
+    role:                RoleAddress;
+    roundId:             string;
+    sessionId:           string;
+}
+
+export type WakeOccurrenceStatus = "pending" | "dispatched";
+
+export type ScheduleRegistration = {
+    active:       boolean;
+    nextDueAtMs?: number;
+    role:         RoleAddress;
+    rule:         ScheduleRule;
+    version:      number;
+}
+
+export type SourceRegistration = {
+    active:  boolean;
+    cursor:  unknown;
+    role:    RoleAddress;
+    source:  SourceDefinition;
+    version: number;
+}
+
+export type WaitRegistration = {
+    condition:      WaitCondition;
+    missingSources: string[];
+    nextDueAtMs?:   number;
+    occurrenceId?:  string;
+    role:           RoleAddress;
+    round:          RoundRef;
+    scope:          ExecutionScope;
+    seenSources:    string[];
+    seenThrough:    number;
+    status:         WaitRegistrationStatus;
+    waitId:         string;
+}
+
+export type WaitRegistrationStatus = "pending" | "satisfied" | "expired";
+
+export type NotificationStatus = {
+    settings: NotificationSettings;
+    version:  number;
+}
+
+export type NotificationSettings = {
+    enabled: boolean;
+    sound:   boolean;
+}
+
+export type NotificationStatusParams = {
+}
+
+/**
+ * Deduplicate by itemId, itemVersion and target. Resolve visible content only for its
+ * authenticated reader.
+ */
+export type NotificationIntent = {
+    conversationId: string;
+    itemId:         string;
+    itemVersion:    number;
+    sourceRole:     RoleAddress;
+    target:         MessageAuthor;
+}
+
+/**
+ * The role chat and the unified inbox display this same item ID. Owner-private items
+ * require the trusted control connection.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type InboxItem<View extends "legacy" | "wire" = "legacy"> = {
+    body:           string;
+    businessId?:    string;
+    companyId?:     string;
+    conversationId: string;
+    itemId:         string;
+    kind:           string;
+    materials?:     MaterialRequest[];
+    options?:       string[];
+    origin?:        MailboxRef;
+    receipt?:       ReceiptRef;
+    recipient?:     MessageAuthor;
+    recordId?:      string;
+    resolution?:    Resolution;
+    responses?:     ItemResponse[];
+    scope?:         ScopeKind;
+    sourceId:       string;
+    sourceRole:     RoleAddress;
+    status:         InboxItemStatus;
+    version?:       number;
+    visibility:     Visibility;
+} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+
+export type Resolution = "answered" | "withdrawn";
+
+/**
+ * Each response belongs to the original item. A forwarded opinion is distinct from the
+ * authenticated owner’s final decision.
+ */
+export type ItemResponse = {
+    author:    MessageAuthor;
+    body?:     string;
+    causeId:   string;
+    causeKind: MessageCauseKind;
+    invitee?:  RoleAddress;
+    kind:      ItemResponseKind;
+    mail:      MailboxRef;
+    option?:   string;
+    receipt:   ReceiptRef;
+    recordId?: string;
+}
+
+export type ItemResponseKind = "forward" | "opinion" | "answer" | "decision" | "withdraw";
+
+export type InboxItemStatus = "open" | "resolved";
+
+export type Visibility = "business" | "company" | "owner";
+
+export type TodoGraph<View extends "legacy" | "wire" = "legacy"> = {
+    assignmentId: string;
+    edges:        TodoDependency<View>[];
+}
+
+/**
+ * An optional caller-selected status and dispatch describe the requested follow-up.
+ */
+export type TodoDependency<View extends "legacy" | "wire" = "legacy"> = {
+    dependentId:    string;
+    dispatch?:      DispatchParams<View>;
+    onStatus?:      string;
+    prerequisiteId: string;
+}
+
+/**
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
+export type DispatchParams<View extends "legacy" | "wire" = "legacy"> = {
+    body:           string;
+    businessId?:    string;
+    causeId?:       string;
+    companyId?:     string;
+    conversationId: string;
+    messageId:      string;
+    offeredTo?:     RoleAddress;
+    scope?:         ScopeKind;
+    workspace:      WorkspaceRef;
+} & (View extends "legacy" ? { scope?: "business" } : {})
+
+export type ReplyItemParams = ForwardItemParams | OpinionParams | AnswerItemParams | DecideItemParams;
+
+export type UpdateWakeParams = UpdateScheduleParams | UpdateSourceParams | UpdateLoopParams;
+
+export type WakeRegistration = ScheduleRegistration | SourceRegistration | LoopRegistration;

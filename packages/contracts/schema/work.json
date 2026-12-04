@@ -1,0 +1,712 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "work.json",
+  "title": "RawDesk worker assignments, checkouts and delivery versions",
+  "x-error": {"$ref": "base.json#/definitions/CommandError"},
+  "allOf": [
+    {"$ref": "base.json#/definitions/CommandEnvelope"},
+    {
+      "oneOf": [
+        {
+          "description": "Read temporary roles, their current occupancy and chat addresses.",
+          "properties": {
+            "method": {"const": "organization.listWorkers"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/WorkerListParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "organization",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/WorkerList"}
+        },
+        {
+          "description": "Spawn a worker of the addressed parent using the selected preset role.",
+          "properties": {
+            "method": {"const": "organization.spawnWorker"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/SpawnWorkerParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "organization",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/Worker"}
+        },
+        {
+          "description": "Close the addressed worker generation and archive its role reference.",
+          "properties": {
+            "method": {"const": "occupancy.close"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/CloseWorkerParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/Worker"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Read the role’s new-round dispatch setting and its conditional-write version.",
+          "properties": {
+            "method": {"const": "occupancy.dispatchStatus"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/RoleControlParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/DispatchStatus"}
+        },
+        {
+          "description": "Pause new round dispatch for the addressed role.",
+          "properties": {
+            "method": {"const": "occupancy.pause"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/RoleControlParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/DispatchStatus"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Resume new round dispatch for the addressed role.",
+          "properties": {
+            "method": {"const": "occupancy.resume"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/RoleControlParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/DispatchStatus"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Commit a dispatch from the addressed role and remember its original mailbox.",
+          "properties": {
+            "method": {"const": "assignments.dispatch"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/DispatchParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "assignments",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/AssignmentView"}
+        },
+        {
+          "description": "Claim the observed version for the addressed worker.",
+          "properties": {
+            "method": {"const": "assignments.claim"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/AssignmentKey"}
+          },
+          "x-kind": "command",
+          "x-owner": "assignments",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/AssignmentClaim"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Deliver to the original mailbox. Include registered artifact refs or report a commit, tests and PR with the delivery text.",
+          "properties": {
+            "method": {"const": "assignments.deliver"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/DeliverParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "assignments",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/Delivery"}
+        },
+        {
+          "description": "Send the requested changes as a reply to the assignment.",
+          "properties": {
+            "method": {"const": "assignments.returnForRework"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/ReworkParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "assignments",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/MailboxRef"}
+        },
+        {
+          "description": "Find assignments issued to, dispatched, claimed or delivered by a role, including a recalled worker. Use assignments.read for receipts, worktrees and delivery text.",
+          "properties": {
+            "method": {"const": "assignments.list"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/RoleControlParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "assignments",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/AssignmentList"}
+        },
+        {
+          "description": "Read the assignment, winning claimant, worktrees, original records and registered deliveries.",
+          "properties": {
+            "method": {"const": "assignments.read"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/AssignmentKey"}
+          },
+          "x-kind": "query",
+          "x-owner": "assignments",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/AssignmentView"}
+        },
+        {
+          "description": "Create an independent checkout for the addressed worker at its holder.",
+          "properties": {
+            "method": {"const": "workspaces.createWorktree"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/CreateWorktreeParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "workspaces",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/Worktree"}
+        },
+        {
+          "description": "Release the specified registered checkout at its holder.",
+          "properties": {
+            "method": {"const": "workspaces.releaseWorktree"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/WorktreeKey"}
+          },
+          "x-kind": "command",
+          "x-owner": "workspaces",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/Worktree"},
+          "required": ["expectedVersion"]
+        },
+        {
+          "description": "Register the bytes, commit, tests and optional PR against the original assignment.",
+          "properties": {
+            "method": {"const": "artifacts.register"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/RegisterArtifactParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "artifact-store",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/ArtifactVersion"}
+        },
+        {
+          "description": "Read an authorized byte range and provenance of one registered version.",
+          "properties": {
+            "method": {"const": "artifacts.read"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ReadArtifactParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "artifact-store",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/ArtifactChunk"}
+        }
+      ]
+    }
+  ],
+  "definitions": {
+    "MailboxRef": {
+      "description": "A message in a particular role mailbox. The stable role stays the addressee after its occupant or session changes.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "conversationId": {"$ref": "base.json#/definitions/Message/properties/conversationId"},
+        "messageId": {"$ref": "base.json#/definitions/RecipientReceipt/properties/messageId"}
+      },
+      "required": ["role", "conversationId", "messageId"]
+    },
+    "Worker": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "parent": {"$ref": "base.json#/definitions/RoleAddress"},
+        "businessId": {"type": "string", "minLength": 1},
+        "presetRoleKey": {"type": "string", "minLength": 1},
+        "archived": {"type": "boolean"}
+      },
+      "required": ["role", "version", "parent", "presetRoleKey", "archived"],
+      "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
+    },
+    "KindEnum": {"$ref": "driver.json#/definitions/LiveResource/properties/kind"},
+    "Kind": {"description": "Preserve the public TS and Rust name Kind for MessageAuthor.kind during generation.", "$ref": "base.json#/definitions/MessageAuthor/properties/kind"},
+    "WorkerView": {
+      "description": "An active worker exposes its current placement even before its first round. occupancyGeneration comes from occupancy.current, independently of any attempt. Older snapshots may omit it on the nested occupancy status.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "worker": {"$ref": "#/definitions/Worker"},
+        "displayName": {"type": "string", "minLength": 1},
+        "conversationId": {"type": "string", "minLength": 1},
+        "occupancy": {"$ref": "round.json#/definitions/OccupancyStatus"},
+        "occupancyGeneration": {"$ref": "round.json#/definitions/RoundRef/properties/occupancyGeneration"}
+      },
+      "required": ["worker", "displayName", "conversationId", "occupancy"],
+      "if": {"properties": {"worker": {"properties": {"archived": {"const": false}}}}},
+      "then": {"required": ["occupancyGeneration"]}
+    },
+    "WorkerListParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"cursor": {"type": "string", "minLength": 1}}
+    },
+    "WorkerList": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workers": {"type": "array", "items": {"$ref": "#/definitions/WorkerView"}},
+        "position": {"$ref": "base.json#/definitions/SnapshotPosition"}
+      },
+      "required": ["workers", "position"]
+    },
+    "SpawnWorkerParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "presetRoleKey": {"type": "string", "minLength": 1},
+        "displayName": {"type": "string", "minLength": 1},
+        "deviceId": {"type": "string", "minLength": 1}
+      },
+      "required": ["presetRoleKey", "displayName"]
+    },
+    "CloseWorkerParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"occupancyGeneration": {"$ref": "round.json#/definitions/RoundRef/properties/occupancyGeneration"}},
+      "required": ["occupancyGeneration"]
+    },
+    "DispatchStatus": {
+      "description": "Version zero means new rounds have never been paused for this role. Mail, running work and child roles keep their own state.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "paused": {"type": "boolean"},
+        "version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
+      },
+      "required": ["role", "paused", "version"]
+    },
+    "RoleControlParams": {"type": "object", "additionalProperties": false, "properties": {}},
+    "Assignment": {
+      "description": "The original role and message fix the return mailbox. The writer row version controls conditional changes. Memory identifies this dispatch by the origin role’s holding instance and assignmentId.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "assignmentId": {"type": "string", "minLength": 1},
+        "businessId": {"type": "string", "minLength": 1},
+        "dispatchCommandId": {"type": "string", "minLength": 1},
+        "origin": {"$ref": "#/definitions/MailboxRef"},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "offeredTo": {"$ref": "base.json#/definitions/RoleAddress"}
+      },
+      "required": ["assignmentId", "dispatchCommandId", "origin", "workspace"],
+      "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
+    },
+    "AssignmentParticipant": {
+      "description": "The target role and its current occupancy generation. Include the original round only when the role itself invokes the operation in that round.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "occupancyGeneration": {"$ref": "round.json#/definitions/RoundRef/properties/occupancyGeneration"},
+        "round": {"$ref": "round.json#/definitions/RoundRef"}
+      },
+      "required": ["role", "occupancyGeneration"]
+    },
+    "AssignmentClaim": {
+      "description": "One claim per assignment. claimVersion is the assignment version committed by the winning conditional write.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assignmentId": {"type": "string", "minLength": 1},
+        "claimant": {"$ref": "#/definitions/AssignmentParticipant"},
+        "commandId": {"type": "string", "minLength": 1},
+        "claimVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["assignmentId", "claimant", "commandId", "claimVersion"]
+    },
+    "ArtifactVersionRef": {
+      "description": "One immutable version. digest is SHA-256 of the artifact bytes.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "holder": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "artifactId": {"type": "string", "minLength": 1},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      },
+      "required": ["holder", "artifactId", "version", "digest"]
+    },
+    "PullRequestRef": {
+      "description": "Canonical remote repository identity and the PR number within it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "number": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["repository", "number"]
+    },
+    "TestResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"command": {"type": "string", "minLength": 1}, "result": {"type": "string"}},
+      "required": ["command", "result"]
+    },
+    "Worktree": {
+      "description": "The holder resolves both references and records the checked-out base and file identities. A released checkout remains referencable.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "worktreeId": {"type": "string", "minLength": 1},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "holder": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "worker": {"$ref": "base.json#/definitions/RoleAddress"},
+        "repository": {"$ref": "driver.json#/definitions/ResolvedWorkspace"},
+        "checkout": {"$ref": "driver.json#/definitions/ResolvedWorkspace"},
+        "baseCommit": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+        "assignmentId": {"type": "string", "minLength": 1},
+        "state": {"type": "string", "enum": ["active", "released"]}
+      },
+      "required": [
+        "worktreeId",
+        "version",
+        "holder",
+        "worker",
+        "repository",
+        "checkout",
+        "baseCommit",
+        "state"
+      ]
+    },
+    "ArtifactVersion": {
+      "description": "Content and provenance as registered by the holder, independently of the lifetime of the worker and checkout.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {"$ref": "#/definitions/ArtifactVersionRef"},
+        "assignmentId": {"type": "string", "minLength": 1},
+        "worktreeId": {"type": "string", "minLength": 1},
+        "commit": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+        "contentRef": {"type": "string", "minLength": 1},
+        "byteLength": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "tests": {"type": "array", "items": {"$ref": "#/definitions/TestResult"}},
+        "pullRequest": {"$ref": "#/definitions/PullRequestRef"}
+      },
+      "required": ["ref", "assignmentId", "worktreeId", "commit", "contentRef", "byteLength", "tests"]
+    },
+    "ReportedWork": {
+      "description": "References supplied by the delivery author. Holder-verified artifact versions are returned in artifacts.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "commit": {"$ref": "#/definitions/ArtifactVersion/properties/commit"},
+        "tests": {"$ref": "#/definitions/ArtifactVersion/properties/tests"},
+        "pullRequest": {"$ref": "#/definitions/PullRequestRef"}
+      }
+    },
+    "AssignmentList": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assignments": {"type": "array", "items": {"$ref": "#/definitions/Assignment"}},
+        "position": {"$ref": "base.json#/definitions/SnapshotPosition"}
+      },
+      "required": ["assignments", "position"]
+    },
+    "Delivery": {
+      "description": "sender identifies the addressed role. initiator is the authenticated author of the delivery message in the dispatching role’s original mailbox. The delivery and the mail carry the assignment as their cause. An optional claimVersion refers to the recorded claim. Resolve the original record by the mailbox’s holding instance and deliveryId.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stateVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "deliveryId": {"type": "string", "minLength": 1},
+        "assignmentId": {"type": "string", "minLength": 1},
+        "claimVersion": {"$ref": "#/definitions/AssignmentClaim/properties/claimVersion"},
+        "commandId": {"type": "string", "minLength": 1},
+        "sender": {"$ref": "#/definitions/AssignmentParticipant"},
+        "initiator": {"$ref": "base.json#/definitions/MessageAuthor"},
+        "mail": {"$ref": "#/definitions/MailboxRef"},
+        "reported": {"$ref": "#/definitions/ReportedWork"},
+        "artifacts": {"type": "array", "items": {"$ref": "#/definitions/ArtifactVersionRef"}}
+      },
+      "required": ["deliveryId", "assignmentId", "commandId", "sender", "initiator", "mail", "artifacts"],
+      "if": {"properties": {"initiator": {"properties": {"kind": {"const": "owner"}}}}},
+      "then": {"properties": {"sender": {"not": {"required": ["round"]}}}}
+    },
+    "DeliveryView": {
+      "description": "recordId is the memory.graph starting record once its committed source has been collected.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "delivery": {"$ref": "#/definitions/Delivery"},
+        "message": {"$ref": "base.json#/definitions/Message"},
+        "artifacts": {"type": "array", "items": {"$ref": "#/definitions/ArtifactVersion"}},
+        "recordId": {"type": "string", "minLength": 1}
+      },
+      "required": ["delivery", "artifacts"]
+    },
+    "AssignmentView": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {"$ref": "#/definitions/AssignmentState"},
+        "actions": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/AssignmentAction"}
+        },
+        "todos": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/Todo"}
+        },
+        "graph": {"$ref": "#/definitions/TodoGraph"},
+        "assignment": {"$ref": "#/definitions/Assignment"},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "claim": {"$ref": "#/definitions/AssignmentClaim"},
+        "worktrees": {"type": "array", "items": {"$ref": "#/definitions/Worktree"}},
+        "deliveries": {"type": "array", "items": {"$ref": "#/definitions/DeliveryView"}},
+        "recordId": {"type": "string", "minLength": 1}
+      },
+      "required": ["assignment", "version", "worktrees", "deliveries"]
+    },
+    "DispatchParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "businessId": {"type": "string", "minLength": 1},
+        "conversationId": {"type": "string", "minLength": 1},
+        "messageId": {"type": "string", "minLength": 1},
+        "body": {"type": "string", "minLength": 1},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "offeredTo": {"$ref": "base.json#/definitions/RoleAddress"},
+        "causeId": {"type": "string", "minLength": 1}
+      },
+      "required": ["conversationId", "messageId", "body", "workspace"],
+      "allOf": [{"$ref": "base.json#/definitions/OptionalScopeOwnership"}]
+    },
+    "AssignmentKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"assignmentId": {"type": "string", "minLength": 1}},
+      "required": ["assignmentId"]
+    },
+    "DeliverParams": {
+      "description": "The receiver loads the original return mailbox and registered artifact versions. Use reported for the author's commit, tests or PR. Older text-only deliveries are also readable.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assignmentId": {"type": "string", "minLength": 1},
+        "claimVersion": {"$ref": "#/definitions/AssignmentClaim/properties/claimVersion"},
+        "messageId": {"type": "string", "minLength": 1},
+        "body": {"type": "string", "minLength": 1},
+        "reported": {"$ref": "#/definitions/ReportedWork"},
+        "artifacts": {"type": "array", "items": {"$ref": "#/definitions/ArtifactVersionRef"}}
+      },
+      "required": ["assignmentId", "messageId", "body", "artifacts"]
+    },
+    "ReworkParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assignmentId": {"type": "string", "minLength": 1},
+        "messageId": {"type": "string", "minLength": 1},
+        "body": {"type": "string", "minLength": 1}
+      },
+      "required": ["assignmentId", "messageId", "body"]
+    },
+    "CreateWorktreeParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repository": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "checkout": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "baseRevision": {"type": "string", "minLength": 1},
+        "branch": {"type": "string", "minLength": 1},
+        "assignmentId": {"type": "string", "minLength": 1}
+      },
+      "required": ["repository", "checkout", "baseRevision"]
+    },
+    "WorktreeKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"worktreeId": {"type": "string", "minLength": 1}},
+      "required": ["worktreeId"]
+    },
+    "RegisterArtifactParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assignmentId": {"type": "string", "minLength": 1},
+        "worktreeId": {"type": "string", "minLength": 1},
+        "file": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "commit": {"type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"},
+        "tests": {"type": "array", "items": {"$ref": "#/definitions/TestResult"}},
+        "pullRequest": {"$ref": "#/definitions/PullRequestRef"},
+        "artifactId": {"type": "string", "minLength": 1}
+      },
+      "required": ["assignmentId", "worktreeId", "file", "commit", "tests"]
+    },
+    "ReadArtifactParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {"$ref": "#/definitions/ArtifactVersionRef"},
+        "offset": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "length": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["ref"]
+    },
+    "ArtifactChunk": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {"$ref": "#/definitions/ArtifactVersion"},
+        "offset": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "bytesBase64": {"type": "string"},
+        "nextOffset": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "complete": {"type": "boolean"}
+      },
+      "required": ["artifact", "offset", "bytesBase64", "complete"]
+    },
+    "SessionToken": {
+      "description": "Receiver-side binding of a role credential to its session, executing device and proxy. Only the digest is stored.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"},
+        "companyId": {"type": "string", "minLength": 1},
+        "tokenDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "role": {"$ref": "base.json#/definitions/RoleAddress"},
+        "execution": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "businessId": {"type": "string", "minLength": 1},
+        "occupancyGeneration": {"$ref": "round.json#/definitions/RoundRef/properties/occupancyGeneration"},
+        "sessionId": {"type": "string", "minLength": 1},
+        "tree": {"$ref": "round.json#/definitions/TreeRef"},
+        "revoked": {"type": "boolean"}
+      },
+      "required": [
+        "tokenDigest",
+        "role",
+        "execution",
+        "occupancyGeneration",
+        "sessionId",
+        "tree",
+        "revoked"
+      ],
+      "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
+    },
+    "AssignmentState": {
+      "description": "Current ownership. The first winning claim and the original return mailbox remain separate immutable evidence.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assignmentId": {"type": "string", "minLength": 1},
+        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "status": {"type": "string", "enum": ["offered", "claimed", "withdrawn"]},
+        "assignee": {"$ref": "base.json#/definitions/RoleAddress"}
+      },
+      "required": ["assignmentId", "version", "status"],
+      "oneOf": [
+        {
+          "properties": {
+            "status": {"type": "string", "enum": ["claimed"]}
+          },
+          "required": ["assignee"]
+        },
+        {
+          "properties": {
+            "status": {"type": "string", "enum": ["offered", "withdrawn"]}
+          },
+          "not": {"required": ["assignee"]}
+        }
+      ]
+    },
+    "AssignmentAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "actionId": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "enum": ["transfer", "withdraw"]},
+        "assignmentId": {"type": "string", "minLength": 1},
+        "stateVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "actor": {"$ref": "base.json#/definitions/MessageAuthor"},
+        "fromRole": {"$ref": "base.json#/definitions/RoleAddress"},
+        "toRole": {"$ref": "base.json#/definitions/RoleAddress"},
+        "reason": {"type": "string", "minLength": 1},
+        "receipt": {"$ref": "base.json#/definitions/ReceiptRef"}
+      },
+      "required": ["actionId", "kind", "assignmentId", "stateVersion", "actor", "reason", "receipt"],
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {"type": "string", "enum": ["transfer"]}
+          },
+          "required": ["toRole"]
+        },
+        {
+          "properties": {
+            "kind": {"type": "string", "enum": ["withdraw"]}
+          },
+          "not": {"required": ["toRole"]}
+        }
+      ]
+    },
+    "Todo": {
+      "description": "The caller supplies the display status and any acceptance criteria.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "todoId": {"type": "string", "minLength": 1},
+        "assignmentId": {"type": "string", "minLength": 1},
+        "title": {"type": "string", "minLength": 1},
+        "status": {"type": "string", "minLength": 1},
+        "priority": {"type": "string", "minLength": 1},
+        "nextStep": {"type": "string", "minLength": 1},
+        "blocker": {"type": "string", "minLength": 1},
+        "acceptance": {"type": "string"},
+        "source": {"$ref": "#/definitions/MailboxRef"},
+        "artifacts": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/ArtifactVersionRef"}
+        }
+      },
+      "required": ["todoId", "assignmentId", "title", "status"]
+    },
+    "TodoDependency": {
+      "description": "An optional caller-selected status and dispatch describe the requested follow-up.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "prerequisiteId": {"type": "string", "minLength": 1},
+        "dependentId": {"type": "string", "minLength": 1},
+        "onStatus": {"type": "string", "minLength": 1},
+        "dispatch": {"$ref": "#/definitions/DispatchParams"}
+      },
+      "required": ["prerequisiteId", "dependentId"],
+      "dependencies": {"dispatch": ["onStatus"]}
+    },
+    "TodoGraph": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "assignmentId": {"type": "string", "minLength": 1},
+        "edges": {
+          "type": "array",
+          "items": {"$ref": "#/definitions/TodoDependency"}
+        }
+      },
+      "required": ["assignmentId", "edges"]
+    }
+  }
+}

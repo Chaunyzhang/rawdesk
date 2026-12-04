@@ -1,0 +1,288 @@
+import { isDeepStrictEqual as equal } from 'node:util';
+import type { HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { TreeOutput } from '@rawdesk/contracts/tree';
+import { checkExecutionFrame, type AuthenticatedRoundLink, type ExecutionFrame, type LiveExecution,
+  type SendEvidence, type TrustedExecutionPort } from '@rawdesk/contracts/harness';
+import { negotiate, sessionParameters, type AgySessionConfig } from './capabilities.js';
+import { nonEmptyString, object, permissionRequest, permissionResult, promptTerminal, type AgyPermission, type Fields,
+  type Observation, type Prompt, type RpcId } from './events.js';
+
+interface Session {
+  models: string[];
+  active?: Prompt;
+  changing?: number;
+  recovery?: { id: number; responseSequence?: number };
+  ambiguousTail?: boolean;
+  tools: Map<string, VendorRoundRef>;
+}
+function session(): Session { return { models: [], tools: new Map() }; }
+
+type Setup = 'initialize' | 'session/new' | 'session/resume' | 'session/load' | 'session/set_model';
+type Pending = { method: Setup; sessionId?: string } | { method: 'session/prompt'; prompt: Prompt };
+export interface AcpHost {
+  session: HostSession;
+  vendorConnectionGeneration: number;
+  // The host supplies its independently authenticated live state and consumed permit.
+  authorize(frame: ExecutionFrame): { link: AuthenticatedRoundLink; live: LiveExecution };
+  // Enqueue one complete frame on this exact managed pipe in the current serial turn.
+  write(frame: Fields): void;
+  disconnect(reason: string): void;
+}
+
+// Host-side ACP encoder and observer, installed once per authenticated vendor pipe.
+// No subprocess, credential access or writer is exposed to a vendor translator.
+export class AgyConnection implements TrustedExecutionPort {
+  private closed = false;
+  private nextId = 0;
+  private sequence = 0;
+  private partial: Buffer = Buffer.alloc(0);
+  private negotiated?: ReturnType<typeof negotiate>;
+  private sessions = new Map<string, Session>();
+  private requests = new Map<RpcId, Pending>();
+  private permissions = new Map<string, AgyPermission>();
+
+  constructor(private readonly host: AcpHost) {}
+
+  get handshake() { return this.negotiated; }
+
+  private send(frame: Fields) {
+    if (this.closed) throw new Error('ACP connection closed');
+    this.host.write({ jsonrpc: '2.0', ...frame });
+  }
+
+  private request(pending: Pending, params: Fields) {
+    const id = ++this.nextId;
+    this.requests.set(id, pending);
+    this.send({ id, method: pending.method, params });
+    return id;
+  }
+
+  initialize() {
+    if (this.nextId) throw new Error('ACP initialization already started');
+    return this.request({ method: 'initialize' }, { protocolVersion: 1, clientCapabilities: {},
+      clientInfo: { name: 'RawDesk', version: '1' } });
+  }
+
+  // A restored session requires confirmation from the holder of the previous
+  // connection. The old append cannot be withdrawn on the measured runtime.
+  open(config: AgySessionConfig, restore?: { sessionId: string; confirmedIdle: boolean; withdrawOldPrompt: boolean }) {
+    if (!this.negotiated) throw new Error('ACP initialize required');
+    const params = sessionParameters(config, this.negotiated);
+    if (!restore) return this.request({ method: 'session/new' }, params);
+    const { sessionId } = restore;
+    if (!nonEmptyString(sessionId)) throw new Error('Missing ACP restore sessionId');
+    const s = this.sessions.get(sessionId) ?? session();
+    if (!restore.confirmedIdle || s.active || s.recovery || s.changing || s.tools.size) throw new Error('Session is not idle');
+    if (restore.withdrawOldPrompt) return this.request({ method: 'session/new' }, params);
+    const method = this.negotiated.resume ? 'session/resume' : 'session/load';
+    if (method === 'session/load' && !this.negotiated.load) throw new Error('ACP session recovery not negotiated');
+    this.sessions.set(sessionId, s);
+    s.recovery = { id: this.nextId + 1 }; // before the host can write or observe replay
+    return this.request({ method, sessionId }, { ...params, sessionId });
+  }
+
+  // The host calls this at the old queue barrier after processing its buffered
+  // output. A response alone (or a drain from another request) cannot unlock input.
+  drained(sessionId: string, requestId: number, through: number) {
+    const s = this.sessions.get(sessionId);
+    const window = s?.recovery;
+    if (!s || window?.id !== requestId || window.responseSequence === undefined ||
+        through < window.responseSequence || through !== this.sequence || this.partial.length) return false;
+    delete s.recovery;
+    delete s.ambiguousTail;
+    return true;
+  }
+
+  setModel(sessionId: string, modelId: string) {
+    const s = this.sessions.get(sessionId);
+    if (!s || s.active || s.recovery || s.changing || s.ambiguousTail || !s.models.includes(modelId)) throw new Error('ACP model not available at this boundary');
+    s.changing = this.nextId + 1;
+    return this.request({ method: 'session/set_model', sessionId }, { sessionId, modelId });
+  }
+
+  async execute(frame: ExecutionFrame): Promise<SendEvidence> {
+    const { link, live } = this.host.authorize(frame);
+    const error = checkExecutionFrame(link, frame, live);
+    if (error) throw new Error(error);
+    const { target, intent } = frame;
+    if (this.closed || !equal(frame.session, this.host.session) ||
+        target.vendorConnectionGeneration !== this.host.vendorConnectionGeneration) throw new Error('Stale ACP connection');
+    const sessionId = target.vendorSessionId;
+    const s = this.sessions.get(sessionId);
+    const sourceRef = frame.header.requestId;
+    const notSent: SendEvidence = { state: 'notSent', sourceRef };
+    if (!s) throw new Error('Unknown ACP session');
+    if (intent.kind === 'permissionReply') {
+      const pending = this.permissions.get(frame.originalRequestId);
+      if (!pending || !equal(target, pending.report.target) || intent.toolCallId !== pending.report.toolCallId ||
+          frame.parameterDigest !== pending.report.parameterDigest) return notSent;
+      const cancel = ['expired', 'cancelled', 'invalid'].includes(intent.basis);
+      const result = permissionResult(pending, intent.decision, cancel);
+      this.permissions.delete(frame.originalRequestId);
+      this.send({ id: pending.id, result });
+    } else if (intent.kind === 'submit') {
+      if (s.active || s.recovery || s.changing || s.ambiguousTail) return notSent;
+      const prompt: Prompt = { id: this.nextId + 1, target, seenUpdate: false, cancelled: false,
+        consumptionId: frame.permit.consumptionId, originalRequestId: frame.originalRequestId };
+      s.active = prompt;
+      this.request({ method: 'session/prompt', prompt }, { sessionId, prompt: [
+        { type: 'text', text: JSON.stringify({ self: target.round.role, inputs: intent.inputs }) },
+      ] });
+    } else if (intent.kind === 'interrupt') {
+      const active = s.active;
+      if (!active || !equal(target, active.target) || active.cancelled) return notSent;
+      if (!active.seenUpdate || frame.permit.consumptionId !== active.consumptionId) return notSent;
+      active.cancelled = true;
+      this.send({ method: 'session/cancel', params: { sessionId } });
+    } else {
+      // The engine retains in-turn mail until the next prompt.
+      return notSent;
+    }
+    return { state: 'possiblySent', sourceRef };
+  }
+
+  observe(output: TreeOutput): Observation[] {
+    if (!equal(output.tree, this.host.session.tree)) throw new Error('Wrong ACP output tree');
+    if (this.closed || output.sequence <= this.sequence) return [];
+    if (output.sequence !== this.sequence + 1) return this.disconnect('Gap in ACP pipe sequences');
+    this.sequence = output.sequence;
+    const bytes = Buffer.from(output.bytesBase64, 'base64');
+    const source = JSON.stringify([this.host.session.vendorInstanceId, this.host.vendorConnectionGeneration, this.sequence]);
+    if (output.stream === 'stderr') return [{ kind: 'diagnostic', text: bytes.toString(), sourceRef: source }];
+    const buf = Buffer.concat([this.partial, bytes]);
+    const observations: Observation[] = [];
+    let start = 0;
+    try {
+      while (start < buf.length && !this.closed) {
+        const newline = buf.indexOf(10, start);
+        if (newline < 0 && output.continued) break;
+        const end = newline < 0 ? buf.length : newline;
+        const line = buf.toString('utf8', start, end).trim();
+        if (line) {
+          const sourceRef = source + '/' + start;
+          if (!line.startsWith('{')) observations.push({ kind: 'diagnostic', text: line, sourceRef });
+          else observations.push(...this.receive(JSON.parse(line), sourceRef));
+        }
+        start = end + 1;
+      }
+      this.partial = buf.subarray(start);
+    } catch (error) {
+      observations.push(...this.disconnect(String(error)));
+    }
+    return observations;
+  }
+
+  private receive(frame: Fields, sourceRef: string): Observation[] {
+    if (frame.jsonrpc !== '2.0') return [{ kind: 'diagnostic', text: JSON.stringify(frame), sourceRef }];
+    const { id, method } = frame;
+    if (typeof method === 'string') {
+      const params = object(frame.params);
+      if (method !== 'session/update' && method !== 'session/request_permission') return [{ kind: 'control', method, frame, sourceRef }];
+      if (!params || !nonEmptyString(params.sessionId)) throw new Error('Ambiguous ACP sessionId');
+      const sessionId = params.sessionId;
+      const s = this.sessions.get(sessionId);
+      const update = object(params.update);
+      if (method === 'session/update') {
+        if (!update || !nonEmptyString(update.sessionUpdate) || id !== undefined) throw new Error('Ambiguous ACP session/update');
+        if (s?.recovery) return [{ kind: 'history', sessionId, sourceRef }];
+        return this.update(s, sessionId, update, sourceRef);
+      }
+      if (!nonEmptyString(id) && typeof id !== 'number') throw new Error('Missing ACP control request id');
+      const callId = object(params.toolCall)?.toolCallId;
+      const owner = typeof callId === 'string' ? s?.tools.get(callId) : undefined;
+      if (!owner && !s?.active) {
+        const control: Observation = { kind: 'control', method, frame, sourceRef };
+        return s?.recovery ? [control, ...this.disconnect('Live ACP control interleaved with recovery')] : [control];
+      }
+      if (!owner && s?.ambiguousTail) throw new Error('Ambiguous permission after interrupted prompt');
+      const req = permissionRequest(id, params, owner ?? s!.active!.target, sourceRef);
+      if (this.permissions.has(req.report.vendorRequestId)) throw new Error('Duplicate live ACP permission id');
+      this.permissions.set(req.report.vendorRequestId, req);
+      s!.tools.set(req.report.toolCallId, req.report.target);
+      return [{ kind: 'permission', request: req.report }];
+    }
+    if (!nonEmptyString(id) && typeof id !== 'number') throw new Error('Missing ACP response id');
+    const pending = this.requests.get(id);
+    if (!pending) return []; // duplicate terminal or unmatched response
+    this.requests.delete(id);
+    if (pending.method === 'session/prompt') {
+      const prompt = pending.prompt;
+      const s = this.sessions.get(prompt.target.vendorSessionId)!;
+      delete s.active;
+      const event = promptTerminal(prompt, frame, sourceRef);
+      if (event.outcome === 'outcome_unknown' || (event.reason === 'cancelled' && !prompt.seenUpdate)) s.ambiguousTail = true;
+      for (const [key, req] of this.permissions) if (equal(req.report.target, prompt.target)) this.permissions.delete(key);
+      return [event];
+    }
+    const response: Observation = { kind: 'response', method: pending.method, id, frame, sourceRef };
+    const result = object(frame.result);
+    if (pending.method === 'initialize') {
+      if (!result || frame.error) return [response, ...this.disconnect('ACP initialize failed')];
+      this.negotiated = negotiate(result);
+    } else if (pending.method === 'session/set_model') {
+      delete this.sessions.get(pending.sessionId!)!.changing;
+    } else {
+      const sessionId = pending.sessionId ?? result?.sessionId;
+      if (!result || frame.error || !nonEmptyString(sessionId) ||
+          (result.sessionId !== undefined && result.sessionId !== sessionId)) {
+        return [response, ...this.disconnect('Cannot match ACP session response')];
+      }
+      const s = this.sessions.get(sessionId) ?? session();
+      this.sessions.set(sessionId, s);
+      if (result.models !== undefined) {
+        const models = object(result.models)?.availableModels;
+        s.models = Array.isArray(models) ? models.map(item => object(item)?.modelId).filter(nonEmptyString) : [];
+      }
+      if (s.recovery) {
+        if (s.recovery.id !== id) return [response, ...this.disconnect('Overlapping ACP session responses')];
+        s.recovery.responseSequence = this.sequence;
+      }
+    }
+    return [response];
+  }
+
+  private update(s: Session | undefined, sessionId: string, update: Fields, sourceRef: string): Observation[] {
+    const kind = update.sessionUpdate;
+    if (kind === 'usage_update') return [{ kind: 'contextUsage', sessionId, update, sourceRef }];
+    const active = s?.active;
+    if ((kind === 'tool_call' || kind === 'tool_call_update') && !nonEmptyString(update.toolCallId)) {
+      throw new Error('Missing ACP toolCallId');
+    }
+    const callId = nonEmptyString(update.toolCallId) ? update.toolCallId : undefined;
+    const known = callId ? s?.tools.get(callId) : undefined;
+    if (kind === 'tool_call_update' && !known) throw new Error('ACP tool update has no original call');
+    const activity = kind === 'agent_message_chunk' || kind === 'agent_thought_chunk' || kind === 'user_message_chunk' ||
+      kind === 'tool_call' || kind === 'tool_call_update' || kind === 'plan';
+    if (activity && !known && s?.ambiguousTail) throw new Error('Cannot attribute ACP activity after unresolved prompt');
+    const target = known ?? (activity ? active?.target : undefined);
+    if (callId && s && target) {
+      if (update.status === 'completed' || update.status === 'failed') {
+        s.tools.delete(callId);
+        for (const [id, req] of this.permissions) {
+          if (req.report.toolCallId === callId && equal(req.report.target, target)) this.permissions.delete(id);
+        }
+      } else s.tools.set(callId, target);
+    }
+    const event = { kind: 'update' as const, sessionId, ...(target ? { target } : {}), update, sourceRef };
+    if (active && target === active.target && !active.seenUpdate) {
+      active.seenUpdate = true;
+      return [event, { kind: 'driver.cancelReady', target, evidenceRef: sourceRef }];
+    }
+    return [event];
+  }
+
+  // EOF, timeout, missing scope or interleaving that cannot be attributed.
+  disconnect(reason: string): Observation[] {
+    if (this.closed) return [];
+    this.closed = true;
+    const events: Observation[] = [{ kind: 'reconcile', reason }];
+    for (const s of this.sessions.values()) if (s.active) {
+      events.push({ kind: 'missingTerminal', target: s.active.target, requestId: s.active.id, reason });
+    }
+    this.permissions.clear();
+    this.requests.clear();
+    this.sessions.clear();
+    this.host.disconnect(reason);
+    return events;
+  }
+}

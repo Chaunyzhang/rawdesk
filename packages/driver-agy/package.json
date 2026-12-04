@@ -1,0 +1,23 @@
+{
+  "name": "@rawdesk/driver-agy",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./acp": {
+      "types": "./target/src/acp.d.ts",
+      "default": "./target/src/acp.js"
+    },
+    "./events": {
+      "types": "./target/src/events.d.ts",
+      "default": "./target/src/events.js"
+    },
+    "./capabilities": {
+      "types": "./target/src/capabilities.d.ts",
+      "default": "./target/src/capabilities.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}
