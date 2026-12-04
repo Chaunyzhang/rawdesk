@@ -1,0 +1,58 @@
+import { existsSync } from 'node:fs';
+import { delimiter, isAbsolute, join } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { BuildRef, ProxyWatermark, SignedBuild, UpdateTicket, WriterIdentity } from '@rawdesk/contracts/update';
+import type { LocalEndpoint } from '@rawdesk/device-transport/local';
+import { wrapperMarker } from '@rawdesk/system-integrations/git/resolve';
+import type { startSupervisor } from '../start.js';
+import { installedBuildVerifier, versionDirectory } from './launcher.js';
+
+export type WriterCall = (writer: WriterIdentity, action: string, value?: unknown) => Promise<unknown>;
+
+export function transient(error: unknown) {
+  const reason = error as { code?: string; errcode?: number; error?: { code?: string } } | undefined;
+  return ['WRITE_CONFLICT', 'HOST_OFFLINE', 'EFFECT_UNKNOWN', 'SQLITE_BUSY', 'ECONNREFUSED', 'ECONNRESET', 'EPIPE']
+    .includes(reason?.error?.code ?? reason?.code ?? '') || reason?.errcode === 5 || reason?.errcode === 6;
+}
+
+// Load the installed engine's read-only execution reader and activation protocol on
+// a private thread. Queries and rollback still work after the selected child dies.
+export function startEngineControl(endpoint: LocalEndpoint, versionRoot: string, key: string, supervisor: Awaited<ReturnType<typeof startSupervisor>>) {
+  const { instanceRoot } = endpoint;
+  const toolPath = (process.env.PATH ?? '').split(delimiter)
+    .filter(directory => isAbsolute(directory) && !existsSync(join(directory, wrapperMarker))).join(delimiter);
+  const control = new Worker(join(versionRoot, 'bin/engine.js'), { workerData: { runtimeControl: true, endpoint, key, toolPath } });
+  const calls = new Map<number, ReturnType<typeof Promise.withResolvers<any>>>();
+  let nextCall = 0;
+  let controlFailure: Error | undefined;
+  control.on('message', ({ id, result, error, buildStatus }) => {
+    if (buildStatus) { supervisor.publish(buildStatus); return; }
+    const call = calls.get(id);
+    if (!call) return;
+    calls.delete(id);
+    if (error) call.reject(error);
+    else call.resolve(result);
+  });
+  control.on('error', error => { controlFailure = error; });
+  control.once('exit', () => {
+    controlFailure ??= new Error('Engine control reader exited');
+    for (const call of calls.values()) call.reject(controlFailure);
+    calls.clear();
+  });
+  async function call<T>(action: string, value: unknown, options: { stopped?: boolean; positions?: ProxyWatermark[] } = {}): Promise<T> {
+    if (controlFailure) throw controlFailure;
+    const id = ++nextCall;
+    const result = Promise.withResolvers<T>();
+    calls.set(id, result);
+    control.postMessage({ id, action, value, ...options });
+    return result.promise;
+  }
+  const inspect = () => call<{ writers: WriterIdentity[]; initial: CompanyAddress[];
+    merges: { company: CompanyAddress; actionId: string; repository: string; updateId?: string; retentionOwner?: string }[]; publications: {
+    ticket: UpdateTicket; candidate: BuildRef; initiatingRoleId: string }[] }>('inspect', {});
+  const manifestAt = (directory: string) => call<SignedBuild>('manifest', { directory });
+  const verifyBuild = installedBuildVerifier(instanceRoot, build => manifestAt(join(instanceRoot, versionDirectory(build))));
+  const writerCall = (writer: WriterIdentity, action: string, value?: unknown) => call('writer', { writer, action, value });
+  return { call, inspect, manifestAt, verifyBuild, writerCall, terminate: () => control.terminate(), get failure() { return controlFailure; } };
+}

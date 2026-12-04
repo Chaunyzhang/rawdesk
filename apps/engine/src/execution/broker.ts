@@ -1,0 +1,61 @@
+import { once } from 'node:events';
+import { createConnection } from 'node:net';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { createDeliveryStore } from '@rawdesk/artifact-store/delivery';
+import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
+import type { CommandError } from '@rawdesk/contracts/base';
+import type { OpenRound } from '@rawdesk/contracts/driver';
+import { localFailure, socketDirectory } from '@rawdesk/device-transport/local';
+import type { CompanyRead, CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
+import type { createWorktreeHolder } from '@rawdesk/system-integrations/git/worktree';
+import type { Start } from '../runtime/writer-config.js';
+import type { MailIntent } from './wake.js';
+
+export type ReadCompany = (query: CompanyRead) => Promise<CompanySnapshot>;
+export function failure(reason: unknown, commandId: string) {
+  const value = reason as Partial<CommandError> & { error?: CommandError };
+  const error = value?.error ?? value;
+  return error?.code && error.location && error.retry ? { error: { code: error.code, location: error.location,
+    retry: error.retry, correlationId: commandId } } : localFailure('EFFECT_UNKNOWN', commandId);
+}
+
+type Holder = ReturnType<typeof createWorktreeHolder> & {
+  releaseTree(seat: Pick<MailIntent['round'], 'role' | 'occupancyGeneration'> & { tree: OpenRound['tree'] }): Promise<void>;
+  closeWorker(seat: Pick<MailIntent['round'], 'role' | 'occupancyGeneration'> & { trees: OpenRound['tree'][] }): Promise<void>;
+};
+export async function holder<K extends keyof Holder>(options: Start, method: K, argument: Parameters<Holder[K]>[0]): Promise<Awaited<ReturnType<Holder[K]>>> {
+  return broker<Awaited<ReturnType<Holder[K]>>>(options, { holder: { method, argument } });
+}
+export async function broker<T>(options: Start, payload: object): Promise<T> {
+  const socket = createConnection(join(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock'));
+  try {
+    await once(socket, 'connect');
+    const lines = createInterface({ input: socket });
+    const reply = lines[Symbol.asyncIterator]().next();
+    socket.write(JSON.stringify({ token: process.env.RAWDESK_EXECUTION_LINK, ...payload }) + '\n');
+    const line = await reply;
+    if (line.done) throw localFailure('EFFECT_UNKNOWN');
+    const response = JSON.parse(line.value);
+    if (response.error) throw response;
+    return response.value;
+  } finally { socket.destroy(); }
+}
+
+export function deliveryStore(options: Start, companyId: string, read: ReadCompany) {
+  return createDeliveryStore({
+    holder: options.instance,
+    root: join(options.endpoint.instanceRoot, 'companies', 'company-' + encodeURIComponent(companyId), 'artifacts'),
+    worktrees: { resolve: ref => holder(options, 'resolve', ref), identify: tree => holder(options, 'identify', tree) },
+    async readCompany(company, project) {
+      const { rows } = await read({ domains: ['assignments.assignment', 'workspaces.worktree', 'artifacts.version', 'session.token'] });
+      return project({ company, readRow: ref => rows.find(r => r.ref.domain === ref.domain && r.ref.id === ref.id)?.row });
+    },
+    canRead(tx, caller, assignment) {
+      if (caller.principal === 'owner') return true;
+      const session = (caller as ReturnType<typeof sessionCaller>).session;
+      return session?.role.companyId === tx.company.companyId && session.businessId === assignment.businessId &&
+        tx.readRow({ domain: 'session.token', id: session.tokenDigest })?.value.revoked === false;
+    },
+  });
+}
