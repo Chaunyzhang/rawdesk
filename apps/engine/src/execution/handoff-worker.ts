@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { InstanceAddress, Message, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
-import type { PlacementReceipt } from '@rawdesk/contracts/harness';
+import type { PlacementReceipt, SendEvidence } from '@rawdesk/contracts/harness';
 import type { RoundAttempt, RoundPermit, TreeRef } from '@rawdesk/contracts/round';
 import type { MessageDelivery } from '@rawdesk/contracts/intervention';
 import { approvalIdFor } from '@rawdesk/approvals/decision';
@@ -8,10 +8,11 @@ import { releaseUnsentPermit } from '@rawdesk/budget/reserve';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import { refreshManagedApproval } from '@rawdesk/command-runtime/managed-action';
 import { occupancyHandlers, placementFailure, type OccupancyCommandPorts, type PlacementTarget } from '@rawdesk/command-runtime/occupancy-commands';
-import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
+import type { AuthenticatedCaller, TransactionPort, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { revokeSessionTokens, sameInstance } from '@rawdesk/command-runtime/session-caller';
 import { queuedDelivery, recordDelivery, returnUnsentDelivery, roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
+import { saveRoleRelations } from '@rawdesk/occupancy/applied-settings';
 import { handoffRef, placementReceipt, publishHandoff, type PlacementHandoff } from '@rawdesk/occupancy/handoff';
 import type { CarryTarget, HandoffEncoder } from '@rawdesk/occupancy/handoff-input';
 import type { Commit } from '../runtime/writer-commands.js';
@@ -19,7 +20,7 @@ import type { Start } from '../runtime/writer-config.js';
 import { holder } from './broker.js';
 import { prepareHandoffMaterial } from './handoff-material.js';
 import { batchRef } from './ingest.js';
-import { intervention, mailNotSent, mailUnconfirmed } from './intervene.js';
+import { mailNotSent } from './intervene.js';
 import { closeProviderRequests } from './provider-requests.js';
 import { settingsFor } from './role-input.js';
 import { attemptRef, deliveryRef, inputRef, intentRef, put, refreshWake, requeueUnsentMail, type MailIntent } from './wake.js';
@@ -82,16 +83,17 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
       const { role, scope, mode, handoffId, sourceWatermark } = target;
       const selection = { scope };
       const selected = settingsFor(tx, role, selection);
+      const changes = saveRoleRelations(tx, selected);
       const { accountRef, execution, accountConfigVersion, accountWindowIds, model, driverVersion } = profile;
       const settings = { ...scope, execution, accountRef, accountConfigVersion, accountWindowIds, model, driverVersion,
         relationVersion: selected.relationVersion, settingsVersion: selected.settingsVersion, ruleVersion: 0, grantVersion: 0 };
-      if (mode === 'clear') return { settings, input: prepareHandoffMaterial(db, tx, { role, selection, mode }) };
+      if (mode === 'clear') return { settings, changes, input: prepareHandoffMaterial(db, tx, { role, selection, mode }) };
       if (!profile.carry) return placementFailure(target.commandId, 'PROTOCOL_UNSUPPORTED', 'handoff.targetCapacity');
       const input = prepareHandoffMaterial(db, tx, { role, selection, mode, handoffId, sourceWatermark, target: profile.carry,
         ...(profile.encoder && { encoder: profile.encoder }),
         canReadArtifact: assignment => services.canReadArtifact(tx, target, assignment) });
       if (!input.ok) return placementFailure(target.commandId, 'INVALID_ARGUMENT', input.code);
-      return { settings, input };
+      return { settings, changes, input };
     },
     outgoing(tx, current, commandId, retiringWorker) {
       const { role, occupancyGeneration, attemptId } = current;
@@ -103,16 +105,9 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
         }
       }
       const attempt = attemptId ? tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined : undefined;
-      let unsent: DomainChanges = {};
-      if (attempt && attemptId) {
-        if (attempt.state === 'starting' && attempt.inputState === 'intentRecorded' &&
-            tx.readRow(intentRef(attemptId)) && !tx.readRow({ domain: 'execution.send', id: attemptId })) {
-          unsent = intervention.interrupt(tx, { method: 'occupancy.interrupt', protocolMajor: 1, commandId, target: role,
-            params: { round: attempt.binding.round } }).changes;
-        } else unsent = withdrawUnused(tx, attempt, commandId) ?? {};
-      }
+      const unsent = attempt && withdrawUnused(tx, attempt, commandId);
       return { trees: [...trees.values()], changes: { ...unsent,
-        rows: [...unsent.rows ?? [], ...revokeAuthority(db, tx, role, occupancyGeneration, !retiringWorker)] } };
+        rows: [...unsent?.rows ?? [], ...revokeAuthority(db, tx, role, occupancyGeneration, !retiringWorker)] } };
     },
   });
 }
@@ -143,13 +138,22 @@ function retireInputs(db: DatabaseSync, tx: WriteTransaction, attempt: RoundAtte
         ...(released ? { state: 'nextRound' as const } : { state: 'needsReconciliation' as const, round }) }));
     }
   }
-  const batches = db.prepare(`SELECT DISTINCT value_json ->> '$.promptId' AS prompt FROM current_rows
+  const letters = db.prepare(`SELECT id, value_json ->> '$.promptId' AS prompt FROM current_rows
     WHERE domain='execution.mailInput' AND value_json ->> '$.attemptId'=? AND value_json ->> '$.promptId' IS NOT NULL`).all(round.attemptId);
-  for (const row of batches) {
+  const notSent = new Set<string>();
+  for (const row of letters) {
     const prompt = String(row.prompt);
-    const evidence = tx.readRow(batchRef(prompt))?.value.sendEvidence as { state: string; sourceRef: string } | undefined;
-    if (evidence?.state === 'notSent') mailNotSent(tx, prompt, evidence.sourceRef);
-    else mailUnconfirmed(tx, prompt, evidence?.sourceRef);
+    const evidence = tx.readRow(batchRef(prompt))!.value.sendEvidence as SendEvidence | undefined;
+    if (evidence?.state === 'notSent') {
+      if (!notSent.has(prompt)) mailNotSent(tx, prompt, evidence.sourceRef);
+      notSent.add(prompt);
+      continue;
+    }
+    const mail = tx.readRow({ domain: 'conversations.roundDelivery', id: String(row.id) })!.value as MessageDelivery;
+    if (mail.state !== 'dispatching' && mail.state !== 'vendorAccepted' && mail.state !== 'needsReconciliation') continue;
+    // A single batch may have a vendor acknowledgement for only some letters.
+    const evidenceRef = mail.evidenceRef ?? evidence?.sourceRef;
+    tx.apply(recordDelivery(tx, { ...mail, state: 'needsReconciliation', ...(evidenceRef && { evidenceRef }) }));
   }
 }
 

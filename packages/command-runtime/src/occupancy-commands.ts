@@ -28,7 +28,7 @@ export type PlacementTarget = {
 export interface OccupancyCommandPorts extends Omit<AccountCommandPorts, 'handoff'> {
   // The target execution combination resolves its own model/configuration and first input.
   prepare(tx: TransactionReader, target: PlacementTarget):
-    { settings: Omit<OccupantSettings, 'sessionId'>; input: FirstInput } | FailedReceipt;
+    { settings: Omit<OccupantSettings, 'sessionId'>; input: FirstInput; changes?: DomainChanges } | FailedReceipt;
   outgoing(tx: TransactionReader, current: Occupant, commandId: string, retiringWorker: boolean):
     { trees: OutgoingSeat['trees']; changes: DomainChanges };
   // The existing H-4 handler owns the Worker archive, worktree history and token revocation.
@@ -93,6 +93,7 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       operation: legacyClose ? 'retireWorker' : operations[method],
       operator: { principal: caller.principal, subjectId: caller.subjectId, sourceGeneration: caller.sourceGeneration, source: caller.source } };
     let input: FirstInput | undefined;
+    let settingsChanges: DomainChanges = {};
     if (method !== 'occupancy.close') {
       const oldScope = occupied ? readExecutionScope(role.companyId, occupied) : workScope(tx, {}, role);
       const scope = accountIntent ? readExecutionScope(role.companyId, accountIntent.scope) : oldScope;
@@ -100,8 +101,9 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       const requested = accountIntent?.selection ?? ('selection' in params ? params.selection : undefined) ?? previous;
       if (!requested) return fail('NOT_FOUND', 'params.selection.accountRef');
       const registered = readRegisteredAccount(tx, requested.accountRef);
-      const legacyAccount = services.legacySelection?.(tx, role, scope);
-      if (!registered && requested.accountRef !== legacyAccount?.accountRef && requested.accountRef !== occupied?.accountRef)
+      const existingBinding = readAccountBinding(tx, role, scope);
+      const legacyAccount = !existingBinding ? services.legacySelection?.(tx, role, scope) : undefined;
+      if (!registered && (existingBinding || (requested.accountRef !== legacyAccount?.accountRef && requested.accountRef !== occupied?.accountRef)))
         return fail('NOT_FOUND', 'params.selection.accountRef');
       if (registered?.suspectedIdentitySourceRef) return fail('EFFECT_UNKNOWN', 'account.identity');
       const driverId = registered?.account.registration.driverId ??
@@ -120,9 +122,10 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
           (typeof selection.model === 'string' && settings.model !== selection.model))
         return fail('INVALID_ARGUMENT', 'params.selection');
       const binding = registered && (accountIntent ?? { role, scope, selection,
-        version: (readAccountBinding(tx, role, scope)?.version ?? 0) + 1, occupancyGeneration: record.generation });
+        version: (existingBinding?.version ?? 0) + 1, occupancyGeneration: record.generation });
       record.successor = { settings: { ...settings, sessionId: randomUUID() }, selection, ...(binding && { binding: { ...binding, selection } }) };
       input = prepared.input;
+      settingsChanges = prepared.changes ?? {};
     }
     let retired: DomainChanges = {};
     if (occupied) {
@@ -131,7 +134,7 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
         ...(occupied.attemptId && { attemptId: occupied.attemptId }), trees };
       retired = changes;
     }
-    const changes = combine(retired, legacy?.changes ?? {}, beginHandoff(tx, record, input));
+    const changes = combine(settingsChanges, retired, legacy?.changes ?? {}, beginHandoff(tx, record, input));
     return { status: legacy?.status ?? (occupied ? 'received' as const : 'applied' as const),
       result: legacy?.result ?? placementReceipt(record), actionId: handoffId, changes };
   }

@@ -7,21 +7,24 @@ import { actionFor, consume } from '@rawdesk/approvals/decision';
 import { admitRound } from '@rawdesk/command-runtime/admit-round';
 import { assignmentHandlers, workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
+import { placementStatus } from '@rawdesk/command-runtime/harness-ports';
 import { checkPlacementWrite } from '@rawdesk/command-runtime/occupancy-commands';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { registerSessionToken, revokeSessionTokens, sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { RoundRef } from '@rawdesk/contracts/round';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
 import { readAccountBinding, registerAccount } from '@rawdesk/occupancy/accounts';
-import { bind, prepareOccupant, type Occupant } from '@rawdesk/occupancy/attempt';
+import { assignOccupant, bind, finishAttempt, prepareOccupant, type Occupant } from '@rawdesk/occupancy/attempt';
 import { claimHandoffInput } from '@rawdesk/occupancy/handoff';
 import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
 import { companyTransactions } from '@rawdesk/sqlite-store/writer';
 import { consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
 import { placementCommands, placementExecution, type placementWorker } from '../../../src/execution/handoff-worker.js';
-import { recordMailSend, takeHarnessMail } from '../../../src/execution/intervene.js';
-import { attemptRef, available, deliveryRef, inputRef, prepareMailWake, put } from '../../../src/execution/wake.js';
+import { interruptHandler, recordMailSend, takeHarnessMail } from '../../../src/execution/intervene.js';
+import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
+import { attemptRef, available, deliveryRef, inputRef, intentRef, prepareMailWake, put } from '../../../src/execution/wake.js';
 import { companyCommit } from '../../../src/runtime/writer-commands.js';
 import { account, business, ceo, company, editor, fixture, host, owner, repo, studio } from '../task-4/fixture.js';
 import { decide, header, link, requested, running } from '../task-11/fixture.js';
@@ -76,6 +79,70 @@ function result(receipt: Receipt) {
   return receipt.result;
 }
 const idOf = (receipt: Receipt) => String(result(receipt).handoffId);
+
+function wakeRequest(round: RoundRef) {
+  return { round, tree: { treeId: round.sessionId, launchId: round.sessionId, treeGeneration: 1 }, workspace: studio,
+    credentialRefs: [], estimate: { intentId: round.attemptId, currency: 'USD', estimatedMicros: 10,
+      windows: [{ windowId: 'w', reservedBps: 1 }], basis: { kind: 'estimated' as const, observedAtMs: 1, sourceRef: 'estimate' } } };
+}
+
+it('keeps the selected model and session when the next round sees an inherited model after a completed first round', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  const p = proof(f.db);
+  const registered = p.registered('target', 'model-root');
+  const seat = result(p.command('occupancy.start', editor, { occupancyGeneration: 0,
+    selection: { accountRef: registered, model: 'target-selected' } }));
+  const first = { role: editor, occupancyGeneration: 1, sessionId: String(seat.sessionId), roundId: 'first', attemptId: 'first' };
+  const second = { ...first, attemptId: 'second', roundId: 'second' };
+  f.write(tx => {
+    tx.apply(admitRound(tx, f.budget, first, wakeRequest(first).estimate).changes);
+    tx.apply(finishAttempt(tx, first, 'first/terminal'));
+  });
+  f.write(tx => {
+    const { role, sessionId, occupancyGeneration, attemptId, ...settings } = tx.readRow({ domain: 'occupancy.current', id: editor.roleId })!.value as Occupant;
+    expect(attemptId).toBe(first.attemptId);
+    const prepared = prepareOccupant(tx, role, { ...settings, model: 'source-model' }, { hotReload: false })!;
+    expect(prepared).toMatchObject({ sessionId, occupancyGeneration });
+    tx.apply(prepared.changes);
+    const next = admitRound(tx, f.budget, second, wakeRequest(second).estimate);
+    expect(next).toMatchObject({ admitted: true, permit: { binding: { model: 'target-selected', round: second } } });
+    tx.apply(next.changes);
+  });
+});
+
+it('rejects an unregistered legacy account on start and replace once H-39 has selected an account', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  const p = proof(f.db);
+  const accountRef = p.registered('selected', 'selected-root');
+  result(p.command('occupancy.bindAccount', editor, { scope, occupancyGeneration: 0, selection: { accountRef } }, { version: 0 }));
+  expect(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection: legacy })).toMatchObject({ error: { code: 'NOT_FOUND' } });
+  const active = result(p.command('occupancy.start', editor, { occupancyGeneration: 0 }));
+  expect(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: legacy, mode: 'clear' }))
+    .toMatchObject({ error: { code: 'NOT_FOUND' } });
+  expect(p.worker.pending()).toEqual([]);
+  expect(p.read('occupancy.current', editor.roleId)).toMatchObject({ sessionId: active.sessionId, occupancyGeneration: 1, accountRef });
+  expect(p.commit('test.binding', tx => readAccountBinding(tx, editor, scope))).toMatchObject({ selection: { accountRef }, occupancyGeneration: 1 });
+});
+
+it.each(['start', 'clear', 'carry'] as const)('keeps the published session for the first non-hot-reload prepareRoleSession (%s)', async mode => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  const p = proof(f.db);
+  const accountRef = p.registered('target', 'target-root');
+  const selection = { accountRef, model: 'target-selected' };
+  if (mode !== 'start') f.write(tx => tx.apply(assignOccupant(tx, editor, { ...scope, ...account, sessionId: 'old',
+    settingsVersion: 'old', relationVersion: 0 }, 0)));
+  const active = mode === 'start' ? result(p.command('occupancy.start', editor, { occupancyGeneration: 0, selection })) :
+    await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection, mode })));
+  f.write(tx => {
+    const input = settingsFor(tx, editor, { scope });
+    const session = prepareRoleSession(f.db, tx, editor, input, { ...account, accountRef }, { hotReload: false });
+    expect(session).toEqual({ sessionId: active.sessionId, occupancyGeneration: active.occupancyGeneration });
+    expect(tx.readRow({ domain: 'occupancy.current', id: editor.roleId })?.value.relationVersion).toBe(input.relationVersion);
+  });
+});
 
 it('allows an authenticated peer to start and reset a permanent seat, rejects stale generations and keeps its mailbox', async () => {
   const f = fixture();
@@ -245,6 +312,9 @@ it.each(['reserved', 'handed to host'])('withdraws an unused permit (%s) and let
     { kind: 'tree.challenge', header: header('open'), tree, challenge: 'nonce' }, 'build')) : undefined;
   if (phase === 'handed to host') expect(open).toBeDefined();
   const reset = p.command('occupancy.reset', editor, { occupancyGeneration: 1 });
+  expect(p.read('occupancy.interrupt', round.attemptId)).toBeUndefined();
+  expect(p.read('occupancy.interruptCommand', JSON.stringify([editor.roleId, reset.commandId]))).toBeUndefined();
+  expect(f.db.prepare("SELECT count(*) n FROM events WHERE event_json ->> '$.kind'='occupancy.interrupt'").get()?.n).toBe(0);
   if (open) expect(() => f.write(tx => consumeOpenPermit(tx, f.budget, open.permit))).toThrow();
   expect(p.read('budget.reservation', 'first')).toMatchObject({ state: 'released' });
   expect(p.read(attemptRef('first').domain, 'first')?.state).toBe('released');
@@ -259,6 +329,78 @@ it.each(['reserved', 'handed to host'])('withdraws an unused permit (%s) and let
     expect(tx.readRow(inputRef(deliveryRef('pending', editor.roleId)))?.value.attemptId).toBe('second');
   });
   expect(p.read('budget.reservation', 'second')?.state).toBe('reserved');
+});
+
+it('withdraws an unused non-mail wake without a mailbox marker or an interrupt record', async () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  const p = proof(f.db);
+  const seat = result(p.command('occupancy.start', editor, { occupancyGeneration: 0 }));
+  const round = { role: editor, occupancyGeneration: 1, sessionId: String(seat.sessionId), roundId: 'scheduled', attemptId: 'scheduled' };
+  const request = wakeRequest(round);
+  f.write(tx => {
+    const decision = admitRound(tx, f.budget, round, request.estimate);
+    expect(decision.admitted).toBe(true);
+    tx.apply(decision.changes);
+    put(tx, intentRef(round.attemptId), { round, tree: request.tree, execution: host, scope, workspace: studio,
+      commandId: 'schedule', causeId: 'occurrence', intentId: request.estimate.intentId,
+      conversationId: 'schedule', credentials: [], messageIds: [] });
+  });
+  expect(p.read('wakeups.mail', editor.roleId)).toBeUndefined();
+  const reset = p.command('occupancy.reset', editor, { occupancyGeneration: 1 });
+  expect(await p.worker.resume(idOf(reset))).toMatchObject({ state: 'active', occupancyGeneration: 2 });
+  expect(p.read('occupancy.attempt', round.attemptId)?.state).toBe('released');
+  expect(p.read('budget.reservation', request.estimate.intentId)?.state).toBe('released');
+  expect(p.read('occupancy.interrupt', round.attemptId)).toBeUndefined();
+  expect(p.read('wakeups.mail', editor.roleId)).toBeUndefined();
+});
+
+it('returns the first input to the next attempt, preserving a peer’s genuine interrupt when the owner reuses its command ID', async () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  const p = proof(f.db);
+  const seat = result(p.command('occupancy.start', editor, { occupancyGeneration: 0 }));
+  const first = { role: editor, occupancyGeneration: 1, sessionId: String(seat.sessionId), roundId: 'first', attemptId: 'first' };
+  const next = { ...first, roundId: 'retry', attemptId: 'retry' };
+  f.post(scope, 'letter', studio, editor);
+  const original = f.write(tx => {
+    tx.apply(registerSessionToken(token, token.tokenDigest));
+    expect(prepareMailWake(f.db, tx, f.budget, wakeRequest(first))?.round).toEqual(first);
+    return claimHandoffInput(tx, first)!.input;
+  });
+  const commandId = 'same-id';
+  const interrupt = execute(p.writer, { protocolMajor: 1, method: 'occupancy.interrupt', commandId, target: editor,
+    params: { round: first } }, sessionCaller(token), interruptHandler);
+  expect(result(interrupt)).toMatchObject({ cancelState: 'withdrawnBeforeSend', round: first });
+  f.write(tx => {
+    expect(claimHandoffInput(tx, first)).toBeUndefined();
+    expect(prepareMailWake(f.db, tx, f.budget, wakeRequest(next))?.round).toEqual(next);
+    expect(claimHandoffInput(tx, next)?.input).toEqual(original);
+    expect(claimHandoffInput(tx, first)).toBeUndefined();
+  });
+  const reset = p.command('occupancy.reset', editor, { occupancyGeneration: 1 }, { id: commandId, caller: owner });
+  expect(await p.worker.resume(idOf(reset))).toMatchObject({ state: 'active', occupancyGeneration: 2 });
+  expect(p.read('occupancy.interruptCommand', JSON.stringify([editor.roleId, commandId]))).toEqual({ attemptId: first.attemptId });
+  expect(p.read('occupancy.interrupt', first.attemptId)).toEqual(result(interrupt));
+  expect(p.read('occupancy.interrupt', next.attemptId)).toBeUndefined();
+  expect(available(f.db, editor).map(mail => mail.messageId)).toEqual(['letter']);
+});
+
+it('retains each letter’s best evidence when the vendor acknowledges only part of an in-flight batch', async () => {
+  const f = running();
+  const p = proof(f.db);
+  f.post(scope, 'accepted', repo, editor);
+  f.post(scope, 'unconfirmed', repo, editor);
+  const batch = f.write(tx => takeHarnessMail(f.db, tx, f.round, link, 'inRound'))!;
+  f.write(tx => recordMailSend(tx, batch, { state: 'possiblySent', sourceRef: 'host/write' }));
+  f.report({ kind: 'driver.accepted', target: f.target, header: header('vendor-ack'), vendorRequestId: batch.originalRequestId,
+    messageIds: ['accepted'], evidenceRef: 'vendor/accept' });
+  const receipt = (id: string) => f.row('conversations.roundDelivery', roundDeliveryRef(id, editor).id);
+  expect(receipt('accepted')).toMatchObject({ state: 'vendorAccepted', evidenceRef: 'vendor/accept' });
+  await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: legacy, mode: 'clear' })));
+  expect(receipt('accepted')).toMatchObject({ round: f.round, state: 'needsReconciliation', evidenceRef: 'vendor/accept' });
+  expect(receipt('unconfirmed')).toMatchObject({ round: f.round, state: 'needsReconciliation', evidenceRef: 'host/write' });
+  expect(available(f.db, editor)).toEqual([]);
 });
 
 it('returns deliveries on the original assignment through replacement, pause, account exhaustion, reset and close', async () => {
@@ -306,6 +448,9 @@ it('returns deliveries on the original assignment through replacement, pause, ac
     protocolMajor: 1, commandId: 'read-offer', target: company, method: 'assignments.read', params: { assignmentId } });
   expect(view).toMatchObject({ assignment: { assignmentId, origin: { role: ceo, messageId: 'offer' } }, todos: [todo], deliveries: [{ delivery }] });
   expect(p.read('occupancy.dispatch', editor.roleId)?.paused).toBe(true);
+  const status = p.commit('test.status', tx => placementStatus(tx, { role: editor, commitSequence: tx.commitSequence - 1, paused: true }));
+  expect(status.occupancyGeneration).toBeUndefined();
+  expect(p.command('occupancy.start', editor, { occupancyGeneration: 2 })).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
   expect(result(p.command('occupancy.start', editor, { occupancyGeneration: 0 }))).toMatchObject({ occupancyGeneration: 3 });
   expect(p.read('occupancy.dispatch', editor.roleId)?.paused).toBe(false);
 });

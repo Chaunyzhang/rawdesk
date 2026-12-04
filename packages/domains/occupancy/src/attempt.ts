@@ -61,9 +61,9 @@ export function prepareOccupant(tx: Reader, role: RoleAddress, desired: Omit<Occ
   }
   if (!current?.sessionId) return;
   if (placement && (current.accountRef !== desired.accountRef || !isDeepStrictEqual(current.execution, desired.execution))) return;
-  // The first open uses the model accepted by the target harness. A role's
+  // The appointed model belongs to this placement across rounds. A role's
   // inherited settings may still contain the previous harness's model.
-  if (placement && !current.attemptId) desired = { ...desired, model: current.model };
+  if (placement) desired = { ...desired, model: current.model };
   const { role: _role, attemptId, sessionId, occupancyGeneration, ...settings } = current;
   const { grantVersion: _grant, ruleVersion: _rules, ...oldSettings } = settings;
   const { grantVersion, ruleVersion, ...newSettings } = desired;
@@ -117,7 +117,8 @@ function firstInputFor(tx: Reader, round: RoundRef) {
 export function claimHandoffInput(tx: Reader, round: RoundRef) {
   const current = tx.readRow(currentRef(round.role))?.value;
   if (!current || !isDeepStrictEqual(current.role, round.role) || current.occupancyGeneration !== round.occupancyGeneration ||
-      current.sessionId !== round.sessionId || current.attemptId !== round.attemptId) return;
+      current.sessionId !== round.sessionId || current.attemptId !== round.attemptId ||
+      tx.readRow({ domain: 'occupancy.attempt', id: round.attemptId })?.value.state === 'released') return;
   return firstInputFor(tx, round);
 }
 
