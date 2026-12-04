@@ -4,7 +4,8 @@ import { fileBlindReply } from '@rawdesk/command-runtime/collaboration-ports';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { executeApprovalOwnerChange, readApprovalCard, requestApprovalHandler, type LiveManagedAction, type LookupManagedAction } from '@rawdesk/command-runtime/managed-action';
 import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '@rawdesk/command-runtime/owner-authorize';
-import { canonicalJson, type MessageAuthor, type Receipt } from '@rawdesk/contracts/base';
+import type { ApprovalDecision } from '@rawdesk/contracts/approval';
+import { canonicalJson, type MessageAuthor, type Receipt, type RoleAddress } from '@rawdesk/contracts/base';
 import type { ActivityDetail, RoundInput } from '@rawdesk/contracts/driver';
 import type { ArtifactVersion, AssignmentView, Delivery, Worktree } from '@rawdesk/contracts/work';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
@@ -15,6 +16,8 @@ import { watermark } from '@rawdesk/sqlite-store/company-db';
 import { prepareHandoffMaterial } from '../../../src/execution/handoff-material.js';
 import { ingestInterventionReport } from '../../../src/execution/intervene.js';
 import { put } from '../../../src/execution/wake.js';
+import { committedMail, resolveFinalChange } from '../../../src/memory/consume-final.js';
+import { mailEvidence } from '../../../src/memory/mail-evidence.js';
 import { business, ceo, company, editor, fixture, host, owner, shop, studio } from '../task-4/fixture.js';
 
 const author = (role = ceo): MessageAuthor => ({ ...company, kind: 'role', subjectId: role.roleId });
@@ -200,12 +203,12 @@ function offered(f: Fixture, message: string) {
   return (applied(f.offer(business('a'), message, studio)) as AssignmentView<'wire'>).assignment;
 }
 
-function delivered(f: Fixture, assignmentId: string) {
-  const opened = f.open(editor, business('a'), studio);
-  applied(execute(f.writer, { ...header, target: editor, method: 'assignments.claim', commandId: 'claim/' + assignmentId,
+function delivered(f: Fixture, assignmentId: string, role = editor) {
+  const opened = f.open(role, business('a'), studio);
+  applied(execute(f.writer, { ...header, target: role, method: 'assignments.claim', commandId: 'claim/' + assignmentId,
     expectedVersion: 1, params: { assignmentId } }, owner, f.assignments['assignments.claim']));
   f.finish(opened.frame);
-  return applied(execute(f.writer, { ...header, target: editor, method: 'assignments.deliver', commandId: 'deliver/' + assignmentId,
+  return applied(execute(f.writer, { ...header, target: role, method: 'assignments.deliver', commandId: 'deliver/' + assignmentId,
     params: { assignmentId, claimVersion: 2, messageId: 'delivery/' + assignmentId, body: '原单已经交货', artifacts: [] } },
   owner, f.assignments['assignments.deliver'])) as Delivery;
 }
@@ -271,6 +274,22 @@ it('automatically collects scoped assignments, related originals, constraints, c
       kind: 'driver.terminal', header: terminal, target: vendor, sourceRef: terminal.requestId, state,
       ...(state === 'completed' && { finalText: '这是完整轮次的最终回答' }),
     }, 7));
+    if (state === 'completed') {
+      const messageId = JSON.stringify([round.attemptId, 'reply', terminal.requestId, null]);
+      const sequence = watermark(f.db);
+      const entry = committedMail(f.db, messageId, sequence, mailEvidence(f.db, company.companyId)(messageId, sequence));
+      expect(entry.relations).toMatchObject([{ kind: 'reply' }]);
+      const causeId = entry.record.causeId!;
+      const originalMail = f.db.prepare("SELECT commit_sequence FROM current_rows WHERE domain='conversations.message' AND id=?").get(causeId)!;
+      const cause = committedMail(f.db, causeId, Number(originalMail.commit_sequence), {
+        ...business('a'), role: editor, occurredAtMs: 4,
+      });
+      f.write(tx => {
+        if (!tx.readRow({ domain: 'memory.original', id: cause.record.recordId }))
+          tx.apply(appendOriginal(tx, cause.record, cause.relations));
+        tx.apply(appendOriginal(tx, entry.record, entry.relations));
+      });
+    }
   }
   turn('first-input', 'completed');
   turn('second-input', 'interrupted');
@@ -295,6 +314,8 @@ it('automatically collects scoped assignments, related originals, constraints, c
     expect.objectContaining({ kind: 'file', items: expect.arrayContaining([expect.objectContaining({ commit: 'file-version' })]) }),
   ]));
   expect(result.input.body).not.toMatch(/OTHER_SCOPE|UNRELATED_ROLE|AFTER_CUT|不应传入|隐藏答复正文|被最终回答替代的片段/);
+  const finalReplyBlocks = result.blocks.filter(block => block.items.some(item => 'body' in item && item.body === '这是完整轮次的最终回答'));
+  expect(finalReplyBlocks.map(block => block.kind)).toEqual(['interaction']);
 });
 
 it('keeps identical fixed-cut assignment text, file and digest across claim, delivery, rework and collection', () => {
@@ -317,6 +338,63 @@ it('keeps identical fixed-cut assignment text, file and digest across claim, del
     occurredAtMs: 1 }), [])));
   expect(prepare(f, blocks, cut)).toEqual(first);
   expect(prepare(f, undefined, cut)).toEqual(automatic);
+});
+
+it('does not turn another role’s reply chain and acceptance criteria into required material', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  function send(id: string, recipients: RoleAddress[], replyTo?: string) {
+    f.write(tx => {
+      const membership = tx.readRow(membershipRef('shared'));
+      const sent = sendMessage({ ...header, commandId: id, method: 'conversation.send', params: {
+        conversationId: 'shared', messageId: id, recipients, body: id, workspace: studio, ...business('a'),
+        ...(replyTo && { causeKind: 'message', causeId: replyTo }),
+      } }, { sender: author(), hasRole: () => true, workspace: studio, commitSequence: tx.commitSequence,
+        ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
+      });
+      tx.apply(sent.changes);
+    });
+  }
+  send('shared-message', [editor, ceo]);
+  send('ceo-reply', [ceo], 'shared-message');
+  const foreignJob = (applied(f.offer(business('a'), 'ceo-job', studio, ceo, ceo)) as AssignmentView<'wire'>).assignment;
+  const delivery = delivered(f, foreignJob.assignmentId, ceo);
+  applied(execute(f.writer, { ...header, target: ceo, method: 'assignments.putTodo', commandId: 'ceo-todo',
+    expectedVersion: 0, params: { assignmentId: foreignJob.assignmentId, todoId: 'ceo-todo', title: 'CEO 的待办',
+      status: 'next', acceptance: 'CEO 的验收约束' } }, owner, f.assignments['assignments.putTodo']));
+
+  const base = { holder: host, role: ceo, author: author(), businessId: 'a', occurredAtMs: 7 };
+  const shared = originalRecord({ ...base, role: editor, sourceId: 'shared-message', kind: 'message',
+    body: 'shared-message', commandId: 'shared-message' });
+  const reply = originalRecord({ ...base, sourceId: 'ceo-reply', kind: 'reply', body: 'ceo-reply', commandId: 'ceo-reply' });
+  const correction = originalRecord({ ...base, author: { ...company, kind: 'owner', subjectId: owner.subjectId },
+    sourceId: 'ceo-correction', kind: 'correction', body: '只对 CEO 发出的纠偏', commandId: 'ceo-correction' });
+  const deliveredRecord = originalRecord({ ...base, sourceId: delivery.deliveryId, kind: 'delivery',
+    body: '原单已经交货', commandId: delivery.commandId });
+  const job = originalRecord({ ...base, sourceId: foreignJob.assignmentId, kind: 'assignment',
+    body: 'ceo-job', commandId: foreignJob.dispatchCommandId });
+  f.write(tx => {
+    tx.apply(appendOriginal(tx, shared, []));
+    tx.apply(appendOriginal(tx, reply, [explicitRelation(reply.recordId, 'reply', shared.recordId)]));
+    tx.apply(appendOriginal(tx, correction, [explicitRelation(correction.recordId, 'corrects', reply.recordId)]));
+    tx.apply(appendOriginal(tx, job, []));
+    tx.apply(appendOriginal(tx, deliveredRecord, [explicitRelation(deliveredRecord.recordId, 'reply', reply.recordId),
+      explicitRelation(deliveredRecord.recordId, 'dispatchDelivery', job.recordId)]));
+  });
+
+  const automatic = prepare(f);
+  if (!automatic.ok) throw Error(JSON.stringify(automatic));
+  expect(automatic.input.body).toContain('shared-message');
+  expect(automatic.input.body).not.toMatch(/ceo-reply|ceo-job|只对 CEO 发出的纠偏|CEO 的验收约束/);
+  const foreignCorrection = source(correction.sourceId);
+  const foreignAcceptance = { kind: 'todo', assignmentId: foreignJob.assignmentId, todoId: 'ceo-todo', field: 'acceptance' } as const;
+  for (const selection of [
+    { kind: 'correction', sources: [foreignCorrection] }, { kind: 'constraint', sources: [foreignCorrection] },
+    { kind: 'constraint', sources: [foreignAcceptance] },
+  ] as const) expect(prepare(f, [selection])).toMatchObject({ ok: false, code: 'INVALID_ARGUMENT', reason: 'notTransferable' });
+  expect(prepare(f, [{ kind: 'interaction', sources: [foreignCorrection, foreignAcceptance] }])).toMatchObject({
+    ok: true, blocks: [{ kind: 'interaction', items: [{ body: '只对 CEO 发出的纠偏' }, { body: 'CEO 的验收约束' }] }],
+  });
 });
 
 it('uses both canonical work IDs and original letters for visibility and block deduplication', () => {
@@ -354,11 +432,18 @@ it('keeps signed rejection and approval-card replies as full corrections while t
   const target = { kind: 'pullRequestMerge', pullRequest: { repository: 'repo', number: 4 }, targetBranch: 'main',
     headSha: 'a'.repeat(40), strategy: 'squash' } as const;
   const actionId = 'action';
+  const sourceId = JSON.stringify([round.attemptId, 'action', 'tool', 'tool']);
+  const vendorTarget = { round, vendorConnectionGeneration: 1, vendorSessionId: round.sessionId };
+  const reportHeader = { ...frame.header, requestId: 'tool-command' };
+  f.write(tx => ingestInterventionReport(f.db, tx, f.budget, { local: host, peer: host, ...reportHeader }, frame.tree, {
+    kind: 'driver.approvalPending', header: reportHeader, target: vendorTarget, sourceRef: 'tool', toolCallId: 'tool',
+    vendorRequestId: 'request', parameterDigest: 'a'.repeat(64),
+  }, 700));
   const live: LiveManagedAction = { binding: { ...business('a'), actionId, operation: 'git.merge', target, execution: host,
-    originalAction: { sourceId: 'tool', originalRef: 'tool', commandId: 'tool-command', causeId: 'start', holder: host,
+    originalAction: { sourceId, originalRef: 'tool', commandId: 'tool-command', causeId: 'start', holder: host,
       round, settingsVersion: input.settingsVersion },
     mailbox: { role: editor, conversationId: 'owner/editor', messageId: 'approval-opening' }, parameterDigest: 'tool-digest',
-    request: { kind: 'vendor', target: { round, vendorConnectionGeneration: 1, vendorSessionId: round.sessionId },
+    request: { kind: 'vendor', target: vendorTarget,
       toolCallId: 'tool', vendorRequestId: 'request' }, expiresAtMs: 2000 }, parameters: { strategy: 'squash' }, coverage: [] };
   let observed = live;
   const lookup: LookupManagedAction = (_tx, id) => id === actionId ? observed : undefined;
@@ -383,9 +468,44 @@ it('keeps signed rejection and approval-card replies as full corrections while t
   const challenge = applied(issueOwnerChallenge(f.writer, { ...header, commandId: 'challenge', method: 'owner.challenge',
     params: challengeRequest(command, approval.approvalId) }, owner, control, now));
   const proof = { challenge, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge)), privateKey).toString('base64') };
-  applied(executeApprovalOwnerChange(f.writer, { ...command, params: { ...command.params, proof } }, owner, control, lookup, now));
+  const decision = applied(executeApprovalOwnerChange(f.writer, { ...command, params: { ...command.params, proof } },
+    owner, control, lookup, now)) as ApprovalDecision;
   const rejected = prepare(f);
-  expect(rejected).toMatchObject({ ok: true, input: { body: expect.stringContaining('完整的驳回理由') } });
+  if (!rejected.ok) throw Error(JSON.stringify(rejected));
+  const unused = () => { throw Error('Unexpected rejection record source'); };
+  const roundEntries = resolveFinalChange(f.db, { domain: 'memory.roundSource', sourceId, commitSequence: watermark(f.db) }, {
+    mail: unused, approval: unused, owner: unused, event: unused,
+    round: () => ({
+      kind: 'action', context: { ...business('a'), author: author(editor), occurredAtMs: 700,
+        body: String(f.db.prepare("SELECT value_json ->> '$.body' AS body FROM current_rows WHERE domain='execution.finalEvidence' AND id=?").get(sourceId)!.body) },
+    }),
+  });
+  const rejectionEntries = resolveFinalChange(f.db, { domain: 'approvals.decision', sourceId: decision.decisionId,
+    commitSequence: watermark(f.db) }, {
+    mail: unused, round: unused, approval: unused, event: unused,
+    owner: () => ({ ...company, kind: 'owner', subjectId: owner.subjectId }),
+  });
+  expect(rejectionEntries).toMatchObject([{ record: { kind: 'rejection', sourceId: decision.decisionId } }]);
+  f.write(tx => {
+    for (const { record, relations } of [...roundEntries, ...rejectionEntries]) tx.apply(appendOriginal(tx, record, relations));
+  });
+  const collected = prepare(f);
+  if (!collected.ok) throw Error(JSON.stringify(collected));
+  expect(collected.blocks).toEqual(rejected.blocks);
+  expect(collected.omissions).toEqual(rejected.omissions);
+  expect(collected.blocks.flatMap(block => block.items).filter(item => 'body' in item && item.body.includes('完整的驳回理由')))
+    .toMatchObject([{ body: '老板已驳回 git.merge。\n完整的驳回理由' }]);
+
+  const decisionRef = source(decision.decisionId);
+  expect(prepare(f, [{ kind: 'correction', sources: [decisionRef] }])).toMatchObject({
+    ok: true, blocks: [{ kind: 'correction', items: [{ source: decisionRef, body: '完整的驳回理由' }] }],
+  });
+  for (const holder of [{ ...host, instanceId: 'other-instance' }, { ...host, deviceId: 'other-device' }]) {
+    const forged = { ...decisionRef, holder };
+    expect(prepare(f, [{ kind: 'interaction', sources: [forged] }])).toMatchObject({
+      ok: true, blocks: [], omissions: [{ sources: [forged], reason: 'unavailable' }],
+    });
+  }
 
   f.write(tx => {
     const membership = tx.readRow(membershipRef('owner/editor'))!;
