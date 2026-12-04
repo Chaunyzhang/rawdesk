@@ -7,6 +7,7 @@ export type HandoffSource =
   | ({ kind: 'original' } & Source)
   | ({ kind: 'round'; role: RoleAddress; attemptId: string } & Source)
   | { kind: 'artifact'; ref: ArtifactVersionRef }
+  | { kind: 'todo'; assignmentId: string; todoId: string; field: 'acceptance' | 'status' }
   | { kind: 'blindReply'; conversationId: string; replyId: string };
 
 export type HandoffMaterial =
@@ -20,12 +21,19 @@ const order = {
 } as const;
 
 export type HandoffMaterialKind = keyof typeof order;
-type Block = { kind: HandoffMaterialKind; sources: readonly HandoffSource[] };
+type Block = { kind: HandoffMaterialKind; sources: readonly HandoffSource[]; correctionTopic?: string };
 export type HandoffCandidate = Block & (
   | { items: readonly HandoffMaterial[]; sequence: number }
   | { reason: 'unavailable' | 'notTransferable' }
 );
-type Omission = Block & { reason: 'unavailable' | 'notTransferable' | 'superseded' | 'duplicate' | 'capacity' };
+const sourceMethods = {
+  original: 'memory.graph', round: 'conversation.readRounds', artifact: 'artifacts.read',
+  blindReply: 'conversation.read', todo: 'assignments.read',
+} as const;
+type Omission = Pick<Block, 'kind' | 'sources'> & {
+  reason: 'unavailable' | 'notTransferable' | 'superseded' | 'duplicate' | 'capacity';
+  entries: readonly { source: HandoffSource; method: typeof sourceMethods[keyof typeof sourceMethods] }[];
+};
 
 export interface HandoffBaseInput {
   settings: string;
@@ -77,33 +85,38 @@ export function carryHandoffInput({ handoffId, sourceWatermark, target, input, c
     ? { kind: 'encoder' as const, version: encoder.version }
     : { kind: 'estimate' as const, version: 'utf8-bytes-v1', risk: 'targetTokenizerUnknown' as const };
   const omissions: Omission[] = [];
-  const ordered = candidates.map(candidate => ({ candidate, key: canonicalJson(candidate.sources),
+  function omit({ kind, sources }: Block, reason: Omission['reason']) {
+    omissions.push({ kind, sources, reason, entries: sources.map(source => ({ source, method: sourceMethods[source.kind] })) });
+  }
+  const byText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+  const ordered = candidates.map(candidate => ({ candidate, key: canonicalJson(candidate.sources.map(canonicalJson).sort()),
+    tie: 'reason' in candidate ? candidate.reason : candidate.correctionTopic ?? '',
     sequence: 'sequence' in candidate ? candidate.sequence : -1 }));
   ordered.sort((a, b) => order[a.candidate.kind] - order[b.candidate.kind] || b.sequence - a.sequence ||
-    (a.key < b.key ? -1 : a.key > b.key ? 1 : 0) ||
-    (a.candidate.kind < b.candidate.kind ? -1 : a.candidate.kind > b.candidate.kind ? 1 : 0));
+    byText(a.key, b.key) || byText(a.candidate.kind, b.candidate.kind) || byText(a.tie, b.tie));
 
   const blocks: { kind: HandoffMaterialKind; items: readonly HandoffMaterial[] }[] = [];
   const seen = new Set<string>();
-  let correction = false;
+  const corrections = new Set<string>();
   let body = '';
   let materialTokens = 0;
   for (const { candidate, key } of ordered) {
     const { kind, sources } = candidate;
+    const correctionTopic = kind === 'correction' ? candidate.correctionTopic ?? key : undefined;
     if ('reason' in candidate) {
-      if (kind === 'constraint') return { ok: false as const, code: 'EXTERNAL_UNAVAILABLE' as const, sources };
-      omissions.push({ kind, sources, reason: candidate.reason });
+      if (kind === 'constraint' || kind === 'correction') return { ok: false as const, code: 'INVALID_ARGUMENT' as const,
+        reason: candidate.reason, sources };
+      omit(candidate, candidate.reason);
       continue;
     }
     if (seen.has(key)) {
-      omissions.push({ kind, sources, reason: 'duplicate' });
+      omit(candidate, 'duplicate');
       continue;
     }
-    if (kind === 'correction' && correction) {
-      omissions.push({ kind, sources, reason: 'superseded' });
+    if (correctionTopic !== undefined && corrections.has(correctionTopic)) {
+      omit(candidate, 'superseded');
       continue;
     }
-    seen.add(key);
     const block = { kind, items: candidate.items };
     const next = carryText([...blocks, block]);
     const nextTokens = count(next);
@@ -112,11 +125,12 @@ export function carryHandoffInput({ handoffId, sourceWatermark, target, input, c
         return { ok: false as const, code: 'HANDOFF_INPUT_TOO_LARGE' as const, neededTokens: reserved + nextTokens,
           availableTokens: contextTokens, sources };
       }
-      omissions.push({ kind, sources, reason: 'capacity' });
+      omit(candidate, 'capacity');
       continue;
     }
     blocks.push(block);
-    if (kind === 'correction') correction = true;
+    seen.add(key);
+    if (correctionTopic !== undefined) corrections.add(correctionTopic);
     body = next;
     materialTokens = nextTokens;
   }

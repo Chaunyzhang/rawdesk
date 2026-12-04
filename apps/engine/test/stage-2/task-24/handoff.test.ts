@@ -1,15 +1,21 @@
+import { generateKeyPairSync, sign } from 'node:crypto';
 import { expect, it, onTestFinished } from 'vitest';
 import { fileBlindReply } from '@rawdesk/command-runtime/collaboration-ports';
-import { canonicalJson, type MessageAuthor } from '@rawdesk/contracts/base';
+import { execute } from '@rawdesk/command-runtime/execute';
+import { executeApprovalOwnerChange, readApprovalCard, requestApprovalHandler, type LiveManagedAction, type LookupManagedAction } from '@rawdesk/command-runtime/managed-action';
+import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '@rawdesk/command-runtime/owner-authorize';
+import { canonicalJson, type MessageAuthor, type Receipt } from '@rawdesk/contracts/base';
 import type { ActivityDetail, RoundInput } from '@rawdesk/contracts/driver';
-import type { ArtifactVersion, Worktree } from '@rawdesk/contracts/work';
-import { originalId, originalRecord } from '@rawdesk/memory/originals';
-import type { HandoffSource } from '@rawdesk/occupancy/handoff-input';
+import type { ArtifactVersion, AssignmentView, Delivery, Worktree } from '@rawdesk/contracts/work';
+import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
+import { appendOriginal, originalId, originalRecord } from '@rawdesk/memory/originals';
+import { explicitRelation } from '@rawdesk/memory/relations';
+import { carryHandoffInput, type HandoffSource } from '@rawdesk/occupancy/handoff-input';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
 import { prepareHandoffMaterial } from '../../../src/execution/handoff-material.js';
 import { ingestInterventionReport } from '../../../src/execution/intervene.js';
 import { put } from '../../../src/execution/wake.js';
-import { business, ceo, company, editor, fixture, host, studio } from '../task-4/fixture.js';
+import { business, ceo, company, editor, fixture, host, owner, shop, studio } from '../task-4/fixture.js';
 
 const author = (role = ceo): MessageAuthor => ({ ...company, kind: 'role', subjectId: role.roleId });
 const source = (sourceId: string) => ({ kind: 'original', sourceId, holder: host } as const);
@@ -32,13 +38,28 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
       attemptId: round.attemptId, role: editor, holder: host };
   }
   const partial = activity('partial', '半截可见回复：正在验证', { kind: 'speech' });
-  const reasoning = activity('reasoning', 'PRIVATE_REASONING', { kind: 'vendorEvent' });
-  const approval = activity('approval', '{"decisionId":"OLD_APPROVAL_TOKEN"}', { kind: 'approval' });
-  const tool = activity('tool', '已记录的工具结果', { kind: 'toolResult', toolCallId: 'tool' });
+  const reasoning = activity('reasoning', '{"kind":"driver.toolRequest","body":"PRIVATE_REASONING"}', { kind: 'vendorEvent' });
+  function originalTool(sourceRef: string, kind: 'driver.approvalPending' | 'driver.toolResult'): HandoffSource {
+    const header = { ...frame.header, requestId: sourceRef };
+    const base = { header, target: reportTarget, sourceRef, toolCallId: 'tool' };
+    f.write(tx => ingestInterventionReport(f.db, tx, f.budget, { local: host, peer: host, ...header }, frame.tree,
+      kind === 'driver.approvalPending' ? { ...base, kind, parameterDigest: 'a'.repeat(64), toolName: 'Bash',
+        vendorRequestId: 'OLD_APPROVAL_TOKEN' } : { ...base, kind, body: '已记录的工具结果' }, 124));
+    return { kind: 'round', sourceId: JSON.stringify([round.attemptId, kind === 'driver.approvalPending' ? 'action' : 'result', sourceRef, 'tool']),
+      attemptId: round.attemptId, role: editor, holder: host };
+  }
+  const approval = originalTool('approval', 'driver.approvalPending');
+  const tool = originalTool('tool', 'driver.toolResult');
+  const legacyTool = { kind: 'round', holder: host, role: editor, attemptId: round.attemptId,
+    sourceId: JSON.stringify([round.attemptId, 'result', 'old-result', 'old-tool']) } as const;
+  f.write(tx => put(tx, { domain: 'execution.finalEvidence', id: legacyTool.sourceId }, {
+    kind: 'result', holder: host, round, sourceId: legacyTool.sourceId, originalRef: 'old-result',
+    commandId: 'new-assignment', causeId: 'new-assignment', businessId: 'a', body: '升级前保存的工具结果',
+  }));
 
   function original(sourceId: string, body: string, kind: 'correction' | 'message' = 'message') {
     const record = originalRecord({ holder: host, sourceId, role: editor, author: author(), body, kind,
-      commandId: sourceId, occurredAtMs: 42 });
+      ...(kind === 'correction' && { causeId: 'corrected-action' }), commandId: sourceId, occurredAtMs: 42 });
     f.write(tx => put(tx, { domain: 'memory.original', id: record.recordId }, record));
     return source(sourceId);
   }
@@ -82,10 +103,12 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
     { kind: 'interaction', sources: [large, progress] },
     { kind: 'interrupted', sources: [partial] },
     { kind: 'interrupted', sources: [reasoning] },
+    { kind: 'approval', sources: [reasoning] },
     { kind: 'interaction', sources: [{ kind: 'blindReply', conversationId: 'panel', replyId: 'sealed' }] },
     { kind: 'interaction', sources: [blindSource] },
     { kind: 'tool', sources: [late] },
     { kind: 'tool', sources: [tool] },
+    { kind: 'tool', sources: [legacyTool] },
     { kind: 'file', sources: [file] },
   ] as const;
   const common = { role: editor, selection: { scope: business('a'), workspace: studio } };
@@ -117,6 +140,7 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
   expect(bytes).toContain('assignment-offer');
   expect(bytes).toContain('historicalApproval');
   expect(bytes).toContain('已记录的工具结果');
+  expect(bytes).toContain('升级前保存的工具结果');
   expect(bytes).toContain('file-commit');
   expect(bytes).toContain('50000');
   for (const excluded of ['旧做法已撤回', 'PRIVATE_REASONING', 'LATE_TOOL_BODY', 'OLD_APPROVAL_TOKEN', 'LARGE_OPTIONAL',
@@ -124,17 +148,18 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
   expect(requestBytes(undefined).toString('utf8')).not.toMatch(/半截|最新纠偏|必要约束|已证进展|file-commit|historicalApproval/);
   expect(carry.budget.materialTokens).toBe(Buffer.byteLength(carry.input.body));
   expect(carry.blocks.map(block => block.kind)).toEqual([
-    'correction', 'constraint', 'objective', 'progress', 'interrupted', 'file', 'tool', 'approval',
+    'correction', 'constraint', 'objective', 'progress', 'interrupted', 'file', 'tool', 'tool', 'approval',
   ]);
   expect(carry.omissions).toEqual(expect.arrayContaining([
     { kind: 'correction', sources: [old], reason: 'superseded' },
     { kind: 'interaction', sources: [progress], reason: 'duplicate' },
     { kind: 'interaction', sources: [large, progress], reason: 'capacity' },
     { kind: 'interrupted', sources: [reasoning], reason: 'notTransferable' },
+    { kind: 'approval', sources: [reasoning], reason: 'notTransferable' },
     { kind: 'tool', sources: [late], reason: 'unavailable' },
     { kind: 'interaction', sources: [blindSource], reason: 'unavailable' },
     { kind: 'interaction', sources: [{ kind: 'blindReply', conversationId: 'panel', replyId: 'sealed' }], reason: 'unavailable' },
-  ]));
+  ].map(omission => expect.objectContaining(omission))));
   expect(carry.blocks.find(block => block.kind === 'file')?.items).toEqual([
     { source: file, byteLength: 50_000, commit: 'file-commit', workspace },
   ]);
@@ -153,5 +178,267 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
     encoder: { version: 'target-code-point-counter', count: text => [...text].length },
   }));
   expect(encoded).toMatchObject({ ok: true, measurement: { kind: 'encoder', version: 'target-code-point-counter' },
-    budget: { estimateMarginTokens: 0 }, omissions: expect.arrayContaining([{ kind: 'file', sources: [file], reason: 'unavailable' }]) });
+    budget: { estimateMarginTokens: 0 }, omissions: expect.arrayContaining([expect.objectContaining({
+      kind: 'file', sources: [file], reason: 'unavailable', entries: [{ source: file, method: 'artifacts.read' }],
+    })]) });
+});
+
+type Fixture = ReturnType<typeof fixture>;
+const common = { role: editor, selection: { scope: business('a'), workspace: studio } };
+const header = { target: company, protocolMajor: 1 };
+function applied<T extends Record<string, unknown>>(receipt: Receipt<T>): T {
+  if ('error' in receipt) throw Error(JSON.stringify(receipt.error));
+  return receipt.result;
+}
+
+function prepare(f: Fixture, blocks?: Parameters<typeof prepareHandoffMaterial>[2]['blocks'], cut = watermark(f.db)) {
+  return f.write(tx => prepareHandoffMaterial(f.db, tx, { ...common, mode: 'carry', handoffId: 'review-handoff',
+    sourceWatermark: cut, target, canReadArtifact: () => true, ...(blocks && { blocks }) }));
+}
+
+function offered(f: Fixture, message: string) {
+  return (applied(f.offer(business('a'), message, studio)) as AssignmentView<'wire'>).assignment;
+}
+
+function delivered(f: Fixture, assignmentId: string) {
+  const opened = f.open(editor, business('a'), studio);
+  applied(execute(f.writer, { ...header, target: editor, method: 'assignments.claim', commandId: 'claim/' + assignmentId,
+    expectedVersion: 1, params: { assignmentId } }, owner, f.assignments['assignments.claim']));
+  f.finish(opened.frame);
+  return applied(execute(f.writer, { ...header, target: editor, method: 'assignments.deliver', commandId: 'deliver/' + assignmentId,
+    params: { assignmentId, claimVersion: 2, messageId: 'delivery/' + assignmentId, body: '原单已经交货', artifacts: [] } },
+  owner, f.assignments['assignments.deliver'])) as Delivery;
+}
+
+function storedArtifact(f: Fixture, assignmentId: string) {
+  const ref = { holder: host, artifactId: 'pdf', version: 1, digest: 'a'.repeat(64) };
+  const observed = { workspace: studio, fileId: 'checkout', volumeId: 'volume' };
+  f.write(tx => {
+    put(tx, { domain: 'workspaces.worktree', id: 'tree' }, { holder: host, checkout: observed, repository: observed,
+      worker: editor, worktreeId: 'tree', version: 1, state: 'active', baseCommit: 'base', assignmentId } satisfies Worktree);
+    put(tx, { domain: 'artifacts.version', id: JSON.stringify([host.deviceId, host.instanceId, ref.artifactId, ref.version]) },
+      { ref, assignmentId, tests: [], worktreeId: 'tree', contentRef: 'internal', byteLength: 100, commit: 'file-version' } satisfies ArtifactVersion);
+  });
+  return { kind: 'artifact', ref } as const;
+}
+
+function sealed(f: Fixture, sources: ReturnType<typeof source>[]) {
+  f.write(tx => {
+    put(tx, { domain: 'conversations.membership', id: 'panel' },
+      { kind: 'blind', collector: author(), members: [author(), author(editor)] });
+    const decision = fileBlindReply(tx, { kind: 'blindReply', conversationId: 'panel', replyId: 'hidden',
+      body: '隐藏答复正文', sourceRefs: sources }, author(), 'blind-receipt');
+    if (!('changes' in decision)) throw Error('Blind reply failed');
+    tx.apply(decision.changes!);
+  });
+}
+
+it('automatically collects scoped assignments, related originals, constraints, complete turns and interrupted speech at the cut', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  const job = offered(f, '当前业务的目标');
+  storedArtifact(f, job.assignmentId);
+  const delivery = delivered(f, job.assignmentId);
+  applied(execute(f.writer, { ...header, target: ceo, method: 'assignments.returnForRework', commandId: 'rework',
+    params: { assignmentId: job.assignmentId, messageId: 'rework-mail', body: '原单返工：修复导出' } },
+  owner, f.assignments['assignments.returnForRework']));
+  applied(execute(f.writer, { ...header, target: editor, method: 'assignments.putTodo', commandId: 'pending',
+    expectedVersion: 0, params: { assignmentId: job.assignmentId, todoId: 'todo', title: '待补一份校验报告',
+      status: 'next', acceptance: '必须保留校验报告' } }, owner, f.assignments['assignments.putTodo']));
+  const jobOriginal = originalRecord({ holder: host, sourceId: job.assignmentId, role: ceo, author: author(),
+    businessId: 'a', commandId: job.dispatchCommandId, kind: 'assignment', body: '当前业务的目标', occurredAtMs: 1 });
+  const revision = originalRecord({ holder: host, sourceId: 'linked-revision', role: ceo, author: author(),
+    businessId: 'a', commandId: 'revision', kind: 'message', body: '显式关联的修订', occurredAtMs: 2 });
+  f.write(tx => {
+    tx.apply(appendOriginal(tx, jobOriginal, []));
+    tx.apply(appendOriginal(tx, revision, [explicitRelation(revision.recordId, 'supplements', jobOriginal.recordId)]));
+  });
+  const hidden = offered(f, '不应传入的盲评派单');
+  sealed(f, [source(hidden.assignmentId)]);
+
+  function turn(messageId: string, state: 'completed' | 'interrupted') {
+    f.post(business('a'), messageId, studio, editor);
+    const { round, frame } = f.open(editor, business('a'), studio);
+    f.accept(frame);
+    const vendor = { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 };
+    const speech = { ...frame.header, requestId: 'speech/' + messageId };
+    const terminal = { ...frame.header, requestId: 'terminal/' + messageId };
+    f.write(tx => ingestInterventionReport(f.db, tx, f.budget, { local: host, peer: host, ...speech }, frame.tree, {
+      kind: 'driver.activity', header: speech, target: vendor, sourceRef: speech.requestId, activity: { kind: 'speech' },
+      body: state === 'interrupted' ? '这是一段可见的半截输出' : '已被最终回答替代的片段',
+    }, 5));
+    f.write(tx => ingestInterventionReport(f.db, tx, f.budget, { local: host, peer: host, ...terminal }, frame.tree, {
+      kind: 'driver.terminal', header: terminal, target: vendor, sourceRef: terminal.requestId, state,
+      ...(state === 'completed' && { finalText: '这是完整轮次的最终回答' }),
+    }, 7));
+  }
+  turn('first-input', 'completed');
+  turn('second-input', 'interrupted');
+  f.post(business('b'), 'OTHER_SCOPE', shop, editor);
+  f.post(business('a'), 'UNRELATED_ROLE', studio, ceo);
+  const cut = watermark(f.db);
+  f.post(business('a'), 'AFTER_CUT', studio, editor);
+  applied(execute(f.writer, { ...header, target: editor, method: 'assignments.putTodo', commandId: 'late-todo-edit',
+    expectedVersion: 1, params: { assignmentId: job.assignmentId, todoId: 'todo', title: 'AFTER_CUT_TODO',
+      status: 'next', acceptance: 'AFTER_CUT_CONSTRAINT' } }, owner, f.assignments['assignments.putTodo']));
+  const result = prepare(f, undefined, cut);
+  if (!result.ok) throw Error(JSON.stringify(result));
+  expect(result.blocks).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'objective', items: expect.arrayContaining([expect.objectContaining({ body: '当前业务的目标' })]) }),
+    expect.objectContaining({ kind: 'revision', items: expect.arrayContaining([expect.objectContaining({ body: '显式关联的修订' })]) }),
+    expect.objectContaining({ kind: 'revision', items: expect.arrayContaining([expect.objectContaining({ body: '原单返工：修复导出' })]) }),
+    expect.objectContaining({ kind: 'progress', items: [{ body: '原单已经交货', source: source(delivery.deliveryId) }] }),
+    expect.objectContaining({ kind: 'constraint', items: expect.arrayContaining([expect.objectContaining({ body: '必须保留校验报告' })]) }),
+    expect.objectContaining({ kind: 'pending', items: expect.arrayContaining([expect.objectContaining({ body: expect.stringContaining('待补一份校验报告') })]) }),
+    expect.objectContaining({ kind: 'interaction', items: expect.arrayContaining([expect.objectContaining({ body: '这是完整轮次的最终回答' })]) }),
+    expect.objectContaining({ kind: 'interrupted', items: expect.arrayContaining([expect.objectContaining({ body: '这是一段可见的半截输出' })]) }),
+    expect.objectContaining({ kind: 'file', items: expect.arrayContaining([expect.objectContaining({ commit: 'file-version' })]) }),
+  ]));
+  expect(result.input.body).not.toMatch(/OTHER_SCOPE|UNRELATED_ROLE|AFTER_CUT|不应传入|隐藏答复正文|被最终回答替代的片段/);
+});
+
+it('keeps identical fixed-cut assignment text, file and digest across claim, delivery, rework and collection', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  const job = offered(f, '固定水位前的目标');
+  const file = storedArtifact(f, job.assignmentId);
+  const cut = watermark(f.db);
+  const blocks = [{ kind: 'objective', sources: [source(job.assignmentId)] }, { kind: 'file', sources: [file] }] as const;
+  const first = prepare(f, blocks, cut);
+  expect(first).toMatchObject({ ok: true, input: { body: expect.stringContaining('固定水位前的目标') },
+    blocks: expect.arrayContaining([expect.objectContaining({ kind: 'file' })]) });
+  const automatic = prepare(f, undefined, cut);
+  delivered(f, job.assignmentId);
+  applied(execute(f.writer, { ...header, target: ceo, method: 'assignments.returnForRework', commandId: 'late-rework',
+    params: { assignmentId: job.assignmentId, messageId: 'late-rework-mail', body: '水位后退回' } },
+  owner, f.assignments['assignments.returnForRework']));
+  f.write(tx => tx.apply(appendOriginal(tx, originalRecord({ holder: host, sourceId: job.assignmentId, role: ceo,
+    author: author(), businessId: 'a', commandId: job.dispatchCommandId, kind: 'assignment', body: '固定水位前的目标',
+    occurredAtMs: 1 }), [])));
+  expect(prepare(f, blocks, cut)).toEqual(first);
+  expect(prepare(f, undefined, cut)).toEqual(automatic);
+});
+
+it('uses both canonical work IDs and original letters for visibility and block deduplication', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  const secret = offered(f, 'BLIND_ASSIGNMENT_BODY');
+  const secretDelivery = delivered(f, secret.assignmentId);
+  const publicWork = offered(f, 'VISIBLE_ONCE');
+  const publicDelivery = delivered(f, publicWork.assignmentId);
+  sealed(f, [source(secret.assignmentId), source(secretDelivery.deliveryId)]);
+  const pair = (kind: 'objective' | 'progress', canonical: string, alias: string) => [
+    { kind, sources: [source(canonical)] }, { kind, sources: [source(alias)] },
+  ] as const;
+  const result = prepare(f, [
+    ...pair('objective', secret.assignmentId, secret.origin.messageId),
+    ...pair('progress', secretDelivery.deliveryId, secretDelivery.mail.messageId),
+    ...pair('objective', publicWork.assignmentId, publicWork.origin.messageId),
+    ...pair('progress', publicDelivery.deliveryId, publicDelivery.mail.messageId),
+  ]);
+  if (!result.ok) throw Error(JSON.stringify(result));
+  expect(result.input.body).not.toContain('BLIND_ASSIGNMENT_BODY');
+  expect(result.omissions.filter(row => row.reason === 'unavailable')).toHaveLength(4);
+  expect(result.omissions.filter(row => row.reason === 'duplicate')).toHaveLength(2);
+  expect(result.blocks.flatMap(block => block.items.map(item => item.source))).toEqual([
+    source(publicWork.assignmentId), source(publicDelivery.deliveryId),
+  ]);
+});
+
+it('keeps signed rejection and approval-card replies as full corrections while the opening remains historical', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  f.post(business('a'), 'start', studio, editor);
+  const { round, frame, input } = f.open(editor, business('a'), studio);
+  f.accept(frame);
+  const target = { kind: 'pullRequestMerge', pullRequest: { repository: 'repo', number: 4 }, targetBranch: 'main',
+    headSha: 'a'.repeat(40), strategy: 'squash' } as const;
+  const actionId = 'action';
+  const live: LiveManagedAction = { binding: { ...business('a'), actionId, operation: 'git.merge', target, execution: host,
+    originalAction: { sourceId: 'tool', originalRef: 'tool', commandId: 'tool-command', causeId: 'start', holder: host,
+      round, settingsVersion: input.settingsVersion },
+    mailbox: { role: editor, conversationId: 'owner/editor', messageId: 'approval-opening' }, parameterDigest: 'tool-digest',
+    request: { kind: 'vendor', target: { round, vendorConnectionGeneration: 1, vendorSessionId: round.sessionId },
+      toolCallId: 'tool', vendorRequestId: 'request' }, expiresAtMs: 2000 }, parameters: { strategy: 'squash' }, coverage: [] };
+  let observed = live;
+  const lookup: LookupManagedAction = (_tx, id) => id === actionId ? observed : undefined;
+  const now = () => 1000;
+  const approval = applied(execute(f.writer, { ...header, method: 'approvals.request', commandId: 'ask',
+    params: { actionId, target, operation: live.binding.operation, parameters: live.parameters } }, owner, requestApprovalHandler(lookup, now)));
+  const opening = [{ kind: 'approval', sources: [source('approval-opening')] }] as const;
+  const openingCut = watermark(f.db);
+  const openingBefore = prepare(f, opening, openingCut);
+  const pinnedTarget = { ...target, baseSha: 'b'.repeat(40) };
+  observed = { ...live, binding: { ...live.binding, target: pinnedTarget } };
+  applied(execute(f.writer, { ...header, method: 'approvals.request', commandId: 'pin',
+    params: { actionId, target: pinnedTarget, operation: live.binding.operation, parameters: live.parameters } },
+  owner, requestApprovalHandler(lookup, now)));
+  expect(prepare(f, opening, openingCut)).toEqual(openingBefore);
+  expect(openingBefore).toMatchObject({ ok: true, blocks: [{ kind: 'approval', items: [{ historicalApproval: true }] }] });
+  const card = f.write(tx => readApprovalCard(tx, { approvalId: approval.approvalId }, owner, lookup, now()));
+  const command = { ...header, commandId: 'reject', method: 'approvals.reject' as const, expectedVersion: card.version,
+    params: { approvalId: approval.approvalId, actionId, bindingDigest: card.action.bindingDigest, reason: '完整的驳回理由' } };
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const control = { address: company, controlId: 'handoff-proof', publicKey };
+  const challenge = applied(issueOwnerChallenge(f.writer, { ...header, commandId: 'challenge', method: 'owner.challenge',
+    params: challengeRequest(command, approval.approvalId) }, owner, control, now));
+  const proof = { challenge, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge)), privateKey).toString('base64') };
+  applied(executeApprovalOwnerChange(f.writer, { ...command, params: { ...command.params, proof } }, owner, control, lookup, now));
+  const rejected = prepare(f);
+  expect(rejected).toMatchObject({ ok: true, input: { body: expect.stringContaining('完整的驳回理由') } });
+
+  f.write(tx => {
+    const membership = tx.readRow(membershipRef('owner/editor'))!;
+    const sent = sendMessage({ ...header, commandId: 'owner-reply', method: 'conversation.send', params: {
+      conversationId: 'owner/editor', messageId: 'owner-reply', recipients: [editor], causeKind: 'action', causeId: actionId,
+      body: '老板的普通回复，请保留新的说明', workspace: studio, ...business('a'),
+    } }, { sender: { ...company, kind: 'owner', subjectId: owner.subjectId }, hasRole: () => true, workspace: studio,
+      commitSequence: tx.commitSequence, membership: { version: membership.version, value: membership.value as ConversationMembership } });
+    tx.apply(sent.changes);
+  });
+  const blocks = [{ kind: 'approval', sources: [source('approval-opening')] },
+    { kind: 'correction', sources: [source('owner-reply')] }] as const;
+  const cut = watermark(f.db);
+  const before = prepare(f, blocks, cut);
+  expect(before).toMatchObject({ ok: true, blocks: [
+    { kind: 'correction', items: [{ body: '老板的普通回复，请保留新的说明' }] },
+    { kind: 'approval', items: [{ historicalApproval: true }] },
+  ] });
+  expect(prepare(f, blocks, cut)).toEqual(before);
+  expect(prepare(f, [{ kind: 'interaction', sources: [source('approval-opening')] }])).toMatchObject({
+    ok: true, blocks: [], omissions: [{ reason: 'notTransferable' }],
+  });
+  expect(prepare(f, [...blocks, { kind: 'correction', sources: [source('latest-missing')] }])).toMatchObject({
+    ok: false, code: 'INVALID_ARGUMENT', reason: 'unavailable', sources: [source('latest-missing')],
+  });
+});
+
+it('retains independent corrections and reports the real omission reason and source method', () => {
+  const input = { settings: '', settingsVersion: '', mailbox: editor, memoryTools: [] };
+  const first = source('first');
+  const second = source('second');
+  const old = source('old');
+  const large = source('too-large');
+  const candidates = [
+    { kind: 'correction', sources: [first], items: [{ source: first, body: '指令甲' }], sequence: 3, correctionTopic: 'one' },
+    { kind: 'correction', sources: [second], items: [{ source: second, body: '指令乙' }], sequence: 2, correctionTopic: 'two' },
+    { kind: 'correction', sources: [old], items: [{ source: old, body: '旧指令甲' }], sequence: 1, correctionTopic: 'one' },
+    { kind: 'objective', sources: [large], items: [{ source: large, body: 'x'.repeat(target.contextTokens) }], sequence: 4 },
+    { kind: 'interaction', sources: [large], items: [{ source: large, body: 'x'.repeat(target.contextTokens) }], sequence: 4 },
+    { kind: 'tool', sources: [large], reason: 'unavailable' },
+    { kind: 'tool', sources: [large], reason: 'notTransferable' },
+  ] as const;
+  const args = { handoffId: 'local-input', sourceWatermark: 7, target, input };
+  const carry = carryHandoffInput({ ...args, candidates });
+  if (!carry.ok) throw Error(JSON.stringify(carry));
+  expect(carry.blocks.flatMap(block => block.items.map(item => item.source))).toEqual([first, second]);
+  expect(carry.omissions.map(omission => [omission.kind, omission.reason])).toEqual([
+    ['correction', 'superseded'], ['objective', 'capacity'], ['interaction', 'capacity'],
+    ['tool', 'notTransferable'], ['tool', 'unavailable'],
+  ]);
+  expect(carry.omissions[0]?.entries).toEqual([{ source: old, method: 'memory.graph' }]);
+  expect(carryHandoffInput({ ...args, candidates: [...candidates].reverse() })).toEqual(carry);
+  expect(carryHandoffInput({ ...args, candidates: [{ kind: 'constraint', sources: [large], reason: 'notTransferable' }] })).toMatchObject({
+    ok: false, code: 'INVALID_ARGUMENT', reason: 'notTransferable',
+  });
 });
