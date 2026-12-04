@@ -1,9 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
-import { approvalFor, approvalIdFor, approvalRef } from '@rawdesk/approvals/decision';
+import { approvalFor, approvalIdFor, approvalRef, consume } from '@rawdesk/approvals/decision';
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
-import { consumeManagedAction, interceptManagedAction, refreshManagedApproval, type LiveManagedAction } from '@rawdesk/command-runtime/managed-action';
+import { currentHandoff, currentWriter } from '@rawdesk/command-runtime/activation';
+import { recheckManagedApproval, interceptManagedAction, refreshManagedApproval, type LiveManagedAction } from '@rawdesk/command-runtime/managed-action';
 import type { DomainChanges, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
 import type { ActionResult, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
@@ -14,11 +15,13 @@ import { checkExecutionFrame, type ExecutionFrame, type FormAnswer, type LiveExe
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
-import type { InterruptReceipt } from '@rawdesk/contracts/intervention';
+import type { InterruptReceipt, MessageDelivery } from '@rawdesk/contracts/intervention';
 import { interruptCommandRef, interruptRef } from '@rawdesk/occupancy/interrupt';
 import { record } from '@rawdesk/owner-inbox/item';
 import { grantRef } from '@rawdesk/privacy/grant';
-import { attemptRef, intentRef, put, reconnectRef, type MailIntent } from './wake.js';
+import { mailWakeupRef } from '@rawdesk/wakeups/mail';
+import { mailWakesRole } from '@rawdesk/sqlite-store/group-read';
+import { available, attemptRef, intentRef, put, reconnectRef, type MailIntent } from './wake.js';
 
 type Form = Omit<D.FormPending, 'header'>;
 type RequestRow = {
@@ -41,15 +44,27 @@ export function publicForm<T extends Form>(form: T): T {
     ? { kind: field.kind, fieldId: field.fieldId, label: field.fieldId } : field) };
 }
 
+export function currentProviderSession(tx: TransactionReader, id: string) {
+  const original = tx.readRow(sessionRef(id))?.value as D.HostSession | undefined;
+  const reconnect = tx.readRow(reconnectRef(id))?.value;
+  if (!original || !reconnect) return original;
+  if (!reconnect.identity || reconnect.hostLost || typeof reconnect.driverLaunchId !== 'string') return;
+  return { ...original, driverLaunchId: reconnect.driverLaunchId };
+}
+
 export function observeProviderSession(tx: WriteTransaction, id: string, tree: D.TreeRef, session: D.HostSession) {
   if (!equal(session.tree, tree)) throw new Error('Wrong provider tree');
   const ref = sessionRef(id);
   const prior = tx.readRow(ref)?.value as D.HostSession | undefined;
+  // A queued observation keeps the host that witnessed it. Replies use the current host.
   if (equal(prior, session)) return;
-  if (prior && (session.vendorInstanceId !== prior.vendorInstanceId ||
-      tx.readRow(reconnectRef(id))?.value.driverLaunchId !== session.driverLaunchId))
+  if (prior && !equal(currentProviderSession(tx, id), session))
     throw new Error('Wrong provider session');
-  put(tx, ref, session);
+  if (!prior) put(tx, ref, session);
+}
+
+function sameForm(original: Form, observed: Form) {
+  return equal({ ...original, session: { ...original.session, driverLaunchId: observed.session.driverLaunchId } }, observed);
 }
 
 function resolvedForm(tx: TransactionReader, id: string) {
@@ -103,8 +118,9 @@ export function observeProviderRequest(tx: WriteTransaction, intent: MailIntent,
     case 'driver.formPending': {
       const { header, ...fields } = report;
       const form = publicForm(fields);
-      if (entry.actionId || entry.child || (entry.form && !equal(entry.form, form))) throw new Error('Conflicting form request');
-      entry.form = form;
+      if (entry.actionId || entry.child || (entry.form && !sameForm(entry.form, form)))
+        throw new Error('Conflicting form request');
+      entry.form ??= form;
       const attempt = tx.readRow(attemptRef(attemptId))!.value as RoundAttempt<'wire'>;
       if (!previous?.form && !entry.closed && !attempt.terminalSourceId && attempt.state !== 'terminated') {
         const body = form.fields.map(field => field.kind === 'secret' ? field.fieldId + '（待处理）' :
@@ -131,7 +147,13 @@ export function currentRoundLink(tx: TransactionReader, attemptId: string, link:
   const reconnect = tx.readRow(reconnectRef(attemptId));
   const header = reconnect ? (reconnect.value.identity as TreeIdentityReport | undefined)?.header :
     tx.readRow({ domain: 'execution.send', id: attemptId })?.value.header as D.FrameHeader | undefined;
-  return header?.engineLaunchId === link.engineLaunchId && header.connectionGeneration === link.connectionGeneration;
+  const writer = currentWriter(tx);
+  if (!header || reconnect?.value.hostLost || (writer && writer.engineLaunchId !== link.engineLaunchId)) return false;
+  if (header.engineLaunchId === link.engineLaunchId) return header.connectionGeneration === link.connectionGeneration;
+  const handoff = currentHandoff(tx);
+  const tree = tx.readRow(intentRef(attemptId))?.value.tree;
+  return writer?.engineLaunchId === link.engineLaunchId && handoff?.nextEngineLaunchId === link.engineLaunchId &&
+    link.connectionGeneration > header.connectionGeneration && handoff.proxyWatermarks.some(cut => equal(cut.tree, tree));
 }
 
 function originalRequest(tx: WriteTransaction, link: AuthenticatedRoundLink, session: D.HostSession, request: ReplyRequest) {
@@ -148,7 +170,7 @@ function originalRequest(tx: WriteTransaction, link: AuthenticatedRoundLink, ses
       tx.readRow({ domain: 'occupancy.interrupt', id: round.attemptId }) ||
       link.local.instanceId !== tx.company.instanceId || link.local.deviceId !== tx.company.deviceId ||
       !currentRoundLink(tx, round.attemptId, link) ||
-      !equal(link.peer, intent.execution) || !equal(session, tx.readRow(sessionRef(round.attemptId))?.value) ||
+      !equal(link.peer, intent.execution) || !equal(session, currentProviderSession(tx, round.attemptId)) ||
       !equal(target, tx.readRow({ domain: 'execution.vendorRound', id: round.attemptId })?.value))
     throw new Error('Provider request is no longer live on this round');
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit<'wire'>;
@@ -169,8 +191,9 @@ function checkedReply(link: AuthenticatedRoundLink, requestId: string, live: Liv
 export function takeFormReply(tx: WriteTransaction, link: AuthenticatedRoundLink, form: D.FormPending, requestId: string, answers: FormAnswer[]) {
   const { header, ...observed } = form;
   const { ref, entry, intent, permit } = originalRequest(tx, link, form.session, form);
-  if (!equal(publicForm(observed), entry.form)) throw new Error('Form differs from original request');
-  if (entry.answer && entry.answer.receipt?.state !== 'notSent') return;
+  if (!entry.form || !sameForm(entry.form, publicForm(observed))) throw new Error('Form differs from original request');
+  if (tx.readRow(reconciliationRef(form.target.round.attemptId, form.vendorRequestId)) ||
+      (entry.answer && entry.answer.receipt?.state !== 'notSent')) return;
   const fields = new Set<string>();
   const selected = new Map(intent.credentials);
   for (const answer of answers) {
@@ -200,8 +223,9 @@ export function recordProviderReply(tx: WriteTransaction, frame: ExecutionFrame,
     row.parameterDigest === frame.parameterDigest && equal(row.child, frame.intent.child);
   if (!valid) throw new Error('Wrong provider request');
   const prior = row.answer.receipt;
-  if (equal(prior, receipt) || prior?.state === 'vendorAccepted') return;
-  if (prior?.state === 'notSent') throw new Error('Conflicting provider reply receipt');
+  if (equal(prior, receipt)) return;
+  if (prior?.state === 'notSent' || (prior && receipt.state === 'notSent')) throw new Error('Conflicting provider reply receipt');
+  if (prior?.state === 'vendorAccepted') return;
   put(tx, ref, { ...row, answer: { ...row.answer, receipt } });
   if (row.form && receipt.state === 'vendorAccepted') tx.apply({ rows: resolvedForm(tx, ref.id) });
 }
@@ -253,13 +277,11 @@ export function takePermissionReply(tx: WriteTransaction, link: AuthenticatedRou
   const permission = { basis: 'ownerDecision' as const, binding: action.binding, decision, nowMs, ...(child && { child }) };
   if (decision.outcome === 'rejected') return claim({ ...live, permission,
     intent: { ...tool, basis: permission.basis, decision: 'deny', decisionId: decision.decisionId } });
-  const role = request.target.round.role;
-  const used = consumeManagedAction({ commit: (_cmd, _source, run) => run(tx) }, {
-    protocolMajor: 1, method: 'approvals.consume', target: tx.company, commandId: requestId,
-    params: { approvalId, decisionId: decision.decisionId } }, { source: link.peer, principal: 'role',
-    subjectId: role.roleId, sourceGeneration: request.target.round.occupancyGeneration }, lookup, () => nowMs);
-  if (!used.dispatch) return;
-  return claim({ ...live, permission: { ...permission, consumption: used.dispatch.consumption },
+  const current = recheckManagedApproval(tx, approvalId, lookup, nowMs);
+  if ('state' in current) return fromRequest(current.state === 'expired' ? 'expired' : 'invalid');
+  const used = consume(tx, approvalId, decision.decisionId, current, requestId, nowMs);
+  tx.apply(used.changes);
+  return claim({ ...live, permission: { ...permission, consumption: used.result },
     intent: { ...tool, basis: permission.basis, decision: 'allow', decisionId: decision.decisionId } });
 }
 
@@ -280,7 +302,8 @@ function requestFinding(db: DatabaseSync, tx: TransactionReader, params: Harness
     if (approval.consumptionId) return { state: 'unknown', sourceRef: approval.consumptionId };
     if (approval.state === 'rejected' || approval.state === 'expired' || approval.state === 'targetChanged' ||
         approval.state === 'requestClosed' || entry?.closed || attempt.terminalSourceId)
-      return { state: 'notApplied', sourceRef: approval.decisionId ?? entry?.closed?.sourceRef ?? attempt.terminalSourceId ?? approval.approvalId };
+      return { state: 'notApplied', sourceRef: (approval.state === 'rejected' ? approval.decisionId : undefined) ??
+        entry?.closed?.sourceRef ?? attempt.terminalSourceId ?? approval.approvalId };
     return { state: 'pending', sourceRef: approval.approvalId };
   }
   if (originalRequestId === intent.intentId) {
@@ -315,11 +338,13 @@ function requestFinding(db: DatabaseSync, tx: TransactionReader, params: Harness
     if (batch && !equal(batch.target.round, round)) return;
     if (batch?.sendEvidence?.state === 'notSent') return { state: 'notApplied', sourceRef: batch.sendEvidence.sourceRef };
     const ids = batch?.messageIds ?? intent.messageIds;
-    const letters = ids.map(id => tx.readRow({ domain: 'conversations.roundDelivery', id: JSON.stringify([id, round.role.roleId]) })?.value);
+    const letters = ids.map(id => tx.readRow({ domain: 'conversations.roundDelivery',
+      id: JSON.stringify([id, round.role.roleId]) })?.value as MessageDelivery | undefined);
     if (letters.length && letters.every(mail => equal(mail?.round, round) && mail?.state === 'consumed'))
       return { state: 'confirmed', sourceRef: String(letters[0]!.evidenceRef) };
-    if (batch?.vendorReply || attempt.terminalSourceId || letters.some(mail => mail?.state === 'needsReconciliation'))
-      return { state: 'unknown', sourceRef: batch?.vendorReply?.sourceRef ?? attempt.terminalSourceId ?? originalRequestId };
+    const uncertain = letters.find(mail => equal(mail?.round, round) && mail?.state === 'needsReconciliation');
+    if (batch?.vendorReply || attempt.terminalSourceId || attempt.state === 'terminated' || attempt.state === 'needsReconciliation' || uncertain)
+      return { state: 'unknown', sourceRef: batch?.vendorReply?.sourceRef ?? attempt.terminalSourceId ?? uncertain?.evidenceRef ?? originalRequestId };
     return { state: 'pending' };
   }
   if (!entry) return;
@@ -333,6 +358,9 @@ function requestFinding(db: DatabaseSync, tx: TransactionReader, params: Harness
     ...(entry.form && { sourceRef: entry.form.sourceRef }) };
 }
 
+const reconciliationRef = (attemptId: string, requestId: string, actionId?: string) =>
+  ({ domain: 'execution.reconciliation', id: JSON.stringify([attemptId, requestId, actionId ?? null]) });
+
 const validReconcile = getValidator();
 export const reconcileAction = (db: DatabaseSync): CommandHandler<Reconciliation> => ({ decide(tx, wire, caller) {
   const request = wire as HarnessRequest<'actions.reconcile'>;
@@ -343,7 +371,6 @@ export const reconcileAction = (db: DatabaseSync): CommandHandler<Reconciliation
   const error = checkHarnessCaller(request, caller);
   if (error) return failed(error === 'INSTANCE_MISMATCH' || error === 'INVALID_ARGUMENT' ? error : 'ACCESS_DENIED', 'source');
   const { round, originalRequestId, actionId, disposition, sourceRef } = request.params;
-  if (disposition === 'abandon' && caller.principal !== 'owner') return failed('ACCESS_DENIED', 'params.disposition');
   const ref = attemptRef(round.attemptId);
   const row = tx.readRow(ref);
   const attempt = row?.value as RoundAttempt<'wire'> | undefined;
@@ -352,7 +379,7 @@ export const reconcileAction = (db: DatabaseSync): CommandHandler<Reconciliation
     return failed('INVALID_ARGUMENT', 'params.round');
   const finding = requestFinding(db, tx, request.params, attempt, intent);
   if (!finding) return failed('INVALID_ARGUMENT', 'params.originalRequestId');
-  const key = { domain: 'execution.reconciliation', id: JSON.stringify([round.attemptId, originalRequestId, actionId ?? null]) };
+  const key = reconciliationRef(round.attemptId, originalRequestId, actionId);
   const abandoned = tx.readRow(key)?.value.decision as Reconciliation | undefined;
   const result: Reconciliation = { round, originalRequestId, ...(actionId && { actionId }), ...finding };
   if (disposition === 'check') {
@@ -366,10 +393,20 @@ export const reconcileAction = (db: DatabaseSync): CommandHandler<Reconciliation
   if (!actionId && originalRequestId === intent.intentId) {
     rows.push(...closeProviderRequests(db, tx, round.attemptId, Date.now()));
     rows.push({ ref, expectedVersion: row.version, next: { version: row.version + 1, value: { ...attempt, state: 'terminated' } } });
+    const markerRef = mailWakeupRef(round.role);
+    const marker = tx.readRow(markerRef);
+    if (marker && tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value.attemptId === round.attemptId) {
+      const status = available(db, round.role).some(mail => mailWakesRole(db, round.role, mail)) ? 'pending' : 'idle';
+      if (status !== marker.value.status) rows.push({ ref: markerRef, expectedVersion: marker.version,
+        next: { version: marker.version + 1, value: { ...marker.value, status } } });
+    }
     const itemRef = { domain: 'owner-inbox.item', id: JSON.stringify(['execution.invalidReport', round.attemptId]) };
     const item = tx.readRow(itemRef);
     if (item) rows.push({ ref: itemRef, expectedVersion: item.version, next: { version: item.version + 1,
       value: { ...item.value, status: 'resolved', body: item.value.body + '\n已显式放弃该尝试，外部效果仍待核实。' } } });
+  } else if (!actionId) {
+    const ref = requestRef(round.attemptId, originalRequestId);
+    if (tx.readRow(ref)?.value.form) rows.push(...resolvedForm(tx, ref.id));
   }
   return { status: 'applied', result: decision, changes: { rows, events: [{ eventId: key.id, kind: key.domain, target: round.role,
     commandId: wire.commandId, causeId: originalRequestId, data: { ...decision, externalEffect: finding, subjectId: caller.subjectId } }] } };

@@ -1,11 +1,10 @@
 import { expect, it } from 'vitest';
-import { consumeManagedAction } from '@rawdesk/command-runtime/managed-action';
 import type { FormPending } from '@rawdesk/contracts/driver';
-import type { FormAnswer } from '@rawdesk/contracts/harness';
+import { checkExecutionFrame, type FormAnswer } from '@rawdesk/contracts/harness';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { takeFormReply, recordProviderReply, takePermissionReply } from '../../../src/execution/provider-requests.js';
 import { put } from '../../../src/execution/wake.js';
-import { company, editor, host, repo } from '../task-4/fixture.js';
+import { editor, host, repo } from '../task-4/fixture.js';
 import { decide, header, link, requested, running, scope } from './fixture.js';
 
 it('answers the live form by option ID and granted credential reference while preserving safe evidence', () => {
@@ -34,6 +33,7 @@ it('answers the live form by option ID and granted credential reference while pr
   f.write(tx => recordProviderReply(tx, first, unwritten));
   const next = answer('second', values)!.frame;
   f.write(tx => recordProviderReply(tx, next, { state: 'possiblySent', sourceRef: 'host/write' }));
+  expect(() => f.write(tx => recordProviderReply(tx, next, unwritten))).toThrow('Conflicting provider reply receipt');
   expect(answer('duplicate', values)).toBeUndefined();
   expect(f.check(form.vendorRequestId)).toMatchObject({ result: { state: 'unknown' } });
   f.write(tx => recordProviderReply(tx, next, { state: 'vendorAccepted', sourceRef: 'vendor/form' }));
@@ -57,7 +57,10 @@ it('checks the original child and sends an unlisted permission once without open
     { ...f.permission, parameterDigest: digest }, f.action, { ...child, taskGeneration: generation }, 'reply', 1000));
   expect(() => take(2)).toThrow();
   expect(() => take(3, 'different')).toThrow();
-  expect(take(3)?.frame).toMatchObject({ originalRequestId: 'request', intent: { kind: 'permissionReply', decision: 'allow', basis: 'notListed', child } });
+  const reply = take(3)!.frame;
+  f.write(tx => recordProviderReply(tx, reply, { state: 'possiblySent', sourceRef: 'host/write' }));
+  expect(() => f.write(tx => recordProviderReply(tx, reply, { state: 'notSent', sourceRef: 'later' }))).toThrow('Conflicting provider reply receipt');
+  expect(reply).toMatchObject({ originalRequestId: 'request', intent: { kind: 'permissionReply', decision: 'allow', basis: 'notListed', child } });
   expect(take(3)).toBeUndefined();
   expect(f.row('approvals.approval', 'approval/' + f.action.binding.actionId)).toBeUndefined();
 });
@@ -80,25 +83,38 @@ it('keeps a signed rejection and its reason on the original action, separately f
 it.each(['rule', 'target', 'deadline'] as const)('invalidates a previously approved request when its %s changes', change => {
   const f = running();
   requested(f);
-  decide(f, 'approve');
+  const { approvalId } = decide(f, 'approve');
   if (change === 'rule') f.write(tx => put(tx, { domain: 'approvals.rules', id: 'company' }, { version: 2, rules: [] }));
   const action = change !== 'target' ? f.action : { ...f.action, binding: { ...f.action.binding,
     target: { kind: 'object' as const, objectId: 'file', version: 'v2' } } };
   const reply = f.write(tx => takePermissionReply(tx, link, f.session, f.permission, action, undefined, 'reply', change === 'deadline' ? 2000 : 1000));
   expect(reply?.frame.intent).toMatchObject({ decision: 'deny', basis: change === 'deadline' ? 'expired' : 'invalid' });
-  expect(f.row('approvals.approval', 'approval/' + action.binding.actionId)?.consumptionId).toBeUndefined();
+  expect(f.row('approvals.approval', approvalId)?.consumptionId).toBeUndefined();
+  expect(f.check('request', 'check', { actionId: action.binding.actionId })).toMatchObject({ result: { state: 'notApplied', sourceRef: approvalId } });
+  f.report({ kind: 'driver.vendorReply', outcome: 'cancelled', header: header('closed'), target: f.target,
+    vendorRequestId: 'request', sourceRef: 'vendor/closed' });
+  expect(f.check('request', 'check', { actionId: action.binding.actionId })).toMatchObject({ result: { sourceRef: 'vendor/closed' } });
 });
 
 it('consumes a signed vendor permission once on the existing ledger and never delivers it on a later attempt', () => {
   const f = running();
   requested(f);
-  const { decision, approvalId, lookup } = decide(f, 'approve');
-  const consume = (id: string) => consumeManagedAction(f.writer, { protocolMajor: 1, target: company, commandId: id,
-    method: 'approvals.consume', params: { approvalId, decisionId: decision.decisionId } }, { source: host, principal: 'role',
-    subjectId: editor.roleId, sourceGeneration: f.round.occupancyGeneration }, lookup, () => 1000);
-  const use = consume('use').dispatch!.consumption;
-  expect(use).toMatchObject({ approvalId, actionId: f.action.binding.actionId, dispatchState: 'releasedUnconfirmed' });
-  expect(consume('again').dispatch).toBeUndefined();
+  const { decision, approvalId } = decide(f, 'approve');
+  const take = (id: string) => f.write(tx => takePermissionReply(tx, link, f.session, f.permission, f.action, undefined, id, 1000));
+  const { frame, live } = take('use')!;
+  expect(frame.intent).toMatchObject({ kind: 'permissionReply', basis: 'ownerDecision', decision: 'allow', decisionId: decision.decisionId });
+  const permission = live.permission;
+  if (permission?.basis !== 'ownerDecision' || !permission.consumption) throw Error('Missing original consumption');
+  const use = permission.consumption;
+  expect(use).toMatchObject({ approvalId, actionId: f.action.binding.actionId, commandId: 'use', dispatchState: 'releasedUnconfirmed' });
+  expect(checkExecutionFrame(link, frame, { ...live, permission: { ...permission,
+    consumption: { ...use, dispatchState: 'possiblySent' } } })).toBe('ACCESS_DENIED');
+  expect(take('again')).toBeUndefined();
+  expect(f.row('approvals.consumption', use.consumptionId)).toEqual(use);
+  for (const domain of ['approvals.consumption', 'approvals.audit']) {
+    expect(f.db.prepare("SELECT count(*) n FROM current_rows WHERE domain=? AND value_json ->> '$.commandId'=?").get(domain, 'use')?.n).toBe(1);
+  }
+  expect(f.db.prepare('SELECT command_id FROM command_receipts WHERE command_id IN (?, ?)').all('use', 'again')).toEqual([]);
   expect(f.check('request', 'check', { actionId: f.action.binding.actionId })).toMatchObject({ result: { state: 'unknown', sourceRef: use.consumptionId } });
   f.report({ kind: 'driver.terminal', target: f.target, header: header('end'), state: 'completed', sourceRef: 'end' });
   f.post(scope, 'next', repo, editor);
@@ -106,4 +122,22 @@ it('consumes a signed vendor permission once on the existing ledger and never de
   f.accept(next.frame);
   expect(() => f.write(tx => takePermissionReply(tx, link, f.session, f.permission, f.action, undefined, 'stale', 1000))).toThrow();
   expect(f.row('occupancy.attempt', next.round.attemptId)).toMatchObject({ state: 'inRound' });
+});
+
+it('closes only the explicitly abandoned form and preserves later vendor evidence', () => {
+  const f = running();
+  const form: FormPending = { kind: 'driver.formPending', header: header('form'), session: f.session, target: f.target,
+    parameterDigest: 'fields', vendorRequestId: 'form', sourceRef: 'raw/form', fields: [{ fieldId: 'title', label: '标题', kind: 'text' }] };
+  f.report(form);
+  const frame = f.write(tx => takeFormReply(tx, link, form, 'send', [{ fieldId: 'title', text: 'answer' }]))!.frame;
+  const item = JSON.stringify(['execution.formPending', JSON.stringify([f.round.attemptId, 'form'])]);
+  expect(f.row('owner-inbox.item', item)?.status).toBe('open');
+  expect(f.check('form', 'abandon')).toMatchObject({ result: { state: 'abandoned' } });
+  expect(f.row('owner-inbox.item', item)?.status).toBe('resolved');
+  f.write(tx => recordProviderReply(tx, frame, { state: 'notSent', sourceRef: 'late/unwritten' }));
+  expect(f.write(tx => takeFormReply(tx, link, form, 'retry', [{ fieldId: 'title', text: 'answer' }]))).toBeUndefined();
+  expect(f.row('occupancy.attempt', f.round.attemptId)?.state).toBe('inRound');
+  f.report({ kind: 'driver.vendorReply', header: header('ack'), target: f.target, vendorRequestId: 'form',
+    outcome: 'acknowledged', sourceRef: 'vendor/ack' });
+  expect(f.check('form')).toMatchObject({ result: { state: 'confirmed', sourceRef: 'vendor/ack' } });
 });

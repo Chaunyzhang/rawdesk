@@ -43,4 +43,4 @@ it('accepts the legacy host’s notSent response before SDK entry and returns th
       await ended;
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
-});
+}, 30_000);

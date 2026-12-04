@@ -40,7 +40,16 @@ export const driverHandshakeAck: D.DriverHandshakeACK = { kind: 'driver.handshak
 // Register this advertisement with the typed session/control path.
 export const harnessHandshakeAck: D.DriverHandshakeACK = { kind: 'driver.handshakeAck', reportVersions: {
   ...driverHandshakeAck.reportVersions, 'driver.roundOpenedV2': 1, 'driver.formPending': 1, 'driver.subagent': 1,
+  'driver.commandCapabilities': 1,
 } };
+
+// The command versions belong to the connection that supplied the checkpoint.
+export function hostCommandVersions(link: AuthenticatedRoundLink, checkpoint: D.DriverCheckpoint, report: D.CommandCapabilities) {
+  if (!getValidator('#/definitions/CommandCapabilities')(report) || checkInboundHeader(link, report.header) ||
+      checkInboundHeader(link, checkpoint.header) || report.driverLaunchId !== checkpoint.driverLaunchId ||
+      !isDeepStrictEqual(report.tree, checkpoint.tree)) throw new InvalidDriverReport('Wrong host command capabilities');
+  return report.commandVersions;
+}
 
 // Keep the common receipt readable on a downgrade, including an ACK lost during handoff.
 function receiptParts(fact: { kind: string }) {
@@ -123,7 +132,10 @@ function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttemp
   const toolId = 'toolCallId' in report ? report.toolCallId : null;
   const identity = [intent.round.attemptId, kind, sourceRef, toolId];
   if (report.kind === 'driver.formPending') identity.push(report.kind, report.vendorRequestId);
-  if (report.kind === 'driver.subagent') identity.push(report.kind, JSON.stringify(report.child), report.event);
+  if (report.kind === 'driver.subagent') {
+    identity.push(report.kind, JSON.stringify(report.child), report.event);
+    if (report.requestId) identity.push(report.requestId);
+  }
   const sourceId = JSON.stringify(identity);
   const owner = readExecutionScope(intent.round.role.companyId, attempt.binding);
   const source: OriginalSource<'wire'> = { ...(attempt.binding.scope && owner), sourceId, originalRef: sourceRef, commandId: intent.commandId, causeId: intent.causeId,

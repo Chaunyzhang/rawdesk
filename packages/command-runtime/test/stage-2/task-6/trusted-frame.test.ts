@@ -93,7 +93,7 @@ it('keeps ordinary form answers, original approvals, and a trusted unlisted call
     target: { kind: 'object', objectId: 'file', version: '1' }, parameterDigest: frame.parameterDigest, expiresAtMs: 20, ruleVersion: 2, grantVersion: 1 };
   const decision = { actionId: 'action', decisionId: 'once', approvalId: 'approval', outcome: 'approved' } as const;
   const consumption = { actionId: 'action', decisionId: 'once', approvalId: 'approval', consumptionId: 'single-use',
-    consumedAtMs: 8, commandId: 'decision', dispatchState: 'possiblySent' } as const;
+    consumedAtMs: 8, commandId: 'decision', dispatchState: 'releasedUnconfirmed' } as const;
   const permission = { basis: 'ownerDecision' as const, binding: action, decision, consumption, nowMs: 9 };
   expect(checkExecutionFrame(link, allow, { ...allow, permission })).toBeUndefined();
   for (const wrong of [{ ...permission, nowMs: 20 }, { ...permission, child: { taskId: 'sibling', taskGeneration: 1 } },

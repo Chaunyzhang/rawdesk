@@ -366,7 +366,7 @@ it.each(['approved', 'rejected', 'expired'] as const)('honors the owner decision
       request: { kind: 'vendor', target, vendorRequestId, toolCallId }, target: { kind: 'object', objectId: 'script', version: '1' },
       parameterDigest, expiresAtMs: 20, ruleVersion: 2, grantVersion: 1 },
     decision: { ...ids, outcome: deny ? 'rejected' : 'approved' },
-    ...(deny ? {} : { consumption: { ...ids, consumedAtMs: 18, commandId: 'authorize', consumptionId: 'once', dispatchState: 'possiblySent' } }) };
+    ...(deny ? {} : { consumption: { ...ids, consumedAtMs: 18, commandId: 'authorize', consumptionId: 'once', dispatchState: 'releasedUnconfirmed' } }) };
   const writes = p.written.length;
   if (outcome === 'expired') {
     await expect(p.execute(frame, { ...frame, permission })).rejects.toThrow('ACCESS_DENIED');

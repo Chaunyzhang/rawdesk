@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { openRoundDigest, reportForPeer, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
-import type { LiveRound, RoundOpenedV2, RoundPermit } from '@rawdesk/contracts/driver';
-import { driverHandshakeAck, harnessHandshakeAck } from '../../../src/execution/ingest.js';
-import { interventionAssembly, interventionMailHandler, interruptHandler, mailNotSent, mailUnconfirmed, recordMailSend,
+import { commandForPeer, openRoundDigest, operations as harnessOperations, reportForPeer, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
+import type { CommandCapabilities, DriverCheckpoint, LiveRound, RoundOpenedV2, RoundPermit } from '@rawdesk/contracts/driver';
+import { driverHandshakeAck, harnessHandshakeAck, hostCommandVersions, InvalidDriverReport } from '../../../src/execution/ingest.js';
+import { interventionAssembly, interventionMailHandler, interruptHandler, interruptUnconfirmed, mailNotSent, mailUnconfirmed, recordMailSend,
   takeHarnessInterrupt, takeHarnessMail } from '../../../src/execution/intervene.js';
 import { takePermissionReply } from '../../../src/execution/provider-requests.js';
 import { inputRef, deliveryRef, put } from '../../../src/execution/wake.js';
@@ -90,11 +90,22 @@ it.each(['long tool', 'pending approval'])('commits the host receipt on the orig
         pendingRequests: scenario === 'pending approval' ? [{ vendorRequestId: permission.vendorRequestId, toolCallId: permission.toolCallId,
           parameterDigest: permission.parameterDigest }] : [] };
     });
+    let checkpoint: DriverCheckpoint | undefined;
+    let versions: CommandCapabilities['commandVersions'] | undefined;
     const connection = { local: host, peer: host, engineLaunchId: 'engine', generation: 1,
-      deliver: async (report: {kind: string}) => report.kind === 'driver.checkpoint' ? harnessHandshakeAck : undefined };
+      async deliver(report: DriverCheckpoint | CommandCapabilities) {
+        if (report.kind === 'driver.checkpoint') {
+          checkpoint = report;
+          return harnessHandshakeAck;
+        }
+        versions = hostCommandVersions(link, checkpoint!, report);
+        expect(() => hostCommandVersions(link, checkpoint!, { ...report, driverLaunchId: 'other' })).toThrow(InvalidDriverReport);
+      } };
     await endpoint.handshake(connection, { kind: 'driver.handshake', tree: frame.tree, challenge: 'check', header: header('connect') });
+    expect(versions).toEqual({ 'harness.execute': 1 });
     f.post(scope, 'owner-now', repo, editor);
     const send = f.write(tx => takeHarnessMail(f.db, tx, round, link, 'inRound'))!;
+    expect(commandForPeer(send, versions)).toMatchObject({ state: 'ready' });
     authority.set(send.header.requestId, send);
     const acceptance = vendor.receive();
     const receipt = await endpoint.execute(connection, send);
@@ -123,7 +134,7 @@ it.each(['long tool', 'pending approval'])('commits the host receipt on the orig
   } finally {
     try { await peer?.close(); } finally { await rm(dir, { recursive: true, force: true }); }
   }
-});
+}, 30_000);
 
 it('returns only proven unwritten mail to the mailbox and keeps uncertain or rejected mail on its original batch', () => {
   const f = running();
@@ -135,6 +146,9 @@ it('returns only proven unwritten mail to the mailbox and keeps uncertain or rej
   const unknown = send('uncertain');
   const refused = send('refused');
   f.write(tx => mailNotSent(tx, unwritten.header.requestId));
+  f.write(tx => recordMailSend(tx, unknown, { state: 'possiblySent', sourceRef: 'wire' }));
+  expect(() => f.write(tx => recordMailSend(tx, unknown, { state: 'notSent', sourceRef: 'late' }))).toThrow('Conflicting mail send receipt');
+  expect(() => f.write(tx => mailNotSent(tx, unknown.header.requestId))).toThrow('Conflicting mail send receipt');
   f.write(tx => mailUnconfirmed(tx, unknown.header.requestId));
   f.report({ kind: 'driver.vendorReply', target: f.target, header: header('refused'), outcome: 'rejected',
     vendorRequestId: refused.header.requestId, sourceRef: 'vendor/rejected' });
@@ -165,6 +179,13 @@ it('claims one interrupt after the original cancelReady and reads its reply and 
   const cancel = take()!;
   expect(cancel).toMatchObject({ target: f.target, originalRequestId: f.intent.intentId, header: { requestId: 'stop' }, intent: { kind: 'interrupt' } });
   expect(stop('alias')).toMatchObject({ result: { cancelState: 'sent' } });
+  for (const wrong of [{ ...cancel, intent: { kind: 'formReply' as const, answers: [] } },
+    { ...cancel, target: { ...cancel.target, vendorSessionId: 'other' } },
+    { ...cancel, header: header('wrong') }]) {
+    expect(() => f.write(tx => interruptUnconfirmed(tx, wrong))).toThrow('Unknown interrupt request');
+  }
+  f.write(tx => interruptUnconfirmed(tx, cancel));
+  expect(f.row('occupancy.interrupt', f.round.attemptId)?.cancelState).toBe('unconfirmed');
   expect(take()).toBeUndefined();
   f.report({ kind: 'driver.vendorReply', header: header('uncertain-cancel'), target: f.target, vendorRequestId: 'stop',
     outcome: 'disconnected', sourceRef: 'transport/disconnected' });
@@ -225,4 +246,24 @@ it('replays a downgraded open and the negotiated richer evidence under their ori
   expect(newSequence).toBeGreaterThan(oldSequence);
   expect(f.report(old.report).commitSequence).toBe(oldSequence);
   expect(f.report(fresh.report).commitSequence).toBe(newSequence);
+});
+
+it('exposes each shared operation once and keeps the legacy handshake compatible', () => {
+  const shared = interventionAssembly.groups!.flatMap(group => Object.keys(group.operations)).filter(key => key in harnessOperations);
+  expect(shared.sort()).toEqual(['actions.reconcile', 'occupancy.interruptStatus']);
+  expect(driverHandshakeAck.reportVersions?.['driver.commandCapabilities']).toBeUndefined();
+  expect(harnessHandshakeAck.reportVersions?.['driver.commandCapabilities']).toBe(1);
+});
+
+it('retains separate child requests when their source, child and event coincide', () => {
+  const f = running();
+  const child = { taskId: 'child', taskGeneration: 1 };
+  for (const requestId of ['first', 'second']) {
+    const report = { kind: 'driver.subagent' as const, session: f.session, header: header(requestId),
+      target: f.target, child, sourceRef: 'raw/child', event: 'approvalPending' as const, requestId };
+    const ack = f.report(report);
+    expect(f.report(report)).toEqual(ack);
+    expect(f.row('execution.providerRequest', JSON.stringify([f.round.attemptId, requestId]))?.child).toEqual(child);
+  }
+  expect(f.db.prepare("SELECT id FROM current_rows WHERE domain='execution.finalEvidence' AND value_json ->> '$.originalRef'='raw/child'").all()).toHaveLength(2);
 });

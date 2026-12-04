@@ -111,18 +111,26 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
       return { id, result: { handshake: driverHandshakeAck } };
     }
     requireRoundHandshake(context);
-    if (params?.kind === 'driver.terminal') await context.sealArchive();
     if (!params || !driverValidator()(params)) throw new InvalidDriverReport('Invalid driver report');
     const report = params as RoundReport;
+    const { roleId } = context.role;
+    const ownsTerminal = () => report.kind === 'driver.terminal' && !context.terminalHandled &&
+      report.target.round.attemptId === intent.round.attemptId && controls.attemptId === intent.round.attemptId &&
+      (!liveControls.has(roleId) || liveControls.get(roleId)?.attemptId === controls.attemptId);
+    // A replacement connection may replay the terminal before it registers a control.
+    const finishing = ownsTerminal() && Boolean(db.prepare(`SELECT 1 FROM current_rows seat JOIN current_rows attempt
+      ON attempt.domain='occupancy.attempt' AND attempt.id=seat.value_json ->> '$.attemptId'
+      WHERE seat.domain='occupancy.current' AND seat.id=? AND attempt.id=? AND attempt.value_json ->> '$.terminalSourceId' IS NULL`
+    ).get(roleId, controls.attemptId));
+    if (finishing) await context.sealArchive();
     const result = commit('execution.report', tx => report.kind === 'driver.controlResponse'
       ? ingestControlResponse(db, tx, budget, link, intent.tree, intent.round.attemptId, report)
       : reportWithApprovals(db, tx, budget, link, intent.tree, report));
     committed.postMessage(result);
-    const { roleId } = context.role;
     if (report.kind === 'driver.roundOpened') liveControls.set(roleId, controls);
     if (report.kind === 'driver.roundOpened' || report.kind === 'driver.cancelReady' || report.kind === 'driver.toolResult')
       controls.drive();
-    if (report.kind === 'driver.terminal') {
+    if (finishing && ownsTerminal()) {
       liveControls.delete(roleId);
       context.terminalHandled = true;
       context.finishRound();

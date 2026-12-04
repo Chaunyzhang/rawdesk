@@ -23,8 +23,8 @@ import { localFailure } from '@rawdesk/device-transport/local';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import type { EngineAssembly } from '../server.js';
 import { markUnconfirmed } from './dispatch.js';
-import { batchRef, ingestReport, sameVendorRound, type MailBatch } from './ingest.js';
-import { currentRoundLink } from './provider-requests.js';
+import { batchRef, ingestReport, InvalidDriverReport, sameVendorRound, type MailBatch } from './ingest.js';
+import { currentProviderSession, currentRoundLink } from './provider-requests.js';
 import { attemptRef, deliveryRef, dispatchWorkspace, mailScope, inputRef, intentRef, put, requeueUnsentMail, type MailIntent } from './wake.js';
 
 const vendorRef = (id: string) => ({ domain: 'execution.vendorRound', id });
@@ -172,7 +172,8 @@ function boundBatchMessages(tx: TransactionReader, promptId: string) {
 
 export function mailNotSent(tx: WriteTransaction, promptId: string, sourceRef = promptId) {
   const { batch, round, messageIds } = boundBatchMessages(tx, promptId);
-  if (batch.sendEvidence?.state === 'vendorAccepted' || batch.vendorReply) return;
+  if (batch.sendEvidence && batch.sendEvidence.state !== 'notSent') throw new Error('Conflicting mail send receipt');
+  if (batch.vendorReply) return;
   const returned: string[] = [];
   for (const id of messageIds) {
     const delivery = returnUnsentDelivery(tx, id, round);
@@ -235,7 +236,7 @@ export function recordRoundFailure(db: DatabaseSync, tx: WriteTransaction, send:
 export function takeHarnessMail(db: DatabaseSync, tx: WriteTransaction, round: RoundRef,
   link: AuthenticatedRoundLink, mode: 'inRound' | 'nextRound'): ExecutionFrame | undefined {
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
-  const session = tx.readRow({ domain: 'execution.hostSession', id: round.attemptId })?.value as D.HostSession | undefined;
+  const session = currentProviderSession(tx, round.attemptId);
   if (!intent || !session || !currentRoundLink(tx, round.attemptId, link) ||
       !isDeepStrictEqual(session.tree, intent.tree) || !isDeepStrictEqual(link.peer, intent.execution) ||
       link.local.deviceId !== tx.company.deviceId || link.local.instanceId !== tx.company.instanceId) return;
@@ -258,6 +259,11 @@ export function takeHarnessMail(db: DatabaseSync, tx: WriteTransaction, round: R
   return { kind: 'harness.execute', header, ...command, parameterDigest };
 }
 
+function needsMailReconciliation(tx: TransactionReader, attemptId: string) {
+  const attempt = tx.readRow(attemptRef(attemptId))?.value;
+  return Boolean(attempt?.terminalSourceId) || attempt?.state === 'terminated' || attempt?.state === 'needsReconciliation';
+}
+
 export function recordMailSend(tx: WriteTransaction, frame: ExecutionFrame, evidence: SendEvidence) {
   const { batch, round, messageIds } = boundBatchMessages(tx, frame.header.requestId);
   if (frame.intent.kind !== 'intervene' || frame.originalRequestId !== batch.promptId ||
@@ -271,7 +277,7 @@ export function recordMailSend(tx: WriteTransaction, frame: ExecutionFrame, evid
     put(tx, batchRef(batch.promptId), { ...batch, sendEvidence: evidence,
       ...(batch.sendEvidence?.state === 'possiblySent' && evidence.state === 'vendorAccepted' && { hostReceipt: batch.sendEvidence }) });
   if (evidence.state !== 'vendorAccepted') return;
-  const ended = tx.readRow(attemptRef(round.attemptId))?.value.terminalSourceId;
+  const ended = needsMailReconciliation(tx, round.attemptId);
   for (const id of messageIds) {
     const ref = deliveryRef(id, round.role.roleId);
     const receipt = tx.readRow(ref)!.value;
@@ -298,7 +304,7 @@ export function takeInterrupt(tx: WriteTransaction, round: RoundRef, link: Authe
 
 export function takeHarnessInterrupt(tx: WriteTransaction, round: RoundRef, link: AuthenticatedRoundLink): ExecutionFrame | undefined {
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
-  const session = tx.readRow({ domain: 'execution.hostSession', id: round.attemptId })?.value as D.HostSession | undefined;
+  const session = currentProviderSession(tx, round.attemptId);
   if (!intent || !session || !currentRoundLink(tx, round.attemptId, link) || !isDeepStrictEqual(session.tree, intent.tree)) return;
   const cancel = takeInterrupt(tx, round, link);
   if (!cancel) return;
@@ -307,9 +313,12 @@ export function takeHarnessInterrupt(tx: WriteTransaction, round: RoundRef, link
   return { kind: 'harness.execute', header: cancel.header, ...command, parameterDigest: executionDigest(command) };
 }
 
-export function interruptUnconfirmed(tx: WriteTransaction, command: D.InterruptRound) {
+export function interruptUnconfirmed(tx: WriteTransaction, command: D.InterruptRound | ExecutionFrame) {
   const id = command.target.round.attemptId;
-  if (!isDeepStrictEqual(tx.readRow(cancelSendRef(id))?.value, command)) throw new Error('Unknown interrupt request');
+  const sent = tx.readRow(cancelSendRef(id))?.value;
+  const original = command.kind === 'harness.execute' && command.intent.kind === 'interrupt'
+    ? { kind: 'driver.interrupt', header: command.header, target: command.target } : command;
+  if (!isDeepStrictEqual(sent, original)) throw new Error('Unknown interrupt request');
   const receipt = tx.readRow(interruptRef(id))!.value as InterruptReceipt;
   if (receipt.cancelState === 'sent' && !receipt.treeControl) tx.apply(recordInterrupt(tx, { ...receipt, cancelState: 'unconfirmed' }));
 }
@@ -388,7 +397,7 @@ export function ingestInterventionReport(...args: Parameters<typeof ingestReport
   const [db, tx, , , , report] = args;
   // Validate the frame before reading its target; the transport attributes a malformed
   // report to its authenticated dispatch, never to an ID inside the malformed payload.
-  if (!validDriver(report)) throw new Error('Invalid driver report');
+  if (!validDriver(report)) throw new InvalidDriverReport('Invalid driver report');
   const input = report.kind === 'driver.accepted' || report.kind === 'driver.consumed' ? report : undefined;
   const id = 'target' in report ? report.target.round.attemptId : report.attemptId;
   const reportRef = { domain: 'execution.report', id: JSON.stringify([id, report.header.requestId]) };
@@ -396,7 +405,7 @@ export function ingestInterventionReport(...args: Parameters<typeof ingestReport
   const ack = ingestReport(...args);
   if (previous) return ack;
   if (input) {
-    const ended = Boolean(tx.readRow(attemptRef(id))?.value.terminalSourceId);
+    const ended = needsMailReconciliation(tx, id);
     const state = input.kind === 'driver.consumed' ? 'consumed' : ended ? 'needsReconciliation' : 'vendorAccepted';
     for (const messageId of new Set(input.messageIds)) {
       const mail = tx.readRow({ domain: 'conversations.message', id: messageId })!.value as Message;

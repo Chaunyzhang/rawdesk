@@ -2,13 +2,17 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, onTestFinished } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
+import { issueSessionToken, sessionCaller, sessionDigest } from '@rawdesk/command-runtime/session-caller';
+import type { SessionToken } from '@rawdesk/contracts/work';
 import type { RoundTerminal } from '@rawdesk/contracts/driver';
 import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { readBlindReply } from '@rawdesk/sqlite-store/group-read';
 import { beginRoundReconnect, confirmRoundReconnect, consumeOpenPermit, dispatchWake,
   requireReconnectedReport, takeOpen } from '../../../src/execution/dispatch.js';
-import { invalidReportItemId } from '../../../src/execution/ingest.js';
-import { ingestInterventionReport, interruptHandler, recordRoundFailure } from '../../../src/execution/intervene.js';
+import { invalidReportItemId, InvalidDriverReport } from '../../../src/execution/ingest.js';
+import { ingestInterventionReport, interruptHandler, recordMailSend, recordRoundFailure, takeHarnessMail } from '../../../src/execution/intervene.js';
+import { roundReportMessages, type RoundMessageContext } from '../../../src/execution/round-messages.js';
+import { companyCommit } from '../../../src/runtime/writer-commands.js';
 import { reconcileAction } from '../../../src/execution/provider-requests.js';
 import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
 import { prepareMailWake, type WakeRequest } from '../../../src/execution/wake.js';
@@ -45,7 +49,11 @@ it.each([
     open: async frame => {
       if (consumed) expect(f.write(tx => consumeOpenPermit(tx, f.budget, frame.permit))).toBe('consumed');
       if (fault === 'non-JSON') JSON.parse('unframed output');
-      if (fault === 'invalid report') f.write(tx => ingestInterventionReport(f.db, tx, f.budget, link, tree, JSON.parse('{"kind":"driver.terminal"}')));
+      if (fault === 'invalid report') {
+        const ingest = () => f.write(tx => ingestInterventionReport(f.db, tx, f.budget, link, tree, JSON.parse('{"kind":"driver.terminal"}')));
+        expect(ingest).toThrow(InvalidDriverReport);
+        ingest();
+      }
       throw Error(fault);
     },
     unconfirmed: async failure => {
@@ -124,6 +132,7 @@ it('preserves unknown external effects on explicit abandonment and attributes a 
   f.write(tx => recordRoundFailure(f.db, tx, { attemptId: id, reason: 'late failure on old connection' }));
   expect(f.row('occupancy.attempt', id)).toMatchObject({ state: 'terminated' });
   expect(f.row('occupancy.attempt', id)?.terminalSourceId).toBeUndefined();
+  expect(f.row('wakeups.mail', editor.roleId)?.status).toBe('idle');
   f.post(scope, 'next', repo, editor);
   const next = f.open(editor, scope, repo);
   f.accept(next.frame);
@@ -165,4 +174,87 @@ it('delivers a final reply to the originating membership snapshot without waking
       expect(tx.readRow({ domain: 'wakeups.mail', id: role.roleId })).toBeUndefined();
     }
   });
+});
+
+it('lets an authenticated company role abandon the failed attempt and wake the next unread workspace', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  f.post(scope, 'repo-letter', repo, editor);
+  f.post(scope, 'studio-letter', studio, editor);
+  const { round, frame } = f.open(editor, scope, repo);
+  f.accept(frame);
+  const status = () => f.write(tx => tx.readRow({ domain: 'wakeups.mail', id: editor.roleId })?.value.status);
+  expect(status()).toBe('inRound');
+  const caller = f.write(tx => {
+    const token = issueSessionToken({ ...scope, role: editor, execution: host, tree: frame.tree, sessionId: round.sessionId,
+      occupancyGeneration: round.occupancyGeneration });
+    tx.apply(token.changes);
+    return sessionCaller(tx.readRow({ domain: 'session.token', id: sessionDigest(token.secret) })!.value as SessionToken<'wire'>);
+  });
+  f.write(tx => recordRoundFailure(f.db, tx, { attemptId: round.attemptId, reason: 'host gone' }));
+  const request = { protocolMajor: 1, target: editor, method: 'actions.reconcile', commandId: 'role-abandon',
+    params: { round, disposition: 'abandon', originalRequestId: round.attemptId } };
+  expect(execute(f.writer, { ...request, commandId: 'foreign' }, sessionCaller({ ...caller.session,
+    role: { ...caller.session.role, companyId: 'other' } }), reconcileAction(f.db))).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  expect(execute(f.writer, request, caller, reconcileAction(f.db))).toMatchObject({ result: { state: 'abandoned', round } });
+  expect(status()).toBe('pending');
+  expect(f.open(editor, scope, studio).intent.messageIds).toEqual(['studio-letter']);
+  expect(execute(f.writer, { ...request, commandId: 'old-duplicate' }, caller, reconcileAction(f.db))).toMatchObject({ result: { state: 'abandoned' } });
+  expect(status()).toBe('inRound');
+});
+
+it.each(['driver', 'host'] as const)('keeps late %s acceptance on the failed or abandoned attempt until consumption', via => {
+  const f = running();
+  const batches = ['failed', 'abandoned'].map(phase => {
+    f.post(scope, phase, repo, editor);
+    return { phase, frame: f.write(tx => takeHarnessMail(f.db, tx, f.round, link, 'inRound'))! };
+  });
+  f.write(tx => recordRoundFailure(f.db, tx, { attemptId: f.round.attemptId, reason: 'lost' }));
+  for (const { phase, frame } of batches) {
+    const batch = frame.originalRequestId;
+    expect(f.check(batch)).toMatchObject({ result: { state: 'unknown' } });
+    if (phase === 'abandoned') expect(f.check(f.round.attemptId, 'abandon')).toMatchObject({ result: { state: 'abandoned' } });
+    const source = via + '/accept/' + phase;
+    if (via === 'driver') f.report({ kind: 'driver.accepted', header: header(phase), target: f.target,
+      vendorRequestId: batch, messageIds: [phase], evidenceRef: source });
+    else {
+      f.write(tx => recordMailSend(tx, frame, { state: 'vendorAccepted', sourceRef: source }));
+      expect(() => f.write(tx => recordMailSend(tx, frame, { state: 'notSent', sourceRef: 'later' }))).toThrow('Conflicting mail send receipt');
+    }
+    expect(f.row('conversations.roundDelivery', JSON.stringify([phase, editor.roleId]))).toMatchObject({
+      round: f.round, state: 'needsReconciliation', evidenceRef: source });
+    expect(f.check(batch)).toMatchObject({ result: { state: 'unknown', sourceRef: source } });
+    f.report({ kind: 'driver.consumed', header: header('consume/' + phase), target: f.target, vendorRequestId: batch,
+      messageIds: [phase], evidenceRef: 'vendor/consume/' + phase });
+    expect(f.check(batch)).toMatchObject({ result: { state: 'confirmed', sourceRef: 'vendor/consume/' + phase } });
+  }
+});
+
+it('finishes the original live control once and acknowledges its terminal replay after the next round opens', async () => {
+  const f = running();
+  const terminal: RoundTerminal = { kind: 'driver.terminal', header: header('old-end'), target: f.target,
+    state: 'completed', sourceRef: 'raw/old-end' };
+  const controls = { attemptId: f.round.attemptId, drive: () => undefined };
+  const liveControls = new Map([[editor.roleId, controls]]);
+  let sealed = 0, finished = 0;
+  const context = { db: f.db, budget: f.budget, role: editor, link, intent: f.intent, handshaken: true, terminalHandled: false,
+    writer: { relinquished: false }, liveControls, controls, committed: { postMessage() {} }, commit: companyCommit(f.writer, company, owner),
+    async sealArchive() { sealed++; }, finishRound() { finished++; } } as unknown as RoundMessageContext;
+  const message = { id: 'report', method: 'report', params: terminal };
+  const first = await roundReportMessages.report!(context, message);
+  expect(liveControls.has(editor.roleId)).toBe(false);
+  expect(await roundReportMessages.report!(context, message)).toEqual(first);
+  f.post(scope, 'next', repo, editor);
+  const next = f.open(editor, scope, repo);
+  f.accept(next.frame);
+  const newer = { ...controls, attemptId: next.round.attemptId };
+  liveControls.set(editor.roleId, newer);
+  for (const replay of [context, { ...context, terminalHandled: false }, { ...context, terminalHandled: false, intent: next.intent, controls: newer }]) {
+    expect(await roundReportMessages.report!(replay, message)).toEqual(first);
+    expect(liveControls.get(editor.roleId)).toBe(newer);
+  }
+  liveControls.clear();
+  expect(await roundReportMessages.report!({ ...context, terminalHandled: false }, message)).toEqual(first);
+  expect([sealed, finished]).toEqual([1, 1]);
+  await expect(roundReportMessages.report!(context, { ...message, params: { ...terminal, sourceRef: 'conflicting' } })).rejects.toThrow(InvalidDriverReport);
 });
