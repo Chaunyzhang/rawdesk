@@ -82,7 +82,8 @@ export type MailOpen = Pick<D.OpenRound, 'tree' | 'workspace' | 'inputs' | 'head
   permit: Omit<D.RoundPermit<'wire'>, 'binding'> & { binding: Omit<D.RoundBinding<'wire'>, never> };
 };
 
-export interface SessionPorts<Frame extends MailOpen = D.OpenRound> {
+type SessionOpen = MailOpen | Extract<OpenRound, { kind: 'driver.openRoundV2' }>;
+export interface SessionPorts<Frame extends SessionOpen = D.OpenRound> {
   proxy: TreeProcessPort;
   // Supply the bound descriptors when the cold SDK tree can be handed off.
   pipe?: Pick<AttachedPipe, 'hasUnreadOutput' | 'detach'>;
@@ -105,7 +106,7 @@ export interface SessionPorts<Frame extends MailOpen = D.OpenRound> {
   bindWrapperDispatch: ConstructorParameters<typeof ClaudePermissions>[4];
 }
 
-export class HostedSession<Frame extends MailOpen = D.OpenRound> {
+export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
   readonly engine: EngineLink;
   readonly permissions: ClaudePermissions;
   private config?: HolderConfig;
@@ -180,7 +181,7 @@ export class HostedSession<Frame extends MailOpen = D.OpenRound> {
     return {
       record(next, live) {
         next.active = { live, openRequestId: frame.header.requestId, promptId,
-          messageIds: [frame.inputs[0].messageId, ...frame.inputs.slice(1).map(input => input.messageId)],
+          messageIds: frame.inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []),
           accepted: false, consumed: false, model: config.model, accountRef: config.accountRef, usage: {} };
         if (platformBudget && next.admission) next.admission.platformBudgetPending = true;
       },
@@ -358,6 +359,8 @@ export class HostedSession<Frame extends MailOpen = D.OpenRound> {
           const config = opening ? { ...this.config!, opening } : this.config!;
           const reports = translateClaudeControlLine(state.active, config, line, frame.sequence, Date.now(),
             consumptionId ? snapshot => reconcileResultUsage(state, consumptionId, snapshot, this.ports.modelUsageDifferences) : undefined, state);
+          if (reports.some(report => report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2'))
+            state.resumableSession = state.vendorSessionId;
           enqueue(state, reports);
           if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
         }

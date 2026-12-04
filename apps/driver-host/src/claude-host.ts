@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import { macOSLayout, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
 import { socketPeerPid } from '@rawdesk/process-platform/darwin/process-identity';
-import type { DriverHandshakeACK, FrameHeader, OpenRound, ResolvedWorkspace } from '@rawdesk/contracts/driver';
+import type { DriverHandshakeACK, FrameHeader, ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import type { VendorInvocation } from '@rawdesk/contracts/approval';
 import { modelUsageDifferences } from '@rawdesk/contracts/round';
 import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
@@ -17,11 +17,12 @@ import type { sendClaudeMail } from '@rawdesk/driver-claude/control';
 import { CheckpointFile } from './checkpoint.js';
 import type { EngineConnection } from './engine-link.js';
 import { claudeProtocol, HostedSessions, type SessionAuthority } from './sessions.js';
-import { HostedSession, type MailOpen } from './session.js';
+import { HostedSession } from './session.js';
 import { claudeActionBinding, type ClaudeAdmission } from './permission.js';
 
 interface Bootstrap {
-  method: 'open'; open: OpenRound; challenge: TreeChallenge; registration: EngineEndpointRegistration;
+  resume?: { vendorSessionId: string; generation: number };
+  method: 'open'; open: HarnessOpen; challenge: TreeChallenge; registration: EngineEndpointRegistration;
   config: {
     accountRef: string; accountConfigVersion: string; executable: string; configDir: string; model: string;
     systemPrompt: string; settingsVersion: string; authMode?: 'subscription' | 'apiKey'
@@ -105,7 +106,7 @@ function checkRetirement(owner: EngineConnection) {
 type Negotiated = { issued: NonNullable<Awaited<ReturnType<SessionAuthority['issuedOpen']>>>; open: HarnessOpen };
 const negotiated = new WeakMap<EngineConnection, Negotiated>();
 const v2Peers = new WeakSet<EngineConnection>();
-const connect = (open: Pick<OpenRound, 'header'>, delivery = 'report'): EngineConnection => ({
+const connect = (open: Pick<HarnessOpen, 'header'>, delivery = 'report'): EngineConnection => ({
   local: open.header.receiver, peer: open.header.sender,
   engineLaunchId: open.header.engineLaunchId, generation: open.header.connectionGeneration,
   async deliver(frame) {
@@ -166,12 +167,12 @@ const proxy: TreeProcessPort = {
     };
   },
 };
-const checkpoint = await CheckpointFile.load(boot.checkpoint, open.tree, 1);
+const checkpoint = await CheckpointFile.load(boot.checkpoint, open.tree, boot.resume?.generation ?? 1, boot.resume?.vendorSessionId);
 const driverLaunchId = randomUUID();
 const hosts = new HostedSessions('claude', claudeDriverVersion, driverLaunchId);
 const vendorInstanceId = checkpoint.snapshot().seat?.vendorInstanceId ?? randomUUID();
 const openings = new WeakMap<Bootstrap, ClaudeOpeningContext>();
-const session = new HostedSession<MailOpen>(checkpoint, {
+const session = new HostedSession<HarnessOpen>(checkpoint, {
   async rawdeskMcpUrl() {
     const url = await mcpReady.promise;
     publishing = true;
@@ -193,7 +194,7 @@ const session = new HostedSession<MailOpen>(checkpoint, {
   async resolve() {
     const environment = await call<Record<string, string>>('credentials');
     return {
-      ...boot.config, cwd: boot.cwd, environment: { ...(process.env.PATH && { PATH: process.env.PATH }), ...environment }, workspaceIdentity: boot.workspaceIdentity,
+      ...boot.config, ...(initial.resume && { resumeSession: true }), cwd: boot.cwd, environment: { ...(process.env.PATH && { PATH: process.env.PATH }), ...environment }, workspaceIdentity: boot.workspaceIdentity,
       tree: open.tree, driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion
     };
   },
@@ -375,7 +376,10 @@ async function openRound(next: Bootstrap) {
   if (negotiatedOpen) {
     const receipt = await endpoint.open(connection, negotiatedOpen.open);
     if (receipt.state === 'notSent') throw new Error('Claude input was not sent');
-  } else await session.open(connection, next.open);
+  } else {
+    if (next.open.kind !== 'driver.openRound') throw new Error('Occurrence input requires a negotiated open');
+    await session.open(connection, next.open);
+  }
   publishing = false;
   send({ method: 'opened' });
 }

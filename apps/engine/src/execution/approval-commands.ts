@@ -22,6 +22,8 @@ import {
 import { originalOwnership } from '../memory/consume-final.js';
 import type { CompanyCommand, WriterAction, Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
+import { ingestSubagentReport, observeBackgroundTool } from './subagent-reports.js';
+import { recordTerminalAccountState } from './account-recovery.js';
 import { submitApprovalReport } from './approval-request.js';
 import { failure, broker } from './broker.js';
 import { ingestInterventionReport } from './intervene.js';
@@ -76,9 +78,27 @@ export function observationError(error: unknown, commandId: string): CommandErro
   return problem.location === 'local' ? { ...problem, location: '暂时无法核对原调用的执行状态。' } : problem;
 }
 
-export function reportWithApprovals(...args: Parameters<typeof ingestInterventionReport>) {
-  const ack = ingestInterventionReport(...args);
-  const [db, tx, , , , report] = args;
+type ReportArgs = Parameters<typeof ingestInterventionReport>;
+export function reportWithApprovals(db: ReportArgs[0], tx: ReportArgs[1], budget: Parameters<typeof ingestSubagentReport>[2],
+  link: ReportArgs[3], tree: ReportArgs[4], report: ReportArgs[5]) {
+  if (report.kind === 'driver.subagent') return ingestSubagentReport(db, tx, budget, link, tree, report);
+  const ack = ingestInterventionReport(db, tx, budget, link, tree, report);
+  if (report.kind === 'driver.terminal') recordTerminalAccountState(tx, report);
+  if ((report.kind === 'driver.activity' && report.activity.kind === 'backgroundTask') ||
+      (report.kind === 'driver.toolResult' && report.activity?.taskId && report.activity.toolName !== 'Agent')) {
+    const taskId = report.activity?.taskId;
+    if (taskId) {
+      let ended = false;
+      if (report.kind === 'driver.activity') {
+        try {
+          const fact = JSON.parse(report.body);
+          ended = fact.task_id === taskId && (fact.subtype === 'task_notification' || ['completed','failed','stopped'].includes(fact.status));
+        } catch { /* Unstructured progress has no terminal evidence. */ }
+      }
+      observeBackgroundTool(tx, { kind: 'tool', requestId: taskId, sourceRef: report.sourceRef,
+        state: 'live', target: report.target }, ended ? report.sourceRef : undefined);
+    }
+  }
   if (report.kind === 'driver.terminal' || (report.kind === 'driver.vendorReply' && report.outcome !== 'acknowledged')) {
     const match = report.kind === 'driver.terminal' ? [] : [report.vendorRequestId];
     const entries = db.prepare("SELECT id FROM current_rows WHERE domain='approvals.action' AND value_json->>'$.binding.originalAction.round.attemptId'=?" +

@@ -11,7 +11,7 @@ import { verifyTreeIdentity, type TreeInventoryIdentity } from '@rawdesk/process
 import type { PreToolRound } from '@rawdesk/driver-claude/pre-tool';
 import { CheckpointFile, enqueue, enqueueHarnessReport, liveRound, type ProtocolMapping, type SeatBinding, type SessionCheckpoint } from './checkpoint.js';
 import { checkHeader, EngineLink, type EngineConnection } from './engine-link.js';
-import { HostedSession, openOnce, type MailOpen, type PreparedOpen } from './session.js';
+import { HostedSession, openOnce, type PreparedOpen } from './session.js';
 
 type IssuedOpen = Parameters<typeof checkOpenRound>[2];
 type Command = Exclude<ExecutionFrame['intent']['kind'], 'submit'>;
@@ -44,16 +44,10 @@ export interface SessionProtocol {
   releaseAtSafePoint(): Promise<void>;
 }
 
-export function claudeProtocol(session: HostedSession<MailOpen>): SessionProtocol {
+export function claudeProtocol(session: HostedSession<OpenRound>): SessionProtocol {
   return {
-    engine: session.engine, occurrenceInputs: false,
-    async prepareOpen(frame, current) {
-      const [first, ...rest] = frame.inputs;
-      const mail = (input: OpenRound['inputs'][number]): input is D.RoundInput => 'messageId' in input;
-      if (!mail(first) || !rest.every(mail)) throw new Error('Occurrence input not registered for this SDK');
-      return session.prepareOpen({ kind: 'driver.openRound', header: frame.header, tree: frame.tree,
-        workspace: frame.workspace, inputs: [first, ...rest], permit: frame.permit }, current);
-    },
+    engine: session.engine, occurrenceInputs: true,
+    prepareOpen: (frame, current) => session.prepareOpen(frame, current),
     encoders: { async intervene(frame, connection) {
       if (frame.intent.kind !== 'intervene') throw new Error('Expected intervention');
       let enteredSdk = false;

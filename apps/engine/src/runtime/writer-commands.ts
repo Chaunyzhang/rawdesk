@@ -48,7 +48,7 @@ export function writerControl(identity: WriterIdentity, db: DatabaseSync, action
 
 export function serveWriterCommands(commands: ReadonlyMap<string, CompanyCommand>,
   ownerFor: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined,
-  lifetime: { state: WriterState; sockets: Set<Socket>; pending: ReadonlyMap<string, Promise<unknown>>;
+  lifetime: { close?(): void; state: WriterState; sockets: Set<Socket>; pending: ReadonlyMap<string, Promise<unknown>>;
     collection: { close(): Promise<void> }; committed: BroadcastChannel; db: DatabaseSync }, port?: MessagePort) {
   serveCompanyThread<{ command: WireCommandEnvelope; caller: AuthenticatedCaller }, unknown>(async ({ command, caller }) => {
     try {
@@ -58,6 +58,7 @@ export function serveWriterCommands(commands: ReadonlyMap<string, CompanyCommand
     } catch (error) { throw failure(error, command.commandId); }
   }, async () => {
     lifetime.state.closing = true;
+    lifetime.close?.();
     for (const socket of lifetime.sockets) socket.destroy();
     await Promise.allSettled(lifetime.pending.values());
     try { await lifetime.collection.close(); }

@@ -44,6 +44,7 @@ export type MailIntent = {
   credentials: [string, number][];
   scope?: ExecutionScope;
   roleInput?: RoleInput;
+  resume?: { vendorSessionId: string; generation: number };
   launchProfile?: import('./account-config.js').LaunchProfile;
   occurrence?: WakeOccurrence;
 };
@@ -60,16 +61,23 @@ export function lostRoundHost(tx: TransactionReader, attempt: Pick<RoundAttempt<
     tx.readRow(reconnectRef(attempt.binding.round.attemptId))?.value.hostLost === true;
 }
 
+// A never-sent attempt returns the same occurrence and its original receipt.
+export function returnUnsentOccurrence(tx: TransactionReader, intent: MailIntent) {
+  if (!intent.occurrence) return;
+  const ref = occurrenceRef(intent.occurrence.occurrenceId);
+  const row = tx.readRow(ref);
+  const current = row?.value as WakeOccurrence | undefined;
+  if (!row || current?.round?.attemptId !== intent.round.attemptId) return;
+  const { round: _round, inputPosition: _position, ...original } = current;
+  return { ref, expectedVersion: row.version, next: { version: row.version + 1, value: { ...original, status: 'pending' } } };
+}
+
 // Return just the letters still owned by this send. Preserve the latest mail watermark.
 export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
   const { role, attemptId } = intent.round;
-  if (intent.occurrence && tx.readRow(attemptRef(attemptId))?.value.state === 'released') {
-    const ref = occurrenceRef(intent.occurrence.occurrenceId);
-    const current = tx.readRow(ref)?.value as WakeOccurrence | undefined;
-    if (current?.round?.attemptId === attemptId) {
-      const { round: _round, inputPosition: _position, ...original } = current;
-      put(tx, ref, { ...original, status: 'pending' });
-    }
+  if (tx.readRow(attemptRef(attemptId))?.value.state === 'released') {
+    const change = returnUnsentOccurrence(tx, intent);
+    if (change) tx.apply({ rows: [change] });
   }
   let returned = false;
   for (const messageId of intent.messageIds) {
@@ -158,10 +166,12 @@ export type WakeRequest = {
   credentialRefs: readonly string[];
   credentialBusinessId?: string;
   roleInput?: RoleInput;
+  resume?: { vendorSessionId: string; generation: number };
   launchProfile?: import('./account-config.js').LaunchProfile;
   occurrence?: {
     id: string;
     nowMs: number;
+    generation?: string;
     boundary: SafeBoundary;
     commandVersions: Readonly<Record<string, number>>;
   };
@@ -344,7 +354,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
     conversationId: trigger.conversationId, occurrence: trigger.occurrence } : {
     causeId: mailWake!.first.messageId, commandId: mailWake!.first.commandId, conversationId: mailWake!.first.conversationId,
   };
-  const intent: MailIntent = { round, tree, execution, workspace, scope, ...(roleInput && { roleInput }), ...(request.launchProfile && { launchProfile: request.launchProfile }), ...origin,
+  const intent: MailIntent = { round, tree, ...(request.resume && { resume: request.resume }), execution, workspace, scope, ...(roleInput && { roleInput }), ...(request.launchProfile && { launchProfile: request.launchProfile }), ...origin,
     credentials: [...versions], intentId: estimate.intentId, messageIds: mail.map(message => message.messageId) };
   put(tx, intentRef(round.attemptId), intent);
   const kind = trigger ? 'execution.openOccurrence' : 'execution.openRound';

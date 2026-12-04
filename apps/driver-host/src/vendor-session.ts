@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import type { EngineEndpointRegistration } from '@rawdesk/contracts/base';
-import type { DriverHandshake, DriverHandshakeACK, FrameHeader, HostSession, OpenRound, ResolvedWorkspace } from '@rawdesk/contracts/driver';
+import type { DriverHandshake, DriverHandshakeACK, FrameHeader, HostSession, ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import { executionDigest, type ExecutionFrame, type LiveExecution, type OpenRound as HarnessOpen, type RegisteredAccount,
   type SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
@@ -19,7 +19,8 @@ import { HostedSessions, type SessionAuthority } from './sessions.js';
 import { vendorAdapter } from './vendor-adapter.js';
 
 export interface VendorBoot {
-  open: OpenRound<'wire'>; challenge: TreeChallenge; registration: EngineEndpointRegistration; checkpoint: string; cwd: string;
+  resume?: { vendorSessionId: string; generation: number };
+  open: HarnessOpen; challenge: TreeChallenge; registration: EngineEndpointRegistration; checkpoint: string; cwd: string;
   workspaceIdentity: ResolvedWorkspace; sockets: string;
   config: { account: RegisteredAccount; executable: string; configDir: string; driverVersion: string; model: string;
     settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean };
@@ -30,7 +31,7 @@ type Reply = { handshake?: DriverHandshakeACK; open?: HarnessOpen; issued?: Awai
 export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, call: Call, lost: (error: unknown) => void) {
   let boot = initial;
   const { tree } = initial.open;
-  const store = await CheckpointFile.load(initial.checkpoint, tree, 1);
+  const store = await CheckpointFile.load(initial.checkpoint, tree, initial.resume?.generation ?? 1, initial.resume?.vendorSessionId);
   const config = initial.config;
   const driver = config.account.registration.driverId;
   if (driver !== 'codex' && driver !== 'agy') throw Error('Unregistered vendor protocol');
@@ -124,7 +125,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     await once(reader, 'connect');
     const lines = createInterface({ input: reader });
     adapter = vendorAdapter(driver as 'codex' | 'agy', {
-      session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt: config.systemPrompt,
+      ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt: config.systemPrompt,
       ...(!config.officialDefaultModel && { model: config.model }), milestone: step => call('resource', { milestone: step }),
       write(message) {
         const bytes = Buffer.from(JSON.stringify(message) + '\n');
@@ -176,9 +177,10 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       sampling = undefined;
       current();
       const observed = runtime!;
-      const target = { round: frame.permit.binding.round, vendorSessionId: observed.sessionId, vendorConnectionGeneration: 1 };
+      const target = { round: frame.permit.binding.round, vendorSessionId: observed.sessionId, vendorConnectionGeneration: initial.resume?.generation ?? 1 };
       return { record(next, live) {
         next.vendorSessionId = observed.sessionId;
+        if (observed.resumable) next.resumableSession = observed.sessionId;
         live.target = target;
         next.protocolRound = live;
         endpoint.observe(next, { kind: 'driver.roundOpenedV2', header: proxyHeader(frame.header.requestId),

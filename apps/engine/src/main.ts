@@ -29,7 +29,7 @@ import { deliveryStore } from './execution/broker.js';
 import { interruptHandler } from './execution/intervene.js';
 import { companyMutations, companySkillCommands } from './execution/company-commands.js';
 import { publicGroups } from './runtime/operation-groups.js';
-import { wake } from './execution/open-round.js';
+import { forgetWaitTree, wake } from './execution/open-round.js';
 import type { IdleRound } from './execution/prepare-round.js';
 import { roundWriterActions } from './execution/reconnect-actions.js';
 import { assignmentSettings, budgetCommands } from './execution/round-config.js';
@@ -117,7 +117,8 @@ function companyWriter(options: Start, company: CompanyAddress) {
     ...companyMutations(db, root, mail, caller => !!control.forCaller(caller)) }));
   mutations.set('occupancy.interrupt', interruptHandler);
   const liveControls = new Map<string, LiveControl>();
-  const { schedule, recover } = mailSchedule({ db, state, liveControls, wake: (role, unsent) => wake(wakeDeps, role, unsent) });
+  const { schedule, recover, close } = mailSchedule({ options, company, db, state, commit, committed, liveControls,
+    forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
   const decisionsChanged = notifyDecisions(options, company, liveControls);
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
   const work = workCommands({
@@ -152,7 +153,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   commands.set('session.command', (command, caller) => callCli(cliTools, sessions, String(command.params.secret), caller.source,
     options.instance, command.params.command as WireCommandEnvelope));
 
-  serveWriterCommands(commands, control.forCaller, { state, sockets, pending: work.pending, collection, committed, db });
+  serveWriterCommands(commands, control.forCaller, { state, sockets, close, pending: work.pending, collection, committed, db });
   if (!previous && !candidate && !options.initial?.some(c => c.companyId === company.companyId)) setImmediate(recover);
 }
 

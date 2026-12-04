@@ -12,7 +12,7 @@ import {
 } from '@rawdesk/artifact-store/raw-segments';
 import { issueSessionToken, registerSessionToken, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
-import type { OpenRound } from '@rawdesk/contracts/driver';
+import type { OpenRound } from '@rawdesk/contracts/harness';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { MCPRequest, StreamACK, StreamPosition, TreeChallenge } from '@rawdesk/contracts/tree';
 import { socketDirectory } from '@rawdesk/device-transport/local';
@@ -26,7 +26,11 @@ import { InvalidDriverReport } from './ingest.js';
 import { type IdleRound, prepareRound } from './prepare-round.js';
 import type { LiveControl, roundControls } from './round-control.js';
 import { requireRoundHandshake, type RoundMessageContext, type RoundMessageHandler } from './round-messages.js';
-import { attemptRef, put, type prepareMailWake, type MailIntent } from './wake.js';
+import { attemptRef, put, type prepareMailWake, type MailIntent, type WakeRequest } from './wake.js';
+
+export function forgetWaitTree(idle: Map<string, IdleRound>, roleId: string, launchId: string) {
+  if (idle.get(roleId)?.tree.launchId === launchId) idle.delete(roleId);
+}
 
 export async function wake(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; commit: Commit; state: WriterState;
@@ -34,16 +38,12 @@ export async function wake(deps: {
   tools: ReturnType<typeof createSessionTools>; sessions: ReturnType<typeof createSessionIdentity>;
   committed: BroadcastChannel; controlForRound: ReturnType<typeof roundControls>; schedule(): void;
   prepareWake: typeof prepareMailWake; messages: ReadonlyMap<string, RoundMessageHandler>;
-}, role: RoleAddress, unsent?: MailIntent) {
+}, role: RoleAddress, unsent?: MailIntent, occurrence?: Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>) {
   const { options, company, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule } = deps;
   const root = options.endpoint.instanceRoot;
-  const prepared = prepareRound(deps, role, unsent);
+  const prepared = prepareRound(deps, role, unsent, occurrence);
   if (!prepared) return;
   const { intent, request, credentials, configuration, reuse, systemPrompt, config, budget } = prepared;
-  if (prepared.previous && !isDeepStrictEqual(prepared.previous.tree, intent.tree)) {
-    await holder(options, 'releaseTree', { role, occupancyGeneration: prepared.previous.occupancyGeneration, tree: prepared.previous.tree });
-  }
-  idle.delete(role.roleId);
   const link = {
     local: options.instance, peer: options.instance, engineLaunchId: options.launch,
     connectionGeneration: (reuse?.generation ?? 0) + 1
@@ -51,12 +51,17 @@ export async function wake(deps: {
   const id = intent.round.attemptId;
   const tokenBinding = { role, execution: intent.execution, ...prepared.scope,
     occupancyGeneration: intent.round.occupancyGeneration, sessionId: intent.round.sessionId, tree: intent.tree };
-  const cliSecret = reuse?.cliSecret ?? commit('session.issue', tx => {
-    const issued = issueSessionToken(tokenBinding);
-    tx.apply(issued.changes);
-    return issued.secret;
-  });
-  const open = async (frame: OpenRound<'wire'>, challenge: TreeChallenge) => {
+  const open = async (frame: OpenRound, challenge: TreeChallenge) => {
+    // Only the attempt that committed takeOpen can retire the prior tree or issue the new token.
+    if (prepared.previous && !isDeepStrictEqual(prepared.previous.tree, intent.tree)) {
+      await holder(options, 'releaseTree', { role, occupancyGeneration: prepared.previous.occupancyGeneration, tree: prepared.previous.tree });
+    }
+    idle.delete(role.roleId);
+    const cliSecret = reuse?.cliSecret ?? commit('session.issue', tx => {
+      const issued = issueSessionToken(tokenBinding);
+      tx.apply(issued.changes);
+      return issued.secret;
+    });
     const socket = createConnection(join(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock'));
     sockets.add(socket);
     const treeSockets = join(socketDirectory(options.endpoint), intent.tree.launchId);
@@ -212,6 +217,7 @@ export async function wake(deps: {
         }
       },
       sealArchive() { stopWatching(); return queueArchive(true); },
+      schedule: () => setImmediate(schedule),
       finishRound() {
         idle.set(role.roleId, { tree: intent.tree, generation: link.connectionGeneration, proxyHeader, configuration,
           through, cliSecret, occupancyGeneration: intent.round.occupancyGeneration });
@@ -222,7 +228,8 @@ export async function wake(deps: {
       const lines = createInterface({ input: socket });
       socket.once('close', () => lines.close());
       socket.write(JSON.stringify({
-        token: process.env.RAWDESK_EXECUTION_LINK, open: frame, challenge, enginePid: process.pid, credentialNames: credentials,
+        token: process.env.RAWDESK_EXECUTION_LINK, ...(intent.resume && { resume: intent.resume }),
+        ...(occurrence?.generation && { wakeGeneration: occurrence.generation }), open: frame, challenge, enginePid: process.pid, credentialNames: credentials,
         config: {
           executable: config.executable, configDir: config.configDir, accountRef: config.accountRef,
           accountConfigVersion: config.accountConfigVersion, model: config.model, settingsVersion: frame.permit.binding.settingsVersion,
@@ -269,7 +276,7 @@ export async function wake(deps: {
   };
   await dispatchWake(request, link, {
     prepare: async () => intent, takeOpen: async (attempt, connection, challenge) =>
-      commit('execution.dispatch', tx => takeOpen(tx, attempt, connection, challenge, options.buildId)), open,
+      commit('execution.dispatch', tx => takeOpen(tx, attempt, connection, challenge, options.buildId, occurrence?.commandVersions ?? {})), open,
     unconfirmed: async attempt => { if (!state.closing && !state.relinquished) commit('execution.unconfirmed', tx => markUnconfirmed(tx, attempt)); }
   });
 }

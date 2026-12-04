@@ -1,0 +1,155 @@
+import { execFile } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { promisify } from 'node:util';
+import type { CompanyAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { WakeStatus } from '@rawdesk/contracts/collaboration';
+import type { Host } from '../../../src/host-session.js';
+import { expect, vi } from 'vitest';
+
+export async function proveWakeups(f: {
+  company: CompanyAddress; scope: object; workspace: WorkspaceRef; root: string; home: string;
+  hosts: Map<string, Host>; db: DatabaseSync; accountRef: string;
+  cmd(method: string, target: CompanyAddress, params: object, version?: number): Promise<any>;
+  authorise(method: string, target: string, params: Record<string, unknown>, version: number): Promise<void>;
+  restart(): Promise<void>;
+}) {
+  const { company, scope, workspace, root, db } = f;
+  const role = (roleId: string) => ({ ...company, roleId });
+  const pm = role('pm'), lead = role('leader');
+  for (const target of [pm, lead]) await f.cmd('occupancy.bindAccount', target,
+    { scope, occupancyGeneration: 0, selection: { accountRef: f.accountRef, driverId: 'codex', model: 'fixture-model' } }, 0);
+  const cli = async (command: string, target: typeof pm, params: object, token?: string) => {
+    const { stdout } = await promisify(execFile)(process.execPath, [resolve('apps/cli/target/src/main.js'), 'wakeups', command,
+      '--instance', company.instanceId, '--target', JSON.stringify(target), '--params', JSON.stringify(params)],
+      { env: { PATH: process.env.PATH, HOME: f.home, RAWDESK_INSTANCE_ROOT: root,
+        ...(token && { RAWDESK_SESSION_TOKEN: token, RAWDESK_ROLE: JSON.stringify(target) }) } });
+    return JSON.parse(stdout);
+  };
+  const status = (target: typeof pm, params: object): Promise<WakeStatus> => cli('status', target, params);
+  function lines(file: string): any[] {
+    const path = join(root, file);
+    return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+  }
+  const inputs = () => lines('vendor-inputs').flatMap(row => row.body.inputs.map((input: object) => ({ ...input, pid: row.pid, thread: row.thread })));
+  const row = (domain: string, id: string) => JSON.parse(String(db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?')
+    .get(domain, id)?.value_json ?? 'null'));
+  const until = (check: () => unknown) => vi.waitFor(check, { interval: 50, timeout: 8000 });
+  const budget = (limit: number, version: number) => f.authorise('budget.setLimit', 'budget.limit:business:business',
+    { limit: { scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, limit } }, version);
+  await budget(0, 0);
+
+  // The command emits a complete JSON page before the first engine dies, but does not exit.
+  // The holder therefore cannot confirm it to the writer. After restart it sees the original cursor.
+  const source = { sourceId: 'files', scope, workspace, executable: process.execPath, credentialRefs: [], argv: ['-e', `
+    const fs = require('node:fs');
+    const cursor = JSON.parse(fs.readFileSync(0, 'utf8'));
+    fs.appendFileSync('poll-cursors', JSON.stringify(cursor) + '\\n');
+    const first = !fs.existsSync('page-ready');
+    process.stdout.write(JSON.stringify({ events: [{ eventId:'same', occurredAt:1, payload:{ file:'brief' } }], nextCursor:'p1' }));
+    if (first) { fs.writeFileSync('page-ready',''); setInterval(() => {}, 1000); }`] };
+  expect(await cli('subscribe-source', pm, source)).toMatchObject({ result: { cursor: null } });
+  await until(() => expect(existsSync(join(root, 'page-ready'))).toBe(true));
+  expect((await status(pm, { sourceId: 'files' })).occurrences).toHaveLength(0);
+  await f.restart();
+  await until(async () => expect((await status(pm, { sourceId: 'files' })).sources[0]?.cursor).toBe('p1'));
+  const [pending] = (await status(pm, { sourceId: 'files' })).occurrences;
+  expect(pending).toMatchObject({ status: 'pending', eventId: 'same' });
+  expect(pending?.round).toBeUndefined();
+  expect(inputs()).toHaveLength(0);
+  expect(lines('poll-cursors').slice(0, 2)).toEqual([null, null]);
+  // A public subscription edit is immediately polled at the retained cursor.
+  await f.cmd('wakeups.update', pm, { kind: 'source', active: true, source: { ...source, argv: [...source.argv, 'second-page'] } }, 2);
+  await until(() => expect(lines('poll-cursors')).toContain('p1'));
+  await budget(1000, 1);
+  await until(() => expect(inputs().filter(i => i.occurrenceId === pending!.occurrenceId)).toHaveLength(1));
+  const [sent] = (await status(pm, { sourceId: 'files' })).occurrences;
+  expect(sent).toMatchObject({ status: 'dispatched', occurrenceId: pending!.occurrenceId, receipt: pending!.receipt });
+  expect(row('budget.reservation', row('execution.mailIntent', sent!.round!.attemptId).intentId).permit.binding.round).toEqual(sent!.round);
+  await until(() => expect(row('occupancy.attempt', sent!.round!.attemptId)?.terminalSourceId).toBeTruthy());
+
+  const rule = { ruleId: 'fall', scope, prompt: 'read the brief', timeZone: 'America/Los_Angeles',
+    localTime: '2026-11-01T01:30:00', overlap: 'both', gap: 'skip', missed: 'catchUp' };
+  const clock = (iso: string) => writeFileSync(join(root, 'clock-offset'), String(Date.parse(iso) - Date.now()));
+  clock('2026-11-01T08:29:00Z');
+  await cli('schedule', pm, rule);
+  expect((await status(pm, { ruleId: 'fall' })).occurrences).toHaveLength(0);
+  const tick = (loopId: string) => cli('set-loop', pm, { scope, loopId, prompt: 'clock observation', active: false });
+  clock('2026-11-01T08:30:01Z');
+  await tick('first-offset');
+  await until(async () => expect((await status(pm, { ruleId: 'fall' })).occurrences.map(i => i.scheduledAt))
+    .toEqual(['2026-11-01T01:30:00-07:00']));
+  clock('2026-11-01T09:30:01Z');
+  await tick('second-offset');
+  await until(async () => {
+    const items = (await status(pm, { ruleId: 'fall' })).occurrences;
+    expect(items.map(i => i.scheduledAt).sort()).toEqual(['2026-11-01T01:30:00-07:00','2026-11-01T01:30:00-08:00']);
+    expect(new Set(items.map(i => i.occurrenceId)).size).toBe(2);
+    for (const item of items) expect(inputs().filter(i => i.occurrenceId === item.occurrenceId && i.prompt === rule.prompt)).toHaveLength(1);
+  });
+
+  writeFileSync(join(root, 'clock-offset'), '0');
+  await f.cmd('conversation.open', company, { conversationId: 'replies', members: [
+    { ...company, kind: 'owner', subjectId: 'owner' }, { ...company, kind: 'role', subjectId: lead.roleId },
+  ] });
+  const mail = (messageId: string, causeId: string) => f.cmd('conversation.send', company, {
+    kind: 'post', messageId, conversationId: 'replies', body: 'collect', causeKind: 'message', causeId,
+    ...(messageId === 'first' && { mentions: [lead] }),
+  });
+  await mail('first', 'source-a');
+  await until(() => expect(inputs().some(i => i.messageId === 'first')).toBe(true));
+  const host = [...f.hosts.values()].find(h => h.seat.role.roleId === 'leader')!;
+  const token = host.environment.RAWDESK_SESSION_TOKEN!;
+  expect(token).toBeTruthy();
+  const original = host.open.permit.binding.round;
+  const deadline = Date.now() + 120_000;
+  const wait = await cli('wait', lead, { scope, waitId: 'collect', conversationId: 'replies', condition: { kind: 'anyOf', conditions: [
+    { kind: 'quorum', count: 2, sources: ['source-a','source-b'], dedupeKey: 'sourceId' },
+    { kind: 'deadline', atMs: deadline },
+  ] } }, token);
+  expect(wait.result).toMatchObject({ waitId: 'collect', round: original, seenSources: ['source-a'], missingSources: ['source-b'] });
+  await mail('duplicate', 'source-a');
+  await until(() => expect(row('occupancy.attempt', original.attemptId).terminalSourceId).toBeTruthy());
+  await until(() => expect(row('wakeups.finishRound', original.attemptId).disposition).toBe('released'));
+  const pid = inputs().find(i => i.messageId === 'first').pid;
+  expect(() => process.kill(pid, 0)).toThrow();
+  await expect(cli('status', lead, { waitId: 'collect' }, token)).rejects.toThrow();
+  expect((await status(lead, { waitId: 'collect' })).occurrences).toHaveLength(0);
+  // Both reply and elapsed fallback are visible on the same company recheck.
+  clock(new Date(deadline).toISOString());
+  await mail('second', 'source-b');
+  await until(async () => {
+    const read = await status(lead, { waitId: 'collect' });
+    expect(read.occurrences).toHaveLength(1);
+    expect(read.occurrences[0]).toMatchObject({ status: 'dispatched', reason: 'Waiting condition satisfied' });
+    expect(read.waits[0]?.seenSources).toEqual(['source-a','source-b']);
+    const prior = inputs().find(i => i.messageId === 'first');
+    const next = inputs().filter(i => i.occurrenceId === read.occurrences[0]!.occurrenceId);
+    expect(next).toHaveLength(1);
+    expect(next[0].thread).toBe(prior.thread);
+    expect(next[0].pid).not.toBe(prior.pid);
+    expect(new Set(inputs().filter(i => i.messageId === 'duplicate' || i.messageId === 'second').map(i => i.pid))).toEqual(new Set([next[0].pid]));
+  });
+
+  const pmHost = [...f.hosts.values()].find(h => h.seat.role.roleId === 'pm')!;
+  await cli('set-loop', pm, { scope, loopId: 'follow', prompt: 'one loop', active: true }, pmHost.environment.RAWDESK_SESSION_TOKEN);
+  await f.cmd('conversation.send', company, { ...scope, workspace, recipients: [pm], mentions: [pm],
+    messageId: 'start-loop', conversationId: 'routine', body: 'start routine' });
+  await until(() => expect(inputs().some(i => i.messageId === 'start-loop')).toBe(true));
+  const delivery = row('execution.mailInput', JSON.stringify(['start-loop', pm.roleId]));
+  const loopParent = row('occupancy.attempt', delivery.attemptId).binding.round;
+  let loopAttempt: string;
+  await until(async () => {
+    const results = (await status(pm, { loopId: 'follow' })).occurrences;
+    const first = results.find(i => i.terminalAttemptId === loopParent.attemptId)!;
+    expect(first.reason).toContain(row('occupancy.attempt', loopParent.attemptId).terminalSourceId);
+    expect(inputs().filter(i => i.occurrenceId === first.occurrenceId)).toHaveLength(1);
+    loopAttempt = first.round!.attemptId;
+    const start = db.prepare("SELECT commit_sequence FROM current_rows WHERE domain='execution.send' AND id=?").get(first.round!.attemptId)!;
+    expect(Number(start.commit_sequence)).toBeGreaterThan(first.receipt.commitSequence);
+  });
+  await f.cmd('wakeups.remove', pm, { loopId: 'follow' }, 1);
+  writeFileSync(join(root, 'finish-loop'), '');
+  await until(() => expect(row('occupancy.attempt', loopAttempt).terminalSourceId).toBeTruthy());
+}

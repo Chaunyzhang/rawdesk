@@ -18,12 +18,9 @@ import { interventionMailHandler } from './intervene.js';
 import { reconcileAction } from './provider-requests.js';
 import { triggerHandlers } from './triggers.js';
 
-export function companyMutations(db: DatabaseSync, root: string, mail: ReturnType<typeof mailHandlers>,
-  trustedOwner: (caller: AuthenticatedCaller) => boolean) {
-  const groups = groupHandlers({ trustedOwner, readBlindReply: (...args) => readBlindReply(db, ...args) });
-  const ordinary = interventionMailHandler(mail('conversation.send'));
-  const post = interventionMailHandler(groups['conversation.send']);
-  const wait: WaitServices = {
+export function waitServices(db: DatabaseSync, now = Date.now): WaitServices {
+  return {
+    now,
     readMailbox: (...args) => readGroupMailbox(db, ...args),
     canReadMailSource: (...args) => canReadEvidence(db, ...args),
     *readRows(domain) {
@@ -32,10 +29,17 @@ export function companyMutations(db: DatabaseSync, root: string, mail: ReturnTyp
       }
     },
   };
+}
+
+export function companyMutations(db: DatabaseSync, root: string, mail: ReturnType<typeof mailHandlers>,
+  trustedOwner: (caller: AuthenticatedCaller) => boolean) {
+  const groups = groupHandlers({ trustedOwner, readBlindReply: (...args) => readBlindReply(db, ...args) });
+  const ordinary = interventionMailHandler(mail('conversation.send'));
+  const post = interventionMailHandler(groups['conversation.send']);
   return {
     ...accountHandlers({ legacySelection: (tx, role, scope) => legacyAccountSelection(tx, role, scope, readLegacyExecutionConfig(root)) }),
     ...groups, ...inboxHandlers({ trustedOwner, canReadSource: (_tx, ...args) => canReadEvidence(db, ...args) }),
-    ...triggerHandlers(Date.now), ...waitHandlers(wait), 'actions.reconcile': reconcileAction(db),
+    ...triggerHandlers(Date.now), ...waitHandlers(waitServices(db)), 'actions.reconcile': reconcileAction(db),
     'organization.create': mail('organization.create'), 'organization.archive': mail('organization.archive'),
     'organization.update': mail('organization.update'), 'organization.reviseSettings': mail('organization.reviseSettings'),
     'conversation.send': { ...ordinary, decide(...args: Parameters<typeof ordinary.decide>) {

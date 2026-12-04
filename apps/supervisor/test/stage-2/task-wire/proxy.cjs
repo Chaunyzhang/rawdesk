@@ -24,7 +24,7 @@ process.on('exit', () => child.kill());
     server.listen(join(b.sockets, name + '.sock'));
   }
   const frames = [];
-  let reader, round = b.round;
+  let reader, round = b.round, through = 0;
   socket('output', (s, lines) => lines.once('line', () => { reader = s; for (const frame of frames) s.write(frame); }));
   for (const stream of ['stdout','stderr']) createInterface({ input: child[stream] }).on('line', line => {
     const sequence = frames.length + 1;
@@ -34,13 +34,14 @@ process.on('exit', () => child.kill());
   });
   socket('input-ack', (_s, lines) => lines.on('line', line => {
     const input = JSON.parse(line);
+    if (input.kind === 'tree.ack') through = input.position.contiguousThrough;
     if (input.kind === 'tree.stdin') child.stdin.write(Buffer.from(input.bytesBase64, 'base64'));
   }));
   socket('control', (s, lines) => lines.once('line', line => {
     const { header, challenge } = JSON.parse(line);
     s.end(JSON.stringify({ kind: 'tree.identity', tree: b.tree, activeRound: round, ...kernel, executableDigest,
       challenge, header: { ...header, sender: header.receiver, receiver: header.sender }, bootId: 'fixture-boot',
-      fileDescriptorLimit: 128, unconfirmedBytes: 0, positions: [] }) + '\n');
+      fileDescriptorLimit: 128, unconfirmedBytes: 0, positions: [{ stream: 'rawOutput', consumer: 'driverHost', contiguousThrough: through, gaps: [] }] }) + '\n');
   }));
   socket('m-engine', s => s.write('http://127.0.0.1:12345/fixture-' + b.tree.launchId + '\n'));
   socket('m-archive', () => {});

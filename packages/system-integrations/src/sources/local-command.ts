@@ -5,10 +5,10 @@ import { getValidator } from '@rawdesk/contracts/collaboration/validate';
 const validPage = getValidator('#/definitions/SourcePage');
 
 export async function readLocalSource(
-  source: Pick<SourceDefinition, 'executable' | 'argv'>, cursor: unknown, cwd: string, env: NodeJS.ProcessEnv,
+  source: Pick<SourceDefinition, 'executable' | 'argv'>, cursor: unknown, cwd: string, env: NodeJS.ProcessEnv, signal?: AbortSignal,
 ): Promise<SourcePage> {
   const input = JSON.stringify(cursor) + '\n';
-  const child = spawn(source.executable, source.argv, { cwd, env, stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn(source.executable, source.argv, { cwd, env, signal, stdio: ['pipe', 'pipe', 'ignore'] });
   const exit = new Promise<void>((resolve, reject) => {
     child.once('error', () => reject(new Error('Source command could not start')));
     child.once('close', code => code === 0 ? resolve() : reject(new Error('Source command exited unsuccessfully')));

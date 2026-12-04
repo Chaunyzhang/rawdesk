@@ -25,7 +25,7 @@ import type { EngineAssembly } from '../server.js';
 import { markUnconfirmed } from './dispatch.js';
 import { batchRef, ingestReport, InvalidDriverReport, sameVendorRound, type MailBatch } from './ingest.js';
 import { currentProviderSession, currentRoundLink, issuedPermission } from './provider-requests.js';
-import { attemptRef, deliveryRef, dispatchWorkspace, matchesMailGroup, mailScope, inputRef, intentRef, put, requeueUnsentMail, type MailIntent } from './wake.js';
+import { attemptRef, deliveryRef, dispatchWorkspace, matchesMailGroup, mailScope, inputRef, intentRef, put, requeueUnsentMail, returnUnsentOccurrence, type MailIntent } from './wake.js';
 
 const vendorRef = (id: string) => ({ domain: 'execution.vendorRound', id });
 const readyRef = (id: string) => ({ domain: 'execution.cancelReady', id });
@@ -97,8 +97,10 @@ export const intervention: InterventionPort = { correct, recordDelivery, recordI
     events.push(...delivery.events);
   }
   const wake = mailWakeupRef(round.role);
-  const marker = tx.readRow(wake)!;
-  if (marker.value.status !== 'pending') rows.push(rowChange(wake.domain, wake.id, marker.version, { ...marker.value, status: 'pending' }));
+  const occurrence = returnUnsentOccurrence(tx, intent);
+  if (occurrence) rows.push(occurrence);
+  const marker = tx.readRow(wake);
+  if (intent.messageIds.length && marker?.value.status === 'inRound') rows.push(rowChange(wake.domain, wake.id, marker.version, { ...marker.value, status: 'pending' }));
   return { ...decision, changes: { rows, events } };
 } };
 

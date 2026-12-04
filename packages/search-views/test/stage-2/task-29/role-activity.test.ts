@@ -645,6 +645,14 @@ it('applies blind source visibility to child resources and previous-round blocke
         tree, terminalSourceId: 'first-ended' }, 2),
     ] });
   });
+  f.commit('provider-request-for-private-child', tx => tx.apply({ rows: [
+    change('execution.providerRequest', JSON.stringify([first.attemptId, 'child-callback']), { attemptId: first.attemptId,
+      child: { taskId: 'sealed-start', taskGeneration: 1 }, closed: { outcome: 'acknowledged', sourceRef: 'answered' } }),
+  ] }));
+  const requests = (who: typeof outsider) => readRoleActivity(f.reader, who, { scope: { company, roleId: worker.roleId },
+    snapshotId: 'child-request', connectionGeneration: 1 }).roles[0]?.providerRequests?.map(request => request.vendorRequestId);
+  expect(requests(outsider)).not.toContain('child-callback');
+  expect(requests(viewer)).toContain('child-callback');
   f.start(second, 2, 'numbered', remote);
   f.commit('second-round-reuses-raw-ref', tx => {
     childReport(tx, second, 'ordinary-child', 'reused-raw-output', 'output', false);

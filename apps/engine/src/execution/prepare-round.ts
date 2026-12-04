@@ -11,9 +11,10 @@ import { grantRef } from '@rawdesk/privacy/grant';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, missingAccountNotice, resolveAccountConfig, type LaunchProfile } from './account-config.js';
+import { safeWakeBoundary } from './wait-boundary.js';
 import { prepareRoleSession, settingsFor } from './role-input.js';
 import { executionConfig, budgetFor } from './round-config.js';
-import { attemptRef, nextMailSelection, type prepareMailWake, type MailIntent, type WakeRequest } from './wake.js';
+import { attemptRef, occurrenceSelection, nextMailSelection, type prepareMailWake, type MailIntent, type WakeRequest } from './wake.js';
 
 export interface IdleRound {
   tree: OpenRound['tree']; generation: number; proxyHeader: OpenRound['header'];
@@ -27,14 +28,18 @@ const accountSnapshot = (binding: Pick<LaunchConfig, 'accountRef' | 'accountConf
 export function prepareRound(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; commit: Commit;
   idle: Map<string, IdleRound>; prepareWake: typeof prepareMailWake;
-}, role: RoleAddress, unsent?: MailIntent) {
+}, role: RoleAddress, unsent?: MailIntent, occurrence?: Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>) {
   const { options, db, commit, idle, prepareWake } = deps;
   const local = executionConfig(options.endpoint.instanceRoot);
   return commit('execution.prepare', tx => {
     if (dispatchStatus(tx, role).paused) return;
+    const currentId = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.attemptId;
+    const wait = typeof currentId === 'string' && tx.readRow({ domain: 'wakeups.finishRound', id: currentId });
+    if (wait && !wait.value.disposition) return;
+    const trigger = occurrence && { ...occurrence, boundary: (round: RoundAttempt['binding']['round']) => safeWakeBoundary(db, tx, round) };
     const prior = unsent && tx.readRow(attemptRef(unsent.round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
     const selected = unsent ? { scope: unsent.scope ?? workScope(tx, prior?.binding ?? {}, role), workspace: unsent.workspace }
-      : nextMailSelection(db, tx, role);
+      : trigger ? occurrenceSelection(db, tx, role, trigger) : nextMailSelection(db, tx, role);
     if (!selected) return;
     const { scope, workspace } = selected;
     const snapshot = prior && tx.readRow(accountSnapshot(prior.binding))?.value.contents;
@@ -72,9 +77,19 @@ export function prepareRound(deps: {
       workspace, bound.model, config.executable, config.configDir, config.accountConfigVersion,
       config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
     const previous = idle.get(role.roleId);
-    const reuse = previous?.configuration === configuration ? previous : undefined;
+    const released = typeof currentId === 'string' ? tx.readRow({ domain: 'wakeups.finishRound', id: currentId })?.value : undefined;
+    const priorIntent = typeof currentId === 'string' ? tx.readRow({ domain: 'execution.mailIntent', id: currentId })?.value as MailIntent | undefined : undefined;
+    const sameSession = priorIntent?.round.sessionId === round.sessionId;
+    const resume = unsent?.resume ?? (sameSession && released?.disposition === 'released' ? released.resume as MailIntent['resume'] :
+      sameSession && typeof currentId === 'string' && tx.readRow(attemptRef(currentId))?.value.state === 'released' ? priorIntent?.resume : undefined);
+    const reuse = !resume && previous?.configuration === configuration ? previous : undefined;
+    if (trigger && reuse) {
+      const peer = tx.readRow({ domain: 'execution.hostCommands', id: reuse.tree.launchId })?.value;
+      const versions = peer?.commandVersions as Record<string, number> | undefined;
+      if (!isDeepStrictEqual(peer?.tree, reuse.tree) || (versions?.['driver.openRoundV2'] ?? 0) < 1) return;
+    }
     const request: WakeRequest = {
-      round, tree: unsent?.tree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+      round, ...(resume && { resume }), ...(trigger && { occurrence: trigger }), tree: unsent?.tree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
       workspace, roleInput: input, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
         intentId: unsent?.intentId ?? randomUUID(), currency: config.currency,
         estimatedMicros: config.estimatedMicros, windows: config.windows, basis: {

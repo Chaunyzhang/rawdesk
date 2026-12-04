@@ -2,7 +2,7 @@ const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
 const { appendFileSync } = require('node:fs');
 const { join } = require('node:path');
-const thread = randomUUID();
+let thread = randomUUID();
 const codex = process.argv[2] === 'app-server';
 const send = frame => process.stdout.write(JSON.stringify(codex ? frame : { jsonrpc: '2.0', ...frame }) + '\n');
 const log = (name, value) => appendFileSync(join(process.cwd(), name), JSON.stringify(value) + '\n');
@@ -27,7 +27,8 @@ createInterface({ input: process.stdin }).on('line', line => {
   const response = result => send({ id, result });
   if (method === 'initialize') return response(codex ? { userAgent: 'fixture' } : { protocolVersion: 1, agentInfo: { version: 'fake-agy' },
     agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } } });
-  if (method === 'thread/start') return response({ thread: { id: thread, cliVersion: 'fake-codex' }, model: params.model, cwd: params.cwd });
+  if (method === 'thread/resume') thread = params.threadId;
+  if (method === 'thread/start' || method === 'thread/resume') return response({ thread: { id: thread, path: join(process.cwd(), thread), cliVersion: 'fake-codex' }, model: params.model, cwd: params.cwd });
   if (method === 'session/new') return response({ sessionId: thread, models: { currentModelId: 'fixture-model', availableModels: [{ modelId: 'fixture-model' }] } });
   if (method === 'turn/interrupt' || method === 'session/cancel') {
     if (codex) response({});
@@ -48,17 +49,20 @@ createInterface({ input: process.stdin }).on('line', line => {
       if (params.expectedTurnId !== turn.id || params.threadId !== thread) throw Error('Steer addressed another turn');
       log('steered', { turn: turn.id, text: params.input[0].text });
     };
-    if (body.inputs[0].body === 'callbacks') callbacks(turn.id, () => finish('completed'));
-    else if (body.self.roleId === 'leader') interrupt = p => {
+    if (body.inputs[0].prompt === 'one loop') {
+      const fs = require('node:fs');
+      const timer = setInterval(() => { if (fs.existsSync(join(process.cwd(), 'finish-loop'))) { clearInterval(timer); finish('completed'); } }, 10);
+    } else if (body.inputs[0].body === 'callbacks') callbacks(turn.id, () => finish('completed'));
+    else if (body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence') interrupt = p => {
       if (p.threadId !== thread || p.turnId !== turn.id) throw Error('Wrong original Codex turn');
-      finish('interrupted');
+      finish(body.inputs[0].body === 'collect' ? 'completed' : 'interrupted');
     };
     else finish('completed');
   } else {
     send({ method: 'session/update', params: { sessionId: thread, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'reviewed' } } } });
     if (body.inputs[0].body === 'provider error') send({ id, error: { code: 400, message: 'Invalid argument at fixture.field' } });
     else if (body.inputs[0].body === 'callbacks') callbacks(undefined, () => response({ stopReason: 'end_turn' }));
-    else if (body.self.roleId === 'leader') interrupt = p => {
+    else if (body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence') interrupt = p => {
       if (p.sessionId !== thread) throw Error('Wrong original ACP session');
       response({ stopReason: 'cancelled' });
     };

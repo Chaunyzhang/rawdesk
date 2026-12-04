@@ -13,6 +13,7 @@ import type { PreToolUseHooks } from './pre-tool.js';
 export const claudeDriverVersion = '0.3.316';
 
 export interface SessionConfig {
+  resumeSession?: boolean;
   executable: string;
   configDir: string;
   cwd: string;
@@ -132,7 +133,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
   let launch: ClaudeLaunchEvidence | undefined;
   const maxBudgetUsd = claudeMaxBudgetUsd(config.apiBudget);
   const sdk = query({ prompt: input, options: {
-    sessionId, cwd: config.cwd, pathToClaudeCodeExecutable: config.executable,
+    ...(config.resumeSession ? { resume: sessionId } : { sessionId }), cwd: config.cwd, pathToClaudeCodeExecutable: config.executable,
     ...(callbacks.hooks && { hooks: callbacks.hooks }),
     env,
     // The append belongs to this query. To change it, reopen at a round

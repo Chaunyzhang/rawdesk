@@ -17,7 +17,7 @@ import { localFailure } from '@rawdesk/device-transport/local';
 import { originalId } from '@rawdesk/memory/originals';
 import { interruptCommandRef } from '@rawdesk/occupancy/interrupt';
 import { readOriginalGraph, workRecordId, type GraphAccess } from '@rawdesk/search-views/original-links';
-import { readRoleActivity } from '@rawdesk/search-views/role-activity';
+import { activitySnapshot, readRoleActivity } from '@rawdesk/search-views/role-activity';
 import {
   startCompanyThread, companyThreadClient, serveCompanyThread, verifyCompany, watermark, type CompanyDatabase,
 } from '@rawdesk/sqlite-store/company-db';
@@ -160,12 +160,12 @@ export function serveFinalReader(options: CompanyDatabase) {
     if (query.kind === 'public' && (query.request.method === 'activity.query' || query.request.method === 'activity.subscribe')) {
       const { request, caller, trustedOwner, after } = query;
       try {
-        const { position, events } = readRoleActivity(db, conversationViewer(company, caller, trustedOwner), {
+        const snapshot = readRoleActivity(db, conversationViewer(company, caller, trustedOwner), {
           scope: { company, ...(typeof request.params.roleId === 'string' && { roleId: request.params.roleId }) },
           snapshotId: request.commandId, connectionGeneration: 1,
           ...(typeof request.params.cursor === 'string' && { cursor: request.params.cursor }), ...(after !== undefined && { afterSequence: after }),
         });
-        return { position, events };
+        return request.method === 'activity.query' ? activitySnapshot(snapshot) : { position: snapshot.position, events: snapshot.events };
       } catch (reason) { throw failure(reason, request.commandId); }
     }
     if (query.kind === 'graph') {

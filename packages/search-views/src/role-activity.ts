@@ -62,12 +62,16 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, readHan
     if (resource.kind === 'subagent' && resource.subagentId &&
       !reader.canReadSourceRef(resource.target.round.attemptId, resource.sourceRef)) hiddenChildren.add(resource.subagentId);
   }
+  const hiddenNative = children.filter(child => hiddenChildren.has(child.subagentId));
+  const visibleProvider = (request: NonNullable<typeof originalRequests>['provider'][number]) =>
+    !request.child || !hiddenNative.some(child => child.target.round.attemptId === round?.attemptId &&
+      child.child.taskId === request.child!.taskId && child.child.taskGeneration === request.child!.taskGeneration);
   const visibleResource = ({ subagentId, target, kind, sourceRef, requestId }: HandoffStatus['blockers'][number]) =>
     (!subagentId || !hiddenChildren.has(subagentId)) && reader.canReadSourceRef(target.round.attemptId, sourceRef) &&
     (kind !== 'approval' || reader.canReadRequest(target.round.attemptId, requestId));
   const blockerMap = new Map(live.map(({ resource }) => [blockerKey(resource), resource]));
   for (const request of originalRequests?.blocking ?? []) {
-    if (!request.target) continue;
+    if (!request.target || !visibleProvider(request)) continue;
     const unconfirmed = request.closed || request.answerReceipt?.state === 'possiblySent' ||
       attempt?.terminalSourceId || attempt?.state === 'needsReconciliation' || attempt?.state === 'terminated';
     const resource: HandoffStatus['blockers'][number] = { kind: 'approval', target: request.target,
@@ -102,7 +106,7 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, readHan
     resources: resources.filter(({ resource }) => visibleResource(resource)),
     children: children.filter(child => !hiddenChildren.has(child.subagentId)),
     blockingCalls: [...blockerMap.values()].filter(visibleResource),
-    ...(originalRequests && { openRequest: originalRequests.open, providerRequests: originalRequests.provider,
+    ...(originalRequests && { openRequest: originalRequests.open, providerRequests: originalRequests.provider.filter(visibleProvider),
       reconciliations: originalRequests.reconciliations }),
     ...(handoff && { handoffState: handoff.state, streamPositions: handoff.positions }),
     work: work.map(({ assignment, claim, state, actions, deliveries, todos, graph }) => ({
