@@ -1,7 +1,7 @@
 import { execFile, execFileSync, fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -79,11 +79,15 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
       model: 'fixture-model', currency: 'USD', estimatedMicros: 0, estimateSource: 'test', windows: [],
     } } }));
 
-    const clockOffset = join(root, 'clock-offset');
+    const clockFile = join(root, 'clock-ms');
     const clockModule = join(root, 'clock.cjs');
-    writeFileSync(clockModule, `const now = Date.now;
-      Date.now = () => now() + Number(require('node:fs').readFileSync(${JSON.stringify(clockOffset)}, 'utf8'));`);
-    const clock = (date: string) => writeFileSync(clockOffset, String(Date.parse(date) - Date.now()));
+    // The engine uses one simulated instant throughout a sweep, including wait evaluation.
+    writeFileSync(clockModule, `Date.now = () => Number(require('node:fs').readFileSync(${JSON.stringify(clockFile)}, 'utf8'));`);
+    const clock = (date: string) => {
+      const next = clockFile + '.next';
+      writeFileSync(next, String(Date.parse(date)));
+      renameSync(next, clockFile);
+    };
     clock('2026-11-01T08:20:00Z');
 
     const supervisor = { endpointFor: () => registration, children: new Map() };
