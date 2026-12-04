@@ -1,0 +1,158 @@
+import { randomUUID } from 'node:crypto';
+import { readExecutionScope, type ErrorCode, type ExecutionScope, type FailedReceipt, type RoleAddress } from '@rawdesk/contracts/base';
+import type { AccountBinding, HarnessSelection, Mode, RegisteredAccount } from '@rawdesk/contracts/harness';
+import { getValidator } from '@rawdesk/contracts/harness/validate';
+import type { SessionToken } from '@rawdesk/contracts/work';
+import { readAccountBinding, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
+import { currentRef, placementRef, type Occupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
+import { beginHandoff, placementReceipt, type FirstInput, type OutgoingSeat, type PlacementHandoff } from '@rawdesk/occupancy/handoff';
+import { canAppointRole } from '@rawdesk/organization/workers';
+import { accountHandlers, type AccountCommandPorts } from './account-commands.js';
+import { workScope } from './assignment-commands.js';
+import type { CommandHandler } from './execute.js';
+import { checkHarnessCaller, type HarnessRequest } from './harness-ports.js';
+import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
+import { checkSessionWrite, sameInstance } from './session-caller.js';
+
+type Method = 'occupancy.start' | 'occupancy.replace' | 'occupancy.reset' | 'occupancy.close';
+type Request = HarnessRequest<Method | 'occupancy.bindAccount'>;
+const validRequest = getValidator('#');
+const operations = { 'occupancy.start': 'start', 'occupancy.replace': 'replace', 'occupancy.reset': 'reset',
+  'occupancy.close': 'close', 'occupancy.bindAccount': 'bindAccount' } as const;
+
+export type PlacementTarget = {
+  handoffId: string; commandId: string; role: RoleAddress; scope: ExecutionScope; mode: Mode;
+  selection: HarnessSelection; account?: RegisteredAccount; deviceId?: string; sourceWatermark: number;
+};
+
+export interface OccupancyCommandPorts extends Omit<AccountCommandPorts, 'handoff'> {
+  // The target execution combination resolves its own model/configuration and first input.
+  prepare(tx: TransactionReader, target: PlacementTarget):
+    { settings: Omit<OccupantSettings, 'sessionId'>; input: FirstInput; changes?: DomainChanges } | FailedReceipt;
+  outgoing(tx: TransactionReader, current: Occupant, commandId: string, retiringWorker: boolean):
+    { trees: OutgoingSeat['trees']; changes: DomainChanges };
+  // The existing H-4 handler owns the Worker archive, worktree history and token revocation.
+  closeWorker: CommandHandler;
+}
+
+export function placementFailure(commandId: string, code: ErrorCode, location: string): FailedReceipt {
+  return { commandId, status: 'failed', error: { code, location, correlationId: commandId,
+    retry: code === 'WRITE_CONFLICT' || code === 'EFFECT_UNKNOWN' ? 'reconcileFirst' :
+      code === 'INVALID_ARGUMENT' ? 'correctInput' : 'none' } };
+}
+
+// Install on the company writer. A token registration from an already-issued
+// callback can arrive after revocation, but it cannot make the outgoing seat writable.
+export const checkPlacementWrite: typeof checkSessionWrite = (tx, command, caller) => {
+  checkSessionWrite(tx, command, caller);
+  if (!('session' in caller)) return;
+  const session = caller.session as SessionToken<'wire'>;
+  const placement = tx.readRow(placementRef(session.role))?.value;
+  if (!placement) return;
+  const seat = tx.readRow(currentRef(session.role))?.value;
+  if (placement.state !== 'active' || seat?.occupancyGeneration !== session.occupancyGeneration || seat.sessionId !== session.sessionId)
+    throw { error: placementFailure(command.commandId, 'ACCESS_DENIED', 'session').error };
+};
+
+function combine(...changes: DomainChanges[]): DomainChanges {
+  return { rows: changes.flatMap(c => c.rows ?? []), events: changes.flatMap(c => c.events ?? []),
+    outbox: changes.flatMap(c => c.outbox ?? []) };
+}
+
+function previousSelection(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope, services: OccupancyCommandPorts, current?: Occupant) {
+  const binding = readAccountBinding(tx, role, scope);
+  const selected = binding?.selection ?? services.legacySelection?.(tx, role, scope);
+  if (!current) return selected;
+  if (selected?.accountRef === current.accountRef) return binding ? selected : { ...selected, model: current.model };
+  const driverId = readRegisteredAccount(tx, current.accountRef)?.account.registration.driverId;
+  return { accountRef: current.accountRef, model: current.model, ...(driverId && { driverId }) };
+}
+
+export function occupancyHandlers(services: OccupancyCommandPorts) {
+  function decide(tx: TransactionReader, request: Request, caller: AuthenticatedCaller, accountIntent?: AccountBinding) {
+    const { target: role, commandId, method, params } = request;
+    const fail = (code: ErrorCode, location: string) => placementFailure(commandId, code, location);
+    const denied = checkHarnessCaller(request, caller);
+    if (denied) return fail(denied, 'target');
+    const legacyClose = method === 'occupancy.close' && !('kind' in request.params);
+    if (!legacyClose && !canAppointRole(tx, role)) return fail('NOT_FOUND', 'target.roleId');
+    const current = tx.readRow(currentRef(role))?.value;
+    const occupied = typeof current?.sessionId === 'string' ? current as Occupant : undefined;
+    if (tx.readRow(placementRef(role))?.value.state === 'pendingHandoff') return fail('WRITE_CONFLICT', 'params.occupancyGeneration');
+    if (method === 'occupancy.close' && !legacyClose && tx.readRow({ domain: 'organization.worker', id: role.roleId }))
+      return fail('INVALID_ARGUMENT', 'params.kind');
+    const legacy = legacyClose ? services.closeWorker.decide(tx, request, caller) : undefined;
+    if (legacy && 'error' in legacy) return legacy;
+    if ((occupied?.occupancyGeneration ?? 0) !== params.occupancyGeneration || (method === 'occupancy.start' ? occupied : !occupied))
+      return fail('WRITE_CONFLICT', 'params.occupancyGeneration');
+
+    const handoffId = randomUUID();
+    const sourceWatermark = tx.commitSequence - 1;
+    const record: PlacementHandoff = { handoffId, commandId, role, sourceWatermark,
+      generation: Number(current?.occupancyGeneration ?? 0), state: occupied ? 'pendingHandoff' : 'active',
+      operation: legacyClose ? 'retireWorker' : operations[method],
+      operator: { principal: caller.principal, subjectId: caller.subjectId, sourceGeneration: caller.sourceGeneration, source: caller.source } };
+    let input: FirstInput | undefined;
+    let settingsChanges: DomainChanges = {};
+    if (method !== 'occupancy.close') {
+      const oldScope = occupied ? readExecutionScope(role.companyId, occupied) : workScope(tx, {}, role);
+      const scope = accountIntent ? readExecutionScope(role.companyId, accountIntent.scope) : oldScope;
+      const previous = previousSelection(tx, role, oldScope, services, occupied);
+      const requested = accountIntent?.selection ?? ('selection' in params ? params.selection : undefined) ?? previous;
+      if (!requested) return fail('NOT_FOUND', 'params.selection.accountRef');
+      const registered = readRegisteredAccount(tx, requested.accountRef);
+      const existingBinding = readAccountBinding(tx, role, scope);
+      const legacyAccount = !existingBinding ? services.legacySelection?.(tx, role, scope) : undefined;
+      if (!registered && (existingBinding || (requested.accountRef !== legacyAccount?.accountRef && requested.accountRef !== occupied?.accountRef)))
+        return fail('NOT_FOUND', 'params.selection.accountRef');
+      if (registered?.suspectedIdentitySourceRef) return fail('EFFECT_UNKNOWN', 'account.identity');
+      const driverId = registered?.account.registration.driverId ??
+        (legacyAccount?.accountRef === requested.accountRef ? legacyAccount.driverId : previous?.driverId);
+      if (requested.driverId !== undefined && driverId !== requested.driverId) return fail('INVALID_ARGUMENT', 'params.selection.driverId');
+      const selection = accountIntent?.selection ?? selectAccount({ ...requested, ...(driverId && { driverId }) },
+        previous?.driverId === driverId || requested.accountRef === previous?.accountRef ? previous : undefined);
+      const mode = 'mode' in params && params.mode ? params.mode : 'clear';
+      const deviceId = 'deviceId' in params ? params.deviceId : undefined;
+      const prepared = services.prepare(tx, { role, commandId, handoffId, scope, selection, mode,
+        ...(deviceId && { deviceId }), ...(registered && { account: registered.account }), sourceWatermark });
+      if ('error' in prepared) return prepared;
+      const { settings } = prepared;
+      if (settings.accountRef !== selection.accountRef || (deviceId && settings.execution.deviceId !== deviceId) ||
+          (registered && !sameInstance(registered.account.registration.execution, settings.execution)) ||
+          (typeof selection.model === 'string' && settings.model !== selection.model))
+        return fail('INVALID_ARGUMENT', 'params.selection');
+      const binding = registered && (accountIntent ?? { role, scope, selection,
+        version: (existingBinding?.version ?? 0) + 1, occupancyGeneration: record.generation });
+      record.successor = { settings: { ...settings, sessionId: randomUUID() }, selection, ...(binding && { binding: { ...binding, selection } }) };
+      input = prepared.input;
+      settingsChanges = prepared.changes ?? {};
+    }
+    let retired: DomainChanges = {};
+    if (occupied) {
+      const { trees, changes } = services.outgoing(tx, occupied, commandId, legacyClose);
+      record.outgoing = { execution: occupied.execution, sessionId: occupied.sessionId,
+        ...(occupied.attemptId && { attemptId: occupied.attemptId }), trees };
+      retired = changes;
+    }
+    const changes = combine(settingsChanges, retired, legacy?.changes ?? {}, beginHandoff(tx, record, input));
+    return { status: legacy?.status ?? (occupied ? 'received' as const : 'applied' as const),
+      result: legacy?.result ?? placementReceipt(record), actionId: handoffId, changes };
+  }
+
+  function handler(method: Method): CommandHandler {
+    return { ...(method === 'occupancy.close' && { versionedRow(wire) {
+      // The permanent role revision and its observed occupancy generation are both public.
+      return { domain: wire.params?.kind === 'placement' ? 'organization.role' : 'organization.worker', id: String(wire.target.roleId) };
+    } } satisfies Pick<CommandHandler, 'versionedRow'>),
+    decide(tx, wire, caller) {
+      if (wire.method !== method || !validRequest(wire)) return placementFailure(wire.commandId, 'INVALID_ARGUMENT', 'params');
+      return decide(tx, wire as HarnessRequest<Method>, caller);
+    } };
+  }
+
+  return { ...accountHandlers({ ...services, handoff(tx, intent) {
+    const decision = decide(tx, intent.request, intent.caller, intent.binding);
+    return 'error' in decision ? decision : { handoffId: decision.actionId, changes: decision.changes };
+  } }), 'occupancy.start': handler('occupancy.start'), 'occupancy.replace': handler('occupancy.replace'),
+  'occupancy.reset': handler('occupancy.reset'), 'occupancy.close': handler('occupancy.close') };
+}
