@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { open as openFile, readFile } from 'node:fs/promises';
 import { release } from 'node:os';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,6 +14,7 @@ import type { SessionCheckpoint } from '../../src/checkpoint.js';
 export const capacityGroups = [10, 50, 100] as const;
 const resultBytes = 1024 ** 2;
 const rssTargetBytes = 512 * 1024 ** 2;
+const rssSampleIntervalMs = 250;
 
 type CallbackKind = 'PreToolUse' | 'canUseTool';
 export type Request = {
@@ -99,7 +100,7 @@ function callbackLatency(evidence: CallbackEvidence, owner: ProcessIdentity) {
   assert.ok(replies.length <= 1, 'duplicate response to ' + request.requestId);
   const [reply] = replies;
   if (!reply) {
-    assert.ok(evidence.outcome === 'timedOut' || evidence.outcome === 'unconfirmed');
+    assert.notEqual(evidence.outcome, 'answered', 'missing reply to ' + request.requestId);
     return null;
   }
   assert.ok(sameProcess(reply.host, owner), 'callback answered by a different host');
@@ -112,15 +113,16 @@ function callbackLatency(evidence: CallbackEvidence, owner: ProcessIdentity) {
 
 function callbackDistribution(callbacks: CallbackEvidence[], owner: ProcessIdentity) {
   const samples: number[] = [];
-  let timeouts = 0, unconfirmed = 0;
+  let timeouts = 0, unconfirmed = 0, expired = 0;
   for (const evidence of callbacks) {
     const elapsed = callbackLatency(evidence, owner);
-    if (elapsed !== null) samples.push(elapsed);
+    if (evidence.outcome === 'answered' && elapsed !== null) samples.push(elapsed);
     if (evidence.outcome === 'timedOut') timeouts++;
     if (evidence.outcome === 'unconfirmed') unconfirmed++;
+    if (evidence.outcome === 'expired') expired++;
   }
   return {
-    ...latencySummary(samples, timeouts), unconfirmed,
+    ...latencySummary(samples, timeouts), unconfirmed, expired,
     p50Ms: samples.sort((a, b) => a - b)[Math.ceil(samples.length * 0.5) - 1] ?? null,
   };
 }
@@ -141,10 +143,13 @@ type GroupResult = {
   forcedRecovery: 'notMeasured';
 };
 
-async function sampledRss(group: CapacityGroup, report: GroupResult, run: () => Promise<void>) {
+type ProcessSamples = Awaited<ReturnType<typeof readProcessSamples>>;
+
+async function sampledRss(group: CapacityGroup, report: GroupResult, phaseHosts: () => ProcessIdentity[],
+  run: (initial: ProcessSamples) => Promise<void>) {
   const stop = new AbortController();
   async function sampleHosts() {
-    const hosts = report.newHost ? [group.oldHost, report.newHost] : [group.oldHost];
+    const hosts = phaseHosts();
     const processes = await readProcessSamples(group.versionRoot);
     const atMs = controlClockMs();
     for (const host of hosts) {
@@ -153,56 +158,50 @@ async function sampledRss(group: CapacityGroup, report: GroupResult, run: () => 
         'missing RSS for measured host PID ' + host.pid);
       report.rss.push({ host, atMs, rssBytes: sample.rssBytes });
     }
+    return processes;
   }
-  await sampleHosts();
+  const initial = await sampleHosts();
+  const samplingError = (error: unknown) => { report.issues.push('RSS: ' + String(error)); };
   const monitor = (async () => {
     while (!stop.signal.aborted) {
-      try { await delay(25, undefined, { signal: stop.signal }); }
+      try { await delay(rssSampleIntervalMs, undefined, { signal: stop.signal }); }
       catch (error) { if (stop.signal.aborted) return; throw error; }
       await sampleHosts();
     }
-  })().catch(error => { report.issues.push('RSS: ' + String(error)); });
+  })().catch(samplingError);
   try {
-    await run();
-    await sampleHosts();
+    await run(initial);
   } finally {
     stop.abort();
     await monitor;
-    report.peakRssBytes = report.rss.reduce((peak, sample) => Math.max(peak, sample.rssBytes), 0);
+    await sampleHosts().catch(samplingError);
   }
 }
 
 async function plannedRecovery(group: CapacityGroup, report: GroupResult, originals: LiveSession[]) {
-  const [hooks, permissions] = group.sessions;
+  const [hooks, permissions, idle] = group.sessions;
   assert.ok(hooks && permissions);
   const [hook, permission] = await Promise.all([hooks.hold('PreToolUse', 'approve'), permissions.hold('canUseTool', 'approve')]);
   const replacement = await group.startReplacement();
   report.newHost = replacement.host;
   assert.ok(!sameProcess(group.oldHost, replacement.host));
 
-  async function transfer(session: CapacitySession) {
+  async function transfer(session: CapacitySession, pendingHook?: Request) {
     const state = await session.releaseAtSafePoint();
+    if (pendingHook) {
+      assert.deepEqual(state.active?.live.target, pendingHook.target);
+      assert.ok(!state.active?.live.pendingRequests.some(item => item.vendorRequestId === pendingHook.requestId),
+        'old host released a pending PreToolUse');
+    }
     await replacement.reattach(session, state);
   }
-  let hooksMoved = false;
-  const hookTransfer = transfer(hooks).then(() => { hooksMoved = true; });
-  // The group owns cleanup if a check fails while this callback is still held.
-  void hookTransfer.catch(() => {});
-  await Promise.all(group.sessions.slice(1).map(transfer));
-  assert.equal(hooksMoved, false, 'old host released a pending PreToolUse');
-  const late = await hooks.hold('PreToolUse', 'expire');
-  assert.notEqual(late.requestId, hook.requestId);
-  await Promise.all([hooks.approve(hook), permissions.approve(permission)]);
-  const expected = [
-    { session: hooks, original: originals[0], request: hook, host: group.oldHost, kind: 'PreToolUse', outcome: 'answered' },
-    { session: permissions, original: originals[1], request: permission, host: replacement.host, kind: 'canUseTool', outcome: 'answered' },
-    { session: hooks, original: originals[0], request: late, host: group.oldHost, kind: 'PreToolUse', outcome: 'expired' },
-  ] as const;
-  for (const { session, original, request, host, kind, outcome } of expected) {
+
+  async function record(session: CapacitySession, original: LiveSession, request: Request, host: ProcessIdentity,
+    kind: CallbackKind, outcome: 'answered' | 'expired') {
     const evidence = await session.observe(request);
     report.planned.push(evidence);
     assert.equal(request.kind, kind);
-    assert.deepEqual(request.target, original?.target);
+    assert.deepEqual(request.target, original.target);
     assert.deepEqual(evidence.request, request);
     assert.notEqual(callbackLatency(evidence, host), null);
     assert.equal(evidence.outcome, outcome);
@@ -213,7 +212,36 @@ async function plannedRecovery(group: CapacityGroup, report: GroupResult, origin
         'expiry denial did not follow the recorded approval deadline');
     }
   }
-  await hookTransfer;
+
+  let hookSettled = false;
+  const hookTransfer = idle && transfer(hooks, hook).finally(() => { hookSettled = true; });
+  const rest = Promise.all(group.sessions.slice(3).map(session => transfer(session)));
+  // Cleanup may reject blocked transfers after an earlier check has failed.
+  void hookTransfer?.catch(() => {});
+  void rest.catch(() => {});
+  await transfer(permissions);
+  if (hookSettled) {
+    await hookTransfer; // Preserve the original failure if release already rejected.
+    throw new Error('old host released a pending PreToolUse');
+  }
+
+  const originalHook = () => record(hooks, originals[0]!, hook, group.oldHost, 'PreToolUse', 'answered');
+  if (!idle) {
+    // Two-session proof: finish the first callback before sending more input on its CLI.
+    await hooks.approve(hook);
+    await originalHook();
+  }
+  const lateSession = idle ?? hooks;
+  const late = await lateSession.hold('PreToolUse', 'expire');
+  assert.notEqual(late.requestId, hook.requestId);
+  const lateTransfer = transfer(lateSession, late);
+  void lateTransfer.catch(() => {});
+
+  await Promise.all([idle ? hooks.approve(hook) : undefined, permissions.approve(permission)]);
+  if (idle) await originalHook();
+  await record(permissions, originals[1]!, permission, replacement.host, 'canUseTool', 'answered');
+  await record(lateSession, originals[idle ? 2 : 0]!, late, group.oldHost, 'PreToolUse', 'expired');
+  await Promise.all([hookTransfer, lateTransfer, rest]);
 }
 
 async function collectGroup(group: CapacityGroup, report: GroupResult) {
@@ -225,44 +253,61 @@ async function collectGroup(group: CapacityGroup, report: GroupResult) {
     assert.ok(originals.every(session => !sameProcess(session[key], group.oldHost)));
   }
   assert.equal(new Set(originals.map(session => session.target.vendorSessionId)).size, report.sessions);
-  await sampledRss(group, report, async () => {
-    const loads = await Promise.allSettled(group.sessions.map(async (session, index) => {
-      const live = originals[index]!;
-      const result = await session.load(resultBytes);
-      report.load.push({ live, result });
-      assert.ok(result.toolResultBytes >= resultBytes, 'missing MB-scale tool result');
-      assert.ok(result.callbacks.length > 0, 'no callbacks under load');
-      const ids = new Set<string>();
-      for (const evidence of result.callbacks) {
-        assert.deepEqual(evidence.request.target, live.target);
-        assert.ok(!ids.has(evidence.request.requestId), 'duplicate callback observation');
-        ids.add(evidence.request.requestId);
+  try {
+    await sampledRss(group, report, () => [group.oldHost], async () => {
+      const loads = await Promise.allSettled(group.sessions.map(async (session, index) => {
+        const live = originals[index]!;
+        const result = await session.load(resultBytes);
+        report.load.push({ live, result });
+        assert.ok(result.toolResultBytes >= resultBytes, 'missing MB-scale tool result');
+        assert.ok(result.callbacks.length > 0, 'no callbacks under load');
+        const ids = new Set<string>();
+        for (const evidence of result.callbacks) {
+          assert.deepEqual(evidence.request.target, live.target);
+          assert.ok(!ids.has(evidence.request.requestId), 'duplicate callback observation');
+          ids.add(evidence.request.requestId);
+        }
+      }));
+      for (const load of loads) if (load.status === 'rejected') report.issues.push(String(load.reason));
+      const callbacks = report.load.flatMap(load => load.result.callbacks);
+      report.distribution = {
+        PreToolUse: callbackDistribution(callbacks.filter(item => item.request.kind === 'PreToolUse'), group.oldHost),
+        canUseTool: callbackDistribution(callbacks.filter(item => item.request.kind === 'canUseTool'), group.oldHost),
+      };
+      for (const [kind, stats] of Object.entries(report.distribution)) {
+        if (!stats.samples || stats.timeouts || stats.unconfirmed || stats.expired)
+          report.issues.push(kind + ': missing, timed-out, unconfirmed or expired callbacks under load');
       }
-    }));
-    for (const load of loads) if (load.status === 'rejected') report.issues.push(String(load.reason));
-    const callbacks = report.load.flatMap(load => load.result.callbacks);
-    report.distribution = {
-      PreToolUse: callbackDistribution(callbacks.filter(item => item.request.kind === 'PreToolUse'), group.oldHost),
-      canUseTool: callbackDistribution(callbacks.filter(item => item.request.kind === 'canUseTool'), group.oldHost),
-    };
-    for (const [kind, distribution] of Object.entries(report.distribution)) {
-      if (!distribution.samples || distribution.timeouts || distribution.unconfirmed)
-        report.issues.push(kind + ': missing, timed-out or unconfirmed callbacks under load');
+    });
+    await sampledRss(group, report, () => report.newHost ? [group.oldHost, report.newHost] : [group.oldHost],
+      () => plannedRecovery(group, report, originals));
+
+    const newHost = report.newHost!;
+    await group.exitOldHost();
+    await sampledRss(group, report, () => [newHost], async processes => {
+      const former = processes.get(group.oldHost.pid);
+      assert.ok(!former || !sameProcess(former, group.oldHost), 'old host is still alive');
+      for (const { agent, proxy } of originals) {
+        for (const original of [agent, proxy]) {
+          const current = processes.get(original.pid);
+          assert.ok(current && sameProcess(current, original), 'original process is no longer live: ' + original.pid);
+        }
+      }
+      const continued = await Promise.allSettled(group.sessions.map(async (session, index) => {
+        const before = originals[index]!;
+        const { live: after, output } = await session.continueOriginal();
+        report.continuity.push({ before, after, output });
+        sameOriginal(before, after);
+        assert.deepEqual(output, before.target, 'no later output on the original round');
+      }));
+      for (const item of continued) if (item.status === 'rejected') report.issues.push(String(item.reason));
+    });
+  } finally {
+    if (report.rss.length) {
+      report.peakRssBytes = report.rss.reduce((peak, sample) => Math.max(peak, sample.rssBytes), 0);
+      if (report.peakRssBytes > rssTargetBytes) report.issues.push('host RSS exceeded 512 MiB');
     }
-    await plannedRecovery(group, report, originals);
-  });
-  await group.exitOldHost();
-  const former = (await readProcessSamples(group.versionRoot)).get(group.oldHost.pid);
-  assert.ok(!former || !sameProcess(former, group.oldHost), 'old host is still alive');
-  const continued = await Promise.allSettled(group.sessions.map(async (session, index) => {
-    const before = originals[index]!;
-    const { live: after, output } = await session.continueOriginal();
-    report.continuity.push({ before, after, output });
-    sameOriginal(before, after);
-    assert.deepEqual(output, before.target, 'no later output on the original round');
-  }));
-  for (const item of continued) if (item.status === 'rejected') report.issues.push(String(item.reason));
-  if ((report.peakRssBytes ?? Infinity) > rssTargetBytes) report.issues.push('host RSS exceeded 512 MiB');
+  }
 }
 
 export type CapacityReport = {
@@ -281,7 +326,10 @@ export async function runSdkCapacity(
   smaller: readonly number[] = [],
 ): Promise<CapacityReport> {
   assert.ok(sizes.length && sizes.every(size => Number.isSafeInteger(size) && size >= 2));
-  assert.ok(smaller.every(size => Number.isSafeInteger(size) && size >= 2 && size < capacityGroups[0]));
+  const smallest = Math.min(...sizes);
+  assert.ok(smaller.every(size => Number.isSafeInteger(size) && size >= 2 && size < smallest));
+  assert.equal(new Set(sizes).size, sizes.length, 'duplicate primary group size');
+  assert.equal(new Set(smaller).size, smaller.length, 'duplicate fallback group size');
   const groups: GroupResult[] = [];
   async function run(sessions: number) {
     const report: GroupResult = {
@@ -303,8 +351,35 @@ export async function runSdkCapacity(
   return { schemaVersion: 1, build, os: process.platform, osRelease: release(), arch: process.arch, groups };
 }
 
-export async function writeSdkCapacity(path: string, report: CapacityReport) {
-  await writeFile(path, JSON.stringify(report, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+export function writeSdkCapacity(path: string, report: CapacityReport): Promise<void>;
+export function writeSdkCapacity(path: string, run: () => Promise<CapacityReport>): Promise<CapacityReport>;
+export async function writeSdkCapacity(path: string, report: CapacityReport | (() => Promise<CapacityReport>)): Promise<CapacityReport | void> {
+  const file = await openFile(path, 'wx', 0o600);
+  try {
+    const result = typeof report === 'function' ? await report() : report;
+    await file.writeFile(JSON.stringify(result, null, 2) + '\n');
+    if (typeof report === 'function') return result;
+  } finally { await file.close(); }
+}
+
+function eligible(group: GroupResult) {
+  if (!Array.isArray(group.issues) || group.issues.length ||
+      typeof group.peakRssBytes !== 'number' || !(group.peakRssBytes > 0 && group.peakRssBytes <= rssTargetBytes) ||
+      !Array.isArray(group.load) || group.load.length !== group.sessions ||
+      !Array.isArray(group.continuity) || group.continuity.length !== group.sessions ||
+      !Array.isArray(group.planned) || group.planned.length !== 3) return false;
+
+  for (const kind of ['PreToolUse', 'canUseTool'] as const) {
+    const stats = group.distribution?.[kind];
+    if (!stats || !Number.isSafeInteger(stats.samples) || stats.samples <= 0 ||
+        stats.timeouts !== 0 || stats.unconfirmed !== 0 || stats.expired !== 0) return false;
+  }
+  return group.planned.filter(item => item?.request?.kind === 'PreToolUse' &&
+      item.outcome === 'answered' && item.markerCount === 1).length === 1 &&
+    group.planned.filter(item => item?.request?.kind === 'canUseTool' &&
+      item.outcome === 'answered' && item.markerCount === 1).length === 1 &&
+    group.planned.filter(item => item?.request?.kind === 'PreToolUse' &&
+      item.outcome === 'expired' && item.markerCount === 0).length === 1;
 }
 
 // Adapt the persisted evidence to Task-22's hostSessions(driverId, compatibilityVersion).
@@ -315,27 +390,33 @@ export async function readHostCapacity(path: string, build: ExperimentBuild) {
     throw error;
   });
   if (raw === undefined) return undefined;
-  const report = JSON.parse(raw) as CapacityReport;
-  assert.equal(report.schemaVersion, 1);
-  if (build.source !== 'realSdk' || !isDeepStrictEqual(report.build, build) ||
+  let report: CapacityReport;
+  try { report = JSON.parse(raw); }
+  catch (error) { if (error instanceof SyntaxError) return undefined; throw error; }
+  if (report?.schemaVersion !== 1 || build.source !== 'realSdk' || !isDeepStrictEqual(report.build, build) ||
       report.os !== process.platform || report.osRelease !== release() || report.arch !== process.arch ||
-      !capacityGroups.every(size => report.groups.some(group => group.sessions === size))) return undefined;
-  const sizes = report.groups.filter(group => group.issues.length === 0 &&
-    group.peakRssBytes !== null && group.peakRssBytes > 0 && group.peakRssBytes <= rssTargetBytes &&
-    group.load.length === group.sessions && group.planned.length === 3 && group.continuity.length === group.sessions)
-    .map(group => group.sessions);
+      !Array.isArray(report.groups)) return undefined;
+
+  const usable = new Map<number, boolean>();
+  for (const group of report.groups) {
+    if (!Number.isSafeInteger(group?.sessions) || group.sessions < 2) continue;
+    usable.set(group.sessions, (usable.get(group.sessions) ?? true) && eligible(group));
+  }
+  if (!capacityGroups.every(size => usable.has(size))) return undefined;
+  const sizes = [...usable].filter(([, passes]) => passes).map(([size]) => size);
   return sizes.length ? Math.max(...sizes) : undefined;
 }
 
 if (import.meta.main) {
   const [assembly, output, ...fallback] = process.argv.slice(2);
   if (!assembly || !output) throw new Error('Usage: sdk-capacity.js SLICE_10_ASSEMBLY_MODULE OUTPUT_JSON [SMALLER_GROUP ...]');
-  const { build, openCapacityGroup } = await import(pathToFileURL(resolve(assembly)).href) as {
-    build: ExperimentBuild;
-    openCapacityGroup: OpenCapacityGroup;
-  };
-  const report = await runSdkCapacity(build, openCapacityGroup, capacityGroups, fallback.map(Number));
-  await writeSdkCapacity(output, report);
+  const report = await writeSdkCapacity(output, async () => {
+    const { build, openCapacityGroup } = await import(pathToFileURL(resolve(assembly)).href) as {
+      build: ExperimentBuild;
+      openCapacityGroup: OpenCapacityGroup;
+    };
+    return runSdkCapacity(build, openCapacityGroup, capacityGroups, fallback.map(Number));
+  });
   for (const group of report.groups) console.log(JSON.stringify({
     sessions: group.sessions, peakRssBytes: group.peakRssBytes, distribution: group.distribution, issues: group.issues,
   }));

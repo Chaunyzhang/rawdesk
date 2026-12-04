@@ -212,8 +212,14 @@ function runFixtureVendor(directory: string) {
     send({ type: 'control_request', request_id: id, request });
   }
   const descriptor = (fd: number) => { const st = fstatSync(fd, { bigint: true }); return st.dev + '/' + st.ino; };
-  createInterface({ input: process.stdin }).on('line', line => {
+  const userQueue: string[] = [];
+  function queuedBehindTool() { return [...pending.keys()].some(id => !id.startsWith('load-')); }
+  function handle(line: string) {
     const msg = JSON.parse(line);
+    if (msg.type === 'user' && queuedBehindTool()) {
+      userQueue.push(line);
+      return;
+    }
     if (msg.type === 'control_request') {
       let response: object = {};
       if (msg.request.subtype === 'initialize') {
@@ -256,8 +262,10 @@ function runFixtureVendor(directory: string) {
       if (!id.startsWith('load-') && decision === 'allow') appendFileSync(join(directory, 'execution-markers'), id + '\n');
       observe({ kind: 'reply', id, receivedMs: controlClockMs(), receivedAtMs: Date.now(), decision });
       pending.delete(id);
+      while (userQueue.length && !queuedBehindTool()) handle(userQueue.shift()!);
     }
-  });
+  }
+  createInterface({ input: process.stdin }).on('line', handle);
 }
 
 // Keep the simulated vendor's OS pipes open across the two SDK hosts. Only
