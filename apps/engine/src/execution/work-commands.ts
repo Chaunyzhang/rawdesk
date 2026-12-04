@@ -1,0 +1,134 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
+import type { BroadcastChannel } from 'node:worker_threads';
+import { readAssignment } from '@rawdesk/assignments/work';
+import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
+import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
+import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
+import type { FailedReceipt, CompanyAddress, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { OpenRound } from '@rawdesk/contracts/driver';
+import type { InterruptReceipt } from '@rawdesk/contracts/intervention';
+import type { Worktree } from '@rawdesk/contracts/work';
+import { localFailure } from '@rawdesk/device-transport/local';
+import { hasRole } from '@rawdesk/organization/workers';
+import { readWorktree, worktreeRef, worktrees } from '@rawdesk/workspaces/trees';
+import type { Commit } from '../runtime/writer-commands.js';
+import type { Start } from '../runtime/writer-config.js';
+import { failure, holder, type deliveryStore } from './broker.js';
+import type { LiveControl } from './round-control.js';
+import { put } from './wake.js';
+
+export function workCommands(deps: {
+  options: Start; company: CompanyAddress; db: DatabaseSync; writer: TransactionPort; commit: Commit;
+  mutations: ReadonlyMap<string, CommandHandler>; artifactStore: ReturnType<typeof deliveryStore>;
+  liveControls: Map<string, LiveControl>; committed: BroadcastChannel; decisionsChanged(): void; schedule(): void;
+}) {
+  const { options, company, db, writer, commit, mutations, artifactStore, liveControls, committed, decisionsChanged, schedule } = deps;
+  async function external(command: WireCommandEnvelope, caller: AuthenticatedCaller) {
+    const role = command.target as RoleAddress;
+    const releasing = command.method === 'workspaces.releaseWorktree';
+    const artifact = command.method === 'artifacts.register';
+    const versioned = releasing ? { versionedRow: () => worktreeRef(String(command.params.worktreeId)) } : {};
+    const action = { domain: 'execution.workAction', id: JSON.stringify([caller.source.deviceId, caller.principal,
+      caller.subjectId, caller.sourceGeneration, command.commandId]) };
+    let authorized = false;
+    let tree: Worktree | undefined;
+    function references(tx: Parameters<CommandHandler['decide']>[0]) {
+      if (!hasRole(tx, role)) throw localFailure('INVALID_ARGUMENT', command.commandId);
+      const assignmentId = tree?.assignmentId ?? command.params.assignmentId;
+      if (typeof assignmentId === 'string') readAssignment(tx, assignmentId);
+    }
+    const receipt = writer.commit(command, caller, tx => execute({ commit: (_c, _a, run) => run(tx) }, command, caller, {
+      ...versioned,
+      decide() {
+        const prior = tx.readRow(action)?.value;
+        if (prior && !isDeepStrictEqual(prior.command, command)) throw localFailure('WRITE_CONFLICT', command.commandId);
+        if (prior?.failure) return prior.failure as FailedReceipt;
+        if (!prior) {
+          if (releasing || artifact) {
+            tree = readWorktree(tx, String(command.params.worktreeId));
+            if (!tree || tree.state !== 'active' || !isDeepStrictEqual(tree.worker, role))
+              throw localFailure('WRITE_CONFLICT', command.commandId);
+          }
+          references(tx);
+          put(tx, action, { command, state: 'issued' });
+          authorized = true;
+        }
+        return { commandId: command.commandId, status: 'needsReconciliation', ...localFailure('EFFECT_UNKNOWN', command.commandId) };
+      },
+    }));
+    if (!authorized) return receipt;
+    let effectConfirmed = false;
+    try {
+      let handler: CommandHandler;
+      if (artifact) {
+        const verified = await artifactStore.prepare(command as WorkRequest<'artifacts.register'>, tree!);
+        handler = { decide: tx => ({ status: 'applied', result: verified, changes: artifactStore.register(tx, verified) }) };
+      } else {
+        const verified = releasing ? await holder(options, 'release', tree!) :
+          await holder(options, 'create', command as WorkRequest<'workspaces.createWorktree'>);
+        handler = { ...versioned, decide(tx) {
+          references(tx);
+          return { status: 'applied', result: verified, changes: worktrees.record(tx, verified, tree?.version ?? 0) };
+        } };
+      }
+      effectConfirmed = true;
+      return writer.commit(command, caller, tx => {
+        const result = execute({ commit: (_c, _a, run) => run(tx) }, command, caller, handler);
+        if ('error' in result) throw result;
+        put(tx, action, { state: 'applied', commitSequence: tx.commitSequence });
+        return result;
+      });
+    } catch (error) {
+      const problem = effectConfirmed ? localFailure('EFFECT_UNKNOWN', command.commandId) : failure(error, command.commandId);
+      const value: FailedReceipt = { commandId: command.commandId,
+        status: problem.error.code === 'EFFECT_UNKNOWN' ? 'needsReconciliation' : 'failed', ...problem };
+      commit('execution.workFailure', tx => put(tx, action, { command, failure: value }));
+      return value;
+    }
+  }
+  const externalMethods = ['workspaces.createWorktree', 'workspaces.releaseWorktree', 'artifacts.register'];
+  const effects = new Map<string, Promise<Receipt>>();
+  async function performExternal(command: WireCommandEnvelope, caller: AuthenticatedCaller): Promise<Receipt> {
+    const key = JSON.stringify([caller.source.deviceId, caller.principal, caller.subjectId, caller.sourceGeneration, command.commandId]);
+    const running = effects.get(key);
+    if (running) await running;
+    // A concurrent repeat is checked against the persisted digest and current authority.
+    const result = external(command, caller);
+    effects.set(key, result);
+    try { return await result; } finally { if (effects.get(key) === result) effects.delete(key); }
+  }
+
+  async function perform(handler: CommandHandler, command: WireCommandEnvelope, caller: AuthenticatedCaller): Promise<Receipt> {
+    const receipt = execute(writer, command, caller, handler);
+    if (!('error' in receipt)) {
+      committed.postMessage(receipt.commitSequence);
+      if (command.method === 'occupancy.close') {
+        const { target: role, params: { occupancyGeneration } } = command as WorkRequest<'occupancy.close'>;
+        const trees = db.prepare(`SELECT DISTINCT value_json -> '$.tree' AS tree FROM current_rows
+          WHERE domain='occupancy.attempt' AND value_json->>'$.binding.round.role.roleId'=?
+          AND value_json->>'$.binding.round.occupancyGeneration'=? AND value_json->>'$.tree.launchId' IS NOT NULL`)
+          .all(role.roleId, occupancyGeneration).map(row => JSON.parse(String(row.tree)) as OpenRound['tree']);
+        await holder(options, 'closeWorker', { role, occupancyGeneration, trees });
+      }
+      if (command.method === 'occupancy.interrupt') {
+        const { round } = (command as WorkRequest<'occupancy.interrupt'>).params;
+        const controls = liveControls.get(round.role.roleId);
+        decisionsChanged();
+        const evidence = controls?.attemptId === round.attemptId ? await controls.drive() : undefined;
+        setImmediate(schedule);
+        const row = db.prepare("SELECT value_json, commit_sequence FROM current_rows WHERE domain='occupancy.interrupt' AND id=?").get(round.attemptId)!;
+        const result = JSON.parse(String(row.value_json)) as InterruptReceipt;
+        if (evidence && !result.treeControl) result.treeControl = evidence;
+        return { ...receipt, result, commitSequence: Math.max(receipt.commitSequence, Number(row.commit_sequence)) };
+      }
+      if (['conversation.send', 'assignments.dispatch', 'assignments.deliver', 'assignments.returnForRework', 'occupancy.resume']
+        .includes(command.method)) setImmediate(schedule);
+    }
+    return receipt;
+  }
+  const handlers = new Map<string, (command: WireCommandEnvelope, caller: AuthenticatedCaller) => Promise<Receipt>>();
+  for (const [method, handler] of mutations) handlers.set(method, (command, caller) => perform(handler, command, caller));
+  for (const method of externalMethods) handlers.set(method, performExternal);
+  return { handlers, pending: effects };
+}
