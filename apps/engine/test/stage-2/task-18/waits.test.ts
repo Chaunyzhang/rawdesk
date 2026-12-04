@@ -1,0 +1,240 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { expect, it, onTestFinished } from 'vitest';
+import { execute } from '@rawdesk/command-runtime/execute';
+import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
+import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
+import { readWait, readWaitOccurrence, readyWaitOccurrence, recheckWait, waitHandlers, type WaitServices } from '@rawdesk/command-runtime/wait-commands';
+import type { MessageAuthor, RoleAddress } from '@rawdesk/contracts/base';
+import type { WaitCondition } from '@rawdesk/contracts/collaboration';
+import { getValidator } from '@rawdesk/contracts/collaboration/validate';
+import type { AssignmentView } from '@rawdesk/contracts/work';
+import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { readBlindReply, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
+import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { waitOccurrenceId } from '@rawdesk/wakeups/occurrences';
+import { business, ceo, company, editor, fixture, global, host, office, owner, studio } from '../task-4/fixture.js';
+
+const panel = 'review';
+const reviewer = { ...company, roleId: 'reviewer' };
+const artist = { ...company, roleId: 'artist' };
+const roleAuthor = (role: RoleAddress): MessageAuthor => ({ ...company, kind: 'role', subjectId: role.roleId });
+const roleCaller = (role: RoleAddress): AuthenticatedCaller => ({ ...owner, principal: 'role', subjectId: role.roleId });
+const deadline = (atMs: number): WaitCondition => ({ kind: 'deadline', atMs });
+const quorum = (sources: [string, ...string[]], count: number, dedupeKey = 'sourceId'): WaitCondition =>
+  ({ kind: 'quorum', sources, count, dedupeKey });
+const validateCommand = getValidator();
+const validateWait = getValidator('#/definitions/WaitRegistration');
+const validateOccurrence = getValidator('#/definitions/WakeOccurrence');
+
+function waitServices(db: DatabaseSync, now: () => number): WaitServices {
+  const rows = db.prepare('SELECT value_json, commit_sequence FROM current_rows WHERE domain=? ORDER BY commit_sequence, id');
+  return { now, readMailbox: (viewer, lookup) => readGroupMailbox(db, viewer, lookup),
+    *readRows(domain) {
+      for (const row of rows.iterate(domain)) yield { value: JSON.parse(String(row.value_json)), commitSequence: Number(row.commit_sequence) };
+    } };
+}
+
+function occurrences(db: DatabaseSync) {
+  return db.prepare("SELECT id FROM current_rows WHERE domain='wakeups.occurrence' ORDER BY id").all().map(row => row.id);
+}
+
+function outbox(db: DatabaseSync, kind: string) {
+  return db.prepare('SELECT payload_json FROM outbox WHERE kind=?').all(kind).map(row => JSON.parse(String(row.payload_json)));
+}
+
+function setup() {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  f.write(tx => {
+    f.configure(tx, reviewer, business('a'), 'Review', 1);
+    f.configure(tx, artist, business('a'), 'Illustrate', 1);
+  });
+  let now = 100;
+  const services = waitServices(f.db, () => now);
+  const waits = waitHandlers(services);
+  const groups = groupHandlers({ readBlindReply: (...args) => readBlindReply(f.db, ...args), trustedOwner: caller => caller === owner,
+    now: () => now });
+  const groupWire = (commandId: string, params: Record<string, unknown>) =>
+    ({ commandId, method: 'conversation.send', params, protocolMajor: 1, target: company });
+  function openPanel(collector?: RoleAddress) {
+    expect(execute(f.writer, { commandId: 'open-panel', method: 'conversation.open', protocolMajor: 1, target: company,
+      params: { conversationId: panel, members: [ceo, editor, reviewer, artist].map(roleAuthor),
+        ...(collector && { collector: roleAuthor(collector) }) } }, owner, groups['conversation.open']).status).toBe('applied');
+  }
+  function postReply(messageId: string, role: RoleAddress, causeId?: string) {
+    return execute(f.writer, groupWire(messageId, { kind: 'post', conversationId: panel, messageId, body: messageId,
+      ...(causeId && { causeKind: 'message', causeId }) }), roleCaller(role), groups['conversation.send']);
+  }
+  function blind(replyId: string, role: RoleAddress) {
+    return execute(f.writer, groupWire(replyId, { kind: 'blindReply', conversationId: panel, replyId, body: 'blind text' }),
+      roleCaller(role), groups['conversation.send']);
+  }
+  function start(role = ceo) {
+    const [scope, workspace] = role === ceo ? [global, office] as const : [business('a'), studio] as const;
+    expect(f.post(scope, 'start/' + role.roleId, workspace, role).status).toBe('received');
+    const current = f.open(role, scope, workspace);
+    f.accept(current.frame);
+    return current;
+  }
+  function register(waitId: string, condition: WaitCondition, role = ceo, caller = roleCaller(role), conversationId = panel) {
+    const wire = { method: 'wakeups.wait', protocolMajor: 1, commandId: 'register/' + waitId, target: role,
+      params: { waitId, condition, conversationId, scope: role === ceo ? global : business('a') } };
+    expect(validateCommand(wire)).toBe(true);
+    const receipt = execute(f.writer, wire, caller, waits['wakeups.wait']);
+    if (!('error' in receipt)) expect(validateWait(receipt.result)).toBe(true);
+    return receipt;
+  }
+  const recheck = (waitId: string) => f.write(tx => recheckWait(tx, services, waitId, 'scan/' + waitId));
+  const read = (waitId: string) => f.write(tx => readWait(tx, waitId));
+  return { ...f, openPanel, postReply, blind, start, register, read, recheck, groupWire, groups, services,
+    setTime: (time: number) => { now = time; } };
+}
+
+it('registers against earlier replies, deduplicates sources and observes a new reply in its writer transaction', () => {
+  const f = setup();
+  f.openPanel();
+  f.start();
+  expect(f.postReply('question', ceo).status).toBe('received');
+  const first = f.postReply('first', editor, 'question');
+  expect(first.status).toBe('received');
+  expect(f.postReply('duplicate-author', editor, 'question').status).toBe('received');
+  expect(f.postReply('ordinary-post', reviewer).status).toBe('received');
+  const condition = quorum(['editor', 'reviewer'], 2);
+  const registered = f.register('collect', condition);
+  expect(registered).toMatchObject({ status: 'applied', result: { waitId: 'collect', status: 'pending',
+    seenSources: ['editor'], missingSources: ['reviewer'] } });
+  expect(f.read('collect')!.seenThrough).toBeGreaterThanOrEqual('error' in first ? Infinity : first.commitSequence);
+  expect(f.register('collect', condition)).toEqual(registered);
+  expect(f.register('collect', deadline(110))).toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'commandId' } });
+
+  f.write(tx => {
+    const reply = f.groups['conversation.send'].decide(tx, f.groupWire('second', { kind: 'post', conversationId: panel,
+      messageId: 'second', body: 'reply', causeKind: 'message', causeId: 'question' }), roleCaller(reviewer));
+    if (!('changes' in reply)) throw reply.error;
+    tx.apply(reply.changes);
+    expect(recheckWait(tx, f.services, 'collect', 'second'))
+      .toMatchObject({ status: 'satisfied', seenThrough: tx.commitSequence, seenSources: ['editor', 'reviewer'],
+        missingSources: [], occurrenceId: waitOccurrenceId('collect') });
+  });
+  expect(f.recheck('collect')).toEqual(f.read('collect'));
+  expect(occurrences(f.db)).toEqual([waitOccurrenceId('collect')]);
+  expect(outbox(f.db, 'wakeups.dispatch')).toEqual([{ occurrenceId: waitOccurrenceId('collect') }]);
+});
+
+it('keeps the first recorded reason when replies and deadlines compete', () => {
+  const f = setup();
+  f.openPanel();
+  const { round } = f.start();
+  const condition: WaitCondition = { kind: 'anyOf', conditions: [quorum(['editor'], 1), deadline(110)] };
+  expect(f.register('timeout', condition)).toMatchObject({ result: { waitId: 'timeout', status: 'pending', nextDueAtMs: 110 } });
+  expect(f.register('reply', condition)).toMatchObject({ result: { status: 'pending' } });
+  expect(outbox(f.db, 'wakeups.finishRound')).toEqual([{ waitId: 'timeout', round }]);
+  f.setTime(110);
+  expect(f.recheck('timeout')).toMatchObject({ status: 'expired', occurrenceId: waitOccurrenceId('timeout') });
+  expect(f.postReply('question', ceo).status).toBe('received');
+  expect(f.postReply('answer', editor, 'question').status).toBe('received');
+  expect(f.recheck('reply')).toMatchObject({ status: 'satisfied', occurrenceId: waitOccurrenceId('reply') });
+  expect(f.recheck('timeout')).toMatchObject({ status: 'expired', seenSources: [] });
+  const readOccurrence = (id: string) => f.write(tx => readWaitOccurrence(tx, waitOccurrenceId(id)));
+  const expired = readOccurrence('timeout');
+  const satisfied = readOccurrence('reply');
+  expect(validateOccurrence(expired)).toBe(true);
+  expect(validateOccurrence(satisfied)).toBe(true);
+  expect(expired).toMatchObject({ dueAtMs: 110, reason: 'Waiting deadline reached (110 ms UTC)', status: 'pending' });
+  expect(satisfied).toMatchObject({ reason: 'Waiting condition satisfied', status: 'pending' });
+  expect(occurrences(f.db)).toEqual([waitOccurrenceId('reply'), waitOccurrenceId('timeout')]);
+});
+
+it('uses the waiting role’s blind visibility and treats a revealed copy as the same reply', () => {
+  const f = setup();
+  f.openPanel(ceo);
+  f.start();
+  f.start(editor);
+  expect(f.blind('hidden', reviewer).status).toBe('received');
+  expect(f.blind('other', artist).status).toBe('received');
+  const collector = quorum(['reviewer', 'artist'], 2);
+  expect(f.register('collector', collector)).toMatchObject({ result: { status: 'satisfied', seenSources: ['reviewer', 'artist'] } });
+  const selected = quorum(['reviewer', 'artist'], 2, 'replyId');
+  expect(f.register('reader', selected, editor, owner)).toMatchObject({ result: { status: 'pending', seenSources: [],
+    missingSources: ['reviewer', 'artist'] } });
+  function reveal(replyId: string, recipients: RoleAddress[]) {
+    expect(execute(f.writer, f.groupWire('reveal/' + replyId, { kind: 'reveal', conversationId: panel, replyId, memberVersion: 1,
+      messageId: 'public/' + replyId, recipients }), roleCaller(ceo), f.groups['conversation.send']).status).toBe('applied');
+  }
+  reveal('hidden', [ceo, editor]);
+  expect(f.register('no-double-count', quorum(['reviewer'], 2, 'replyId'))).toMatchObject({ result: { status: 'pending' } });
+  expect(f.recheck('reader')).toMatchObject({ status: 'pending', seenSources: ['reviewer'] });
+  reveal('other', [editor]);
+  expect(f.recheck('reader')).toMatchObject({ status: 'satisfied', seenSources: ['reviewer', 'artist'] });
+  expect(occurrences(f.db)).toEqual([waitOccurrenceId('collector'), waitOccurrenceId('reader')]);
+});
+
+it('combines actual assignment delivery and a caller-selected todo status', () => {
+  const f = setup();
+  f.start();
+  f.start(editor);
+  const offered = f.offer(business('a'), 'offer', studio);
+  if ('error' in offered) throw offered.error;
+  const { assignmentId } = (offered.result as AssignmentView<'wire'>).assignment;
+  const targetStatus = JSON.stringify([assignmentId, 'review', 'accepted by editor']);
+  const condition: WaitCondition = { kind: 'allOf', conditions: [quorum([assignmentId], 1), quorum([targetStatus], 1, 'status')] };
+  expect(f.register('work', condition, ceo, roleCaller(ceo), 'offers')).toMatchObject({ result: { status: 'pending' } });
+  function work(method: 'assignments.deliver' | 'assignments.putTodo', commandId: string, params: Record<string, unknown>, expectedVersion: number) {
+    return execute(f.writer, { method, commandId, protocolMajor: 1, target: editor, params, expectedVersion }, roleCaller(editor), f.assignments[method]);
+  }
+  expect(work('assignments.deliver', 'delivery', { assignmentId, messageId: 'delivery', body: 'ready', artifacts: [] }, 1).status).toBe('applied');
+  expect(work('assignments.putTodo', 'todo', { assignmentId, todoId: 'review', title: 'Review', status: 'draft' }, 0).status).toBe('applied');
+  expect(f.recheck('work')).toMatchObject({ status: 'pending', seenSources: [assignmentId] });
+  expect(work('assignments.putTodo', 'accept', { assignmentId, todoId: 'review', title: 'Review', status: 'accepted by editor' }, 1).status).toBe('applied');
+  expect(f.recheck('work')).toMatchObject({ status: 'satisfied', seenSources: [assignmentId, targetStatus] });
+  expect(occurrences(f.db)).toEqual([waitOccurrenceId('work')]);
+});
+
+it('keeps wakeup pending across database reopen and waits for terminal and safe-boundary evidence', () => {
+  const f = setup();
+  const { frame, round } = f.start();
+  expect(f.register('durable', deadline(110))).toMatchObject({ result: { status: 'pending', waitId: 'durable' } });
+  expect(f.register('stale-session', deadline(110), ceo, { ...roleCaller(ceo), sourceGeneration: 0 }))
+    .toMatchObject({ error: { code: 'ACCESS_DENIED', location: 'session' } });
+  const dir = mkdtempSync(join(tmpdir(), 'rawdesk-wait-'));
+  const path = join(dir, 'company.sqlite');
+  const id = waitOccurrenceId('durable');
+  try {
+    f.db.prepare('VACUUM INTO ?').run(path);
+    const db = openCompanyDatabase({ path, company });
+    try {
+      const persisted = waitServices(db, () => 110);
+      const writer = companyTransactions(db, company);
+      writer.commit({ method: 'wakeups.testScan', commandId: 'restart-scan', target: company, protocolMajor: 1, params: {} }, owner, tx => {
+        expect(readWait(tx, 'durable')).toEqual(f.read('durable'));
+        expect(recheckWait(tx, persisted, 'durable', 'restart-scan')).toMatchObject({ status: 'expired', occurrenceId: id });
+        expect(readyWaitOccurrence(tx, id, () => true)).toBeUndefined();
+        expect(tx.readRow({ domain: 'occupancy.attempt', id: round.attemptId })?.value).toMatchObject({ state: 'inRound' });
+        return { commandId: 'restart-scan', commitSequence: tx.commitSequence, status: 'applied', result: {} };
+      });
+    } finally { db.close(); }
+
+    const dbAgain = openCompanyDatabase({ path, company });
+    try {
+      const writer = companyTransactions(dbAgain, company);
+      const persisted = waitServices(dbAgain, () => 150);
+      writer.commit({ method: 'wakeups.testScan', commandId: 'second-scan', target: company, protocolMajor: 1, params: {} }, owner, tx => {
+        expect(recheckWait(tx, persisted, 'durable', 'second-scan')).toMatchObject({ status: 'expired', occurrenceId: id });
+        expect(readWaitOccurrence(tx, id)).toMatchObject({ receipt: { commandId: 'restart-scan' }, status: 'pending' });
+        return { commandId: 'second-scan', commitSequence: tx.commitSequence, status: 'applied', result: {} };
+      });
+      expect(occurrences(dbAgain)).toEqual([id]);
+      expect(outbox(dbAgain, 'wakeups.dispatch')).toEqual([{ occurrenceId: id }]);
+    } finally { dbAgain.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  f.setTime(110);
+  f.recheck('durable');
+  f.finish(frame);
+  expect(f.write(tx => readyWaitOccurrence(tx, id, () => false))).toBeUndefined();
+  expect(f.write(tx => readyWaitOccurrence(tx, id, source => source.attemptId === round.attemptId)))
+    .toMatchObject({ occurrenceId: id, status: 'pending' });
+});
