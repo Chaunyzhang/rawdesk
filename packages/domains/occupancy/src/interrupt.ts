@@ -17,7 +17,8 @@ export function recordInterrupt(tx: Reader, receipt: InterruptReceipt) {
     throw new Error('Cancel receipt belongs to another intent');
   if (prior?.terminal && receipt.terminal && !isDeepStrictEqual(prior.terminal, receipt.terminal))
     throw new Error('Conflicting terminal evidence');
-  if (prior?.replyRef && receipt.replyRef && prior.replyRef !== receipt.replyRef)
+  if (prior?.replyRef && receipt.replyRef && prior.replyRef !== receipt.replyRef &&
+      !(prior.cancelState === 'unconfirmed' && receipt.cancelState === 'vendorAcknowledged'))
     throw new Error('Conflicting cancel reply');
   const result = { ...prior, ...receipt };
   if (prior && prior.cancelState !== receipt.cancelState) {

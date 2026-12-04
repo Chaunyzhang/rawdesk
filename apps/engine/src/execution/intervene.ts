@@ -3,6 +3,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type Message, type RoleAddress, type SentMessage } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
+import { executionDigest, operations as harnessOperations, type ExecutionFrame, type InterruptStatusLookup, type SendEvidence } from '@rawdesk/contracts/harness';
+import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import type { Correction, DeliveryStatus, InterruptReceipt, MessageDelivery, TreeControlEvidence } from '@rawdesk/contracts/intervention';
 import { operations } from '@rawdesk/contracts/intervention/operations';
@@ -20,14 +22,16 @@ import { interrupt, interruptCommandRef, interruptRef, recordInterrupt } from '@
 import { localFailure } from '@rawdesk/device-transport/local';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import type { EngineAssembly } from '../server.js';
-import { ingestReport } from './ingest.js';
-import { advanceMailPosition, attemptRef, deliveryRef, dispatchWorkspace, mailScope, inputRef, intentRef, put, requeueUnsentMail, type MailIntent } from './wake.js';
+import { markUnconfirmed } from './dispatch.js';
+import { batchRef, ingestReport, InvalidDriverReport, sameVendorRound, type MailBatch } from './ingest.js';
+import { currentProviderSession, currentRoundLink } from './provider-requests.js';
+import { attemptRef, deliveryRef, dispatchWorkspace, mailScope, inputRef, intentRef, put, requeueUnsentMail, type MailIntent } from './wake.js';
 
 const vendorRef = (id: string) => ({ domain: 'execution.vendorRound', id });
 const readyRef = (id: string) => ({ domain: 'execution.cancelReady', id });
 const cancelSendRef = (id: string) => ({ domain: 'execution.cancelSend', id });
-const batchRef = (promptId: string) => ({ domain: 'execution.mailBatch', id: promptId });
-type Batch = { target: D.VendorRoundRef; promptId: ReturnType<typeof randomUUID>; messageIds: [string, ...string[]] };
+type Batch = MailBatch & { issued?: Pick<ExecutionFrame, 'header' | 'session' | 'parameterDigest'>;
+  sendEvidence?: SendEvidence; vendorReply?: Pick<D.VendorReply, 'outcome' | 'sourceRef'> };
 
 // Decorate the ordinary mailbox handler; assignment and owner letters still have one source of text.
 export function interventionMailHandler(send: CommandHandler): CommandHandler {
@@ -113,7 +117,8 @@ function currentAttempt(tx: TransactionReader, round: RoundRef) {
   const current = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
   const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
   return current?.attemptId === round.attemptId && current.occupancyGeneration === round.occupancyGeneration &&
-    current.sessionId === round.sessionId && isDeepStrictEqual(attempt?.binding.round, round) && !attempt?.terminalSourceId
+    current.sessionId === round.sessionId && isDeepStrictEqual(attempt?.binding.round, round) && !attempt?.terminalSourceId &&
+    attempt?.state !== 'released' && attempt?.state !== 'terminated'
     ? attempt : undefined;
 }
 
@@ -149,7 +154,7 @@ export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, rou
   }
   if (!inputs.length || !target) return;
   const messageIds: [string, ...string[]] = [inputs[0]!.messageId, ...inputs.slice(1).map(i => i.messageId)];
-  const batch: Batch = { target, promptId, messageIds };
+  const batch = { target, promptId, messageIds };
   put(tx, batchRef(promptId), batch);
   return { ...batch, inputs };
 }
@@ -162,11 +167,13 @@ function boundBatchMessages(tx: TransactionReader, promptId: string) {
     const binding = tx.readRow(inputRef(deliveryRef(id, round.role.roleId)))?.value;
     return binding?.attemptId === round.attemptId && binding.promptId === promptId;
   });
-  return { round, messageIds };
+  return { batch, round, messageIds };
 }
 
-export function mailNotSent(tx: WriteTransaction, promptId: string) {
-  const { round, messageIds } = boundBatchMessages(tx, promptId);
+export function mailNotSent(tx: WriteTransaction, promptId: string, sourceRef = promptId) {
+  const { batch, round, messageIds } = boundBatchMessages(tx, promptId);
+  if (batch.sendEvidence && batch.sendEvidence.state !== 'notSent') throw new Error('Conflicting mail send receipt');
+  if (batch.vendorReply) return;
   const returned: string[] = [];
   for (const id of messageIds) {
     const delivery = returnUnsentDelivery(tx, id, round);
@@ -177,24 +184,115 @@ export function mailNotSent(tx: WriteTransaction, promptId: string) {
   if (returned.length) {
     const intent = tx.readRow(intentRef(round.attemptId))!.value as MailIntent;
     requeueUnsentMail(tx, { ...intent, messageIds: returned });
+    if (returned.length === batch.messageIds.length)
+      put(tx, batchRef(promptId), { ...batch, sendEvidence: { state: 'notSent', sourceRef } });
   }
 }
 
-export function mailUnconfirmed(tx: WriteTransaction, promptId: string) {
+export function mailUnconfirmed(tx: WriteTransaction, promptId: string, sourceRef?: string) {
   const { round, messageIds } = boundBatchMessages(tx, promptId);
   for (const id of messageIds) {
     const mail = tx.readRow(roundDeliveryRef(id, round.role))!.value as MessageDelivery;
-    if (mail.state === 'dispatching' || mail.state === 'vendorAccepted')
-      tx.apply(recordDelivery(tx, { ...mail, state: 'needsReconciliation' }));
+    if (mail.state === 'dispatching' || mail.state === 'vendorAccepted' ||
+        (mail.state === 'needsReconciliation' && sourceRef && !mail.evidenceRef))
+      tx.apply(recordDelivery(tx, { ...mail, state: 'needsReconciliation', ...(sourceRef && { evidenceRef: sourceRef }) }));
+  }
+}
+
+function finishMailDelivery(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent, released: boolean) {
+  const { round } = intent;
+  for (const messageId of intent.messageIds) {
+    const ref = deliveryRef(messageId, round.role.roleId);
+    const binding = tx.readRow(inputRef(ref))?.value;
+    if (binding?.attemptId !== (released ? null : round.attemptId) || tx.readRow(ref)?.value.status === 'consumed') continue;
+    const prior = tx.readRow(roundDeliveryRef(messageId, round.role))?.value as MessageDelivery | undefined;
+    if (released && prior?.round) {
+      const change = returnUnsentDelivery(tx, messageId, round);
+      if (change) tx.apply(change);
+      continue;
+    }
+    const mail = tx.readRow({ domain: 'conversations.message', id: messageId })!.value as Message;
+    const delivery = prior ?? queuedDelivery(mail, round.role);
+    tx.apply(recordDelivery(tx, released ? { ...delivery, state: 'nextRound' } : { ...delivery, round, state: 'needsReconciliation' }));
+  }
+  if (released) return;
+  const batches = db.prepare(`SELECT DISTINCT value_json ->> '$.promptId' AS promptId FROM current_rows
+    WHERE domain='execution.mailInput' AND value_json ->> '$.attemptId'=? AND value_json ->> '$.promptId' IS NOT NULL`).all(round.attemptId);
+  for (const row of batches) mailUnconfirmed(tx, String(row.promptId));
+}
+
+// The transport supplies its authenticated attempt even when the payload cannot be parsed.
+export function recordRoundFailure(db: DatabaseSync, tx: WriteTransaction, send: Parameters<typeof markUnconfirmed>[1]) {
+  const ref = attemptRef(send.attemptId);
+  const prior = tx.readRow(ref)?.value;
+  if (!prior || prior.terminalSourceId || prior.state === 'released' || prior.state === 'terminated') return;
+  markUnconfirmed(tx, send);
+  const intent = tx.readRow(intentRef(send.attemptId))!.value as MailIntent;
+  finishMailDelivery(db, tx, intent, tx.readRow(ref)!.value.state === 'released');
+}
+
+// Use the capability selected by the caller. Keep the mailbox order in storage
+// and put the owner's letters first in the frame actually handed to the host.
+export function takeHarnessMail(db: DatabaseSync, tx: WriteTransaction, round: RoundRef,
+  link: AuthenticatedRoundLink, mode: 'inRound' | 'nextRound'): ExecutionFrame | undefined {
+  const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
+  const session = currentProviderSession(tx, round.attemptId);
+  if (!intent || !session || !currentRoundLink(tx, round.attemptId, link) ||
+      !isDeepStrictEqual(session.tree, intent.tree) || !isDeepStrictEqual(link.peer, intent.execution) ||
+      link.local.deviceId !== tx.company.deviceId || link.local.instanceId !== tx.company.instanceId) return;
+  const batch = takeInterventionMail(db, tx, round, mode);
+  if (!batch) return;
+  const inputs = batch.messageIds.map(id => {
+    const mail = tx.readRow({ domain: 'conversations.message', id })!.value as Message<'wire'>;
+    const { messageId, body, conversationId, recipients, sender, causeId, causeKind } = mail;
+    return { messageId, body, conversationId, recipients, sender, workspace: mail.workspace ?? intent.workspace,
+      ...(causeId && { causeId }), ...(causeKind && { causeKind }) };
+  }).sort((a, b) => Number(b.sender.kind === 'owner') - Number(a.sender.kind === 'owner'));
+  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit<'wire'>;
+  const command = { session, target: batch.target, permit, originalRequestId: batch.promptId,
+    intent: { kind: 'intervene', inputs: [inputs[0]!, ...inputs.slice(1)] } } satisfies Pick<ExecutionFrame, 'session' | 'target' | 'permit' | 'originalRequestId' | 'intent'>;
+  const header = { protocolMajor: 1, requestId: batch.promptId, sender: link.local, receiver: link.peer,
+    engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration };
+  const parameterDigest = executionDigest(command);
+  put(tx, batchRef(batch.promptId), { target: batch.target, promptId: batch.promptId, messageIds: batch.messageIds,
+    issued: { session, header, parameterDigest } });
+  return { kind: 'harness.execute', header, ...command, parameterDigest };
+}
+
+function needsMailReconciliation(tx: TransactionReader, attemptId: string) {
+  const attempt = tx.readRow(attemptRef(attemptId))?.value;
+  return Boolean(attempt?.terminalSourceId) || attempt?.state === 'terminated' || attempt?.state === 'needsReconciliation';
+}
+
+export function recordMailSend(tx: WriteTransaction, frame: ExecutionFrame, evidence: SendEvidence) {
+  const { batch, round, messageIds } = boundBatchMessages(tx, frame.header.requestId);
+  if (frame.intent.kind !== 'intervene' || frame.originalRequestId !== batch.promptId ||
+      !isDeepStrictEqual(batch.issued?.header, frame.header) || !isDeepStrictEqual(batch.issued?.session, frame.session) ||
+      batch.issued?.parameterDigest !== frame.parameterDigest || frame.parameterDigest !== executionDigest({ ...frame, intent: frame.intent }) ||
+      !isDeepStrictEqual(batch.target, frame.target) || !isDeepStrictEqual(round, frame.permit.binding.round))
+    throw new Error('Wrong mail send receipt');
+  if (evidence.state === 'notSent') return mailNotSent(tx, batch.promptId, evidence.sourceRef);
+  if (batch.sendEvidence?.state === 'notSent') throw new Error('Conflicting mail send receipt');
+  if (batch.sendEvidence?.state !== 'vendorAccepted' && !isDeepStrictEqual(batch.sendEvidence, evidence))
+    put(tx, batchRef(batch.promptId), { ...batch, sendEvidence: evidence,
+      ...(batch.sendEvidence?.state === 'possiblySent' && evidence.state === 'vendorAccepted' && { hostReceipt: batch.sendEvidence }) });
+  if (evidence.state !== 'vendorAccepted') return;
+  const ended = needsMailReconciliation(tx, round.attemptId);
+  for (const id of messageIds) {
+    const ref = deliveryRef(id, round.role.roleId);
+    const receipt = tx.readRow(ref)!.value;
+    if (receipt.status === 'pending') put(tx, ref, { ...receipt, status: 'received', commitSequence: tx.commitSequence });
+    const mail = tx.readRow(roundDeliveryRef(id, round.role))!.value as MessageDelivery;
+    tx.apply(recordDelivery(tx, { ...mail, state: ended ? 'needsReconciliation' : 'vendorAccepted', evidenceRef: evidence.sourceRef }));
   }
 }
 
 export function takeInterrupt(tx: WriteTransaction, round: RoundRef, link: AuthenticatedRoundLink): D.InterruptRound | undefined {
   const attempt = currentAttempt(tx, round);
   const receipt = tx.readRow(interruptRef(round.attemptId))?.value as InterruptReceipt | undefined;
-  const target = tx.readRow(readyRef(round.attemptId))?.value.target as D.VendorRoundRef | undefined;
-  if (!attempt || receipt?.cancelState !== 'awaitingReady' || receipt.terminal || !target ||
-      !isDeepStrictEqual(target, tx.readRow(vendorRef(round.attemptId))?.value)) return;
+  const ready = tx.readRow(readyRef(round.attemptId))?.value.target as D.VendorRoundRef | undefined;
+  const target = tx.readRow(vendorRef(round.attemptId))?.value as D.VendorRoundRef | undefined;
+  if (!attempt || receipt?.cancelState !== 'awaitingReady' || receipt.terminal || !ready || !target || !sameVendorRound(ready, target)) return;
   if (!isDeepStrictEqual(attempt.binding.execution, link.peer) || link.local.deviceId !== tx.company.deviceId ||
       link.local.instanceId !== tx.company.instanceId) throw new Error('Wrong interrupt connection');
   const command: D.InterruptRound = { kind: 'driver.interrupt', target, header: { protocolMajor: 1, sender: link.local,
@@ -204,9 +302,23 @@ export function takeInterrupt(tx: WriteTransaction, round: RoundRef, link: Authe
   return command;
 }
 
-export function interruptUnconfirmed(tx: WriteTransaction, command: D.InterruptRound) {
+export function takeHarnessInterrupt(tx: WriteTransaction, round: RoundRef, link: AuthenticatedRoundLink): ExecutionFrame | undefined {
+  const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
+  const session = currentProviderSession(tx, round.attemptId);
+  if (!intent || !session || !currentRoundLink(tx, round.attemptId, link) || !isDeepStrictEqual(session.tree, intent.tree)) return;
+  const cancel = takeInterrupt(tx, round, link);
+  if (!cancel) return;
+  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit<'wire'>;
+  const command = { session, target: cancel.target, permit, originalRequestId: intent.intentId, intent: { kind: 'interrupt' as const } };
+  return { kind: 'harness.execute', header: cancel.header, ...command, parameterDigest: executionDigest(command) };
+}
+
+export function interruptUnconfirmed(tx: WriteTransaction, command: D.InterruptRound | ExecutionFrame) {
   const id = command.target.round.attemptId;
-  if (!isDeepStrictEqual(tx.readRow(cancelSendRef(id))?.value, command)) throw new Error('Unknown interrupt request');
+  const sent = tx.readRow(cancelSendRef(id))?.value;
+  const original = command.kind === 'harness.execute' && command.intent.kind === 'interrupt'
+    ? { kind: 'driver.interrupt', header: command.header, target: command.target } : command;
+  if (!isDeepStrictEqual(sent, original)) throw new Error('Unknown interrupt request');
   const receipt = tx.readRow(interruptRef(id))!.value as InterruptReceipt;
   if (receipt.cancelState === 'sent' && !receipt.treeControl) tx.apply(recordInterrupt(tx, { ...receipt, cancelState: 'unconfirmed' }));
 }
@@ -282,43 +394,18 @@ export function ingestControlResponse(db: DatabaseSync, tx: WriteTransaction, bu
 // Extends Task-12's ingest on the same company transaction. Its open inputs keep their
 // original intent; later inputs have a separately committed prompt UUID and message set.
 export function ingestInterventionReport(...args: Parameters<typeof ingestReport>): D.ReportACK {
-  const [db, tx, , link, tree, report] = args;
+  const [db, tx, , , , report] = args;
+  // Validate the frame before reading its target; the transport attributes a malformed
+  // report to its authenticated dispatch, never to an ID inside the malformed payload.
+  if (!validDriver(report)) throw new InvalidDriverReport('Invalid driver report');
   const input = report.kind === 'driver.accepted' || report.kind === 'driver.consumed' ? report : undefined;
-  const batch = input && tx.readRow(batchRef(input.vendorRequestId))?.value as Batch | undefined;
   const id = 'target' in report ? report.target.round.attemptId : report.attemptId;
   const reportRef = { domain: 'execution.report', id: JSON.stringify([id, report.header.requestId]) };
   const previous = tx.readRow(reportRef);
-  let ack: D.ReportACK;
-  if (input && batch) {
-    const { header, ...fact } = input;
-    const intent = tx.readRow(intentRef(id))?.value as MailIntent;
-    if (!validDriver(input) || checkInboundHeader(link, header) || link.local.deviceId !== tx.company.deviceId ||
-        link.local.instanceId !== tx.company.instanceId || !isDeepStrictEqual(link.peer, intent?.execution) ||
-        !isDeepStrictEqual(tree, intent.tree) || !isDeepStrictEqual(input.target, batch.target) ||
-        !input.messageIds.every(messageId => batch.messageIds.includes(messageId))) throw new Error('Wrong in-round input report');
-    ack = { kind: 'driver.reportAck', header: { ...header, sender: link.local, receiver: link.peer },
-      commitSequence: previous ? Number(previous.value.commitSequence) : tx.commitSequence };
-    if (previous) {
-      if (!isDeepStrictEqual(previous.value.fact, fact)) throw new Error('Conflicting replayed input report');
-      return ack;
-    }
-    for (const messageId of new Set(input.messageIds)) {
-      const ref = deliveryRef(messageId, input.target.round.role.roleId);
-      const binding = tx.readRow(inputRef(ref))?.value;
-      if (binding?.attemptId !== id || binding.promptId !== batch.promptId) throw new Error('Input belongs to another send');
-      const delivery = tx.readRow(ref)!.value;
-      const status = input.kind === 'driver.consumed' ? 'consumed' : 'received';
-      if (delivery.status !== 'consumed' && delivery.status !== status)
-        put(tx, ref, { ...delivery, status, commitSequence: tx.commitSequence });
-    }
-    if (input.kind === 'driver.consumed') advanceMailPosition(db, tx, input.target.round.role);
-    put(tx, reportRef, { fact, occurredAtMs: args[6] ?? Date.now(), commitSequence: tx.commitSequence });
-  } else {
-    ack = ingestReport(...args);
-    if (previous) return ack;
-  }
+  const ack = ingestReport(...args);
+  if (previous) return ack;
   if (input) {
-    const ended = Boolean(tx.readRow(attemptRef(id))?.value.terminalSourceId);
+    const ended = needsMailReconciliation(tx, id);
     const state = input.kind === 'driver.consumed' ? 'consumed' : ended ? 'needsReconciliation' : 'vendorAccepted';
     for (const messageId of new Set(input.messageIds)) {
       const mail = tx.readRow({ domain: 'conversations.message', id: messageId })!.value as Message;
@@ -333,24 +420,32 @@ export function ingestInterventionReport(...args: Parameters<typeof ingestReport
   if (report.kind === 'driver.cancelReady') put(tx, readyRef(id), { target: report.target, evidenceRef: report.evidenceRef });
   if (report.kind === 'driver.vendorReply' && receipt) {
     const sent = tx.readRow(cancelSendRef(id))?.value as D.InterruptRound | undefined;
-    if (sent?.header.requestId === report.vendorRequestId && isDeepStrictEqual(sent.target, report.target) &&
+    if (sent?.header.requestId === report.vendorRequestId && sameVendorRound(sent.target, report.target) &&
         receipt.cancelState !== 'vendorAcknowledged') {
       tx.apply(recordInterrupt(tx, { ...receipt, cancelState: report.outcome === 'acknowledged' ? 'vendorAcknowledged' : 'unconfirmed',
-        ...(report.outcome === 'acknowledged' && { replyRef: report.sourceRef }) }));
+        replyRef: report.outcome === 'acknowledged' ? report.sourceRef : receipt.replyRef ?? report.sourceRef }));
     }
   }
-  if (report.kind === 'driver.terminal') {
-    if (receipt) tx.apply(recordInterrupt(tx, { ...receipt, terminal: { state: report.state, sourceRef: report.sourceRef,
+  if (report.kind === 'driver.vendorReply' && report.outcome !== 'acknowledged') {
+    const batch = tx.readRow(batchRef(report.vendorRequestId))?.value as Batch | undefined;
+    if (batch && sameVendorRound(batch.target, report.target)) {
+      put(tx, batchRef(batch.promptId), { ...batch, vendorReply: { outcome: report.outcome, sourceRef: report.sourceRef } });
+      mailUnconfirmed(tx, batch.promptId, report.sourceRef);
+    }
+  }
+  if (report.kind === 'driver.terminal' || report.kind === 'driver.openRejected') {
+    if (receipt && report.kind === 'driver.terminal') tx.apply(recordInterrupt(tx, { ...receipt, terminal: { state: report.state, sourceRef: report.sourceRef,
       ...(report.error && { error: report.error }) } }));
-    const batches = db.prepare(`SELECT DISTINCT value_json ->> '$.promptId' AS promptId FROM current_rows
-      WHERE domain='execution.mailInput' AND value_json ->> '$.attemptId'=? AND value_json ->> '$.promptId' IS NOT NULL`).all(id);
-    for (const row of batches) mailUnconfirmed(tx, String(row.promptId));
+    const intent = tx.readRow(intentRef(id))!.value as MailIntent;
+    finishMailDelivery(db, tx, intent, report.kind === 'driver.openRejected');
   }
   return ack;
 }
 
 export const interventionAssembly: EngineAssembly = {
-  groups: [{ operations, validate: getValidator() }],
+  groups: [{ operations: { ...operations, 'occupancy.interruptStatus': harnessOperations['occupancy.interruptStatus'],
+      'actions.reconcile': harnessOperations['actions.reconcile'] },
+    validate: request => getValidator()(request) || harnessValidator()(request) }],
   readers: {
     async *'conversation.deliveryStatus'(wire, context) {
       const request = wire as WorkRequest<'conversation.deliveryStatus'>;
@@ -369,9 +464,10 @@ export const interventionAssembly: EngineAssembly = {
     },
     async *'occupancy.interruptStatus'(wire, context) {
       const request = wire as WorkRequest<'occupancy.interruptStatus'>;
-      const key = interruptCommandRef(request.target, request.params.commandId);
-      const snapshot = await context.company(request.target.companyId).read({ domains: [key.domain, 'occupancy.interrupt'] });
-      const id = snapshot.rows.find(r => r.ref.domain === key.domain && r.ref.id === key.id)?.row.value.attemptId;
+      const lookup = request.params as InterruptStatusLookup;
+      const key = lookup.commandId !== undefined && interruptCommandRef(request.target, lookup.commandId);
+      const snapshot = await context.company(request.target.companyId).read({ domains: key ? [key.domain, 'occupancy.interrupt'] : ['occupancy.interrupt'] });
+      const id = key ? snapshot.rows.find(r => r.ref.domain === key.domain && r.ref.id === key.id)?.row.value.attemptId : lookup.attemptId;
       const receipt = snapshot.rows.find(r => r.ref.domain === 'occupancy.interrupt' && r.ref.id === id)?.row.value as InterruptReceipt | undefined;
       if (!receipt || !isDeepStrictEqual(receipt.round.role, request.target)) throw localFailure('INVALID_ARGUMENT', wire.commandId);
       yield receipt;

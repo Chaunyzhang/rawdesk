@@ -221,7 +221,7 @@ it('checks a registered encoder against the live request and keeps committed rep
       target: { kind: 'object', objectId: 'object', version: '1' }, parameterDigest: 'tool-digest', expiresAtMs, ruleVersion: 1, grantVersion: 1 },
       decision: { actionId: 'action', decisionId: 'owner', approvalId: 'approval', outcome: 'approved' },
       consumption: { actionId: 'action', decisionId: 'owner', approvalId: 'approval', consumptionId: 'once', consumedAtMs: 8,
-        commandId: 'decision', dispatchState: 'possiblySent' }, nowMs: 9 } as const;
+        commandId: 'decision', dispatchState: 'releasedUnconfirmed' }, nowMs: 9 } as const;
     authority.set('decide', { ...allow, permission: { ...permission, binding: { ...permission.binding, expiresAtMs: Date.now() - 1 } } });
     await expect(endpoint.execute(c3, allow)).rejects.toThrow();
     authority.set('decide', { ...allow, permission });

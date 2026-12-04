@@ -223,7 +223,7 @@ export function checkExecutionFrame(link: AuthenticatedRoundLink, frame: Executi
       decision.decisionId !== frame.intent.decisionId || (decision.outcome === 'approved') !== (frame.intent.decision === 'allow')) return 'ACCESS_DENIED';
   if (frame.intent.decision === 'allow' && (permission.nowMs >= binding.expiresAtMs || !consumption ||
       consumption.actionId !== binding.actionId || consumption.approvalId !== decision.approvalId ||
-      consumption.decisionId !== decision.decisionId || consumption.dispatchState !== 'possiblySent')) return 'ACCESS_DENIED';
+      consumption.decisionId !== decision.decisionId || consumption.dispatchState !== 'releasedUnconfirmed')) return 'ACCESS_DENIED';
 }
 
 // The adapter receives only registered read handles. TreeOutput preserves the
