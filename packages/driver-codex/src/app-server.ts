@@ -129,11 +129,11 @@ export class CodexAppServer implements TrustedExecutionPort {
   }
   async reloadMcp() { return this.io.request('config/mcpServer/reload', {}); }
 
-  async readRateLimits() {
+  async readRateLimits(publish = true) {
     const { result, evidence } = await this.io.request('account/rateLimits/read', {});
     this.account = accountSnapshot(this.host.accountRef, 'account/rateLimits/read', result, evidence);
     const report = this.accountReport(this.account, evidence);
-    if (report) this.host.report(report);
+    if (report && publish) this.host.report(report);
     return this.account;
   }
 

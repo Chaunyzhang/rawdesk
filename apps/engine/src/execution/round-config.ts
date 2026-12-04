@@ -1,13 +1,15 @@
-import { limitTarget } from '@rawdesk/budget/limits';
+import type { DatabaseSync } from 'node:sqlite';
+import { ledgerId } from '@rawdesk/budget/limits';
+import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
+import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import type { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
-import { executeOwnerChange } from '@rawdesk/command-runtime/owner-authorize';
+import { executeAccountingLimit, type AccountingRequest } from '@rawdesk/command-runtime/pricing-ports';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
-import type { OwnerCommand } from '../runtime/owner-control.js';
 import type { CompanyCommand } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { readLegacyExecutionConfig as executionConfig, type LegacyExecutionConfig } from './account-config.js';
+import { explicitProfile, readLegacyExecutionConfig as executionConfig, type LegacyExecutionConfig } from './account-config.js';
 
 export { executionConfig };
 
@@ -17,11 +19,16 @@ export function settingsFor(execution: InstanceAddress, config: LegacyExecutionC
     relationVersion, settingsVersion: String(roleVersion), grantVersion: 0, ruleVersion: 0 };
 }
 
-export function budgetFor(config: LegacyExecutionConfig | undefined) {
+export function budgetFor(config: LegacyExecutionConfig | undefined, db?: DatabaseSync) {
   return createBudgetPort((binding, currency, version) => {
     const table = config?.priceTable;
     if (config && table?.currency === currency && (!version || table.version === version) &&
       binding.accountRef === config.accountRef && binding.accountConfigVersion === config.accountConfigVersion) return table;
+  }, undefined, db && function* (_tx, domain, consumptionId) {
+    for (const row of db.prepare('SELECT value_json FROM current_rows WHERE domain=?').iterate(domain)) {
+      const value = JSON.parse(String(row.value_json));
+      if (!consumptionId || value.consumptionId === consumptionId || value.permit?.consumptionId === consumptionId) yield value;
+    }
   });
 }
 
@@ -35,12 +42,18 @@ export function assignmentSettings(options: Start, company: CompanyAddress): Par
   };
 }
 
-export function budgetCommands(root: string, writer: TransactionPort, schedule: () => void): Record<string, CompanyCommand> {
+export function budgetCommands(root: string, writer: TransactionPort, schedule: () => void, db: DatabaseSync): Record<string, CompanyCommand> {
   return {
     'budget.setLimit'(command, caller, registered) {
-      const request = command as OwnerCommand<'budget.setLimit'>;
-      const receipt = executeOwnerChange(writer, command, caller, registered, limitTarget(request.params.limit.scope),
-        (tx, decision) => budgetFor(executionConfig(root)).setLimit(tx, request.params.limit, decision));
+      const config = executionConfig(root);
+      const receipt = executeAccountingLimit(writer, command as AccountingRequest<'budget.setLimit'>, caller, registered,
+        budgetFor(config, db), (tx, id) => {
+          const state = tx.readRow({ domain: 'occupancy.accountStatus', id })?.value as AccountBudgetState | undefined;
+          const ledger = tx.readRow({ domain: 'budget.ledger', id: ledgerId({ kind: 'company', scopeId: tx.company.companyId }) })?.value.scope;
+          const account = readRegisteredAccount(tx, id)?.account;
+          const profile = account && explicitProfile(root, account, { accountRef: id }, config);
+          return { companyCurrency: config?.currency ?? (ledger as { currency?: string } | undefined)?.currency ?? profile?.currency ?? 'USD', ...(state?.credits && { creditsCurrency: state.credits.currency }) };
+        });
       if (!('error' in receipt)) setImmediate(schedule);
       return receipt;
     },

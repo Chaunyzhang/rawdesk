@@ -18,6 +18,7 @@ import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './po
 type AccountMethod = 'occupancy.registerAccount' | 'occupancy.bindAccount';
 
 export interface AccountCommandPorts {
+  observedIdentity?(tx: TransactionReader, account: RegisteredAccount): AccountIdentityEvidence | undefined;
   identityEvidence?(tx: TransactionReader, sourceRef: string): AccountIdentityEvidence | undefined;
   legacySelection?(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): HarnessSelection | undefined;
   // Task-25 durably starts the handoff in the same command transaction and
@@ -59,8 +60,10 @@ export function accountHandlers(ports: AccountCommandPorts) {
       const rejected = checkCaller(request, caller);
       if (rejected) return rejected;
       const sourceRef = request.params.identityEvidenceRef;
-      const evidence = sourceRef === undefined ? undefined : ports.identityEvidence?.(tx, sourceRef);
-      const { pending, ...decision } = registerAccount(tx, request.params, evidence);
+      const evidence = sourceRef === undefined && ports.observedIdentity
+        ? ports.observedIdentity(tx, registerAccount(tx, request.params).result) : sourceRef && ports.identityEvidence?.(tx, sourceRef);
+      const params = evidence && sourceRef === undefined ? { ...request.params, identityEvidenceRef: evidence.sourceRef } : request.params;
+      const { pending, ...decision } = registerAccount(tx, params, evidence || undefined);
       return { ...decision, status: pending ? 'received' : 'applied' };
     },
   };

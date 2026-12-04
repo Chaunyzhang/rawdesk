@@ -27,6 +27,17 @@ createInterface({ input: process.stdin }).on('line', line => {
   const response = result => send({ id, result });
   if (method === 'initialize') return response(codex ? { userAgent: 'fixture' } : { protocolVersion: 1, agentInfo: { version: 'fake-agy' },
     agentCapabilities: { ...(require('node:fs').existsSync('load-only') ? { loadSession: true } : { sessionCapabilities: { resume: {} } }), _meta: { antigravity: { systemPrompt: { append: true } } } } });
+  if (method === 'account/read') {
+    const file = join(process.env.CODEX_HOME, 'fixture-login');
+    return response({ requiresOpenaiAuth: true, account: require('node:fs').existsSync(file) ? null :
+      { type: 'chatgpt', email: process.env.CODEX_HOME + '@fixture' } });
+  }
+  if (method === 'account/rateLimits/read') {
+    const file = join(process.env.CODEX_HOME, 'fixture-status');
+    return response(require('node:fs').existsSync(file) ? JSON.parse(require('node:fs').readFileSync(file)) :
+      { ordinaryUsageAllowed: true, rateLimits: {} });
+  }
+  if (method === 'thread/start' || method === 'session/new') log('session-settings', { thread, params });
   if (method === 'thread/resume') thread = params.threadId;
   if (method === 'thread/start' || method === 'thread/resume') return response({ thread: { id: thread, path: join(process.cwd(), thread), cliVersion: 'fake-codex' }, model: params.model, cwd: params.cwd });
   if (method === 'session/resume' || method === 'session/load') {
@@ -49,6 +60,10 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (codex) {
     const turn = { id: randomUUID(), status: 'inProgress', items: [] };
     response({ turn });
+    if (body.inputs.some(input => input.body === 'sample-new-quota')) {
+      require('node:fs').renameSync(join(process.env.CODEX_HOME, 'fixture-next-status'), join(process.env.CODEX_HOME, 'fixture-status'));
+      send({ method: 'account/rateLimits/updated', params: { rateLimits: {} } });
+    }
     const item = body.inputs[0].body === 'mail-leader' ? { type: 'userMessage', id: randomUUID(), content: params.input }
       : { type: 'agentMessage', id: randomUUID(), text: 'reviewed' };
     for (const method of ['item/started', 'item/completed']) send({ method, params: { threadId: thread, turnId: turn.id, item } });

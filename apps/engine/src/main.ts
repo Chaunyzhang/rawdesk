@@ -14,9 +14,9 @@ import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/v
 import type { CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { operations as originalOps } from '@rawdesk/contracts/original/operations';
 import { getValidator as originalValidator } from '@rawdesk/contracts/original/validate';
-import { operations as ownerOps } from '@rawdesk/contracts/owner/operations';
+import { operations as allOwnerOps } from '@rawdesk/contracts/owner/operations';
 import { getValidator as ownerValidator } from '@rawdesk/contracts/owner/validate';
-import { operations as roundOps } from '@rawdesk/contracts/round/operations';
+import { operations as allRoundOps } from '@rawdesk/contracts/round/operations';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { engineAt, localFailure } from '@rawdesk/device-transport/local';
@@ -26,9 +26,11 @@ import {
   notifyDecisions, approvalRequestCommand, approvalDecisionCommands, managedToolActions,
 } from './execution/approval-commands.js';
 import { deliveryStore } from './execution/broker.js';
+import { companyAccountProbes } from './execution/account-probes.js';
+import { companyPlacement } from './execution/placement.js';
 import { interruptHandler } from './execution/intervene.js';
 import { companyMutations, companySkillCommands } from './execution/company-commands.js';
-import { publicGroups } from './runtime/operation-groups.js';
+import { publicGroups, accountingVariants, accountingValidator } from './runtime/operation-groups.js';
 import { forgetWaitTree, wake } from './execution/open-round.js';
 import type { IdleRound } from './execution/prepare-round.js';
 import { roundWriterActions } from './execution/reconnect-actions.js';
@@ -53,6 +55,8 @@ import { type CompanyCommand, companyCommit, serveWriterCommands, writerControl 
 import { type Start, runtimeKey, privateMethod, type Cut, sources } from './runtime/writer-config.js';
 import { mailHandlers, startEngine, type EngineAssembly } from './server.js';
 
+const { 'budget.read': _roundBudget, ...roundOps } = allRoundOps;
+const { 'budget.setLimit': _ownerBudget, ...ownerOps } = allOwnerOps;
 const entry = new URL(import.meta.url);
 const finalReaders = createFinalReaders(entry, workerData?.readerPort);
 
@@ -72,6 +76,7 @@ function assemble(options: Start): EngineAssembly {
         return approvalValidator()(wire);
       } },
       ...publicGroups.map(({ operations, getValidator }) => ({ operations, validate: getValidator() })), { operations: cliMethods, validate: cliWire },
+      { operations: accountingVariants, validate(wire) { control.load(); return accountingValidator()(wire); } },
       { operations: roundOps, validate: roundValidator() },
       { operations: ownerOps, validate(wire) {
         if (!validateOwner(wire)) return false;
@@ -114,24 +119,27 @@ function companyWriter(options: Start, company: CompanyAddress) {
     settingsFor: assignmentSettings(options, company),
   });
   const mutations = new Map<string, CommandHandler>(Object.entries({ ...assignments,
-    ...companyMutations(db, root, mail, caller => !!control.forCaller(caller)) }));
+    ...companyMutations(db, mail, caller => !!control.forCaller(caller)) }));
   mutations.set('occupancy.interrupt', interruptHandler);
   const liveControls = new Map<string, LiveControl>();
+  const probes = companyAccountProbes(options, company, db, commit, state);
+  const placement = companyPlacement({ db, options, writer, commit, committed, idle, liveControls, closeWorker: assignments['occupancy.close'],
+    toolDescriptions: () => JSON.stringify(tools.tools), schedule: () => schedule() });
   const { schedule, recover, close } = mailSchedule({ options, company, db, state, commit, committed, liveControls,
-    forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
+    recoverPlacement: placement.recover, forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
   const decisionsChanged = notifyDecisions(options, company, liveControls);
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
   const work = workCommands({
     options, company, db, writer, commit, mutations, artifactStore, liveControls, committed, decisionsChanged, schedule,
   });
-  const writeHandlers = new Map([...work.handlers, ...Object.entries(companySkillCommands(options, writer, committed))]);
+  const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed))]);
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, company, db, writer, committed, decisionsChanged }));
   const cliTools = createSessionTools(groups, writeHandlers);
   const readContext = sessionReadContext(company, reader.read);
   const tools = createSessionTools(groups, new Map([...readTools(companyReaders(options, control, finalReaders), readContext), ...writeHandlers]));
   const wakeDeps = {
     options, company, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule,
-    prepareWake: prepareMailWake,
+    probes, prepareWake: prepareMailWake,
     messages: new Map(Object.entries({
       ...roundLinkMessages,
       ...roundPermitMessages,
@@ -140,13 +148,13 @@ function companyWriter(options: Start, company: CompanyAddress) {
   };
   const actions = new Map(Object.entries({
     ...runtimeActions({ options, company, actor, commit, mail, cut, bound, collection, state, schedule, recover }),
-    ...roundWriterActions({ db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule }),
+    ...roundWriterActions({ observeAccount: probes.observe, db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule }),
     ...managedToolActions({ options, company, db, writer, commit, committed }),
   }));
   const commands = new Map<string, CompanyCommand>([
     ...writeHandlers,
     ...Object.entries(ownerControlCommands(writer, decisionsChanged)),
-    ...Object.entries(budgetCommands(root, writer, schedule)),
+    ...Object.entries(budgetCommands(root, writer, schedule, db)),
     ...Object.entries(approvalDecisionCommands({ options, company, db, writer, committed, decisionsChanged, schedule })),
   ]);
   commands.set(privateMethod, writerControl(identity, db, actions));

@@ -2,6 +2,8 @@ import { MessageChannel, type MessagePort } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { ApprovalError } from '@rawdesk/approvals/decision';
+import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
+import { publicAccountRecovery } from '../execution/account-recovery.js';
 import { workViews } from '@rawdesk/command-runtime/assignment-commands';
 import { readApprovalCard } from '@rawdesk/command-runtime/managed-action';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
@@ -38,6 +40,7 @@ type SourceContext = ReturnType<FinalEvidence['mail']>;
 type FinalQuery =
   | ({ kind: 'public' } & PublicRead)
   | { kind: 'snapshot'; query: CompanyRead } | { kind: 'position' } | { kind: 'changes'; after: number } | { kind: 'resolve'; change: FinalChange }
+  | { kind: 'recovery'; request: HarnessRequest<'occupancy.recoveryStatus'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'roundActivity'; request: WorkRequest<'conversation.readRounds'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'graph'; request: WorkRequest<'memory.graph'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'assignment'; request: WorkRequest<'assignments.read'>; caller: AuthenticatedCaller; trustedOwner: boolean }
@@ -207,6 +210,14 @@ export function serveFinalReader(options: CompanyDatabase) {
     db.exec('BEGIN');
     try {
       switch (query.kind) {
+        case 'recovery': {
+          const result = publicAccountRecovery(db, { ...tx, commitSequence: watermark(db), findReceipt: () => undefined }, query.request);
+          const viewer = conversationViewer(company, query.caller, query.trustedOwner);
+          const visible = (sourceId: string) => canReadEvidence(db, viewer, { holder: company, sourceId });
+          if (result.pendingWakeId && !visible(result.pendingWakeId)) delete result.pendingWakeId;
+          result.blockers = result.blockers.filter(resource => visible(resource.sourceRef) && visible(resource.requestId));
+          return result;
+        }
         case 'public':
           try { return readCompanyView(db, tx, query); } catch (reason) { throw failure(reason, query.request.commandId); }
         case 'roundActivity': return readRoundActivity(db, query.request, query.caller,

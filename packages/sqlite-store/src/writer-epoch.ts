@@ -12,7 +12,7 @@ import type { Activation, DatabaseCompatibility, ExecutionState, HandoffTicket, 
 import { acquireWriter, activateWriter, currentWriter, recordPreparation, releaseWriter, startInstalledWriter, writerPhase,
   type HandoffRequest, type PreparedLaunch } from '@rawdesk/command-runtime/activation';
 import type { AuthenticatedCaller, CheckWriteAuthority, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
-import { checkSessionWrite } from '@rawdesk/command-runtime/session-caller';
+import { checkPlacementWrite } from '@rawdesk/command-runtime/occupancy-commands';
 import { engineVersion } from '@rawdesk/command-runtime/update-ports';
 import { verifyCompany, type CompanyDatabase } from './company-db.js';
 import { companyTransactions } from './writer.js';
@@ -77,7 +77,7 @@ export function checkWriterEpoch(identity: WriterIdentity): CheckWriteAuthority 
     }
     const phase = writerPhase(tx, identity);
     if (phase === 'stale' || phase === 'released') throw conflict(cmd.commandId, 'runtime.writer');
-    checkSessionWrite(tx, cmd, caller);
+    checkPlacementWrite(tx, cmd, caller);
     if (phase === 'acquired') allowedDuringHandoff(tx, cmd, caller);
   };
 }

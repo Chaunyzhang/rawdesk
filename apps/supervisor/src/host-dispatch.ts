@@ -1,3 +1,4 @@
+import { probeHostAccount } from './account-probe.js';
 import { wakeHost } from './wake-host.js';
 import { vendorHosts, type VendorAllocation, type VendorConfig } from './vendor-hosts.js';
 import { fork } from 'node:child_process';
@@ -90,7 +91,9 @@ export function hostDispatch(deps: {
       try {
         const wait = initial.wakeHost.wait;
         if (wait && wait.target.round.role.companyId !== company.companyId) throw localFailure('INSTANCE_MISMATCH');
-        const value = wait ? await triggers.releaseWait(wait.target, wait.session, versionRoot) : source ? await triggers.page(source, cursor, cwd, env, abort.signal)
+        const probe = initial.wakeHost.accountProbe;
+        if (probe && probe.session.round.role.companyId !== company.companyId) throw localFailure('INSTANCE_MISMATCH');
+        const value = probe ? await probeHostAccount(instanceRoot, versionRoot, hosts, probe, abort.signal) : wait ? await triggers.releaseWait(wait.target, wait.session, versionRoot) : source ? await triggers.page(source, cursor, cwd, env, abort.signal)
           : resolve ? await resolveWorkspace(instanceRoot, local, resolve) : await triggers.observe(company, versionRoot);
         socket.end(JSON.stringify({ value }) + '\n');
       } catch { socket.end(JSON.stringify(localFailure('EFFECT_UNKNOWN')) + '\n'); }

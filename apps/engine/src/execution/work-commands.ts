@@ -6,7 +6,6 @@ import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
 import type { FailedReceipt, CompanyAddress, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
-import type { OpenRound } from '@rawdesk/contracts/driver';
 import type { InterruptReceipt } from '@rawdesk/contracts/intervention';
 import type { Worktree } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -103,14 +102,6 @@ export function workCommands(deps: {
     const receipt = execute(writer, command, caller, handler);
     if (!('error' in receipt)) {
       committed.postMessage(receipt.commitSequence);
-      if (command.method === 'occupancy.close') {
-        const { target: role, params: { occupancyGeneration } } = command as WorkRequest<'occupancy.close'>;
-        const trees = db.prepare(`SELECT DISTINCT value_json -> '$.tree' AS tree FROM current_rows
-          WHERE domain='occupancy.attempt' AND value_json->>'$.binding.round.role.roleId'=?
-          AND value_json->>'$.binding.round.occupancyGeneration'=? AND value_json->>'$.tree.launchId' IS NOT NULL`)
-          .all(role.roleId, occupancyGeneration).map(row => JSON.parse(String(row.tree)) as OpenRound['tree']);
-        await holder(options, 'closeWorker', { role, occupancyGeneration, trees });
-      }
       if (command.method === 'occupancy.interrupt') {
         const { round } = (command as WorkRequest<'occupancy.interrupt'>).params;
         const controls = liveControls.get(round.role.roleId);

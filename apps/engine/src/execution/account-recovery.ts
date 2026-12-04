@@ -1,3 +1,9 @@
+import type { AccountBudgetState } from '@rawdesk/budget/reserve';
+import type { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
+import { workScope } from '@rawdesk/command-runtime/assignment-commands';
+import { localFailure } from '@rawdesk/device-transport/local';
+import { recoverWakeWork } from './triggers.js';
+import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { readExecutionScope, type ExecutionScope, type RoleAddress } from '@rawdesk/contracts/base';
@@ -24,6 +30,9 @@ const vendorRound = (tx: TransactionReader, id: string) =>
   tx.readRow({ domain: 'execution.vendorRound', id })?.value as VendorRoundRef | undefined;
 
 type Origin = { role: RoleAddress; scope: ExecutionScope; conversationId: string };
+
+export const accountRecheckRef = (role: RoleAddress, sessionId: string, scope: ExecutionScope, accountRef: string) =>
+  ({ domain: 'execution.pendingAccountRecheck', id: JSON.stringify([role.roleId, sessionId, scope.businessId ?? null, accountRef]) });
 
 function writeObservation(tx: WriteTransaction, observed: AccountState, origin: Origin, verifiedRecovery = false) {
   const { account, changes } = observeAccountStatus(tx, observed, verifiedRecovery);
@@ -60,7 +69,13 @@ export function recordTerminalAccountState(tx: WriteTransaction, report: RoundTe
   const original = tx.readRow({ domain: 'execution.finalEvidence', id: JSON.stringify([attemptId, 'result', fact.sourceRef, null]) })?.value;
   if (!attempt || !intent || attempt.terminalSourceId !== fact.sourceRef || typeof original?.occurredAtMs !== 'number') return;
   const { role } = intent.round;
-  const account = writeObservation(tx, { accountRef: attempt.binding.accountRef, state: states[error.code],
+  const prior = readAccountStatus(tx, attempt.binding.accountRef);
+  // A terminal quota failure refers to this same round's official limit notification.
+  // Preserve its reported reset so the scheduler can recheck the original window.
+  const sameWindow = error.code === 'ACCOUNT_QUOTA_EXHAUSTED' && prior.state === 'cooldown' && prior.retryAtMs !== undefined &&
+    tx.readRow({ domain: 'execution.accountWindow', id: attemptId })?.value.sourceRef === prior.sourceRef;
+  const account = writeObservation(tx, { accountRef: attempt.binding.accountRef, state: sameWindow ? 'cooldown' : states[error.code],
+    ...(sameWindow && { retryAtMs: prior.retryAtMs! }),
     sourceRef: fact.sourceRef, observedAtMs: original.occurredAtMs },
   { role, scope: readExecutionScope(role.companyId, attempt.binding), conversationId: intent.conversationId });
   // The original terminal and its raw reason remain in the chat evidence.
@@ -89,6 +104,8 @@ export function recordDriverAccountState(tx: WriteTransaction, link: Authenticat
       !(equal(originalSession, report.session) || equal(currentProviderSession(tx, attemptId), report.session)) ||
       !equal(attempt.binding.execution, link.peer) || attempt.binding.accountRef !== report.account.accountRef)
     throw new Error('Account report does not match the original round');
+  if (report.account.state === 'cooldown' && report.account.retryAtMs !== undefined)
+    put(tx, { domain: 'execution.accountWindow', id: attemptId }, { sourceRef: report.account.sourceRef, retryAtMs: report.account.retryAtMs });
   return writeObservation(tx, report.account,
     { role, scope: readExecutionScope(role.companyId, attempt.binding), conversationId: intent.conversationId });
 }
@@ -105,7 +122,9 @@ type SessionEvidence = Pick<VendorRoundRef, 'vendorSessionId'> & {
   accountRef: string;
   accountVersion: number;
 } & Pick<RegisteredAccount['registration'], 'execution' | 'configRef' | 'driverId' | 'authMode'>;
-type OfficialObservation = {
+export type OfficialObservation = Pick<AccountBudgetState, 'ordinaryUsageAllowed' | 'credits'> & {
+  authenticated?: boolean;
+  resumable?: boolean;
   session?: SessionEvidence;
 } & (
   { state: AccountState & { state: 'loginRequired' }; identity?: AccountIdentityEvidence } |
@@ -141,10 +160,61 @@ function recheckTarget(db: DatabaseSync, tx: TransactionReader, role: RoleAddres
 
 function sameAccount(tx: TransactionReader, account: RegisteredAccount, identity: AccountIdentityEvidence) {
   const { identityEvidenceRef, ...registration } = account.registration;
-  if (!identityEvidenceRef || !identity.sourceRef || !identity.subjectId || !equal(registration, identity.registration)) return false;
+  if (!identity.sourceRef || !identity.subjectId || !equal(registration, identity.registration)) return false;
+  const anchor = tx.readRow({ domain: 'execution.accountAnchor', id: account.accountRef })?.value;
+  if (!identityEvidenceRef && anchor) return anchor.subjectId === identity.subjectId && equal(anchor.registration, identity.registration);
+  if (!identityEvidenceRef) return false;
   // Use H-39's comparison without applying registration or changing an alias.
   const check = registerAccount(tx, { ...registration, identityEvidenceRef: identity.sourceRef }, identity);
   return !check.pending && check.result.accountRef === account.accountRef;
+}
+
+export function applyAccountBalance(tx: WriteTransaction, accountRef: string, observed: OfficialObservation,
+  budget: Pick<ReturnType<typeof createBudgetPort>, 'observeCredits'>) {
+  const { ordinaryUsageAllowed, credits, state } = observed;
+  if (!getValidator('#/definitions/AccountState')(state) || state.accountRef !== accountRef ||
+      typeof state.observedAtMs !== 'number' || !state.sourceRef) return;
+  const ref = accountStatusRef(accountRef);
+  const row = tx.readRow(ref)?.value ?? { accountRef, state: 'unknown' };
+  if (Number(row.balanceObservedAtMs ?? -1) >= state.observedAtMs) return;
+  if (typeof ordinaryUsageAllowed !== 'boolean' && !credits) return;
+  if (credits) tx.apply(budget.observeCredits(tx, accountRef, credits));
+  put(tx, ref, { ...row, ...(typeof ordinaryUsageAllowed === 'boolean' && { ordinaryUsageAllowed }),
+    ...(credits && { credits }), balanceObservedAtMs: state.observedAtMs });
+}
+
+// Establish the baseline on the original bound session. A stopped account needs its previous identity.
+export function captureAccountSample(tx: WriteTransaction, intent: MailIntent, observed: OfficialObservation,
+  budget: ReturnType<typeof createBudgetPort>) {
+  const account = intent.launchProfile?.account;
+  const target = vendorRound(tx, intent.round.attemptId);
+  if (!account || !target || !sameSession(observed.session, target, intent.tree, account) ||
+      observed.state.accountRef !== account.accountRef || !getValidator('#/definitions/AccountState')(observed.state)) return;
+  const original = readRegisteredAccount(tx, account.accountRef);
+  if (!original || original.suspectedIdentitySourceRef || !equal(original.account, account)) return;
+  const attempt = tx.readRow(attemptRef(intent.round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+  if (!attempt) return;
+  const origin = { role: intent.round.role, scope: intent.scope ?? readExecutionScope(tx.company.companyId, attempt.binding),
+    conversationId: intent.conversationId };
+  if (observed.state.state === 'loginRequired') { writeObservation(tx, observed.state, origin); return; }
+  const identity = observed.identity;
+  const { identityEvidenceRef, ...registration } = account.registration;
+  if (!identity || !identity.subjectId || !identity.sourceRef || !equal(registration, identity.registration)) return;
+  const evidence = { domain: 'execution.accountIdentityEvidence', id: identity.sourceRef };
+  if (!tx.readRow(evidence)) put(tx, evidence, { ...identity });
+  const ref = { domain: 'execution.accountAnchor', id: account.accountRef };
+  const previous = tx.readRow(ref)?.value as AccountIdentityEvidence | undefined;
+  if (!previous && !identityEvidenceRef) {
+    const prior = readAccountStatus(tx, account.accountRef);
+    if (['loginRequired','cooldown','exhausted'].includes(prior.state)) return;
+    put(tx, ref, { ...identity });
+  } else if (!sameAccount(tx, account, identity)) {
+    if (previous && !identityEvidenceRef) tx.apply(registerAccount(tx, { ...registration, identityEvidenceRef: previous.sourceRef }, previous).changes);
+    tx.apply(registerAccount(tx, { ...registration, identityEvidenceRef: identity.sourceRef }, identity).changes);
+    return;
+  }
+  writeObservation(tx, observed.state, origin);
+  applyAccountBalance(tx, account.accountRef, observed, budget);
 }
 
 // The supervisor supplies the host allocation after challenging the actual
@@ -206,25 +276,55 @@ export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest,
       return;
     }
     if (!observed.identity || !sameAccount(tx, account, observed.identity)) return;
-    if ((session && !sameSession(observed.session, session, tree, account)) || sessionResources(db, current.sessionId).length) return;
+    const originalTree = session && (tx.readRow(intentRef(session.round.attemptId))?.value as MailIntent | undefined)?.tree;
+    if ((session && !sameSession(observed.session, session, originalTree ?? tree, account)) || sessionResources(db, current.sessionId).length) return;
+    // A replacement writer may have lost its in-memory socket. The holder must still
+    // prove the old session supports restore before opening a fresh process for it.
+    const cold = session && originalTree && !equal(originalTree, tree);
+    if (cold && !observed.resumable) return;
     const state = writeObservation(tx, observed.state, origin, true);
-    // The budget port owns every admission decision, including credits.
-    // Passing a fresh sample here cannot bypass any of those checks.
-    const intent = prepareMailWake(db, tx, ports.budget, request);
-    if (intent) put(tx, { domain: 'execution.accountRecovery', id: round.attemptId }, {
-      accountRef: account.accountRef, bindingVersion: current.bindingVersion, identitySourceRef: observed.identity.sourceRef,
-      ...(state.sourceRef && { statusSourceRef: state.sourceRef }), ...(session && { session, tree }),
-    });
+    if ('observeCredits' in ports.budget) applyAccountBalance(tx, account.accountRef, observed, ports.budget as ReturnType<typeof createBudgetPort>);
+    const resume = cold ? { vendorSessionId: session.vendorSessionId, generation: session.vendorConnectionGeneration + 1 } : request.resume;
+    const intent = prepareMailWake(db, tx, ports.budget, { ...request, ...(resume && { resume }) });
+    if (intent) {
+      const pending = accountRecheckRef(round.role, round.sessionId, wake.scope, account.accountRef);
+      if (tx.readRow(pending)?.value.pending) put(tx, pending, { pending: false, attemptId: round.attemptId });
+      put(tx, { domain: 'execution.accountRecovery', id: round.attemptId }, {
+        accountRef: account.accountRef, bindingVersion: current.bindingVersion, identitySourceRef: observed.identity.sourceRef,
+        ...(state.sourceRef && { statusSourceRef: state.sourceRef }), ...(session && { session, tree: originalTree ?? tree }),
+      });
+    }
     return intent;
   });
 }
 
+export function publicAccountRecovery(db: DatabaseSync, tx: TransactionReader, request: HarnessRequest<'occupancy.recoveryStatus'>) {
+  const { target: role, params } = request;
+  const nowMs = Date.now();
+  const bound = (scope: ExecutionScope) => readAccountBinding(tx, role, scope)?.selection.accountRef;
+  const { current } = occupancyOf(tx, role, false);
+  const mail = nextMailSelection(db, tx, role);
+  const mailAccount = mail && bound(mail.scope);
+  if (mail && mailAccount && (!params.accountRef || params.accountRef === mailAccount))
+    return readAccountRecovery(db, tx, role, mail.scope, mailAccount, nowMs);
+  const occurrence = recoverWakeWork(db, nowMs).occurrences.find(item => {
+    if (!equal(item.role, role)) return false;
+    const account = bound(workScope(tx, item.scope));
+    return account && (!params.accountRef || account === params.accountRef);
+  });
+  const scope = occurrence ? workScope(tx, occurrence.scope) : workScope(tx, current ?? {}, role);
+  const account = params.accountRef ?? bound(scope) ?? current?.accountRef;
+  if (typeof account !== 'string') throw localFailure('NOT_FOUND', request.commandId);
+  return readAccountRecovery(db, tx, role, scope, account, nowMs, occurrence && { id: occurrence.occurrenceId, scope });
+}
+
 export function readAccountRecovery(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, scope: ExecutionScope,
-  accountRef: string, nowMs: number, occurrence?: NonNullable<WakeRequest['occurrence']>): RecoveryStatus {
+  accountRef: string, nowMs: number, occurrence?: NonNullable<WakeRequest['occurrence']> | { id: string; scope: ExecutionScope }): RecoveryStatus {
   const account = readAccountStatus(tx, accountRef);
   const target = recheckTarget(db, tx, role, scope);
   const session = target?.account.accountRef === accountRef ? target.session : undefined;
-  const wake = occurrence ? occurrenceSelection(db, tx, role, occurrence) : nextMailSelection(db, tx, role);
+  const wake = occurrence && 'scope' in occurrence ? occurrence :
+    occurrence ? occurrenceSelection(db, tx, role, occurrence) : nextMailSelection(db, tx, role);
   const marker = tx.readRow(mailWakeupRef(role))?.value;
   const binding = readAccountBinding(tx, role, scope);
   const pendingWakeId = equal(binding?.role, role) && binding?.selection.accountRef === accountRef && equal(wake?.scope, scope)
@@ -235,10 +335,11 @@ export function readAccountRecovery(db: DatabaseSync, tx: TransactionReader, rol
   const handoff = sameHolder && tx.readRow(placementRef(role))?.value.state === 'pendingHandoff';
   const uncertain = attempt?.binding.accountRef === accountRef && equal(attempt.binding.round.role, role) &&
     attempt.state === 'needsReconciliation';
+  const retrying = target && tx.readRow(accountRecheckRef(role, target.sessionId, scope, accountRef))?.value.pending;
   const state = account.state === 'loginRequired' ? 'needsOfficialLogin' :
     accountIsStopped(account, nowMs) ? 'waiting' :
-      (blockers.length || uncertain || handoff || account.state === 'cooldown' ||
-        (pendingWakeId && !target?.account.registration.identityEvidenceRef)) ? 'rechecking' :
+      (blockers.length || uncertain || handoff || retrying || readRegisteredAccount(tx, accountRef)?.suspectedIdentitySourceRef || account.state === 'cooldown' ||
+        (pendingWakeId && !target?.account.registration.identityEvidenceRef && !tx.readRow({ domain: 'execution.accountAnchor', id: accountRef }))) ? 'rechecking' :
         account.state === 'available' ? 'available' : 'unknown';
   return { account, role, ...(session && { session }), state, blockers, ...(pendingWakeId && { pendingWakeId }), commitSequence: tx.commitSequence };
 }

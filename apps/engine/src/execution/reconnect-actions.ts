@@ -18,6 +18,7 @@ import { put, type MailIntent } from './wake.js';
 export function roundWriterActions(deps: {
   db: DatabaseSync; commit: Commit; identity: WriterIdentity; root: string; liveControls: Map<string, LiveControl>;
   controlForRound: ReturnType<typeof roundControls>; tools: ReturnType<typeof createSessionTools>;
+  observeAccount?(session: import('@rawdesk/contracts/driver').VendorRoundRef): void;
   sessions: ReturnType<typeof createSessionIdentity>; committed: BroadcastChannel; schedule(): void;
 }): Record<string, WriterAction> {
   const { db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule } = deps;
@@ -33,13 +34,17 @@ export function roundWriterActions(deps: {
       liveControls.get(checkpoint.liveRound?.target.round.role.roleId ?? '')?.permissions?.();
       return {};
     }
-    const budget = budgetFor(executionConfig(root));
+    const source = report.target?.round.attemptId ?? report.attemptId ?? value.attemptId;
+    const stored = typeof source === 'string' && db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.mailIntent' AND id=?").get(source);
+    const intent = stored ? JSON.parse(String(stored.value_json)) as MailIntent : undefined;
+    const budget = budgetFor(intent?.launchProfile ?? executionConfig(root), db);
     const result = commit('execution.report', tx => {
       if (reconnect) requireReconnectedReport(tx, value.attemptId, link, tree, report);
       if (report.kind === 'driver.controlResponse') return ingestControlResponse(db, tx, budget, link, tree, value.attemptId, report);
       return reportWithApprovals(db, tx, budget, link, tree, report);
     });
     committed.postMessage(result);
+    if (report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.accountState') deps.observeAccount?.(report.target);
     const round = report.target?.round;
     if (round && (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2')) liveControls.set(round.role.roleId, controlForRound(round, tree, link));
     const controls = round && liveControls.get(round.role.roleId);

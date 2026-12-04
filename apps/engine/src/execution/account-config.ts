@@ -23,6 +23,9 @@ export interface LegacyExecutionConfig {
   estimateSource: string;
   windows: WindowReservation[];
   priceTable?: PriceTable;
+  // Installed profile for this model. No capacity is inferred from a vendor name.
+  contextCapacity?: { model: string; contextTokens: number; outputReserveTokens: number; estimateMarginTokens: number };
+  estimatedCredits?: { currency: string; amount: number };
   // References to the injection port and their destination environment names.
   credentials?: Record<string, Record<string, string>>;
 }
@@ -41,12 +44,14 @@ export function readLegacyExecutionConfig(root: string): LegacyExecutionConfig |
 
 function parseProfile(document: object): LegacyExecutionConfig | undefined {
   const { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
-    estimateSource, windows, priceTable, credentials } = document as LegacyExecutionConfig;
+    estimateSource, windows, priceTable, credentials, contextCapacity, estimatedCredits } = document as LegacyExecutionConfig;
   if (![executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimateSource]
     .every(value => typeof value === 'string' && value.length > 0) ||
     !Number.isSafeInteger(estimatedMicros) || estimatedMicros < 0 || !Array.isArray(windows)) return;
+  if (estimatedCredits !== undefined && (!estimatedCredits || typeof estimatedCredits.currency !== 'string' || !estimatedCredits.currency ||
+      !Number.isSafeInteger(estimatedCredits.amount) || estimatedCredits.amount < 0)) return;
   return { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
-    estimateSource, windows, ...(priceTable !== undefined && { priceTable }), ...(credentials !== undefined && { credentials }) };
+    estimateSource, windows, ...(contextCapacity && { contextCapacity }), ...(estimatedCredits && { estimatedCredits }), ...(priceTable !== undefined && { priceTable }), ...(credentials !== undefined && { credentials }) };
 }
 
 export type LaunchProfile = LegacyExecutionConfig & { authMode?: RegisteredAccount['registration']['authMode'];
@@ -61,6 +66,7 @@ export function explicitProfile(root: string, account: RegisteredAccount, select
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
   if (!document || typeof document !== 'object' || Array.isArray(document)) return;
   const entry = Object.hasOwn(document.accounts ?? {}, configRef) ? document.accounts[configRef] : undefined;
+  if (entry?.authMode !== undefined && entry.authMode !== authMode) return;
   const identity = { accountRef: account.accountRef, accountConfigVersion: String(account.version) };
   const profile = entry?.driverId === driverId ? parseProfile({ ...entry, ...identity, model: selection.model ?? entry.model ?? (selection.model === null ? 'official-default' : undefined) }) :
     driverId === 'claude' && authMode === 'subscription' && local?.configDir === configRef ? local : undefined;

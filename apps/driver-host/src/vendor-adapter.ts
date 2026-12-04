@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { codexStatus } from './account-probe.js';
+import { createHash, randomUUID } from 'node:crypto';
 import type { HostSession, TerminalFailure } from '@rawdesk/contracts/driver';
 import type { AuthenticatedRoundLink, ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
@@ -48,7 +49,9 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
     request(method, params, id = randomUUID()) {
       const result = request(id);
       void p.write({ id, method, params }).catch(fail);
-      return result;
+      if (method !== 'account/read' && method !== 'account/rateLimits/read') return result;
+      const expiry = setTimeout(() => pending.get(id)?.reject(Error('Official account query timed out')), 5000).unref();
+      return result.finally(() => { clearTimeout(expiry); pending.delete(id); });
     },
     initialized: () => p.write({ method: 'initialized' }),
     finishRequest(id, reply) { void p.write({ id, ...reply }).catch(fail); },
@@ -104,6 +107,17 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
   }
   return {
     fail,
+    async accountStatus() {
+      if (!codex) return;
+      const identity = await io.request('account/read', { refreshToken: false });
+      const state = { accountRef: p.accountRef, observedAtMs: identity.evidence.observedAtMs, sourceRef: identity.evidence.sourceRef };
+      if (identity.result.account === null && identity.result.requiresOpenaiAuth === true)
+        return { state: { ...state, state: 'loginRequired' } };
+      const account = fields(identity.result.account);
+      if (account.type !== 'chatgpt' || typeof account.email !== 'string' || !account.email) return;
+      const snapshot = await codex.readRateLimits(false);
+      return codexStatus(snapshot, createHash('sha256').update(account.email).digest('hex'), identity.evidence.sourceRef);
+    },
     async initialize() {
       if (agy) {
         const init = await request(agy.initialize());

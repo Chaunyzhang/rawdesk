@@ -22,6 +22,7 @@ type Observation = { ready: boolean; generation: string; commandVersions?: Recor
 export function mailSchedule(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; state: WriterState; commit: Commit;
   committed: Pick<BroadcastChannel, 'postMessage'>;
+  recoverPlacement?(): void;
   forget(roleId: string, launchId: string): void;
   liveControls: Map<string, LiveControl>; now?: () => number;
   wake(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence): Promise<void>;
@@ -98,6 +99,9 @@ export function mailSchedule(deps: {
         const due = db.prepare(`SELECT min(value_json->>'$.nextDueAtMs') AS due FROM current_rows
           WHERE domain='wakeups.wait' AND value_json->>'$.status'='pending'`).get()?.due;
         if (typeof due === 'number') work.nextSchedule = Math.min(work.nextSchedule ?? due, due);
+        const reset = db.prepare(`SELECT min(value_json->>'$.retryAtMs') AS at FROM current_rows
+          WHERE domain='occupancy.accountStatus' AND value_json->>'$.state'='cooldown' AND value_json->>'$.retryAtMs'>?`).get(time)?.at;
+        if (typeof reset === 'number') work.nextSchedule = Math.min(work.nextSchedule ?? reset, reset);
         if (draining) work.nextSchedule = Math.min(work.nextSchedule ?? Infinity, now() + 250);
         const sources = registeredSources(db).filter(source => {
           const prior = pendingSource.get(source.source.sourceId);
@@ -151,7 +155,8 @@ export function mailSchedule(deps: {
   function schedule() {
     if (!active()) return;
     const configured = db.prepare(`SELECT 1 FROM current_rows WHERE domain IN
-      ('wakeups.schedule','wakeups.wait','wakeups.loop','wakeups.source','wakeups.occurrence') LIMIT 1`).get();
+      ('wakeups.schedule','wakeups.wait','wakeups.loop','wakeups.source','wakeups.occurrence')
+      OR domain='occupancy.accountStatus' AND value_json->>'$.state' IN ('loginRequired','exhausted','cooldown') LIMIT 1`).get();
     if (configured) {
       if (!polling) polling = start();
       else polling.kick();
@@ -159,6 +164,7 @@ export function mailSchedule(deps: {
   }
   function recover() {
     if (!active()) return;
+    deps.recoverPlacement?.();
     for (const controls of liveControls.values()) controls.drive();
     schedule();
   }
