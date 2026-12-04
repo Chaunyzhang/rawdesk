@@ -21,7 +21,11 @@ createInterface({ input: process.stdin }).on('line', line => {
     is_error: false, result: 'round finished', usage: {}, modelUsage: {}, permission_denials: [] });
   frame('system', { subtype: 'init', model: 'fixture-model', tools: [], mcp_servers: [] });
   send({ ...msg, isReplay: true });
-  if (fs.existsSync('tool-done')) return finish();
+  if (child || fs.existsSync('tool-done')) return finish();
+  process.once('SIGINT', () => {
+    fs.writeFileSync('parent-interrupted', msg.uuid);
+    finish();
+  });
   child = spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe', 'ignore', 'ignore'] });
   fs.writeFileSync('tool-pid', String(child.pid));
   const task = { task_id: 'shell-1', task_type: 'local_bash' };
@@ -30,9 +34,4 @@ createInterface({ input: process.stdin }).on('line', line => {
     fs.writeFileSync('tool-done', '');
     frame('system', { ...task, subtype: 'task_notification', status: 'completed', summary: 'shell exited' });
   });
-  const timer = setInterval(() => {
-    if (!fs.existsSync('finish-parent')) return;
-    clearInterval(timer);
-    finish();
-  }, 10);
 });

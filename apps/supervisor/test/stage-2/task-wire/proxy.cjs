@@ -37,8 +37,16 @@ process.on('exit', () => child.kill());
     if (input.kind === 'tree.ack') through = input.position.contiguousThrough;
     if (input.kind === 'tree.stdin') child.stdin.write(Buffer.from(input.bytesBase64, 'base64'));
   }));
-  socket('control', (s, lines) => lines.once('line', line => {
-    const { header, challenge } = JSON.parse(line);
+  socket('control', (s, lines) => lines.on('line', line => {
+    const request = JSON.parse(line);
+    const { header, challenge } = request;
+    if (request.kind === 'tree.interrupt') {
+      const matched = require('node:util').isDeepStrictEqual(request.round, round) && require('node:util').isDeepStrictEqual(request.tree, b.tree);
+      const sent = matched && child.kill('SIGINT');
+      s.write(JSON.stringify({ kind: 'tree.controlReceipt', tree: b.tree, round, outcome: sent ? 'osAcknowledged' : 'unconfirmed',
+        header: { ...header, sender: header.receiver, receiver: header.sender }, persisted: false }) + '\n');
+      return;
+    }
     s.end(JSON.stringify({ kind: 'tree.identity', tree: b.tree, activeRound: round, ...kernel, executableDigest,
       challenge, header: { ...header, sender: header.receiver, receiver: header.sender }, bootId: 'fixture-boot',
       fileDescriptorLimit: 128, unconfirmedBytes: 0, positions: [{ stream: 'rawOutput', consumer: 'driverHost', contiguousThrough: through, gaps: [] }] }) + '\n');

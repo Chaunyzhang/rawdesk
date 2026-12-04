@@ -34,7 +34,7 @@ export function finishWaitRounds(db: DatabaseSync, tx: WriteTransaction) {
 
 export async function releaseWaitRounds(db: DatabaseSync, commit: Commit, ports: {
   active(): boolean;
-  release(target: VendorRoundRef, session: HostSession): Promise<{ disposition: 'retained' | 'blocked' } |
+  release(target: VendorRoundRef, session: HostSession): Promise<{ disposition: 'retained' | 'blocked'; forgetTree?: boolean } |
     { disposition: 'released'; sourceRef: string; resume: { vendorSessionId: string; generation: number } }>;
   forget(roleId: string, launchId: string): void;
 }) {
@@ -69,9 +69,9 @@ export async function releaseWaitRounds(db: DatabaseSync, commit: Commit, ports:
           AND value_json->>'$.sessionId'=? AND value_json->>'$.revoked'=0`).all(session.tree.launchId, target.round.sessionId);
         tx.apply(revokeSessionTokens(tx, tokens.map(token => String(token.id)), target.round.sessionId));
       }
-      put(tx, ref, { ...wait, ...evidence });
+      put(tx, ref, evidence.disposition === 'released' ? { ...wait, ...evidence } : { ...wait, disposition: 'retained' });
     });
-    if (evidence.disposition === 'released') ports.forget(target.round.role.roleId, session.tree.launchId);
+    if (evidence.disposition === 'released' || evidence.forgetTree) ports.forget(target.round.role.roleId, session.tree.launchId);
   }
   return draining;
 }

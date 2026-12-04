@@ -40,7 +40,7 @@ export function mailSchedule(deps: {
     if (after > before) deps.committed.postMessage(after);
     return result;
   };
-  const pendingSource = new Map<string, { definition: string; at: number }>();
+  const pendingSource = new Map<string, { version: number; at: number }>();
   const lifetime = new AbortController();
   const read = <T>(fields: object) => broker<T>(options, { wakeHost: { company, ...fields } }, lifetime.signal);
   let observation: Observation | undefined;
@@ -69,6 +69,11 @@ export function mailSchedule(deps: {
   function start() {
     return startTriggerPolling({
       now,
+      driveMail() {
+        if (!active()) return;
+        for (const controls of liveControls.values()) controls.drive();
+        drive(recoverWakeWork(db, now()));
+      },
       async observeHost() {
         if (!active()) return { ready: false, generation: options.launch };
         try {
@@ -96,12 +101,12 @@ export function mailSchedule(deps: {
         if (draining) work.nextSchedule = Math.min(work.nextSchedule ?? Infinity, now() + 250);
         const sources = registeredSources(db).filter(source => {
           const prior = pendingSource.get(source.source.sourceId);
-          return !prior || prior.definition !== JSON.stringify(source.source) || time < prior.at || time - prior.at >= 60_000;
+          return !prior || prior.version !== source.version || time < prior.at || time - prior.at >= 60_000;
         });
         return { ...work, sources };
       },
       async poll(registration: SourceRegistration) {
-        pendingSource.set(registration.source.sourceId, { definition: JSON.stringify(registration.source), at: now() });
+        pendingSource.set(registration.source.sourceId, { version: registration.version, at: now() });
         await pollSource(registration, randomUUID(), {
           inspect: project => commit('wakeups.inspectSource', project), execution: options.instance, environment: process.env,
           resolveWorkspace: resolve => read({ resolve }),
@@ -113,8 +118,11 @@ export function mailSchedule(deps: {
             if (account.source === 'explicit' && (account.account.registration.execution.deviceId !== target.execution.deviceId ||
                 account.account.registration.execution.instanceId !== target.execution.instanceId)) return;
             const profile = account.source === 'explicit'
-              ? explicitProfile(root, account.account, account.binding.selection, local) : local;
-            const name = profile?.credentials?.[target.businessId]?.[target.credentialRef];
+              ? explicitProfile(root, account.account, account.binding.selection, local) : account.source === 'legacy' ? account.config : undefined;
+            const credentials = profile?.credentials;
+            const business = credentials && Object.hasOwn(credentials, target.businessId) && credentials[target.businessId];
+            if (!business || !Object.hasOwn(business, target.credentialRef)) return;
+            const name = business[target.credentialRef];
             const key = createHash('sha256').update(JSON.stringify([company.companyId, target.businessId,
               target.execution.deviceId, target.execution.instanceId, target.credentialRef])).digest('hex');
             const value = process.env['RAWDESK_CREDENTIAL_' + key];
@@ -123,10 +131,13 @@ export function mailSchedule(deps: {
           readPage: (_source, cursor, cwd, env) => read({ source: registration.source, cursor, cwd, env }),
           commit(method, run) {
             if (!active()) throw new Error('Company writer changed during source poll');
-            return change(method, run);
+            const sourceId = registration.source.sourceId;
+            const { result, version } = change(method, tx => ({ result: run(tx),
+              version: tx.readRow({ domain: 'wakeups.source', id: sourceId })?.version }));
+            if (version !== undefined) pendingSource.set(sourceId, { version, at: now() });
+            return result;
           },
-        });
-        if (active()) polling?.kick();
+        }).finally(() => { if (active()) polling?.kick(); });
       },
       async dispatch(work, host) {
         if (active() && host.generation === observation?.generation) {

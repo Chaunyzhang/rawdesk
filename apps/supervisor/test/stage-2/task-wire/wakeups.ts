@@ -42,13 +42,18 @@ export async function proveWakeups(f: {
 
   // The command emits a complete JSON page before the first engine dies, but does not exit.
   // The holder therefore cannot confirm it to the writer. After restart it sees the original cursor.
-  const source = { sourceId: 'files', scope, workspace, executable: process.execPath, credentialRefs: [], argv: ['-e', `
+  const source = { sourceId: 'files', scope, workspace, executable: process.execPath, credentialRefs: ['allowed','ungranted'], argv: ['-e', `
     const fs = require('node:fs');
     const cursor = JSON.parse(fs.readFileSync(0, 'utf8'));
     fs.appendFileSync('poll-cursors', JSON.stringify(cursor) + '\\n');
+    fs.appendFileSync('source-environment', JSON.stringify({ allowed: process.env.SOURCE_ALLOWED === 'fixture-allowed',
+      denied: process.env.SOURCE_DENIED !== undefined }) + '\\n');
     const first = !fs.existsSync('page-ready');
     process.stdout.write(JSON.stringify({ events: [{ eventId:'same', occurredAt:1, payload:{ file:'brief' } }], nextCursor:'p1' }));
     if (first) { fs.writeFileSync('page-ready',''); setInterval(() => {}, 1000); }`] };
+  const execution = { deviceId: company.deviceId, instanceId: company.instanceId };
+  await f.authorise('privacy.setGrant', ['privacy.grant','business',execution.deviceId,execution.instanceId,'allowed'].join(':'),
+    { grant: { businessId: 'business', execution, credentialRef: 'allowed', granted: true } }, 0);
   expect(await cli('subscribe-source', pm, source)).toMatchObject({ result: { cursor: null } });
   await until(() => expect(existsSync(join(root, 'page-ready'))).toBe(true));
   expect((await status(pm, { sourceId: 'files' })).occurrences).toHaveLength(0);
@@ -59,8 +64,10 @@ export async function proveWakeups(f: {
   expect(pending?.round).toBeUndefined();
   expect(inputs()).toHaveLength(0);
   expect(lines('poll-cursors').slice(0, 2)).toEqual([null, null]);
-  // A public subscription edit is immediately polled at the retained cursor.
-  await f.cmd('wakeups.update', pm, { kind: 'source', active: true, source: { ...source, argv: [...source.argv, 'second-page'] } }, 2);
+  expect(lines('source-environment')[1]).toEqual({ allowed: true, denied: false });
+  // Disable then enable the identical definition. Both version changes occur inside the polling interval.
+  await f.cmd('wakeups.update', pm, { kind: 'source', active: false, source }, 2);
+  await f.cmd('wakeups.update', pm, { kind: 'source', active: true, source }, 3);
   await until(() => expect(lines('poll-cursors')).toContain('p1'));
   await budget(1000, 1);
   await until(() => expect(inputs().filter(i => i.occurrenceId === pending!.occurrenceId)).toHaveLength(1));
@@ -112,7 +119,10 @@ export async function proveWakeups(f: {
   await mail('duplicate', 'source-a');
   await until(() => expect(row('occupancy.attempt', original.attemptId).terminalSourceId).toBeTruthy());
   await until(() => expect(row('wakeups.finishRound', original.attemptId).disposition).toBe('released'));
-  const pid = inputs().find(i => i.messageId === 'first').pid;
+  const first = inputs().find(i => i.messageId === 'first');
+  expect(lines('interrupts')).toContainEqual({ thread: first.thread, status: 'interrupted' });
+  expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.consumed' AND value_json->>'$.fact.target.round.attemptId'=?").get(original.attemptId)?.n).toBe(1);
+  const pid = first.pid;
   expect(() => process.kill(pid, 0)).toThrow();
   await expect(cli('status', lead, { waitId: 'collect' }, token)).rejects.toThrow();
   expect((await status(lead, { waitId: 'collect' })).occurrences).toHaveLength(0);
@@ -152,4 +162,76 @@ export async function proveWakeups(f: {
   await f.cmd('wakeups.remove', pm, { loopId: 'follow' }, 1);
   writeFileSync(join(root, 'finish-loop'), '');
   await until(() => expect(row('occupancy.attempt', loopAttempt).terminalSourceId).toBeTruthy());
+}
+
+export async function proveWaitRecovery(scenario: string, f: {
+  company: CompanyAddress; scope: object; workspace: WorkspaceRef; root: string; hosts: Map<string, Host>; db: DatabaseSync;
+  accountRef: string; driver: string; unblock(): void;
+  cmd(method: string, target: CompanyAddress, params: object, version?: number): Promise<any>;
+}) {
+  const { company, scope, workspace, root, hosts, db, cmd, accountRef, driver, unblock } = f;
+  const role = { ...company, roleId: 'leader' }, pm = { ...company, roleId: 'pm' };
+  for (const target of [pm, role]) await cmd('occupancy.bindAccount', target, { scope, occupancyGeneration: 0,
+    selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+  if (scenario === 'agy-load') writeFileSync(join(root, 'load-only'), '');
+  const body = scenario === 'wait-resident' ? 'resident' : 'collect';
+  const rows = (name: string): any[] => existsSync(join(root, name))
+    ? readFileSync(join(root, name), 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
+  if (scenario !== 'clock-race') await cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role],
+    messageId: 'open', conversationId: 'collect', body });
+  if (scenario === 'concurrent' || scenario === 'clock-race') {
+    try {
+      if (scenario === 'concurrent') await vi.waitFor(() => expect([...hosts.values()].some(h => h.seat.role.roleId === 'leader' && !h.verified)).toBe(true));
+      await cmd('wakeups.subscribeSource', pm, { sourceId: 'concurrent', scope, workspace, executable: process.execPath,
+        argv: ['-e', 'console.log(JSON.stringify({events:[{eventId:"first",occurredAt:1,payload:{}}],nextCursor:1}))'], credentialRefs: [] });
+      await vi.waitFor(() => expect(rows('vendor-inputs').filter(r => r.body.inputs[0].kind === 'occurrence')).toHaveLength(1), { timeout: 8000 });
+      if (scenario === 'concurrent') {
+        expect([...hosts.values()].find(h => h.seat.role.roleId === 'leader')?.verified).toBe(false);
+      } else {
+        const attempts = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.attempt'").all()
+          .map(row => JSON.parse(String(row.value_json)));
+        expect(attempts).toHaveLength(2);
+        expect(attempts.filter(a => a.state === 'released')).toHaveLength(1);
+        expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='budget.permitUse'").get()?.n).toBe(1);
+      }
+    } finally { unblock(); }
+    if (scenario === 'concurrent') {
+      const ready = () => db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.cancelReady' AND value_json->>'$.target.round.role.roleId'='leader'").get();
+      await vi.waitFor(() => expect(ready()).toBeDefined(), { timeout: 8000 });
+      const { target } = JSON.parse(String(ready()!.value_json));
+      await cmd('occupancy.interrupt', role, { round: target.round });
+    }
+    expect(db.prepare("SELECT 1 FROM current_rows WHERE domain='owner-inbox.item' AND value_json->>'$.kind'='execution.invalidReport'").get()).toBeUndefined();
+  } else {
+    const until = (fn: () => unknown) => vi.waitFor(fn, { timeout: 10000 });
+    await until(() => expect(db.prepare("SELECT 1 FROM current_rows WHERE domain='execution.cancelReady'").get()).toBeDefined());
+    const receipt = await cmd('wakeups.wait', role, { scope, waitId: 'wait', conversationId: 'collect',
+      condition: { kind: 'deadline', atMs: Date.now() } });
+    const id = receipt.result.round.attemptId;
+    await until(() => expect(rows('vendor-inputs')).toHaveLength(2));
+    const [first, next] = rows('vendor-inputs');
+    expect(rows('interrupts')).toEqual([{ thread: first.thread, status: 'cancelled' }]);
+    expect(next.body.inputs[0].kind).toBe('occurrence');
+    const wait = JSON.parse(String(db.prepare("SELECT value_json FROM current_rows WHERE domain='wakeups.finishRound' AND id=?").get(id)!.value_json));
+    if (scenario.startsWith('agy-')) {
+      expect(wait.disposition).toBe('released');
+      expect(next.pid).not.toBe(first.pid);
+      expect(rows('restores')).toEqual([{ method: scenario === 'agy-load' ? 'session/load' : 'session/resume', thread: first.thread, pid: next.pid }]);
+      expect(next.thread).toBe(first.thread);
+    } else {
+      expect(wait.disposition).toBe('retained');
+      expect(wait.resume).toBeUndefined();
+      expect(rows('restores')).toEqual([]);
+      if (scenario === 'wait-resident') {
+        expect(next.pid).toBe(first.pid);
+        process.kill(Number(readFileSync(join(root, 'resident-pid'), 'utf8')), 0);
+      } else {
+        expect(next.pid).not.toBe(first.pid);
+        expect(next.thread).not.toBe(first.thread);
+        expect(() => process.kill(first.pid, 0)).toThrow();
+      }
+    }
+  }
+  const opened = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='budget.permitUse'").get()!.n;
+  await vi.waitFor(() => expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.terminalSourceId' IS NOT NULL").get()?.n).toBe(opened), { timeout: 8000 });
 }

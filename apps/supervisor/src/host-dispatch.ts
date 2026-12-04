@@ -115,7 +115,7 @@ export function hostDispatch(deps: {
       const { deviceId, instanceId, companyId } = role;
       const observed = await triggers.observe({ deviceId, instanceId, companyId }, versionRoot);
       if (!observed.ready || observed.generation !== initial.wakeGeneration) {
-        socket.end(JSON.stringify({ method: 'unconfirmed', params: { reason: 'Wake host observation changed before send' } }) + '\n');
+        socket.end(JSON.stringify({ method: 'unconfirmed', params: { wakeDeferred: true, reason: 'Wake host observation changed before send' } }) + '\n');
         return;
       }
     }
@@ -156,6 +156,7 @@ export function hostDispatch(deps: {
     const current: Host = { child: host, ...(vendor && { vendor }), socket, header: previous?.header ?? challenge.header, seat,
       open, credentialNames: initial.credentialNames ?? {}, environment: previous?.environment ?? {},
       tree: open.tree, registration, generation: open.header.connectionGeneration, verified: previous?.verified ?? false };
+    triggers.register(current, previous);
     return serveHost(current, previous, versionRoot, { lines, workspace, config, enginePid, challenge, wrapperPath, ...(initial.resume && { resume: initial.resume }) });
   };
 }

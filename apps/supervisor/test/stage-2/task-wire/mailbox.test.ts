@@ -1,5 +1,5 @@
 import { execFileSync, fork } from 'node:child_process';
-import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createRequire } from 'node:module';
 import type { FrameHeader } from '@rawdesk/contracts/driver';
 import { pathToFileURL } from 'node:url';
-import { proveWakeups } from './wakeups.js';
+import { proveWakeups, proveWaitRecovery } from './wakeups.js';
 import { macOSLayout } from '@rawdesk/contracts/base';
 import { engineAt, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
 import { expect, it, vi } from 'vitest';
@@ -37,8 +37,9 @@ vi.mock('node:child_process', async original => {
   return { ...actual, execFile: wrapped };
 });
 
-it.each(['codex','agy','claude','wakeups','waiting-tool'])('drives %s through a public H-39 mailbox and the real engine report writer', async scenario => {
-  const driver = scenario === 'wakeups' ? 'codex' : scenario === 'waiting-tool' ? 'claude' : scenario;
+it.each(['codex','agy','claude','wakeups','waiting-tool','agy-resume','agy-load','wait-exited','wait-resident','concurrent','clock-race'])('drives %s through a public H-39 mailbox and the real engine report writer', async scenario => {
+  const driver = scenario === 'waiting-tool' ? 'claude' : ['wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
+    : ['agy-resume','agy-load','wait-exited','wait-resident'].includes(scenario) ? 'agy' : scenario;
   const { claudeDriverVersion } = createRequire(resolve('apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
   const home = mkdtempSync(join(tmpdir(), 'rd-'));
   const root = macOSLayout.instanceRoot(home, 'wire-' + randomUUID().slice(0, 8));
@@ -116,15 +117,56 @@ it.each(['codex','agy','claude','wakeups','waiting-tool'])('drives %s through a 
   function readCheckpoint(host: Host) {
     return JSON.parse(readFileSync(join(root, 'trees', host.tree.launchId, 'driver.json'), 'utf8'));
   }
-  const releaseTree = hostTrees({ ...services, versionRoot: root, resolvingSeats } as any).releaseSeatTree;
+  const supervisor = { endpointFor: () => registration, children: new Map() };
+  const { releaseSeatTree: releaseTree, treeControl } = hostTrees({ ...services, versionRoot: root, resolvingSeats, supervisor } as any);
+  const launchGate = Promise.withResolvers<void>();
+  if (scenario === 'concurrent') {
+    const launchTree = messages.get('launch')!;
+    messages.set('launch', async (session, msg) => {
+      if (session.current.seat.role.roleId === 'leader') await launchGate.promise;
+      return launchTree(session, msg);
+    });
+  }
   const serveHost = hostSessions({ ...services, messages } as any);
-  const serve = hostDispatch({ ...services, releaseSeatTree: releaseTree, key, resolvingSeats, recordHost, serveHost, handlers: new Map(Object.entries({ ...dispatchControls(services as any),
+  const serve = hostDispatch({ ...services, releaseSeatTree: releaseTree, key, resolvingSeats, recordHost, serveHost, handlers: new Map(Object.entries({ ...dispatchControls(services as any), treeControl,
       approval: (_notification: unknown, socket: Socket) => { socket.end(JSON.stringify({ value: null }) + '\n'); } })),
-    supervisor: { endpointFor: () => registration } } as any);
+    supervisor } as any);
+  let beforeClockJump: (round: Host['open']['permit']['binding']['round']) => Promise<void>;
+  let clockShifted = false;
+  const wallTime = Date.now;
   const server = createServer(socket => {
     connections.add(socket);
     socket.once('close', () => connections.delete(socket));
-    void serve(socket, root, launch).catch(error => { onError(error); socket.destroy(); });
+    const dispatch = () => serve(socket, root, launch).catch(error => { onError(error); socket.destroy(); });
+    if (!['wait-exited','clock-race'].includes(scenario)) { void dispatch(); return; }
+    // Inject a tree exit between the engine's boundary check and the holder's inspection.
+    const chunks: Buffer[] = [];
+    const inspect = async () => {
+      const chunk = socket.read() as Buffer | null;
+      if (!chunk) return;
+      chunks.push(chunk);
+      const packet = Buffer.concat(chunks);
+      const end = packet.indexOf(10);
+      if (end < 0) return;
+      socket.off('readable', readable);
+      const frame = JSON.parse(packet.toString('utf8', 0, end));
+      if (scenario === 'clock-race' && frame.wakeGeneration && !clockShifted) {
+        clockShifted = true;
+        await beforeClockJump(frame.open.permit.binding.round);
+        vi.spyOn(Date, 'now').mockImplementation(() => wallTime() + 1500);
+      }
+      const wait = frame.wakeHost?.wait;
+      if (scenario === 'wait-exited' && wait) {
+        const host = hosts.get(wait.session.tree.launchId);
+        if (host) await releaseTree({ ...host.seat, tree: host.tree });
+      }
+      socket.unshift(packet);
+      await dispatch();
+    };
+    function readable() {
+      void inspect().catch(error => { onError(error); socket.destroy(); });
+    }
+    socket.on('readable', readable);
   });
   let engine: ReturnType<typeof fork> | undefined, db: DatabaseSync | undefined;
   const workspace = { ownerDeviceId: local.deviceId, rootId: 'office', relativePath: '.' };
@@ -141,7 +183,7 @@ it.each(['codex','agy','claude','wakeups','waiting-tool'])('drives %s through a 
     writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance: local, key }));
     writeFileSync(join(root, 'workspace-roots.json'), JSON.stringify([{ ...workspace, localPath: root }]));
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: { driverId: driver, executable: join(bin, 'vendor'),
-      configDir: cfg, ...(driver === 'agy' && { sharedRoot: cfg }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' ? 1 : 0, estimateSource: 'local-test', windows: [] } } }));
+      configDir: cfg, ...(driver === 'agy' && { sharedRoot: cfg }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' ? 1 : 0, estimateSource: 'local-test', windows: [], ...(scenario === 'wakeups' && { credentials: { business: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) } } }));
     server.listen(join(sockets, 'dispatch-' + launch + '.sock')); await once(server, 'listening');
     const clockModule = join(root, 'test-clock.cjs');
     if (scenario === 'wakeups') {
@@ -150,8 +192,13 @@ it.each(['codex','agy','claude','wakeups','waiting-tool'])('drives %s through a 
         Date.now = () => now() + Number(require('node:fs').readFileSync(require('node:path').join(__dirname, 'clock-offset'), 'utf8'));`);
     }
     const startEngine = async (initial: (typeof local & { companyId: string })[] = []) => {
+      const sourceEnvironment: Record<string, string> = {};
+      for (const company of initial) for (const ref of ['allowed','ungranted']) {
+        const hash = createHash('sha256').update(JSON.stringify([company.companyId,'business',local.deviceId,local.instanceId,ref])).digest('hex');
+        sourceEnvironment['RAWDESK_CREDENTIAL_' + hash] = 'fixture-' + ref;
+      }
       engine = fork(resolve('apps/engine/target/src/main.js'), ['--instance=' + local.instanceId], { cwd: root, execArgv: scenario === 'wakeups' ? ['--require', clockModule] : [],
-        env: { PATH: process.env.PATH, HOME: root, RAWDESK_EXECUTION_LINK: key }, stdio: ['ignore','ignore','inherit','ipc'] });
+        env: { PATH: process.env.PATH, HOME: root, RAWDESK_EXECUTION_LINK: key, ...sourceEnvironment }, stdio: ['ignore','ignore','inherit','ipc'] });
       const ready = once(engine, 'message');
       engine.send({ instance: local, endpoint, launch, presets: resolve('presets'), previous: [], initial, buildId: basename(root),
         build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
@@ -195,7 +242,7 @@ it.each(['codex','agy','claude','wakeups','waiting-tool'])('drives %s through a 
       const receipt = await cmd('wakeups.wait', role, { scope, waitId: 'shell', conversationId: 'shell',
         condition: { kind: 'deadline', atMs: Date.now() } });
       expect(receipt.result.round).toMatchObject({ role });
-      writeFileSync(join(root, 'finish-parent'), '');
+      await vi.waitFor(() => expect(existsSync(join(root, 'parent-interrupted'))).toBe(true));
       await vi.waitFor(async () => {
         const view = await activity();
         expect(view.attemptState).toBe('idle');
@@ -207,6 +254,15 @@ it.each(['codex','agy','claude','wakeups','waiting-tool'])('drives %s through a 
       expect((await wake()).occurrences).toMatchObject([{ status: 'pending' }]);
       const pid = Number(readFileSync(join(root, 'tool-pid'), 'utf8'));
       process.kill(pid, 0);
+      await cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role],
+        messageId: 'owner-followup', conversationId: 'shell', body: 'check the running shell' });
+      await vi.waitFor(async () => {
+        const next = await activity();
+        expect(next.round.attemptId).not.toBe(receipt.result.round.attemptId);
+        expect(next.terminalSourceId).toBeTruthy();
+        expect(next.blockingCalls).toContainEqual(expect.objectContaining(live));
+      }, { timeout: 8000 });
+      expect((await wake()).occurrences).toMatchObject([{ status: 'pending' }]);
       process.kill(pid, 'SIGTERM');
       await vi.waitFor(async () => {
         const [occurrence] = (await wake()).occurrences;
@@ -216,6 +272,17 @@ it.each(['codex','agy','claude','wakeups','waiting-tool'])('drives %s through a 
         expect(successor.terminalSourceId).toBeTruthy();
         expect(successor.blockingCalls).not.toContainEqual(expect.objectContaining(live));
       }, { timeout: 10000 });
+      expect(errors).toEqual([]);
+      return;
+    }
+    beforeClockJump = async round => {
+      const registered = await cmd('wakeups.wait', round.role, { scope, waitId: 'during-start',
+        condition: { kind: 'deadline', atMs: Date.now() + 120000 } });
+      expect(registered.result.round).toEqual(round);
+    };
+    if (['agy-resume','agy-load','wait-exited','wait-resident','concurrent','clock-race'].includes(scenario)) {
+      await proveWaitRecovery(scenario, { company, scope, workspace, root, hosts, db, cmd, accountRef, driver, unblock: launchGate.resolve });
+      if (scenario === 'clock-race') expect(clockShifted).toBe(true);
       expect(errors).toEqual([]);
       return;
     }
@@ -303,6 +370,11 @@ it.each(['codex','agy','claude','wakeups','waiting-tool'])('drives %s through a 
       const reply = db!.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.interrupt'").get();
       expect(JSON.parse(String(reply?.value_json)).terminal).toBeTruthy();
     }, { timeout: 15000, interval: 100 });
+    if (driver === 'codex') {
+      // This turn saw only a user echo, a steer receipt and an interrupted terminal.
+      expect(db.prepare(`SELECT 1 FROM current_rows WHERE domain='execution.report'
+        AND value_json->>'$.fact.kind'='driver.consumed' AND value_json->>'$.fact.target.round.attemptId'=?`).get(target.round.attemptId)).toBeUndefined();
+    }
     const shared = [...hosts.values()];
     expect(shared).toHaveLength(2);
     expect(shared[0]!.child.pid).toBe(shared[1]!.child.pid);
@@ -369,6 +441,8 @@ it.each(['codex','agy','claude','wakeups','waiting-tool'])('drives %s through a 
       expect(db!.prepare("SELECT 1 FROM current_rows WHERE domain='budget.permitUse' AND value_json->>'$.attemptId'=?").get(cancelled.binding.round.attemptId)).toBeUndefined();
     }, { timeout: 10000 });
   } finally {
+    if (clockShifted) vi.mocked(Date.now).mockRestore();
+    launchGate.resolve();
     for (const host of hosts.values()) {
       const ready = join(sockets, host.tree.launchId, 'ready');
       if (existsSync(ready)) {

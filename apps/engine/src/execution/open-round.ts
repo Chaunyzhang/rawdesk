@@ -10,7 +10,7 @@ import type { BroadcastChannel } from 'node:worker_threads';
 import {
   archiveBinding, archiveSealedSegments, registerSegment, type ArchivedSegment, type SealedSegment,
 } from '@rawdesk/artifact-store/raw-segments';
-import { issueSessionToken, registerSessionToken, sessionDigest } from '@rawdesk/command-runtime/session-caller';
+import { issueSessionToken, registerSessionToken, revokeSessionTokens, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { OpenRound } from '@rawdesk/contracts/harness';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
@@ -22,6 +22,7 @@ import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { holder, broker } from './broker.js';
 import { dispatchWake, markUnconfirmed, takeOpen } from './dispatch.js';
+import { ingestInterventionReport } from './intervene.js';
 import { InvalidDriverReport } from './ingest.js';
 import { type IdleRound, prepareRound } from './prepare-round.js';
 import type { LiveControl, roundControls } from './round-control.js';
@@ -245,6 +246,18 @@ export async function wake(deps: {
         try { message = JSON.parse(line); }
         catch { throw new InvalidDriverReport('Driver sent an invalid JSON line'); }
         if (!message || typeof message !== 'object') throw new InvalidDriverReport('Invalid driver frame');
+        if (message.method === 'unconfirmed' && message.params?.wakeDeferred && occurrence && !context.handshaken) {
+          if (state.closing || state.relinquished) return;
+          commit('execution.deferWake', tx => {
+            ingestInterventionReport(db, tx, budget, link, intent.tree, { kind: 'driver.openRejected', dispatch: 'notSent', permitId: frame.permit.permitId,
+              attemptId: id, header: { ...frame.header, sender: link.peer, receiver: link.local },
+              error: { code: 'WRITE_CONFLICT', retry: 'sameCommand', location: 'wakeGeneration', correlationId: frame.header.requestId } });
+            if (!reuse) tx.apply(revokeSessionTokens(tx, [sessionDigest(cliSecret)], intent.round.sessionId));
+          });
+          if (reuse) idle.set(role.roleId, reuse);
+          setImmediate(schedule);
+          return;
+        }
         const handle = deps.messages.get(message.method);
         if (!handle) {
           requireRoundHandshake(context);

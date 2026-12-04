@@ -261,6 +261,7 @@ export function startTriggerPolling(ports: {
   // The holder changes generation on wake or a clock discontinuity and
   // verifies old trees before marking the new observation ready.
   observeHost(): Promise<HostObservation>;
+  driveMail?(): void;
   scan(nowMs: number, onTimeSinceMs: number): Promise<WakeWork & { sources: SourceRegistration[] }>;
   poll(source: SourceRegistration): Promise<unknown>;
   dispatch(work: WakeWork, host: HostObservation): Promise<void>;
@@ -281,7 +282,10 @@ export function startTriggerPolling(ports: {
     let delay = interval;
     try {
       const host = await ports.observeHost();
-      if (stopped || !host.ready) {
+      if (stopped) return;
+      if (!host.ready) {
+        delay = 250;
+        ports.driveMail?.();
         previous = undefined;
         return;
       }
@@ -289,7 +293,10 @@ export function startTriggerPolling(ports: {
       const onTimeSinceMs = previous?.generation === host.generation && previous.atMs <= nowMs ? previous.atMs : nowMs;
       const work = await ports.scan(nowMs, onTimeSinceMs);
       const confirmed = await ports.observeHost();
-      if (stopped || !confirmed.ready || host.generation !== confirmed.generation) {
+      if (stopped) return;
+      if (!confirmed.ready || host.generation !== confirmed.generation) {
+        delay = 250;
+        ports.driveMail?.();
         previous = undefined;
         return;
       }

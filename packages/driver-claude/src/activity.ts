@@ -3,7 +3,7 @@ import type { ActivityDetail, RoundActivity, ToolProgress, ToolResult, VendorRou
 
 type Target = VendorRoundRef;
 type Call = { target: Target; name: string; file?: string };
-export type ActivityOwners = { calls: Record<string, Call>; tasks: Record<string, Target>; listed?: Record<string, Target> };
+export type ActivityOwners = { calls: Record<string, Call>; tasks: Record<string, Target>; listed?: Record<string, Target>; agentTasks?: Record<string, true> };
 type Report = Omit<RoundActivity, 'header'> | Omit<ToolResult, 'header'> | Omit<ToolProgress, 'header'>;
 
 function object(value: unknown): Record<string, unknown> {
@@ -13,6 +13,11 @@ function object(value: unknown): Record<string, unknown> {
 // Prefix vendor keys because this object is serialized in the existing host checkpoint.
 const key = (id: string) => '/' + id;
 const agentTool = (name: string) => name === 'Agent' || name === 'Task';
+function forgetAgentTask(owners: ActivityOwners, id: string) {
+  if (!owners.agentTasks?.[id]) return;
+  delete owners.agentTasks[id];
+  if (!Object.keys(owners.agentTasks).length) delete owners.agentTasks;
+}
 const editTool = (name: string) => ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(name);
 
 export function activityOwner(msg: SDKMessage, owners?: ActivityOwners): Target | undefined {
@@ -60,7 +65,10 @@ export function observeActivity(msg: SDKMessage, sequence: number, active?: Targ
       const changed = !block.is_error && data.staged !== true && typeof path === 'string' &&
         (editTool(call?.name ?? '') || Array.isArray(data.structuredPatch));
       const bg = data.backgroundTaskId ?? (data.status === 'async_launched' || data.status === 'remote_launched' ? data.agentId : undefined);
-      if (typeof bg === 'string' && owners) owners.tasks[key(bg)] = owner;
+      if (typeof bg === 'string' && owners) {
+        owners.tasks[key(bg)] = owner;
+        if (call && agentTool(call.name)) (owners.agentTasks ??= {})[key(bg)] = true;
+      }
       reports.push({ kind: 'driver.toolResult', target: owner, sourceRef: ref, toolCallId: id,
         activity: { kind: 'toolResult', toolCallId: id, ...parent, ...(call && { toolName: call.name }),
           ...(raw !== undefined && { vendorResult: JSON.stringify(raw) }), ...(changed && { files: [path] }),
@@ -74,13 +82,16 @@ export function observeActivity(msg: SDKMessage, sequence: number, active?: Targ
       const id = key(task.task_id);
       const owner = owners?.tasks[id] ?? owners?.listed?.[id] ?? (task.parent_task_id ? owners?.tasks[key(task.parent_task_id)] : undefined) ?? active;
       if (owners && owner) owners.tasks[id] = listed[id] = owner;
-      add(owner, '/task/' + task.task_id, { kind: 'backgroundTask', taskId: task.task_id }, JSON.stringify(task));
+      const agent = task.task_type === 'local_agent' || !!task.subagent_type;
+      if (owners && agent) (owners.agentTasks ??= {})[id] = true;
+      add(owner, '/task/' + task.task_id, { kind: agent ? 'subagent' : 'backgroundTask', taskId: task.task_id }, JSON.stringify(task));
     }
     if (owners) {
       for (const [id, owner] of Object.entries(owners.listed ?? {})) {
         if (listed[id]) continue;
         const taskId = id.slice(1);
-        add(owner, '/removed/' + taskId, { kind: 'backgroundTask', taskId }, JSON.stringify({ subtype: msg.subtype, removed: taskId }));
+        add(owner, '/removed/' + taskId, { kind: owners.agentTasks?.[id] ? 'subagent' : 'backgroundTask', taskId }, JSON.stringify({ subtype: msg.subtype, removed: taskId }));
+        if (!owners.tasks[id]) forgetAgentTask(owners, id);
       }
       owners.listed = listed;
     }
@@ -91,10 +102,13 @@ export function observeActivity(msg: SDKMessage, sequence: number, active?: Targ
     const id = msg.task_id;
     const tool = 'tool_use_id' in msg && msg.tool_use_id;
     if (owners && target) owners.tasks[key(id)] = target;
-    const agent = msg.subtype === 'task_started' && (msg.task_type === 'local_agent' || msg.subagent_type);
+    const agent = owners?.agentTasks?.[key(id)] || ('task_type' in msg && msg.task_type === 'local_agent') ||
+      (msg.subtype === 'task_started' && msg.subagent_type) || (tool && agentTool(owners?.calls[key(tool)]?.name ?? ''));
+    if (agent && owners) (owners.agentTasks ??= {})[key(id)] = true;
     add(target, '', { kind: agent ? 'subagent' : 'backgroundTask', taskId: id, ...(tool && { toolCallId: tool }) }, JSON.stringify(msg));
     if (owners && msg.subtype === 'task_notification') {
       delete owners.tasks[key(id)];
+      if (!owners.listed?.[key(id)]) forgetAgentTask(owners, key(id));
       if (tool) delete owners.calls[key(tool)];
     }
   } else if (msg.type === 'tool_use_summary' || (msg.type === 'system' &&

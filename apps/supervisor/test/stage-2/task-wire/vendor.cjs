@@ -26,10 +26,15 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (!method && permission) return permission(id, result);
   const response = result => send({ id, result });
   if (method === 'initialize') return response(codex ? { userAgent: 'fixture' } : { protocolVersion: 1, agentInfo: { version: 'fake-agy' },
-    agentCapabilities: { _meta: { antigravity: { systemPrompt: { append: true } } } } });
+    agentCapabilities: { ...(require('node:fs').existsSync('load-only') ? { loadSession: true } : { sessionCapabilities: { resume: {} } }), _meta: { antigravity: { systemPrompt: { append: true } } } } });
   if (method === 'thread/resume') thread = params.threadId;
   if (method === 'thread/start' || method === 'thread/resume') return response({ thread: { id: thread, path: join(process.cwd(), thread), cliVersion: 'fake-codex' }, model: params.model, cwd: params.cwd });
-  if (method === 'session/new') return response({ sessionId: thread, models: { currentModelId: 'fixture-model', availableModels: [{ modelId: 'fixture-model' }] } });
+  if (method === 'session/resume' || method === 'session/load') {
+    thread = params.sessionId;
+    log('restores', { method, thread, pid: process.pid });
+    send({ method: 'session/update', params: { sessionId: thread, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'history' } } } });
+  }
+  if (['session/new','session/resume','session/load'].includes(method)) return response({ sessionId: thread, models: { currentModelId: 'fixture-model', availableModels: [{ modelId: 'fixture-model' }] } });
   if (method === 'turn/interrupt' || method === 'session/cancel') {
     if (codex) response({});
     interrupt(params);
@@ -42,8 +47,11 @@ createInterface({ input: process.stdin }).on('line', line => {
     identity: ['HOME','USER','LOGNAME','TMPDIR'].every(name => !!process.env[name]),
     config: codex ? process.env.CODEX_HOME : process.argv.at(-1) }) + '\n');
   if (codex) {
-    const turn = { id: randomUUID(), status: 'completed', items: [] };
+    const turn = { id: randomUUID(), status: 'inProgress', items: [] };
     response({ turn });
+    const item = body.inputs[0].body === 'mail-leader' ? { type: 'userMessage', id: randomUUID(), content: params.input }
+      : { type: 'agentMessage', id: randomUUID(), text: 'reviewed' };
+    for (const method of ['item/started', 'item/completed']) send({ method, params: { threadId: thread, turnId: turn.id, item } });
     const finish = status => send({ method: 'turn/completed', params: { threadId: thread, turnId: turn.id, turn: { ...turn, status } } });
     steer = params => {
       if (params.expectedTurnId !== turn.id || params.threadId !== thread) throw Error('Steer addressed another turn');
@@ -55,15 +63,22 @@ createInterface({ input: process.stdin }).on('line', line => {
     } else if (body.inputs[0].body === 'callbacks') callbacks(turn.id, () => finish('completed'));
     else if (body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence') interrupt = p => {
       if (p.threadId !== thread || p.turnId !== turn.id) throw Error('Wrong original Codex turn');
-      finish(body.inputs[0].body === 'collect' ? 'completed' : 'interrupted');
+      log('interrupts', { thread, status: 'interrupted' });
+      finish('interrupted');
     };
     else finish('completed');
   } else {
+    if (body.inputs[0].body === 'resident') {
+      const child = require('node:child_process').spawn(process.execPath, ['-e', 'process.stdin.resume()'], { stdio: ['pipe','ignore','ignore'] });
+      require('node:fs').writeFileSync('resident-pid', String(child.pid));
+      process.once('exit', () => child.kill());
+    }
     send({ method: 'session/update', params: { sessionId: thread, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'reviewed' } } } });
     if (body.inputs[0].body === 'provider error') send({ id, error: { code: 400, message: 'Invalid argument at fixture.field' } });
     else if (body.inputs[0].body === 'callbacks') callbacks(undefined, () => response({ stopReason: 'end_turn' }));
     else if (body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence') interrupt = p => {
       if (p.sessionId !== thread) throw Error('Wrong original ACP session');
+      log('interrupts', { thread, status: 'cancelled' });
       response({ stopReason: 'cancelled' });
     };
     else response({ stopReason: 'end_turn' });

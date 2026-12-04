@@ -11,7 +11,7 @@ interface Ports {
   resume?: { vendorSessionId: string; generation: number };
   session: HostSession; accountRef: string; cwd: string; systemPrompt: string; model?: string; url: string;
   live(frame: ExecutionFrame): { link: AuthenticatedRoundLink; execution: LiveExecution };
-  write(message: Fields): Promise<void>; report(report: SessionObservation): void;
+  write(message: Fields): Promise<void>; report(report: SessionObservation, modelActivity?: boolean): void;
   milestone(step: object): Promise<void>;
 }
 type Answer = { result: Fields; evidence: Evidence };
@@ -76,7 +76,8 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
             speech.set(id, chunks);
           }
           p.report({ kind: 'driver.activity', target: event.target, header, sourceRef: event.sourceRef,
-            body: text ?? JSON.stringify(event.update), activity: { kind: text === undefined ? 'vendorEvent' : 'speech' } });
+            body: text ?? JSON.stringify(event.update), activity: { kind: text === undefined ? 'vendorEvent' : 'speech' } },
+            ['agent_message_chunk', 'agent_thought_chunk', 'plan', 'tool_call', 'tool_call_update'].includes(String(event.update.sessionUpdate)));
         }
         break;
       case 'terminal': {

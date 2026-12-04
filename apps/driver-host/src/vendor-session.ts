@@ -77,22 +77,24 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     return next;
   }
   let firstResponse = true;
-  let opening: { attemptId: string; vendorRequestId: string; messageIds: [string, ...string[]] } | undefined;
+  let opening: { consumed: boolean; attemptId: string; vendorRequestId: string; messageIds: [string, ...string[]] } | undefined;
   function persist(reports: SessionObservation[]) {
     if (buffered) buffered.push(...reports);
     else void store.update(next => { for (const item of reports) endpoint.observe(next, item); }).then(() => engine.flush()).catch(fail);
   }
-  function received(report: SessionObservation) {
+  function received(report: SessionObservation, modelActivity = false) {
     const batch: SessionObservation[] = [];
-    if (opening && 'target' in report && opening.attemptId === report.target.round.attemptId &&
-        (report.kind === 'driver.cancelReady' || (report.kind === 'driver.terminal' && report.state === 'completed'))) {
+    if (opening && 'target' in report && opening.attemptId === report.target.round.attemptId) {
       const { target, header } = report;
       const { vendorRequestId, messageIds } = opening;
-      // The matched start/update confirms receipt. A successful result for that
-      // same prompt/turn confirms the original input entered the completed turn.
-      batch.push({ target, header, vendorRequestId, messageIds, ...(report.kind === 'driver.cancelReady'
-        ? { kind: 'driver.accepted', evidenceRef: report.evidenceRef } as const
-        : { kind: 'driver.consumed', evidenceRef: report.sourceRef } as const) });
+      const executing = report.kind === 'driver.toolResult' || report.kind === 'driver.approvalPending' || report.kind === 'driver.formPending' ||
+        (report.kind === 'driver.activity' && (modelActivity || ['speech', 'command', 'fileChange', 'subagent', 'toolCall'].includes(report.activity.kind)));
+      if (report.kind === 'driver.cancelReady') {
+        batch.push({ kind: 'driver.accepted', target, header, vendorRequestId, messageIds, evidenceRef: report.evidenceRef });
+      } else if (executing && !opening.consumed) {
+        batch.push({ kind: 'driver.consumed', target, header, vendorRequestId, messageIds, evidenceRef: report.sourceRef });
+        opening.consumed = true;
+      }
     }
     persist([...batch, report]);
     if (!sampling && (report.kind === 'driver.cancelReady' || report.kind === 'driver.terminal')) {
@@ -106,7 +108,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       void sampling.catch(fail);
     }
     if (report.kind === 'driver.terminal') {
-      opening = undefined;
+      if (opening?.attemptId === report.target.round.attemptId) opening = undefined;
       sampling = Promise.resolve(sampling).then(() => sample('finished'));
       void sampling.catch(fail);
     }
@@ -197,7 +199,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         const command = { permit: frame.permit, session: address, target, originalRequestId: frame.header.requestId, intent };
         const submit = { kind: 'harness.execute' as const, ...command, header: frame.header, parameterDigest: executionDigest(command) };
         const [firstMail, ...rest] = frame.inputs.flatMap(input => 'messageId' in input ? [input.messageId] : []);
-        if (firstMail) opening = { attemptId: target.round.attemptId, vendorRequestId: frame.header.requestId, messageIds: [firstMail, ...rest] };
+        if (firstMail) opening = { consumed: false, attemptId: target.round.attemptId, vendorRequestId: frame.header.requestId, messageIds: [firstMail, ...rest] };
         executions.set(frame.header.requestId, submit);
         try { return await adapter!.execute(submit); }
         finally { executions.delete(frame.header.requestId); }

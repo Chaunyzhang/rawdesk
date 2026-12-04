@@ -14,7 +14,7 @@ import { explicitProfile, missingAccountNotice, resolveAccountConfig, type Launc
 import { safeWakeBoundary } from './wait-boundary.js';
 import { prepareRoleSession, settingsFor } from './role-input.js';
 import { executionConfig, budgetFor } from './round-config.js';
-import { attemptRef, occurrenceSelection, nextMailSelection, type prepareMailWake, type MailIntent, type WakeRequest } from './wake.js';
+import { attemptRef, occurrenceSelection, nextMailSelection, put, type prepareMailWake, type MailIntent, type WakeRequest } from './wake.js';
 
 export interface IdleRound {
   tree: OpenRound['tree']; generation: number; proxyHeader: OpenRound['header'];
@@ -34,8 +34,11 @@ export function prepareRound(deps: {
   return commit('execution.prepare', tx => {
     if (dispatchStatus(tx, role).paused) return;
     const currentId = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.attemptId;
-    const wait = typeof currentId === 'string' && tx.readRow({ domain: 'wakeups.finishRound', id: currentId });
-    if (wait && !wait.value.disposition) return;
+    const wait = typeof currentId === 'string' ? tx.readRow({ domain: 'wakeups.finishRound', id: currentId })?.value : undefined;
+    if (typeof currentId === 'string' && wait && !wait.disposition) {
+      const attempt = tx.readRow(attemptRef(currentId))?.value as RoundAttempt<'wire'> | undefined;
+      if (attempt && attempt.state !== 'released' && attempt.state !== 'terminated' && safeWakeBoundary(db, tx, attempt.binding.round)) return;
+    }
     const trigger = occurrence && { ...occurrence, boundary: (round: RoundAttempt['binding']['round']) => safeWakeBoundary(db, tx, round) };
     const prior = unsent && tx.readRow(attemptRef(unsent.round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
     const selected = unsent ? { scope: unsent.scope ?? workScope(tx, prior?.binding ?? {}, role), workspace: unsent.workspace }
@@ -77,10 +80,9 @@ export function prepareRound(deps: {
       workspace, bound.model, config.executable, config.configDir, config.accountConfigVersion,
       config.accountRef, config.driverVersion, config.sharedRoot, config.officialDefaultModel, config.authMode, credentials, grants]);
     const previous = idle.get(role.roleId);
-    const released = typeof currentId === 'string' ? tx.readRow({ domain: 'wakeups.finishRound', id: currentId })?.value : undefined;
     const priorIntent = typeof currentId === 'string' ? tx.readRow({ domain: 'execution.mailIntent', id: currentId })?.value as MailIntent | undefined : undefined;
     const sameSession = priorIntent?.round.sessionId === round.sessionId;
-    const resume = unsent?.resume ?? (sameSession && released?.disposition === 'released' ? released.resume as MailIntent['resume'] :
+    const resume = unsent?.resume ?? (sameSession && wait?.disposition === 'released' ? wait.resume as MailIntent['resume'] :
       sameSession && typeof currentId === 'string' && tx.readRow(attemptRef(currentId))?.value.state === 'released' ? priorIntent?.resume : undefined);
     const reuse = !resume && previous?.configuration === configuration ? previous : undefined;
     if (trigger && reuse) {
@@ -101,6 +103,8 @@ export function prepareRound(deps: {
     const budget = budgetFor(config);
     const intent = prepareWake(db, tx, budget, request);
     if (!intent) return;
+    if (typeof currentId === 'string' && currentId !== intent.round.attemptId && wait && !wait.disposition)
+      put(tx, { domain: 'wakeups.finishRound', id: currentId }, { ...wait, disposition: 'retained' });
     const ref = accountSnapshot(config);
     if (!tx.readRow(ref)) tx.apply({ rows: [{ ref, expectedVersion: 0, next: { version: 1,
       value: { contents: canonicalOwnerJSON(config) } } }] });
