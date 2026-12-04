@@ -13,6 +13,8 @@ const files = macOSLayout.versionFiles;
 const bin = join(version, files.binaries);
 const desktop = join(version, files.desktop);
 const owner = join(root, 'packages/system-integrations/native/macos/owner');
+// The open-source checkout has no desktop. Same test as build.mjs uses to package it.
+const withDesktop = existsSync(join(root, 'apps/desktop/src/main.ts'));
 const updater = join(root, 'packages/system-integrations/native/macos/updater');
 const run = (program, args, cwd = root) => execFileSync(program, args, { cwd, stdio: 'inherit' });
 const copy = (source, destination) => {
@@ -47,6 +49,7 @@ function stageNativePrograms(instanceId, instanceRoot) {
     unlinkSync(embedded);
   }
 
+  if (!withDesktop) return;
   const addon = buildOwnerProof(owner, join(root, 'target/electron-headers'));
   copy(addon, join(desktop, 'Contents/Resources/native/owner-proof.node'));
 }
@@ -117,6 +120,6 @@ if (import.meta.main) {
     throw new Error('Expected macOS Node 24, the instance ID and canonical absolute root');
   }
   stageNativePrograms(instanceId, instanceRoot);
-  await configureDesktop(desktop);
+  if (withDesktop) await configureDesktop(desktop);
   stageRuntime();
 }
