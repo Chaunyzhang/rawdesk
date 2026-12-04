@@ -327,13 +327,16 @@ struct SigningItem {
 func signingPlan(_ version: URL) throws -> [SigningItem] {
     let root = URL(fileURLWithPath: try resolvedPath(version), isDirectory: true)
     let app = root.appendingPathComponent("RawDesk.app")
+    // Builds from the open-source checkout carry no desktop. A present desktop is checked in full.
+    let withDesktop = (try? kind(app)) != nil
     for name in ["bin/RawDeskUpdater", "runtime/bin/node", "bin/rawdesk-tree-proxy", "bin/rawdesk-launcher",
-                 "bin/process-identity", "RawDesk.app/Contents/Resources/native/owner-proof.node"] {
+                 "bin/process-identity"] + (withDesktop ? ["RawDesk.app/Contents/Resources/native/owner-proof.node"] : []) {
         let file = root.appendingPathComponent(name)
         try require(try resolvedPath(file) == file.path && kind(file) == .typeRegular && machO(file) &&
                     (file.pathExtension == "node" || fm.isExecutableFile(atPath: file.path)), "Missing native component \(name)")
     }
-    for name in ["bin/engine.js", "bin/supervisor.js", "bin/cli.js", "bin/driver-host.js", "RawDesk.app/Contents/Resources/app.asar"] {
+    for name in ["bin/engine.js", "bin/supervisor.js", "bin/cli.js", "bin/driver-host.js"] +
+                (withDesktop ? ["RawDesk.app/Contents/Resources/app.asar"] : []) {
         try require(try kind(root.appendingPathComponent(name)) == .typeRegular, "Missing packaged entry \(name)")
     }
     let updater = try code(at: root.appendingPathComponent("bin/RawDeskUpdater"))
@@ -345,13 +348,15 @@ func signingPlan(_ version: URL) throws -> [SigningItem] {
             try require((rights as? NSDictionary)?.count == 0, "Candidate updater must have empty entitlements")
         }
     }
-    let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
-                                                          format: nil) as? Object
-    try require(plist?["CFBundleIdentifier"] as? String == desktopID, "Desktop identity mismatch")
-    let integrity = (plist?["ElectronAsarIntegrity"] as? Object)?["Resources/app.asar"] as? Object
-    try require(integrity?["algorithm"] as? String == "SHA256" && matches(integrity?["hash"] as? String ?? "", #"\A[0-9a-f]{64}\z"#),
-                "Missing desktop ASAR integrity hash")
-    try verifyDesktopFuses(app)
+    if withDesktop {
+        let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+                                                              format: nil) as? Object
+        try require(plist?["CFBundleIdentifier"] as? String == desktopID, "Desktop identity mismatch")
+        let integrity = (plist?["ElectronAsarIntegrity"] as? Object)?["Resources/app.asar"] as? Object
+        try require(integrity?["algorithm"] as? String == "SHA256" && matches(integrity?["hash"] as? String ?? "", #"\A[0-9a-f]{64}\z"#),
+                    "Missing desktop ASAR integrity hash")
+        try verifyDesktopFuses(app)
+    }
 
     var items = [SigningItem](), bundleExecutables = Set<String>()
     for file in try payload(root) {
