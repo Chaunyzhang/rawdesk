@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { link, mkdir, open, readFile, rename, unlink, readdir } from 'node:fs/promises';
@@ -17,8 +19,23 @@ export type InventoryEntry = {
   agent?: TreeIdentityReport['agent'];
 };
 
+export function inventoryKey(parts: readonly string[]) {
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+}
+
 function entryFile(root: string, launchId: string) {
   return join(root, 'tree-inventory', createHash('sha256').update(launchId).digest('hex') + '.json');
+}
+
+export async function readRecord<T>(file: string): Promise<T | undefined> {
+  try { return JSON.parse(await readFile(file, 'utf8')) as T; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+export function readLaunch(root: string, launchId: string) {
+  return readRecord<InventoryEntry>(entryFile(root, launchId));
 }
 
 export async function readInventory(root: string): Promise<InventoryEntry[]> {
@@ -35,8 +52,11 @@ export async function readInventory(root: string): Promise<InventoryEntry[]> {
 
 // Publish a fully persisted launch reservation before spawn. A second caller or
 // a recovering supervisor must inspect that exact launch rather than fork again.
-export async function saveEntry(root: string, entry: InventoryEntry, create: boolean) {
-  const file = entryFile(root, entry.tree.launchId);
+export function saveEntry(root: string, entry: InventoryEntry, create: boolean) {
+  return publishRecord(entryFile(root, entry.tree.launchId), entry, create);
+}
+
+export async function publishRecord<T>(file: string, entry: T, create = false) {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 });
   const temp = file + '.' + randomUUID();
   const fd = await open(temp, 'wx', 0o600);
@@ -47,7 +67,7 @@ export async function saveEntry(root: string, entry: InventoryEntry, create: boo
       try { await link(temp, file); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        const existing: InventoryEntry = JSON.parse(await readFile(file, 'utf8'));
+        const existing = JSON.parse(await readFile(file, 'utf8')) as T;
         return { created: false, entry: existing };
       }
     } else await rename(temp, file);
@@ -55,6 +75,26 @@ export async function saveEntry(root: string, entry: InventoryEntry, create: boo
     try { await directory.sync(); } finally { await directory.close(); }
     return { created: create, entry };
   } finally { await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
+}
+
+export function deviceInventoryRoot(instanceRoot: string) {
+  // The installation's device-id and all of its instance directories are siblings here.
+  return join(dirname(dirname(instanceRoot)), 'device-inventory');
+}
+
+// The native installer uses the same inherited-descriptor flock. Perl acquires
+// it on our open file description, so closing Node's descriptor releases it.
+// Keep the inode in place so concurrent processes always lock the same file.
+export async function withInventoryLock<T>(directory: string, run: () => Promise<T>): Promise<T> {
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const fd = await open(join(directory, 'write.lock'), 'a', 0o600);
+  try {
+    const lock = spawn('/usr/bin/perl', ['-MFcntl=:flock', '-e', 'flock(STDIN, LOCK_EX) or die "$!"'],
+      { stdio: [fd.fd, 'ignore', 'ignore'] });
+    const [status] = await once(lock, 'close');
+    if (status !== 0) throw new Error('Could not lock device inventory');
+    return await run();
+  } finally { await fd.close(); }
 }
 
 export async function reserveLaunch(root: string, launch: Omit<InventoryEntry, 'proxy' | 'agent' | 'executableDigest'>,
