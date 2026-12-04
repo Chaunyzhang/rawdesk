@@ -10,8 +10,13 @@ export function budgetAlert(event: Omit<ActivityEvent, 'commitSequence'>): Inbox
     throw new TypeError('Expected a budget threshold event with a source role');
   }
   const scope = data.scope as LedgerScope;
-  const label = scope.kind === 'accountWindow' ? `账号 ${scope.scopeId} 的额度窗口 ${scope.windowId}` :
-    (scope.kind === 'business' ? `业务 ${scope.scopeId} 的预算` : `公司 ${scope.scopeId} 的预算`);
+  const label = {
+    accountWindow: `账号 ${scope.scopeId} 的额度窗口 ${scope.windowId}`,
+    accountMoney: `账号 ${scope.scopeId} 的金额预算`,
+    accountCredits: `账号 ${scope.scopeId} 的 credits 预算`,
+    business: `业务 ${scope.scopeId} 的预算`,
+    company: `公司 ${scope.scopeId} 的预算`,
+  }[scope.kind];
   const body = data.threshold === 80 ? `${label}已达限额的 80%。` : `${label}已用满，新派送已暂停。`;
   const ownership = data.sourceScope === 'company' ? { scope: 'company' as const, companyId: target.companyId } :
     { businessId: data.businessId as string, ...(data.sourceScope === 'business' && { scope: 'business' as const, companyId: target.companyId }) };

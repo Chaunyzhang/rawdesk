@@ -1,6 +1,8 @@
 import { readExecutionScope, type ActivityEvent, type CompanyAddress, type RoleAddress } from '@rawdesk/contracts/base';
+import type { AccountingSnapshot, ConsumptionDetail, PublishedPriceTable, ReadAccountingParams, UsageEvidence } from '@rawdesk/contracts/accounting';
 import type { OwnerDecision } from '@rawdesk/contracts/owner';
-import type { BudgetLimit, BudgetSnapshot, LedgerBalance, LedgerScope, ReadBudgetParams, UsageBasis } from '@rawdesk/contracts/round';
+import type { BudgetLimit, BudgetPosting, BudgetSnapshot, LedgerBalance, LedgerScope, UsageBasis, WindowReading } from '@rawdesk/contracts/round';
+import type { AccountBudgetState, StoredReservation } from './reserve.js';
 
 type Ref = { domain: string; id: string };
 type Row = { version: number; value: Record<string, unknown> };
@@ -50,7 +52,12 @@ type StoredLedger = LedgerBalance & {
   notified?: 80 | 100;
   lastSource?: BudgetSource;
   windowObservedAtMs?: number;
+  windowReportedBps?: number;
   windowCycle?: number;
+  windowResetAtMs?: number;
+  retiredWindowReserved?: number;
+  creditsBalance?: { amount: number; observedAtMs: number };
+  pendingCredits?: { amount: number; throughMs: number }[];
 };
 
 function ledgerState(scope: LedgerScope, stored: Row | undefined, limitRow: Row | undefined) {
@@ -60,8 +67,13 @@ function ledgerState(scope: LedgerScope, stored: Row | undefined, limitRow: Row 
     throw budgetConflict('budget.ledger.currency');
   }
   const value: StoredLedger = { scope, used: 0, reserved: 0, correction: 0, ...usage, limitVersion: limitRow?.version ?? 0 };
+  if (value.retiredWindowReserved) {
+    value.retiredWindowReserved = Math.min(value.reserved, value.retiredWindowReserved);
+    value.reserved -= value.retiredWindowReserved;
+  }
   if (rule) value.limit = rule.limit;
   else delete value.limit;
+  if (scope.kind === 'accountCredits') value.creditsEnabled = rule?.creditsEnabled ?? false;
   return { id: ledgerId(scope), version: stored?.version ?? 0, value };
 }
 
@@ -70,15 +82,75 @@ export function readLedger(tx: BudgetReader, scope: LedgerScope) {
   return ledgerState(scope, tx.readRow({ domain: 'budget.ledger', id }), tx.readRow({ domain: 'budget.limit', id }));
 }
 
+// A lower official reading can start a new period. A correction to our own
+// estimate alone does not retire other rounds' outstanding reservations.
+export function updateWindowReading(balance: StoredLedger, sample: WindowReading) {
+  const lastReport = balance.windowReportedBps ?? (balance.basis?.kind === 'reported' ? balance.used : undefined);
+  balance.used = quantity(sample.usedBps);
+  balance.basis = sample.basis;
+  balance.windowObservedAtMs = sample.basis.observedAtMs;
+  if (sample.basis.kind !== 'reported') return false;
+  balance.windowReportedBps = balance.used;
+  return lastReport !== undefined && balance.used < lastReport;
+}
+
+export function resetWindow(balance: StoredLedger, atMs: number) {
+  balance.windowCycle = (balance.windowCycle ?? 0) + 1;
+  balance.windowResetAtMs = atMs;
+  balance.retiredWindowReserved = (balance.retiredWindowReserved ?? 0) + balance.reserved;
+  balance.reserved = 0;
+  delete balance.notified;
+}
+
+export function isPriorWindow(balance: StoredLedger, cycle: number | undefined, reservedAtMs: number) {
+  if (cycle !== undefined) return cycle !== (balance.windowCycle ?? 0);
+  return balance.windowResetAtMs !== undefined && reservedAtMs < balance.windowResetAtMs;
+}
+
+export function releasePriorWindow(balance: StoredLedger, amount: number) {
+  balance.retiredWindowReserved = Math.max(0, (balance.retiredWindowReserved ?? 0) - amount);
+}
+
 // Both domains come from the same committed reader snapshot. Include windows with
 // only a limit and project just the public fields of each balance.
-type BudgetRows = { watermark: number; rows: readonly { ref: Ref; row: Row }[] };
+export type BudgetRows = { watermark: number; rows: readonly { ref: Ref; row: Row }[] };
 
-export function readBudget(company: CompanyAddress, currency: string, params: ReadBudgetParams, snapshot: BudgetRows): BudgetSnapshot;
-export function readBudget(company: CompanyAddress, currency: string, params: ReadBudgetParams<'wire'>, snapshot: BudgetRows): BudgetSnapshot<'wire'>;
+function readConsumption(consumptionId: string, { rows }: BudgetRows): ConsumptionDetail | undefined {
+  const reservation = rows.find(({ ref, row }) => ref.domain === 'budget.reservation' &&
+    (row.value as StoredReservation).permit.consumptionId === consumptionId)?.row.value as StoredReservation | undefined;
+  if (!reservation) return;
+  const { permit: { binding }, reservedMicros, basis, tokens, pricedModel, pricingVersion, currency, vendor } = reservation;
+  const usage: UsageEvidence[] = [];
+  const postings: BudgetPosting[] = [];
+  const versions = new Set([pricingVersion, ...reservation.repricedVersions ?? []]);
+  for (const { ref, row } of rows) {
+    if (ref.domain === 'budget.usage' && !row.value.repricesEvidenceId) {
+      const evidence = row.value as UsageEvidence;
+      if (evidence.reading.consumptionId === consumptionId) {
+        usage.push(evidence);
+        versions.add(evidence.pricingVersion);
+      }
+    } else if (ref.domain === 'budget.posting' && row.value.consumptionId === consumptionId) {
+      const posting = row.value as BudgetPosting;
+      postings.push(posting);
+      versions.add(posting.pricingVersion);
+    }
+  }
+  const priceTables = rows.filter(({ ref, row: { value } }) => ref.domain === 'budget.priceTable' &&
+    value.vendor === vendor && value.currency === currency && versions.has(value.version as string))
+    .map(({ row }) => row.value as PublishedPriceTable);
+  return { consumptionId, accountRef: binding.accountRef, model: binding.model, currency, usage, postings, priceTables,
+    originalEstimate: { amount: reservedMicros, basis, ...(tokens && { tokens }), ...(pricedModel && { pricedModel }),
+      ...(pricingVersion && { pricingVersion }) } };
+}
+
+export function readBudget(company: CompanyAddress, currency: string, params: ReadAccountingParams, snapshot: BudgetRows,
+  creditsCurrency?: string): BudgetSnapshot & AccountingSnapshot;
+export function readBudget(company: CompanyAddress, currency: string, params: ReadAccountingParams<'wire'>, snapshot: BudgetRows,
+  creditsCurrency?: string): BudgetSnapshot<'wire'> & AccountingSnapshot;
 export function readBudget(
-  company: CompanyAddress, currency: string, params: ReadBudgetParams<'wire'>, snapshot: BudgetRows,
-): BudgetSnapshot<'wire'> {
+  company: CompanyAddress, currency: string, params: ReadAccountingParams<'wire'>, snapshot: BudgetRows, creditsCurrency?: string,
+): AccountingSnapshot {
   const owner = readExecutionScope(company.companyId, params);
   const usages = new Map<string, Row>();
   const limits = new Map<string, Row>();
@@ -92,12 +164,24 @@ export function readBudget(
   }
   function balance(scope: LedgerScope): LedgerBalance {
     const id = ledgerId(scope);
-    const { used, reserved, correction, limitVersion, limit, basis } = ledgerState(scope, usages.get(id), limits.get(id)).value;
-    return { scope, used, reserved, correction, limitVersion, ...(limit !== undefined && { limit }), ...(basis && { basis }) };
+    const { used, reserved, correction, limitVersion, limit, basis, creditsEnabled } = ledgerState(scope, usages.get(id), limits.get(id)).value;
+    return { scope, used, reserved, correction, limitVersion, ...(limit !== undefined && { limit }), ...(basis && { basis }),
+      ...(creditsEnabled !== undefined && { creditsEnabled }) };
   }
+  let accounts: Pick<AccountingSnapshot, 'accountMoney' | 'accountCredits'> = {};
+  if (params.includeAccountLimits && params.accountRef) {
+    const scopeId = params.accountRef;
+    const id = ledgerId({ kind: 'accountCredits', scopeId });
+    const state = snapshot.rows.find(({ ref }) => ref.domain === 'occupancy.accountStatus' && ref.id === scopeId)?.row.value as AccountBudgetState | undefined;
+    const unit = creditsCurrency ?? state?.credits?.currency ?? ((limits.get(id) ?? usages.get(id))?.value.scope as LedgerScope | undefined)?.currency;
+    if (!unit) throw budgetConflict('budget.accountCredits.currency');
+    accounts = { accountMoney: balance({ kind: 'accountMoney', scopeId, currency }),
+      accountCredits: balance({ kind: 'accountCredits', scopeId, currency: unit }) };
+  }
+  const consumption = params.consumptionId && readConsumption(params.consumptionId, snapshot);
   return { ...(owner.scope === 'business' && { business: balance({ kind: 'business', scopeId: owner.businessId, currency }) }),
     company: balance({ kind: 'company', scopeId: company.companyId, currency }),
-    accountWindows: [...windows.values()].map(balance), commitSequence: snapshot.watermark };
+    accountWindows: [...windows.values()].map(balance), ...accounts, ...(consumption && { consumption }), commitSequence: snapshot.watermark };
 }
 
 type Ledger = ReturnType<typeof readLedger>;
@@ -141,7 +225,9 @@ export function saveLedger(changes: BudgetChanges, ledger: Ledger, source = ledg
       }
     }
   }
-  const { limit, ...usage } = balance;
+  const { limit, creditsEnabled, ...usage } = balance;
+  // Older writers release each outstanding reservation from this single total.
+  if (balance.retiredWindowReserved) usage.reserved += balance.retiredWindowReserved;
   changes.rows.push(rowChange('budget.ledger', ledger.id, ledger.version, usage));
 }
 
@@ -170,7 +256,7 @@ export function setLimit(tx: BudgetReader, request: BudgetLimit, decision: Owner
   const changes: BudgetChanges = { rows: [rowChange('budget.limit', ledger.id, version, request)], events: [{
     eventId: JSON.stringify(['budget.limitChanged', decision.decisionId]), kind: 'budget.limitChanged',
     target: tx.company, commandId: decision.commandId, causeId: decision.decisionId,
-    data: { scope, limit, version: version + 1 },
+    data: { scope, limit, version: version + 1, ...(scope.kind === 'accountCredits' && { creditsEnabled: request.creditsEnabled ?? false }) },
   }] };
   saveLedger(changes, ledger);
   return changes;

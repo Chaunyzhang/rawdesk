@@ -4,46 +4,70 @@ import type { OpenRound, OpenRoundRejected, RoundTerminal } from '@rawdesk/contr
 import type { ChallengeRequest, SetLimitParams } from '@rawdesk/contracts/owner';
 import type { RoundPermit, RoundRef } from '@rawdesk/contracts/round';
 import { budgetConflict, limitTarget, setLimit } from '@rawdesk/budget/limits';
-import { consumePermit, releaseUnsent, reservationFor, reserve, type ReservationInput } from '@rawdesk/budget/reserve';
-import { correct, priceUsage, settle, type PriceLookup } from '@rawdesk/budget/settle';
+import { consumePermit, observeCreditsBalance, releaseUnsent, reservationFor, reserve,
+  type AccountBudgetState, type CreditBalance, type ReservationInput } from '@rawdesk/budget/reserve';
+import { localPrices } from '@rawdesk/budget/prices';
+import { correct, priceUsage, recordMeter, settle, type PriceLookup } from '@rawdesk/budget/settle';
+import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { bind, checkHolder, finishAttempt, releaseUnsentAttempt, start } from '@rawdesk/occupancy/attempt';
 import { budgetAlert } from '@rawdesk/owner-inbox/budget-alert';
 import { record } from '@rawdesk/owner-inbox/item';
 import type { DomainChanges, TransactionReader } from './ports.js';
+import type { PricingPort } from './pricing-ports.js';
 import type {
   AuthenticatedOwnerControl, BudgetPort, OwnerAuthorizationPort, ReservationDecision, RoundOccupancyPort,
 } from './round-ports.js';
 
-function withInbox(tx: TransactionReader, changes: DomainChanges): DomainChanges {
+export function withBudgetAlerts(tx: TransactionReader, changes: DomainChanges): DomainChanges {
   const alerts = (changes.events ?? []).filter(event => event.kind === 'budget.threshold');
   if (!alerts.length) return changes;
   const items = alerts.flatMap(event => record(tx, budgetAlert(event)).rows);
   return { ...changes, rows: [...(changes.rows ?? []), ...items] };
 }
 
-export function createBudgetPort(prices: PriceLookup) {
+export type ReadBudgetAccountState = (tx: TransactionReader, accountRef: string) => AccountBudgetState | undefined;
+const committedAccountState: ReadBudgetAccountState = (tx, id) =>
+  tx.readRow({ domain: 'occupancy.accountStatus', id })?.value as AccountBudgetState | undefined;
+
+export function transactionPrices(tx: TransactionReader, legacy: PriceLookup): PriceLookup {
+  return (binding, currency, version, atMs, model) => {
+    const vendor = readRegisteredAccount(tx, binding.accountRef)?.account.registration.driverId;
+    return localPrices(tx, vendor, legacy)(binding, currency, version, atMs, model);
+  };
+}
+
+export function createBudgetPort(prices: PriceLookup, readState: ReadBudgetAccountState = committedAccountState) {
   return {
     reserve(tx: TransactionReader, input: ReservationInput): ReservationDecision {
       if (!isDeepStrictEqual(bind(tx, input.binding.round), input.binding)) throw budgetConflict('occupancy.binding');
+      const { binding, currency } = input;
+      const registration = readRegisteredAccount(tx, binding.accountRef)?.account.registration;
+      const status = readState(tx, binding.accountRef);
+      const table = localPrices(tx, registration?.driverId, prices)(binding, currency, input.pricingVersion, input.basis.observedAtMs);
       let estimate = input;
       if (input.tokens) {
-        const table = prices(input.binding, input.currency, input.pricingVersion, input.basis.observedAtMs);
         const quote = priceUsage(input.binding.model, input.tokens, input.currency, input.basis, input.estimatedMicros, table);
         estimate = { ...input, estimatedMicros: quote.amount, basis: quote.basis,
           ...(quote.pricingVersion && { pricingVersion: quote.pricingVersion }),
           ...(quote.pricedModel && { pricedModel: quote.pricedModel }) };
       }
-      const decision = reserve(tx, estimate);
-      return { ...decision, changes: withInbox(tx, decision.changes) };
+      const vendor = registration?.driverId ?? table?.vendor;
+      const decision = reserve(tx, estimate, { ...(vendor && { vendor }), ...(registration && { authMode: registration.authMode }),
+        ...(status && { status }) });
+      return { ...decision, changes: withBudgetAlerts(tx, decision.changes) };
     },
     consumePermit(tx: TransactionReader, permit: RoundPermit<'wire'>) {
       checkHolder(tx, permit.binding);
       return consumePermit(tx, permit);
     },
-    settle(tx, consumptionId, terminal) { return withInbox(tx, settle(tx, consumptionId, terminal, prices)); },
-    correct(tx, reading) { return withInbox(tx, correct(tx, reading, prices)); },
-    setLimit(tx, limit, decision) { return withInbox(tx, setLimit(tx, limit, decision)); },
-  } satisfies BudgetPort;
+    settle(tx, consumptionId, terminal) { return withBudgetAlerts(tx, settle(tx, consumptionId, terminal, transactionPrices(tx, prices))); },
+    correct(tx, reading) { return withBudgetAlerts(tx, correct(tx, reading, transactionPrices(tx, prices))); },
+    recordMeter(tx, meter, rawTokens) { return withBudgetAlerts(tx, recordMeter(tx, meter, transactionPrices(tx, prices), rawTokens)); },
+    observeCredits(tx, accountRef, balance) { return withBudgetAlerts(tx, observeCreditsBalance(tx, accountRef, balance)); },
+    setLimit(tx, limit, decision) { return withBudgetAlerts(tx, setLimit(tx, limit, decision)); },
+  } satisfies BudgetPort & Pick<PricingPort, 'recordMeter'> & {
+    observeCredits(tx: TransactionReader, accountRef: string, balance: CreditBalance): DomainChanges;
+  };
 }
 
 const occupancy: RoundOccupancyPort = { bind, start };
@@ -87,7 +111,7 @@ export function rejectRound(tx: TransactionReader, open: Pick<OpenRound<'wire'>,
   }
   const changes = releaseUnsent(tx, permit, report);
   const attempt = releaseUnsentAttempt(tx, permit.binding.round);
-  return withInbox(tx, { ...changes, rows: [...changes.rows, ...attempt.rows] });
+  return withBudgetAlerts(tx, { ...changes, rows: [...changes.rows, ...attempt.rows] });
 }
 
 type LimitCommand = RequestEnvelope<'budget.setLimit', CompanyAddress, SetLimitParams>;
@@ -101,6 +125,6 @@ export function authorizeBudgetLimit(
   const { limit, proof } = command.params;
   const expected = challengeFor(command, limitTarget(limit.scope).targetId);
   const { decision, changes } = authorization.consume(tx, control, expected, proof);
-  const budget = withInbox(tx, setLimit(tx, limit, decision));
+  const budget = withBudgetAlerts(tx, setLimit(tx, limit, decision));
   return { rows: [...(changes.rows ?? []), ...(budget.rows ?? [])], events: [...(changes.events ?? []), ...(budget.events ?? [])] };
 }

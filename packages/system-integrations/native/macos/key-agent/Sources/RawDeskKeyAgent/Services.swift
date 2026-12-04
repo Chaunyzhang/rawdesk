@@ -45,7 +45,13 @@ private func cliSummary(_ packet: Object, request: Object, company: Object) thro
         let amount = NSDecimalNumber(value: try integer(limit["limit"]))
         let percent = scope["kind"] as? String == "accountWindow"
         let unit = percent ? "%" : try nonempty(scope["currency"])
-        return "上限 " + amount.dividing(by: percent ? 100 : 1_000_000).stringValue + " " + unit + "\n" + (try displayJSON(scope))
+        var summary = "上限 " + amount.dividing(by: percent ? 100 : 1_000_000).stringValue + " " + unit + "\n" + (try displayJSON(scope))
+        if scope["kind"] as? String == "accountCredits" {
+            let enabled = limit["creditsEnabled"] ?? false
+            guard let flag = enabled as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { throw Failure("INVALID_ARGUMENT") }
+            summary = (flag.boolValue ? "允许动用 credits：开启" : "允许动用 credits：关闭") + "\n" + summary
+        }
+        return summary
     case "privacy.setGrant", "approvals.setRules":
         return try displayJSON(params)
     default: throw Failure("INVALID_ARGUMENT")
@@ -66,6 +72,8 @@ func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instan
         reason += "\n" + (try displayJSON(company))
     } else {
         try check(shown != nil && validHex(shown!, count: 64) && request["operationDigest"] as? String == shown, "OWNER_DIGEST_MISMATCH")
+        // Only the details-bearing protocol can display the signed amount and switch.
+        if operation == "budget.setLimit" && target.hasPrefix("budget.limit:accountCredits:") { throw Failure("PROTOCOL_UNSUPPORTED") }
     }
     func fresh() throws { try check(Date().timeIntervalSince1970 * 1000 < Double(expiry), "OWNER_CHALLENGE_EXPIRED") }
     try fresh()
