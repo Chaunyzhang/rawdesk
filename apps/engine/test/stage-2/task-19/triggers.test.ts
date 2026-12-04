@@ -6,21 +6,27 @@ import { backup } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { ledgerId } from '@rawdesk/budget/limits';
 import { execute } from '@rawdesk/command-runtime/execute';
+import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
+import { waitHandlers } from '@rawdesk/command-runtime/wait-commands';
+import type { RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { ScheduleRule, SourceDefinition } from '@rawdesk/contracts/collaboration';
 import { openRoundDigest } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { setDispatch } from '@rawdesk/occupancy/close-worker';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
+import { readBlindReply } from '@rawdesk/sqlite-store/group-read';
+import { startCompanyReader, type CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
 import { companyTransactions } from '@rawdesk/sqlite-store/writer';
-import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
+import { occurrenceRef, waitOccurrenceId } from '@rawdesk/wakeups/occurrences';
 import { scheduleTimes } from '@rawdesk/wakeups/schedules';
-import { consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
+import { consumeOpenPermit, markUnconfirmed, takeOpen } from '../../../src/execution/dispatch.js';
+import { ingestInterventionReport } from '../../../src/execution/intervene.js';
 import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
-import { occurrenceSelection, prepareMailWake, put, type WakeRequest } from '../../../src/execution/wake.js';
+import { deliveryRef, inputRef, occurrenceSelection, prepareMailWake, put, type WakeRequest } from '../../../src/execution/wake.js';
 import { pollSource, recordTerminalLoops, recoverWakeWork, registeredSources, scanSchedules, startTriggerPolling, triggerHandlers,
-  wakeStatus } from '../../../src/execution/triggers.js';
+  wakeReadDomains, wakeStatus, type SafeBoundary } from '../../../src/execution/triggers.js';
 import { companyCommit } from '../../../src/runtime/writer-commands.js';
-import { account, company, editor, fixture, global, host, owner, repo } from '../task-4/fixture.js';
+import { account, ceo, company, editor, fixture, global, host, office, owner, repo } from '../task-4/fixture.js';
 import { header, link, running, scope } from '../task-11/fixture.js';
 
 const versions = { 'driver.openRoundV2': 1 };
@@ -29,14 +35,31 @@ const rule: ScheduleRule = { ruleId: 'morning', scope, localTime: '2026-11-01T01
   timeZone: 'America/Los_Angeles', overlap: 'both', gap: 'skip', missed: 'catchUp', prompt: 'Review open orders' };
 
 function command(writer: ReturnType<typeof companyTransactions>, method: keyof ReturnType<typeof triggerHandlers>,
-  params: Record<string, unknown>, expectedVersion?: number, clock = now) {
+  params: Record<string, unknown>, expectedVersion?: number, clock = now, caller = owner as Parameters<typeof execute>[2]) {
   return execute(writer, { target: editor, method, params, protocolMajor: 1, commandId: randomUUID(),
-    ...(expectedVersion !== undefined && { expectedVersion }) }, owner, triggerHandlers(() => clock)[method]);
+    ...(expectedVersion !== undefined && { expectedVersion }) }, caller, triggerHandlers(() => clock)[method]);
+}
+
+function statusSnapshot(db: ReturnType<typeof openCompanyDatabase>): CompanySnapshot {
+  const rows = db.prepare(`SELECT domain, id, value_json, version, commit_sequence FROM current_rows
+    WHERE domain IN (SELECT value FROM json_each(?))`).all(JSON.stringify(wakeReadDomains));
+  return { watermark: watermark(db), events: [], rows: rows.map(row => ({
+    ref: { domain: String(row.domain), id: String(row.id) },
+    row: { version: Number(row.version), value: JSON.parse(String(row.value_json)) },
+    commitSequence: Number(row.commit_sequence),
+  })) };
+}
+
+const roleCaller = (role: RoleAddress) => ({ ...owner, principal: 'role' as const, subjectId: role.roleId });
+
+function take(f: ReturnType<typeof fixture>, request: WakeRequest) {
+  return f.write(tx => takeOpen(tx, request.round.attemptId, link,
+    { kind: 'tree.challenge', challenge: 'verify', tree: request.tree, header: header('occurrence') }, 'build', versions));
 }
 
 function prepare(db: ReturnType<typeof openCompanyDatabase>, commit: ReturnType<typeof companyCommit>,
   budget: ReturnType<typeof fixture>['budget'], occurrenceId: string, commandVersions: Record<string, number> = versions,
-  boundary = () => true): WakeRequest | undefined {
+  boundary: SafeBoundary = () => true): WakeRequest | undefined {
   return commit('prepare', tx => {
     const occurrence = { id: occurrenceId, nowMs: now, boundary, commandVersions };
     const selection = occurrenceSelection(db, tx, editor, occurrence);
@@ -80,11 +103,14 @@ it.each([['catchUp', 2], ['coalesce', 1], ['skip', 0]] as const)(
       expect(command(f.writer, 'wakeups.update', { kind: 'schedule', active: true, rule: edited }, 1).status).toBe('applied');
       const commit = companyCommit(f.writer, company, owner);
       for (const old of occurrences) expect(prepare(f.db, commit, f.budget, old.occurrenceId)).toBeUndefined();
+      expect(recoverWakeWork(f.db, now).occurrences).toEqual([]);
       expect(command(f.writer, 'wakeups.remove', { ruleId: rule.ruleId }, 1).status).toBe('failed');
       expect(command(f.writer, 'wakeups.remove', { ruleId: rule.ruleId }, 2).status).toBe('applied');
       f.write(tx => scanSchedules(f.db, tx, now + 3600_000 * 24, now, 'after-remove'));
-      expect(recoverWakeWork(f.db, now).occurrences).toEqual(occurrences);
-      expect(f.write(tx => wakeStatus(f.db, tx, editor, { ruleId: rule.ruleId })).schedules[0]).toMatchObject({ active: false, version: 3 });
+      expect(recoverWakeWork(f.db, now + 3600_000 * 24).occurrences).toEqual([]);
+      const status = f.write(() => wakeStatus(statusSnapshot(f.db), company, editor, { ruleId: rule.ruleId }));
+      expect(status.schedules[0]).toMatchObject({ active: false, version: 3 });
+      expect(status.occurrences).toHaveLength(n);
     } finally { f.db.close(); }
   });
 
@@ -96,8 +122,7 @@ it('opens a scheduled prompt without an invented letter or a mailbox marker', ()
     const [occurrence] = recoverWakeWork(f.db, now).occurrences;
     const commit = companyCommit(f.writer, company, owner);
     const request = prepare(f.db, commit, f.budget, occurrence!.occurrenceId)!;
-    const frame = f.write(tx => takeOpen(tx, request.round.attemptId, link,
-      { kind: 'tree.challenge', challenge: 'verify', tree: request.tree, header: header('schedule') }, 'build', versions));
+    const frame = take(f, request);
     expect(frame?.inputs).toEqual([{ kind: 'occurrence', occurrenceId: occurrence!.occurrenceId, scope, prompt: rule.prompt }]);
     expect(f.write(tx => tx.readRow({ domain: 'wakeups.mail', id: editor.roleId }))).toBeUndefined();
   } finally { f.db.close(); }
@@ -231,7 +256,7 @@ it('polls a real local command, survives a rollback and restart, and redeems an 
     expect(runtime.commit('permit', tx => consumeOpenPermit(tx, seeded.budget, frame.permit))).toBe('consumed');
     expect(runtime.commit('duplicate', tx => takeOpen(tx, request.round.attemptId, link, challenge, 'current', versions))).toBeUndefined();
     expect(prepare(runtime.db, runtime.commit, seeded.budget, ref.id)).toBeUndefined();
-    expect(runtime.commit('status', tx => wakeStatus(runtime.db, tx, editor, { occurrenceId: ref.id })).occurrences[0])
+    expect(runtime.commit('status', () => wakeStatus(statusSnapshot(runtime.db), company, editor, { occurrenceId: ref.id })).occurrences[0])
       .toMatchObject({ status: 'dispatched', round: request.round, inputPosition: 0, receipt: first?.[0]?.receipt });
     expect(runtime.db.prepare("SELECT count(*) AS count FROM current_rows WHERE domain='budget.reservation'").get()?.count).toBe(1);
     expect(runtime.db.prepare("SELECT count(*) AS count FROM current_rows WHERE domain='execution.send'").get()?.count).toBe(1);
@@ -241,4 +266,242 @@ it('polls a real local command, survives a rollback and restart, and redeems an 
     seeded.db.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+it('advances a periodic registration across the month and fall-back while retaining both offsets', () => {
+  const f = fixture();
+  const at = (text: string) => Date.parse(text);
+  try {
+    const repeated = { ...rule, localTime: '2026-10-31T01:30:00', recurrence: 'FREQ=DAILY;COUNT=3' };
+    expect(command(f.writer, 'wakeups.schedule', repeated)).toMatchObject({ result: { nextDueAtMs: at('2026-10-31T08:30Z') } });
+    const checkpoints = [
+      ['2026-10-31T08:30Z', '2026-11-01T08:30Z'],
+      ['2026-11-01T08:30Z', '2026-11-01T09:30Z'],
+      ['2026-11-01T09:30Z', '2026-11-02T09:30Z'],
+      ['2026-11-02T09:30Z', undefined],
+    ] as const;
+    for (const [current, next] of checkpoints) {
+      f.write(tx => scanSchedules(f.db, tx, at(current), at(current), 'recurring'));
+      expect(recoverWakeWork(f.db, at(current)).nextSchedule).toBe(next && at(next));
+    }
+    expect(recoverWakeWork(f.db, at('2026-11-10T00:00Z')).occurrences.map(value => value.scheduledAt)).toEqual([
+      '2026-10-31T01:30:00-07:00', '2026-11-01T01:30:00-07:00', '2026-11-01T01:30:00-08:00', '2026-11-02T01:30:00-08:00',
+    ]);
+  } finally { f.db.close(); }
+});
+
+it('recovers only the latest loop terminal and never revives an occurrence across a rule change', () => {
+  const f = running();
+  const loop = { loopId: 'next', active: true, scope, prompt: 'Original' };
+  const commit = companyCommit(f.writer, company, owner);
+  expect(command(f.writer, 'wakeups.setLoop', loop).status).toBe('applied');
+  f.report({ kind: 'driver.terminal', header: header('end-first'), target: f.target, sourceRef: 'vendor/first', state: 'completed' });
+  const [original] = recoverWakeWork(f.db, now).occurrences;
+  expect(original?.terminalAttemptId).toBe(f.round.attemptId);
+
+  function endManual(id: string) {
+    f.post(scope, id, repo, editor);
+    const { round, frame } = f.open(editor, scope, repo);
+    f.accept(frame);
+    f.write(tx => ingestInterventionReport(f.db, tx, f.budget, link, frame.tree, {
+      kind: 'driver.terminal', header: header('end/' + id), sourceRef: 'vendor/' + id, state: 'completed',
+      target: { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 },
+    }, 1000));
+    return round;
+  }
+
+  const second = endManual('second');
+  const [newer, ...others] = recoverWakeWork(f.db, now).occurrences;
+  expect(others).toEqual([]);
+  expect(newer?.terminalAttemptId).toBe(second.attemptId);
+  expect(prepare(f.db, commit, f.budget, original!.occurrenceId)).toBeUndefined();
+
+  expect(command(f.writer, 'wakeups.remove', { loopId: loop.loopId }, 1).status).toBe('applied');
+  expect(recoverWakeWork(f.db, now).occurrences).toEqual([]);
+  expect(command(f.writer, 'wakeups.setLoop', { ...loop, prompt: 'Re-enabled' }).status).toBe('applied');
+  expect(prepare(f.db, commit, f.budget, newer!.occurrenceId)).toBeUndefined();
+  expect(recoverWakeWork(f.db, now).occurrences).toEqual([]);
+  const third = endManual('third');
+  expect(recoverWakeWork(f.db, now).occurrences).toMatchObject([{ terminalAttemptId: third.attemptId, prompt: 'Re-enabled' }]);
+});
+
+it.each(['notSent rejection', 'unconfirmed send'] as const)(
+  'returns the occurrence and unmentioned group mail after %s, then retries without waking from the letter', failure => {
+    const f = running();
+    f.report({ kind: 'driver.terminal', header: header('old-end'), target: f.target, sourceRef: 'vendor/old-end', state: 'completed' });
+    const conversationId = 'group';
+    const reviewer = { ...company, roleId: 'reviewer' };
+    f.write(tx => f.configure(tx, reviewer, scope, 'Review', 1));
+    const group = groupHandlers({ readBlindReply: (...args) => readBlindReply(f.db, ...args), trustedOwner: caller => caller === owner });
+    const members = [reviewer, editor].map(({ roleId, ...address }) => ({ ...address, subjectId: roleId, kind: 'role' }));
+    const envelope = { protocolMajor: 1, target: company };
+    expect(execute(f.writer, { ...envelope, method: 'conversation.open', commandId: 'group',
+      params: { conversationId, members } }, owner, group['conversation.open']).status).toBe('applied');
+    expect(execute(f.writer, { ...envelope, method: 'conversation.send', commandId: 'unmentioned',
+      params: { kind: 'post', conversationId, messageId: 'unmentioned', body: 'For the next round' } },
+    roleCaller(reviewer), group['conversation.send']).status).toBe('received');
+
+    expect(f.row('wakeups.mail', editor.roleId)?.status).toBe('idle');
+    expect(command(f.writer, 'wakeups.schedule', { ...rule, overlap: 'earlier' }).status).toBe('applied');
+    f.write(tx => scanSchedules(f.db, tx, now, now, 'schedule'));
+    const [occurrence] = recoverWakeWork(f.db, now).occurrences;
+    const commit = companyCommit(f.writer, company, owner);
+    const positiveBoundary = (round: typeof f.round) => round.attemptId === f.round.attemptId;
+    const request = prepare(f.db, commit, f.budget, occurrence!.occurrenceId, versions, positiveBoundary)!;
+    const frame = take(f, request)!;
+    expect(frame.inputs).toMatchObject([
+      { occurrenceId: occurrence?.occurrenceId }, { messageId: 'unmentioned', sender: { kind: 'role', subjectId: reviewer.roleId } },
+    ]);
+
+    if (failure === 'notSent rejection') {
+      f.write(tx => ingestInterventionReport(f.db, tx, f.budget, link, request.tree, {
+        kind: 'driver.openRejected', header: header(frame.header.requestId), attemptId: request.round.attemptId,
+        permitId: frame.permit.permitId, dispatch: 'notSent',
+        error: { code: 'WRITE_CONFLICT', correlationId: 'refused', location: 'open', retry: 'reconcileFirst' },
+      }));
+    } else {
+      f.write(tx => markUnconfirmed(tx, { attemptId: request.round.attemptId, reason: 'No committed permit use' }));
+    }
+    expect(f.row('occupancy.attempt', request.round.attemptId)?.state).toBe('released');
+    expect(f.row('budget.reservation', request.estimate.intentId)?.state).toBe('released');
+    expect(f.row('wakeups.mail', editor.roleId)?.status).toBe('idle');
+    const input = inputRef(deliveryRef('unmentioned', editor.roleId));
+    expect(f.row(input.domain, input.id)).toEqual({ attemptId: null });
+    expect(recoverWakeWork(f.db, now).occurrences).toEqual([occurrence]);
+    const retry = prepare(f.db, commit, f.budget, occurrence!.occurrenceId, versions, positiveBoundary)!;
+    expect(retry.round.attemptId).not.toBe(request.round.attemptId);
+    expect(take(f, retry)?.inputs).toEqual(frame.inputs);
+  });
+
+it('redeems a registered wait only after its own terminal and a confirmed safe boundary', () => {
+  const f = running();
+  const waitId = 'wait-until';
+  const handler = waitHandlers({ now: () => 500, readRows: () => [], canReadMailSource: () => false,
+    readMailbox: () => { throw Error('Deadline does not require mailbox facts'); } })['wakeups.wait'];
+  expect(execute(f.writer, { protocolMajor: 1, target: editor, method: 'wakeups.wait', commandId: 'wait',
+    params: { waitId, scope, condition: { kind: 'deadline', atMs: 400 } } }, owner, handler))
+    .toMatchObject({ status: 'applied', result: { occurrenceId: waitOccurrenceId(waitId) } });
+  const id = waitOccurrenceId(waitId);
+  const commit = companyCommit(f.writer, company, owner);
+  expect(prepare(f.db, commit, f.budget, id)).toBeUndefined();
+  f.report({ kind: 'driver.terminal', header: header('wait-terminal'), target: f.target, sourceRef: 'vendor/wait', state: 'completed' });
+  expect(prepare(f.db, commit, f.budget, id, versions, () => false)).toBeUndefined();
+  const request = prepare(f.db, commit, f.budget, id, versions, round => round.attemptId === f.round.attemptId)!;
+  expect(take(f, request)?.inputs).toEqual([{ kind: 'occurrence', occurrenceId: id, reason: 'Waiting deadline reached (400 ms UTC)', scope }]);
+});
+
+it('allows an in-company peer to create and manage another role’s wakeups with conditional versions', () => {
+  const f = fixture();
+  try {
+    const caller = roleCaller(ceo);
+    const source = { sourceId: 'peer-source', scope, workspace: repo, executable: process.execPath, argv: [], credentialRefs: [] };
+    const loop = { loopId: 'peer-loop', scope, active: true };
+    expect(command(f.writer, 'wakeups.schedule', rule, 0, now, caller)).toMatchObject({ result: { role: editor, version: 1 } });
+    expect(command(f.writer, 'wakeups.subscribeSource', source, 0, now, caller)).toMatchObject({ result: { role: editor, version: 1 } });
+    expect(command(f.writer, 'wakeups.setLoop', loop, 0, now, caller)).toMatchObject({ result: { role: editor, version: 1 } });
+    const wire: WireCommandEnvelope = { target: editor, method: 'wakeups.schedule', protocolMajor: 1,
+      params: { ...rule, ruleId: 'explicit-undefined' }, commandId: 'explicit-undefined' };
+    Object.defineProperty(wire, 'expectedVersion', { value: undefined, enumerable: true });
+    expect(execute(f.writer, wire, caller, triggerHandlers(() => now)['wakeups.schedule']).status).toBe('applied');
+    expect(command(f.writer, 'wakeups.update', { kind: 'schedule', active: true, rule: { ...rule, prompt: 'Update' } },
+      1, now, caller)).toMatchObject({ result: { rule: { prompt: 'Update' }, version: 2 } });
+    expect(command(f.writer, 'wakeups.remove', { sourceId: source.sourceId }, 1, now, caller))
+      .toMatchObject({ result: { active: false, version: 2 } });
+    expect(command(f.writer, 'wakeups.remove', { ruleId: 'missing' }, 0, now, caller))
+      .toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+    expect(command(f.writer, 'wakeups.setLoop', { ...loop, loopId: 'foreign' }, 0, now,
+      roleCaller({ ...ceo, roleId: 'unknown' }))).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  } finally { f.db.close(); }
+});
+
+it('filters each status selector and returns a single committed reader snapshot', async () => {
+  const f = running();
+  const directory = mkdtempSync(join(tmpdir(), 'wake-status-'));
+  let db: ReturnType<typeof openCompanyDatabase> | undefined;
+  let reader: ReturnType<typeof startCompanyReader> | undefined;
+  try {
+    const loopId = 'status-loop', sourceId = 'status-source', waitId = 'status-wait';
+    expect(command(f.writer, 'wakeups.schedule', { ...rule, overlap: 'earlier' }).status).toBe('applied');
+    expect(command(f.writer, 'wakeups.subscribeSource', { sourceId, scope, workspace: repo,
+      executable: process.execPath, argv: [], credentialRefs: [] }).status).toBe('applied');
+    expect(command(f.writer, 'wakeups.setLoop', { loopId, scope, active: true }).status).toBe('applied');
+    const wait = waitHandlers({ now: () => 500, readRows: () => [], canReadMailSource: () => false,
+      readMailbox: () => { throw Error('Deadline does not require mailbox facts'); } })['wakeups.wait'];
+    expect(execute(f.writer, { target: editor, method: 'wakeups.wait', protocolMajor: 1, commandId: 'status-wait',
+      params: { waitId, scope, condition: { kind: 'deadline', atMs: 400 } } }, owner, wait).status).toBe('applied');
+    f.report({ kind: 'driver.terminal', header: header('status-terminal'), target: f.target, sourceRef: 'vendor/status', state: 'completed' });
+    f.write(tx => scanSchedules(f.db, tx, now, now, 'status-schedule'));
+
+    const options = { path: join(directory, 'status.db'), company };
+    await backup(f.db, options.path);
+    db = openCompanyDatabase(options);
+    reader = startCompanyReader(options);
+    const before = await reader.request({ domains: wakeReadDomains });
+    companyCommit(companyTransactions(db, company), company, owner)('pause', tx => tx.apply(setDispatch(tx, editor, true, 0).changes));
+    const after = await reader.request({ domains: wakeReadDomains });
+    const read = (params: Parameters<typeof wakeStatus>[3], snapshot = after) => wakeStatus(snapshot, company, editor, params);
+    expect(read({}, before)).toMatchObject({ watermark: before.watermark });
+    expect(read({}, before)).not.toHaveProperty('pauseReason');
+    expect(after.watermark).toBeGreaterThan(before.watermark);
+    expect(read({})).toMatchObject({ watermark: after.watermark, pauseReason: 'Role dispatch paused',
+      schedules: [expect.anything()], sources: [expect.anything()], loops: [expect.anything()], waits: [expect.anything()],
+      occurrences: [expect.anything(), expect.anything(), expect.anything()] });
+    expect(read({ ruleId: rule.ruleId })).toMatchObject({ schedules: [{ rule: { ruleId: rule.ruleId } }], sources: [], waits: [], loops: [],
+      occurrences: [{ kind: 'schedule' }] });
+    expect(read({ sourceId })).toMatchObject({ schedules: [], sources: [{ source: { sourceId } }], waits: [], loops: [], occurrences: [] });
+    expect(read({ loopId })).toMatchObject({ schedules: [], sources: [], waits: [], loops: [{ loop: { loopId } }],
+      occurrences: [{ kind: 'loop' }] });
+    expect(read({ waitId })).toMatchObject({ schedules: [], sources: [], waits: [{ waitId }], loops: [], occurrences: [{ kind: 'wait' }] });
+    expect(read({ occurrenceId: waitOccurrenceId(waitId) })).toEqual(read({ waitId }));
+    expect(read({ occurrenceId: 'missing' })).toMatchObject({ schedules: [], sources: [], waits: [], loops: [], occurrences: [] });
+    expect(wakeStatus(after, company, { ...editor, companyId: 'foreign' }, {})).toEqual({
+      watermark: after.watermark, occurrences: [], schedules: [], waits: [], loops: [], sources: [],
+    });
+  } finally {
+    await reader?.close();
+    db?.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('only passes granted business credentials and skips root resolution for a stale source', async () => {
+  const f = fixture();
+  try {
+    const keys = ['RAWDESK_EXECUTION_LINK', 'RAWDESK_SUPERVISOR_LOCK_FD', 'RAWDESK_SESSION_TOKEN', 'RAWDESK_TOOL_CALL',
+      'RAWDESK_CREDENTIAL_OTHER_BUSINESS', 'GITHUB_TOKEN', 'TASK19_DENIED', 'TASK19_GRANTED'];
+    const environment = { PATH: '/usr/bin:/bin', ...Object.fromEntries(keys.map(key => [key, 'ambient-value'])) };
+    const script = `
+      require('node:fs').readFileSync(0);
+      const keys = JSON.parse(process.argv[1]);
+      const payload = keys.map(key => process.env[key] ?? null);
+      process.stdout.write(JSON.stringify({ nextCursor: 1, events: [{ eventId: 'env', occurredAt: 100, payload }] }));
+    `;
+    const base = { executable: process.execPath, argv: ['-e', script, JSON.stringify(keys)] };
+    const bizSource = { ...base, scope, workspace: repo, credentialRefs: ['ref', 'denied'], sourceId: 'business-env' };
+    const globalSource = { ...base, scope: global, workspace: office, credentialRefs: [], sourceId: 'company-env' };
+    expect(command(f.writer, 'wakeups.subscribeSource', bizSource).status).toBe('applied');
+    expect(command(f.writer, 'wakeups.subscribeSource', globalSource).status).toBe('applied');
+    const [biz, officeSource] = registeredSources(f.db);
+    let resolutions = 0;
+    const commit = companyCommit(f.writer, company, owner);
+    const ports = {
+      read: async () => f.write(tx => ({ company: tx.company, commitSequence: tx.commitSequence,
+        findReceipt: tx.findReceipt, readRow: tx.readRow })),
+      commit, execution: host, environment,
+      async resolveWorkspace() { resolutions++; return { cwd: process.cwd() }; },
+      resolveCredential({ credentialRef }: { credentialRef: string }) {
+        expect(credentialRef).toBe('ref');
+        return { name: 'TASK19_GRANTED', value: 'granted-value' };
+      },
+    };
+    await pollSource(biz!, 'business-poll', ports);
+    await pollSource(officeSource!, 'company-poll', ports);
+    const payload = (id: string) => recoverWakeWork(f.db, now).occurrences.find(item => item.sourceId === id)?.payload;
+    expect(payload(bizSource.sourceId)).toEqual([...keys.slice(0, -1).map(() => null), 'granted-value']);
+    expect(payload(globalSource.sourceId)).toEqual(keys.map(() => null));
+    const [currentBiz] = registeredSources(f.db);
+    expect(command(f.writer, 'wakeups.remove', { sourceId: bizSource.sourceId }, currentBiz!.version).status).toBe('applied');
+    expect(await pollSource(currentBiz!, 'stale-poll', ports)).toBeUndefined();
+    expect(resolutions).toBe(2);
+  } finally { f.db.close(); }
 });

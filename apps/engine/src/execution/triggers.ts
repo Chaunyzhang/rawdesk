@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
-import { type InstanceAddress, type RoleAddress, type WorkspaceRef, readExecutionScope } from '@rawdesk/contracts/base';
-import type { LoopRegistration, ScheduleRegistration, SourceRegistration, WaitRegistration, WakeOccurrence } from '@rawdesk/contracts/collaboration';
+import { type CompanyAddress, type InstanceAddress, type RoleAddress, type WorkspaceRef, readExecutionScope } from '@rawdesk/contracts/base';
+import type { LoopRegistration, ScheduleRegistration, SourceRegistration, WaitRegistration, WakeOccurrence, WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import { workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { commitSourcePage, type CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
@@ -13,7 +13,7 @@ import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { hasRole } from '@rawdesk/organization/workers';
 import type { CredentialScope } from '@rawdesk/privacy/grant';
 import { sourceCredentials } from '@rawdesk/privacy/source-credentials';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import type { CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
 import { readLocalSource } from '@rawdesk/system-integrations/sources/local-command';
 import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
 import { advanceSchedule, scheduleRef, scheduleTimes, type ExpandRecurrence } from '@rawdesk/wakeups/schedules';
@@ -50,7 +50,8 @@ export function triggerHandlers(now: () => number, expand?: ExpandRecurrence) {
         commandId, status: 'failed' as const, error: { code, location, correlationId: commandId,
           retry: code === 'ACCESS_DENIED' ? 'none' as const : code === 'INVALID_ARGUMENT' ? 'correctInput' as const : 'reconcileFirst' as const },
       });
-      if (!sameCompany(tx.company, role) || (caller.principal === 'role' && caller.subjectId !== role.roleId))
+      if (!sameCompany(tx.company, role) ||
+          (caller.principal === 'role' && !hasRole(tx, { ...tx.company, roleId: caller.subjectId })))
         return fail('ACCESS_DENIED', 'target.roleId');
       if (!hasRole(tx, role)) return fail('INVALID_ARGUMENT', 'target.roleId');
 
@@ -59,8 +60,10 @@ export function triggerHandlers(now: () => number, expand?: ExpandRecurrence) {
       const prior = row?.value as Registration | undefined;
       const version = row?.version ?? 0;
       if (prior && !isDeepStrictEqual(prior.role, role)) return fail('WRITE_CONFLICT', 'target.roleId');
-      if ('expectedVersion' in request) {
-        if (!prior || request.expectedVersion !== version) return fail('WRITE_CONFLICT', 'expectedVersion');
+      const editing = request.method === 'wakeups.update' || request.method === 'wakeups.remove';
+      if (editing && !prior) return fail('WRITE_CONFLICT', 'expectedVersion');
+      if (command.expectedVersion !== undefined) {
+        if (command.expectedVersion !== version) return fail('WRITE_CONFLICT', 'expectedVersion');
       } else if (prior && request.method !== 'wakeups.setLoop') return fail('WRITE_CONFLICT', 'params');
 
       let result: Registration;
@@ -152,8 +155,7 @@ export function registeredSources(db: DatabaseSync): SourceRegistration[] {
     AND value_json ->> '$.active'=1 ORDER BY id`).all().map(row => JSON.parse(String(row.value_json)));
 }
 
-// Call from the source executor, outside the company writer thread. Read returns
-// a committed snapshot captured after the device has resolved the selected root.
+// Call from the source executor, outside the company writer thread.
 export async function pollSource(registration: SourceRegistration, commandId: string, ports: {
   read(): Promise<TransactionReader>;
   commit: Commit;
@@ -164,14 +166,20 @@ export async function pollSource(registration: SourceRegistration, commandId: st
 }) {
   const { role, source } = registration;
   if (!registration.active || source.workspace.ownerDeviceId !== ports.execution.deviceId) return;
-  const { cwd } = await ports.resolveWorkspace(source.workspace);
   const observed = observedSource(registration);
-  const current = await ports.read();
   const ref = sourceRef(source.sourceId);
-  if (!isDeepStrictEqual(current.readRow(ref)?.value, registration)) return;
-  const scope = sourceConfiguration(current, registration);
+  const currentScope = (reader: TransactionReader) => isDeepStrictEqual(reader.readRow(ref)?.value, registration)
+    ? sourceConfiguration(reader, registration) : undefined;
+  if (!currentScope(await ports.read())) return;
+  const { cwd } = await ports.resolveWorkspace(source.workspace);
+  const current = await ports.read();
+  const scope = currentScope(current);
+  if (!scope) return;
   const grants = sourceCredentials(current, role, scope, ports.execution, source.credentialRefs);
-  const env = { ...ports.environment };
+  // The executable lookup and Windows system directory are the only inherited
+  // process settings. Business values come exclusively from the grant lookup.
+  const { PATH, SystemRoot } = ports.environment;
+  const env: NodeJS.ProcessEnv = { PATH, SystemRoot };
   const used = grants.filter(({ target }) => {
     const credential = ports.resolveCredential(target);
     if (!credential) return false;
@@ -190,26 +198,44 @@ export async function pollSource(registration: SourceRegistration, commandId: st
 
 export type SafeBoundary = (round: RoundRef) => boolean;
 
-export function occurrenceReady(tx: TransactionReader, occurrence: WakeOccurrence, boundary: SafeBoundary) {
+// Use immutable occurrence receipts for ordering. Reserving or returning an
+// occurrence updates its row's commit sequence without creating a new event.
+const currentOccurrence = `CASE o.value_json ->> '$.kind'
+  WHEN 'schedule' THEN EXISTS (
+    SELECT 1 FROM current_rows s WHERE s.domain='wakeups.schedule' AND s.id=o.value_json ->> '$.ruleId'
+      AND s.value_json ->> '$.active'=1 AND s.version=o.value_json ->> '$.ruleVersion')
+  WHEN 'loop' THEN EXISTS (
+    SELECT 1 FROM current_rows l WHERE l.domain='wakeups.loop' AND l.id=o.value_json ->> '$.loopId'
+      AND l.value_json ->> '$.loop.active'=1
+      AND l.value_json ->> '$.loop.scope.scope'=o.value_json ->> '$.scope.scope'
+      AND l.value_json ->> '$.loop.scope.companyId'=o.value_json ->> '$.scope.companyId'
+      AND l.value_json ->> '$.loop.scope.businessId' IS o.value_json ->> '$.scope.businessId'
+      AND l.commit_sequence < o.value_json ->> '$.receipt.commitSequence')
+    AND NOT EXISTS (
+      SELECT 1 FROM current_rows newer WHERE newer.domain='wakeups.occurrence'
+        AND newer.value_json ->> '$.kind'='loop' AND newer.value_json ->> '$.loopId'=o.value_json ->> '$.loopId'
+        AND newer.value_json ->> '$.receipt.commitSequence' > o.value_json ->> '$.receipt.commitSequence')
+  ELSE 1 END`;
+
+export function occurrenceReady(db: DatabaseSync, tx: TransactionReader, occurrence: WakeOccurrence, boundary: SafeBoundary) {
   if (occurrence.status !== 'pending') return false;
   if (occurrence.kind === 'wait') return !!readyWaitOccurrence(tx, occurrence.occurrenceId, boundary);
-  if (occurrence.kind === 'schedule') {
-    const schedule = tx.readRow(scheduleRef(occurrence.ruleId!))?.value as ScheduleRegistration | undefined;
-    return schedule?.active && schedule.version === occurrence.ruleVersion;
+  if (occurrence.kind === 'schedule' || occurrence.kind === 'loop') {
+    if (!db.prepare(`SELECT 1 FROM current_rows o WHERE o.domain='wakeups.occurrence' AND o.id=?
+      AND ${currentOccurrence}`).get(occurrence.occurrenceId)) return false;
   }
   if (occurrence.kind === 'loop') {
-    const loop = tx.readRow(loopRef(occurrence.loopId!))?.value as LoopRegistration | undefined;
     const terminal = tx.readRow({ domain: 'occupancy.attempt', id: occurrence.terminalAttemptId! })?.value as
       ReturnType<typeof occupancyOf>['attempt'];
-    return !!loop?.loop.active && isDeepStrictEqual(loop.loop.scope, occurrence.scope) &&
-      !!terminal?.terminalSourceId && boundary(terminal.binding.round);
+    return !!terminal?.terminalSourceId && boundary(terminal.binding.round);
   }
   return true;
 }
 
 export function recoverWakeWork(db: DatabaseSync, nowMs: number) {
-  const occurrences: WakeOccurrence[] = db.prepare(`SELECT value_json FROM current_rows WHERE domain='wakeups.occurrence'
+  const occurrences: WakeOccurrence[] = db.prepare(`SELECT value_json FROM current_rows o WHERE domain='wakeups.occurrence'
     AND value_json ->> '$.status'='pending' AND value_json ->> '$.dueAtMs' <= ? AND value_json ->> '$.round' IS NULL
+    AND ${currentOccurrence}
     ORDER BY value_json ->> '$.dueAtMs', id`).all(nowMs).map(row => JSON.parse(String(row.value_json)));
   const mail: RoleAddress[] = db.prepare(`SELECT value_json -> '$.recipient' AS role FROM current_rows
     WHERE domain='wakeups.mail' AND value_json ->> '$.status'='pending' ORDER BY id`).all().map(row => JSON.parse(String(row.role)));
@@ -282,23 +308,31 @@ export function startTriggerPolling(ports: {
   };
 }
 
-export function wakeStatus(db: DatabaseSync, tx: TransactionReader, role: RoleAddress,
-  params: CollaborationRequest<'wakeups.status'>['params']) {
-  const rows = <T>(domain: string) => db.prepare(`SELECT value_json FROM current_rows WHERE domain=?
-    AND value_json ->> '$.role.roleId'=? ORDER BY id`).all(domain, role.roleId)
-    .map(row => JSON.parse(String(row.value_json)) as T & { role: RoleAddress })
-    .filter(value => isDeepStrictEqual(value.role, role));
+export const wakeReadDomains = ['wakeups.schedule', 'wakeups.source', 'wakeups.loop', 'wakeups.wait',
+  'wakeups.occurrence', 'occupancy.dispatch'] as const;
+
+export function wakeStatus(snapshot: CompanySnapshot, company: CompanyAddress, role: RoleAddress,
+  params: CollaborationRequest<'wakeups.status'>['params']): WakeStatus {
+  const { watermark } = snapshot;
+  if (!sameCompany(company, role)) return { watermark, schedules: [], sources: [], loops: [], waits: [], occurrences: [] };
+  const rows = <T extends { role: RoleAddress }>(domain: string) => snapshot.rows
+    .filter(({ ref, row }) => ref.domain === domain && isDeepStrictEqual(row.value.role, role))
+    .map(({ row }) => row.value as T);
   const { ruleId, sourceId, loopId, waitId, occurrenceId } = params;
   const occurrences = rows<WakeOccurrence>('wakeups.occurrence').filter(o =>
     (occurrenceId === undefined || o.occurrenceId === occurrenceId) && (ruleId === undefined || o.ruleId === ruleId) &&
     (sourceId === undefined || o.sourceId === sourceId) && (loopId === undefined || o.loopId === loopId) &&
     (waitId === undefined || o.waitId === waitId));
-  const { paused } = dispatchStatus(tx, role);
-  return { occurrences, watermark: watermark(db),
-    schedules: rows<ScheduleRegistration>('wakeups.schedule').filter(s => !ruleId || s.rule.ruleId === ruleId),
-    sources: rows<SourceRegistration>('wakeups.source').filter(s => !sourceId || s.source.sourceId === sourceId),
-    loops: rows<LoopRegistration>('wakeups.loop').filter(l => !loopId || l.loop.loopId === loopId),
-    waits: rows<WaitRegistration>('wakeups.wait').filter(w => !waitId || w.waitId === waitId),
+  const all = [ruleId, sourceId, loopId, waitId, occurrenceId].every(id => id === undefined);
+  const related = (field: 'ruleId' | 'sourceId' | 'loopId' | 'waitId', id: string) =>
+    all || params[field] === id || (occurrenceId !== undefined && occurrences.some(item => item[field] === id));
+  const { paused } = dispatchStatus({ readRow: ref => snapshot.rows.find(item =>
+    item.ref.domain === ref.domain && item.ref.id === ref.id)?.row }, role);
+  return { occurrences, watermark,
+    schedules: rows<ScheduleRegistration>('wakeups.schedule').filter(s => related('ruleId', s.rule.ruleId)),
+    sources: rows<SourceRegistration>('wakeups.source').filter(s => related('sourceId', s.source.sourceId)),
+    loops: rows<LoopRegistration>('wakeups.loop').filter(l => related('loopId', l.loop.loopId)),
+    waits: rows<WaitRegistration>('wakeups.wait').filter(w => related('waitId', w.waitId)),
     ...(paused && { pauseReason: 'Role dispatch paused' }),
   };
 }

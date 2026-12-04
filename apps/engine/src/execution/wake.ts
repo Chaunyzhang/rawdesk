@@ -79,7 +79,7 @@ export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
   if (returned) {
     const ref = mailWakeupRef(role);
     const marker = tx.readRow(ref)?.value;
-    if (marker && marker.status !== 'pending') put(tx, ref, { ...marker, status: 'pending' });
+    if (marker?.status === 'inRound') put(tx, ref, { ...marker, status: 'pending' });
   }
 }
 
@@ -244,7 +244,7 @@ export function occurrenceSelection(db: DatabaseSync, tx: TransactionReader, rol
   if ((request.commandVersions['driver.openRoundV2'] ?? 0) < 1) return;
   const occurrence = tx.readRow(occurrenceRef(request.id))?.value as WakeOccurrence | undefined;
   if (!occurrence || occurrence.round || occurrence.dueAtMs > request.nowMs || !isDeepStrictEqual(occurrence.role, role) ||
-      !occurrenceReady(tx, occurrence, request.boundary)) return;
+      !occurrenceReady(db, tx, occurrence, request.boundary)) return;
   const scope = workScope(tx, occurrence.scope);
   const workspace = occurrence.kind === 'source'
     ? workDirectory(tx, scope, role, occurrence.workspace).workspace
@@ -287,7 +287,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   // A lost host cannot receive fresh mail. Its original inputs remain claimed.
   if (active && !active.terminalSourceId && active.state !== 'released' && active.state !== 'terminated' &&
       !lostRoundHost(tx, active)) return;
-  if (active && trigger && !request.occurrence!.boundary(active.binding.round)) return;
+  if (active && active.state !== 'released' && trigger && !request.occurrence!.boundary(active.binding.round)) return;
   if (workspace.ownerDeviceId !== execution.deviceId) throw new Error('Workspace differs from the execution device');
   const versions = new Map<string, number>();
   let grantVersion = 0;
