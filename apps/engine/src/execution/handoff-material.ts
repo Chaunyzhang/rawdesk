@@ -1,0 +1,474 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { registered } from '@rawdesk/artifact-store/delivery';
+import { todoRef } from '@rawdesk/assignments/todos';
+import type { TransactionReader } from '@rawdesk/command-runtime/ports';
+import type { ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
+import { canonicalJson, type ExecutionScope, type InstanceAddress, type Message, type RoleAddress } from '@rawdesk/contracts/base';
+import type { Correction } from '@rawdesk/contracts/intervention';
+import type { ActivityDetail, OriginalRecord, OriginalRelation, Source } from '@rawdesk/contracts/original';
+import type { OriginalSource } from '@rawdesk/contracts/round';
+import type { ArtifactVersion, Assignment, AssignmentAction, AssignmentClaim, Delivery, Todo } from '@rawdesk/contracts/work';
+import { sameCompany } from '@rawdesk/conversations/members';
+import { originalId } from '@rawdesk/memory/originals';
+import { relationId } from '@rawdesk/memory/relations';
+import {
+  carryHandoffInput, clearHandoffInput, type CarryTarget, type HandoffCandidate, type HandoffEncoder,
+  type HandoffMaterial, type HandoffMaterialKind, type HandoffSource,
+} from '@rawdesk/occupancy/handoff-input';
+import { workRecordId } from '@rawdesk/search-views/original-links';
+import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { canReadMailSource, readBlindReply, readMailOriginal } from '@rawdesk/sqlite-store/group-read';
+import { readWorktree } from '@rawdesk/workspaces/trees';
+import { settingsFor, type RoleSelection } from './role-input.js';
+import { mailScope, type MailIntent } from './wake.js';
+
+type BlockSelection = { kind: HandoffMaterialKind; sources: readonly HandoffSource[] };
+type CommonInput = { role: RoleAddress; selection: RoleSelection };
+type ClearRequest = CommonInput & { mode: 'clear' };
+type CarryRequest = CommonInput & {
+  mode: 'carry';
+  handoffId: string;
+  sourceWatermark: number;
+  target: CarryTarget;
+  blocks?: readonly BlockSelection[];
+  encoder?: HandoffEncoder;
+  // The existing artifact read authority, evaluated for the target role and scope.
+  canReadArtifact(assignment: Assignment<'wire'>): boolean;
+};
+
+type OriginalRef = Extract<HandoffSource, { kind: 'original' }>;
+type RoundRef = Extract<HandoffSource, { kind: 'round' }>;
+type TodoSource = Extract<HandoffSource, { kind: 'todo' }>;
+type ReadMaterial = { item: HandoffMaterial; sequence: number; correctionTopic?: string } | 'unavailable' | 'notTransferable';
+type RoundEvidence = OriginalSource<'wire'> & Pick<OriginalRecord, 'kind' | 'body'> & { activity?: ActivityDetail };
+
+function originalSource({ holder: { deviceId, instanceId }, sourceId }: Source): OriginalRef {
+  return { kind: 'original', holder: { deviceId, instanceId }, sourceId };
+}
+
+function roundSource(evidence: RoundEvidence): RoundRef {
+  return { ...originalSource(evidence), kind: 'round', role: evidence.round.role, attemptId: evidence.round.attemptId };
+}
+
+function sameRole(a: RoleAddress | undefined, b: RoleAddress) {
+  return a?.roleId === b.roleId && sameCompany(a, b);
+}
+
+function sameHolder(a: InstanceAddress, b: InstanceAddress) {
+  return a.deviceId === b.deviceId && a.instanceId === b.instanceId;
+}
+
+function scopeMatches(fields: Pick<OriginalRecord<'wire'>, 'scope' | 'companyId' | 'businessId'>, scope: ExecutionScope) {
+  return (fields.companyId === undefined || fields.companyId === scope.companyId) &&
+    (scope.scope === 'company' ? fields.scope === 'company' && fields.businessId === undefined
+      : fields.scope !== 'company' && fields.businessId === scope.businessId);
+}
+
+function factKind(evidence: RoundEvidence) {
+  try { return (JSON.parse(evidence.body) as { kind?: string } | null)?.kind; }
+  catch { return undefined; }
+}
+
+function isToolResult(evidence: RoundEvidence) {
+  if (evidence.activity) return evidence.activity.kind === 'toolResult';
+  if (evidence.kind !== 'result') return false;
+  try {
+    const key: unknown = JSON.parse(evidence.sourceId);
+    return Array.isArray(key) && key[1] === 'result' && typeof key[3] === 'string';
+  } catch { return false; }
+}
+
+function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryRequest) {
+  const { role, sourceWatermark, selection: { scope } } = request;
+  const viewer = { author: { ...tx.company, kind: 'role' as const, subjectId: role.roleId } };
+  const row = db.prepare('SELECT value_json, commit_sequence FROM current_rows WHERE domain=? AND id=? AND commit_sequence<=?');
+  const rows = db.prepare('SELECT id, value_json, commit_sequence FROM current_rows WHERE domain=? AND commit_sequence<=? ORDER BY commit_sequence, id');
+  const deliveryByMail = db.prepare(`SELECT value_json FROM current_rows WHERE domain='assignments.delivery'
+    AND json_extract(value_json, '$.mail.messageId')=?`);
+  const relationsFrom = db.prepare(`SELECT value_json FROM current_rows WHERE domain='memory.relation' AND commit_sequence<=?
+    AND json_extract(value_json, '$.fromRecordId')=? ORDER BY id`);
+  const relationsTo = db.prepare(`SELECT value_json FROM current_rows WHERE domain='memory.relation' AND commit_sequence<=?
+    AND json_extract(value_json, '$.toRecordId')=? ORDER BY id`);
+
+  const current = <T>(domain: string, id: string) => tx.readRow({ domain, id })?.value as T | undefined;
+  function atSource<T>(domain: string, id: string) {
+    const found = row.get(domain, id, sourceWatermark);
+    return found && { value: JSON.parse(String(found.value_json)) as T, sequence: Number(found.commit_sequence) };
+  }
+  function* through<T>(domain: string) {
+    for (const found of rows.iterate(domain, sourceWatermark)) {
+      yield { id: String(found.id), value: JSON.parse(String(found.value_json)) as T, sequence: Number(found.commit_sequence) };
+    }
+  }
+
+  // An assignment's version can advance after the cut. Its immutable origin
+  // letter dates the assignment, and gives the same link before and after collection.
+  const assignment = (id: string) => current<Assignment<'wire'>>('assignments.assignment', id);
+  const mailAt = (id: string) => atSource<Message<'wire'>>('conversations.message', id);
+  const canRead = (source: Source) => canReadMailSource(db, viewer, { ...source, recordId: originalId(source) });
+  const addressed = (mail: Message<'wire'> | undefined) => mail?.recipients.some(to => sameRole(to, role)) === true;
+  function workFor(id: string, mail?: Message<'wire'>) {
+    const work = assignment(id) ?? atSource<Delivery>('assignments.delivery', id)?.value;
+    if (work || mail?.causeKind !== 'assignment' || mail.causeId === undefined) return work;
+    const dispatch = assignment(mail.causeId);
+    if (dispatch?.origin.messageId === id) return dispatch;
+    const delivery = deliveryByMail.get(id);
+    return delivery && JSON.parse(String(delivery.value_json)) as Delivery;
+  }
+
+  function resolveOriginal(source: OriginalRef) {
+    const supplied = mailAt(source.sourceId);
+    const work = workFor(source.sourceId, supplied?.value);
+    const ref = work && ('deliveryId' in work ? work.mail : work.origin);
+    const canonical = work && ref ? originalSource({ holder: ref.role,
+      sourceId: 'deliveryId' in work ? work.deliveryId : work.assignmentId }) : source;
+    const mail = ref ? mailAt(ref.messageId) : supplied;
+    const holder = ref?.role ?? mail?.value.sender;
+    if ((work && !mail) || (holder && (!sameHolder(holder, source.holder) || !sameCompany(holder, role)))) return;
+    return { source: canonical, work, mail, holder };
+  }
+
+  function visibleOriginal(requested: OriginalRef) {
+    const found = resolveOriginal(requested);
+    if (!found || !canRead(found.source) || (found.mail && !canRead({
+      holder: found.holder ?? found.source.holder, sourceId: found.mail.value.messageId,
+    }))) return;
+    return found;
+  }
+
+  function relations(query: typeof relationsFrom, recordId: string) {
+    return query.all(sourceWatermark, recordId).map(row => JSON.parse(String(row.value_json)) as OriginalRelation)
+      .filter(edge => edge.edgeId === relationId(edge));
+  }
+
+  function readOriginal(requested: OriginalRef, kind: HandoffMaterialKind): ReadMaterial {
+    const found = visibleOriginal(requested);
+    if (!found) return 'unavailable';
+    const { source, work, mail } = found;
+    const recordId = originalId(source);
+    const linkedId = work && workRecordId(db, work, { canRead: record => sameCompany(record.role, role) && canRead(record),
+      canFollow: () => true });
+    const saved = atSource<OriginalRecord<'wire'>>('memory.original', linkedId ?? recordId);
+    const stored = saved && readMailOriginal(db, viewer, linkedId ?? recordId);
+    const letter = mail?.value;
+    const decision = atSource<ApprovalDecision>('approvals.decision', source.sourceId);
+    const actionId = decision?.value.actionId ?? (letter?.causeKind === 'action' ? letter.causeId : undefined);
+    const action = actionId && current<ManagedAction<'wire'>>('approvals.action', actionId);
+    const decisionRole = action ? action.binding.mailbox.role : undefined;
+    if (decision && (!decisionRole || !sameHolder(decisionRole, source.holder) || !sameCompany(decisionRole, role))) return 'unavailable';
+    const opening = letter && action && letter.recipients.length === 0;
+    const sequence = mail?.sequence ?? decision?.sequence ?? saved?.sequence;
+    const correction = letter && atSource<Correction<'wire'>>('conversations.correction', letter.messageId);
+    const oldApproval = stored?.kind === 'approval' || opening || decision?.value.outcome === 'approved';
+    if (sequence === undefined || (saved && !stored)) return 'unavailable';
+    if (oldApproval) return kind === 'approval' ? { item: { source, historicalApproval: true }, sequence } : 'notTransferable';
+
+    const rejection = decision?.value.outcome === 'rejected';
+    const body = stored?.body ?? letter?.body ?? (rejection ? decision.value.reason : undefined);
+    const author = letter?.sender ?? stored?.author;
+    if (body === undefined) return 'unavailable';
+    if (kind === 'approval' || (stored && (stored.kind === 'action' || stored.kind === 'result'))) return 'notTransferable';
+    if ((kind === 'correction' || kind === 'constraint') &&
+        !addressed(letter) && !sameRole(correction?.value.message.role ?? (decision ? decisionRole : stored?.role), role))
+      return 'notTransferable';
+    if (kind !== 'correction') return { item: { source, body }, sequence };
+    if (!correction && !rejection && stored?.kind !== 'correction' && stored?.kind !== 'rejection' && author?.kind !== 'owner')
+      return 'notTransferable';
+
+    const subject = correction?.value.originalAction ?? (action ? action.binding.originalAction : undefined);
+    const edge = relations(relationsFrom, recordId).find(link => link.kind === 'corrects');
+    const cause = stored?.causeId ?? letter?.causeId;
+    const correctionTopic = subject ? originalId(subject) : edge?.toRecordId ?? (cause
+      ? originalId({ holder: source.holder, sourceId: cause }) : recordId);
+    return { item: { source, body }, sequence, correctionTopic };
+  }
+
+  function roundKind(evidence: RoundEvidence): HandoffMaterialKind | undefined {
+    if (evidence.activity?.kind === 'approval' ||
+        (!evidence.activity && evidence.kind === 'action' && (factKind(evidence) === 'driver.toolRequest' ||
+          current<ManagedAction<'wire'>>('approvals.action', evidence.sourceId)?.binding.originalAction.sourceId === evidence.sourceId)))
+      return 'approval';
+    if (isToolResult(evidence) && evidence.body !== '厂商未提供') return 'tool';
+    if (evidence.kind === 'reply' || evidence.activity?.kind === 'speech') return 'interaction';
+  }
+
+  function readRound(source: RoundRef, kind: HandoffMaterialKind): ReadMaterial {
+    const row = atSource<RoundEvidence>('execution.finalEvidence', source.sourceId)
+      ?? atSource<RoundEvidence>('execution.mailSource', source.sourceId);
+    if (!row) return 'unavailable';
+    const { value: evidence, sequence } = row;
+    if (!sameCompany(source.role, role) || !sameRole(evidence.round.role, source.role) ||
+        evidence.round.attemptId !== source.attemptId || originalId(evidence) !== originalId(source) || !canRead(source) ||
+        !visibleOriginal(originalSource({ holder: tx.company, sourceId: evidence.causeId })) ||
+        (evidence.kind === 'reply' && !visibleOriginal(originalSource({ holder: tx.company, sourceId: evidence.sourceId }))))
+      return 'unavailable';
+    const acquired = roundKind(evidence);
+    if (kind === 'approval' && acquired === 'approval') return { item: { source, historicalApproval: true }, sequence };
+    if ((kind === 'tool' && acquired === 'tool') ||
+        ((kind === 'interaction' || kind === 'interrupted' || kind === 'progress') && acquired === 'interaction'))
+      return { item: { source, body: evidence.body }, sequence };
+    return 'notTransferable';
+  }
+
+  function visibleAssignment(id: string) {
+    const job = assignment(id);
+    if (job && mailAt(job.origin.messageId) && visibleOriginal(originalSource({ holder: job.origin.role, sourceId: id })))
+      return job;
+  }
+
+  function roleAssignments() {
+    // Assignment ownership comes from the dispatch, a claim, or an explicit
+    // transfer. A letter quoting the assignment cannot change its ownership.
+    const ids = new Set<string>();
+    for (const row of db.prepare(`SELECT id, value_json FROM current_rows WHERE domain='assignments.assignment'
+      AND (value_json ->> '$.origin.role.roleId'=? OR value_json ->> '$.offeredTo.roleId'=?) ORDER BY id`).iterate(role.roleId, role.roleId)) {
+      const job = JSON.parse(String(row.value_json)) as Assignment<'wire'>;
+      if (sameRole(job.origin.role, role) || sameRole(job.offeredTo, role)) ids.add(String(row.id));
+    }
+    for (const { id, value } of through<AssignmentClaim>('assignments.claim')) {
+      if (sameRole(value.claimant.role, role)) ids.add(id);
+    }
+    for (const { value } of through<AssignmentAction>('assignments.action')) {
+      if (sameRole(value.toRole, role)) ids.add(value.assignmentId);
+      else if (ids.has(value.assignmentId) && !sameRole(assignment(value.assignmentId)?.origin.role, role))
+        ids.delete(value.assignmentId);
+    }
+    const jobs = new Map<string, Assignment<'wire'>>();
+    for (const id of ids) {
+      const job = visibleAssignment(id);
+      if (job && scopeMatches(job, scope)) jobs.set(id, job);
+    }
+    return jobs;
+  }
+  let jobs: ReturnType<typeof roleAssignments> | undefined;
+  const ownedJobs = () => jobs ??= roleAssignments();
+
+  function readArtifact(source: Extract<HandoffSource, { kind: 'artifact' }>): ReadMaterial {
+    const id = JSON.stringify([source.ref.holder.deviceId, source.ref.holder.instanceId, source.ref.artifactId, source.ref.version]);
+    const version = atSource('artifacts.version', id);
+    const artifact = version && registered(tx, source.ref);
+    if (!artifact) return 'unavailable';
+    const job = visibleAssignment(artifact.assignmentId);
+    if (!job || !request.canReadArtifact(job)) return 'unavailable';
+    const tree = readWorktree(tx, artifact.worktreeId);
+    if (!tree || tree.holder.deviceId !== source.ref.holder.deviceId ||
+        tree.holder.instanceId !== source.ref.holder.instanceId) return 'unavailable';
+    return { item: { source, byteLength: artifact.byteLength, commit: artifact.commit, workspace: tree.checkout },
+      sequence: version.sequence };
+  }
+
+  function todoAt(key: Pick<Todo, 'assignmentId' | 'todoId'>) {
+    const saved = atSource<Todo>('assignments.todo', todoRef(key).id);
+    if (saved) return saved;
+    // The current row keeps only the latest edit. Recover a previous value from
+    // the applied command when a todo was updated after the handoff cut.
+    const receipt = db.prepare(`SELECT request_json -> '$.params' AS value_json, commit_sequence FROM command_receipts
+      WHERE commit_sequence<=? AND request_json ->> '$.method'='assignments.putTodo' AND receipt_json ->> '$.status'='applied'
+      AND request_json ->> '$.params.assignmentId'=? AND request_json ->> '$.params.todoId'=?
+      ORDER BY commit_sequence DESC LIMIT 1`).get(sourceWatermark, key.assignmentId, key.todoId);
+    return receipt && { value: JSON.parse(String(receipt.value_json)) as Todo, sequence: Number(receipt.commit_sequence) };
+  }
+
+  function read(source: HandoffSource, kind: HandoffMaterialKind): ReadMaterial {
+    switch (source.kind) {
+      case 'original':
+        return readOriginal(source, kind);
+      case 'round':
+        return readRound(source, kind);
+      case 'artifact':
+        return kind === 'file' ? readArtifact(source) : 'notTransferable';
+      case 'todo': {
+        if (!visibleAssignment(source.assignmentId)) return 'unavailable';
+        const todo = todoAt(source);
+        if (!todo || (todo.value.source && !visibleOriginal(originalSource({
+          holder: todo.value.source.role, sourceId: todo.value.source.messageId,
+        })))) return 'unavailable';
+        const { title, status, blocker, nextStep, acceptance } = todo.value;
+        if (kind === 'constraint' && !ownedJobs().has(source.assignmentId)) return 'notTransferable';
+        const body = source.field === 'acceptance' && (kind === 'constraint' || kind === 'interaction') ? acceptance
+          : source.field === 'status' && kind === 'pending' ? canonicalJson({ title, status, blocker, nextStep }) : undefined;
+        return body ? { item: { source, body }, sequence: todo.sequence } : 'notTransferable';
+      }
+      case 'blindReply': {
+        if (kind !== 'interaction') return 'notTransferable';
+        const reply = readBlindReply(db, viewer, source.conversationId, source.replyId);
+        if (!reply || reply.receipt.commitSequence > sourceWatermark) return 'unavailable';
+        return { item: { source, body: reply.body }, sequence: reply.receipt.commitSequence };
+      }
+    }
+  }
+
+  function collect() {
+    const selected: BlockSelection[] = [];
+    const add = (kind: HandoffMaterialKind, sources: readonly HandoffSource[]) => selected.push({ kind, sources });
+    const jobs = ownedJobs();
+    const chats = new Map<string, OriginalRef>();
+    const indexed = new Set<string>();
+    const workRoots = new Set<string>();
+    const representedRejections = new Set<string>();
+    const addOriginal = (kind: HandoffMaterialKind, source: OriginalRef) => {
+      const recordId = originalId(source);
+      if (indexed.has(recordId)) return;
+      indexed.add(recordId);
+      add(kind, [source]);
+    };
+    for (const job of jobs.values()) {
+      const source = originalSource({ holder: job.origin.role, sourceId: job.assignmentId });
+      workRoots.add(originalId(source));
+      addOriginal('objective', source);
+    }
+
+    function* messages() {
+      for (const { value: mail } of through<Message<'wire'>>('conversations.message')) {
+        if (sameCompany(mail.sender, role)) yield mail;
+      }
+    }
+    function owned(mail: Message<'wire'>) {
+      if ((mail.sender.kind === 'role' && mail.sender.subjectId === role.roleId) || addressed(mail)) return true;
+      return mail.causeKind === 'action' && mail.causeId !== undefined &&
+        sameRole(current<ManagedAction<'wire'>>('approvals.action', mail.causeId)?.binding.mailbox.role, role);
+    }
+    const aboutJobs = db.prepare(`SELECT 1 FROM command_receipts WHERE commit_sequence=? AND command_id=?
+      AND request_json ->> '$.method'='assignments.returnForRework'
+      AND request_json ->> '$.params.messageId'=?`);
+    const rejectionByMail = db.prepare(`SELECT event_json ->> '$.data.decisionId' AS decision_id FROM events WHERE commit_sequence=?
+      AND event_json ->> '$.kind'='approvals.correction' AND event_json ->> '$.data.message.messageId'=?`);
+    const loose: OriginalRef[] = [];
+    for (const mail of messages()) {
+      const job = mail.causeKind === 'assignment' && mail.causeId && jobs.has(mail.causeId);
+      if ((!owned(mail) && !job) || !scopeMatches(mailScope(tx, role, mail), scope)) continue;
+      const roundReply = atSource<RoundEvidence>('execution.mailSource', mail.messageId);
+      if (roundReply && sameRole(roundReply.value.round.role, role)) continue;
+      const found = visibleOriginal(originalSource({ holder: mail.sender, sourceId: mail.messageId }));
+      if (!found) continue;
+      const { source, work } = found;
+      if (work && jobs.has(work.assignmentId)) {
+        workRoots.add(originalId(source));
+        addOriginal('deliveryId' in work ? 'progress' : 'objective', source);
+      } else if (job && aboutJobs.get(mail.commitSequence, mail.commandId, mail.messageId)) addOriginal('revision', source);
+      else if (atSource('conversations.correction', mail.messageId) ||
+          (mail.sender.kind === 'owner' && mail.causeKind === 'action' && addressed(mail))) {
+        const material = readOriginal(source, 'correction');
+        if (typeof material !== 'string') {
+          addOriginal('correction', source);
+          const event = rejectionByMail.get(mail.commitSequence, mail.messageId);
+          if (typeof event?.decision_id === 'string') representedRejections.add(event.decision_id);
+        } else loose.push(source);
+      } else if (mail.sender.kind === 'owner' && addressed(mail)) {
+        chats.set(mail.conversationId, source);
+        loose.push(source);
+      } else if (typeof readOriginal(source, 'approval') !== 'string') addOriginal('approval', source);
+      else loose.push(source);
+    }
+    for (const source of chats.values()) addOriginal('correction', source);
+
+    const records = new Map<string, OriginalRecord<'wire'>>();
+    for (const { id, value } of through<OriginalRecord<'wire'>>('memory.original')) {
+      if (!scopeMatches(value, scope)) continue;
+      records.set(id, value);
+      if (sameRole(value.role, role) && (value.kind === 'correction' || value.kind === 'rejection') &&
+          !representedRejections.has(value.sourceId)) {
+        const source = originalSource(value);
+        if (typeof readOriginal(source, 'correction') !== 'string') addOriginal('correction', source);
+      }
+    }
+    // Only explicit supplements extend the selected assignment and delivery
+    // chains. Ordinary reply edges belong to the interaction history.
+    for (const id of workRoots) {
+      for (const edge of relations(relationsTo, id)) {
+        if (edge.kind !== 'supplements') continue;
+        const linked = records.get(edge.fromRecordId);
+        if (linked?.kind !== 'message' && linked?.kind !== 'reply') continue;
+        if (atSource('execution.mailSource', linked.sourceId)) continue;
+        const source = originalSource(linked);
+        if (typeof readOriginal(source, 'revision') === 'string') continue;
+        workRoots.add(linked.recordId);
+        addOriginal('revision', source);
+      }
+    }
+
+    for (const { value } of through<ArtifactVersion>('artifacts.version')) {
+      if (jobs.has(value.assignmentId)) add('file', [{ kind: 'artifact', ref: value.ref }]);
+    }
+    for (const row of db.prepare("SELECT value_json FROM current_rows WHERE domain='assignments.todo' ORDER BY id").iterate()) {
+      const key = JSON.parse(String(row.value_json)) as Todo;
+      if (!jobs.has(key.assignmentId)) continue;
+      const todo = todoAt(key)?.value;
+      if (!todo) continue;
+      const status: TodoSource = { kind: 'todo', assignmentId: todo.assignmentId, todoId: todo.todoId, field: 'status' };
+      if (typeof read(status, 'pending') === 'string') continue;
+      if (todo.acceptance) add('constraint', [{ ...status, field: 'acceptance' }]);
+      add('pending', [status]);
+    }
+
+    const speech = new Map<string, { fragments: RoundRef[]; reply?: RoundRef; completed?: boolean }>();
+    for (const domain of ['execution.finalEvidence', 'execution.mailSource']) {
+      for (const { value } of through<RoundEvidence>(domain)) {
+        if (!sameRole(value.round.role, role) || !scopeMatches(value, scope)) continue;
+        const source = roundSource(value);
+        const kind = roundKind(value);
+        if (kind === 'approval' || kind === 'tool') add(kind, [source]);
+        if (kind !== 'interaction' && factKind(value) !== 'driver.terminal') continue;
+        const round = speech.get(source.attemptId) ?? { fragments: [] };
+        speech.set(source.attemptId, round);
+        if (kind === 'interaction' && typeof readRound(source, kind) !== 'string') {
+          if (value.kind === 'reply') round.reply = source;
+          else round.fragments.push(source);
+        } else if (factKind(value) === 'driver.terminal') {
+          round.completed = (JSON.parse(value.body) as { state: string }).state === 'completed';
+        }
+      }
+    }
+    for (const [attemptId, evidence] of speech) {
+      const kind = evidence.completed ? 'interaction' : 'interrupted';
+      const output = evidence.completed && evidence.reply ? [evidence.reply] : evidence.fragments.length ? evidence.fragments
+        : evidence.reply ? [evidence.reply] : [];
+      if (!output.length) continue;
+      const mails = atSource<MailIntent>('execution.mailIntent', attemptId)?.value.messageIds ?? [];
+      const inputs = mails.flatMap(sourceId => {
+        const found = visibleOriginal(originalSource({ holder: tx.company, sourceId }));
+        if (!found || indexed.has(originalId(found.source))) return [];
+        indexed.add(originalId(found.source));
+        return [found.source];
+      });
+      for (const source of output) indexed.add(originalId(source));
+      add(kind, [...inputs, ...output]);
+    }
+    for (const source of loose) addOriginal('interaction', source);
+    return selected;
+  }
+
+  return { read, collect };
+}
+
+// Prepare under the company writer's snapshot. Reuse the saved package on retry.
+export function prepareHandoffMaterial(db: DatabaseSync, tx: TransactionReader, request: ClearRequest): ReturnType<typeof clearHandoffInput>;
+export function prepareHandoffMaterial(db: DatabaseSync, tx: TransactionReader, request: CarryRequest): ReturnType<typeof carryHandoffInput>;
+export function prepareHandoffMaterial(db: DatabaseSync, tx: TransactionReader, request: ClearRequest | CarryRequest) {
+  const { role, selection } = request;
+  const settings = settingsFor(tx, role, selection);
+  const input = { settings: settings.prompt, settingsVersion: settings.settingsVersion, mailbox: role, memoryTools: ['memory.graph'] };
+  if (request.mode === 'clear') return clearHandoffInput(input);
+
+  if (!Number.isSafeInteger(request.sourceWatermark) || request.sourceWatermark < 0 || request.sourceWatermark > watermark(db))
+    throw new Error('Invalid handoff source watermark');
+  const { read, collect } = materialReader(db, tx, request);
+  const candidates = (request.blocks ?? collect()).map(({ kind, sources }): HandoffCandidate => {
+    const items: HandoffMaterial[] = [];
+    let sequence = 0;
+    const topics = new Set<string>();
+    if (!sources.length) return { kind, sources, reason: 'unavailable' };
+    for (const source of sources) {
+      const material = read(source, kind);
+      if (typeof material === 'string') return { kind, sources, reason: material };
+      items.push(material.item);
+      sequence = Math.max(sequence, material.sequence);
+      if (material.correctionTopic !== undefined) topics.add(material.correctionTopic);
+    }
+    const correctionTopic = topics.size === 1 ? [...topics][0] : undefined;
+    return { kind, sources: items.map(item => item.source), items, sequence,
+      ...(correctionTopic !== undefined && { correctionTopic }) };
+  });
+  const { handoffId, sourceWatermark, target, encoder } = request;
+  return carryHandoffInput({ handoffId, sourceWatermark, target, input, candidates }, encoder);
+}
