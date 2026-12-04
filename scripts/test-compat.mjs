@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { execFileSync, fork } from 'node:child_process';
+import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto';
+import { once } from 'node:events';
+import { createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -9,6 +10,8 @@ import { backup, DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { buildTypeScript, root } from './build.mjs';
+import { addOfficeWork, checkUnknown, createOfficeCompany, engineModules, handoffOffice,
+  legacyMail, prepareOfficeUpdate, preservedFacts, readBack, runWriter, verifyOfficeFixture, verifyOfficeWork, withOfficeTree } from '../fixtures/upgrades/stage-2.mjs';
 
 // --fixtures runs the format proof. The updater passes the real instance root,
 // its current company DB copy and older retained directories, newest first.
@@ -24,11 +27,11 @@ if (!formatOnly && !values['instance-root']) {
   throw new Error('Supply --instance-root with --database-copy for an upgrade or --first-install for a new instance. Use --fixtures for the local format proof.');
 }
 
-buildTypeScript(['packages/command-runtime']);
+buildTypeScript(['apps/engine', 'apps/supervisor']);
 const require = createRequire(import.meta.url);
 const engineRequire = createRequire(new URL('../apps/engine/package.json', import.meta.url));
 const updatePorts = await import(pathToFileURL(engineRequire.resolve('@rawdesk/command-runtime/update-ports')));
-const { defaultRollbackWindow, buildManifestFile, runtimeBuildId } = updatePorts;
+const { defaultRollbackWindow, buildManifestFile, runtimeBuildId, engineVersion } = updatePorts;
 const { macOSLayout } = await import('@rawdesk/contracts/base');
 const { getValidator } = await import('@rawdesk/contracts/update/validate');
 const { addFormatSample, verifyFormatSample, verifyReaders } = await import('../fixtures/upgrades/format.mjs');
@@ -57,34 +60,127 @@ function retainedBuilds(instance, older, limit, firstInstall) {
 }
 
 function installed(directory) {
-  return { node: join(directory, macOSLayout.versionFiles.node),
+  return { directory, node: join(directory, macOSLayout.versionFiles.node),
     entry: join(directory, macOSLayout.versionFiles.binaries, 'engine.js'), presets: join(directory, 'presets') };
 }
 
-function runWriter(build, database, commands, installedBuild) {
-  const output = execFileSync(build.node, [join(fixtureDirectory, 'probe-writer.mjs'), build.entry, build.presets],
-    { input: JSON.stringify({ ...database, commands, installedBuild }), encoding: 'utf8', stdio: ['pipe', 'pipe', 'inherit'] });
-  return JSON.parse(output);
-}
-
 async function copyCompany(source, instanceRoot, companyId) {
-  const path = macOSLayout.companyDatabase(instanceRoot, companyId);
+  const path = join(instanceRoot, macOSLayout.companyDatabase(companyId));
   mkdirSync(dirname(path), { recursive: true });
   await backup(source, path);
   return { instanceRoot, path };
 }
 
-function mail(db) {
-  const row = db.prepare(`SELECT s.device_id, s.instance_id, s.company_id,
-    json_extract(o.value_json, '$.roleIds[0]') AS role_id, json_extract(b.value_json, '$.workspace') AS workspace
-    FROM company_state s JOIN current_rows o ON o.domain = 'organization.company' AND o.id = s.company_id
-    JOIN current_rows b ON b.domain = 'organization.business' AND b.id = json_extract(o.value_json, '$.businessId')`).get();
-  assert.ok(row?.role_id && row.workspace, 'The current database copy must contain an initialized company and role');
-  const target = { deviceId: row.device_id, instanceId: row.instance_id, companyId: row.company_id };
-  return { protocolMajor: 1, commandId: randomUUID(), method: 'conversation.send', target, params: {
-    messageId: randomUUID(), conversationId: 'owner/' + row.role_id, body: 'RawDesk compatibility check',
-    workspace: JSON.parse(row.workspace), recipients: [{ ...target, roleId: row.role_id }],
-  } };
+async function verifiedHistory(instanceRoot, history) {
+  const load = engineModules(root);
+  const { installedBuildVerifier } = load('../../apps/supervisor/target/src/runtime/launcher.js');
+  const { canonicalOwnerJSON } = load('@rawdesk/command-runtime/owner-authorize');
+  const point = readFileSync(join(instanceRoot, updatePorts.buildPublicKeyFile));
+  assert.ok(point.length === 65 && point[0] === 4);
+  const key = createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256',
+    x: point.subarray(1, 33).toString('base64url'), y: point.subarray(33).toString('base64url') } });
+  const sha256 = data => createHash('sha256').update(data).digest('hex');
+  const retained = [];
+  for (const directory of history) {
+    const signed = JSON.parse(readFileSync(join(directory, buildManifestFile), 'utf8'));
+    assert.ok(getValidator('#/definitions/SignedBuild')(signed), 'Invalid retained build manifest in ' + directory);
+    assert.equal(runtimeBuildId(signed.manifest.build), basename(directory));
+    const bytes = Buffer.from(canonicalOwnerJSON(signed.manifest));
+    assert.equal(signed.proof.publicKeyRef, 'sha256:' + sha256(point));
+    assert.equal(signed.proof.manifestDigest, sha256(bytes));
+    assert.ok(verify('sha256', bytes, key, Buffer.from(signed.proof.signature, 'base64')), 'Invalid retained signature');
+    await installedBuildVerifier(instanceRoot, async () => signed)(signed.manifest.build);
+    retained.push({ directory, manifest: signed.manifest });
+  }
+  return retained;
+}
+
+// Restart using the actual packaged Node, its engine's epoch-guarded writer
+// and its supervisor's kernel/socket verification of the original tree.
+function reconnect(build, options) {
+  const output = execFileSync(build.node, [join(fixtureDirectory, 'stage-2.mjs')], { encoding: 'utf8',
+    input: JSON.stringify({ directory: build.directory, ...options }), stdio: ['pipe', 'pipe', 'inherit'] });
+  return JSON.parse(output);
+}
+
+// Hold an authenticated old response in its own process while the successor
+// takes the writer and reconnects. Only then let the late response commit.
+async function duringReconnect(build, options, replace) {
+  const child = fork(join(fixtureDirectory, 'stage-2.mjs'), [], { execPath: build.node,
+    execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const exited = once(child, 'exit');
+  const message = () => Promise.race([once(child, 'message').then(([reply]) => reply),
+    exited.then(([code]) => { throw new Error('Reconnect probe exited before replying: ' + code); })]);
+  try {
+    const ready = message();
+    child.send({ directory: build.directory, ...options });
+    const { waiting } = await ready;
+    const confirmed = await replace();
+    assert.equal(confirmed.generation, waiting.generation + 1);
+    assert.equal(confirmed.writer.writerEpoch, waiting.writer.writerEpoch + 1);
+    const late = message();
+    child.send('confirm');
+    assert.deepEqual(await late, { rejected: 'WRITE_CONFLICT' });
+    assert.deepEqual(await exited, [0, null]);
+    return confirmed;
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+  }
+}
+
+async function checkOffice(temp, instance, candidate, candidateManifest, retained, active, updateId) {
+  const previous = installed(retained.directory);
+  const current = candidate.directory;
+  const office = createOfficeCompany(current, temp, instance);
+  return withOfficeTree(current, retained.directory, office, async (identity, inventory) => {
+    const sample = addOfficeWork(current, office, identity, active.sourceRepository, updateId, candidateManifest.sourceCommit);
+    const publication = await prepareOfficeUpdate(current, sample, retained.manifest.build, candidateManifest);
+    const db = new DatabaseSync(sample.path);
+    try {
+      await handoffOffice(sample, retained.directory, current, candidateManifest.build, publication);
+      const cut = db.prepare('SELECT commit_sequence FROM company_state').get().commit_sequence;
+      const facts = preservedFacts(db, cut);
+      const format = addFormatSample(db);
+      verifyOfficeWork(current, db, sample);
+      const opts = { toolsDirectory: retained.directory, sample, inventory, format };
+      const first = reconnect(candidate, opts);
+      const reply = legacyMail(db);
+      let written;
+      const old = await duringReconnect(candidate, opts, async () => {
+        const retired = await handoffOffice(sample, current, retained.directory, retained.manifest.build, publication);
+        [written] = runWriter(previous, sample, [reply], retained.manifest.build);
+        const confirmed = reconnect(previous, opts);
+        assert.deepEqual(confirmed.writer.build, retired.build);
+        assert.equal(confirmed.writer.writerEpoch, retired.writerEpoch);
+        assert.notEqual(confirmed.writer.engineLaunchId, retired.engineLaunchId);
+        return confirmed;
+      });
+      const restored = await duringReconnect(previous, opts, async () => {
+        await handoffOffice(sample, retained.directory, current, candidateManifest.build, publication);
+        readBack(candidate, sample, reply, written);
+        return reconnect(candidate, opts);
+      });
+      const connections = [first, old, restored];
+      for (const observed of connections) {
+        assert.deepEqual(observed.round, sample.round);
+        assert.deepEqual(observed.tree, sample.tree);
+        assert.deepEqual(observed.proxy, identity.proxy);
+        assert.deepEqual(observed.agent, identity.agent);
+      }
+      const controlGenerations = connections.map(connection => connection.generation);
+      const writerEpochs = connections.map(connection => connection.writer.writerEpoch);
+      assert.deepEqual(controlGenerations, [identity.header.connectionGeneration + 1, first.generation + 2, first.generation + 4]);
+      assert.deepEqual(writerEpochs, [2, 3, 4]);
+      assert.deepEqual(preservedFacts(db, cut), facts);
+      const accounting = verifyOfficeWork(current, db, sample);
+      verifyFormatSample(db, format);
+      return { company: sample.company.companyId, session: sample.round.sessionId, tree: sample.tree.treeId,
+        reply: reply.params.messageId, writerEpochs, controlGenerations, proxy: first.proxy, agent: first.agent,
+        approval: sample.approval.consumptionId,
+        usage: sample.permit.consumptionId, chargedConsumption: sample.paid, ...accounting };
+    } finally { db.close(); }
+  });
 }
 
 async function checkBuilds(temp, instanceRoot, history) {
@@ -92,25 +188,47 @@ async function checkBuilds(temp, instanceRoot, history) {
   const candidateDirectory = values.candidate && realpathSync(values.candidate);
   assert.ok(!history.includes(candidateDirectory), 'Candidate and retained builds must be distinct');
   const candidate = candidateDirectory ? installed(candidateDirectory) : {
-    node: process.execPath, entry: join(root, 'apps/engine/target/src/main.js'), presets: join(root, 'presets'),
+    directory: root, node: process.execPath, entry: join(root, 'apps/engine/target/src/main.js'), presets: join(root, 'presets'),
   };
-  const retained = history.map(directory => {
-    const signed = JSON.parse(readFileSync(join(directory, buildManifestFile), 'utf8'));
-    assert.ok(getValidator('#/definitions/SignedBuild')(signed), 'Invalid retained build manifest in ' + directory);
-    assert.equal(runtimeBuildId(signed.manifest.build), basename(directory));
-    return { directory, manifest: signed.manifest };
-  });
+  const retained = await verifiedHistory(instanceRoot, history);
   const installedBuild = retained[0].manifest.build;
-  const before = new DatabaseSync(resolve(values['database-copy']), { readOnly: true });
-  let command, prepared;
+  const active = retained[0].manifest;
+  assert.equal(active.sourceRepository, active.sourceRepository.toLowerCase());
+  // Both a checkout and the updater's pre-signing staging directory need a
+  // fixture writer identity distinct from the installed versions.
+  const artifactDigest = createHash('sha256').update(readFileSync(join(candidate.directory, 'apps/engine/target/src/main.js')))
+    .update(readFileSync(join(candidate.directory, 'apps/engine/target/src/execution/dispatch.js'))).digest('hex');
+  const candidateManifest = candidateDirectory && existsSync(join(candidateDirectory, buildManifestFile))
+    ? JSON.parse(readFileSync(join(candidateDirectory, buildManifestFile), 'utf8')).manifest :
+    { build: { buildId: artifactDigest, artifactDigest }, sourceCommit: artifactDigest,
+      sourceTree: artifactDigest, platform: process.platform, arch: process.arch, engineVersion, sourceRepository: active.sourceRepository };
+  assert.equal(candidateManifest.sourceRepository, active.sourceRepository);
+  const databaseCopy = realpathSync(resolve(values['database-copy']));
+  const before = new DatabaseSync(databaseCopy, { readOnly: true });
+  let command, prepared, priorFacts, updateId, originalVersion, cut;
   try {
-    command = mail(before);
-    const { companyId, instanceId } = command.target;
-    const live = new DatabaseSync(macOSLayout.companyDatabase(instanceRoot, companyId), { readOnly: true });
+    command = legacyMail(before);
+    const { deviceId, companyId, instanceId } = command.target;
+    const live = new DatabaseSync(join(instanceRoot, macOSLayout.companyDatabase(companyId)), { readOnly: true });
     try {
-      assert.equal(live.prepare('SELECT instance_id FROM company_state').get()?.instance_id, instanceId,
-        'Database and retained builds belong to different instances');
+      const row = live.prepare('SELECT device_id, instance_id, company_id FROM company_state').get();
+      assert.deepEqual([row.device_id, row.instance_id, row.company_id], [deviceId, instanceId, companyId]);
     } finally { live.close(); }
+    const envelope = join(dirname(databaseCopy), 'baseline.json');
+    if (existsSync(envelope)) {
+      const signed = JSON.parse(readFileSync(envelope, 'utf8'));
+      updateId = signed.manifest.updateId;
+      const { verifyBaseline } = engineModules(retained[0].directory)('@rawdesk/sqlite-store/backup/verify');
+      await verifyBaseline(instanceRoot, command.target, updateId, signed);
+      if (databaseCopy !== join(instanceRoot, updatePorts.baselinePaths(updateId).database)) {
+        const digest = createHash('sha256');
+        for await (const bytes of createReadStream(databaseCopy)) digest.update(bytes);
+        assert.equal(digest.digest('hex'), signed.manifest.databaseDigest, 'Database copy differs from its signed baseline');
+      }
+    } else { updateId = randomUUID(); }
+    cut = before.prepare('SELECT commit_sequence FROM company_state').get().commit_sequence;
+    priorFacts = preservedFacts(before, cut);
+    originalVersion = before.prepare('PRAGMA user_version').get().user_version;
     prepared = await copyCompany(before, join(temp, 'candidate'), companyId);
   } finally { before.close(); }
   const writerEpoch = join(candidateDirectory ?? root, 'packages/sqlite-store/target/src/writer-epoch.js');
@@ -118,27 +236,37 @@ async function checkBuilds(temp, instanceRoot, history) {
   const db = openRuntimeDatabase({ path: prepared.path, company: command.target });
   try {
     const { after: versions } = rehearseMigration(db);
+    assert.ok(engineVersion >= versions.minimumEngineVersion);
+    assert.deepEqual(preservedFacts(db, cut), priorFacts);
     const [receipt] = runWriter(candidate, prepared, [command], installedBuild);
     const sample = addFormatSample(db);
     assert.deepEqual(verifyFormatSample(db, sample), versions);
-    const reply = mail(db);
 
     const checked = [];
     for (const [index, { directory, manifest }] of retained.entries()) {
       assert.ok(manifest.engineVersion >= versions.minimumEngineVersion, 'Retained engine is below the database minimum');
       const copy = await copyCompany(db, join(temp, 'rollback-' + index), command.target.companyId);
+      const reply = legacyMail(db);
       // Replaying the original command forces the retained reader through its own receipt
       // decoder. Its new command writes mail, per-role delivery and wakeup in the same DB.
       const [replayed, written] = runWriter(installed(directory), copy, [command, reply], installedBuild);
       assert.deepEqual(replayed, receipt);
       assert.ok(written.commitSequence > sample.event.commitSequence);
+      readBack(candidate, copy, reply, written);
       const after = new DatabaseSync(copy.path, { readOnly: true });
-      try { assert.deepEqual(verifyFormatSample(after, sample), versions); } finally { after.close(); }
-      const [readBack] = runWriter(candidate, copy, [reply], installedBuild);
-      assert.deepEqual(readBack, written);
-      checked.push(basename(directory));
+      try {
+        checkUnknown(after, sample, engineModules(directory)('@rawdesk/command-runtime/update-ports'));
+        assert.deepEqual(verifyFormatSample(after, sample), versions);
+        assert.deepEqual(preservedFacts(after, cut), priorFacts);
+      } finally { after.close(); }
+      const { deviceId, instanceId } = command.target;
+      const office = await checkOffice(join(temp, 'office-' + index), { deviceId, instanceId },
+        candidate, candidateManifest, retained[index], active, updateId);
+      checked.push({ build: runtimeBuildId(manifest.build), originalCompany: command.target.companyId,
+        originalReply: reply.params.messageId, office });
     }
-    return { checked, ...versions };
+    return { checked, updateId, cut, originalVersion, ...versions, previousPostings: priorFacts['budget.posting'].count,
+      consumedApprovals: priorFacts['approvals.consumption'].count };
   } finally { db.close(); }
 }
 
@@ -155,7 +283,8 @@ try {
     symlinkSync(first, join(temp, macOSLayout.instanceFiles.current));
     assert.deepEqual(retainedBuilds(temp, [], defaultRollbackWindow, false), [first]);
     assert.throws(() => retainedBuilds(temp, [], defaultRollbackWindow, true));
-    console.log(JSON.stringify({ check: 'format-fixtures', ...versions, initialHistory: 0, firstUpgradeHistory: 1 }));
+    const office = await verifyOfficeFixture(root, join(temp, 'office'));
+    console.log(JSON.stringify({ check: 'format-fixtures', ...versions, initialHistory: 0, firstUpgradeHistory: 1, office }));
   } else {
     const instance = realpathSync(values['instance-root']);
     const history = retainedBuilds(instance, values.retained ?? [], Number(values.window ?? defaultRollbackWindow), values['first-install']);
