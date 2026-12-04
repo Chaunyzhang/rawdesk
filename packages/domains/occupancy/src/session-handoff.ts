@@ -73,7 +73,7 @@ export function sessionTransfer(tx: Reader, id: string) {
 export function sessionBoundaryStatus(tx: Reader, role: Occupant['role']): HandoffStatus | undefined {
   const id = tx.readRow(placementRef(role))?.value.sessionBoundaryId;
   const record = typeof id === 'string' ? sessionTransfer(tx, id) : undefined;
-  if (!record) return;
+  if (!record || sessionBoundarySuperseded(tx, record)) return;
   let state: HandoffStatus['state'] = 'active';
   if (record.phase === 'pendingRecovery' || (record.phase === 'restoring' && record.reason)) state = 'pendingRecovery';
   else if (record.releaseRef) state = 'released';
