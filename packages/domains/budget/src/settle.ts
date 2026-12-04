@@ -1,63 +1,24 @@
 import { isDeepStrictEqual } from 'node:util';
-import { modelSourceId } from '@rawdesk/contracts/round';
-import type { RoundTerminal } from '@rawdesk/contracts/driver';
+import type { MeterReading, RoundTerminal } from '@rawdesk/contracts/driver';
 import type {
-  BudgetPosting, LedgerScope, RoundBinding, TokenUsage, UsageBasis, UsageReading, WindowReading,
+  BudgetPosting, LedgerScope, TokenUsage, UsageBasis, UsageReading, WindowReading,
 } from '@rawdesk/contracts/round';
 import {
-  budgetConflict, estimated, ledgerId, quantity, readLedger, rowChange, saveLedger, thresholdLevel,
+  budgetConflict, estimated, forgetWindowIntent, isPriorWindow, ledgerId, quantity, readLedger, releasePriorWindow, resetWindow, rowChange, saveLedger, updateWindowReading,
   type BudgetChanges, type BudgetReader,
 } from './limits.js';
-import { budgetSource, moneyScopes, releaseReservationHolds, reservationFor, windowScope, type StoredReservation } from './reserve.js';
+import { budgetSource, closeCreditHold, moneyHold, moneyScopes, releaseReservationHolds, reservationFor, settlementEstimate,
+  windowScope, type StoredReservation } from './reserve.js';
+import { amendedPrice, chargeModelId, effectiveEvidence, isZeroUsage, priceUsage,
+  type Evidence, type ModelCharge, type PriceLookup, type Quote } from './prices.js';
 
-// All prices in a table belong to the bound account's vendor and currency. Unit prices
-// are integer currency millionths per million tokens. The resolver supplies the version
-// applicable to the original billing period, synchronously from local facts.
-export type PriceTable = {
-  vendor: string; currency: string; version: string; sourceRef: string;
-  models: readonly { model: string; rates: Required<TokenUsage> }[];
-};
-export type PriceLookup = (
-  binding: RoundBinding<'wire'>, currency: string, version: string | undefined, observedAtMs: number,
-) => PriceTable | undefined;
-
-type Quote = { amount: number; basis: UsageBasis; pricingVersion?: string; pricedModel?: string };
-const tokenKinds = ['input', 'output', 'cacheRead', 'cacheCreation'] as const;
-
+export { priceUsage, type PriceLookup, type PriceTable } from './prices.js';
 export { modelUsageDifferences, type ModelUsageSnapshot } from '@rawdesk/contracts/round';
 
-function isZeroUsage(tokens: TokenUsage): boolean {
-  const counts = Object.values(tokens);
-  return counts.length > 0 && counts.every(count => count === 0);
-}
+// Set child on meters taken from a driver.subagent envelope, even if the vendor omitted its parent source.
+export type BudgetMeter = MeterReading & { child?: true };
 
-export function priceUsage(
-  model: string, tokens: TokenUsage, currency: string, basis: UsageBasis, localEstimate: number, table?: PriceTable,
-): Quote {
-  if (table && table.currency !== currency) throw budgetConflict('budget.pricing.currency');
-  if (isZeroUsage(tokens)) return { amount: 0, basis };
-  if (!table?.models.length || !Object.keys(tokens).length) {
-    return { amount: quantity(localEstimate), basis: estimated(basis,
-      table?.models.length ? '用量缺测，沿用本地预估' : '无公开价或同厂商可比价格，沿用本地预估') };
-  }
-  const exact = table.models.find(entry => entry.model === model);
-  let chosen: { model: string; total: bigint } | undefined;
-  for (const entry of exact ? [exact] : table.models) {
-    let total = 0n;
-    for (const key of tokenKinds) {
-      total += BigInt(quantity(tokens[key] ?? 0)) * BigInt(quantity(entry.rates[key]));
-    }
-    if (!chosen || total > chosen.total) chosen = { model: entry.model, total };
-  }
-  let priceBasis = exact ? basis : estimated(basis, `无公开价，采用 ${table.vendor} 同厂商最高报价 ${chosen!.model}（${table.sourceRef}）`);
-  if (tokens.input === undefined || tokens.output === undefined) priceBasis = estimated(priceBasis, '用量分项缺测');
-  return { amount: quantity(Number((chosen!.total + 500000n) / 1000000n)), basis: priceBasis,
-    pricingVersion: table.version, pricedModel: chosen!.model };
-}
-
-type Evidence = Quote & { reading: UsageReading };
 type SourcePosition = { observedAtMs: number; sequence?: number };
-type ModelCharge = { amount: number; unpriced: number; reconciled: boolean };
 
 function older(reading: UsageReading, previous: SourcePosition): boolean {
   if (reading.sourceSequence !== undefined && previous.sequence !== undefined) return reading.sourceSequence < previous.sequence;
@@ -93,26 +54,40 @@ function accountWindows(
       readings.set(sample.windowId, sample);
     }
   }
-  for (const window of reservation.windows) {
+  for (const window of [...reservation.windows, ...reservation.retiredWindows ?? []]) {
     const sample = readings.get(window.windowId);
     if (!sample && !closingSource) continue;
     const scope = windowScope(permit.binding, window.windowId);
-    const ledger = readLedger(tx, scope);
+    const ledger = readLedger(tx, scope, permit.intentId);
     const balance = ledger.value;
-    const previousUsed = balance.used;
     let remaining = window.remainingBps ?? window.reservedBps;
+    if (isPriorWindow(balance, window.cycle, reservation.basis.observedAtMs)) {
+      if (sample && reading) {
+        const sourceId = usageKey(reading);
+        if (!tx.readRow({ domain: 'budget.posting', id: JSON.stringify([permit.consumptionId, ledger.id, sourceId]) })) {
+          posting(changes, scope, permit.consumptionId, sourceId, 'correction', 0, sample.basis, { reading });
+        }
+        window.observed = true;
+      }
+      if (closingSource && remaining && reservation.state === 'reserved') {
+        releasePriorWindow(balance, remaining);
+        window.remainingBps = 0;
+        saveLedger(changes, ledger);
+      }
+      continue;
+    }
+    let resetAtMs: number | undefined;
     let changed = false;
     if (sample && reading) {
       // The reading is absolute for this verified account/window, including use outside this company.
       const sourceId = usageKey(reading);
       const previous = tx.readRow({ domain: 'budget.posting', id: JSON.stringify([permit.consumptionId, ledger.id, sourceId]) });
       if (!previous && sample.basis.observedAtMs >= (balance.windowObservedAtMs ?? -1)) {
-        const delta = quantity(sample.usedBps) - balance.used;
+        const previousUsed = balance.used;
+        if (updateWindowReading(balance, sample)) resetAtMs = sample.basis.observedAtMs;
+        const delta = balance.used - previousUsed;
         const kind = reservation.state === 'settled' || delta < 0 ? 'correction' : 'used';
-        balance.used = sample.usedBps;
         if (kind === 'correction') balance.correction += delta;
-        balance.basis = sample.basis;
-        balance.windowObservedAtMs = sample.basis.observedAtMs;
         if (reservation.state === 'reserved') {
           const covered = Math.min(remaining, Math.max(0, delta));
           balance.reserved -= covered;
@@ -137,13 +112,11 @@ function accountWindows(
         posting(changes, scope, permit.consumptionId, closingSource, 'used', remaining, balance.basis);
       }
       window.remainingBps = 0;
+      forgetWindowIntent(balance, permit.intentId);
       changed = true;
     }
     if (changed) {
-      if (balance.used < previousUsed && balance.notified && thresholdLevel(balance) === 0) {
-        balance.windowCycle = (balance.windowCycle ?? 0) + 1;
-        delete balance.notified;
-      }
+      if (resetAtMs !== undefined) resetWindow(tx, changes, balance, resetAtMs, reservation);
       saveLedger(changes, ledger, budgetSource(permit, reading?.sourceId ?? closingSource!));
     }
   }
@@ -151,13 +124,14 @@ function accountWindows(
 
 function accountMoney(
   tx: BudgetReader, changes: BudgetChanges, reservation: StoredReservation, prices: PriceLookup,
-  reading?: UsageReading, closingSource?: string, closingProblem?: string,
+  reading?: UsageReading, closingSource?: string, closingProblem?: string, meter?: BudgetMeter, rawTokens?: TokenUsage,
 ) {
   const { permit, currency } = reservation;
-  const scopes = moneyScopes(permit.binding, currency);
-  const previousHold = Math.max(reservation.reservedMicros, reservation.meteredMicros);
+  const scopes = moneyScopes(permit.binding, currency, reservation.accountMoney);
+  const previousHold = moneyHold(reservation);
   const metered = reservation.meteredBasis && !reservation.unpricedSources;
-  const localEstimate = metered ? reservation.meteredMicros : previousHold;
+  const estimate = reservation.repricedEstimate ?? reservation;
+  const localEstimate = settlementEstimate(reservation);
   const resultBasis = !reservation.provisionalModels && reservation.modelResultBasis;
   const estimateReason = reservation.unpricedSources
     ? (closingProblem ? closingProblem + '，' : '') + '无可比价格，保留本地估算及原用量'
@@ -165,9 +139,9 @@ function accountMoney(
   let quote: Quote = { amount: localEstimate,
     basis: metered
       ? resultBasis || estimated(reservation.meteredBasis!, (closingProblem ?? '终态缺少汇总') + '，按已保存的用量分项结算')
-      : estimated(reservation.basis, estimateReason),
-    ...(!metered && reservation.pricingVersion && { pricingVersion: reservation.pricingVersion }),
-    ...(!metered && reservation.pricedModel && { pricedModel: reservation.pricedModel }) };
+      : estimated(estimate.basis, estimateReason),
+    ...(!metered && estimate.pricingVersion && { pricingVersion: estimate.pricingVersion }),
+    ...(!metered && estimate.pricedModel && { pricedModel: estimate.pricedModel }) };
   let sourceId = closingSource;
   let newNet = reservation.netMicros ?? 0;
   let ledgerBasis: UsageBasis | undefined;
@@ -176,21 +150,26 @@ function accountMoney(
   if (hasTokens) {
     const id = JSON.stringify([permit.consumptionId, reading.sourceId]);
     const head = tx.readRow({ domain: 'budget.usageSource', id });
-    const modelId = modelSourceId(permit.consumptionId, reading.model);
-    const modelTotal = reading.sourceId === modelId;
+    const independent = meter?.parentInclusion === 'independent';
+    const modelId = chargeModelId(reading, independent);
+    const modelTotal = !independent && reading.sourceId === modelId;
     // Without a round subtotal, late requests still accumulate by model, including
     // when all of them arrive after the terminal. The terminal's own source is a total.
-    const total = !!closingSource || (settled && !modelTotal &&
+    const total = !!closingSource || (!meter && settled && !modelTotal &&
       (reading.sourceId === reservation.terminalSourceId || head?.value.total === true));
-    if (settled && reservation.lastTotal && !total && !modelTotal) return;
-    const previous = head && tx.readRow({ domain: 'budget.usage', id: head.value.evidenceId as string })!.value as Evidence;
-    const billedAtMs = previous?.reading.basis.observedAtMs ?? reservation.lastTotal?.observedAtMs ?? reading.basis.observedAtMs;
-    const table = prices(permit.binding, currency, reading.pricingVersion ?? reservation.pricingVersion, billedAtMs);
-    quote = priceUsage(reading.model, reading.tokens, currency, reading.basis, total ? localEstimate : 0, table);
+    if (settled && reservation.lastTotal && !total && !modelTotal && !independent) return;
+    const previous = head && effectiveEvidence(tx, head.value);
+    const billedAtMs = head?.value.billedAtMs as number | undefined ?? previous?.reading.basis.observedAtMs
+      ?? reservation.lastTotal?.observedAtMs ?? reading.basis.observedAtMs;
+    const table = amendedPrice(tx, reservation, billedAtMs, reading.model) ??
+      prices(permit.binding, currency, reading.pricingVersion ?? reservation.pricingVersion, billedAtMs, reading.model);
+    if (table && !reservation.vendor) reservation.vendor = table.vendor;
+    const parentEstimate = total ? Math.max(0, localEstimate - (reservation.independentMicros ?? 0)) : 0;
+    quote = priceUsage(reading.model, reading.tokens, currency, reading.basis, parentEstimate, table);
     const missingPrice = !quote.pricedModel && !isZeroUsage(reading.tokens);
     if (missingPrice) quote.basis = estimated(reservation.basis, '无可比价格，保留本地估算及原用量');
-    sourceId = usageKey(reading, quote.pricingVersion);
-    const evidenceId = JSON.stringify([permit.consumptionId, sourceId]);
+    sourceId = meter ? JSON.stringify(['meter', reading.sourceId]) : usageKey(reading, quote.pricingVersion);
+    const evidenceId = meter ? id : JSON.stringify([permit.consumptionId, sourceId]);
     const recorded = tx.readRow({ domain: 'budget.usage', id: evidenceId });
     const samePrice = previous?.pricingVersion === quote.pricingVersion;
     const repriced = previous && !samePrice && isDeepStrictEqual(previous.reading.tokens, reading.tokens);
@@ -199,15 +178,15 @@ function accountMoney(
       if (previous && (older(reading, { observedAtMs: previous.reading.basis.observedAtMs,
         ...(previous.reading.sourceSequence !== undefined && { sequence: previous.reading.sourceSequence }) }) ||
         (samePrice && previous.reading.model === reading.model && isDeepStrictEqual(previous.reading.tokens, reading.tokens)))) return;
-      if (settled && reservation.lastTotal && older(reading, reservation.lastTotal) && !repriced) return;
+      if (!independent && settled && reservation.lastTotal && older(reading, reservation.lastTotal) && !repriced) return;
     }
     // Request reports and the definitive per-model subtotal overlap. Replace just that
     // model's provisional amount. A single-model terminal may instead report the entire round.
     const modelRow = tx.readRow({ domain: 'budget.modelUsage', id: modelId });
     const model: ModelCharge = modelRow ? { ...modelRow.value as ModelCharge } : { amount: 0, unpriced: 0, reconciled: false };
     if (!total && !modelTotal && model.reconciled) return;
-    if (!recorded) changes.rows.push(rowChange('budget.usage', evidenceId, 0, { ...quote, reading }));
-    changes.rows.push(rowChange('budget.usageSource', id, head?.version ?? 0, { evidenceId, total }));
+    if (!recorded) changes.rows.push(rowChange('budget.usage', evidenceId, 0, { ...meter, ...(rawTokens && { rawTokens }), ...quote, reading }));
+    changes.rows.push(rowChange('budget.usageSource', id, head?.version ?? 0, { evidenceId, total, billedAtMs }));
     const replaceModel = modelTotal || total;
     const amountDelta = quote.amount - (replaceModel ? model.amount : previous?.amount ?? 0);
     const previousMissingPrice = !!previous && !previous.pricedModel && !isZeroUsage(previous.reading.tokens);
@@ -234,14 +213,16 @@ function accountMoney(
     }
     changes.rows.push(rowChange('budget.modelUsage', modelId, modelRow?.version ?? 0, model));
     reservation.meteredMicros = quantity(reservation.meteredMicros + amountDelta);
+    if (independent) reservation.independentMicros = quantity((reservation.independentMicros ?? 0) + amountDelta);
     reservation.unpricedSources = (reservation.unpricedSources ?? 0) + unpricedDelta;
     if (!missingPrice) reservation.meteredBasis = quote.basis;
     if (total) {
-      newNet = quote.amount;
+      newNet = quantity(quote.amount + (reservation.independentMicros ?? 0));
       reservation.lastTotal = { sourceId: reading.sourceId, observedAtMs: reading.basis.observedAtMs,
         ...(reading.sourceSequence !== undefined && { sequence: reading.sourceSequence }) };
     } else if (settled) {
-      newNet = reservation.unpricedSources ? Math.max(reservation.reservedMicros, reservation.meteredMicros) : reservation.meteredMicros;
+      newNet = independent && reservation.lastTotal ? quantity(newNet + amountDelta) :
+        settlementEstimate(reservation);
       if (reservation.unpricedSources) ledgerBasis = estimated(reservation.basis, '部分用量仍无可比价格，沿用本地预估');
       else if (modelTotal || reservation.modelResultBasis?.kind === 'estimated') ledgerBasis = reservation.modelResultBasis;
     }
@@ -251,7 +232,7 @@ function accountMoney(
     newNet = localEstimate;
   }
   const heldDelta = settled ? 0 : closingSource ? -previousHold :
-    Math.max(reservation.reservedMicros, reservation.meteredMicros) - previousHold;
+    moneyHold(reservation) - previousHold;
   const chargedDelta = newNet - (reservation.netMicros ?? 0);
   if (closingSource || settled) reservation.netMicros = quantity(newNet);
   const balanceBasis = ledgerBasis ?? quote.basis;
@@ -272,6 +253,7 @@ function accountMoney(
 
 function account(
   tx: BudgetReader, prices: PriceLookup, consumptionId: string, reading?: UsageReading, terminal?: RoundTerminal,
+  meter?: BudgetMeter, rawTokens?: TokenUsage,
 ): BudgetChanges {
   const { value: reservation, version } = reservationFor(tx, consumptionId);
   if ((reading && reading.consumptionId !== consumptionId) ||
@@ -282,9 +264,10 @@ function account(
   const alreadySettled = reservation.state === 'settled';
   if (terminal && alreadySettled && reservation.terminalSourceId) return changes;
   if (reservation.state === 'released') throw budgetConflict('budget.reservation.released');
-  accountMoney(tx, changes, reservation, prices, reading, terminal?.sourceRef);
+  accountMoney(tx, changes, reservation, prices, reading, terminal?.sourceRef, undefined, meter, rawTokens);
   accountWindows(tx, changes, reservation, reading, terminal?.sourceRef);
   if (terminal) {
+    if (!alreadySettled) closeCreditHold(tx, changes, reservation, terminal.sourceRef, reading?.basis.observedAtMs ?? Date.now());
     reservation.state = 'settled';
     reservation.terminalSourceId = terminal.sourceRef;
   }
@@ -312,6 +295,7 @@ export function reconcileReservation(tx: BudgetReader, consumptionId: string, so
     const reason = '驱动回报未通过校验';
     accountMoney(tx, changes, reservation, () => undefined, undefined, sourceRef, reason);
     accountWindows(tx, changes, reservation, undefined, sourceRef, reason);
+    closeCreditHold(tx, changes, reservation, sourceRef, Date.now());
     reservation.state = 'settled';
   } else {
     releaseReservationHolds(tx, changes, reservation, sourceRef);
@@ -333,4 +317,23 @@ export function settle(tx: BudgetReader, consumptionId: string, terminal: RoundT
 
 export function correct(tx: BudgetReader, reading: UsageReading, prices: PriceLookup) {
   return account(tx, prices, reading.consumptionId, reading);
+}
+
+export function recordMeter(tx: BudgetReader, meter: BudgetMeter, prices: PriceLookup, rawTokens?: TokenUsage): BudgetChanges {
+  if (meter.parentInclusion === 'included' && !meter.parentSourceId) throw budgetConflict('budget.meter.parentSourceId');
+  const { reading } = meter;
+  const id = JSON.stringify([reading.consumptionId, reading.sourceId]);
+  if (tx.readRow({ domain: 'budget.usage', id })) return { rows: [], events: [] };
+  const reservation = reservationFor(tx, reading.consumptionId).value;
+  if (reservation.state === 'released') throw budgetConflict('budget.reservation.released');
+  // A root reading can have unknown child coverage. Only an actual child
+  // needs independent evidence before its deltas can add to the parent's.
+  const billable = meter.parentInclusion === 'independent' || (!meter.child && !meter.parentSourceId && meter.parentInclusion === 'unknown');
+  const alreadyBilled = tx.readRow({ domain: 'budget.usageSource', id });
+  const changes: BudgetChanges = billable && !alreadyBilled
+    ? account(tx, prices, reading.consumptionId, reading, undefined, meter, rawTokens) : { rows: [], events: [] };
+  if (!changes.rows.some(row => row.ref.domain === 'budget.usage')) {
+    changes.rows.push(rowChange('budget.usage', id, 0, { ...meter, ...(rawTokens && { rawTokens }) }));
+  }
+  return changes;
 }
