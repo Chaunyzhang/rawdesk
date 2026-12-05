@@ -69,9 +69,7 @@ export function peerLetter(tx: TransactionReader, commandId: string, sender: Mes
     commitSequence: tx.commitSequence, hasRole: role => hasRole(tx, role),
     ...(membership && { membership: { value: membership.value as ConversationMembership, version: frozenVersion ?? membership.version } }),
   });
-  const wakeRecipients = frozenVersion === undefined ? sent.wakeRecipients :
-    sent.wakeRecipients.filter(to => params.mentions?.some(role => sameRole(role, to)));
-  const wakes = wakeRecipients.flatMap(role => {
+  const wakes = sent.wakeRecipients.flatMap(role => {
     const queued = recordDelivery(tx, queuedDelivery(sent.message, role));
     return [markMailPending(sent.message, role, tx.readRow(mailWakeupRef(role))?.version ?? 0), queued];
   });
