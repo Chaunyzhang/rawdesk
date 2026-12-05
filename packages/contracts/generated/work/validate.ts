@@ -1,5 +1,6 @@
 // Generated from packages/contracts/schema/work.json by scripts/gen-contracts.mjs. Do not edit.
-import { Ajv, type ValidateFunction } from 'ajv';
+import type { ValidateFunction } from 'ajv';
+import { createValidators } from '../../src/validation.js';
 import baseSchema from '../../schema/base.json' with { type: 'json' };
 import driverSchema from '../../schema/driver.json' with { type: 'json' };
 import organizationSchema from '../../schema/organization.json' with { type: 'json' };
@@ -8,16 +9,9 @@ import roundSchema from '../../schema/round.json' with { type: 'json' };
 import treeSchema from '../../schema/tree.json' with { type: 'json' };
 import workSchema from '../../schema/work.json' with { type: 'json' };
 
-const ajv = new Ajv({
-  schemas: [baseSchema, driverSchema, organizationSchema, originalSchema, roundSchema, treeSchema, workSchema],
-  keywords: ['x-error', 'x-kind', 'x-owner', 'x-callers', 'x-result', 'x-legacy'],
-  strictTypes: false, // Operation branches inherit the envelope object constraints through allOf.
-});
+const validator = createValidators(workSchema.$id, [baseSchema, driverSchema, organizationSchema, originalSchema, roundSchema, treeSchema, workSchema]);
 
 // Omit ref for a complete wire request or frame. Catalog entries also name individual schemas.
 export function getValidator(ref = '#'): ValidateFunction {
-  const id = ref.startsWith('#') ? workSchema.$id + ref : ref;
-  const validate = ajv.getSchema(id);
-  if (!validate || '$async' in validate) throw new Error('Expected a synchronous schema at ' + id);
-  return validate;
+  return validator(ref);
 }
