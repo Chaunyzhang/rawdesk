@@ -7,6 +7,18 @@
     "./darwin/process-identity": {
       "types": "./target/src/darwin/process-identity.d.ts",
       "default": "./target/src/darwin/process-identity.js"
+    },
+    "./process-identity": {
+      "types": "./target/src/process-identity.d.ts",
+      "default": "./target/src/process-identity.js"
+    },
+    "./files": {
+      "types": "./target/src/files.d.ts",
+      "default": "./target/src/files.js"
+    },
+    "./ports": {
+      "types": "./target/src/ports.d.ts",
+      "default": "./target/src/ports.js"
     }
   },
   "dependencies": {

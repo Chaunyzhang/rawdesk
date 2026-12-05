@@ -3,9 +3,9 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { fstatSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { macOSLayout, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
+import { platformLayout, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
 import {
-  listenLocal, localFailure, readLocalIdentity, socketDirectory, type LocalEndpoint,
+  listenLocal, localFailure, readLocalIdentity, socketPath, type LocalEndpoint,
 } from '@rawdesk/device-transport/local';
 import type { UpdateStatus } from '@rawdesk/contracts/update';
 import { operations } from '@rawdesk/contracts/update/operations';
@@ -25,14 +25,15 @@ function installFile(path: string, data: string) {
   } finally { unlinkSync(tmp); }
 }
 
-export function installLocalIdentity(endpoint: LocalEndpoint) {
+export function installLocalIdentity(endpoint: LocalEndpoint, expectedDeviceId?: string) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(endpoint.instanceId) || basename(endpoint.instanceRoot) !== endpoint.instanceId) {
     throw localFailure('INSTANCE_MISMATCH');
   }
   mkdirSync(endpoint.instanceRoot, { recursive: true, mode: 0o700 });
   const deviceFile = join(dirname(dirname(endpoint.instanceRoot)), 'device-id');
-  installFile(deviceFile, randomUUID());
+  installFile(deviceFile, expectedDeviceId ?? randomUUID());
   const instance = { deviceId: readFileSync(deviceFile, 'utf8'), instanceId: endpoint.instanceId };
+  if (expectedDeviceId !== undefined && instance.deviceId !== expectedDeviceId) throw localFailure('INSTANCE_MISMATCH');
   installFile(join(endpoint.instanceRoot, 'local-identity.json'),
     JSON.stringify({ instance, key: randomBytes(32).toString('hex') }));
   const installed = readLocalIdentity(endpoint).instance;
@@ -64,18 +65,18 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   }
   const exited = Promise.withResolvers<void>();
   const log = localLog(endpoint.instanceRoot, basename(versionRoot), 'supervisor', randomUUID());
-  const actualNofile = Number(process.env.RAWDESK_NOFILE);
+  const actualNofile = Number(process.platform === 'win32' ? process.env.RAWDESK_HANDLE_CAPACITY : process.env.RAWDESK_NOFILE);
   if (!Number.isSafeInteger(actualNofile) || actualNofile < 1) throw new Error('Missing launcher descriptor limit');
-  if (actualNofile < 65536) {
+  if (process.platform !== 'win32' && actualNofile < 65536) {
     log({ commandId: randomUUID(), result: 'nofile-limited', durationMs: 0 });
     process.stderr.write(`RawDesk: descriptor limit ${actualNofile}/65536; local start slots reduced proportionally.\n`);
   }
   const lockFd = process.env.RAWDESK_SUPERVISOR_LOCK_FD;
-  if (lockFd !== undefined) {
+  if (process.platform !== 'win32' && lockFd !== undefined) {
     const held = fstatSync(Number(lockFd));
     const lock = statSync(join(endpoint.instanceRoot, 'supervisor.lock'));
     if (held.dev !== lock.dev || held.ino !== lock.ino) throw localFailure('INSTANCE_MISMATCH');
-    rmSync(join(socketDirectory(endpoint), macOSLayout.supervisorSocket), { force: true });
+    rmSync(socketPath(endpoint, 'supervisor'), { force: true });
   }
   const changes = new Set<(status: UpdateStatus) => void>();
   const validate = getValidator();
@@ -138,7 +139,7 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
     onMessage: (message: any, child: ChildProcess) => void) {
     const started = performance.now();
     const child = fork(join(directory, 'bin/engine.js'), [`--instance=${instance.instanceId}`], {
-      execPath: join(directory, macOSLayout.versionFiles.node), cwd: directory, env, execArgv: [],
+      execPath: join(directory, platformLayout().versionFiles.node), cwd: directory, env, execArgv: [],
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     });
     children.set(launchId, child);

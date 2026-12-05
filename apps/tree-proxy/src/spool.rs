@@ -293,6 +293,13 @@ impl ReplaySegment {
     }
 }
 
+// On Windows sync_all on the written file invokes FlushFileBuffers.
+pub(crate) fn sync_dir(_dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(_dir)?.sync_all()?;
+    Ok(())
+}
+
 impl Spool {
     /// dir belongs exclusively to this launch and tree generation.
     pub fn open(dir: &Path, tree: TreeRef, config: &InstanceConfig) -> io::Result<Self> {
@@ -406,8 +413,9 @@ impl Spool {
         let mut file = File::create(&tmp)?;
         serde_json::to_writer(&mut file, &self.state)?;
         file.sync_all()?;
+        drop(file);
         fs::rename(tmp, self.dir.join("position.json"))?;
-        File::open(&self.dir)?.sync_all()
+        sync_dir(&self.dir)
     }
 
     pub fn tree(&self) -> &TreeRef {
