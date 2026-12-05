@@ -34,8 +34,8 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
     return organizationRevisionReaders[method](tx, request as OrganizationRequest<typeof method>, caller, watermark(db), 1);
   if (method === 'conversation.deliveryStatus') {
     const { target, params } = request as unknown as Pick<Devices[typeof method], 'target' | 'params'>;
-    const result = peerDeliveryStatus(db, viewer, target, params);
     const reader = openRoleActivityRead(db, { company, roleId: target.roleId }, viewer);
+    const result = peerDeliveryStatus(db, viewer, target, params, reader.mailIsVisible);
     return { ...result, messages: result.messages.filter(entry => reader.mailIsVisible(entry.message.messageId)),
       corrections: result.corrections.filter(entry => reader.mailIsVisible(entry.message.messageId)) };
   }

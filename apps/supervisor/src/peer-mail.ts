@@ -17,16 +17,25 @@ function company(peer: PeerIdentity): CompanyAddress {
   return { ...peer.address, companyId: peer.companyId };
 }
 
+async function waitForWriter(transfer: Promise<WriterIdentity>, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const stopped = Promise.withResolvers<never>();
+  const abort = () => stopped.reject(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  try { return await Promise.race([transfer, stopped.promise]); }
+  finally { signal.removeEventListener('abort', abort); }
+}
+
 export function peerMailRoutes() {
   let incoming: WriterCall | undefined;
-  let writerFor: ((id: string) => WriterIdentity | undefined) | undefined;
+  let writerFor: ((id: string, signal: AbortSignal) => WriterIdentity | Promise<WriterIdentity> | undefined) | undefined;
   const remote: Pick<LanPorts, 'operations' | 'deliver'> = {
     operations,
     async *deliver(_kind, wire, hello, signal) {
       const target = company(hello.target);
       company(hello.source);
       if (!sameCompany(wire.target as CompanyAddress, target)) throw localFailure('PEER_IDENTITY_MISMATCH', wire.commandId);
-      const writer = writerFor?.(target.companyId);
+      const writer = await writerFor?.(target.companyId, signal);
       if (!writer || !incoming || !sameCompany(writer.company, target)) throw localFailure('HOST_OFFLINE', wire.commandId);
       signal.throwIfAborted();
       yield await incoming(writer, 'peerMail', { method: wire.method, hello, payload: wire.params.payload });
@@ -35,9 +44,12 @@ export function peerMailRoutes() {
   return {
     remote,
     bind(pairing: Awaited<ReturnType<typeof startPairing>>, writers: ReadonlyMap<string, WriterIdentity>,
+      transfers: ReadonlyMap<string, PromiseWithResolvers<WriterIdentity>>,
       writerCall: WriterCall, endpointFor: (id: string) => { engineLaunchId: string } | undefined): DispatchHandler {
-      // A handoff may temporarily have no active writer. The sender keeps its durable mail and recovers on the new writer.
-      writerFor = id => writers.get(id);
+      writerFor = (id, signal) => {
+        const transfer = transfers.get(id);
+        return transfer ? waitForWriter(transfer.promise, signal) : writers.get(id);
+      };
       incoming = writerCall;
       return async (request: { source: CompanyAddress; target: CompanyAddress; generation?: number; wire?: WireCommandEnvelope }, socket, launch) => {
         const stop = new AbortController();

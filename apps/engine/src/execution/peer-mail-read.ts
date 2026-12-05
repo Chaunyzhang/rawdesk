@@ -9,7 +9,7 @@ import type { Assignment, AssignmentView, RemoteAssignmentRef } from '@rawdesk/c
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
-import { canReadMailSource, readGroupDeliveryStatus, roleDelivery } from '@rawdesk/sqlite-store/group-read';
+import { readGroupDeliveryStatus, roleDelivery } from '@rawdesk/sqlite-store/group-read';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 
 export type AssignmentRead = RequestEnvelope<'assignments.read', OperationTypes['assignments.read']['target'], OperationTypes['assignments.read']['params']>;
@@ -21,12 +21,8 @@ function readRow<T>(db: DatabaseSync, domain: string, id: string): T | undefined
   return row && JSON.parse(String(row.value_json));
 }
 
-function sourceForMail(mail: Message<'wire'>) {
-  return { holder: mail.sender, sourceId: mail.messageId };
-}
-
 export function peerDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer, role: RoleAddress,
-  lookup: DeliveryLookup | PeerDeliveryLookup): DeliveryStatus<'wire'> {
+  lookup: DeliveryLookup | PeerDeliveryLookup, mailIsVisible: (id: string) => boolean): DeliveryStatus<'wire'> {
   const qualified = 'source' in lookup;
   const base: DeliveryStatus<'wire'> = qualified ? { messages: [], corrections: [], position: { target: role,
     filter: lookup, watermark: watermark(db), connectionGeneration: 1, complete: true, snapshotId: peerCommandKey(lookup) } }
@@ -53,7 +49,7 @@ export function peerDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer,
     if (!messageId) continue;
     const message = readRow<Message<'wire'>>(db, 'conversations.message', messageId);
     if (!message || ('conversationId' in lookup && lookup.conversationId !== message.conversationId) ||
-        !canReadMailSource(db, viewer, sourceForMail(message))) continue;
+        !mailIsVisible(messageId)) continue;
     const authored = sameCompany(role, message.sender) && (message.sender.kind === 'role' && message.sender.subjectId === role.roleId ||
       message.sender.kind === 'owner' && viewer.author.kind === 'owner' && viewer.author.subjectId === message.sender.subjectId);
     if (!authored && !roleDelivery(db, role, message)) continue;

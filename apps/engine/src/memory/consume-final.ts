@@ -237,9 +237,11 @@ export function resolveFinalChange(db: DatabaseSync, change: FinalChange, eviden
   const { sourceId, commitSequence } = change;
   if (change.domain === 'event') return evidence.event(change.event);
   if (change.domain === 'conversations.message') {
-    // An owner's cross-company send can have no local role; it is still kept in the mailbox and outbox.
-    const context = db.prepare("SELECT value_json ->> '$.withoutLocalRole' AS skip FROM current_rows WHERE domain='execution.mailContext' AND id=?").get(sourceId);
-    if (context?.skip === 1) return [];
+    // Roleless mail stays in the company mailbox. Older writers stored the timestamp without a role.
+    const skipped = db.prepare(`SELECT 1 FROM current_rows WHERE id=? AND (domain='execution.mailSkipped'
+      OR (domain='execution.mailContext' AND json_type(value_json,'$.occurredAtMs')='integer'
+        AND (value_json ->> '$.withoutLocalRole'=1 OR json_type(value_json,'$.role') IS NULL)))`).get(sourceId);
+    if (skipped) return [];
     return [committedMail(db, sourceId, commitSequence, evidence.mail(sourceId, commitSequence))];
   }
   const read = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');

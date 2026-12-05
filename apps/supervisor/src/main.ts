@@ -85,7 +85,7 @@ async function startCompany() {
     verifyBuild: control.verifyBuild,
     key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, recordHost: development?.recordHost,
     handlers: new Map(Object.entries({
-      devices, peerMail: peerMail.bind(supervisor.pairing, writers, writerCall, supervisor.endpointFor), approval: tools.approval,
+      devices, peerMail: peerMail.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor), approval: tools.approval,
       original,
       treeControl: trees.treeControl,
       control: deliverControl,

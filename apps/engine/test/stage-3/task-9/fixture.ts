@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { companyTransactions } from '@rawdesk/sqlite-store/writer';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
 import type { CompanyAddress } from '@rawdesk/contracts/base';
@@ -9,7 +9,7 @@ import { startCollection } from '../../../src/runtime/final-collection.js';
 import { mailEvidence } from '../../../src/memory/mail-evidence.js';
 import { readFinalChanges, readFinalPosition, resolveFinalChange } from '../../../src/memory/consume-final.js';
 import type { FinalReaders } from '../../../src/runtime/final-reader.js';
-import type { Start } from '../../../src/runtime/writer-config.js';
+import { companyFile, type Start } from '../../../src/runtime/writer-config.js';
 
 export const A = { deviceId: 'device-a', instanceId: 'test-a', companyId: 'company-a' };
 export const B = { deviceId: 'device-b', instanceId: 'test-b', companyId: 'company-b' };
@@ -20,7 +20,10 @@ export function proofCompany(root: string, company: CompanyAddress) {
   mkdirSync(instanceRoot);
   const { deviceId, instanceId } = company;
   const source = { deviceId, instanceId };
-  const db = openCompanyDatabase({ company, path: join(instanceRoot, 'company.sqlite'), testSkipFullfsync: true });
+  const options = { launch: randomUUID(), instance: source, endpoint: { instanceId, instanceRoot } } as Start;
+  const path = companyFile(options, company.companyId);
+  mkdirSync(dirname(path), { recursive: true });
+  const db = openCompanyDatabase({ company, path, testSkipFullfsync: true });
   const transactions = companyTransactions(db, company);
   const owner = { source, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
   const workspace = { ownerDeviceId: company.deviceId, rootId: 'office', relativePath: '.' };
@@ -42,9 +45,8 @@ export function proofCompany(root: string, company: CompanyAddress) {
     if (query.kind === 'resolve') return resolveFinalChange(db, query.change, evidence);
     throw new Error('Unexpected collection query');
   } }), async closeFinalReaders() { return []; } };
-  const options = { launch: randomUUID(), instance: source, endpoint: { instanceId, instanceRoot } } as Start;
   const collection = startCollection(readers, options, company, db, transactions);
   const commit = companyCommit(collection.writer, company, owner);
-  return { company, db, owner, workspace, writer: collection.writer, collection, commit,
+  return { company, db, owner, workspace, options, writer: collection.writer, collection, commit,
     async close() { try { await collection.close(); } finally { db.close(); } } };
 }
