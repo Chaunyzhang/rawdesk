@@ -1,7 +1,10 @@
-import { expect, it } from 'vitest';
+import { BroadcastChannel } from 'node:worker_threads';
+import { expect, it, vi } from 'vitest';
 import type { AccountReport } from '@rawdesk/contracts/driver';
 import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { confirmTree } from '../../../src/execution/dispatch.js';
+import * as broker from '../../../src/execution/broker.js';
+import { workCommands } from '../../../src/execution/work-commands.js';
 import { reportWithApprovals } from '../../../src/execution/approval-commands.js';
 import { currentProviderSession, replaceProviderHost } from '../../../src/execution/provider-requests.js';
 import { roundReportMessages, type RoundMessageContext } from '../../../src/execution/round-messages.js';
@@ -17,11 +20,10 @@ function activeRound() {
   const challenge = { kind: 'tree.challenge', header: f.frame.header, tree, challenge: 'nonce' };
   const context = { state: { relinquished: false }, db: f.db, frame: f.frame, intent: f.intent, challenge, link,
     commit: companyCommit(f.writer, company, owner), handshaken: false } as RoundMessageContext;
-  async function handshake(driverLaunchId: string) {
+  async function handshake(driverLaunchId: string, commandVersions: Record<string, number> = { 'driver.openRoundV2': 1 }) {
     const send = (params: object) => roundReportMessages.report!(context, { id: 'rpc', method: 'report', params });
     await send({ kind: 'driver.checkpoint', tree, header: challenge.header, challenge: challenge.challenge, driverLaunchId, positions: [] });
-    await send({ kind: 'driver.commandCapabilities', tree, header: header('caps/' + driverLaunchId), driverLaunchId,
-      commandVersions: { 'driver.openRoundV2': 1 } });
+    await send({ kind: 'driver.commandCapabilities', tree, header: header('caps/' + driverLaunchId), driverLaunchId, commandVersions });
   }
   const report = (fact: Parameters<typeof reportWithApprovals>[5]) =>
     f.write(tx => reportWithApprovals(f.db, tx, f.budget, link, tree, fact));
@@ -79,4 +81,45 @@ it.each(['outgoing', 'replacement'])('binds a hot round from its first account r
   expect(report(origin === 'outgoing' ? f.session : replacement).kind).toBe('driver.reportAck');
   expect(f.write(tx => currentProviderSession(tx, round.attemptId))).toEqual(replacement);
   expect(f.row('execution.vendorRound', round.attemptId)).toEqual({ ...f.target, round });
+});
+
+it('sends occupancy.stopSubagent for the original child to the replacement after planned recycle', async () => {
+  const f = activeRound();
+  await f.handshake(f.session.driverLaunchId);
+  const { binding } = f.frame.permit;
+  const runtime = { execution: binding.execution, accountRef: binding.accountRef, accountConfigVersion: binding.accountConfigVersion,
+    driverId: 'fixture', platform: process.platform, authMode: 'subscription' as const, configurationDigest: 'cfg',
+    actualHostBuild: 'host-build', actualDriverVersion: 'driver-v1', actualExecutableVersion: 'vendor-v1' };
+  f.report({ kind: 'driver.roundOpenedV2', header: header('opened'), openRequestId: f.frame.header.requestId,
+    session: f.session, target: f.target, sourceRef: 'raw/open', runtime,
+    workspaceIdentity: { workspace: repo, volumeId: 'volume', fileId: repo.relativePath } });
+  const child = { taskId: 'native-child', taskGeneration: 1 };
+  f.report({ kind: 'driver.subagent', header: header('child'), session: f.session, target: f.target, child,
+    event: 'start', sourceRef: 'raw/child' });
+  const { subagentId } = sessionResources(f.db, f.round.sessionId)[0]!;
+  await f.handshake(f.replacement.driverLaunchId, { 'harness.execute': 1, 'harness.stopSubagent': 1 });
+  expect(f.current()).toEqual(f.replacement);
+
+  const options = { instance: link.local, endpoint: { instanceRoot: '/fixture', instanceId: link.local.instanceId },
+    launch: link.engineLaunchId, previous: [], presets: '', buildId: 'b', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) } };
+  const dispatch = vi.spyOn(broker, 'broker')
+    .mockResolvedValueOnce({ feature: 'subagent.independentStop', state: 'supported', runtime, sourceRef: 'measured-stop' })
+    .mockResolvedValueOnce({ state: 'vendorAccepted', sourceRef: 'stop-send' });
+  const committed = new BroadcastChannel(f.round.attemptId);
+  try {
+    const { handlers } = workCommands({ options, company, db: f.db, writer: f.writer, committed,
+      commit: companyCommit(f.writer, company, owner), mutations: new Map(), liveControls: new Map(),
+      artifactStore: broker.deliveryStore(options, company.companyId, vi.fn()), decisionsChanged() {}, schedule() {} });
+    const method = 'occupancy.stopSubagent';
+    const receipt = await handlers.get(method)!({ method, protocolMajor: 1, commandId: 'stop-child', target: editor,
+      params: { parent: f.target, subagentId } }, owner);
+    expect(dispatch.mock.calls.map(([, payload]) => payload)).toMatchObject([
+      { wakeHost: { childStopMeasurement: { session: f.session, runtime } } },
+      { control: { launchId: f.frame.tree.launchId, message: { method: 'execute', frame: {
+        kind: 'harness.execute', session: f.replacement, target: f.target, intent: { kind: 'stopSubagent', child },
+      } } } },
+    ]);
+    expect(receipt).toMatchObject({ status: 'applied', result: { parent: f.target, subagentId, impact: 'childOnly',
+      state: 'requested', sourceRef: 'stop-send' } });
+  } finally { committed.close(); dispatch.mockRestore(); }
 });
