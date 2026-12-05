@@ -42,9 +42,12 @@ if (isMainThread) {
     fs.writeFileSync(join(root, 'timing-' + process.pid), JSON.stringify(finish()));
     finish = undefined;
   }
-  if (process.argv.includes('--shared-host') && fs.existsSync(join(root, 'sample-active'))) start();
   process.on('SIGUSR2', () => fs.existsSync(join(root, 'sample-active')) ? start() : stop());
   process.once('exit', stop);
+  if (process.argv.includes('--shared-host')) {
+    fs.writeFileSync(join(root, 'sampler-ready-' + process.pid), '');
+    if (fs.existsSync(join(root, 'sample-active'))) start();
+  }
 }
 
 // The recycle regression exercises the real RSS monitor in exactly one live

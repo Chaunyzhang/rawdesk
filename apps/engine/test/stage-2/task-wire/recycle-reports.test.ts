@@ -103,8 +103,11 @@ it('sends occupancy.stopSubagent for the original child to the replacement after
   const options = { instance: link.local, endpoint: { instanceRoot: '/fixture', instanceId: link.local.instanceId },
     launch: link.engineLaunchId, previous: [], presets: '', buildId: 'b', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) } };
   const dispatch = vi.spyOn(broker, 'broker')
-    .mockResolvedValueOnce({ feature: 'subagent.independentStop', state: 'supported', runtime, sourceRef: 'measured-stop' })
-    .mockResolvedValueOnce({ state: 'vendorAccepted', sourceRef: 'stop-send' });
+    .mockImplementationOnce(async (_options, payload) => {
+      expect(payload).toEqual({ wakeHost: { company, childStopMeasurement: { session: f.replacement, runtime } } });
+      return { feature: 'subagent.independentStop', state: 'supported', runtime, sourceRef: 'measured-stop' };
+    })
+    .mockRejectedValueOnce(new broker.BrokerNotConnected('No CLI in the engine fixture'));
   const committed = new BroadcastChannel(f.round.attemptId);
   try {
     const { handlers } = workCommands({ options, company, db: f.db, writer: f.writer, committed,
@@ -114,12 +117,12 @@ it('sends occupancy.stopSubagent for the original child to the replacement after
     const receipt = await handlers.get(method)!({ method, protocolMajor: 1, commandId: 'stop-child', target: editor,
       params: { parent: f.target, subagentId } }, owner);
     expect(dispatch.mock.calls.map(([, payload]) => payload)).toMatchObject([
-      { wakeHost: { childStopMeasurement: { session: f.session, runtime } } },
+      { wakeHost: { childStopMeasurement: { session: f.replacement, runtime } } },
       { control: { launchId: f.frame.tree.launchId, message: { method: 'execute', frame: {
         kind: 'harness.execute', session: f.replacement, target: f.target, intent: { kind: 'stopSubagent', child },
       } } } },
     ]);
     expect(receipt).toMatchObject({ status: 'applied', result: { parent: f.target, subagentId, impact: 'childOnly',
-      state: 'requested', sourceRef: 'stop-send' } });
+      state: 'unconfirmed' } });
   } finally { committed.close(); dispatch.mockRestore(); }
 });

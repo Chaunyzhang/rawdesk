@@ -51,7 +51,7 @@ type OpenGroup = (size: GroupSize) => Promise<PressureGroup>;
 type RecordSample = (record: Record<string, unknown>) => void;
 
 export const pressureGroups = [50, 100, 300].flatMap(trees => [10, 30].map(hotPercent => ({ trees, hotPercent })));
-const quotaBytes = 2 ** 30;
+const formalQuotaBytes = 2 ** 30;
 
 export function backupOverlap(window: { startedMs: number; endedMs: number }, sends: readonly number[]) {
   const inside = sends.filter(ms => ms >= window.startedMs && ms < window.endedMs).length;
@@ -103,13 +103,33 @@ export function caughtUp(before: Sample, after: Sample) {
       positions.some(p => p.consumer === consumer && p.contiguousThrough > last && p.gaps.length === 0));
 }
 
-async function untilSample(read: () => Promise<Sample>, accept: (sample: Sample) => boolean, label: string, deadline: number) {
-  do {
-    const sample = await beforeTimeout(read(), Math.max(0, deadline - controlClockMs()));
-    if (sample && accept(sample)) return sample;
-    await delay(25);
-  } while (controlClockMs() < deadline);
-  throw new Error('Timed out waiting for ' + label);
+// Filling and replaying 1 GiB on each hot tree are preparation and recovery,
+// independent of the timed control batch. Require durable forward progress.
+async function untilSample(read: () => Promise<Sample>, accept: (sample: Sample) => boolean,
+  progress: (sample: Sample) => number, label: string, timeoutMs: number) {
+  let deadline = controlClockMs() + timeoutMs;
+  let high = -1;
+  let last: Sample | null = null;
+  while (controlClockMs() < deadline) {
+    const sample = await beforeTimeout(read(), deadline - controlClockMs());
+    if (!sample) break;
+    if (accept(sample)) return sample;
+    last = sample;
+    const current = progress(sample);
+    if (current > high) { high = current; deadline = controlClockMs() + timeoutMs; }
+    await delay(Math.min(1000, timeoutMs / 4, Math.max(0, deadline - controlClockMs())));
+  }
+  throw new Error('No progress waiting for ' + label + ': ' + JSON.stringify(last && {
+    bytes: last.identity.unconfirmedBytes, pipeWait: last.boundary.pipeWait, lastSealed: last.boundary.segments.at(-1),
+    positions: last.boundary.positions }));
+}
+
+async function allSamples<T>(requests: Promise<T>[]) {
+  const settled = await Promise.allSettled(requests);
+  return settled.map(item => {
+    if (item.status === 'rejected') throw item.reason;
+    return item.value;
+  });
 }
 
 type Interrupt = RequestEnvelope<'occupancy.interrupt', RoundRef['role'], { round: RoundRef }>;
@@ -150,7 +170,7 @@ async function fileDigest(path: string) {
   return hash.digest('hex');
 }
 
-async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSample, timeoutMs: number) {
+async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSample, timeoutMs: number, quotaBytes: number) {
   assert.equal(group.trees.length, size.trees);
   const hot = group.trees.filter(t => t.hot);
   assert.equal(hot.length, size.trees * size.hotPercent / 100);
@@ -169,10 +189,10 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
   const command = client.command as unknown as InterruptClient;
   assert.equal(new Set(group.trees.map(t => t.workspace)).size, size.trees);
   await group.holdConsumers();
-  await Promise.all(hot.map(tree => writeFile(join(tree.workspace, 'start-pressure'), '', { flag: 'wx' })));
-  const deadline = controlClockMs() + timeoutMs;
-  const stopped = await Promise.all(hot.map(async tree => {
-    const sample = await untilSample(() => group.sample(tree), s => checkStopped(s, tree, quotaBytes), 'pipe wait ' + tree.identity.tree.launchId, deadline);
+  await Promise.all(hot.map(tree => writeFile(join(tree.workspace, 'start-pressure'), String(quotaBytes), { flag: 'wx' })));
+  const stopped = await allSamples(hot.map(async tree => {
+    const sample = await untilSample(() => group.sample(tree), s => checkStopped(s, tree, quotaBytes),
+      s => s.identity.unconfirmedBytes, 'pipe wait ' + tree.identity.tree.launchId, timeoutMs);
     log({ kind: 'stopped', ...size, sample });
     return sample;
   }));
@@ -239,9 +259,12 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
       assert.equal(sample.boundary.pipeWait.waits, stopped[i]!.boundary.pipeWait.waits);
     }
     await group.resumeConsumers();
-    const recoveryDeadline = controlClockMs() + timeoutMs;
-    await Promise.all(hot.map(async (tree, i) => {
-      const sample = await untilSample(() => group.sample(tree), s => caughtUp(stopped[i]!, s), 'replay ' + tree.identity.tree.launchId, recoveryDeadline);
+    await allSamples(hot.map(async (tree, i) => {
+      const before = stopped[i]!;
+      const goal = before.boundary.segments.at(-1)!.last + 1;
+      const sample = await untilSample(() => group.sample(tree), s => caughtUp(before, s),
+        s => s.boundary.positions.filter(p => p.stream === 'rawOutput')
+          .reduce((sum, p) => sum + Math.min(p.contiguousThrough, goal), 0), 'replay ' + tree.identity.tree.launchId, timeoutMs);
       log({ kind: 'resumed', ...size, sample });
     }));
     const load = await group.finishLoad();
@@ -347,10 +370,11 @@ async function withDiskPressure(group: PressureGroup, log: RecordSample, run: ()
   }
 }
 
-export async function measurePressureGroup(size: GroupSize, open: OpenGroup, log: RecordSample, timeoutMs: number) {
+export async function measurePressureGroup(size: GroupSize, open: OpenGroup, log: RecordSample, timeoutMs: number, quotaBytes = formalQuotaBytes) {
   assert.ok(Number.isFinite(timeoutMs) && timeoutMs > 0);
   const group = await open(size);
-  try { await withDiskPressure(group, record => log({ ...size, ...record }), () => collectGroup(size, group, log, timeoutMs)); }
+  try { await withDiskPressure(group, record => log({ ...size, ...record }), () => collectGroup(size, group, log, timeoutMs, quotaBytes)); }
+  catch (error) { log({ kind: 'measurementFailure', ...size, error: String(error) }); throw error; }
   finally { await group.close(); }
 }
 
