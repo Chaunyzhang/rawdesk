@@ -154,8 +154,8 @@ export async function archiveSealedSegments(root: string, segments: AsyncIterabl
   let pending: ReturnType<typeof Promise.withResolvers<Result>> | undefined;
   let failure: Error | undefined;
   function failed(reason: Error) {
-    failure = reason;
-    pending?.reject(reason);
+    failure ??= reason;
+    pending?.reject(failure);
   }
   try {
     for await (const input of segments) {

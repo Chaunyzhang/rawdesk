@@ -207,7 +207,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       const configurationDigest = createHash('sha256').update(JSON.stringify([executable, configDir, model, authMode,
         launch.args])).digest('hex');
       const opening = { session: { tree: open.tree, driverLaunchId, vendorInstanceId }, launch,
-        runtime: { execution: open.permit.binding.execution, driverId: 'claude', ...(installed.actualHostBuild && { actualHostBuild: installed.actualHostBuild }), platform: process.platform, authMode, configurationDigest } };
+        runtime: { execution: open.permit.binding.execution, driverId: 'claude', ...(installed.actualHostBuild && { actualHostBuild: installed.actualHostBuild }), platform: process.platform + '-' + process.arch, authMode, configurationDigest } };
       openings.set(boot, opening);
       return opening;
     },

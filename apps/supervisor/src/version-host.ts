@@ -37,7 +37,7 @@ export function hostRequest<T>(peer: HostPeer, method: string, reply: string, fi
   const id = randomUUID();
   return new Promise((resolve, reject) => {
     function clear() {
-      peer.off('message', receive); peer.off('exit', lost); peer.off('disconnect', lost);
+      peer.off('message', receive); peer.off('exit', lost).off('carrierChanged', lost); peer.off('disconnect', lost);
     }
     function lost() { clear(); reject(Error('Host disconnected during ' + method)); }
     function receive(packet: { method?: string; id?: string; error?: string; result?: T }) {
@@ -45,7 +45,7 @@ export function hostRequest<T>(peer: HostPeer, method: string, reply: string, fi
       clear();
       if (packet.error) reject(Error(packet.error)); else resolve(packet.result!);
     }
-    peer.on('message', receive); peer.once('disconnect', lost); peer.once('exit', lost);
+    peer.on('message', receive); peer.once('disconnect', lost); peer.once('exit', lost).once('carrierChanged', lost);
     if (!peer.connected) return lost();
     peer.send({ ...fields, method, id }, error => { if (error) lost(); });
   });

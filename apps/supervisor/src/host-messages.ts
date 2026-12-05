@@ -52,7 +52,10 @@ export function launchMessages(deps: { local: InstanceAddress; instanceRoot: str
         controlSocket: join(dir, 'control.sock'), environment: { RAWDESK_TREE_LAUNCH: JSON.stringify(bootstrap) },
         proxyHeader: requestId => ({ ...(previous?.header ?? challenge.header), requestId }),
         async ready(pid) {
+          const deadline = performance.now() + 30_000;
           while (!existsSync(join(dir, 'ready'))) {
+            if (stopping() || current.closing) throw Error('Proxy startup cancelled');
+            if (performance.now() >= deadline) throw Error('Proxy did not publish ready');
             process.kill(pid, 0);
             await delay(20);
           }
