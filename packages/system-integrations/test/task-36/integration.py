@@ -896,7 +896,8 @@ def first_install_retry(k):
     tools = k.work / 'retry-tools'
     tools.mkdir()
     checkout = k.work / 'failed-checkout'
-    pnpm = shutil.which('pnpm')
+    build_path = f'{k.node.parent}:{os.environ["PATH"]}'
+    pnpm = shutil.which('pnpm', path=build_path)
     assert pnpm, 'Supply pnpm in PATH'
     (tools / 'pnpm').write_text(f'''#!/bin/bash
 if [[ $1 == build && ! -f {shlex.quote(str(checkout))} ]]; then
@@ -911,7 +912,7 @@ exec {shlex.quote(pnpm)} "$@"
         (tools / tool).write_text('#!/bin/bash\necho "Unexpected remote build tool: $0" >&2\nexit 74\n')
     for tool in tools.iterdir():
         tool.chmod(0o700)
-    env = {**os.environ, 'HOME': str(home), 'PATH': f'{tools}:{k.node.parent}:{os.environ["PATH"]}'}
+    env = {**os.environ, 'HOME': str(home), 'PATH': f'{tools}:{build_path}'}
     args = [f.id, f.root, slug, commit, 'simulated', repo]
 
     def invoke(mode, timeout):
@@ -929,6 +930,7 @@ exec {shlex.quote(pnpm)} "$@"
 
     current = f.root / 'current'
     supervisor = f'gui/{os.getuid()}/com.rawdesk.supervisor.{f.id}'
+    stale_checkout = None
     f.launch_attempted = True
     try:
         status, out, err = invoke('first-install', timeout=600)
@@ -941,9 +943,16 @@ exec {shlex.quote(pnpm)} "$@"
         key_files = [f.fixed, *(f.root / name for name in PUBLIC_COPIES)]
         original = [path.read_bytes() for path in key_files]
         failed_work = Path(checkout.read_text().strip()).parent
-        scratch = failed_work.parent if failed_work.name.startswith('work.') else failed_work
+        assert failed_work.name.startswith('work.'), failed_work
+        scratch = failed_work.parent
+        assert scratch.parent == Path('/tmp').resolve() and scratch.name.startswith(f'rd-b-first-{os.getuid()}-'), scratch
         assert not scratch.exists(), 'Failed build left a checkout'
         assert not f.stage.exists(), 'Failed build left a staged version'
+        scratch.mkdir(mode=0o700)
+        stale_checkout = failed_work / 'source'
+        stale_checkout.mkdir(parents=True)
+        (stale_checkout / 'interrupted').write_text('stale checkout')
+        stale_checkout.chmod(0o500)
         f.stage.mkdir()
         (f.stage / 'interrupted').write_text('stale staged build')
         f.stage.chmod(0o500)
@@ -969,9 +978,17 @@ exec {shlex.quote(pnpm)} "$@"
         print('PASS same instance published the original signed source, reused its keys and registered launchd', flush=True)
         print('PASS failed checkout and stale staging removed; resume with current only restores key files', flush=True)
     finally:
-        if run('/bin/launchctl', 'print', supervisor, ok=False).returncode == 0:
-            run('/bin/launchctl', 'bootout', supervisor)
-        assert run('/bin/launchctl', 'print', supervisor, ok=False).returncode != 0
+        try:
+            if run('/bin/launchctl', 'print', supervisor, ok=False).returncode == 0:
+                run('/bin/launchctl', 'bootout', supervisor)
+            assert run('/bin/launchctl', 'print', supervisor, ok=False).returncode != 0
+        finally:
+            if f.stage.is_dir():
+                f.stage.chmod(0o700)
+            if stale_checkout is not None and scratch.is_dir():
+                if stale_checkout.is_dir():
+                    stale_checkout.chmod(0o700)
+                shutil.rmtree(scratch)
 
 
 def system_fixture(k):

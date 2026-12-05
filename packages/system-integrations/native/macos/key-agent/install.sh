@@ -75,6 +75,7 @@ pending_first_install() {
     [[ -d "$root/versions" ]] && ! present "$root/current"
 }
 print_resume_command() {
+    if ! pending_first_install || ! present "$root/bootstrap/bin/RawDeskUpdater"; then return 0; fi
     echo 'After fixing the error, resume this instance with this command' >&2
     printf '  %q %q %q %q %q %q %q' "$script" resume "$instance" "$root" "$repository" "$commit" "$backend" >&2
     if [[ -n $local_source ]]; then printf ' %q' "$local_source" >&2; fi
@@ -85,7 +86,7 @@ check_fresh_files() {
     for part in bin/RawDeskKeyAgent updater-installation.json key-agent.cdhash build-public-key.x963 owner-control.json bootstrap/bin/RawDeskUpdater; do
         if present "$root/$part"; then
             echo "Existing installation ($part). Select resume, maintain or reinstall explicitly." >&2
-            if pending_first_install; then print_resume_command; fi
+            print_resume_command
             return 1
         fi
     done
@@ -141,10 +142,15 @@ if [[ $instance != prod ]]; then
     fi
 fi
 if [[ $preflight_done == false && ( $mode == install || $mode == first-install ) ]]; then
-    "$installer" preflight "$scratch/layout.json"
+    "$installer" preflight "$scratch/layout.json" || {
+        status=$?
+        if [[ $mode == first-install ]]; then print_resume_command; fi
+        exit "$status"
+    }
 fi
 finish_first_install() {
     local build_path=$PATH status
+    if [[ $instance != prod ]]; then exec 9<&-; fi
     if [[ -n $local_source ]]; then
         # The bootstrap fetches its registered slug. Resolve that URL to the same
         # explicitly selected local repository for this first build only.
@@ -156,7 +162,7 @@ finish_first_install() {
     fi
     PATH="$build_path" "$root/bootstrap/bin/RawDeskUpdater" first-install "$instance" "$repository" "$commit" || {
         status=$?
-        if pending_first_install; then print_resume_command; fi
+        print_resume_command
         return "$status"
     }
     local node="$root/current/runtime/bin/node" launchd="$root/current/apps/supervisor/target/src/launchd.js"
@@ -189,7 +195,7 @@ elif [[ $mode == first-install ]]; then
     mkdir -p "$root/versions"
     "$installer" install "$scratch/instance.json" "$agent" "$bootstrap" "$template" || {
         status=$?
-        if pending_first_install && present "$root/updater-installation.json"; then print_resume_command; fi
+        print_resume_command
         exit "$status"
     }
     finish_first_install
