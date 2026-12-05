@@ -91,6 +91,11 @@ export type GrantSnapshot = {
 export type VersionedGrant = {
     grant: ScopeGrant;
     /**
+     * Observed browser identity runtime availability on the execution device. Omit when
+     * unreported.
+     */
+    runtimeAvailability?: RuntimeAvailability;
+    /**
      * Committed privacy.grant row version for this exact business, device, instance and
      * credential reference. Each committed grant change increments it by one.
      */
@@ -112,6 +117,15 @@ export type ScopeGrant = {
 }
 
 export type ResourceKind = "credential" | "browserIdentity";
+
+/**
+ * Observed browser identity runtime availability on the execution device. Omit when
+ * unreported.
+ */
+export type RuntimeAvailability = {
+    available: boolean;
+    reason?:   string;
+}
 
 export type SnapshotPosition = {
     complete:             boolean;

@@ -109,15 +109,15 @@ function unixEndpoint(userId: string, rootDigest: string, service: string) {
 
 const windowsLayout = {
   instancesFromHome: 'AppData\\Local\\RawDesk\\instances',
-  instanceRoot: (home: string, id: string, localAppData = home + '\\AppData\\Local') =>
-    localAppData + '\\RawDesk\\instances\\' + id,
+  instanceRoot: (home: string, id: string, localAppData?: string) =>
+    (localAppData || home + '\\AppData\\Local') + '\\RawDesk\\instances\\' + id,
   companyDatabase: (rootOrId: string, companyId?: string) => companyId === undefined
     ? companyDatabase(rootOrId).replaceAll('/', '\\')
     : rootOrId + '\\' + companyDatabase(companyId).replaceAll('/', '\\'),
   instanceFiles: { launcher: 'bin\\rawdesk-launcher.exe', current: 'current' },
   versionDirectory: (build: string, digest: string) => 'versions\\' + build + '-' + digest,
   versionFiles: { desktop: 'RawDesk.exe', binaries: 'bin', updater: 'bin\\RawDeskUpdater.exe', node: 'runtime\\node.exe' },
-  serviceManager: 'windowsService',
+  serviceManager: 'windowsLogonTask',
   localEndpoint: (userSid: string, rootDigest: string, service: string) =>
     '\\\\.\\pipe\\rawdesk-' + userSid + '-' + rootDigest + '-' + (service === 'supervisor' ? 's' : 'e-' + service),
 } as const;
@@ -125,7 +125,7 @@ const windowsLayout = {
 const linuxLayout = {
   ...macOSLayout,
   instancesFromHome: '.local/share/rawdesk/instances',
-  instanceRoot: (home: string, id: string, dataHome = home + '/.local/share') => dataHome + '/rawdesk/instances/' + id,
+  instanceRoot: (home: string, id: string, dataHome?: string) => (dataHome || home + '/.local/share') + '/rawdesk/instances/' + id,
   versionFiles: { desktop: 'rawdesk', binaries: 'bin', updater: 'bin/RawDeskUpdater', node: 'runtime/bin/node' },
   serviceManager: 'systemdUser', localEndpoint: unixEndpoint,
 } as const;

@@ -16,12 +16,12 @@ type TrustChange<Address extends InstanceAddress, Pair, Unpair> = (
 ) & { expectedVersion: number };
 
 export interface CompanyTrustPort {
-  issue(target: CompanyAddress, control: LocalOwnerControl, request: ChallengeRequest): Promise<OwnerChallenge>;
+  issue(control: LocalOwnerControl, command: RequestEnvelope<'owner.challenge', CompanyAddress, ChallengeRequest>): Promise<OwnerChallenge>;
   consume(control: LocalOwnerControl, command: TrustChange<CompanyAddress, CompanyPairParams, CompanyUnpairParams>): Promise<OwnerChangeReceipt>;
 }
 
 export interface DeviceTrustPort {
-  issue(target: InstanceAddress & { companyId?: never }, control: LocalOwnerControl, request: DeviceChallengeRequest): Promise<DeviceOwnerChallenge>;
+  issue(control: LocalOwnerControl, command: RequestEnvelope<'owner.challenge', InstanceAddress & { companyId?: never }, DeviceChallengeRequest>): Promise<DeviceOwnerChallenge>;
   consume(control: LocalOwnerControl, command: TrustChange<InstanceAddress & { companyId?: never }, DevicePairParams, DeviceUnpairParams>): Promise<OwnerChangeReceipt>;
 }
 
@@ -37,9 +37,8 @@ export interface PeerMailboxPort {
   acknowledge(link: AuthenticatedMailLink, ack: PeerMailAcknowledgement): Promise<void>;
 }
 
-// Migration 013 projects these rows. Use peerCommandKey(mail) as the row ID
-// and as the qualified receiver-side receipt reference. Wire commandId stays
-// unchanged. Outgoing content is committed in the existing outbox transaction.
+// Use peerOutboxKey(mail) for each destination in the source outbox transaction.
+// The receiving company's inbox row and receipt use peerCommandKey(mail).
 export interface PeerMailRows {
   'devices.peerOutbox': PeerMailRecord;
   'devices.peerInbox': PeerMailRecord & { targetCommitSequence: number };

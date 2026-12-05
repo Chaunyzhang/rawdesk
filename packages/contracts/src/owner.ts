@@ -20,8 +20,9 @@ export function isChallengeControl(
   target: CompanyAddress | InstanceAddress, challenge: OwnerChallenge | DeviceOwnerChallenge,
 ): boolean {
   if (control?.principal !== 'owner') return false;
-  const companyTarget = 'companyId' in target;
+  const companyTarget = 'companyId' in target && target.companyId !== undefined;
   const companyChallenge = 'company' in challenge;
+  if (companyChallenge && 'kind' in challenge && challenge.kind === 'device') return false;
   if (companyTarget !== companyChallenge || (companyTarget && companyChallenge && target.companyId !== challenge.company.companyId)) return false;
   const issuer = companyChallenge ? challenge.company : challenge.device;
   return control.controlId === challenge.controlId &&

@@ -56,9 +56,19 @@ export interface AuthenticatedMailLink {
   connectionGeneration: number;
 }
 
-export function peerCommandKey(mail: Pick<PeerMailRecord, 'source' | 'sourceGeneration' | 'commandId'>): string {
-  const { source, sourceGeneration, commandId } = mail;
-  return JSON.stringify([source.deviceId, source.instanceId, source.companyId, sourceGeneration, commandId]);
+type CommandOrigin = Pick<PeerMailRecord, 'source' | 'sourceGeneration' | 'commandId'>;
+
+function originParts({ source, sourceGeneration, commandId }: CommandOrigin) {
+  return [source.deviceId, source.instanceId, source.companyId, sourceGeneration, commandId];
+}
+
+export function peerCommandKey(mail: CommandOrigin): string {
+  return JSON.stringify(originParts(mail));
+}
+
+export function peerOutboxKey(mail: CommandOrigin & Pick<PeerMailRecord, 'target'>): string {
+  const { target } = mail;
+  return JSON.stringify([...originParts(mail), target.deviceId, target.instanceId, target.companyId]);
 }
 
 export function peerParamsDigest(content: PeerMailContent<'wire'>): string {
@@ -68,9 +78,7 @@ export function peerParamsDigest(content: PeerMailContent<'wire'>): string {
 const validMail = getValidator('#/definitions/PeerMailEnvelope');
 
 export function checkInboundPeerMail(link: AuthenticatedMailLink, input: unknown): ErrorCode | undefined {
-  if (typeof input === 'object' && input !== null && 'protocolMajor' in input && input.protocolMajor !== 1) {
-    return 'PROTOCOL_UNSUPPORTED';
-  }
+  if (unsupportedProtocol(input)) return 'PROTOCOL_UNSUPPORTED';
   if (!validMail(input)) return 'INVALID_ARGUMENT';
   const { connectionGeneration, mail, content } = input as PeerMailEnvelope<'wire'>;
   if (!sameCompany(mail.source, link.source) || !sameCompany(mail.target, link.target) ||
@@ -82,9 +90,14 @@ export function checkInboundPeerMail(link: AuthenticatedMailLink, input: unknown
 
 const validAck = getValidator('#/definitions/PeerMailAcknowledgement');
 
+function unsupportedProtocol(input: unknown) {
+  return typeof input === 'object' && input !== null && 'protocolMajor' in input && input.protocolMajor !== 1;
+}
+
 // For an ack the authenticated peer is the target of the original mail. Check
 // the original persisted occurrence, including its digest, before advancing it.
 export function checkPeerAcknowledgement(link: AuthenticatedMailLink, original: PeerMailRecord, input: unknown): ErrorCode | undefined {
+  if (unsupportedProtocol(input)) return 'PROTOCOL_UNSUPPORTED';
   if (!validAck(input)) return 'INVALID_ARGUMENT';
   const { mail, connectionGeneration, gaps, confirmedThrough } = input as PeerMailAcknowledgement;
   if (!sameCompany(mail.source, link.source) || !sameCompany(mail.target, link.target) ||
@@ -93,6 +106,13 @@ export function checkPeerAcknowledgement(link: AuthenticatedMailLink, original: 
       peerCommandKey(mail) !== peerCommandKey(original) || mail.sourceSequence !== original.sourceSequence ||
       mail.paramsDigest !== original.paramsDigest || mail.sourceCommitSequence !== original.sourceCommitSequence ||
       (original.targetCommitSequence !== undefined && original.targetCommitSequence !== mail.targetCommitSequence)) return 'WRITE_CONFLICT';
-  if (gaps.some(gap => gap.first <= confirmedThrough || gap.first > gap.last ||
-      (gap.first <= mail.sourceSequence && mail.sourceSequence <= gap.last))) return 'INVALID_ARGUMENT';
+  if (mail.sourceSequence > confirmedThrough && !gaps.length) return 'INVALID_ARGUMENT';
+  const [firstGap] = gaps;
+  if (firstGap && firstGap.first !== confirmedThrough + 1) return 'INVALID_ARGUMENT';
+  let previousEnd: number | undefined;
+  for (const gap of gaps) {
+    if (gap.first > gap.last || (previousEnd !== undefined && gap.first <= previousEnd + 1) ||
+        (gap.first <= mail.sourceSequence && mail.sourceSequence <= gap.last)) return 'INVALID_ARGUMENT';
+    previousEnd = gap.last;
+  }
 }

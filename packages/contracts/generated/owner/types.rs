@@ -124,8 +124,14 @@ pub struct GrantSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VersionedGrant {
     pub grant: ScopeGrant,
+
+    /// Observed browser identity runtime availability on the execution device. Omit when
+    /// unreported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_availability: Option<RuntimeAvailability>,
 
     /// Committed privacy.grant row version for this exact business, device, instance and
     /// credential reference. Each committed grant change increments it by one.
@@ -158,6 +164,16 @@ pub enum ResourceKind {
     BrowserIdentity,
 
     Credential,
+}
+
+/// Observed browser identity runtime availability on the execution device. Omit when
+/// unreported.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeAvailability {
+    pub available: bool,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -280,22 +280,37 @@
       "properties": {
         "asset": {"$ref": "#/definitions/ScopedArtifactRef"},
         "offset": {"$ref": "#/definitions/ReadArtifactParams/properties/offset"},
-        "length": {"$ref": "#/definitions/ReadArtifactParams/properties/length"}
+        "length": {"$ref": "#/definitions/ReadArtifactParams/properties/length"},
+        "mode": {"type": "string", "enum": ["stream", "path"], "description": "Defaults to stream. A path request uses the authenticated vendor session on the running machine."}
       },
       "required": ["asset"]
     },
     "PeerArtifactChunk": {
-      "description": "Verified range actually read under the current grant. nextOffset is the first unread byte.",
+      "description": "byteLength is the total size of the immutable asset. digest is the SHA-256 of the actual bytes in [offset, nextOffset). asset.version.digest covers the entire asset.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "asset": {"$ref": "#/definitions/ScopedArtifactRef"},
         "offset": {"$ref": "#/definitions/ReadArtifactParams/properties/offset"},
         "bytesBase64": {"type": "string"},
+        "byteLength": {"$ref": "#/definitions/ReadArtifactParams/properties/offset"},
+        "readOnlyCopy": {"$ref": "#/definitions/ReadOnlyArtifactCopy"},
+        "pathUnavailableReason": {"type": "string", "minLength": 1},
         "digest": {"$ref": "#/definitions/ArtifactVersionRef/properties/digest"},
         "nextOffset": {"$ref": "#/definitions/ReadArtifactParams/properties/offset"},
         "complete": {"type": "boolean"}
       },
-      "required": ["asset", "offset", "bytesBase64", "digest", "nextOffset", "complete"]
+      "required": ["asset", "byteLength", "offset", "bytesBase64", "digest", "nextOffset", "complete"],
+      "not": {"required": ["readOnlyCopy", "pathUnavailableReason"]}
+    },
+    "ReadOnlyArtifactCopy": {
+      "description": "Read-only path on the running machine for the authenticated session. leaseId identifies its cleanup on expiry or revocation.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "expiresAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "leaseId": {"type": "string", "minLength": 1}
+      },
+      "required": ["path", "expiresAtMs", "leaseId"]
     },
     "MailboxRef": {
       "description": "A message in a particular role mailbox. The stable role stays the addressee after its occupant or session changes.",

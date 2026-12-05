@@ -710,3 +710,27 @@ export type DeviceQueryTarget = import("../base/types.js").CompanyAddress | impo
 export type PairParams = CompanyPairParams | DevicePairParams;
 
 export type UnpairParams = CompanyUnpairParams | DeviceUnpairParams;
+
+export type SendMailParams = import("../collaboration/types.js").PeerSendParams | import("../collaboration/types.js").GroupPostParams | import("../collaboration/types.js").BlindReplyParams | import("../collaboration/types.js").RevealParams | import("../base/types.js").SendMessageParams;
+
+export type SendMailResult = PeerMailRecord | import("../collaboration/types.js").BlindReplyReceipt | import("../collaboration/types.js").RevealReceipt | import("../base/types.js").SentMessage;
+
+export type MailDeliveryLookup = import("../intervention/types.js").PeerDeliveryLookup | import("../intervention/types.js").DeliveryLookup;
+
+export type DispatchAssignmentParams = import("../work/types.js").PeerDispatchParams | import("../work/types.js").DispatchParams;
+
+export type DeliverAssignmentParams = import("../work/types.js").PeerDeliverParams | import("../collaboration/types.js").VersionedDeliveryParams | import("../work/types.js").DeliverParams;
+
+export type DeliverAssignmentResult = PeerMailRecord | import("../work/types.js").Delivery;
+
+export type AssignmentReadTarget = import("../base/types.js").RoleAddress | import("../base/types.js").CompanyAddress;
+
+export type ReadAssignmentParams = PeerAssignmentLookup | import("../work/types.js").AssignmentKey;
+
+export type RegisterAssetParams = import("../work/types.js").RegisterReceivedArtifactParams | import("../work/types.js").RegisterArtifactParams;
+
+export type RegisterAssetResult = import("../work/types.js").ScopedArtifactRef | import("../work/types.js").ArtifactVersion;
+
+export type ReadAssetParams = import("../work/types.js").ReadPeerArtifactParams | import("../work/types.js").ReadArtifactParams;
+
+export type ReadAssetResult = import("../work/types.js").PeerArtifactChunk | import("../work/types.js").ArtifactChunk;

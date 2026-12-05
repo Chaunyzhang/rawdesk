@@ -161,7 +161,7 @@
       "required": ["manifest", "proof"],
       "not": {"properties": {"manifest": {"anyOf": [
         {"properties": {"platform": {"enum": ["win32", "linux"]}}},
-        {"required": ["artifactDigestFormat"], "properties": {"artifactDigestFormat": {"const": "portable-v2"}}}
+        {"required": ["artifactDigestFormat"]}
       ]}}}
     },
     "SignedPlatformBuild": {

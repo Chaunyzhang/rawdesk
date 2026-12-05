@@ -30,6 +30,12 @@ export interface ServiceInstallInput extends NativeLauncherInput {
   serviceTemplatePath: string;
 }
 
+export interface VersionPointerInput {
+  target: BuildTarget;
+  instanceRoot: string;
+  versionDirectory: string;
+}
+
 export interface FirstInstallInput {
   target: BuildTarget;
   instance: InstanceConfiguration;
@@ -45,6 +51,8 @@ export interface FirstInstallInput {
 
 export interface NativeInstallPort {
   components(target: BuildTarget): Promise<NativeInstallComponents>;
+  // Atomically select the verified, published version in this instance.
+  selectVersion(input: VersionPointerInput): Promise<void>;
   registerService(input: ServiceInstallInput): Promise<void>;
   startService(input: ServiceInstallInput): Promise<void>;
 }

@@ -29,3 +29,26 @@ fn stage3_pair_and_install_wire_keeps_signed_fields() {
         assert_eq!(to_value(decoded).unwrap(), candidate);
     }
 }
+
+#[test]
+fn stage3_overlapping_operation_variants_preserve_wire_fields() {
+    use crate::devices::{AssignmentReadTarget, DeliverAssignmentParams, MailDeliveryLookup};
+    let company = json!({"deviceId": "A", "instanceId": "a", "companyId": "studio"});
+    let role = json!({"deviceId": "A", "instanceId": "a", "companyId": "studio", "roleId": "editor"});
+    for target in [company.clone(), role] {
+        let decoded: AssignmentReadTarget = from_value(target.clone()).unwrap();
+        assert_eq!(to_value(decoded).unwrap(), target);
+    }
+    for lookup in [json!({"commandId": "cmd"}), json!({"conversationId": "chat"}),
+        json!({"commandId": "cmd", "source": company, "sourceGeneration": 3})] {
+        let decoded: MailDeliveryLookup = from_value(lookup.clone()).unwrap();
+        assert_eq!(to_value(decoded).unwrap(), lookup);
+    }
+    let legacy = json!({"assignmentId": "a", "messageId": "m", "body": "done", "artifacts": []});
+    let mut versioned = legacy.clone();
+    versioned["stateVersion"] = json!(2);
+    for delivery in [legacy, versioned] {
+        let decoded: DeliverAssignmentParams = from_value(delivery.clone()).unwrap();
+        assert_eq!(to_value(decoded).unwrap(), delivery);
+    }
+}

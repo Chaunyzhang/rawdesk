@@ -46,39 +46,39 @@
         "required": ["expectedVersion"], "x-kind": "command", "x-owner": "privacy", "x-callers": ["trustedOwner"], "x-result": {"$ref": "owner.json#/definitions/OwnerChangeReceipt"}
       },
       {
-        "description": "Accept a cross-company letter on the sending company.",
-        "properties": {"method": {"const": "conversation.send"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"}, "params": {"$ref": "collaboration.json#/definitions/PeerSendParams"}},
-        "x-kind": "command", "x-owner": "conversations", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/PeerMailRecord"}
+        "description": "Send a local or cross-company letter, post to a group, file a blind reply or reveal it.",
+        "properties": {"method": {"const": "conversation.send"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"}, "params": {"$ref": "#/definitions/SendMailParams"}},
+        "x-kind": "command", "x-owner": "conversations", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/SendMailResult"}
       },
       {
-        "description": "Look up delivery evidence by the complete source of the original command.",
-        "properties": {"method": {"const": "conversation.deliveryStatus"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "intervention.json#/definitions/PeerDeliveryLookup"}},
+        "description": "Read delivery evidence by local lookup or by qualified peer command.",
+        "properties": {"method": {"const": "conversation.deliveryStatus"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/MailDeliveryLookup"}},
         "x-kind": "query", "x-owner": "conversations", "x-callers": ["owner", "role"], "x-result": {"$ref": "intervention.json#/definitions/DeliveryStatus"}
       },
       {
-        "description": "File a local assignment addressed to the offered role on its holding company.",
-        "properties": {"method": {"const": "assignments.dispatch"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "work.json#/definitions/PeerDispatchParams"}},
+        "description": "Dispatch an assignment locally or to an offered role on a peer company.",
+        "properties": {"method": {"const": "assignments.dispatch"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/DispatchAssignmentParams"}},
         "x-kind": "command", "x-owner": "assignments", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/AssignmentView"}
       },
       {
-        "description": "File a delivery on the assignee company against the original remote mailbox and assignment.",
-        "properties": {"method": {"const": "assignments.deliver"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "work.json#/definitions/PeerDeliverParams"}},
-        "x-kind": "command", "x-owner": "assignments", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/PeerMailRecord"}
+        "description": "File a delivery against the original local or peer assignment.",
+        "properties": {"method": {"const": "assignments.deliver"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/DeliverAssignmentParams"}},
+        "x-kind": "command", "x-owner": "assignments", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/DeliverAssignmentResult"}
       },
       {
-        "description": "Read the remote original by its qualified assignment reference.",
-        "properties": {"method": {"const": "assignments.read"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/PeerAssignmentLookup"}},
+        "description": "Read an assignment by local ID or qualified original reference.",
+        "properties": {"method": {"const": "assignments.read"}, "target": {"$ref": "#/definitions/AssignmentReadTarget"}, "params": {"$ref": "#/definitions/ReadAssignmentParams"}},
         "x-kind": "query", "x-owner": "assignments", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/AssignmentView"}
       },
       {
-        "description": "Register the receiving holder's verified immutable version.",
-        "properties": {"method": {"const": "artifacts.register"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "work.json#/definitions/RegisterReceivedArtifactParams"}},
-        "x-kind": "command", "x-owner": "artifact-store", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/ScopedArtifactRef"}
+        "description": "Register a local artifact or a verified version on its receiving holder.",
+        "properties": {"method": {"const": "artifacts.register"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/RegisterAssetParams"}},
+        "x-kind": "command", "x-owner": "artifact-store", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/RegisterAssetResult"}
       },
       {
-        "description": "Read the authorized byte range of a scoped version on its holder.",
-        "properties": {"method": {"const": "artifacts.read"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"}, "params": {"$ref": "work.json#/definitions/ReadPeerArtifactParams"}},
-        "x-kind": "query", "x-owner": "artifact-store", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/PeerArtifactChunk"}
+        "description": "Read a local artifact or an authorized range of a scoped peer version.",
+        "properties": {"method": {"const": "artifacts.read"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"}, "params": {"$ref": "#/definitions/ReadAssetParams"}},
+        "x-kind": "query", "x-owner": "artifact-store", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/ReadAssetResult"}
       }
     ]}
   ],
@@ -87,6 +87,60 @@
     "Digest": {"$ref": "work.json#/definitions/ArtifactVersionRef/properties/digest"},
     "Sequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
     "PositiveSequence": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "SendMailParams": {"oneOf": [
+      {"$ref": "collaboration.json#/definitions/PeerSendParams"},
+      {"$ref": "collaboration.json#/definitions/GroupPostParams"},
+      {"$ref": "collaboration.json#/definitions/BlindReplyParams"},
+      {"$ref": "collaboration.json#/definitions/RevealParams"},
+      {"$ref": "base.json#/definitions/SendMessageParams"}
+    ]},
+    "SendMailResult": {"oneOf": [
+      {"$ref": "#/definitions/PeerMailRecord"},
+      {"$ref": "collaboration.json#/definitions/BlindReplyReceipt"},
+      {"$ref": "collaboration.json#/definitions/RevealReceipt"},
+      {"$ref": "base.json#/definitions/SentMessage"}
+    ]},
+    "MailDeliveryLookup": {"oneOf": [
+      {"$ref": "intervention.json#/definitions/PeerDeliveryLookup"},
+      {"$ref": "intervention.json#/definitions/DeliveryLookup"}
+    ]},
+    "DispatchAssignmentParams": {"oneOf": [
+      {"$ref": "work.json#/definitions/PeerDispatchParams"},
+      {"$ref": "work.json#/definitions/DispatchParams"}
+    ]},
+    "DeliverAssignmentParams": {"oneOf": [
+      {"$ref": "work.json#/definitions/PeerDeliverParams"},
+      {"$ref": "collaboration.json#/definitions/VersionedDeliveryParams"},
+      {"$ref": "work.json#/definitions/DeliverParams"}
+    ]},
+    "DeliverAssignmentResult": {"oneOf": [
+      {"$ref": "#/definitions/PeerMailRecord"},
+      {"$ref": "work.json#/definitions/Delivery"}
+    ]},
+    "AssignmentReadTarget": {"oneOf": [
+      {"$ref": "base.json#/definitions/RoleAddress"},
+      {"$ref": "base.json#/definitions/CompanyAddress"}
+    ]},
+    "ReadAssignmentParams": {"oneOf": [
+      {"$ref": "#/definitions/PeerAssignmentLookup"},
+      {"$ref": "work.json#/definitions/AssignmentKey"}
+    ]},
+    "RegisterAssetParams": {"oneOf": [
+      {"$ref": "work.json#/definitions/RegisterReceivedArtifactParams"},
+      {"$ref": "work.json#/definitions/RegisterArtifactParams"}
+    ]},
+    "RegisterAssetResult": {"oneOf": [
+      {"$ref": "work.json#/definitions/ScopedArtifactRef"},
+      {"$ref": "work.json#/definitions/ArtifactVersion"}
+    ]},
+    "ReadAssetParams": {"oneOf": [
+      {"$ref": "work.json#/definitions/ReadPeerArtifactParams"},
+      {"$ref": "work.json#/definitions/ReadArtifactParams"}
+    ]},
+    "ReadAssetResult": {"oneOf": [
+      {"$ref": "work.json#/definitions/PeerArtifactChunk"},
+      {"$ref": "work.json#/definitions/ArtifactChunk"}
+    ]},
     "DeviceQueryTarget": {"oneOf": [{"$ref": "base.json#/definitions/CompanyAddress"}, {"$ref": "base.json#/definitions/InstanceAddress"}]},
     "PeerIdentity": {
       "description": "Fingerprint of the authenticated pairing public key (SHA-256 hex). A company holds its named company. An executor serves the explicitly granted company addresses.",

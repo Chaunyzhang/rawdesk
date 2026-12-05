@@ -179,19 +179,44 @@ export type ChunkRef = {
 export type ReadPeerArtifactParams = {
     asset:   ScopedArtifactRef;
     length?: number;
+    /**
+     * Defaults to stream. A path request uses the authenticated vendor session on the running
+     * machine.
+     */
+    mode?:   Mode;
     offset?: number;
 }
 
 /**
- * Verified range actually read under the current grant. nextOffset is the first unread byte.
+ * Defaults to stream. A path request uses the authenticated vendor session on the running
+ * machine.
+ */
+export type Mode = "stream" | "path";
+
+/**
+ * byteLength is the total size of the immutable asset. digest is the SHA-256 of the actual
+ * bytes in [offset, nextOffset). asset.version.digest covers the entire asset.
  */
 export type PeerArtifactChunk = {
-    asset:       ScopedArtifactRef;
-    bytesBase64: string;
-    complete:    boolean;
-    digest:      string;
-    nextOffset:  number;
-    offset:      number;
+    asset:                  ScopedArtifactRef;
+    byteLength:             number;
+    bytesBase64:            string;
+    complete:               boolean;
+    digest:                 string;
+    nextOffset:             number;
+    offset:                 number;
+    pathUnavailableReason?: string;
+    readOnlyCopy?:          ReadOnlyArtifactCopy;
+}
+
+/**
+ * Read-only path on the running machine for the authenticated session. leaseId identifies
+ * its cleanup on expiry or revocation.
+ */
+export type ReadOnlyArtifactCopy = {
+    expiresAtMs: number;
+    leaseId:     string;
+    path:        string;
 }
 
 export type WorkerListParams = {

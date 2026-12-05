@@ -210,12 +210,20 @@
       "additionalProperties": false,
       "properties": {
         "grant": {"$ref": "#/definitions/ScopeGrant"},
+        "runtimeAvailability": {
+          "description": "Observed browser identity runtime availability on the execution device. Omit when unreported.",
+          "type": "object", "additionalProperties": false,
+          "properties": {"available": {"type": "boolean"}, "reason": {"type": "string", "minLength": 1}},
+          "required": ["available"]
+        },
         "version": {
           "description": "Committed privacy.grant row version for this exact business, device, instance and credential reference. Each committed grant change increments it by one.",
           "type": "integer", "minimum": 1, "maximum": 9007199254740991
         }
       },
-      "required": ["grant", "version"]
+      "required": ["grant", "version"],
+      "if": {"required": ["runtimeAvailability"]},
+      "then": {"properties": {"grant": {"required": ["resourceKind"], "properties": {"resourceKind": {"const": "browserIdentity"}}}}}
     },
     "GrantSnapshot": {
       "description": "Grants for one business, ordered by execution device, instance and credential reference. Include revoked grants with their current version. A target absent from the complete snapshot has granted=false and version zero.",
@@ -254,6 +262,9 @@
       "if": {"properties": {"grant": {"required": ["resourceKind"], "properties": {"resourceKind": {"const": "browserIdentity"}}}}},
       "then": {"properties": {"proof": {"properties": {"challenge": {"properties": {"request": {"properties": {
         "operation": {"const": "privacy.setGrant"}, "targetId": {"pattern": "^privacy[.]browserIdentityGrant:"}
+      }}}}}}}},
+      "else": {"properties": {"proof": {"properties": {"challenge": {"properties": {"request": {"properties": {
+        "operation": {"const": "privacy.setGrant"}, "targetId": {"pattern": "^privacy[.]grant:"}
       }}}}}}}}
     },
     "OwnerChangeReceipt": {

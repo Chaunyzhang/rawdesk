@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
-import { peerCommandKey, type PeerMailRecord } from '@rawdesk/contracts/devices';
+import { peerOutboxKey, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import { scopeGrantKeys } from '@rawdesk/contracts/owner';
 
 const migrations = new URL('../../../../sqlite-store/migrations/', import.meta.url);
@@ -38,7 +38,7 @@ it('upgrades an occupied v12 company and confirms only continuous receipts in ea
 
     const record = (seq: number): PeerMailRecord => ({ source, target, sourceSequence: seq, sourceGeneration: 4,
       commandId: 'cmd-' + seq, paramsDigest: 'c'.repeat(64), sourceCommitSequence: 10 + seq });
-    const status = (m: PeerMailRecord) => put.run('devices.peerOutbox', peerCommandKey(m), JSON.stringify(m), m.sourceCommitSequence);
+    const status = (m: PeerMailRecord) => put.run('devices.peerOutbox', peerOutboxKey(m), JSON.stringify(m), m.sourceCommitSequence);
     status({ ...record(1), targetCommitSequence: 7 });
     status({ ...record(3), targetCommitSequence: 8 });
     status(record(2)); // Queued locally, no receiver evidence yet.
@@ -49,10 +49,14 @@ it('upgrades an occupied v12 company and confirms only continuous receipts in ea
       .toEqual({ source_commit_sequence: 12, target_commit_sequence: null });
     expect(() => status({ ...record(3), commandId: 'colliding-sequence' })).toThrow(/UNIQUE/);
     db.prepare("UPDATE current_rows SET version=2, value_json=json_set(value_json,'$.targetCommitSequence',9),commit_sequence=14 WHERE domain=? AND id=?")
-      .run('devices.peerOutbox', peerCommandKey(record(2)));
+      .run('devices.peerOutbox', peerOutboxKey(record(2)));
     expect(progress.all()).toEqual([{ last_observed: 3, confirmed_through: 3 }]);
     expect(db.prepare('SELECT first_missing FROM peer_mail_gaps').all()).toEqual([]);
     status({ ...record(1), source: { ...source, instanceId: 'other' } });
     expect(progress.all()).toHaveLength(2);
+    status({ ...record(1), target: { ...target, companyId: 'second-company' } });
+    expect(progress.all()).toHaveLength(3);
+    expect(db.prepare('SELECT confirmed_through FROM peer_mail_watermarks WHERE last_observed=1').all())
+      .toEqual([{ confirmed_through: 0 }, { confirmed_through: 0 }]);
   } finally { db.close(); }
 });

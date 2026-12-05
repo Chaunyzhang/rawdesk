@@ -34,6 +34,10 @@ it('signs the original company bytes and the disjoint instance-only challenge', 
   expect(verify('sha256', deviceBytes, publicKey, signature)).toBe(true);
   expect(verify('sha256', ownerChallengeBytes(companyChallenge), publicKey, signature)).toBe(false);
   expect(isChallengeControl(control, instance, deviceChallenge)).toBe(true);
+  const instanceOnly = { ...instance, companyId: undefined };
+  expect(isChallengeControl(control, instanceOnly, deviceChallenge)).toBe(true);
+  expect(isChallengeControl(control, instanceOnly, companyChallenge)).toBe(false);
+  expect(isChallengeControl(control, company, { ...deviceChallenge, company })).toBe(false);
   expect(isChallengeControl(control, company, companyChallenge)).toBe(true);
   expect(isChallengeControl(control, company, deviceChallenge)).toBe(false);
   expect(isChallengeControl({ ...control, principal: 'role' }, instance, deviceChallenge)).toBe(false);
@@ -73,6 +77,19 @@ it('resolves old credentials under the installed row and gives the same browser 
   expect(owner()(proofs(grant))).toBe(true);
   expect(devices()(proofs(browser))).toBe(true);
   expect(devices()(proofs(browser, legacy.targetId))).toBe(false);
+  for (const credential of [grant, { ...grant, resourceKind: 'credential' } as const]) {
+    expect(devices()(proofs(credential))).toBe(true);
+    expect(devices()(proofs(credential, separate.targetId))).toBe(false);
+    const otherOperation = proofs(credential);
+    otherOperation.params.proof.challenge.request.operation = 'devices.pair';
+    expect(devices()(otherOperation)).toBe(false);
+  }
+  const versioned = owner('#/definitions/VersionedGrant');
+  const runtimeAvailability = { available: false, reason: '本构建尚无浏览实例运行时' };
+  expect(versioned({ grant, version: 1 })).toBe(true);
+  expect(versioned({ grant: browser, version: 1, runtimeAvailability })).toBe(true);
+  expect(versioned({ grant: browser, version: 1, runtimeAvailability: { reason: '未观测' } })).toBe(false);
+  expect(versioned({ grant, version: 1, runtimeAvailability })).toBe(false);
   expect(owner()(proofs(browser))).toBe(false);
 });
 

@@ -1097,3 +1097,93 @@ pub enum UnpairParams {
     CompanyUnpairParams(CompanyUnpairParams),
     DeviceUnpairParams(DeviceUnpairParams),
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SendMailParams {
+    PeerSendParams(super::collaboration::PeerSendParams),
+    GroupPostParams(super::collaboration::GroupPostParams),
+    BlindReplyParams(super::collaboration::BlindReplyParams),
+    RevealParams(super::collaboration::RevealParams),
+    SendMessageParams(super::base::SendMessageParams),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SendMailResult {
+    PeerMailRecord(PeerMailRecord),
+    BlindReplyReceipt(super::collaboration::BlindReplyReceipt),
+    RevealReceipt(super::collaboration::RevealReceipt),
+    SentMessage(super::base::SentMessage),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MailDeliveryLookup {
+    PeerDeliveryLookup(super::intervention::PeerDeliveryLookup),
+    DeliveryLookup(super::intervention::DeliveryLookup),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DispatchAssignmentParams {
+    PeerDispatchParams(super::work::PeerDispatchParams),
+    DispatchParams(super::work::DispatchParams),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DeliverAssignmentParams {
+    PeerDeliverParams(super::work::PeerDeliverParams),
+    VersionedDeliveryParams(super::collaboration::VersionedDeliveryParams),
+    DeliverParams(super::work::DeliverParams),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DeliverAssignmentResult {
+    PeerMailRecord(PeerMailRecord),
+    Delivery(super::work::Delivery),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AssignmentReadTarget {
+    RoleAddress(super::base::RoleAddress),
+    CompanyAddress(super::base::CompanyAddress),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ReadAssignmentParams {
+    PeerAssignmentLookup(PeerAssignmentLookup),
+    AssignmentKey(super::work::AssignmentKey),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RegisterAssetParams {
+    RegisterReceivedArtifactParams(super::work::RegisterReceivedArtifactParams),
+    RegisterArtifactParams(super::work::RegisterArtifactParams),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RegisterAssetResult {
+    ScopedArtifactRef(super::work::ScopedArtifactRef),
+    ArtifactVersion(super::work::ArtifactVersion),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ReadAssetParams {
+    ReadPeerArtifactParams(super::work::ReadPeerArtifactParams),
+    ReadArtifactParams(super::work::ReadArtifactParams),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ReadAssetResult {
+    PeerArtifactChunk(super::work::PeerArtifactChunk),
+    ArtifactChunk(super::work::ArtifactChunk),
+}

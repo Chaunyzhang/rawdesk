@@ -252,15 +252,33 @@ pub struct ReadPeerArtifactParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub length: Option<i64>,
 
+    /// Defaults to stream. A path request uses the authenticated vendor session on the running
+    /// machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<i64>,
 }
 
-/// Verified range actually read under the current grant. nextOffset is the first unread byte.
+/// Defaults to stream. A path request uses the authenticated vendor session on the running
+/// machine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Path,
+
+    Stream,
+}
+
+/// byteLength is the total size of the immutable asset. digest is the SHA-256 of the actual
+/// bytes in [offset, nextOffset). asset.version.digest covers the entire asset.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerArtifactChunk {
     pub asset: ScopedArtifactRef,
+
+    pub byte_length: i64,
 
     pub bytes_base64: String,
 
@@ -271,6 +289,24 @@ pub struct PeerArtifactChunk {
     pub next_offset: i64,
 
     pub offset: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path_unavailable_reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_only_copy: Option<ReadOnlyArtifactCopy>,
+}
+
+/// Read-only path on the running machine for the authenticated session. leaseId identifies
+/// its cleanup on expiry or revocation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadOnlyArtifactCopy {
+    pub expires_at_ms: i64,
+
+    pub lease_id: String,
+
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

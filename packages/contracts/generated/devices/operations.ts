@@ -113,7 +113,7 @@ export const operations = {
     "mcp": null
   },
   "conversation.send": {
-    "description": "Accept a cross-company letter on the sending company.",
+    "description": "Send a local or cross-company letter, post to a group, file a blind reply or reveal it.",
     "kind": "command",
     "owner": "conversations",
     "callers": [
@@ -121,8 +121,8 @@ export const operations = {
       "role"
     ],
     "target": "base.json#/definitions/CompanyAddress",
-    "params": "collaboration.json#/definitions/PeerSendParams",
-    "result": "#/definitions/PeerMailRecord",
+    "params": "#/definitions/SendMailParams",
+    "result": "#/definitions/SendMailResult",
     "error": "base.json#/definitions/CommandError",
     "cli": [
       "conversation",
@@ -131,7 +131,7 @@ export const operations = {
     "mcp": "conversation_send"
   },
   "conversation.deliveryStatus": {
-    "description": "Look up delivery evidence by the complete source of the original command.",
+    "description": "Read delivery evidence by local lookup or by qualified peer command.",
     "kind": "query",
     "owner": "conversations",
     "callers": [
@@ -139,7 +139,7 @@ export const operations = {
       "role"
     ],
     "target": "base.json#/definitions/RoleAddress",
-    "params": "intervention.json#/definitions/PeerDeliveryLookup",
+    "params": "#/definitions/MailDeliveryLookup",
     "result": "intervention.json#/definitions/DeliveryStatus",
     "error": "base.json#/definitions/CommandError",
     "cli": [
@@ -149,7 +149,7 @@ export const operations = {
     "mcp": "conversation_delivery_status"
   },
   "assignments.dispatch": {
-    "description": "File a local assignment addressed to the offered role on its holding company.",
+    "description": "Dispatch an assignment locally or to an offered role on a peer company.",
     "kind": "command",
     "owner": "assignments",
     "callers": [
@@ -157,7 +157,7 @@ export const operations = {
       "role"
     ],
     "target": "base.json#/definitions/RoleAddress",
-    "params": "work.json#/definitions/PeerDispatchParams",
+    "params": "#/definitions/DispatchAssignmentParams",
     "result": "work.json#/definitions/AssignmentView",
     "error": "base.json#/definitions/CommandError",
     "cli": [
@@ -167,7 +167,7 @@ export const operations = {
     "mcp": "assignments_dispatch"
   },
   "assignments.deliver": {
-    "description": "File a delivery on the assignee company against the original remote mailbox and assignment.",
+    "description": "File a delivery against the original local or peer assignment.",
     "kind": "command",
     "owner": "assignments",
     "callers": [
@@ -175,8 +175,8 @@ export const operations = {
       "role"
     ],
     "target": "base.json#/definitions/RoleAddress",
-    "params": "work.json#/definitions/PeerDeliverParams",
-    "result": "#/definitions/PeerMailRecord",
+    "params": "#/definitions/DeliverAssignmentParams",
+    "result": "#/definitions/DeliverAssignmentResult",
     "error": "base.json#/definitions/CommandError",
     "cli": [
       "assignments",
@@ -185,15 +185,15 @@ export const operations = {
     "mcp": "assignments_deliver"
   },
   "assignments.read": {
-    "description": "Read the remote original by its qualified assignment reference.",
+    "description": "Read an assignment by local ID or qualified original reference.",
     "kind": "query",
     "owner": "assignments",
     "callers": [
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/RoleAddress",
-    "params": "#/definitions/PeerAssignmentLookup",
+    "target": "#/definitions/AssignmentReadTarget",
+    "params": "#/definitions/ReadAssignmentParams",
     "result": "work.json#/definitions/AssignmentView",
     "error": "base.json#/definitions/CommandError",
     "cli": [
@@ -203,7 +203,7 @@ export const operations = {
     "mcp": "assignments_read"
   },
   "artifacts.register": {
-    "description": "Register the receiving holder's verified immutable version.",
+    "description": "Register a local artifact or a verified version on its receiving holder.",
     "kind": "command",
     "owner": "artifact-store",
     "callers": [
@@ -211,8 +211,8 @@ export const operations = {
       "role"
     ],
     "target": "base.json#/definitions/RoleAddress",
-    "params": "work.json#/definitions/RegisterReceivedArtifactParams",
-    "result": "work.json#/definitions/ScopedArtifactRef",
+    "params": "#/definitions/RegisterAssetParams",
+    "result": "#/definitions/RegisterAssetResult",
     "error": "base.json#/definitions/CommandError",
     "cli": [
       "artifacts",
@@ -221,7 +221,7 @@ export const operations = {
     "mcp": "artifacts_register"
   },
   "artifacts.read": {
-    "description": "Read the authorized byte range of a scoped version on its holder.",
+    "description": "Read a local artifact or an authorized range of a scoped peer version.",
     "kind": "query",
     "owner": "artifact-store",
     "callers": [
@@ -229,8 +229,8 @@ export const operations = {
       "role"
     ],
     "target": "base.json#/definitions/CompanyAddress",
-    "params": "work.json#/definitions/ReadPeerArtifactParams",
-    "result": "work.json#/definitions/PeerArtifactChunk",
+    "params": "#/definitions/ReadAssetParams",
+    "result": "#/definitions/ReadAssetResult",
     "error": "base.json#/definitions/CommandError",
     "cli": [
       "artifacts",
@@ -278,37 +278,37 @@ export interface OperationTypes {
   };
   "conversation.send": {
     target: import("../base/types.js").CompanyAddress;
-    params: import("../collaboration/types.js").PeerSendParams;
-    result: import("./types.js").PeerMailRecord;
+    params: import("./types.js").SendMailParams;
+    result: import("./types.js").SendMailResult;
   };
   "conversation.deliveryStatus": {
     target: import("../base/types.js").RoleAddress;
-    params: import("../intervention/types.js").PeerDeliveryLookup;
+    params: import("./types.js").MailDeliveryLookup;
     result: import("../intervention/types.js").DeliveryStatus;
   };
   "assignments.dispatch": {
     target: import("../base/types.js").RoleAddress;
-    params: import("../work/types.js").PeerDispatchParams;
+    params: import("./types.js").DispatchAssignmentParams;
     result: import("../work/types.js").AssignmentView;
   };
   "assignments.deliver": {
     target: import("../base/types.js").RoleAddress;
-    params: import("../work/types.js").PeerDeliverParams;
-    result: import("./types.js").PeerMailRecord;
+    params: import("./types.js").DeliverAssignmentParams;
+    result: import("./types.js").DeliverAssignmentResult;
   };
   "assignments.read": {
-    target: import("../base/types.js").RoleAddress;
-    params: import("./types.js").PeerAssignmentLookup;
+    target: import("./types.js").AssignmentReadTarget;
+    params: import("./types.js").ReadAssignmentParams;
     result: import("../work/types.js").AssignmentView;
   };
   "artifacts.register": {
     target: import("../base/types.js").RoleAddress;
-    params: import("../work/types.js").RegisterReceivedArtifactParams;
-    result: import("../work/types.js").ScopedArtifactRef;
+    params: import("./types.js").RegisterAssetParams;
+    result: import("./types.js").RegisterAssetResult;
   };
   "artifacts.read": {
     target: import("../base/types.js").CompanyAddress;
-    params: import("../work/types.js").ReadPeerArtifactParams;
-    result: import("../work/types.js").PeerArtifactChunk;
+    params: import("./types.js").ReadAssetParams;
+    result: import("./types.js").ReadAssetResult;
   };
 }
