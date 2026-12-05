@@ -31,7 +31,7 @@ export interface ClaudeBootstrap {
   boundary?: { checkpoint: string; target: import('@rawdesk/contracts/driver').VendorRoundRef; sessionId: string; generation: number };
   positions?: import('@rawdesk/contracts/driver').StreamPosition[];
   resume?: { vendorSessionId: string; generation: number };
-  recovery?: { generation: number; header: FrameHeader; inventory: import('./sessions.js').TreeRecovery['inventory']; environment: Record<string, string> };
+  recovery?: { config?: import('./session.js').HolderConfig; launch?: ClaudeOpeningContext['launch']; generation: number; header: FrameHeader; inventory: import('./sessions.js').TreeRecovery['inventory']; environment: Record<string, string> };
   method: 'open' | 'prepareResume' | 'adoptLive'; open: HarnessOpen; challenge: TreeChallenge; registration: EngineEndpointRegistration;
   config: {
     accountRef: string; accountConfigVersion: string; executable: string; configDir: string; model: string;
@@ -105,15 +105,15 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     return reports.length === 0 && !extraReports?.length;
   }
   async function retireIfDrained(owner: EngineConnection) {
-    if (initial.recovery || attached !== owner || retiring || connection !== owner || checkpoint.snapshot().active || !drained()) return;
+    if (attached !== owner || retiring || connection !== owner || checkpoint.snapshot().active || !drained()) return;
     retiring = true;
     await call('retire');
-    await vendorEOF.promise;
+    await (initial.recovery ? session.finished : vendorEOF.promise);
     await pipe?.detach();
     const peer = createConnection(join(initial.sockets, 'seal.sock'));
     try {
       let reply = '';
-      peer.end(JSON.stringify({ tree: initial.open.tree, header: { ...initial.challenge.header, requestId: randomUUID() },
+      peer.end(JSON.stringify({ tree: initial.open.tree, header: { ...initial.challenge.header, ...(initial.recovery && { connectionGeneration: initial.recovery.generation }), requestId: randomUUID() },
         retire: true }) + '\n');
       for await (const chunk of peer) reply += chunk.toString();
       if (reply !== 'ok') throw new Error('Proxy did not confirm retirement');
@@ -194,7 +194,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     pipe: { hasUnreadOutput: () => !!pipe?.hasUnreadOutput(), async detach() { await pipe?.detach(); } },
     proxy, modelUsageDifferences, registration: async () => boot.registration,
     opening(launch) {
-      if (!boot.config.authMode || (!initial.boundary && !v2Peers.has(connection))) return;
+      if (!boot.config.authMode || (!initial.recovery?.launch && !initial.boundary && !v2Peers.has(connection))) return;
       const previous = openings.get(boot);
       if (previous) return previous;
       const { executable, configDir, model, authMode } = boot.config;
@@ -257,9 +257,11 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     async attach(identity) {
       pipe = await openAttachedPipe(initial.sockets, open.tree, header);
       launchEnvironment = initial.recovery!.environment;
-      await session.reattach(identity, { ...boot.config, cwd: boot.cwd, tree: open.tree,
+      const config = initial.recovery!.config ?? { ...boot.config, cwd: boot.cwd, tree: open.tree,
         ...(initial.resume && { resumeSession: true }), workspaceIdentity: boot.workspaceIdentity, environment: initial.recovery!.environment,
-        driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion }, pipe);
+        driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion };
+      try { await session.reattach(identity, config, pipe, initial.recovery!.launch); }
+      catch (error) { await pipe.detach(); throw error; }
     },
   });
   function detach(supervisorClosed = false) {
@@ -311,7 +313,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       void endpoint.releaseAtSafePoint().then(async state => {
         released = true;
         await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
-        send({ method: 'safePointReleased', id: message.id, result: { generation: state.host!.generation, session: endpoint.address } });
+        send({ method: 'safePointReleased', id: message.id, result: { generation: state.host!.generation, session: endpoint.address, ...session.recoveryConfiguration() } });
       }).catch(error => { transferring = false; send({ method: 'safePointReleased', id: message.id, error: String(error) }); });
       return;
     }
@@ -366,6 +368,12 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
         error => send({ id: message.id, method: 'controlled', error: String(error) }));
       return;
     }
+    if (message.method === 'resumeReports' && initial.recovery) {
+      void endpoint.handshake(connection, { ...boot.challenge, kind: 'driver.handshake' }, true).then(
+        () => send({ method: 'reportsResumed', id: message.id, result: true }),
+        error => send({ method: 'reportsResumed', id: message.id, error: String(error) }));
+      return;
+    }
     if (message.method === 'reattach') {
       const { registration, challenge } = message as unknown as {
         registration: EngineEndpointRegistration; challenge: Parameters<typeof session.engine.handshake>[1] };
@@ -409,11 +417,17 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     }
     void accept().catch(() => socket.destroy());
   });
-  listener.listen(join(initial.sockets, 'sdk.sock'));
-  await once(listener, 'listening');
-  listener.unref();
-  handlePacket = receive;
-  for (const packet of waiting.splice(0)) receive(packet);
+  try {
+    listener.listen(join(initial.sockets, 'sdk.sock'));
+    await once(listener, 'listening');
+    listener.unref();
+    handlePacket = receive;
+    for (const packet of waiting.splice(0)) receive(packet);
+  } catch (error) {
+    listener.close();
+    try { await pipe?.detach(); } finally { await endpoint.close(); }
+    throw error;
+  }
   function close(code: number) {
     released = true;
     detach(true);
@@ -461,7 +475,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   let prepared: { session: import('@rawdesk/contracts/driver').HostSession; runtime: import('@rawdesk/contracts/driver').RuntimeIdentity;
     vendorSessionId: string; generation: number; sourceRef: string; positions: NonNullable<ClaudeBootstrap['positions']> } | undefined;
   if (initial.method === 'adoptLive') {
-    if (!initial.recovery) throw Error('Missing original tree evidence');
+    if (!initial.recovery) { close(1); throw Error('Missing original tree evidence'); }
     send({ method: 'adopted', id: initial.id, result: endpoint.address });
   } else if (initial.method === 'prepareResume') {
     try {
@@ -471,6 +485,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       if (!isDeepStrictEqual(source.sealedCut, { target: boundary.target, positions })) throw Error('Original Claude cut differs');
       const state = checkpoint.snapshot();
       const native = await session.prepareNative(initial.open);
+      publishing = false;
       if (!native || native.sessionId !== state.vendorSessionId || !native.cliVersion)
         throw Error('Claude did not identify the initialized native session and version');
       const opening = openings.get(boot);

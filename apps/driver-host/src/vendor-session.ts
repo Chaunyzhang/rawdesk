@@ -25,6 +25,7 @@ import { vendorAdapter, NativeResumeRefused } from './vendor-adapter.js';
 export interface VendorBoot {
   legacySettings?: { settingsVersion: string; systemPrompt: string };
   boundary?: { legacySettings?: { settingsVersion: string; systemPrompt: string }; checkpoint: string; target: import('@rawdesk/contracts/driver').VendorRoundRef; sessionId: string; generation: number };
+  meterSource?: { tree: TreeChallenge['tree']; checkpoint: string };
   resume?: { vendorSessionId: string; generation: number };
   open: Pick<HarnessOpen, 'tree' | 'header' | 'permit'>; challenge: TreeChallenge; registration: EngineEndpointRegistration; checkpoint: string; cwd: string;
   workspaceIdentity: ResolvedWorkspace; sockets: string;
@@ -47,6 +48,16 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   if (driver !== 'codex' && driver !== 'agy') throw Error('Unregistered vendor protocol');
   const installed = installedDriver(driver);
   const binding = initial.open.permit.binding;
+  if (driver === 'codex' && initial.resume && initial.meterSource && !store.snapshot().codexMeter) {
+    const source = JSON.parse(await readFile(initial.meterSource.checkpoint, 'utf8')) as import('./checkpoint.js').SessionCheckpoint;
+    const thread = initial.resume.vendorSessionId;
+    const meter = source.codexMeter;
+    if (isDeepStrictEqual(source.tree, initial.meterSource.tree) && isDeepStrictEqual(source.seat?.role, binding.round.role) &&
+        (!source.admission || source.admission.permit.binding.accountRef === binding.accountRef) &&
+        source.vendorSessionId === thread && source.vendorConnectionGeneration + 1 === initial.resume.generation && meter?.threadId === thread) {
+      await store.update(next => { next.codexMeter = meter; });
+    }
+  }
   const address: HostSession = { tree, driverLaunchId: hosts.driverLaunchId, vendorInstanceId: randomUUID() };
   let input: Socket | undefined, output: Socket | undefined;
   let closed = false, lostReported = false;

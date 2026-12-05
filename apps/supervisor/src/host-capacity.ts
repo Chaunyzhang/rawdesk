@@ -47,17 +47,30 @@ export function holderCapacity(instanceRoot: string, versionRoot: string) {
     }
     return total;
   }
+  const declarations = new Map<string, Promise<{ actualHostBuild?: string; actualDriverVersion?: string; sdkVersion?: string; environment?: NodeJS.ProcessEnv }>>();
+  const cliVersions = new Map<string, Promise<string>>();
+  function cached<T>(cache: Map<string, Promise<T>>, key: string, load: () => Promise<T>) {
+    const prior = cache.get(key);
+    if (prior) return prior;
+    const pending = load().catch(error => { cache.delete(key); throw error; });
+    cache.set(key, pending);
+    return pending;
+  }
   return {
     async hostSessions(driverId: string, compatibilityVersion: string, request: HostRequest) {
       const file = join(versionRoot, 'sdk-capacity.json');
       if (!request.sessionConfiguration || !request.executable || !existsSync(file)) return;
       try {
-        const installed = await exec(process.execPath, [join(versionRoot, 'bin/driver-host.js'), '--session-version', driverId],
-          { env: {}, timeout: 5000 });
-        const driver = JSON.parse(installed.stdout);
+        const driver = await cached(declarations, driverId, async () => {
+          const installed = await exec(process.execPath, [join(versionRoot, 'bin/driver-host.js'), '--session-version', driverId],
+            { env: {}, timeout: 5000 });
+          return JSON.parse(installed.stdout);
+        });
         if (!driver.actualHostBuild || !driver.actualDriverVersion || !driver.sdkVersion) return;
-        const cli = await exec(request.executable, ['--version'], { env: driver.environment ?? {}, timeout: 5000 });
-        const cliVersion = cli.stdout.trim().split(/\s+/).find(part => /^\d+[.]/.test(part)) ?? cli.stdout.trim();
+        const cliVersion = await cached(cliVersions, await executableKey(request), async () => {
+          const cli = await exec(request.executable!, ['--version'], { env: { PATH: process.env.PATH, ...driver.environment }, timeout: 5000 });
+          return cli.stdout.trim().split(/\s+/).find(part => /^\d+[.]/.test(part)) ?? cli.stdout.trim();
+        });
         const build = { source: 'realSdk' as const, driverId, compatibilityVersion, sdkVersion: driver.sdkVersion,
           cliVersion, authMode: request.account.registration.authMode, hostBuild: driver.actualHostBuild,
           sessionConfiguration: request.sessionConfiguration };

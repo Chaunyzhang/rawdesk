@@ -103,15 +103,37 @@ it('reserves one slot per launch, shares only compatible hosts and queues only n
       controller: a.execution, bootId: a.bootId, controlSocket }, process.execPath)).toEqual({ created: false, entry: legacy.entry });
   }));
 
+it('counts incoming moves against the measured limit until confirmed or cancelled', () =>
+  fixture(async (_root, local) => {
+    const pool = new HostPool(local, { hostSessions: () => 2,
+      measure: async () => ({ available: { bytes: 100, processes: 100, fileDescriptors: 100 } }) });
+    const request = (id: string) => ({ tree: tree(id), account: account(local, 'claude', 'original'), compatibilityVersion: '1' });
+    const a = request('a'), b = request('b');
+    const old = (await pool.reserve(a)).hostLaunchId!;
+    expect((await pool.reserve(b)).hostLaunchId).toBe(old);
+    pool.draining.add(old);
+    const moving = await pool.reserveMove(a, old);
+    expect((await pool.reserve(request('outside'))).hostLaunchId).toBe(moving);
+    const second = await pool.reserveMove(b, old);
+    expect(second).not.toBe(moving);
+    await expect(pool.moveSession(b.tree, old, moving)).rejects.toThrow('changed');
+    await pool.moveSession(a.tree, old, moving);
+    await pool.moveSession(b.tree, old, second, true);
+    expect((await pool.read('b'))?.movingTo).toBeUndefined();
+    expect((await pool.read('a'))?.hostLaunchId).toBe(moving);
+  }));
+
 it('uses only matching installed SDK capacity evidence in the existing allocator', () =>
   fixture(async (root, local) => {
     // Synthetic reader evidence, isolated from published release measurements.
     const build = { source: 'realSdk', driverId: 'claude', compatibilityVersion: '1', sdkVersion: '2.0',
       cliVersion: '3.0', authMode: 'subscription', hostBuild: 'fixture', sessionConfiguration: 'model-a' };
     await mkdir(join(root, 'bin'));
-    await writeFile(join(root, 'bin/driver-host.js'), 'console.log(JSON.stringify({actualHostBuild:"fixture",actualDriverVersion:"1",sdkVersion:"2.0"}))');
+    const countProbe = (name: string) => 'require("node:fs").appendFileSync(' + JSON.stringify(join(root, name)) + ',"1");';
+    await writeFile(join(root, 'bin/driver-host.js'), countProbe('host-probes') + 'console.log(JSON.stringify({actualHostBuild:"fixture",actualDriverVersion:"1",sdkVersion:"2.0"}))');
     const executable = join(root, 'bin/cli');
-    await writeFile(executable, '#!/bin/sh\necho "fixture 3.0"\n', { mode: 0o700 });
+    const cli = (version: string) => '#!/usr/bin/env node\n' + countProbe('cli-probes') + 'console.log(' + JSON.stringify(version) + ')\n';
+    await writeFile(executable, cli('fixture 3.0'), { mode: 0o700 });
     const stats = { samples: 1, timeouts: 0, unconfirmed: 0, expired: 0 };
     const groups = [2, 10, 50, 100].map(sessions => ({ sessions, issues: sessions > 2 ? ['over RSS target'] : [],
       peakRssBytes: 123456, load: Array(sessions).fill({}), continuity: Array(sessions).fill({}),
@@ -132,6 +154,11 @@ it('uses only matching installed SDK capacity evidence in the existing allocator
     const other = await reserve('other', 'model-b');
     expect(other.capacityCohort).toBeUndefined();
     expect(other.hostLaunchId).not.toBe(three.hostLaunchId);
+    expect(await readFile(join(root, 'cli-probes'), 'utf8')).toBe('1');
+    await writeFile(executable, cli('fixture 4.10'));
+    expect((await reserve('changed-program')).capacityCohort).toBeUndefined();
+    expect(await readFile(join(root, 'cli-probes'), 'utf8')).toBe('11');
+    expect(await readFile(join(root, 'host-probes'), 'utf8')).toBe('1');
   }));
 
 it('recovers an initializing holder across supervisor processes and only unlocks after verified cache readiness', () =>

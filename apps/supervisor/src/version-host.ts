@@ -21,10 +21,15 @@ type Version = Running['version'];
 type Checkpoint = Parameters<typeof checkpointBoundary>[0] & {
   admission?: { opened?: Omit<RoundOpenedV2, 'header'> }; resumableSession?: string;
 };
+function currentOpening(checkpoint?: Checkpoint) {
+  const opened = checkpoint?.admission?.opened;
+  if (opened?.kind !== 'driver.roundOpenedV2') return;
+  return checkpoint?.host ? { ...opened, session: { ...opened.session, driverLaunchId: checkpoint.host.driverLaunchId } } : opened;
+}
 export type Origin = { open: Pick<OpenRound, 'tree' | 'header' | 'workspace' | 'permit'>; config: VendorConfig & { settingsVersion?: string; systemPrompt?: string }; version: Version; injectedNames?: string[]; legacySettings?: { settingsVersion: string; systemPrompt: string }; credentialNames: Record<string, string> };
 const run = promisify(execFile);
 const pinProgram: Ports['version'] = async (path, env) => {
-  const { stdout } = await run(path, ['--version'], { env, timeout: 5000 });
+  const { stdout } = await run(path, ['--version'], { env: { PATH: process.env.PATH, ...env }, timeout: 5000 });
   return stdout.trim().split(/\s+/).find(part => /^\d+[.]/.test(part)) ?? stdout.trim();
 };
 
@@ -96,7 +101,7 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
       const id = host.tree.launchId, saved = await origin(id);
       if (!saved) continue;
       const checkpoint = await readRecord<Checkpoint>(path(id, 'driver.json'));
-      const opened = checkpoint?.admission?.opened;
+      const opened = currentOpening(checkpoint);
       if (opened?.kind !== 'driver.roundOpenedV2' || !equal(opened.session.tree, host.tree) ||
           checkpoint?.resumableSession !== opened.target.vendorSessionId || !equal(opened.target.round, host.open.permit.binding.round)) continue;
       const candidate = await selected(directory, saved.config).catch(() => undefined);
@@ -130,7 +135,7 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
     const inspect: Ports['inspect'] = async session => {
       const checkpoint = await readRecord<Checkpoint>(path(id, 'driver.json'));
       if (!checkpoint || !equal(session, original.session)) throw Error('Missing original checkpoint');
-      const opened = checkpoint.admission?.opened;
+      const opened = currentOpening(checkpoint);
       if (opened?.kind !== 'driver.roundOpenedV2' || !equal(opened.session, session)) throw Error('Missing original runtime');
       const [proof, processes] = await Promise.all([identity(), readProcessSnapshot(directory)]);
       if (!proof.agent || !sameProcess(proof.agent, original.agent)) throw Error('Original process identity changed');
@@ -195,7 +200,7 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
     const host = hosts.get(session.tree.launchId);
     if (!host?.verified || host.closing || !equal(host.tree, session.tree) || host.seat.role.companyId !== company.companyId) return;
     directory = host.versionRoot ?? directory;
-    const opened = (await readRecord<Checkpoint>(path(session.tree.launchId, 'driver.json')))?.admission?.opened;
+    const opened = currentOpening(await readRecord<Checkpoint>(path(session.tree.launchId, 'driver.json')));
     if (!opened || !equal(opened.session, session) || !equal(opened.runtime, runtime)) return;
     const manifest = await readRecord<{ manifest: { build: BuildRef } }>(join(directory, 'build-manifest.json'));
     const build = manifest?.manifest.build;

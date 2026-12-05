@@ -127,6 +127,9 @@ export function hostDispatch(deps: {
       !isDeepStrictEqual(open.header.sender, local) || !isDeepStrictEqual(open.header.receiver, local) ||
       !isDeepStrictEqual(open.tree, challenge.tree) || !isDeepStrictEqual(open.permit.binding.execution, local))
       throw localFailure('ACCESS_DENIED');
+    const source = initial.replacesPrepared ?? initial.resume?.sourceTree;
+    if (source && !/^[0-9a-f-]{36}$/.test(source.launchId)) throw localFailure('INVALID_ARGUMENT');
+    const meterSource = initial.resume && source && { tree: source, checkpoint: join(instanceRoot, 'trees', source.launchId, 'driver.json') };
     let legacySettings: { settingsVersion: string; systemPrompt: string } | undefined;
     let replacementProgram: string | undefined;
     if (initial.replacesPrepared) {
@@ -158,6 +161,7 @@ export function hostDispatch(deps: {
     let reserving = true;
     const cancelled = () => stopping() || socket.destroyed || hosts.get(launchId)?.closing === true;
     try {
+      await previous?.vendor?.beforeOpen();
       workspace = await resolveWorkspace(instanceRoot, local, open.workspace);
       if (!previous) mkdirSync(dir, { mode: 0o700 });
       wrapperPath = previous?.environment.PATH ?? await installManagedTools(join(instanceRoot, 'trees', launchId, 'bin'),
@@ -192,6 +196,6 @@ export function hostDispatch(deps: {
       if (replacementProgram || path) current.pinnedProgram = { requested, path: replacementProgram ?? path! };
     }
     triggers.register(current, previous);
-    return serveHost(current, previous, current.versionRoot ?? versionRoot, { lines, workspace, config, enginePid, challenge, wrapperPath, ...(legacySettings && { legacySettings }), ...(initial.resume && { resume: initial.resume }) });
+    return serveHost(current, previous, current.versionRoot ?? versionRoot, { lines, workspace, config, enginePid, challenge, wrapperPath, ...(meterSource && { meterSource }), ...(legacySettings && { legacySettings }), ...(initial.resume && { resume: initial.resume }) });
   };
 }

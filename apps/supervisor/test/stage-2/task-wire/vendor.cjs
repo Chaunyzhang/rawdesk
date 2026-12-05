@@ -99,6 +99,12 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (codex) {
     const turn = { id: randomUUID(), status: 'inProgress', items: [] };
     response({ turn });
+    if (existsSync(join(process.env.CODEX_HOME, 'meter-recycle')) ||
+        body.self.roleId === 'leader' && existsSync(join(process.cwd(), 'meter-wait'))) {
+      const outputTokens = body.inputs.some(input => input.body === 'same-binding' || input.messageId === 'first') ? 3 : 7;
+      send({ method: 'thread/tokenUsage/updated', params: { threadId: thread, turnId: turn.id,
+        tokenUsage: { total: { totalTokens: 5 + outputTokens, inputTokens: 5, cachedInputTokens: 2, outputTokens } } } });
+    }
     if (body.inputs.some(input => input.body === 'sample-new-quota')) {
       require('node:fs').renameSync(join(process.env.CODEX_HOME, 'fixture-next-status'), join(process.env.CODEX_HOME, 'fixture-status'));
       send({ method: 'account/rateLimits/updated', params: { rateLimits: {} } });

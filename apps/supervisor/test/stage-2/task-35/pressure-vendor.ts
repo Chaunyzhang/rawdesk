@@ -4,7 +4,7 @@
 // workspaces. Stdin stays readable while the producer waits for pipe capacity.
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { access, appendFile, writeFile } from 'node:fs/promises';
+import { access, appendFile, writeFile, unlink } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -31,6 +31,7 @@ if (import.meta.main) {
   process.on('SIGINT', () => {});
   let hook: string | undefined;
   let producing: Promise<void> | undefined;
+  const recycleRounds = await access('recycle-rounds').then(() => true, () => false);
   const cancel = new AbortController();
   try {
     for await (const line of createInterface({ input: process.stdin })) {
@@ -46,6 +47,25 @@ if (import.meta.main) {
       } else if (message.type === 'control_response' && message.response.request_id === 'pressure-card') {
         await appendFile('pressure-decisions', JSON.stringify({ pid: process.pid, response: message.response }) + '\n');
       } else if (message.type === 'user') {
+        if (!producing || recycleRounds) await writeFile('vendor-inputs', message.uuid);
+        if (recycleRounds) {
+          const prompt = message.uuid;
+          const openingInputs = producing ? [] : JSON.parse(message.message.content).inputs;
+          const timer = setInterval(async () => {
+            if (!await unlink('finish-' + prompt).then(() => true, () => false)) return;
+            clearInterval(timer);
+            if (openingInputs.some((input: { body?: string }) => input.body === 'pressure-hold')) {
+              const frame = (record: object) => process.stdout.write(JSON.stringify({ uuid: randomUUID(), session_id: message.session_id, ...record }) + '\n');
+              frame({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } });
+              const child = { type: 'system', task_id: 'migrated-child', task_type: 'local_agent', subagent_type: 'fixture', tool_use_id: 'migrated-call' };
+              frame({ ...child, subtype: 'task_started', description: 'child' });
+              frame({ ...child, subtype: 'task_notification', status: 'completed', summary: 'done' });
+            }
+            process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', uuid: randomUUID(), user_message_uuid: prompt,
+              result: 'completed', session_id: message.session_id, usage: {}, modelUsage: {}, permission_denials: [], is_error: false }) + '\n');
+          }, 50);
+          timer.unref();
+        }
         if (producing) {
           process.stdout.write(JSON.stringify({ ...message, isReplay: true }) + '\n');
           continue;
@@ -53,7 +73,6 @@ if (import.meta.main) {
         process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', uuid: randomUUID(),
           session_id: message.session_id, model: 'pressure-fixture', tools: [], mcp_servers: [] }) + '\n');
         process.stdout.write(JSON.stringify({ ...message, isReplay: true }) + '\n');
-        await writeFile('vendor-inputs', message.uuid);
         const body = JSON.parse(message.message.content);
         if (hook && body.inputs.some((item: { body?: string }) => item.body === 'pressure-card')) {
           process.stdout.write(JSON.stringify({ type: 'control_request', request_id: 'pressure-card', request: { subtype: 'hook_callback',

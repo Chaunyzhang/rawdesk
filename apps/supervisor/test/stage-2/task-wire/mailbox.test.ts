@@ -409,6 +409,7 @@ it.each(['claude-upgrade','pricing','versions','versions-refused','versions-cred
         await privateCall('run', {});
         await grant(true, 0);
       }
+      if (changedCredentials) writeFileSync(join(cfg, 'meter-recycle'), '');
       writeFileSync(join(cfg, 'version-test'), '');
       await authorise('approvals.setRules', 'approvals.rules:' + company.companyId,
         { rules: [{ ruleId: 'publish', operation: 'item/commandExecution/requestApproval', parameters: { command: 'publish' } }] }, 0);
@@ -481,6 +482,12 @@ it.each(['claude-upgrade','pricing','versions','versions-refused','versions-cred
       }, { timeout: 10000 });
       writeFileSync(join(root, 'finish-loop'), '');
       await vi.waitFor(() => expect(db!.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.terminalSourceId' IS NULL").get()?.n).toBe(0), { timeout: 8000 });
+      if (changedCredentials) {
+        const readings = db.prepare("SELECT value_json FROM current_rows WHERE domain='budget.usage'").all()
+          .map(row => JSON.parse(String(row.value_json)).reading);
+        expect(readings.map(r => r.tokens.output).sort()).toEqual([3, 4]);
+        expect(new Set(readings.map(r => r.consumptionId)).size).toBe(2);
+      }
       expect(db.prepare("SELECT value_json->>'$.restored.version.build.buildId' AS build FROM current_rows WHERE domain='occupancy.sessionHandoff'").all())
         .toContainEqual({ build: scenario === 'versions-refused' ? 'v1' : 'v2' });
       return;

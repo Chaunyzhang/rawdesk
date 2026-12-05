@@ -11,7 +11,7 @@ import { parameterDigest, withdrawRequest, type AppliedConfig } from '@rawdesk/d
 import { denyPreToolUse, type PreToolRound, type PreToolUseHooks } from '@rawdesk/driver-claude/pre-tool';
 import { attachClaude, listedPermissions, type AttachedPipe } from '@rawdesk/driver-claude/reattach';
 import { claudeDriverVersion, type PermissionCall, type PermissionDecision, type SessionConfig } from '@rawdesk/driver-claude/sdk';
-import { CheckpointFile, enqueue, reconcileResultUsage, type ModelUsageDifferences, type SessionCheckpoint } from './checkpoint.js';
+import { CheckpointFile, enqueueHarnessReport, enqueue, reconcileResultUsage, type ModelUsageDifferences, type SessionCheckpoint } from './checkpoint.js';
 import { recordClaudeReports } from './child-observations.js';
 import { checkHeader } from './engine-link.js';
 
@@ -131,6 +131,7 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
   config: AppliedConfig & Pick<SessionConfig, 'executable' | 'model' | 'systemPrompt'>,
   pipe: AttachedPipe, ports: {
     hooks: PreToolUseHooks;
+    opening?(): AppliedConfig['opening'];
     decide(target: VendorRoundRef, call: PermissionCall): Promise<PermissionDecision>;
     modelUsageDifferences: ModelUsageDifferences;
     flush(): void;
@@ -205,9 +206,12 @@ export function reattachSession(store: CheckpointFile, verified: TreeIdentityRep
         for (const line of lines) {
           const msg = JSON.parse(line);
           const round = state.active;
-          const reports = translateClaudeControlLine(round, config, line, frame.sequence, Date.now(),
+          const opening = ports.opening?.();
+          const applied = opening ? { ...config, opening,
+            accountState: (fact: Omit<import('@rawdesk/contracts/driver').AccountReport, 'header'>) => enqueueHarnessReport(state, fact) } : config;
+          const reports = translateClaudeControlLine(round, applied, line, frame.sequence, Date.now(),
             round ? reading => reconcileResultUsage(state, round.live.consumptionId, reading, ports.modelUsageDifferences) : undefined, state);
-          recordClaudeReports(state, reports, line, frame.sequence);
+          recordClaudeReports(state, reports, line, frame.sequence, opening?.session);
           if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
           if (msg.type === 'control_response') {
             const listed = listedPermissions(msg, initializeId);

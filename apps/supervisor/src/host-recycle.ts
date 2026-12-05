@@ -22,8 +22,7 @@ export function transferLiveTree(current: Host, original: OriginalDispatch, port
     const { tree, header, open } = current;
     const round = open.permit.binding.round;
     const entry = await readLaunch(ports.root, tree.launchId);
-    const writer = ports.writer();
-    if (!entry?.agent || !writer || !ports.owns() || !current.verified || !next.pid) throw Error('Original owner unavailable');
+    if (!entry?.agent || !ports.writer() || !ports.owns() || !current.verified || !next.pid) throw Error('Original owner unavailable');
     const inventory = recordedIdentity(entry);
     const prove = async (request: TreeChallenge) => {
       if (!ports.owns() || !equal(request.tree, tree) || !equal(request.header, { ...header, requestId: request.header.requestId }))
@@ -34,7 +33,7 @@ export function transferLiveTree(current: Host, original: OriginalDispatch, port
       return verified;
     };
     await prove({ kind: 'tree.challenge', tree, header: { ...header, requestId: randomUUID() }, challenge: randomUUID() });
-    const cut = await hostRequest<{ generation: number; session: { tree: Host['tree'] } }>(current.child, 'releaseAtSafePoint', 'safePointReleased', {});
+    const cut = await hostRequest<{ generation: number; config: object; launch?: object; session: { tree: Host['tree'] } }>(current.child, 'releaseAtSafePoint', 'safePointReleased', {});
     try {
       if (!equal(cut.session.tree, tree)) throw Error('Safe point belongs to another tree');
       const proof = await prove({ kind: 'tree.challenge', tree, header: { ...header, requestId: randomUUID() }, challenge: randomUUID() });
@@ -50,8 +49,16 @@ export function transferLiveTree(current: Host, original: OriginalDispatch, port
         await hostRequest(next, 'adoptLive', 'adopted', { open, challenge: original.challenge, registration: current.registration,
           config: original.config, ...original.workspace, wrapperPath: original.wrapperPath, ...(original.resume && { resume: original.resume }),
           sockets: join(ports.sockets, tree.launchId), checkpoint: join(ports.root, 'trees', tree.launchId, 'driver.json'),
-          credentialNames: current.credentialNames, recovery: { header, generation, inventory, environment: current.environment } });
+          credentialNames: current.credentialNames, recovery: { header, generation, inventory, config: cut.config, launch: cut.launch, environment: current.environment } });
       } finally { next.off('message', originalChallenge); }
+      const writer = ports.writer();
+      if (!writer) throw Error('Company writer unavailable after recycle');
+      if (!current.handoff && current.socket && !current.socket.destroyed && writer.engineLaunchId === current.registration.engineLaunchId) {
+        await activate();
+        // The round's socket still owns reports, terminal settlement and the next wake.
+        await hostRequest(next, 'resumeReports', 'reportsResumed', {});
+        return;
+      }
       const { request } = await ports.writerCall(writer, 'beginReconnect', { attemptId: round.attemptId }) as { request: TreeChallenge };
       const verified = await prove({ kind: 'tree.challenge', tree, header: { ...header, requestId: request.header.requestId }, challenge: request.challenge });
       if (!equal(request.tree, tree)) throw Error('Writer changed original tree');

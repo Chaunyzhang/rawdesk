@@ -6,14 +6,17 @@ import type { HostPeer } from './host-session.js';
 export class SharedTreePeer extends EventEmitter implements HostPeer {
   private carrier: HostPeer;
   private readonly message = (packet: object) => this.emit('message', packet);
+  private readonly disconnected = () => this.emit('disconnect');
   private readonly closed = () => this.emit('exit');
   constructor(peer: HostPeer) { super(); this.carrier = peer; this.listen(peer); }
   private listen(peer: HostPeer) {
     peer.on('message', this.message);
+    peer.once('disconnect', this.disconnected);
     peer.once('exit', this.closed);
   }
   move(peer: HostPeer) {
     this.carrier.off('message', this.message);
+    this.carrier.off('disconnect', this.disconnected);
     this.carrier.off('exit', this.closed);
     const old = this.carrier;
     this.carrier = peer;

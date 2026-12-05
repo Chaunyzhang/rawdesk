@@ -24,7 +24,7 @@ import { hostTools } from '../../../target/src/host-tools.js';
 import { resolveGitTools } from '@rawdesk/system-integrations/git/resolve';
 import { hostTrees } from '../../../target/src/host-trees.js';
 import { launchMessages, reportMessages } from '../../../target/src/host-messages.js';
-import { readLaunch } from '../../../target/src/inventory.js';
+import { deviceInventoryRoot, inventoryKey, readLaunch } from '../../../target/src/inventory.js';
 import { releaseRegisteredTree } from '../../../target/src/release-tree.js';
 const { claudeDriverVersion } = createRequire(resolve('apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
 const requireEngine = createRequire(resolve('apps/engine/package.json'));
@@ -128,6 +128,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     const names = Array.from({ length: size }, (_, i) => 'pressure-' + i);
     for (const name of names) {
       dir(join(root, 'work', name));
+      if (recycleProbe) writeFileSync(join(root, 'work', name, 'recycle-rounds'), '');
       put(join(presets, 'default/roles', name + '.json'), { ...template, key: name, displayName: name });
       preset.roles.push(name); preset.relations.push({ kind: 'supervises', from: 'leader', to: name });
     }
@@ -137,7 +138,12 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     const services = { instanceRoot: root, versionRoot: root, local, sockets, hosts, stopping: () => false, onError: console.error,
       writers, transfers, writerCall, resolvingSeats, supervisor, tools, retire() {} };
     const { releaseSeatTree, treeControl, holder } = hostTrees({ ...services, markControl: mark });
-    const messages = new Map(Object.entries({ ...launchMessages(services), ...tools.messages, ...reportMessages({ ...services, closeToolReports: services.tools.closeToolReports }) }));
+    const launchHandlers = launchMessages(services);
+    const lateOpened = Promise.withResolvers();
+    const messages = new Map(Object.entries({ ...launchHandlers, async opened(session, message) {
+      if (recycleProbe && session.current.seat.role.roleId === names[0]) await lateOpened.promise;
+      return launchHandlers.opened(session, message);
+    }, ...tools.messages, ...reportMessages({ ...services, closeToolReports: services.tools.closeToolReports }) }));
     const serveHost = hostSessions({ ...services, messages, releaseSeatTree });
     const dispatch = hostDispatch({ ...services, key, releaseSeatTree, serveHost, handlers: new Map(Object.entries({
       ...dispatchControls(services), treeControl, holder, approval: tools.approval,
@@ -214,6 +220,36 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     return { trees, approvalRound: trees[0].identity.activeRound, endpoint, proxyExecutable,
       peer(tree) { const host = bound.get(tree.identity.tree.launchId); return { pid: host.child.pid,
         checkpoint: json(join(root, 'trees', host.tree.launchId, 'driver.json')) }; },
+      roundFailure(roleId) {
+        return db.prepare("SELECT value_json->>'$.body' AS body FROM current_rows WHERE domain='owner-inbox.item' AND value_json->>'$.kind'='execution.invalidReport' AND value_json->>'$.sourceRole.roleId'=?").get(roleId)?.body;
+      },
+      registerWaitingTree() { lateOpened.resolve(); },
+      migratedReports(round, host) {
+        const facts = db.prepare("SELECT value_json->>'$.fact' AS fact FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.target.round.attemptId'=?")
+          .all(round.attemptId).map(row => JSON.parse(row.fact));
+        assert.ok(facts.some(f => f.kind === 'driver.accountState' && f.account.state === 'available' && f.session.driverLaunchId === host));
+        const children = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.subagentReceipt' AND value_json->>'$.target.round.attemptId'=?")
+          .all(round.attemptId).map(row => JSON.parse(row.value_json));
+        assert.equal(children.length, 2);
+        assert.ok(children.every(c => c.subagentId && c.session.driverLaunchId === host));
+      },
+      terminal(round) {
+        const value = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.attempt' AND id=?").get(round.attemptId);
+        return value && JSON.parse(value.value_json).terminalSourceId;
+      },
+      async nextRound(tree) {
+        const { role } = tree.identity.activeRound;
+        await cmd('conversation.send', company, { ...scope, companyId: company.companyId, workspace: { ...workspaceRef, relativePath: role.roleId },
+          recipients: [role], mentions: [role], messageId: randomUUID(), conversationId: role.roleId, body: 'continue original session' });
+      },
+      async release(tree) {
+        const id = tree.identity.tree.launchId, host = hosts.get(id);
+        assert.ok(host?.verified);
+        await releaseSeatTree({ ...host.seat, tree: host.tree });
+        const file = join(deviceInventoryRoot(root, local.instanceId), 'host-pool', inventoryKey([local.deviceId]), inventoryKey([local.instanceId, id]) + '.json');
+        assert.equal(json(file).state, 'released');
+        assert.ok(!hosts.has(id));
+      },
       databaseSettings: settings, workspaceRef, baseline, updateId,
       pauseVersion(role) { return Number(db.prepare("SELECT version FROM current_rows WHERE domain='occupancy.dispatch' AND id=?").get(role.roleId)?.version ?? 0); },
       async verifyDecision() {
@@ -239,7 +275,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
         for (const pid of pids.keys()) process.kill(pid, 'SIGUSR2');
         await until(() => [...pids.keys()].every(pid => existsSync(join(root, 'sampling-' + pid))), 'process samplers');
       },
-      sample: tree => sample(bound.get(tree.identity.tree.launchId)),
+      sample: tree => sample(hosts.get(tree.identity.tree.launchId)),
       async resumeConsumers() { rmSync(join(root, 'hold-archive'), { force: true }); },
       async controlMarks(id) { const value = marks.get(id); assert.ok(value, 'No original control marks for ' + id); return value; },
       async finishLoad() {

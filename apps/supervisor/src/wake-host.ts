@@ -105,7 +105,7 @@ export function wakeHost(instanceRoot: string, local: InstanceAddress, sockets: 
     } else if (checkpoint.resumableSession !== target.vendorSessionId || !equal((await readRecord<{ cut: typeof cut }>(file))?.cut, cut)) {
       return { disposition: 'retained', forgetTree: true };
     }
-    return { disposition: 'released', sourceRef: cut.sourceRef, resume: { vendorSessionId: target.vendorSessionId, generation: target.vendorConnectionGeneration + 1 } };
+    return { disposition: 'released', sourceRef: cut.sourceRef, resume: { sourceTree: tree, vendorSessionId: target.vendorSessionId, generation: target.vendorConnectionGeneration + 1 } };
   }
   return { register, observe, page, releaseWait };
 }

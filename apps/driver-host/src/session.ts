@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { EngineEndpointRegistration } from '@rawdesk/contracts/base';
+import { canonicalJson, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { openRoundDigest, type OpenRound, type SendEvidence } from '@rawdesk/contracts/harness';
@@ -24,6 +24,9 @@ const validMailOpen = getValidator('#/definitions/OpenRound');
 // express their separate amounts. Each open still consumes its reservation.
 function sharedQueryConfig(config: HolderConfig) {
   const launch = { ...config };
+  // A later mail can spell the same JSON address in a different key order.
+  if (config.environment.RAWDESK_ROLE) launch.environment = { ...config.environment,
+    RAWDESK_ROLE: canonicalJson(JSON.parse(config.environment.RAWDESK_ROLE)) };
   if ('apiBudget' in launch) delete launch.apiBudget;
   return launch;
 }
@@ -191,7 +194,7 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
         if (previous?.kind === 'driver.roundOpenedV2' && previous.target.vendorSessionId === live.target.vendorSessionId &&
             previous.target.vendorConnectionGeneration === live.target.vendorConnectionGeneration) {
           const { settings: _previousSettings, ...running } = previous;
-          next.runningOpening = { ...running, openRequestId: frame.header.requestId, target: live.target,
+          next.runningOpening = { ...running, session: { ...running.session, driverLaunchId: next.host?.driverLaunchId ?? running.session.driverLaunchId }, openRequestId: frame.header.requestId, target: live.target,
             sourceRef: previous.sourceRef };
         }
         next.active = { live, openRequestId: frame.header.requestId, promptId,
@@ -314,7 +317,13 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
 
   // The supervisor has challenged the old tree and bound this host's data sockets.
   // Initialize on those descriptors. Reopening a live attempt never resends its prompt.
-  async reattach(verified: TreeIdentityReport, resolved: HolderConfig, pipe: AttachedPipe) {
+  recoveryConfiguration() {
+    if (!this.config) throw Error('Missing original SDK configuration');
+    const launch = this.launchEvidence?.();
+    return { config: this.config, ...(launch && { launch }) };
+  }
+
+  async reattach(verified: TreeIdentityReport, resolved: HolderConfig, pipe: AttachedPipe, launch?: ClaudeLaunchEvidence) {
     if (this.sdk || this.initializing) throw new Error('Session already attached');
     const config = sharedQueryConfig(resolved);
     const state = this.store.snapshot();
@@ -328,9 +337,11 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
     this.permissions.engineDetached();
     this.initializing = true;
     try {
+      if (launch) this.launchEvidence = () => launch;
       const attached = reattachSession(this.store, verified, config, { ...pipe,
         write: frame => this.writeInput(pipe, frame), hasUnreadOutput: () => this.hasPendingIo(pipe),
       }, { hooks: this.permissions.hooks,
+        opening: () => launch && this.ports.opening?.(launch),
         decide: this.ports.decide, modelUsageDifferences: this.ports.modelUsageDifferences, flush: () => this.engine.flush() });
       this.handoff = attached.handoff;
       const signal = attached.handoff.signal;

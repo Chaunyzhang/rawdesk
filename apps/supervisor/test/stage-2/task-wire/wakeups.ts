@@ -104,6 +104,7 @@ export async function proveWakeups(f: {
     kind: 'post', messageId, conversationId: 'replies', body: 'collect', causeKind: 'message', causeId,
     ...(messageId === 'first' && { mentions: [lead] }),
   });
+  writeFileSync(join(root, 'meter-wait'), '');
   await mail('first', 'source-a');
   await until(() => expect(inputs().some(i => i.messageId === 'first')).toBe(true));
   const host = [...f.hosts.values()].find(h => h.seat.role.roleId === 'leader')!;
@@ -139,6 +140,11 @@ export async function proveWakeups(f: {
     expect(next).toHaveLength(1);
     expect(next[0].thread).toBe(prior.thread);
     expect(next[0].pid).not.toBe(prior.pid);
+    const reservation = row('execution.mailIntent', read.occurrences[0]!.round!.attemptId).intentId;
+    const consumption = row('budget.reservation', reservation).permit.consumptionId;
+    const usage = db.prepare("SELECT value_json FROM current_rows WHERE domain='budget.usage' AND value_json->>'$.reading.consumptionId'=?")
+      .all(consumption);
+    expect(usage.map(value => JSON.parse(String(value.value_json)).reading.tokens.output)).toEqual([4]);
     expect(new Set(inputs().filter(i => i.messageId === 'duplicate' || i.messageId === 'second').map(i => i.pid))).toEqual(new Set([next[0].pid]));
   });
 

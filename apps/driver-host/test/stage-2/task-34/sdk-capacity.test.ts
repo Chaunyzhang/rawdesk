@@ -295,6 +295,8 @@ it('reserves writable report output before invoking the load and preserves an ex
     expect(await readFile(path, 'utf8')).toBe('existing report');
 
     const fresh = join(root, 'fresh.json');
+    await expect(writeSdkCapacity(fresh, async () => { throw Error('sample failed'); })).rejects.toThrow('sample failed');
+    await expect(readFile(fresh)).rejects.toMatchObject({ code: 'ENOENT' });
     run.mockImplementationOnce(async () => {
       expect(await readFile(fresh, 'utf8')).toBe('');
       expect(await readHostCapacity(fresh, readerBuild)).toBeUndefined();

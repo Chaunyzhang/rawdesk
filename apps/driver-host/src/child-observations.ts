@@ -155,9 +155,9 @@ export function recordClaudeReports(state: SessionCheckpoint, reports: Parameter
     delete state.runningOpening;
   }
   const opened = state.admission?.opened;
-  session ??= opened?.kind === 'driver.roundOpenedV2' ? opened.session : opening?.session;
   if (!session && state.host && state.seat)
     session = { tree: state.tree, driverLaunchId: state.host.driverLaunchId, vendorInstanceId: state.seat.vendorInstanceId };
+  session ??= opened?.kind === 'driver.roundOpenedV2' ? opened.session : opening?.session;
   const childSource = session && claudeChildUsage(state, session, line, sequence, Date.now());
   enqueue(state, childSource ? reports.filter(r => r.kind !== 'driver.usage' || r.reading.sourceId !== childSource) : reports);
   if (!session) return;

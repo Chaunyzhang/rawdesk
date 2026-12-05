@@ -41,6 +41,7 @@ export type MeasuredHostCapacity = number | { sessions: number; cohort: string }
 
 export type HostAllocation = {
   capacityCohort?: string;
+  movingTo?: string;
   tree: TreeRef;
   execution: InstanceAddress;
   driverId: string;
@@ -122,6 +123,21 @@ export class HostPool {
     return { entries: remaining, supervisor: processes.get(process.pid) };
   }
 
+  private selectHost(entries: HostAllocation[], request: HostRequest, measured: MeasuredHostCapacity, cohort?: string, exclude?: string) {
+    const limit = typeof measured === 'object' ? measured.sessions : measured;
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw Error('Invalid measured host capacity');
+    const counts = new Map<string, number>();
+    for (const entry of entries) {
+      if (!active(entry) || !isDeepStrictEqual(entry.execution, this.local.execution) ||
+          entry.driverId !== request.account.registration.driverId || entry.compatibilityVersion !== request.compatibilityVersion ||
+          entry.hostBuildRoot !== request.hostBuildRoot || entry.capacityCohort !== cohort) continue;
+      for (const id of [entry.hostLaunchId, entry.movingTo]) {
+        if (id && id !== exclude && !this.draining.has(id)) counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+    }
+    return [...counts].find(([, count]) => limit === undefined || count < limit)?.[0] ?? randomUUID();
+  }
+
   async reserve(request: HostRequest, resume = false): Promise<HostAllocation> {
     const { execution, bootId } = this.local;
     const { registration, version: accountVersion, accountRef } = request.account;
@@ -129,13 +145,14 @@ export class HostPool {
     const { tree, compatibilityVersion } = request;
     if (!isDeepStrictEqual(execution, registration.execution)) throw new Error('Account belongs to a different execution instance');
     const identity = { tree, execution, driverId, compatibilityVersion, ...(request.hostBuildRoot && { hostBuildRoot: request.hostBuildRoot }), accountRef, accountVersion, configRef, authMode };
+    const measured = await this.capacity.hostSessions(driverId, compatibilityVersion, request);
     return withInventoryLock(this.directory, async () => {
       const file = this.file(execution, tree.launchId);
       const { entries, supervisor } = await this.reconcile(await this.inventory());
       const previous = await this.read(tree.launchId);
       if (previous) {
         const { state, bootId: _boot, supervisor: _supervisor, idleTree: _idle, openRound: _round,
-          hostLaunchId: _host, capacityCohort: _cohort, ...oldIdentity } = previous;
+          hostLaunchId: _host, movingTo: _move, capacityCohort: _cohort, ...oldIdentity } = previous;
         // An existing pre-build-cohort allocation can reattach only to its own tree.
         if (!oldIdentity.hostBuildRoot && request.hostBuildRoot) delete (identity as Partial<typeof identity>).hostBuildRoot;
         if (!isDeepStrictEqual(identity, oldIdentity)) throw new Error('Existing host allocation differs');
@@ -162,22 +179,10 @@ export class HostPool {
         return queued;
       }
 
-      const measured = await this.capacity.hostSessions(driverId, compatibilityVersion, request);
-      const limit = typeof measured === 'object' ? measured.sessions : measured;
-      if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error('Invalid measured host capacity');
       const cohort = typeof measured === 'object' ? measured.cohort : undefined;
-      const hostCounts = new Map<string, number>();
-      for (const entry of entries) {
-        if (isDeepStrictEqual(entry.execution, execution) && entry.driverId === driverId &&
-            entry.compatibilityVersion === compatibilityVersion && entry.hostBuildRoot === request.hostBuildRoot &&
-            entry.capacityCohort === cohort && !this.draining.has(entry.hostLaunchId!)) {
-          const id = entry.hostLaunchId!;
-          hostCounts.set(id, (hostCounts.get(id) ?? 0) + 1);
-        }
-      }
-      const host = [...hostCounts].find(([, sessions]) => limit === undefined || sessions < limit);
+      const hostLaunchId = this.selectHost(entries, request, measured, cohort);
       if (!supervisor) throw new Error('Cannot establish supervisor process identity');
-      const allocation = { ...identity, bootId, supervisor, state: 'reserved', ...(cohort && { capacityCohort: cohort }), hostLaunchId: host?.[0] ?? randomUUID(),
+      const allocation = { ...identity, bootId, supervisor, state: 'reserved', ...(cohort && { capacityCohort: cohort }), hostLaunchId,
         ...(idleTree && { idleTree }), ...(openRound && { openRound }) } as const;
       await publishRecord(file, allocation);
       return allocation;
@@ -270,13 +275,31 @@ export class HostPool {
     });
   }
 
-  // The safe-round-boundary owner calls this once the tree's release is confirmed.
-  async moveSession(tree: TreeRef, previous: string, replacement: string) {
+  async reserveMove(request: HostRequest, previous: string) {
+    const measured = await this.capacity.hostSessions(request.account.registration.driverId, request.compatibilityVersion, request);
+    return withInventoryLock(this.directory, async () => {
+      const entry = await this.read(request.tree.launchId);
+      if (!entry || !active(entry) || entry.hostLaunchId !== previous || !isDeepStrictEqual(entry.tree, request.tree))
+        throw Error('Host allocation changed before recycle');
+      // A running CLI can outlive an in-place replacement of its executable.
+      // Only pack trees together when the measurement still names this cohort.
+      const cohort = typeof measured === 'object' ? measured.cohort : undefined;
+      const replacement = entry.movingTo ?? (entry.capacityCohort === cohort
+        ? this.selectHost(await this.inventory(), request, measured, cohort, previous) : randomUUID());
+      await publishRecord(this.file(entry.execution, entry.tree.launchId), { ...entry, movingTo: replacement });
+      return replacement;
+    });
+  }
+
+  async moveSession(tree: TreeRef, previous: string, replacement: string, cancel = false) {
     await withInventoryLock(this.directory, async () => {
       const entry = await this.read(tree.launchId);
-      if (!entry || !active(entry) || entry.hostLaunchId !== previous || !isDeepStrictEqual(entry.tree, tree))
+      if (!entry || !active(entry) || entry.hostLaunchId !== previous || entry.movingTo !== replacement || !isDeepStrictEqual(entry.tree, tree)) {
+        if (cancel) return;
         throw Error('Host allocation changed during recycle');
-      await publishRecord(this.file(this.local.execution, tree.launchId), { ...entry, hostLaunchId: replacement });
+      }
+      const { movingTo: _move, ...rest } = entry;
+      await publishRecord(this.file(entry.execution, tree.launchId), { ...rest, hostLaunchId: cancel ? previous : replacement });
     });
   }
 
@@ -284,7 +307,8 @@ export class HostPool {
     return withInventoryLock(this.directory, async () => {
       const allocation = await this.read(tree.launchId);
       if (!allocation || !isDeepStrictEqual(allocation.tree, tree)) throw new Error('Unknown host allocation');
-      const released = { ...allocation, state: 'released' } as const;
+      const { movingTo: _move, ...rest } = allocation;
+      const released = { ...rest, state: 'released' } as const;
       await publishRecord(this.file(allocation.execution, tree.launchId), released);
       return released;
     });

@@ -11,9 +11,9 @@ import type { ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import { claudeMaxBudgetUsd, claudePromptDigest, type ClaudeApiBudget, type ClaudeLaunchEvidence } from './capabilities.js';
 import type { PreToolUseHooks } from './pre-tool.js';
 
-export const claudeDriverVersion = '0.3.316';
 export const claudeSdkVersion: string = JSON.parse(readFileSync(
   new URL('./package.json', import.meta.resolve('@anthropic-ai/claude-agent-sdk')), 'utf8')).version;
+export const claudeDriverVersion = claudeSdkVersion;
 
 export interface SessionConfig {
   resumeSession?: boolean;

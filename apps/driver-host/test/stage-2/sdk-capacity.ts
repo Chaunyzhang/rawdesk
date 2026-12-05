@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { open as openFile } from 'node:fs/promises';
+import { open as openFile, unlink } from 'node:fs/promises';
 import { release } from 'node:os';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -349,6 +349,9 @@ export async function writeSdkCapacity(path: string, report: CapacityReport | ((
     const result = typeof report === 'function' ? await report() : report;
     await file.writeFile(JSON.stringify(result, null, 2) + '\n');
     if (typeof report === 'function') return result;
+  } catch (error) {
+    await unlink(path);
+    throw error;
   } finally { await file.close(); }
 }
 

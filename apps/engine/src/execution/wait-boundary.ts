@@ -35,7 +35,7 @@ export function finishWaitRounds(db: DatabaseSync, tx: WriteTransaction) {
 export async function releaseWaitRounds(db: DatabaseSync, commit: Commit, ports: {
   active(): boolean;
   release(target: VendorRoundRef, session: HostSession): Promise<{ disposition: 'retained' | 'blocked'; forgetTree?: boolean } |
-    { disposition: 'released'; sourceRef: string; resume: { vendorSessionId: string; generation: number } }>;
+    { disposition: 'released'; sourceRef: string; resume: { vendorSessionId: string; generation: number; sourceTree?: HostSession['tree'] } }>;
   forget(roleId: string, launchId: string): void;
 }) {
   const waiting = db.prepare(`SELECT f.id FROM current_rows f JOIN current_rows a ON a.domain='occupancy.attempt' AND a.id=f.id

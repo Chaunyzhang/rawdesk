@@ -1,3 +1,4 @@
+import { replaceProviderHost } from './provider-requests.js';
 import { currentBoundaryCredentials } from './boundary-credentials.js';
 import { reconcileReservation } from '@rawdesk/budget/settle';
 import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
@@ -150,6 +151,7 @@ export const roundReportMessages: Record<string, RoundMessageHandler> = {
         const sent = tx.readRow({ domain: 'execution.send', id: intent.round.attemptId })?.value;
         if (!sent || !isDeepStrictEqual(sent.header, frame.header) || sent.parameterDigest !== parameterDigest)
           throw new InvalidDriverReport('Missing issued command');
+        replaceProviderHost(tx, intent.round.attemptId, intent.tree, report.driverLaunchId);
         put(tx, { domain: 'execution.hostCommands', id: intent.tree.launchId }, {
           tree: intent.tree, driverLaunchId: report.driverLaunchId, link, commandVersions: versions,
         });

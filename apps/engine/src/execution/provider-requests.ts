@@ -64,6 +64,15 @@ export function rememberProviderHost(tx: WriteTransaction, id: string, launchId:
   if (!tx.readRow(ref)) put(tx, ref, { tree });
 }
 
+export function replaceProviderHost(tx: WriteTransaction, id: string, tree: D.TreeRef, driverLaunchId: string) {
+  const ref = sessionRef(id);
+  const original = tx.readRow(ref)?.value as D.HostSession | undefined;
+  if (!original || original.driverLaunchId === driverLaunchId) return;
+  if (!equal(original.tree, tree)) throw Error('Wrong replacement provider tree');
+  rememberProviderHost(tx, id, original.driverLaunchId, tree);
+  put(tx, ref, { ...original, driverLaunchId });
+}
+
 // Checkpoint facts retain the host that witnessed them. This history is never
 // used to address a command or establish a currently writable connection.
 export function witnessedProviderSession(tx: TransactionReader, id: string, session: D.HostSession) {

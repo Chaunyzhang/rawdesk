@@ -166,7 +166,7 @@ class SessionEndpoint {
     this.address = { tree: store.snapshot().tree, vendorInstanceId: seat.vendorInstanceId, driverLaunchId: protocol.engine.driverLaunchId };
   }
 
-  async handshake(connection: EngineConnection, request: D.DriverHandshake) {
+  async handshake(connection: EngineConnection, request: D.DriverHandshake, continueEngine = false) {
     if (!equal(connection.local, this.seat.execution) || connection.peer.deviceId !== this.seat.role.deviceId ||
         connection.peer.instanceId !== this.seat.role.instanceId) throw new Error('Engine does not own this seat');
     const versions: Record<string, number> = { 'harness.execute': 1 };
@@ -176,7 +176,7 @@ class SessionEndpoint {
       if (this.protocol.identityAnchor) versions['driver.accountIdentityAnchor'] = 1;
     }
     if (this.protocol.occurrenceInputs) versions['driver.openRoundV2'] = 1;
-    return this.protocol.engine.handshake(connection, request, versions, () => this.protocol.engineReconnected?.());
+    return this.protocol.engine.handshake(connection, request, versions, () => this.protocol.engineReconnected?.(), continueEngine);
   }
 
   disconnect(connection: EngineConnection) { this.protocol.engine.disconnect(connection); }
