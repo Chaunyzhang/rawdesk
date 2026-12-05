@@ -37,15 +37,28 @@ type Reference = Pick<Open['params'], 'causeKind' | 'causeId' | 'recordId'>;
 type ReadRows = Pick<TransactionReader, 'company' | 'readRow'>;
 type SessionCaller = AuthenticatedCaller & { session?: SessionToken<'wire'> };
 
-function withInboxTime(tx: ReadRows, item: InboxItem<'wire'>): InboxItem<'wire'> {
-  const time = tx.readRow({ domain: 'owner-inbox.time', id: item.itemId })?.value as
-    Pick<InboxItem<'wire'>, 'createdAtMs' | 'updatedAtMs'> | undefined;
-  return { ...item, createdAtMs: 0, ...time };
+function inboxMetadata(tx: ReadRows, itemId: string) {
+  return tx.readRow({ domain: 'owner-inbox.time', id: itemId })?.value as
+    (Pick<InboxItem<'wire'>, 'createdAtMs' | 'updatedAtMs'> & { legacyResolved?: boolean }) | undefined;
+}
+
+function projectInboxItem(tx: ReadRows, item: InboxItem<'wire'>): InboxItem<'wire'> {
+  const { createdAtMs, updatedAtMs, legacyResolved } = inboxMetadata(tx, item.itemId) ?? {};
+  return {
+    ...item,
+    // Zero represents an unknown time and cannot replace a recorded one.
+    createdAtMs: createdAtMs || item.createdAtMs || 0,
+    ...(updatedAtMs !== undefined && { updatedAtMs }),
+    ...(legacyResolved && item.kind === 'organization.changed' && item.status === 'open' && { status: 'resolved' }),
+  };
 }
 
 const projectItemResult: NonNullable<CommandHandler<InboxItem<'wire'>>['projectResult']> = (tx, item, sequence) => {
-  if (sequence === tx.commitSequence) return withInboxTime(tx, item);
-  return item.createdAtMs === undefined ? { ...item, createdAtMs: 0 } : item;
+  if (sequence === tx.commitSequence) return projectInboxItem(tx, item);
+  if (item.createdAtMs !== undefined) return item;
+  // A previous engine can omit the timestamp from its receipt even though the
+  // installed migration recorded creation. Later updates belong to other receipts.
+  return { ...item, createdAtMs: inboxMetadata(tx, item.itemId)?.createdAtMs ?? 0 };
 };
 
 function fail(code: 'ACCESS_DENIED' | 'INVALID_ARGUMENT' | 'WRITE_CONFLICT', location: string): never {
@@ -319,7 +332,7 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], vi
     const { recordId, responses, ...rest } = item;
     const itemRecord = readableRecordId(recordId);
     return {
-      ...withInboxTime(tx, rest), ...(itemRecord !== undefined && { recordId: itemRecord }),
+      ...projectInboxItem(tx, rest), ...(itemRecord !== undefined && { recordId: itemRecord }),
       ...(responses && { responses: responses.flatMap(({ recordId, ...response }) => {
         if (!canRead(viewer, sourceRef(tx, response.mail.messageId)) || !canRead(viewer, sourceRef(tx, response.causeId))) return [];
         const visibleRecord = readableRecordId(recordId);

@@ -108,7 +108,7 @@ function setup(db: ReturnType<typeof openCompanyDatabase>, path: string) {
   }
   const events = () => db.prepare('SELECT event_json FROM events ORDER BY commit_sequence, event_id').all()
     .map(row => JSON.parse(String(row.event_json)));
-  return { command, tx, stored, views, events, db, path };
+  return { command, tx, stored, views, events, db, path, writer, caller, handlers };
 }
 
 it('answers a material request in the original chat with one mail, one wake and one receipt', () => withInbox(async ({ command, stored, views, db, path }) => {
@@ -183,6 +183,26 @@ it('answers a material request in the original chat with one mail, one wake and 
   expect(stored('owner.audit')).toEqual([]);
   expect(views(boss, read => read.notificationStatus())).toEqual({ version: 1, settings: { enabled: false, sound: true } });
 }));
+
+it('recovers a legacy receipt creation time without carrying over a later update', () =>
+  withInbox(({ command, views, writer, caller, handlers }) => {
+    const itemId = 'old-writer';
+    const ask = wire('inbox.ask', 'ask-legacy', { itemId, conversationId: chat, messageId: 'old-ask',
+      body: '哪份校样？', recipient: boss }, editor);
+    // The previous writer applies the same decision without projecting its receipt.
+    const oldReceipt = execute(writer, ask, caller(editorAuthor), { decide: handlers['inbox.ask'].decide });
+    expect(result(oldReceipt)).not.toHaveProperty('createdAtMs');
+    const opened = views(boss, read => read.read(itemId))!;
+    expect(opened.createdAtMs).toBeGreaterThan(0);
+    const reply = wire('inbox.reply', 'reply-new', { kind: 'answer', itemId, messageId: 'new-reply',
+      causeKind: 'message', causeId: 'old-ask', body: '第二份' }, company, 1);
+    expect(result(command('inbox.reply', reply, boss))).toMatchObject({
+      status: 'resolved', createdAtMs: opened.createdAtMs, updatedAtMs: expect.any(Number),
+    });
+    expect(command('inbox.ask', ask, editorAuthor)).toEqual({
+      ...oldReceipt, result: { ...result(oldReceipt), createdAtMs: opened.createdAtMs },
+    });
+  }, { inMemory: true }));
 
 it.each(['decision', 'question', 'material'] as const)('keeps an invited opinion on the same %s and accepts the final decision from the trusted owner', kind =>
   withInbox(({ command, stored, events, views, tx }) => {
