@@ -138,13 +138,16 @@ it('F-10 rejects an unauthenticated decision before contacting the holder', asyn
   expect(send).not.toHaveBeenCalled();
 });
 
-it.each(['rejected', 'expired', 'targetChanged', 'requestClosed'])('F-10 persists %s after a signed local rejection', async state => {
+it.each([
+  ['session', 'rejected'], ['session', 'expired'], ['session', 'targetChanged'],
+  ['native', 'requestClosed'], ['managed hook', 'rejected'], ['managed hook', 'requestClosed'],
+])('F-10 signed local rejection of %s persists %s', async (source, state) => {
   const f = running();
   const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
   onTestFinished(() => { clock.mockRestore(); });
   const rules = [{ ruleId: 'publish', operation: f.action.binding.operation }];
   f.write(tx => put(tx, { domain: 'approvals.rules', id: 'company' }, { version: 1, rules }));
-  if (state === 'requestClosed') {
+  if (source === 'native') {
     f.write(tx => put(tx, { domain: 'execution.hostCommands', id: f.session.tree.launchId },
       { tree: f.session.tree, link, commandVersions: { 'harness.permissionReply': 1 } }));
     f.report({ ...f.permission, toolName: f.action.binding.operation });
@@ -154,9 +157,14 @@ it.each(['rejected', 'expired', 'targetChanged', 'requestClosed'])('F-10 persist
       put(tx, reconnectRef(f.round.attemptId), { hostLost: true });
     });
   } else {
-    f.action.binding.request = { kind: 'session', connectionId: f.session.tree.launchId, requestId: 'session-request' };
+    if (source === 'session') {
+      f.action.binding.request = { kind: 'session', connectionId: f.session.tree.launchId, requestId: 'session-request' };
+    } else {
+      f.report({ ...f.permission, toolName: 'Bash', input: { command: 'publish' } });
+    }
     f.write(tx => {
       tx.apply(interceptManagedAction(tx, f.action, Date.now())!.changes);
+      if (state === 'requestClosed') put(tx, reconnectRef(f.round.attemptId), { hostLost: true });
       if (state === 'targetChanged') put(tx, { domain: 'approvals.rules', id: 'company' }, { version: 2, rules });
     });
     if (state === 'expired') clock.mockReturnValue(f.action.binding.expiresAtMs);

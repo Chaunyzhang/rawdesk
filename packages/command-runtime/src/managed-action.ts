@@ -265,7 +265,20 @@ export function recheckManagedApproval(tx: ApprovalReader, approvalId: string, l
   return current;
 }
 
-function recheckSessionRejection(tx: ApprovalReader, binding: ActionBinding, nowMs: number): ActionBinding | decisions.Invalidation {
+function recheckLocalRejection(tx: ApprovalReader, approval: Approval, lookup: LookupManagedAction, nowMs: number): ActionBinding | decisions.Invalidation {
+  const binding = decisions.actionFor(tx, approval.actionId).binding as ActionBinding;
+  const { request } = binding;
+  if (request.kind === 'vendor') {
+    const { attemptId } = binding.originalAction.round;
+    const pending = tx.readRow({ domain: 'execution.providerRequest', id: JSON.stringify([attemptId, request.vendorRequestId]) })?.value;
+    // Negotiated native permissions use their own live binding. A managed
+    // PreToolUse hook has a recorded callback but no harness.permissionReply header.
+    if (!pending || pending.permissionHeader) return recheckManagedApproval(tx, approval.approvalId, lookup, nowMs);
+    if (pending.closed || pending.actionId !== binding.actionId || pending.toolCallId !== request.toolCallId ||
+        pending.parameterDigest !== binding.parameterDigest || tx.readRow({ domain: 'execution.reconnect', id: attemptId })?.value.hostLost) {
+      return { state: 'requestClosed', reason: '原工具请求已关闭。' };
+    }
+  }
   if (nowMs >= binding.expiresAtMs) return decisions.expiredApproval;
   if (decisions.rules(tx).version !== binding.ruleVersion) return { state: 'targetChanged', reason: '不可逆操作清单的版本已改变。' };
   return bindingNow(tx, { binding, parameters: {}, coverage: [] }, binding.ruleVersion);
@@ -345,9 +358,8 @@ export function executeApprovalOwnerChange(writer: TransactionPort, command: Own
     }
     const { value } = decisions.approvalFor(tx, command.params.approvalId);
     if (value.state === 'pending') {
-      const binding = decisions.actionFor(tx, value.actionId).binding as ActionBinding;
-      const localSession = command.method === 'approvals.reject' && binding.request.kind === 'session' && typeof lookup !== 'function';
-      const current = localSession ? recheckSessionRejection(tx, binding, owner.decidedAtMs)
+      const current = command.method === 'approvals.reject' && typeof lookup !== 'function'
+        ? recheckLocalRejection(tx, value, lookup.localRejection, owner.decidedAtMs)
         : recheckManagedApproval(tx, value.approvalId, typeof lookup === 'function' ? lookup : lookup.localRejection, owner.decidedAtMs);
       if ('state' in current) {
         invalidation = closeCard(tx, value, current);
