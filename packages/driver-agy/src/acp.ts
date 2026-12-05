@@ -13,7 +13,7 @@ interface Session {
   changing?: number;
   recovery?: { id: number; responseSequence?: number };
   ambiguousTail?: boolean;
-  tools: Map<string, VendorRoundRef>;
+  tools: Map<string, { target: VendorRoundRef; subagent?: true }>;
 }
 function session(): Session { return { models: [], tools: new Map() }; }
 
@@ -198,7 +198,7 @@ export class AgyConnection implements TrustedExecutionPort {
       }
       if (!nonEmptyString(id) && typeof id !== 'number') throw new Error('Missing ACP control request id');
       const callId = object(params.toolCall)?.toolCallId;
-      const owner = typeof callId === 'string' ? this.host.childTarget?.(sessionId, callId) ?? s?.tools.get(callId) : undefined;
+      const owner = typeof callId === 'string' ? this.host.childTarget?.(sessionId, callId) ?? s?.tools.get(callId)?.target : undefined;
       if (!owner && !s?.active) {
         const control: Observation = { kind: 'control', method, frame, sourceRef };
         return s?.recovery ? [control, ...this.disconnect('Live ACP control interleaved with recovery')] : [control];
@@ -207,7 +207,8 @@ export class AgyConnection implements TrustedExecutionPort {
       const req = permissionRequest(id, params, owner ?? s!.active!.target, sourceRef);
       if (this.permissions.has(req.report.vendorRequestId)) throw new Error('Duplicate live ACP permission id');
       this.permissions.set(req.report.vendorRequestId, req);
-      s!.tools.set(req.report.toolCallId, req.report.target);
+      const tracked = s!.tools.get(req.report.toolCallId);
+      s!.tools.set(req.report.toolCallId, { ...tracked, target: req.report.target });
       return [{ kind: 'permission', request: req.report }];
     }
     if (!nonEmptyString(id) && typeof id !== 'number') throw new Error('Missing ACP response id');
@@ -266,16 +267,18 @@ export class AgyConnection implements TrustedExecutionPort {
     const activity = kind === 'agent_message_chunk' || kind === 'agent_thought_chunk' || kind === 'user_message_chunk' ||
       kind === 'tool_call' || kind === 'tool_call_update' || kind === 'plan';
     if (activity && !known && s?.ambiguousTail) throw new Error('Cannot attribute ACP activity after unresolved prompt');
-    const target = known ?? (activity ? active?.target : undefined);
+    const target = known?.target ?? (activity ? active?.target : undefined);
+    const subagentTool = known?.subagent || update.name === 'invoke_subagent' || update.title === 'invoke_subagent';
     if (callId && s && target) {
       if (update.status === 'completed' || update.status === 'failed') {
         s.tools.delete(callId);
         for (const [id, req] of this.permissions) {
           if (req.report.toolCallId === callId && equal(req.report.target, target)) this.permissions.delete(id);
         }
-      } else s.tools.set(callId, target);
+      } else s.tools.set(callId, { target, ...(subagentTool && { subagent: true }) });
     }
-    const event = { kind: 'update' as const, sessionId, ...(target ? { target } : {}), update, sourceRef };
+    const event = { kind: 'update' as const, sessionId, ...(target ? { target } : {}), update, sourceRef,
+      ...(subagentTool && { subagentTool: true as const }) };
     if (active && target === active.target && !active.seenUpdate) {
       active.seenUpdate = true;
       return [event, { kind: 'driver.cancelReady', target, evidenceRef: sourceRef }];
