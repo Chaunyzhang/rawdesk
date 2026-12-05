@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { scopedCredentialValue } from './boundary-credentials.js';
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { approvalFor, approvalIdFor, approvalRef, consume, rules, matchesRule } from '@rawdesk/approvals/decision';
@@ -251,17 +252,16 @@ function checkedReply(link: AuthenticatedRoundLink, requestId: string, live: Liv
   return { frame, live };
 }
 
-function checkFormGrants(tx: TransactionReader, intent: MailIntent, permit: D.RoundPermit<'wire'>, answers: FormAnswer[]) {
+function authorizedFormFields(tx: TransactionReader, intent: MailIntent, permit: D.RoundPermit<'wire'>, answers: FormAnswer[]) {
   const fields = new Set<string>();
   const selected = new Map(intent.credentials);
   for (const answer of answers) {
-    if (fields.has(answer.fieldId)) throw new Error('Duplicate answer field');
+    if (fields.has(answer.fieldId)) return;
     fields.add(answer.fieldId);
     if (answer.credentialRef !== undefined) {
       const { businessId, execution } = permit.binding;
       const grant = businessId && tx.readRow(grantRef({ businessId, execution, credentialRef: answer.credentialRef }));
-      if (!grant || grant.value.granted !== true || grant.version !== selected.get(answer.credentialRef))
-        throw new Error('Credential reference is not authorized for the original request');
+      if (!grant || grant.value.granted !== true || grant.version !== selected.get(answer.credentialRef)) return;
     }
   }
   return fields;
@@ -274,7 +274,8 @@ export function takeFormReply(tx: WriteTransaction, link: AuthenticatedRoundLink
   if (!entry.form || !sameForm(entry.form, publicForm(observed))) throw new Error('Form differs from original request');
   if (tx.readRow(reconciliationRef(form.target.round.attemptId, form.vendorRequestId)) ||
       (entry.answer && entry.answer.receipt?.state !== 'notSent')) return;
-  const fields = checkFormGrants(tx, intent, permit, answers);
+  const fields = authorizedFormFields(tx, intent, permit, answers);
+  if (!fields) throw new Error('Form answers are not authorized for the original request');
   const reply = checkedReply(link, requestId, { header: { requestId }, session: form.session, target: form.target, permit,
     originalRequestId: form.vendorRequestId, parameterDigest: form.parameterDigest, form, intent: { kind: 'formReply', answers } });
   if (form.fields.some(field => field.kind === 'secret' && !fields.has(field.fieldId))) return;
@@ -460,24 +461,22 @@ export function issuedPermission(tx: TransactionReader, id: string, round: D.Rou
   if (live.intent.kind === 'formReply' && live.form && request.form) {
     if (request.answer.receipt || tx.readRow(reconciliationRef(round.attemptId, live.originalRequestId))) return;
     const { intent, permit } = originalRequest(tx, link, live.session, live.form);
-    checkFormGrants(tx, intent, permit, live.intent.answers);
-    return live;
+    return authorizedFormFields(tx, intent, permit, live.intent.answers) ? live : undefined;
   }
   if (request.actionId && nativePermission(tx, request.actionId)) return live;
 }
 
 // This opt-in reply is consumed only on the trusted host RPC. Its values never
 // enter the execution frame, provider command, public receipt or driver report.
-export function resolveIssuedForm(tx: TransactionReader, id: string, round: D.RoundRef, link: AuthenticatedRoundLink) {
+export function resolveIssuedForm(tx: TransactionReader, id: string, round: D.RoundRef, link: AuthenticatedRoundLink, credentialRef?: string) {
   const authority = issuedPermission(tx, id, round, link);
+  if (!authority && credentialRef !== undefined) return;
   if (authority?.intent.kind !== 'formReply') throw new Error('No issued form on this connection');
   const { businessId, execution } = authority.permit.binding;
   const credentials: [string, string][] = [];
   if (businessId) for (const ref of new Set(authority.intent.answers.map(answer => answer.credentialRef))) {
-    if (!ref) continue;
-    const key = createHash('sha256').update(JSON.stringify([tx.company.companyId, businessId,
-      execution.deviceId, execution.instanceId, ref])).digest('hex');
-    const value = process.env['RAWDESK_CREDENTIAL_' + key];
+    if (!ref || (credentialRef !== undefined && ref !== credentialRef)) continue;
+    const value = scopedCredentialValue(tx.company.companyId, { businessId, execution, credentialRef: ref });
     if (value !== undefined) credentials.push([ref, value]);
   }
   return { authority, credentials };

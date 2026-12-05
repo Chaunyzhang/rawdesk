@@ -267,11 +267,12 @@ function interventionInput(tx: TransactionReader, intent: MailIntent, session: D
     intent: { kind: 'intervene', inputs: [inputs[0]!, ...inputs.slice(1)] } } satisfies Pick<ExecutionFrame, 'session' | 'target' | 'permit' | 'originalRequestId' | 'intent'>;
 }
 
-export function lookupIssuedIntervention(tx: TransactionReader, query: string | { requestId: string; resolveFormCredentials: true },
+export function lookupIssuedIntervention(tx: TransactionReader, query: string | { requestId: string; resolveFormCredentials: true; credentialRef?: string },
   round: RoundRef, link: AuthenticatedRoundLink) {
   if (typeof query === 'string') return issuedIntervention(tx, query, round, link);
-  if (query?.resolveFormCredentials !== true || typeof query.requestId !== 'string') throw new InvalidDriverReport('Invalid form lookup');
-  return resolveIssuedForm(tx, query.requestId, round, link);
+  if (query?.resolveFormCredentials !== true || typeof query.requestId !== 'string' ||
+      (query.credentialRef !== undefined && typeof query.credentialRef !== 'string')) throw new InvalidDriverReport('Invalid form lookup');
+  return resolveIssuedForm(tx, query.requestId, round, link, query.credentialRef);
 }
 
 // The encoder looks up its authority by ID on the authenticated writer.

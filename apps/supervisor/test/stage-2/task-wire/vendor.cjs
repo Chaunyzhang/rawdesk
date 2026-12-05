@@ -129,6 +129,16 @@ createInterface({ input: process.stdin }).on('line', line => {
     if (body.inputs[0].prompt === 'one loop') {
       const fs = require('node:fs');
       const timer = setInterval(() => { if (fs.existsSync(join(process.cwd(), 'finish-loop'))) { clearInterval(timer); finish('completed'); } }, 10);
+    } else if (body.inputs[0].body === 'secret form') {
+      permission = (id, result) => {
+        if (id !== 310 || JSON.stringify(result) !== JSON.stringify({ answers: { key: { answers: ['fixture-allowed'] } } }))
+          throw Error('Unexpected Codex form response');
+        log('form-replies', id);
+        send({ method: 'serverRequest/resolved', params: { threadId: thread, requestId: id } });
+        finish('completed');
+      };
+      send({ id: 310, method: 'item/tool/requestUserInput', params: { threadId: thread, turnId: turn.id,
+        questions: [{ id: 'key', header: 'Credential', question: 'Key', isSecret: true, isOther: false, options: null }] } });
     } else if (body.inputs[0].body === 'meter sample') {
       for (let n = 0; n < 2; n++) send({ method: 'thread/tokenUsage/updated', params: { threadId: thread, turnId: turn.id,
         tokenUsage: { total: { totalTokens: 8, inputTokens: 5, cachedInputTokens: 2, cacheWriteInputTokens: 1, outputTokens: 3 } } } });

@@ -8,7 +8,7 @@ import { vendorSession, type VendorBoot } from './vendor-session.js';
 
 export function serveSharedHost(hostLaunchId: string) {
   type Session = Awaited<ReturnType<typeof vendorSession>>;
-  type Slot = { session: Promise<Session>; pending: Map<string, PromiseWithResolvers<unknown>> };
+  type Slot = { session: Promise<Session>; pending: Map<string, PromiseWithResolvers<unknown> & { method: string }> };
   const trees = new Map<string, Slot>();
   let hosts: HostedSessions | undefined;
   let monitor: NodeJS.Timeout | undefined;
@@ -55,7 +55,7 @@ export function serveSharedHost(hostLaunchId: string) {
           if (!process.connected) return Promise.reject(Error('Supervisor disconnected'));
           const id = randomUUID();
           const rpc = Promise.withResolvers<unknown>();
-          pending.set(id, rpc);
+          pending.set(id, { ...rpc, method });
           process.send!({ treeId, message: { method, params, id } }, undefined, undefined, (error: Error | null) => { if (error) rpc.reject(error); });
           return rpc.promise.finally(() => pending.delete(id)) as Promise<T>;
         }
@@ -99,7 +99,13 @@ export function serveSharedHost(hostLaunchId: string) {
       catch (error) { send(treeId, { method: 'sessionSealed', id: message.id, error: String(error) }); }
       return;
     }
-    if (message.method === 'disconnect') { session.disconnect(); return; }
+    if (message.method === 'disconnect') {
+      session.disconnect();
+      for (const rpc of slot.pending.values()) {
+        if (rpc.method === 'issuedIntervention') rpc.reject(Error('Engine disconnected'));
+      }
+      return;
+    }
     if (message.method === 'accountProbe') {
       try { send(treeId, { method: 'accountProbed', id: message.id, result: await session.accountStatus() }); }
       catch { send(treeId, { method: 'accountProbed', id: message.id }); }

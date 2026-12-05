@@ -11,7 +11,7 @@ import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import type { EngineEndpointRegistration } from '@rawdesk/contracts/base';
 import type { DriverHandshake, DriverHandshakeACK, FrameHeader, HostSession, ResolvedWorkspace } from '@rawdesk/contracts/driver';
-import { executionDigest, type ExecutionFrame, type LiveExecution, type OpenRound as HarnessOpen, type RegisteredAccount,
+import { checkExecutionFrame, executionDigest, type ExecutionFrame, type LiveExecution, type OpenRound as HarnessOpen, type RegisteredAccount,
   type SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
 import { agyArguments } from '@rawdesk/driver-agy/capabilities';
@@ -156,6 +156,16 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         const next = writes.then(() => writeSdkInput({ tree, header: proxyHeader, write }, bytes));
         writes = next.catch(() => {});
         return next;
+      },
+      async resolveCredential(ref, frame) {
+        if (frame.intent.kind !== 'formReply' || !frame.intent.answers.some(answer => answer.credentialRef === ref)) return;
+        const current = connection;
+        engine.require(current, frame.header);
+        const resolved = await call<{ authority: LiveExecution; credentials: [string, string][] } | undefined>('issuedIntervention',
+          { requestId: frame.header.requestId, resolveFormCredentials: true, credentialRef: ref });
+        engine.require(current, frame.header);
+        if (!resolved?.authority || checkExecutionFrame({ ...current, connectionGeneration: current.generation }, frame, resolved.authority)) return;
+        return resolved.credentials.find(([key]) => key === ref)?.[1];
       },
       childSession: sessionId => {
         const state = store.snapshot();

@@ -8,6 +8,7 @@ import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createRequire } from 'node:module';
 import type { FrameHeader } from '@rawdesk/contracts/driver';
+import type { InboxItem } from '@rawdesk/contracts/owner';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { proveWakeups, proveWaitRecovery } from './wakeups.js';
@@ -108,6 +109,7 @@ export const mailboxTitle = 'drives %s through a public H-39 mailbox and the rea
 
 export async function proveMailbox(scenario: string) {
   const versions = scenario.startsWith('versions');
+  const secretForm = scenario === 'codex-form' || scenario === 'codex-form-revoked';
   async function wait<T>(label: string, work: Promise<T>): Promise<T> {
     if (!versions) return work;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -117,7 +119,7 @@ export async function proveMailbox(scenario: string) {
       })]);
     } finally { clearTimeout(timer); }
   }
-  const driver = scenario === 'claude-upgrade' ? 'claude' : (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['pricing','versions','versions-refused','versions-credentials','versions-settings','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
+  const driver = secretForm ? 'codex' : scenario === 'claude-upgrade' ? 'claude' : (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['pricing','versions','versions-refused','versions-credentials','versions-settings','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
     : ['agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke','agy-load','wait-exited','wait-resident'].includes(scenario) ? 'agy' : scenario;
   const { claudeDriverVersion } = createRequire(join(checkout, 'apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
   const home = mkdtempSync(join(tmpdir(), 'rd-'));
@@ -277,7 +279,7 @@ export async function proveMailbox(scenario: string) {
     mkdirSync(cfg); mkdirSync(bin); mkdirSync(sockets, { recursive: true });
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
     installed('vendor', join(checkout, scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs' : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
-    if (scenario === 'versions' || scenario === 'claude-upgrade') {
+    if (secretForm || scenario === 'versions' || scenario === 'claude-upgrade') {
       cpSync(join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
       execFileSync('/usr/bin/xcrun', ['clang', '-dynamiclib', join(import.meta.dirname, 'boot-probe.c'), '-o', join(bin, 'boot-probe.dylib')]);
     } else installed('rawdesk-tree-proxy', join(checkout, 'apps/supervisor/test/stage-2/task-wire/proxy.cjs'));
@@ -319,7 +321,7 @@ export async function proveMailbox(scenario: string) {
     writeFileSync(join(root, 'workspace-roots.json'), JSON.stringify([{ ...workspace, localPath: root }]));
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: { driverId: driver, executable: join(bin, 'vendor'),
       configDir: cfg, ...(driver === 'agy' && { sharedRoot: cfg }),
-      ...(scenario.startsWith('agy-carry') && { contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 100, estimateMarginTokens: 100 } }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' || changeAfterCommit ? 1 : 0, estimateSource: 'local-test', windows: [], ...((scenario === 'wakeups' || changedCredentials || carryRevoke) && { credentials: { business: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) } } }));
+      ...(scenario.startsWith('agy-carry') && { contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 100, estimateMarginTokens: 100 } }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' || changeAfterCommit ? 1 : 0, estimateSource: 'local-test', windows: [], ...((secretForm || scenario === 'wakeups' || changedCredentials || carryRevoke) && { credentials: { business: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) } } }));
     server.listen(join(sockets, 'dispatch-' + launch + '.sock'));
     await wait('dispatch socket', once(server, 'listening'));
     const clockModule = join(root, 'test-clock.cjs');
@@ -400,6 +402,65 @@ export async function proveMailbox(scenario: string) {
       const receipt = await client.command({ ...command, params: { ...params, proof } } as any).catch(commandFailure(method));
       expect(receipt).toMatchObject({ status: 'applied' });
     };
+    if (secretForm) {
+      const role = { ...company, roleId: 'pm' };
+      await stopEngine();
+      rmSync(join(sockets, macOSLayout.engineSocket(launch)), { force: true });
+      await startEngine([company]);
+      await privateCall('run', {});
+      const grant = (credentialRef: string, granted: boolean, version: number) => authorise('privacy.setGrant',
+        ['privacy.grant', 'business', local.deviceId, local.instanceId, credentialRef].join(':'),
+        { grant: { businessId: 'business', execution: local, credentialRef, granted } }, version);
+      await grant('allowed', true, 0);
+      const revoke = scenario === 'codex-form-revoked';
+      let revoked = false;
+      if (revoke) {
+        await grant('ungranted', true, 0);
+        const relay = messages.get('issuedIntervention')!;
+        messages.set('issuedIntervention', async (session, message) => {
+          if (message.params?.resolveFormCredentials && !revoked) {
+            await grant('ungranted', false, 1);
+            revoked = true;
+          }
+          return relay(session, message);
+        });
+      }
+      await cmd('occupancy.bindAccount', role, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role],
+        messageId: 'form-mail', conversationId: 'forms', body: 'secret form' });
+      const formRow = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.providerRequest' AND value_json->>'$.form.vendorRequestId'='310'");
+      await waitForVersionProgress(db, [], engine!, 'Codex form', () => expect(formRow.get()).toBeDefined());
+      const list = (): Promise<{ items: InboxItem<'wire'>[] }> => client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'inbox.list', target: company, params: {} });
+      const item = (await list()).items.find(row => row.kind === 'execution.formPending');
+      if (!item) throw Error('Owner inbox is missing the Codex form');
+      expect(item).toMatchObject({ status: 'open', kind: 'execution.formPending' });
+      const reply = async (credentialRef: string) => {
+        const receipt = await cmd('inbox.reply', company, { kind: 'answer', itemId: item.itemId, messageId: randomUUID(),
+          causeKind: 'action', causeId: item.sourceId, body: JSON.stringify([{ fieldId: 'key', credentialRef }]) }, 1);
+        expect(receipt.status).toBe('received');
+        return JSON.parse(String(formRow.get()!.value_json)).answer.receipt.state;
+      };
+      const witness = join(root, 'form-replies');
+      if (revoke) {
+        expect(await reply('ungranted')).toBe('notSent');
+        expect(revoked).toBe(true);
+        expect((await list()).items.find(row => row.itemId === item.itemId)?.status).toBe('open');
+        expect(existsSync(witness)).toBe(false);
+      }
+      expect(await reply('allowed')).toBe('possiblySent');
+      const terminalRow = db.prepare("SELECT value_json->>'$.terminalSourceId' AS source FROM current_rows WHERE domain='occupancy.attempt' AND id=?");
+      const attemptId = JSON.parse(String(formRow.get()!.value_json)).attemptId;
+      await waitForVersionProgress(db, [witness], engine!, 'original Codex response and terminal', () => {
+        expect(readFileSync(witness, 'utf8').trim()).toBe('310');
+        expect(terminalRow.get(attemptId)?.source).toBeTruthy();
+      });
+      const saved = JSON.stringify([readCheckpoint([...hosts.values()][0]!), db.prepare('SELECT value_json FROM current_rows').all(),
+        db.prepare('SELECT event_json FROM events').all(), db.prepare('SELECT request_json, receipt_json FROM command_receipts').all()]);
+      expect(saved.includes('fixture-allowed')).toBe(false);
+      expect(saved.includes('fixture-ungranted')).toBe(false);
+      expect(errors).toEqual([]);
+      return;
+    }
     if (scenario === 'placement' || scenario === 'accounts' || scenario.endsWith('-account')) {
       const roleCall = async (secret: string, method: string, target: typeof company, params: object, expectedVersion?: number) => {
         const commandId = randomUUID();

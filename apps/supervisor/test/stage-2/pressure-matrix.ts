@@ -495,8 +495,7 @@ export async function supervisePressureGroup(assembly: string, size: GroupSize, 
         try {
           for await (const { instanceRoot } of fixtureRoots(parent)) await witnessFixtureFamily(instanceRoot, child.pid!);
         } finally { child.kill('SIGKILL'); }
-      })();
-      void terminating.catch(error => console.error('Pressure fixture identity snapshot', error));
+      })().catch(error => console.error('Pressure fixture identity snapshot', error));
     }
     const stop = () => { process.exitCode = 130; terminate(); };
     process.once('SIGINT', stop);

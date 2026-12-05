@@ -331,6 +331,15 @@ it('exposes unsupported requests and replies on the bound connection even withou
   expect(io.finishRequest).toHaveBeenCalledWith('q', { result: { action: 'cancel', content: null, _meta: null } });
 });
 
+it('accepts a reused form request ID after the original turn has ended', () => {
+  const { driver } = rig('t');
+  const ask = (turnId: string) => driver.observe({ id: 7, method: 'item/tool/requestUserInput',
+    params: { threadId: 't', turnId, questions: [{ id: 'key', isSecret: true }] } }, evidence);
+  expect(ask('first')).toMatchObject([{ kind: 'driver.formPending', target: target('t', 'first') }]);
+  driver.observe({ method: 'turn/completed', params: { threadId: 't', turn: { id: 'first', status: 'interrupted', items: [] } } }, evidence);
+  expect(ask('second')).toMatchObject([{ kind: 'driver.formPending', target: target('t', 'second') }]);
+});
+
 it('preserves the question header and sends other text under the original vendor question ID', async () => {
   const { driver, io, grant } = rig('t');
   const [form] = driver.observe({ id: 0, method: 'item/tool/requestUserInput', params: { threadId: 't', turnId: 'one',
