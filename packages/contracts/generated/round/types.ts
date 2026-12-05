@@ -29,25 +29,6 @@ export type ActivityDetail = {
 export type ActivityDetailKind = "speech" | "toolCall" | "command" | "toolResult" | "fileChange" | "subagent" | "backgroundTask" | "approval" | "intervention" | "interrupt" | "message" | "terminal" | "vendorEvent";
 
 /**
- * Every frame is bound to both authenticated endpoints and the engine launch registered by
- * the supervisor. A reply reverses the endpoints and echoes the request ID. A new handshake
- * changes the link, never the vendor request.
- */
-export type FrameHeader = {
-    connectionGeneration: number;
-    engineLaunchId:       string;
-    protocolMajor:        number;
-    receiver:             InstanceAddress;
-    requestId:            string;
-    sender:               InstanceAddress;
-}
-
-export type InstanceAddress = {
-    deviceId:   string;
-    instanceId: string;
-}
-
-/**
  * The business and company share this monetary reservation. An applicable accountMoney
  * ledger shares the same reservation. A company-only round has no business ledger. The
  * reservation records the estimate made at admission. Its optional token vector, priced
@@ -116,6 +97,11 @@ export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
     scope?:               ScopeKind;
     settingsVersion:      string;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
+}
 
 /**
  * Original RawDesk round attempt. The role address names the holding company. The execution
@@ -432,6 +418,52 @@ export type TreeClass = {
 }
 
 export type HandoffState = "active" | "released" | "pendingRecovery" | "blocked";
+
+/**
+ * Stable across reconnects. The role identifies the owning company, execution identifies
+ * the running instance, and tree and round identify this occurrence.
+ */
+export type RemoteRoundRef = {
+    execution: InstanceAddress;
+    round:     RoundRef;
+    tree:      TreeRef;
+}
+
+/**
+ * Issued with the original budget reservation for one open. The stored header pins the host
+ * launch, directed endpoints, connection generation and original request ID.
+ * parameterDigest is the existing openRoundDigest of permit, tree, workspace and inputs.
+ */
+export type RemoteLaunchPermit<View extends "legacy" | "wire" = "legacy"> = {
+    header:          FrameHeader;
+    parameterDigest: string;
+    permit:          RoundPermit<View>;
+    tree:            TreeRef;
+    workspace:       WorkspaceRef;
+}
+
+/**
+ * Every frame is bound to both authenticated endpoints and the engine launch registered by
+ * the supervisor. A reply reverses the endpoints and echoes the request ID. A new handshake
+ * changes the link, never the vendor request.
+ */
+export type FrameHeader = {
+    connectionGeneration: number;
+    engineLaunchId:       string;
+    protocolMajor:        number;
+    receiver:             InstanceAddress;
+    requestId:            string;
+    sender:               InstanceAddress;
+}
+
+export type WorkspaceRef = {
+    ownerDeviceId: string;
+    /**
+     * POSIX path under the registered root. Use . for the root itself.
+     */
+    relativePath: string;
+    rootId:       string;
+}
 
 const tokenKinds = ['input', 'output', 'cacheRead', 'cacheCreation'] as const;
 

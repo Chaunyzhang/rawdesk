@@ -79,6 +79,66 @@
         "description": "Read a local artifact or an authorized range of a scoped peer version.",
         "properties": {"method": {"const": "artifacts.read"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"}, "params": {"$ref": "#/definitions/ReadAssetParams"}},
         "x-kind": "query", "x-owner": "artifact-store", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/ReadAssetResult"}
+      },
+      {
+        "description": "Spawn a worker with a local or instance-qualified placement.",
+        "properties": {"method": {"const": "organization.spawnWorker"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/SpawnPlacementParams"}},
+        "x-kind": "command", "x-owner": "organization", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/Worker"}
+      },
+      {
+        "description": "Start the addressed role on the selected execution instance.",
+        "properties": {"method": {"const": "occupancy.start"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/StartPlacementParams"}},
+        "x-kind": "command", "x-owner": "occupancy", "x-callers": ["owner", "role"], "x-result": {"$ref": "harness.json#/definitions/PlacementReceipt"}
+      },
+      {
+        "description": "Replace the occupant using the selected account, instance and workspace.",
+        "properties": {"method": {"const": "occupancy.replace"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/ReplacePlacementParams"}},
+        "x-kind": "command", "x-owner": "occupancy", "x-callers": ["owner", "role"], "x-result": {"$ref": "harness.json#/definitions/PlacementReceipt"}
+      },
+      {
+        "description": "List visible entries under a root on its holder.",
+        "properties": {"method": {"const": "workspaces.list"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "work.json#/definitions/ListWorkspaceParams"}},
+        "x-kind": "query", "x-owner": "workspaces", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/WorkspaceListing"}
+      },
+      {
+        "description": "Find by name or content under the selected directory on its holder.",
+        "properties": {"method": {"const": "workspaces.find"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "work.json#/definitions/FindWorkspaceParams"}},
+        "x-kind": "query", "x-owner": "workspaces", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/WorkspaceListing"}
+      },
+      {
+        "description": "Read the current file or an exact readable version from its holder.",
+        "properties": {"method": {"const": "workspaces.read"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "work.json#/definitions/ReadWorkspaceParams"}},
+        "x-kind": "query", "x-owner": "workspaces", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/WorkspaceFileContents"}
+      },
+      {
+        "description": "Conditionally create or replace a file on its holder.",
+        "properties": {"method": {"const": "workspaces.write"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "work.json#/definitions/WriteWorkspaceParams"}},
+        "x-kind": "command", "x-owner": "workspaces", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/WorkspaceWriteReceipt"}
+      },
+      {
+        "description": "Compare two file revisions or two commits on the holder.",
+        "properties": {"method": {"const": "workspaces.diff"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "#/definitions/CompareWorkspaceParams"}},
+        "x-kind": "query", "x-owner": "workspaces", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/WorkspaceDiff"}
+      },
+      {
+        "description": "Copy a pinned source and selected changes to a named destination.",
+        "properties": {"method": {"const": "workspaces.transfer"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "work.json#/definitions/TransferWorkspaceParams"}},
+        "x-kind": "command", "x-owner": "workspaces", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/WorkspaceTransferReceipt"}
+      },
+      {
+        "description": "Read observed commits, parents and refs on the repository holder.",
+        "properties": {"method": {"const": "workspaces.gitGraph"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "work.json#/definitions/ListWorkspaceParams"}},
+        "x-kind": "query", "x-owner": "workspaces", "x-callers": ["owner"], "x-result": {"$ref": "work.json#/definitions/WorkspaceCommitGraph"}
+      },
+      {
+        "description": "Observe listeners on the specified online instance.",
+        "properties": {"method": {"const": "devices.listPorts"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "#/definitions/ListPortsParams"}},
+        "x-kind": "query", "x-owner": "devices", "x-callers": ["owner"], "x-result": {"$ref": "#/definitions/ListenerSnapshot"}
+      },
+      {
+        "description": "Bind one client preview session to an observed listener and live route.",
+        "properties": {"method": {"const": "devices.openPortPreview"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "#/definitions/OpenPortPreviewParams"}},
+        "x-kind": "command", "x-owner": "devices", "x-callers": ["owner"], "x-result": {"$ref": "#/definitions/PortPreviewReceipt"}
       }
     ]}
   ],
@@ -229,6 +289,7 @@
         "state": {"type": "string", "enum": ["online", "offline", "unknown"]}, "reason": {"$ref": "#/definitions/Id"},
         "observedAtMs": {"$ref": "#/definitions/Sequence"}, "connectionGeneration": {"$ref": "#/definitions/PositiveSequence"},
         "availableMemoryBytes": {"$ref": "#/definitions/Sequence"}, "activeSessions": {"$ref": "#/definitions/Sequence"},
+        "reservedBytes": {"$ref": "#/definitions/Sequence"}, "queuedLaunchIds": {"type": "array", "items": {"$ref": "#/definitions/Id"}},
         "logins": {"type": "array", "items": {"$ref": "#/definitions/LoginObservation"}}
       },
       "required": ["peer", "trustVersion", "state"],
@@ -246,6 +307,7 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "address": {"$ref": "base.json#/definitions/InstanceAddress"}, "observedAtMs": {"$ref": "#/definitions/Sequence"},
+        "commandVersions": {"$ref": "#/definitions/PeerHello/properties/commandVersions"},
         "nativeVmEmbedding": {"type": "boolean"}, "reason": {"$ref": "#/definitions/Id"}
       },
       "required": ["address", "observedAtMs", "nativeVmEmbedding"],
@@ -349,6 +411,72 @@
     },
     "DeliveryChanged": {
       "allOf": [{"$ref": "base.json#/definitions/ActivityEvent"}, {"properties": {"kind": {"enum": ["devices.deliveryChanged"]}, "data": {"$ref": "intervention.json#/definitions/PeerDeliveryEvidence"}}}]
+    },
+    "SpawnPlacementParams": {"oneOf": [
+      {"$ref": "harness.json#/definitions/PlacedSpawnWorkerParams"}, {"$ref": "work.json#/definitions/SpawnWorkerParams"}
+    ]},
+    "StartPlacementParams": {"oneOf": [
+      {"$ref": "harness.json#/definitions/PlacedStartOccupancyParams"}, {"$ref": "harness.json#/definitions/StartOccupancyParams"}
+    ]},
+    "ReplacePlacementParams": {"oneOf": [
+      {"$ref": "harness.json#/definitions/PlacedReplaceOccupancyParams"}, {"$ref": "harness.json#/definitions/ReplaceOccupancyParams"}
+    ]},
+    "CompareWorkspaceParams": {"oneOf": [
+      {"$ref": "work.json#/definitions/FileComparison"}, {"$ref": "work.json#/definitions/CommitComparison"}
+    ]},
+    "WorkspaceTransferReceipt": {
+      "description": "The destination returns its own verified workspace revision only after receiving the selected content. Progress retains the original upload IDs and missing ranges.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "commandId": {"$ref": "#/definitions/Id"}, "source": {"$ref": "work.json#/definitions/WorkspaceRevision"},
+        "destination": {"$ref": "work.json#/definitions/WorkspaceLocation"}, "received": {"$ref": "work.json#/definitions/WorkspaceRevision"},
+        "state": {"enum": ["transferring", "received", "unknown"]}, "chunks": {"type": "array", "items": {"$ref": "#/definitions/ChunkProgress"}},
+        "reason": {"$ref": "#/definitions/Id"}
+      },
+      "required": ["commandId", "source", "destination", "state", "chunks"],
+      "allOf": [
+        {"if": {"properties": {"state": {"const": "received"}}}, "then": {"required": ["received"], "properties": {"chunks": {"items": {"properties": {"ready": {"const": true}}}}}},
+         "else": {"not": {"required": ["received"]}}},
+        {"if": {"properties": {"state": {"const": "unknown"}}}, "then": {"required": ["reason"]}}
+      ]
+    },
+    "ListPortsParams": {"type": "object", "additionalProperties": false, "properties": {}},
+    "ListenerEndpoint": {
+      "description": "The literal listening address and port are interpreted on the observed instance.",
+      "type": "object", "additionalProperties": false,
+      "properties": {"address": {"$ref": "#/definitions/Id"}, "port": {"type": "integer", "minimum": 1, "maximum": 65535}},
+      "required": ["address", "port"]
+    },
+    "ListenerSnapshot": {
+      "description": "An empty list is an observation on the named connection. A device that could not be observed returns a command error.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "position": {"$ref": "base.json#/definitions/SnapshotPosition"}, "holder": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "observedAtMs": {"$ref": "#/definitions/Sequence"}, "listeners": {"type": "array", "items": {"$ref": "#/definitions/ListenerEndpoint"}}
+      },
+      "required": ["position", "holder", "observedAtMs", "listeners"]
+    },
+    "OpenPortPreviewParams": {
+      "description": "Bind this client session to the observed target connection. The target resolves HTTP, WebSocket and redirect traffic within the tunnel.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "clientSessionId": {"$ref": "#/definitions/Id"}, "connectionGeneration": {"$ref": "#/definitions/PositiveSequence"}, "listener": {"$ref": "#/definitions/ListenerEndpoint"}
+      },
+      "required": ["clientSessionId", "connectionGeneration", "listener"]
+    },
+    "PortPreviewReceipt": {
+      "description": "A tunnel is live for this client, target and connection only. Closing the session, revoking trust or losing the connection ends the tunnel.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "holder": {"$ref": "base.json#/definitions/InstanceAddress"}, "binding": {"$ref": "#/definitions/OpenPortPreviewParams"},
+        "state": {"enum": ["open", "closed", "failed"]}, "tunnelId": {"$ref": "#/definitions/Id"}, "error": {"$ref": "base.json#/definitions/CommandError"}
+      },
+      "required": ["holder", "binding", "state"],
+      "oneOf": [
+        {"properties": {"state": {"const": "open"}}, "required": ["tunnelId"], "not": {"required": ["error"]}},
+        {"properties": {"state": {"const": "closed"}}, "required": ["tunnelId"], "not": {"required": ["error"]}},
+        {"properties": {"state": {"const": "failed"}}, "required": ["error"]}
+      ]
     }
   }
 }
