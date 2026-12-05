@@ -21,7 +21,7 @@ const { 'conversation.send': _send, ...baseMethods } = base;
 const { 'occupancy.interruptStatus': _status, 'conversation.deliveryStatus': _deliveryStatus, ...interventionMethods } = intervention;
 export { accountingVariants } from '@rawdesk/command-runtime/pricing-ports';
 export { getValidator as accountingValidator } from '@rawdesk/contracts/accounting/validate';
-const { 'assignments.deliver': _deliver, 'assignments.dispatch': _dispatch, 'assignments.read': _read, 'occupancy.close': _close, ...workMethods } = work;
+const { 'assignments.deliver': _deliver, 'assignments.dispatch': _dispatch, 'assignments.read': _read, 'occupancy.close': _close, 'organization.spawnWorker': _spawn, ...workMethods } = work;
 const { 'conversation.send': _variantSend, 'assignments.deliver': _variantDeliver, ...variants } = collaborationVariants;
 export const publicGroups = [
   { operations: {
@@ -34,7 +34,10 @@ export const publicGroups = [
     'assignments.deliver': devices['assignments.deliver'],
     'assignments.read': devices['assignments.read'],
     'devices.pair': devices['devices.pair'],
-    'devices.unpair': devices['devices.unpair']
+    'devices.unpair': devices['devices.unpair'],
+    'organization.spawnWorker': devices['organization.spawnWorker'],
+    'occupancy.start': devices['occupancy.start'],
+    'occupancy.replace': devices['occupancy.replace']
   }, getValidator: devicesValidator },
   { operations: accounting, getValidator: priceValidator },
   { operations: baseMethods, getValidator: baseValidator },
@@ -46,9 +49,7 @@ export const publicGroups = [
     'occupancy.capacity': harness['occupancy.capacity'],
     'occupancy.capabilities': harness['occupancy.capabilities'],
     'occupancy.stopSubagent': harness['occupancy.stopSubagent'],
-    'occupancy.start': harness['occupancy.start'],
     'occupancy.close': harness['occupancy.close'],
-    'occupancy.replace': harness['occupancy.replace'],
     'occupancy.reset': harness['occupancy.reset'],
     'occupancy.recoveryStatus': harness['occupancy.recoveryStatus'],
     'occupancy.interruptStatus': harness['occupancy.interruptStatus'],

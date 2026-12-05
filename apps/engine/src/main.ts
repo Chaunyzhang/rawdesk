@@ -29,6 +29,8 @@ import {
 } from './execution/approval-commands.js';
 import { deliveryStore } from './execution/broker.js';
 import { companyAccountProbes } from './execution/account-probes.js';
+import { reconcileRetiredLaunch } from './execution/prepare-round.js';
+import { supervisorPeerExecution } from './execution/peer-placement.js';
 import { companyPlacement } from './execution/placement.js';
 import { interruptHandler } from './execution/intervene.js';
 import { companyMutations, companySkillCommands } from './execution/company-commands.js';
@@ -119,17 +121,18 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const artifactStore = deliveryStore(options, company.companyId, reader.read);
   const assignments = assignmentHandlers({
     artifacts: { registered }, sessions, peerMail: peerMail.services,
-    settingsFor: assignmentSettings(options, company),
+    settingsFor: assignmentSettings(options, company, db),
   });
   const mutations = new Map<string, CommandHandler>(Object.entries({ ...assignments, ...companyPricing(db, root),
     ...companyMutations(db, mail, control.localOwner, peerMail.services) }));
   mutations.set('occupancy.interrupt', interruptHandler);
   const liveControls = new Map<string, LiveControl>();
   const probes = companyAccountProbes(options, company, db, commit, state, committed);
-  const placement = companyPlacement({ db, options, writer, commit, committed, idle, liveControls, closeWorker: assignments['occupancy.close'],
+  const peer = supervisorPeerExecution(options);
+  const placement = companyPlacement({ peer, db, options, writer, commit, committed, idle, liveControls, closeWorker: assignments['occupancy.close'],
     toolDescriptions: () => JSON.stringify(tools.tools), schedule: () => schedule() });
   const mailWork = mailSchedule({ options, company, db, state, commit, committed, liveControls,
-    toolDescriptions: () => JSON.stringify(tools.tools), recoverPlacement: placement.recover, forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
+    toolDescriptions: () => JSON.stringify(tools.tools), recoverPlacement: placement.recover, reconcileRetired: launch => reconcileRetiredLaunch(wakeDeps, launch), forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
   const { schedule } = mailWork;
   const recover = peerMail.recover(mailWork.recover);
   const decisionsChanged = notifyDecisions(options, company, liveControls);
@@ -143,7 +146,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const cliTools = createSessionTools(groups, writeHandlers);
   const readContext = sessionReadContext(company, reader.read);
   const tools = createSessionTools(groups, new Map([...readTools(companyReaders(options, control, finalReaders), readContext), ...writeHandlers]));
-  const wakeDeps = {
+  const wakeDeps = { peer,
     options, company, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule,
     probes, prepareWake: prepareBoundaryWake,
     messages: new Map(Object.entries({
