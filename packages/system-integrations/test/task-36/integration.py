@@ -981,7 +981,13 @@ exec {shlex.quote(pnpm)} "$@"
         try:
             if run('/bin/launchctl', 'print', supervisor, ok=False).returncode == 0:
                 run('/bin/launchctl', 'bootout', supervisor)
-            assert run('/bin/launchctl', 'print', supervisor, ok=False).returncode != 0
+            # bootout returns before launchd drops the label; wait for it to go.
+            for _ in range(50):
+                if run('/bin/launchctl', 'print', supervisor, ok=False).returncode != 0:
+                    break
+                time.sleep(0.2)
+            else:
+                raise AssertionError(f'{supervisor} still registered after bootout')
         finally:
             if f.stage.is_dir():
                 f.stage.chmod(0o700)
