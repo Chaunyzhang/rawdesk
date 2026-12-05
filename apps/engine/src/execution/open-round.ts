@@ -17,7 +17,7 @@ import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { OpenRound } from '@rawdesk/contracts/harness';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { MCPRequest, StreamACK, StreamPosition, TreeChallenge } from '@rawdesk/contracts/tree';
-import { socketDirectory } from '@rawdesk/device-transport/local';
+import { socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
 import type { createSessionIdentity } from '../mcp/identity.js';
 import { createSessionServer, type createSessionTools } from '../mcp/server.js';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
@@ -109,7 +109,7 @@ export async function wake(deps: {
       tx.apply(issued.changes);
       return issued.secret;
     });
-    const socket = createConnection(join(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock'));
+    const socket = createConnection(localIpcPath(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock'));
     sockets.add(socket);
     const treeSockets = join(socketDirectory(options.endpoint), intent.tree.launchId);
     const spool = join(root, 'trees', intent.tree.launchId, 'spool');

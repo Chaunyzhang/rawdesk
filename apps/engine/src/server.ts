@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isMainThread, workerData, type MessagePort } from 'node:worker_threads';
 import {
-  isCreateCompanyRequest, macOSLayout, operations, type CommandEnvelope, type CommandError, type CompanyAddress, type InstanceAddress, type Message,
+  isCreateCompanyRequest, platformLayout, operations, type CommandEnvelope, type CommandError, type CompanyAddress, type InstanceAddress, type Message,
   type CreatedOrganization, type Receipt, type RecipientReceipt, type WireCommandEnvelope, type WorkspaceRef,
 } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
@@ -220,7 +220,7 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
   function openCompany(id: string, create = false) {
     let runtime = companies.get(id);
     if (!runtime) {
-      const path = macOSLayout.companyDatabase(endpoint.instanceRoot, id);
+      const path = platformLayout().companyDatabase(endpoint.instanceRoot, id);
       if (create) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
       else if (!existsSync(path)) return undefined;
       runtime = companyRuntime({ ...instance, companyId: id }, path, options.presets, assembly);
