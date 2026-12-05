@@ -640,22 +640,40 @@ export type InboxItem<View extends "legacy" | "wire" = "legacy"> = {
     businessId?:    string;
     companyId?:     string;
     conversationId: string;
-    itemId:         string;
-    kind:           string;
-    materials?:     MaterialRequest[];
-    options?:       string[];
-    origin?:        MailboxRef;
-    receipt?:       ReceiptRef;
-    recipient?:     MessageAuthor;
-    recordId?:      string;
-    resolution?:    Resolution;
-    responses?:     ItemResponse[];
-    scope?:         ScopeKind;
-    sourceId:       string;
-    sourceRole:     RoleAddress;
-    status:         InboxItemStatus;
-    version?:       number;
-    visibility:     Visibility;
+    /**
+     * Unix time in milliseconds at the engine write. Zero means the legacy item has no recorded
+     * creation time.
+     */
+    createdAtMs?: number;
+    itemId:       string;
+    /**
+     * Kinds produced by RawDesk are listed in examples. Readers preserve other nonempty values
+     * for compatibility.
+     */
+    kind:        string;
+    materials?:  MaterialRequest[];
+    options?:    string[];
+    origin?:     MailboxRef;
+    receipt?:    ReceiptRef;
+    recipient?:  MessageAuthor;
+    recordId?:   string;
+    resolution?: Resolution;
+    responses?:  ItemResponse[];
+    scope?:      ScopeKind;
+    /**
+     * For organization.changed this is the activity event ID. Its data.revisions lists the
+     * changed subjects, their new and previous versions and the author. Use revisions.read for
+     * the full before and after states.
+     */
+    sourceId:   string;
+    sourceRole: RoleAddress;
+    status:     InboxItemStatus;
+    /**
+     * Unix time in milliseconds of the latest committed content or status change, when recorded.
+     */
+    updatedAtMs?: number;
+    version?:     number;
+    visibility:   Visibility;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
 
 export type Resolution = "answered" | "withdrawn";

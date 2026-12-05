@@ -14,7 +14,9 @@ const connect = net.createConnection;
 net.createConnection = function(...args) {
   const socket = connect.apply(net, args);
   if (typeof args[0] === 'string' && args[0].endsWith('/archive.sock')) {
-    const end = socket.end.bind(socket);
+    const finish = socket.end.bind(socket);
+    const end = (...data) => data.length && fs.existsSync(join(root, 'delay-ack-fin'))
+      ? (socket.write(...data), socket) : finish(...data);
     socket.end = function(...data) {
       if (!fs.existsSync(join(root, 'hold-archive'))) return end(...data);
       const wait = setInterval(() => {

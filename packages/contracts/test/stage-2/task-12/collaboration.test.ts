@@ -89,7 +89,7 @@ it('preserves a card’s authored report, individual materials, choices, typed r
   }
   expect(validate({ ...envelope('inbox.reply', { ...origin, kind: 'decision', invitee: role }), expectedVersion: 2 })).toBe(false);
   expect(getValidator('owner.json#/definitions/InboxItem')({
-    ...business, kind: 'question', status: 'resolved', resolution: 'answered', visibility: 'business', itemId: 'item',
+    ...business, kind: 'question', status: 'resolved', resolution: 'answered', visibility: 'business', itemId: 'item', createdAtMs: 1000,
     conversationId: 'press', sourceRole: role, sourceId: 'ask', body: question.body, options: question.options,
     responses: [{
       kind: 'decision', author: recipient, option: 'Print B', mail: { role, conversationId: 'press', messageId: 'response' },

@@ -14,6 +14,29 @@ export async function recordFixtureProcess(root: string, pid: number) {
   await appendFile(join(root, 'fixture-processes.jsonl'), JSON.stringify(identity) + '\n');
 }
 
+function fixtureFamily(initial: ReadonlyMap<number, ProcessIdentity>, owners: ProcessIdentity[]) {
+  const owned = new Map(owners.map(p => [p.pid, p]));
+  let size;
+  do {
+    size = owned.size;
+    for (const p of initial.values()) {
+      const parent = owned.get(p.parentPid);
+      if (parent && initial.has(parent.pid) && sameProcess(initial.get(parent.pid)!, parent)) owned.set(p.pid, p);
+    }
+  } while (owned.size !== size);
+  return owned;
+}
+
+// Capture the supervisor's live descendants before it is killed and they reparent.
+export async function witnessFixtureFamily(root: string, supervisorPid: number) {
+  if (!existsSync(join(root, 'bin/process-identity'))) return;
+  const snapshot = await readProcessSnapshot(root);
+  const owner = snapshot.get(supervisorPid);
+  if (!owner || owner.parentPid !== process.pid) return;
+  const family = fixtureFamily(snapshot, [owner]);
+  await appendFile(join(root, 'fixture-processes.jsonl'), [...family.values()].map(p => JSON.stringify(p) + '\n').join(''));
+}
+
 export async function reapFixtureProcesses(root: string) {
   if (!existsSync(join(root, 'bin/process-identity'))) return;
   const file = join(root, 'fixture-processes.jsonl');
@@ -26,15 +49,7 @@ export async function reapFixtureProcesses(root: string) {
   }
   // Include children spawned before the proxy's first verified tree challenge.
   const initial = await readProcessSnapshot(root);
-  const owned = new Map(owners.map(p => [p.pid, p]));
-  let size;
-  do {
-    size = owned.size;
-    for (const p of initial.values()) {
-      const parent = owned.get(p.parentPid);
-      if (parent && initial.has(parent.pid) && sameProcess(initial.get(parent.pid)!, parent)) owned.set(p.pid, p);
-    }
-  } while (owned.size !== size);
+  const owned = fixtureFamily(initial, owners);
   const start = Date.now();
   for (;;) {
     const snapshot = await readProcessSnapshot(root);
