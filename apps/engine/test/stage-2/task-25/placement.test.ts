@@ -477,3 +477,14 @@ it('preserves the original untagged H-4 Worker receipt, archive and worktree his
   expect(p.read('workspaces.worktree', 'checkout')).toEqual(worktree);
   expect(p.command('occupancy.close', role, { occupancyGeneration: 1 }, { id: 'collect', version: 1 })).toEqual(receipt);
 });
+
+it('F-12 records verified resource exit on replacement and excludes previous generations from current role activity', async () => {
+  const f = running(), p = proof(f.db);
+  const { observeBackgroundTool, sessionResources } = await import('../../../src/execution/subagent-reports.js');
+  const { openRoleActivityRead } = await import('@rawdesk/sqlite-store/role-activity-read');
+  f.write(tx => observeBackgroundTool(tx, { kind: 'tool', target: f.target, requestId: 'background', state: 'live', sourceRef: 'raw/start' }));
+  await p.worker.resume(idOf(p.command('occupancy.replace', editor, { occupancyGeneration: 1, selection: legacy, mode: 'clear' })));
+  expect(sessionResources(f.db, f.round.sessionId)).toEqual([]);
+  const reader = openRoleActivityRead(f.db, { company, roleId: editor.roleId }, { trustedOwner: true, author: { ...company, kind: 'owner', subjectId: 'owner' } });
+  expect(reader.readRole(editor.roleId).resources).toEqual([]);
+});

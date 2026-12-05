@@ -11,7 +11,7 @@ import type { CommandHandler } from './execute.js';
 import type { RegisteredOwnerControl } from './owner-authorize.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader, VersionedRow } from './ports.js';
 import { checkPricePublication, prepareRepricing, priceTableRef, type AccountingRequest, type PricingPort } from './pricing-ports.js';
-import { sameInstance } from './session-caller.js';
+import { isLocalOwner, sameInstance } from './session-caller.js';
 
 export function accountingReadDomains(params: ReadAccountingParams<'wire'>) {
   const domains = ['budget.ledger', 'budget.limit'];
@@ -59,7 +59,7 @@ export function createPricingPort(view: TransactionReader, history: PricingHisto
 
 const valid = getValidator();
 
-export function pricingHandlers(history: PricingHistory, ownerControl: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined,
+export function pricingHandlers(history: PricingHistory, _ownerControl?: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined,
   legacy?: PriceLookup) {
   const publish: CommandHandler<PriceVersionRef> = {
     decide(tx, wire, caller) {
@@ -70,7 +70,7 @@ export function pricingHandlers(history: PricingHistory, ownerControl: (caller: 
       const request = wire as AccountingRequest<'pricing.publish'>;
       const { table } = request.params;
       const rejected = checkPricePublication(tx, request, caller, (reader, actor, source) =>
-        isOwnerControl(reader, actor, ownerControl(actor)) || (actor.principal === 'role' && reader.readRow({
+        isLocalOwner(actor, reader.company) || (actor.principal === 'role' && reader.readRow({
           domain: 'budget.priceSourceGrant', id: sourceGrantId(source, actor.subjectId),
         })?.value.granted === true));
       if (rejected) return rejected;

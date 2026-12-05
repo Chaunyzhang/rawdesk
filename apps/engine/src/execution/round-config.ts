@@ -6,13 +6,14 @@ import { ledgerId } from '@rawdesk/budget/limits';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
-import type { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
+import { sameInstance } from '@rawdesk/command-runtime/session-caller';
+import { workScope, type assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { executeAccountingLimit, type AccountingRequest } from '@rawdesk/command-runtime/pricing-ports';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
-import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
+import { readExecutionScope, type CompanyAddress, type InstanceAddress } from '@rawdesk/contracts/base';
 import type { CompanyCommand } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { explicitProfile, readLegacyExecutionConfig as executionConfig, type LegacyExecutionConfig } from './account-config.js';
+import { explicitProfile, resolveAccountConfig, readLegacyExecutionConfig as executionConfig, type LegacyExecutionConfig } from './account-config.js';
 
 export { executionConfig };
 
@@ -43,17 +44,26 @@ export function budgetFor(config: LegacyExecutionConfig | undefined, db?: Databa
   return createBudgetPort(configuredPrices(config), undefined, db && budgetHistory(db));
 }
 
-export function companyPricing(db: DatabaseSync, root: string, ownerFor: Parameters<typeof pricingHandlers>[1]) {
-  return pricingHandlers(budgetHistory(db), ownerFor, (...args) => configuredPrices(executionConfig(root))(...args));
+export function companyPricing(db: DatabaseSync, root: string) {
+  return pricingHandlers(budgetHistory(db), undefined, (...args) => configuredPrices(executionConfig(root))(...args));
 }
 
 export function assignmentSettings(options: Start, company: CompanyAddress): Parameters<typeof assignmentHandlers>[0]['settingsFor'] {
-  return (tx, _worker, deviceId) => {
-    const config = executionConfig(options.endpoint.instanceRoot);
+  return (tx, worker, deviceId) => {
+    const root = options.endpoint.instanceRoot;
+    const legacy = executionConfig(root);
+    const seat = tx.readRow({ domain: 'occupancy.current', id: worker.parent.roleId })?.value;
+    const scope = seat?.sessionId && (seat.scope || seat.businessId)
+      ? readExecutionScope(company.companyId, seat) : workScope(tx, {}, worker.parent);
+    const parent = resolveAccountConfig(tx, worker.parent, scope, legacy);
+    const config = parent.source === 'explicit'
+      ? sameInstance(parent.account.registration.execution, options.instance) && explicitProfile(root, parent.account, parent.binding.selection)
+      : parent.source === 'legacy' || parent.source === 'missing' ? legacy : undefined;
     if (!config || deviceId !== options.instance.deviceId)
       throw Object.assign(new Error('Missing local execution configuration'), { code: 'INVALID_ARGUMENT', location: 'execution', retry: 'correctInput' });
     const organization = tx.readRow({ domain: 'organization.company', id: company.companyId })!;
-    return settingsFor(options.instance, config, organization.version, 1);
+    return { ...settingsFor(options.instance, config, organization.version, 1),
+      ...(parent.source === 'explicit' && { selection: parent.binding.selection }) };
   };
 }
 

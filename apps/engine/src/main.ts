@@ -64,25 +64,18 @@ function assemble(options: Start): EngineAssembly {
   const enrollment = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT + maxControlIdBytes + 65);
   const control = controls(options, enrollment);
   control.load();
-  const validateOwner = ownerValidator();
+
   return {
     baseGroup: false, writerEntry: entry, writerData: { options, enrollment },
     groups: [
       { operations: { [privateMethod]: { kind: 'command' } }, validate: wire => !!runtimeKey &&
         (wire as WireCommandEnvelope)?.params?.key === runtimeKey && (wire as WireCommandEnvelope).method === privateMethod },
       { operations: originalOps, validate: originalValidator() },
-      { operations: approvalOps, validate(wire) {
-        control.load();
-        return approvalValidator()(wire);
-      } },
+      { operations: approvalOps, validate: approvalValidator() },
       ...publicGroups.map(({ operations, getValidator }) => ({ operations, validate: getValidator() })), { operations: cliMethods, validate: cliWire },
-      { operations: accountingVariants, validate(wire) { control.load(); return accountingValidator()(wire); } },
+      { operations: accountingVariants, validate: accountingValidator() },
       { operations: roundOps, validate: roundValidator() },
-      { operations: ownerOps, validate(wire) {
-        if (!validateOwner(wire)) return false;
-        control.load();
-        return true;
-      } },
+      { operations: ownerOps, validate: ownerValidator() },
     ],
     companyReader: id => finalReaders.companyReader(options, id),
     readers: companyReaders(options, control, finalReaders),
@@ -118,8 +111,8 @@ function companyWriter(options: Start, company: CompanyAddress) {
     artifacts: { registered }, sessions,
     settingsFor: assignmentSettings(options, company),
   });
-  const mutations = new Map<string, CommandHandler>(Object.entries({ ...assignments, ...companyPricing(db, root, control.forCaller),
-    ...companyMutations(db, mail, caller => !!control.forCaller(caller)) }));
+  const mutations = new Map<string, CommandHandler>(Object.entries({ ...assignments, ...companyPricing(db, root),
+    ...companyMutations(db, mail, control.localOwner) }));
   mutations.set('occupancy.interrupt', interruptHandler);
   const liveControls = new Map<string, LiveControl>();
   const probes = companyAccountProbes(options, company, db, commit, state, committed);

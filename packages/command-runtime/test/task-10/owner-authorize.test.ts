@@ -141,7 +141,7 @@ it('returns only the wire grant and its SQLite row version to the trusted reader
   const snapshot = await readOwnerGrants(company, query, caller, control, 3, read);
   expect(snapshot.grants).toEqual([{ grant, version: 1 }]);
   expect(snapshot.position).toMatchObject({ target: company, filter: { businessId: 'a' }, watermark: 2, connectionGeneration: 3, complete: true });
-  await expect(readOwnerGrants(company, query, caller, undefined, 3, () => { throw new Error('entered reader'); }))
+  await expect(readOwnerGrants(company, query, { ...caller, principal: 'role' }, undefined, 3, () => { throw new Error('entered reader'); }))
     .rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
   await expect(readOwnerGrants(company, { ...query, params: { businessId: 'a', cursor: 'unknown' } }, caller, control, 3,
     () => { throw new Error('entered reader'); })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });

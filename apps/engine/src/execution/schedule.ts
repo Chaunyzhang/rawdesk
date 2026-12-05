@@ -164,35 +164,46 @@ export function mailSchedule(deps: {
     });
   }
   let childExpiry: NodeJS.Timeout | undefined;
-  function childPermissions() {
-    clearTimeout(childExpiry);
+  let childDeadline: number | undefined;
+  function childPermissions(attemptId?: string) {
+    if (!attemptId) {
+      clearTimeout(childExpiry);
+      childDeadline = undefined;
+    }
     let earliest: number | undefined;
-    const callbacks = db.prepare(`SELECT DISTINCT a.value_json->'$.binding.round' AS round, h.value_json->'$.link' AS link
+    const callbacks = db.prepare(`SELECT p.value_json->>'$.actionId' AS action, a.value_json->'$.binding.round' AS round, h.value_json->'$.link' AS link
       FROM current_rows p JOIN current_rows a ON a.domain='occupancy.attempt' AND a.id=p.value_json->>'$.attemptId'
       JOIN current_rows i ON i.domain='execution.mailIntent' AND i.id=a.id
       JOIN current_rows h ON h.domain='execution.hostCommands' AND h.id=i.value_json->>'$.tree.launchId'
-      WHERE p.domain='execution.providerRequest' AND json_type(p.value_json,'$.child')='object'
-      AND a.value_json->>'$.terminalSourceId' IS NOT NULL AND p.value_json->>'$.actionId' IS NOT NULL
+      WHERE p.domain='execution.providerRequest' AND (? IS NULL OR a.id=?) AND json_type(p.value_json,'$.child')='object'
+      AND (a.value_json->>'$.terminalSourceId' IS NOT NULL OR EXISTS (SELECT 1 FROM current_rows stop WHERE stop.domain='occupancy.interrupt' AND stop.id=a.id))
+      AND p.value_json->>'$.actionId' IS NOT NULL
       AND p.value_json->>'$.closed' IS NULL AND (p.value_json->>'$.answer' IS NULL OR p.value_json->>'$.answer.receipt.state'='notSent')`);
-    for (const row of callbacks.all()) {
+    for (const row of callbacks.all(attemptId ?? null, attemptId ?? null)) {
       if (!row.link) continue;
-      const round = JSON.parse(String(row.round)) as RoundRef, link = JSON.parse(String(row.link)) as AuthenticatedRoundLink;
-      const { frames, deadline } = change('execution.takeChildPermissions', tx => takeNativePermissions(db, tx, round, link, true));
-      if (deadline !== undefined) earliest = Math.min(earliest ?? deadline, deadline);
-      for (const frame of frames) void broker<SendEvidence>(options, { control: { launchId: frame.session.tree.launchId,
-        message: { method: 'execute', frame } } }, lifetime.signal).then(sent => {
-          if (active()) change('execution.childPermissionReceipt', tx => recordProviderReply(tx, frame, sent));
-        }, error => {
-          if (active()) change('execution.childPermissionReceipt', tx => recordProviderReply(tx, frame, {
-            state: error instanceof BrokerNotConnected ? 'notSent' : 'possiblySent', sourceRef: frame.header.requestId }));
-          report(error);
-        }).catch(report);
+      try {
+        const round = JSON.parse(String(row.round)) as RoundRef, link = JSON.parse(String(row.link)) as AuthenticatedRoundLink;
+        const { frames, deadline } = change('execution.takeChildPermissions', tx => takeNativePermissions(db, tx, round, link, true, String(row.action)));
+        if (deadline !== undefined) earliest = Math.min(earliest ?? deadline, deadline);
+        for (const frame of frames) void broker<SendEvidence>(options, { control: { launchId: frame.session.tree.launchId,
+          message: { method: 'execute', frame } } }, lifetime.signal).then(sent => {
+            if (active()) change('execution.childPermissionReceipt', tx => recordProviderReply(tx, frame, sent));
+          }, error => {
+            if (active()) change('execution.childPermissionReceipt', tx => recordProviderReply(tx, frame, {
+              state: error instanceof BrokerNotConnected ? 'notSent' : 'possiblySent', sourceRef: frame.header.requestId }));
+            report(error);
+          }).catch(report);
+      } catch (error) { report(error, String(row.action)); }
     }
-    if (earliest !== undefined) childExpiry = setTimeout(schedule, Math.max(0, earliest - now())).unref();
+    if (earliest !== undefined && (childDeadline === undefined || earliest < childDeadline)) {
+      clearTimeout(childExpiry);
+      childDeadline = earliest;
+      childExpiry = setTimeout(schedule, Math.max(0, earliest - now())).unref();
+    }
   }
-  function schedule() {
+  function schedule(attemptId?: string) {
     if (!active()) return;
-    childPermissions();
+    childPermissions(attemptId);
     const configured = db.prepare(`SELECT 1 FROM current_rows WHERE domain IN
       ('wakeups.schedule','wakeups.wait','wakeups.loop','wakeups.source','wakeups.occurrence','occupancy.sessionHandoff')
       OR domain='occupancy.accountStatus' AND value_json->>'$.state' IN ('loginRequired','exhausted','cooldown') LIMIT 1`).get();

@@ -9,7 +9,7 @@ import type { WriterAction, Commit } from '../runtime/writer-commands.js';
 import { reportWithApprovals } from './approval-commands.js';
 import { beginRoundReconnect, confirmRoundReconnect, markUnconfirmed, requireReconnectedReport } from './dispatch.js';
 import { harnessHandshakeAck, hostCommandVersions, InvalidDriverReport } from './ingest.js';
-import { ingestControlResponse, issuedIntervention, recordTreeControl } from './intervene.js';
+import { ingestControlResponse, lookupIssuedIntervention, recordTreeControl } from './intervene.js';
 import { executionConfig, budgetFor } from './round-config.js';
 import type { LiveControl, roundControls } from './round-control.js';
 import type { DriverCheckpoint } from '@rawdesk/contracts/driver';
@@ -59,7 +59,7 @@ export function roundWriterActions(deps: {
   }
   return {
     issuedIntervention(value) {
-      return commit('execution.lookupIntervention', tx => issuedIntervention(tx, value.id, value.round, value.link));
+      return commit('execution.lookupIntervention', tx => lookupIssuedIntervention(tx, value.id, value.round, value.link));
     },
     treeControlReceipt(value) {
       commit('execution.treeControlReceipt', tx => recordTreeControl(tx, value));

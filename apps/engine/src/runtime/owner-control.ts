@@ -1,7 +1,7 @@
 import { createPublicKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
+import { isLocalOwner } from '@rawdesk/command-runtime/session-caller';
 import { executeSetGrant, issueOwnerChallenge, type RegisteredOwnerControl } from '@rawdesk/command-runtime/owner-authorize';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
@@ -45,12 +45,13 @@ export function controls(options: Start, shared: SharedArrayBuffer) {
     Atomics.store(idLength, 0, controlId.length);
   }
   function forCaller(caller: AuthenticatedCaller) {
+    if (!isLocalOwner(caller, options.instance)) return;
     load();
     const length = Atomics.load(idLength, 0);
-    if (caller.principal !== 'owner' || !isDeepStrictEqual(caller.source, options.instance) || !length) return;
+    if (!length) return;
     return cached ??= { address: options.instance, controlId: idBytes.toString('ascii', 0, length), publicKey: key(keyBytes) };
   }
-  return { load, forCaller };
+  return { load, forCaller, localOwner: (caller: AuthenticatedCaller) => isLocalOwner(caller, options.instance) };
 }
 
 export function ownerControlCommands(writer: TransactionPort, decisionsChanged: () => void): Record<string, CompanyCommand> {

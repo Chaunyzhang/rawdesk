@@ -2,6 +2,10 @@ import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import { mailWakesRole as wakesRole } from './group-read.js';
+import type { ConversationViewer } from '@rawdesk/conversations/visibility';
+import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { ArtifactVersionRef, Assignment, Delivery } from '@rawdesk/contracts/work';
+import { openRoleActivityRead } from './role-activity-read.js';
 import type { DeliveryLookup } from '@rawdesk/contracts/intervention';
 import type { ActivityEvent, Message, RoleAddress } from '@rawdesk/contracts/base';
 import type { RowRef, VersionedRow } from '@rawdesk/command-runtime/ports';
@@ -15,7 +19,8 @@ interface MailboxRead {
 
 type DeliveryRead = { role: RoleAddress; lookup: DeliveryLookup };
 
-export type CompanyRead = { mailbox: MailboxRead } | { deliveryStatus: DeliveryRead } | {
+type ArtifactRead = { company: CompanyAddress; ref: ArtifactVersionRef; viewer: ConversationViewer; tokenDigest: string | undefined };
+export type CompanyRead = { artifact: ArtifactRead } | { mailbox: MailboxRead } | { deliveryStatus: DeliveryRead } | {
   domains?: readonly string[];
   eventsAfter?: number;
 };
@@ -131,7 +136,37 @@ export function snapshotReader(db: DatabaseSync) {
     db.exec('BEGIN');
     try {
       const snapshot: CompanySnapshot = { watermark: watermark(db), rows: [], events: [] };
-      if ('mailbox' in query) {
+      if ('artifact' in query) {
+        const { ref, company, viewer, tokenDigest } = query.artifact;
+        const get = db.prepare('SELECT * FROM current_rows WHERE domain=? AND id=?');
+        const id = JSON.stringify([ref.holder.deviceId, ref.holder.instanceId, ref.artifactId, ref.version]);
+        const version = get.get('artifacts.version', id);
+        if (version) {
+          const entry = snapshotRow(version);
+          snapshot.rows.push(entry);
+          const assignmentId = String(entry.row.value.assignmentId);
+          const job = get.get('assignments.assignment', assignmentId);
+          if (job) {
+            const item = snapshotRow(job);
+            snapshot.rows.push(item);
+            if (tokenDigest) {
+              const reader = openRoleActivityRead(db, { company, assignmentId }, viewer);
+              const assignment = item.row.value as Assignment<'wire'>;
+              const deliveries = db.prepare(`SELECT value_json FROM current_rows WHERE domain='assignments.delivery'
+                AND value_json->>'$.assignmentId'=? AND EXISTS (SELECT 1 FROM json_each(value_json,'$.artifacts')
+                WHERE value->>'$.artifactId'=? AND value->>'$.version'=?)`).all(assignmentId, ref.artifactId, ref.version);
+              const visible = reader.canReadId(id) && reader.canReadId(ref.artifactId) && reader.canReadId(assignmentId) &&
+                reader.mailIsVisible(assignment.origin.messageId) && deliveries.every(row => {
+                  const delivery = JSON.parse(String(row.value_json)) as Delivery;
+                  return !delivery.artifacts.some(artifact => isDeepStrictEqual(artifact, ref)) ||
+                    reader.canReadId(delivery.deliveryId) && reader.mailIsVisible(delivery.mail.messageId);
+                });
+              const token = visible && get.get('session.token', tokenDigest);
+              if (token) snapshot.rows.push(snapshotRow(token));
+            }
+          }
+        }
+      } else if ('mailbox' in query) {
         snapshot.rows = mailbox(query.mailbox);
       } else if ('deliveryStatus' in query) {
         snapshot.rows = deliveryStatusRows(db, query.deliveryStatus);

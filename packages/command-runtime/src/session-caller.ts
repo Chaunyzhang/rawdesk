@@ -22,6 +22,10 @@ export function sameInstance(left: InstanceAddress, right: InstanceAddress) {
   return left.deviceId === right.deviceId && left.instanceId === right.instanceId;
 }
 
+export function isLocalOwner(caller: AuthenticatedCaller, instance: InstanceAddress) {
+  return caller.principal === 'owner' && sameInstance(caller.source, instance);
+}
+
 // Supply the generation's digest keys from the same company writer transaction as the release.
 export function revokeSessionTokens(tx: TransactionReader, digests: Iterable<string>, sessionId?: string): DomainChanges {
   const rows = [];

@@ -16,6 +16,8 @@ import { localFailure } from '@rawdesk/device-transport/local';
 export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ...intervention, ...original, ...approval,
   ...organization, ...collaboration, 'occupancy.registerAccount': harness['occupancy.registerAccount'],
   'occupancy.bindAccount': harness['occupancy.bindAccount'], 'actions.reconcile': harness['actions.reconcile'],
+    'occupancy.capacity': harness['occupancy.capacity'],
+    'occupancy.capabilities': harness['occupancy.capabilities'],
     'occupancy.stopSubagent': harness['occupancy.stopSubagent'],
     'occupancy.start': harness['occupancy.start'],
     'occupancy.close': harness['occupancy.close'],
@@ -40,7 +42,7 @@ function jsonObject(text: string | undefined, field: string, id: string) {
 }
 
 export function sessionTarget(command: WireCommandEnvelope, role: string | undefined) {
-  if (command.method !== 'organization.read' || command.target.companyId !== undefined) return command.target;
+  if (!['organization.read', 'occupancy.capacity'].includes(command.method) || command.target.companyId !== undefined) return command.target;
   const seat = jsonObject(role, 'RAWDESK_ROLE', command.commandId);
   if (seat.deviceId !== command.target.deviceId || seat.instanceId !== command.target.instanceId ||
       typeof seat.companyId !== 'string') throw localFailure('INSTANCE_MISMATCH', command.commandId);

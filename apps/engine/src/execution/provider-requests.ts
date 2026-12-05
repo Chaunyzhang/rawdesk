@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { approvalFor, approvalIdFor, approvalRef, consume, rules, matchesRule } from '@rawdesk/approvals/decision';
@@ -9,7 +9,8 @@ import { recheckManagedApproval, interceptManagedAction, refreshManagedApproval,
 import type { DomainChanges, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
 import type { ActionResult, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
-import { readExecutionScope } from '@rawdesk/contracts/base';
+import { localFailure } from '@rawdesk/device-transport/local';
+import { readExecutionScope, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
 import { checkExecutionFrame, type ExecutionFrame, type FormAnswer, type LiveExecution, type Reconciliation,
   type SendEvidence } from '@rawdesk/contracts/harness';
@@ -186,7 +187,7 @@ export function observeProviderRequest(tx: WriteTransaction, intent: MailIntent,
       const attempt = tx.readRow(attemptRef(attemptId))!.value as RoundAttempt<'wire'>;
       if (!previous?.form && !entry.closed && !attempt.terminalSourceId && attempt.state !== 'terminated') {
         const body = form.fields.map(field => field.kind === 'secret' ? field.fieldId + '（待处理）' :
-          field.label + (field.options ? '（' + field.options.map(o => o.label).join('、') + '）' : '')).join('\n');
+          field.label + ' [' + field.fieldId + ']' + (field.options ? '（' + field.options.map(o => o.label + ' [' + o.optionId + ']').join('、') + '）' : '')).join('\n');
         tx.apply(record(tx, { ...readExecutionScope(tx.company.companyId, attempt.binding), itemId: formItemId(ref.id),
           kind: 'execution.formPending', sourceId: report.sourceRef, sourceRole: intent.round.role,
           conversationId: intent.conversationId, status: 'open', visibility: 'owner', body }));
@@ -218,7 +219,7 @@ export function currentRoundLink(tx: TransactionReader, attemptId: string, link:
     link.connectionGeneration > header.connectionGeneration && handoff.proxyWatermarks.some(cut => equal(cut.tree, tree));
 }
 
-function originalRequest(tx: WriteTransaction, link: AuthenticatedRoundLink, session: D.HostSession, request: ReplyRequest) {
+function originalRequest(tx: TransactionReader, link: AuthenticatedRoundLink, session: D.HostSession, request: ReplyRequest) {
   const { target, vendorRequestId } = request;
   const { round } = target;
   const ref = requestRef(round.attemptId, vendorRequestId);
@@ -230,7 +231,7 @@ function originalRequest(tx: WriteTransaction, link: AuthenticatedRoundLink, ses
   if (!entry || entry.closed || !intent || !attempt || !equal(attempt.binding.round, round) || (!childHolder &&
       (attempt.terminalSourceId || !['inRound', 'waitingOwner'].includes(attempt.state) || holder?.attemptId !== round.attemptId)) ||
       holder?.sessionId !== round.sessionId || holder.occupancyGeneration !== round.occupancyGeneration ||
-      tx.readRow({ domain: 'occupancy.interrupt', id: round.attemptId }) ||
+      (!childHolder && tx.readRow(interruptRef(round.attemptId))) ||
       link.local.instanceId !== tx.company.instanceId || link.local.deviceId !== tx.company.deviceId ||
       !currentRoundLink(tx, childHolder ?? round.attemptId, link) ||
       !equal(link.peer, intent.execution) || !equal(session, currentProviderSession(tx, round.attemptId)) ||
@@ -250,13 +251,7 @@ function checkedReply(link: AuthenticatedRoundLink, requestId: string, live: Liv
   return { frame, live };
 }
 
-// The host supplies its still-pending form. Only the reference goes to its protected credential resolver.
-export function takeFormReply(tx: WriteTransaction, link: AuthenticatedRoundLink, form: D.FormPending, requestId: string, answers: FormAnswer[]) {
-  const { header, ...observed } = form;
-  const { ref, entry, intent, permit } = originalRequest(tx, link, form.session, form);
-  if (!entry.form || !sameForm(entry.form, publicForm(observed))) throw new Error('Form differs from original request');
-  if (tx.readRow(reconciliationRef(form.target.round.attemptId, form.vendorRequestId)) ||
-      (entry.answer && entry.answer.receipt?.state !== 'notSent')) return;
+function checkFormGrants(tx: TransactionReader, intent: MailIntent, permit: D.RoundPermit<'wire'>, answers: FormAnswer[]) {
   const fields = new Set<string>();
   const selected = new Map(intent.credentials);
   for (const answer of answers) {
@@ -269,10 +264,52 @@ export function takeFormReply(tx: WriteTransaction, link: AuthenticatedRoundLink
         throw new Error('Credential reference is not authorized for the original request');
     }
   }
+  return fields;
+}
+
+// The host supplies its still-pending form. Only the reference goes to its protected credential resolver.
+export function takeFormReply(tx: WriteTransaction, link: AuthenticatedRoundLink, form: D.FormPending, requestId: string, answers: FormAnswer[]) {
+  const { header, ...observed } = form;
+  const { ref, entry, intent, permit } = originalRequest(tx, link, form.session, form);
+  if (!entry.form || !sameForm(entry.form, publicForm(observed))) throw new Error('Form differs from original request');
+  if (tx.readRow(reconciliationRef(form.target.round.attemptId, form.vendorRequestId)) ||
+      (entry.answer && entry.answer.receipt?.state !== 'notSent')) return;
+  const fields = checkFormGrants(tx, intent, permit, answers);
   const reply = checkedReply(link, requestId, { header: { requestId }, session: form.session, target: form.target, permit,
     originalRequestId: form.vendorRequestId, parameterDigest: form.parameterDigest, form, intent: { kind: 'formReply', answers } });
   if (form.fields.some(field => field.kind === 'secret' && !fields.has(field.fieldId))) return;
   put(tx, ref, { ...entry, answer: { header: reply.frame.header, session: form.session, target: form.target } });
+  return reply;
+}
+
+export function claimInboxForm(tx: WriteTransaction, command: WireCommandEnvelope, item: Record<string, unknown>, id: string) {
+  const { params, commandId } = command;
+  if (params.kind !== 'answer' || params.causeKind !== 'action' || params.causeId !== item.sourceId ||
+      params.option !== undefined || params.recordId !== undefined || typeof params.body !== 'string') return localFailure('INVALID_ARGUMENT', commandId);
+  if (item.status !== 'open') return localFailure('WRITE_CONFLICT', commandId);
+  const [, key] = JSON.parse(String(item.itemId)) as [string, string];
+  const entry = tx.readRow({ domain: 'execution.providerRequest', id: key })?.value as RequestRow | undefined;
+  const stored = entry?.form;
+  if (!stored || item.sourceId !== stored.sourceRef || !equal(item.sourceRole, stored.target.round.role)) return localFailure('WRITE_CONFLICT', commandId);
+  const session = currentProviderSession(tx, stored.target.round.attemptId);
+  if (!session) return localFailure('HOST_OFFLINE', commandId);
+  const host = tx.readRow({ domain: 'execution.hostCommands', id: session.tree.launchId })?.value;
+  const link = host?.link as AuthenticatedRoundLink | undefined;
+  if (!link || !equal(host?.tree, session.tree) || !(host?.commandVersions as Record<string, number>)?.['harness.formReply'])
+    return localFailure('PROTOCOL_UNSUPPORTED', commandId);
+  let answers: FormAnswer[];
+  try { answers = JSON.parse(params.body); } catch { return localFailure('INVALID_ARGUMENT', commandId); }
+  if (!getValidator('#/definitions/FormReplyIntent')({ kind: 'formReply', answers })) return localFailure('INVALID_ARGUMENT', commandId);
+  const header = { protocolMajor: 1, requestId: id, sender: link.peer, receiver: link.local,
+    connectionGeneration: link.connectionGeneration, engineLaunchId: link.engineLaunchId };
+  const form = { ...stored, session, header };
+  try { originalRequest(tx, link, session, form); } catch { return localFailure('WRITE_CONFLICT', commandId); }
+  if (entry.answer && entry.answer.receipt?.state !== 'notSent' || tx.readRow(reconciliationRef(entry.attemptId, stored.vendorRequestId)))
+    return localFailure('WRITE_CONFLICT', commandId);
+  let reply;
+  try { reply = takeFormReply(tx, link, form, id, answers); } catch { return localFailure('INVALID_ARGUMENT', commandId); }
+  if (!reply) return localFailure('INVALID_ARGUMENT', commandId);
+  put(tx, { domain: 'execution.formCommand', id }, { header: reply.frame.header, authority: reply.live });
   return reply;
 }
 
@@ -386,19 +423,19 @@ export function nativePermission(tx: Pick<TransactionReader, 'company' | 'readRo
   return { request, action, child: entry.child };
 }
 
-export function takeNativePermissions(db: DatabaseSync, tx: WriteTransaction, round: D.RoundRef, link: AuthenticatedRoundLink, childOnly = false) {
+export function takeNativePermissions(db: DatabaseSync, tx: WriteTransaction, round: D.RoundRef, link: AuthenticatedRoundLink, childOnly = false, childActionId?: string) {
   const frames: ExecutionFrame[] = [];
   let deadline: number | undefined;
   const session = currentProviderSession(tx, round.attemptId);
   if (!session || (!childOnly && (!currentRoundLink(tx, round.attemptId, link) || tx.readRow(interruptRef(round.attemptId))))) return { frames, deadline };
-  const pending = db.prepare(`SELECT value_json->>'$.actionId' AS action FROM current_rows
+  const pending = childActionId ? [{ action: childActionId }] : db.prepare(`SELECT value_json->>'$.actionId' AS action FROM current_rows
     WHERE domain='execution.providerRequest' AND id>=? AND id<? AND json_type(value_json,'$.permissionHeader') IS NOT NULL
     AND json_type(value_json,'$.closed') IS NULL AND (json_type(value_json,'$.answer') IS NULL OR value_json->>'$.answer.receipt.state'='notSent')`)
     .all(...attemptKeys(round.attemptId));
   const now = Date.now();
   for (const row of pending) {
     const live = nativePermission(tx, String(row.action));
-    if (!live || childOnly && (!live.child || !currentRoundLink(tx, childCallback(tx, live.request.target, live.request.vendorRequestId,
+    if (!live || !equal(live.request.target.round, round) || childOnly && (!live.child || !currentRoundLink(tx, childCallback(tx, live.request.target, live.request.vendorRequestId,
       tx.readRow(requestRef(round.attemptId, live.request.vendorRequestId))?.value as RequestRow) ?? '', link))) continue;
     const next = takePermissionReply(tx, link, session, live.request, live.action, live.child, randomUUID(), now);
     if (next) {
@@ -410,15 +447,40 @@ export function takeNativePermissions(db: DatabaseSync, tx: WriteTransaction, ro
 }
 
 export function issuedPermission(tx: TransactionReader, id: string, round: D.RoundRef, link: AuthenticatedRoundLink) {
-  const command = tx.readRow({ domain: 'execution.providerCommand', id })?.value;
+  const command = tx.readRow({ domain: 'execution.providerCommand', id })?.value ?? tx.readRow({ domain: 'execution.formCommand', id })?.value;
   const live = command?.authority as LiveExecution | undefined;
   if (!live || !equal(live.session, currentProviderSession(tx, live.target.round.attemptId)) ||
-      tx.readRow(interruptRef(live.target.round.attemptId)) || !currentRoundLink(tx, round.attemptId, link)) return;
+      !currentRoundLink(tx, round.attemptId, link)) return;
   const request = tx.readRow(requestRef(live.target.round.attemptId, live.originalRequestId))?.value as RequestRow | undefined;
-  if (!equal(live.target.round, round) && childCallback(tx, live.target, live.originalRequestId, request) !== round.attemptId) return;
-  if (!request?.closed && request?.answer && equal(request.answer.header, command!.header) &&
-      request.answer.header.engineLaunchId === link.engineLaunchId && request.answer.header.connectionGeneration === link.connectionGeneration &&
-      nativePermission(tx, request.actionId!)) return live;
+  const carrier = childCallback(tx, live.target, live.originalRequestId, request);
+  if (live.intent.kind === 'permissionReply' && live.intent.child && carrier !== round.attemptId) return;
+  if (!carrier && (!equal(live.target.round, round) || tx.readRow(interruptRef(live.target.round.attemptId)))) return;
+  if (request?.closed || !request?.answer || !equal(request.answer.header, command!.header) ||
+      request.answer.header.engineLaunchId !== link.engineLaunchId || request.answer.header.connectionGeneration !== link.connectionGeneration) return;
+  if (live.intent.kind === 'formReply' && live.form && request.form) {
+    if (request.answer.receipt || tx.readRow(reconciliationRef(round.attemptId, live.originalRequestId))) return;
+    const { intent, permit } = originalRequest(tx, link, live.session, live.form);
+    checkFormGrants(tx, intent, permit, live.intent.answers);
+    return live;
+  }
+  if (request.actionId && nativePermission(tx, request.actionId)) return live;
+}
+
+// This opt-in reply is consumed only on the trusted host RPC. Its values never
+// enter the execution frame, provider command, public receipt or driver report.
+export function resolveIssuedForm(tx: TransactionReader, id: string, round: D.RoundRef, link: AuthenticatedRoundLink) {
+  const authority = issuedPermission(tx, id, round, link);
+  if (authority?.intent.kind !== 'formReply') throw new Error('No issued form on this connection');
+  const { businessId, execution } = authority.permit.binding;
+  const credentials: [string, string][] = [];
+  if (businessId) for (const ref of new Set(authority.intent.answers.map(answer => answer.credentialRef))) {
+    if (!ref) continue;
+    const key = createHash('sha256').update(JSON.stringify([tx.company.companyId, businessId,
+      execution.deviceId, execution.instanceId, ref])).digest('hex');
+    const value = process.env['RAWDESK_CREDENTIAL_' + key];
+    if (value !== undefined) credentials.push([ref, value]);
+  }
+  return { authority, credentials };
 }
 
 type Finding = Pick<Reconciliation, 'state' | 'sourceRef'>;

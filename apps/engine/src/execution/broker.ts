@@ -2,6 +2,8 @@ import { once } from 'node:events';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { isLocalOwner } from '@rawdesk/command-runtime/session-caller';
+import type { DeliveryServices } from '@rawdesk/artifact-store/delivery';
 import { createDeliveryStore } from '@rawdesk/artifact-store/delivery';
 import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { CommandError } from '@rawdesk/contracts/base';
@@ -47,19 +49,28 @@ export async function broker<T>(options: Start, payload: object, signal?: AbortS
 }
 
 export function deliveryStore(options: Start, companyId: string, read: ReadCompany) {
-  return createDeliveryStore({
+  const snapshot = (query: CompanyRead): DeliveryServices['readCompany'] => async (company, project) => {
+    const { rows } = await read(query);
+    return project({ company, readRow: ref => rows.find(r => r.ref.domain === ref.domain && r.ref.id === ref.id)?.row });
+  };
+  const services: DeliveryServices = {
     holder: options.instance,
     root: join(options.endpoint.instanceRoot, 'companies', 'company-' + encodeURIComponent(companyId), 'artifacts'),
     worktrees: { resolve: ref => holder(options, 'resolve', ref), identify: tree => holder(options, 'identify', tree) },
-    async readCompany(company, project) {
-      const { rows } = await read({ domains: ['assignments.assignment', 'workspaces.worktree', 'artifacts.version', 'session.token'] });
-      return project({ company, readRow: ref => rows.find(r => r.ref.domain === ref.domain && r.ref.id === ref.id)?.row });
-    },
+    readCompany: snapshot({ domains: ['assignments.assignment', 'workspaces.worktree', 'artifacts.version'] }),
     canRead(tx, caller, assignment) {
-      if (caller.principal === 'owner') return true;
+      if (caller.principal === 'owner') return isLocalOwner(caller, tx.company);
       const session = (caller as ReturnType<typeof sessionCaller>).session;
-      return session?.role.companyId === tx.company.companyId && session.businessId === assignment.businessId &&
+      return session?.role.companyId === tx.company.companyId && (session.businessId === undefined || session.businessId === assignment.businessId) &&
         tx.readRow({ domain: 'session.token', id: session.tokenDigest })?.value.revoked === false;
     },
-  });
+  };
+  const store = createDeliveryStore(services);
+  return { ...store, read(request, caller) {
+    const session = (caller as ReturnType<typeof sessionCaller>).session;
+    const company = request.target;
+    const viewer = { author: { ...company, kind: caller.principal, subjectId: caller.subjectId }, trustedOwner: isLocalOwner(caller, company) };
+    const readCompany = snapshot({ artifact: { company, ref: request.params.ref, viewer, tokenDigest: session?.tokenDigest } });
+    return createDeliveryStore({ ...services, readCompany }).read(request, caller);
+  } } satisfies typeof store;
 }

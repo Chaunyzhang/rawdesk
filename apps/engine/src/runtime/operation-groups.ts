@@ -28,6 +28,8 @@ export const publicGroups = [
   { operations: organization, getValidator: organizationValidator },
   { operations: { ...collaboration, ...collaborationVariants }, getValidator: collaborationValidator },
   { operations: {
+    'occupancy.capacity': harness['occupancy.capacity'],
+    'occupancy.capabilities': harness['occupancy.capabilities'],
     'occupancy.stopSubagent': harness['occupancy.stopSubagent'],
     'occupancy.start': harness['occupancy.start'],
     'occupancy.close': harness['occupancy.close'],

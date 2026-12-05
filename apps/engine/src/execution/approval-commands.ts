@@ -167,15 +167,18 @@ export function approvalDecisionCommands(deps: {
   const { options, company, db, writer, committed, decisionsChanged, schedule } = deps;
   const decideApproval: CompanyCommand = async (command, caller, registered) => {
     const request = command as WorkRequest<'approvals.approve' | 'approvals.reject'>;
-    const row = db.prepare("SELECT value_json->>'$.binding.target.baseSha' AS base FROM current_rows WHERE domain='approvals.action' AND id=?")
-      .get(request.params.actionId);
-    let source: ManagedToolSource | null;
-    try { source = await observeTool(options, company, request.params.actionId, typeof row?.base === 'string',
-      command.method === 'approvals.reject' ? 'last' : 'fresh'); }
-    catch (error) { return { commandId: request.commandId, status: 'failed', error: observationError(error, request.commandId) }; }
-    const receipt = executeApprovalOwnerChange(writer, request, caller, registered, lookupTool(source));
-    decisionsChanged(request.params.actionId);
+    let source: ManagedToolSource | null = null;
+    if (command.method === 'approvals.approve') {
+      const row = db.prepare("SELECT value_json->>'$.binding.target.baseSha' AS base FROM current_rows WHERE domain='approvals.action' AND id=?")
+        .get(request.params.actionId);
+      try { source = await observeTool(options, company, request.params.actionId, typeof row?.base === 'string'); }
+      catch (error) { return { commandId: request.commandId, status: 'failed', error: observationError(error, request.commandId) }; }
+    }
+    const lookup = lookupTool(source);
+    const receipt = executeApprovalOwnerChange(writer, request, caller, registered,
+      command.method === 'approvals.reject' ? { localRejection: lookup } : lookup);
     if (!('error' in receipt)) {
+      decisionsChanged(request.params.actionId);
       committed.postMessage(receipt.commitSequence);
       setImmediate(schedule);
     }

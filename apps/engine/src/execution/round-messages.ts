@@ -18,7 +18,7 @@ import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import { reportWithApprovals } from './approval-commands.js';
 import { confirmTree, consumeOpenPermit, injectForOpen } from './dispatch.js';
 import { harnessHandshakeAck, hostCommandVersions, InvalidDriverReport } from './ingest.js';
-import { ingestControlResponse, issuedIntervention } from './intervene.js';
+import { ingestControlResponse, lookupIssuedIntervention } from './intervene.js';
 import type { LiveControl } from './round-control.js';
 import { put, type MailIntent } from './wake.js';
 
@@ -83,7 +83,7 @@ export const roundLinkMessages: Record<string, RoundMessageHandler> = {
 
 export const roundPermitMessages: Record<string, RoundMessageHandler> = {
   issuedIntervention: roundRequest(({ commit, intent, link }, id) =>
-    commit('execution.lookupIntervention', tx => issuedIntervention(tx, id, intent.round, link))),
+    commit('execution.lookupIntervention', tx => lookupIssuedIntervention(tx, id, intent.round, link))),
   credentials: roundRequest(({ frame, intent, role, link, credentials, commit, company, root, cliSecret }) => {
     const environment: Record<string, string> = Object.create(null);
     const { businessId } = frame.permit.binding;

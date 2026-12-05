@@ -2,6 +2,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
 import { readAssignment } from '@rawdesk/assignments/work';
+import { approvalIdFor } from '@rawdesk/approvals/decision';
+import { refreshManagedApproval } from '@rawdesk/command-runtime/managed-action';
+import { inboxFormReplies } from './form-command.js';
+import { nativePermission } from './provider-requests.js';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
@@ -25,9 +29,10 @@ import { put } from './wake.js';
 export function workCommands(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; writer: TransactionPort; commit: Commit;
   mutations: ReadonlyMap<string, CommandHandler>; artifactStore: ReturnType<typeof deliveryStore>;
-  liveControls: Map<string, LiveControl>; committed: BroadcastChannel; decisionsChanged(): void; schedule(): void;
+  liveControls: Map<string, LiveControl>; committed: BroadcastChannel; decisionsChanged(): void; schedule(attemptId?: string): void;
 }) {
-  const { options, company, db, writer, commit, mutations, artifactStore, liveControls, committed, decisionsChanged, schedule } = deps;
+  const { options, company, db, writer, commit, mutations, artifactStore, liveControls, committed, schedule } = deps;
+  const formReply = inboxFormReplies(options, db, writer, commit, committed);
   async function external(command: WireCommandEnvelope, caller: AuthenticatedCaller) {
     const role = command.target as RoleAddress;
     const releasing = command.method === 'workspaces.releaseWorktree';
@@ -106,15 +111,32 @@ export function workCommands(deps: {
   }
 
   async function perform(handler: CommandHandler, command: WireCommandEnvelope, caller: AuthenticatedCaller): Promise<Receipt> {
+    if (command.method === 'inbox.reply') {
+      const form = formReply(command, caller, handler);
+      if (form) return form;
+    }
     const receipt = execute(writer, command, caller, handler);
     if (!('error' in receipt)) {
       committed.postMessage(receipt.commitSequence);
       if (command.method === 'occupancy.interrupt') {
         const { round } = (command as WorkRequest<'occupancy.interrupt'>).params;
         const controls = liveControls.get(round.role.roleId);
-        decisionsChanged();
+        const waiting = db.prepare(`SELECT a.id FROM current_rows a JOIN current_rows p ON p.domain='approvals.approval'
+          AND p.id='approval/' || a.id WHERE a.domain='approvals.action' AND a.value_json->>'$.binding.originalAction.round.attemptId'=?
+          AND p.value_json->>'$.state' IN ('pending','approved') AND p.value_json->>'$.consumptionId' IS NULL`).all(round.attemptId);
+        if (waiting.length) {
+          const closed = commit('execution.interruptedApprovals', tx => waiting.flatMap(row => {
+            const id = String(row.id);
+            if (nativePermission(tx, id)?.action.childAttempt?.(tx)) return [];
+            tx.apply(refreshManagedApproval(tx, approvalIdFor(id), () => undefined));
+            return [id];
+          }));
+          for (const actionId of closed) void broker(options, { approval: { company, actionId, changed: true } })
+            .catch(error => console.error('Interrupted approval', actionId, error));
+        }
+        if (controls?.attemptId === round.attemptId) controls.permissions?.();
+        setImmediate(schedule, round.attemptId);
         const evidence = controls?.attemptId === round.attemptId ? await controls.drive() : undefined;
-        setImmediate(schedule);
         const row = db.prepare("SELECT value_json, commit_sequence FROM current_rows WHERE domain='occupancy.interrupt' AND id=?").get(round.attemptId)!;
         const result = JSON.parse(String(row.value_json)) as InterruptReceipt;
         if (evidence && !result.treeControl) result.treeControl = evidence;
