@@ -34,6 +34,8 @@ import { supervisorPeerExecution } from './execution/peer-placement.js';
 import { companyPlacement } from './execution/placement.js';
 import { interruptHandler } from './execution/intervene.js';
 import { companyMutations, companySkillCommands } from './execution/company-commands.js';
+import { companyPeerMail } from './execution/peer-receive.js';
+import { peerMailCommits, peerMailTransport, peerMailWriter } from './execution/peer-mail.js';
 import { deviceWriter } from './runtime/device-routes.js';
 import { publicGroups, accountingVariants, accountingValidator } from './runtime/operation-groups.js';
 import { forgetWaitTree, wake } from './execution/open-round.js';
@@ -101,7 +103,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const collection = startCollection(finalReaders, options, company, db, bound.transactions);
   if (state.active && !previous) collection.register(identity);
   if (state.active) collection.start();
-  const writer = collection.writer;
+  const writer = peerMailCommits(collection.writer, (): void => peerMail.notify());
   const control = controls(options, workerData.enrollment);
   const committed = new BroadcastChannel(options.launch + '/' + company.companyId);
   const mail = mailHandlers(options.presets, company);
@@ -112,22 +114,27 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const commit = companyCommit(writer, company, actor);
   const reader = finalReaders.companyReader(options, company.companyId);
   const devices = deviceWriter(options, company, writer, commit, reader.read, committed);
+  const peerMail = peerMailWriter({ db, company, sourceGeneration: actor.sourceGeneration, commit, state,
+    mailbox: companyPeerMail(db, company, writer, commit), transport: peerMailTransport(options, company),
+    publish: sequence => committed.postMessage(sequence), wake: () => setImmediate(schedule) });
   const sessions = companySessions(db);
   const artifactStore = deliveryStore(options, company.companyId, reader.read);
   const assignments = assignmentHandlers({
-    artifacts: { registered }, sessions,
+    artifacts: { registered }, sessions, peerMail: peerMail.services,
     settingsFor: assignmentSettings(options, company, db),
   });
   const mutations = new Map<string, CommandHandler>(Object.entries({ ...assignments, ...companyPricing(db, root),
-    ...companyMutations(db, mail, control.localOwner) }));
+    ...companyMutations(db, mail, control.localOwner, peerMail.services) }));
   mutations.set('occupancy.interrupt', interruptHandler);
   const liveControls = new Map<string, LiveControl>();
   const probes = companyAccountProbes(options, company, db, commit, state, committed);
   const peer = supervisorPeerExecution(options);
   const placement = companyPlacement({ peer, db, options, writer, commit, committed, idle, liveControls, closeWorker: assignments['occupancy.close'],
     toolDescriptions: () => JSON.stringify(tools.tools), schedule: () => schedule() });
-  const { schedule, recover, close } = mailSchedule({ options, company, db, state, commit, committed, liveControls,
+  const mailWork = mailSchedule({ options, company, db, state, commit, committed, liveControls,
     toolDescriptions: () => JSON.stringify(tools.tools), recoverPlacement: placement.recover, reconcileRetired: launch => reconcileRetiredLaunch(wakeDeps, launch), forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
+  const { schedule } = mailWork;
+  const recover = peerMail.recover(mailWork.recover);
   const decisionsChanged = notifyDecisions(options, company, liveControls);
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
   const work = workCommands({
@@ -149,7 +156,8 @@ function companyWriter(options: Start, company: CompanyAddress) {
     })),
   };
   const actions = new Map(Object.entries({
-    deviceTrust: devices.trust,
+    deviceTrust: peerMail.trust(devices.trust),
+    peerMail: peerMail.incoming,
     ...runtimeActions({ db, options, company, actor, commit, mail, cut, bound, collection, state, schedule, recover }),
     ...roundWriterActions({ observeAccount: probes.observe, db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule }),
     ...managedToolActions({ options, company, db, writer, commit, committed }),
@@ -165,7 +173,8 @@ function companyWriter(options: Start, company: CompanyAddress) {
   commands.set('session.command', (command, caller) => callCli(cliTools, sessions, String(command.params.secret), caller.source,
     options.instance, command.params.command as WireCommandEnvelope));
 
-  serveWriterCommands(commands, control.forCaller, { state, sockets, close, pending: work.pending, collection, committed, db });
+  serveWriterCommands(commands, control.forCaller, { state, sockets, close: () => { peerMail.close(); mailWork.close(); },
+    pending: work.pending, collection, committed, db });
   if (!previous && !candidate && !options.initial?.some(c => c.companyId === company.companyId)) setImmediate(recover);
 }
 

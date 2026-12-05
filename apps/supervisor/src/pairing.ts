@@ -44,6 +44,7 @@ export interface PairOptions {
   identity?: DeviceIdentityPort; settings?: PairSettings; dial?: DialStream;
   metrics?(company?: CompanyAddress): Promise<Pick<DeviceObservation, 'availableMemoryBytes' | 'activeSessions' | 'reservedBytes' | 'queuedLaunchIds' | 'logins'>>;
   remote?: Pick<LanPorts, 'operations' | 'deliver'>;
+  companyRemote?: Pick<LanPorts, 'operations' | 'deliver'>;
   bindListener?: (listener: ReturnType<typeof createLanNode>, host: string, port: number) => Promise<number>
 }
 type Snapshot = { peers: RegisteredPeer[]; watermark: number };
@@ -87,7 +88,8 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     'devices.status': { kind: 'query', version: 1 }, 'devices.capabilities': { kind: 'query', version: 1 },
     'pairing.probe': { kind: 'query', version: 1 }, 'pairing.watchStatus': { kind: 'subscription', version: 1 }
   } as const;
-  const available = { ...options.remote?.operations, ...operations };
+  const companyRemote = mode === 'company' ? options.companyRemote : undefined;
+  const available = { ...options.remote?.operations, ...companyRemote?.operations, ...operations };
   const versions = Object.fromEntries(Object.entries(available).map(([k, op]) => [k, op.version]));
   function capabilities(): DeviceCapabilities {
     return {
@@ -144,6 +146,10 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     },
     operations: available,
     async *deliver(kind, wire, hello, signal, bytes) {
+      if (companyRemote && Object.hasOwn(companyRemote.operations, wire.method) && !Object.hasOwn(operations, wire.method)) {
+        yield* companyRemote.deliver(kind, wire, hello, signal, bytes);
+        return;
+      }
       if (!Object.hasOwn(operations, wire.method) && options.remote) {
         yield* options.remote.deliver(kind, wire, hello, signal, bytes);
         return;
@@ -334,6 +340,23 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     client(peer: PeerIdentity) {
       if (!node) throw localFailure('HOST_OFFLINE');
       return node.client(peer);
+    },
+    async companyControl(source: CompanyAddress, target: CompanyAddress) {
+      if (!node || self?.mode !== 'company' || self.companyId !== source.companyId || !sameInstance(self.address, source))
+        throw localFailure('HOST_OFFLINE');
+      const retained = await ports.read(target);
+      if (!retained?.paired) throw localFailure('ACCESS_DENIED');
+      if (retained.peer.mode !== 'company' || retained.peer.companyId !== target.companyId || !sameInstance(retained.peer.address, target))
+        throw localFailure('PEER_IDENTITY_MISMATCH');
+      const link = node.control(retained.peer);
+      if (!link) throw localFailure('HOST_OFFLINE');
+      if (link.connectionGeneration !== retained.connectionGeneration || link.trustVersion !== retained.version)
+        throw localFailure('WRITE_CONFLICT');
+      return link;
+    },
+    requestOnControl(peer: PeerIdentity, generation: number, kind: 'query' | 'command', wire: WireCommandEnvelope, signal: AbortSignal) {
+      if (!node) throw localFailure('HOST_OFFLINE', wire.commandId);
+      return node.requestOnControl(peer, generation, kind, wire, signal);
     },
     async engine(wire: WireCommandEnvelope, companyId?: string, signal?: AbortSignal) {
       if (!sameInstance(wire.target, address) || !valid(wire)) throw localFailure('INVALID_ARGUMENT');

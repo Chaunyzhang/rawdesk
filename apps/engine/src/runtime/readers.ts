@@ -38,6 +38,7 @@ import type { StopMeasurement } from '../execution/subagent-reports.js';
 import type { observedCapabilities } from '../execution/capabilities.js';
 import { observeTool, observationError } from '../execution/approval-commands.js';
 import { type ReadCompany, failure, broker, BrokerNotConnected, deliveryStore } from '../execution/broker.js';
+import type { AssignmentRead } from '../execution/peer-mail-read.js';
 import { interventionAssembly } from '../execution/intervene.js';
 import { executionConfig } from '../execution/round-config.js';
 import { occupancyAssembly } from '../execution/wake.js';
@@ -135,7 +136,7 @@ function workReaders(options: Start, control: ReturnType<typeof controls>, final
     const method = wire.method as ViewMethod;
     if (method === 'assignments.read') {
       ctx.company(company.companyId);
-      yield await finalReader(options, company.companyId).request({ kind: 'assignment', request: wire as WorkRequest<'assignments.read'>, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
+      yield await finalReader(options, company.companyId).request({ kind: 'assignment', request: wire as AssignmentRead, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
       return;
     }
     const snapshot = await ctx.company(company.companyId).read({ domains: workReadDomains[method] });
