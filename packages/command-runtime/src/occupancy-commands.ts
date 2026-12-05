@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { readExecutionScope, type ErrorCode, type ExecutionScope, type FailedReceipt, type RoleAddress } from '@rawdesk/contracts/base';
 import type { AccountBinding, HarnessSelection, Mode, RegisteredAccount } from '@rawdesk/contracts/harness';
+import { getValidator as devicesValidator } from '@rawdesk/contracts/devices/validate';
+import type { WorkspaceRef } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { readAccountBinding, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
@@ -22,7 +24,7 @@ const operations = { 'occupancy.start': 'start', 'occupancy.replace': 'replace',
 
 export type PlacementTarget = {
   handoffId: string; commandId: string; role: RoleAddress; scope: ExecutionScope; mode: Mode;
-  selection: HarnessSelection; account?: RegisteredAccount; deviceId?: string; sourceWatermark: number;
+  selection: HarnessSelection; account?: RegisteredAccount; deviceId?: string; instanceId?: string; workspace?: WorkspaceRef; generation: number; sourceWatermark: number;
 };
 
 export interface OccupancyCommandPorts extends Omit<AccountCommandPorts, 'handoff'> {
@@ -97,12 +99,20 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
     if (method !== 'occupancy.close') {
       const oldScope = occupied ? readExecutionScope(role.companyId, occupied) : workScope(tx, {}, role);
       const scope = accountIntent ? readExecutionScope(role.companyId, accountIntent.scope) : oldScope;
-      const previous = previousSelection(tx, role, oldScope, services, occupied);
+      const qualifiedRemote = 'instanceId' in params && !sameInstance(params, tx.company);
+      const explicit = qualifiedRemote || ('instanceId' in params && params.selection);
+      const previousDriver = occupied && readRegisteredAccount(tx, occupied.accountRef)?.account.registration.driverId;
+      const previous = explicit ? readAccountBinding(tx, role, oldScope)?.selection ??
+        (occupied && { accountRef: occupied.accountRef, model: occupied.model,
+          ...(previousDriver && { driverId: previousDriver }) }) :
+        previousSelection(tx, role, oldScope, services, occupied);
       const requested = accountIntent?.selection ?? ('selection' in params ? params.selection : undefined) ?? previous;
       if (!requested) return fail('NOT_FOUND', 'params.selection.accountRef');
       const registered = readRegisteredAccount(tx, requested.accountRef);
+      if (qualifiedRemote && !registered)
+        return fail('NOT_FOUND', 'params.selection.accountRef');
       const existingBinding = readAccountBinding(tx, role, scope);
-      const legacyAccount = !existingBinding ? services.legacySelection?.(tx, role, scope) : undefined;
+      const legacyAccount = !registered && !existingBinding ? services.legacySelection?.(tx, role, scope) : undefined;
       if (!registered && (existingBinding || (requested.accountRef !== legacyAccount?.accountRef && requested.accountRef !== occupied?.accountRef)))
         return fail('NOT_FOUND', 'params.selection.accountRef');
       if (registered?.suspectedIdentitySourceRef) return fail('EFFECT_UNKNOWN', 'account.identity');
@@ -114,9 +124,11 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       const mode = 'mode' in params && params.mode ? params.mode : 'clear';
       const deviceId = 'deviceId' in params ? params.deviceId : undefined;
       const prepared = services.prepare(tx, { role, commandId, handoffId, scope, selection, mode,
+        generation: record.generation + 1, ...('instanceId' in params && { instanceId: params.instanceId, workspace: params.workspace }),
         ...(deviceId && { deviceId }), ...(registered && { account: registered.account }), sourceWatermark });
       if ('error' in prepared) return prepared;
       const { settings } = prepared;
+      if ('instanceId' in params && settings.execution.instanceId !== params.instanceId) return fail('PEER_IDENTITY_MISMATCH', 'params.instanceId');
       if (settings.accountRef !== selection.accountRef || (deviceId && settings.execution.deviceId !== deviceId) ||
           (registered && !sameInstance(registered.account.registration.execution, settings.execution)) ||
           (typeof selection.model === 'string' && settings.model !== selection.model))
@@ -145,7 +157,7 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       return { domain: wire.params?.kind === 'placement' ? 'organization.role' : 'organization.worker', id: String(wire.target.roleId) };
     } } satisfies Pick<CommandHandler, 'versionedRow'>),
     decide(tx, wire, caller) {
-      if (wire.method !== method || !validRequest(wire)) return placementFailure(wire.commandId, 'INVALID_ARGUMENT', 'params');
+      if (wire.method !== method || !(method === 'occupancy.start' || method === 'occupancy.replace' ? devicesValidator('#') : validRequest)(wire)) return placementFailure(wire.commandId, 'INVALID_ARGUMENT', 'params');
       return decide(tx, wire as HarnessRequest<Method>, caller);
     } };
   }

@@ -1,3 +1,6 @@
+import { remoteProfile, seatChange } from './peer-placement.js';
+import { placementFailure } from '@rawdesk/command-runtime/occupancy-commands';
+import { readAccountBinding } from '@rawdesk/occupancy/accounts';
 import type { DatabaseSync } from 'node:sqlite';
 import type { PricingHistory } from '@rawdesk/budget/prices';
 import type { PriceLookup } from '@rawdesk/budget/settle';
@@ -48,22 +51,47 @@ export function companyPricing(db: DatabaseSync, root: string) {
   return pricingHandlers(budgetHistory(db), undefined, (...args) => configuredPrices(executionConfig(root))(...args));
 }
 
-export function assignmentSettings(options: Start, company: CompanyAddress): Parameters<typeof assignmentHandlers>[0]['settingsFor'] {
-  return (tx, worker, deviceId) => {
+export function assignmentSettings(options: Start, company: CompanyAddress, db?: DatabaseSync): Parameters<typeof assignmentHandlers>[0]['settingsFor'] {
+  return (tx, worker, deviceId, request) => {
     const root = options.endpoint.instanceRoot;
-    const legacy = executionConfig(root);
     const seat = tx.readRow({ domain: 'occupancy.current', id: worker.parent.roleId })?.value;
     const scope = seat?.sessionId && (seat.scope || seat.businessId)
       ? readExecutionScope(company.companyId, seat) : workScope(tx, {}, worker.parent);
+    const params = request?.params;
+    const qualified = params && 'instanceId' in params ? params : undefined;
+    const selection = qualified?.selection ?? readAccountBinding(tx, worker.parent, scope)?.selection;
+    const registered = selection && readRegisteredAccount(tx, selection.accountRef);
+    if (registered?.suspectedIdentitySourceRef && request) return placementFailure(request.commandId, 'EFFECT_UNKNOWN', 'account.identity');
+    if (request && qualified && !sameInstance(qualified, options.instance)) {
+      if (!selection) return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection');
+      const profile = remoteProfile(db, tx, worker.parent, request.commandId, { deviceId, instanceId: qualified.instanceId },
+        selection, registered?.account, qualified.workspace);
+      if ('error' in profile) return profile;
+      const { execution, workspace, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion } = profile;
+      return { execution, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion, selection,
+        relationVersion: tx.readRow({ domain: 'organization.company', id: company.companyId })!.version,
+        settingsVersion: '1', grantVersion: 0, ruleVersion: 0, changes: seatChange(tx, worker.role, 1, execution, workspace) };
+    }
+    if (request && qualified?.workspace && qualified.workspace.ownerDeviceId !== deviceId)
+      return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.workspace');
+    if (request && qualified?.selection) {
+      if (!registered) return placementFailure(request.commandId, 'NOT_FOUND', 'params.selection.accountRef');
+      if (!sameInstance(registered.account.registration.execution, options.instance))
+        return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.selection.accountRef');
+      if (selection?.driverId && selection.driverId !== registered.account.registration.driverId)
+        return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection.driverId');
+    }
+    const legacy = executionConfig(root);
     const parent = resolveAccountConfig(tx, worker.parent, scope, legacy);
-    const config = parent.source === 'explicit'
+    const config = qualified?.selection && registered ? explicitProfile(root, registered.account, qualified.selection, legacy) : parent.source === 'explicit'
       ? sameInstance(parent.account.registration.execution, options.instance) && explicitProfile(root, parent.account, parent.binding.selection, legacy)
       : parent.source === 'legacy' || parent.source === 'missing' ? legacy : undefined;
     if (!config || deviceId !== options.instance.deviceId)
       throw Object.assign(new Error('Missing local execution configuration'), { code: 'INVALID_ARGUMENT', location: 'execution', retry: 'correctInput' });
     const organization = tx.readRow({ domain: 'organization.company', id: company.companyId })!;
     return { ...settingsFor(options.instance, config, organization.version, 1),
-      ...(parent.source === 'explicit' && { selection: parent.binding.selection }) };
+      ...(qualified?.workspace && { changes: seatChange(tx, worker.role, 1, options.instance, qualified.workspace) }),
+      ...(qualified?.selection ? { selection: qualified.selection } : parent.source === 'explicit' && { selection: parent.binding.selection }) };
   };
 }
 

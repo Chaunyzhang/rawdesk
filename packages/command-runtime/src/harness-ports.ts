@@ -1,5 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { ErrorCode, RequestEnvelope } from '@rawdesk/contracts/base';
+import type { OperationTypes as Devices } from '@rawdesk/contracts/devices';
 import type * as D from '@rawdesk/contracts/driver';
 import type {
   CloseOccupancyResult, ClosePlacementParams, InterruptStatusLookup, OpenedReport,
@@ -16,7 +17,7 @@ import { sameInstance } from './session-caller.js';
 
 export { checkExecutionFrame, checkOpenRound, executionDigest, openRoundDigest, type LiveExecution } from '@rawdesk/contracts/harness';
 
-export type HarnessOperations = AddedOperations & Pick<RoundOperations<'wire'>, 'occupancy.status'>
+export type HarnessOperations = Omit<AddedOperations, 'occupancy.start' | 'occupancy.replace'> & Pick<Devices, 'occupancy.start' | 'occupancy.replace'> & Pick<RoundOperations<'wire'>, 'occupancy.status'>
   & Pick<Interventions, 'occupancy.interrupt'> & {
     'occupancy.close': Omit<WorkOperations['occupancy.close'], 'params' | 'result'> & {
       params: WorkOperations['occupancy.close']['params'] | ClosePlacementParams;

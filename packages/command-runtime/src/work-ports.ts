@@ -1,4 +1,6 @@
 import type { InstanceAddress, Message, MessageAuthor, RecipientReceipt, RequestEnvelope, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { FailedReceipt } from '@rawdesk/contracts/base';
+import type { OperationTypes as Devices } from '@rawdesk/contracts/devices';
 import type * as Work from '@rawdesk/contracts/work';
 import type * as Intervention from '@rawdesk/contracts/intervention';
 import type * as Original from '@rawdesk/contracts/original';
@@ -16,7 +18,9 @@ import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './po
 import type { AuthenticatedOwnerControl } from './round-ports.js';
 
 export type WorkOperationTypes<View extends 'legacy' | 'wire' = 'legacy'> =
-  WorkOperations<View> & InterventionOperations<View> & OriginalOperations<View> & ApprovalOperations<View>;
+  Omit<WorkOperations<View>, 'organization.spawnWorker'> & {
+    'organization.spawnWorker': Omit<WorkOperations<View>['organization.spawnWorker'], 'params'> & Pick<Devices['organization.spawnWorker'], 'params'>;
+  } & InterventionOperations<View> & OriginalOperations<View> & ApprovalOperations<View>;
 export type WorkMethod = keyof WorkOperationTypes;
 type ConditionalMethod = 'occupancy.close' | 'occupancy.pause' | 'occupancy.resume'
   | 'assignments.claim' | 'workspaces.releaseWorktree'
@@ -85,7 +89,7 @@ export interface WorkProjectionPort {
 }
 
 export interface WorkerPort {
-  spawn(tx: TransactionReader, request: WorkRequest<'organization.spawnWorker'>): Change<Work.Worker>;
+  spawn(tx: TransactionReader, request: WorkRequest<'organization.spawnWorker'>): Change<Work.Worker> | FailedReceipt;
   close(tx: TransactionReader, request: WorkRequest<'occupancy.close'>): Change<Work.Worker>;
   setDispatch(tx: TransactionReader, request: WorkRequest<'occupancy.pause' | 'occupancy.resume'>):
     Change<Work.DispatchStatus>;
