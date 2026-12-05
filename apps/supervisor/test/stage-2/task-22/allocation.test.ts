@@ -111,7 +111,7 @@ it('counts incoming moves against the measured limit until confirmed or cancelle
     const a = request('a'), b = request('b');
     const old = (await pool.reserve(a)).hostLaunchId!;
     expect((await pool.reserve(b)).hostLaunchId).toBe(old);
-    pool.draining.add(old);
+    expect(await pool.markDraining(old)).toBe(true);
     const moving = await pool.reserveMove(a, old);
     expect((await pool.reserve(request('outside'))).hostLaunchId).toBe(moving);
     const second = await pool.reserveMove(b, old);
@@ -121,6 +121,37 @@ it('counts incoming moves against the measured limit until confirmed or cancelle
     await pool.moveSession(b.tree, old, second, true);
     expect((await pool.read('b'))?.movingTo).toBeUndefined();
     expect((await pool.read('a'))?.hostLaunchId).toBe(moving);
+  }));
+
+it('splits repeatedly overloaded unmeasured replacements and retains an isolated session', () =>
+  fixture(async (_root, local) => {
+    const pool = new HostPool(local, { hostSessions: () => undefined,
+      measure: async () => ({ available: { bytes: 100, processes: 100, fileDescriptors: 100 } }) });
+    const request = (id: string, compatibilityVersion = '1') => ({ tree: tree(id),
+      account: account(local, 'claude', 'original'), compatibilityVersion });
+    const seats = Array.from({ length: 6 }, (_, i) => request('seat-' + i));
+    const original = (await pool.reserve(seats[0]!)).hostLaunchId!;
+    for (const seat of seats.slice(1)) expect((await pool.reserve(seat)).hostLaunchId).toBe(original);
+    async function migrate(from: string, requests: typeof seats) {
+      expect(await pool.markDraining(from)).toBe(true);
+      const hosts = await Promise.all(requests.map(seat => pool.reserveMove(seat, from)));
+      for (const [i, seat] of requests.entries()) await pool.moveSession(seat.tree, from, hosts[i]!);
+      return hosts;
+    }
+    const first = await migrate(original, seats);
+    expect(new Set(first).size).toBe(1);
+    const split = await migrate(first[0]!, seats);
+    const counts = new Set(split);
+    expect([...counts].map(id => split.filter(host => host === id).length)).toEqual([3, 3]);
+    const extra = (await pool.reserve(request('new'))).hostLaunchId!;
+    expect(counts.has(extra)).toBe(false);
+    const smaller = await migrate(split[0]!, seats.filter((_, i) => split[i] === split[0]));
+    expect(new Set(smaller).size).toBe(3);
+    expect(smaller).not.toContain(extra);
+    expect(await pool.markDraining(smaller[0]!)).toBe(false);
+    expect((await pool.reserve(request('another'))).hostLaunchId).not.toBe(smaller[0]);
+    const other = (await pool.reserve(request('other', '2'))).hostLaunchId;
+    expect((await pool.reserve(request('other-again', '2'))).hostLaunchId).toBe(other);
   }));
 
 it('uses only matching installed SDK capacity evidence in the existing allocator', () =>

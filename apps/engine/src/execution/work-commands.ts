@@ -133,9 +133,12 @@ export function workCommands(deps: {
   }
   handlers.set('occupancy.stopSubagent', track(async (command, caller) => {
     const request = command as HarnessRequest<'occupancy.stopSubagent'>;
-    const opened = commit('execution.childStopRuntime', tx => observedStopHost(db, tx, request.params.subagentId)?.opened);
-    const measurement = opened && await broker<StopMeasurement | undefined>(options, { wakeHost: { company,
-      childStopMeasurement: { session: opened.session, runtime: opened.runtime } } }).catch(() => undefined);
+    const stop = commit('execution.childStopRuntime', tx => {
+      const host = observedStopHost(db, tx, request.params.subagentId);
+      return host?.session && { session: host.session, runtime: host.opened.runtime };
+    });
+    const measurement = stop && await broker<StopMeasurement | undefined>(options, { wakeHost: { company,
+      childStopMeasurement: stop } }).catch(() => undefined);
     let frame: ExecutionFrame | undefined;
     const receipt = writer.commit(command, caller, tx =>
     execute({ commit: (_command, _caller, decide) => decide(tx) }, command, caller, { decide() {
