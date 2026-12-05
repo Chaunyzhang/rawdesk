@@ -3,9 +3,12 @@ import { isDeepStrictEqual } from 'node:util';
 import type {
   CompanyAddress, ErrorCode, FailedReceipt, InstanceAddress, Receipt, RequestEnvelope, WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
+import type { CompanyPairParams, CompanyUnpairParams } from '@rawdesk/contracts/devices';
+import { getValidator as deviceSchema } from '@rawdesk/contracts/devices/validate';
 import type {
-  ChallengeRequest, ListGrantsParams, OwnerAudit, OwnerChallenge, OwnerChangeReceipt, OwnerDecision, SetGrantParams, SignedProof,
+  ChallengeRequest, ListGrantsParams, LocalOwnerControl, OwnerAudit, OwnerChallenge, OwnerChangeReceipt, OwnerDecision, SetGrantParams, SignedProof,
 } from '@rawdesk/contracts/owner';
+import { changeCompanyTrust, trustRef, type companyPairings } from '@rawdesk/privacy/device-trust';
 import { grantRef, grantTargetId, listGrants, setGrant, type GrantRowsSnapshot } from '@rawdesk/privacy/grant';
 import { execute } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionPort, TransactionReader, WriteTransaction } from './ports.js';
@@ -243,6 +246,45 @@ export function executeSetGrant(
   const { grant } = command.params;
   const target = { targetId: grantTargetId(grant), row: grantRef(grant) };
   return executeOwnerChange(writer, command, caller, control, target, (tx, decision) => setGrant(tx, grant, decision), now);
+}
+
+type CompanyTrustCommand = (
+  RequestEnvelope<'devices.pair', CompanyAddress, CompanyPairParams> |
+  RequestEnvelope<'devices.unpair', CompanyAddress, CompanyUnpairParams>
+) & { expectedVersion: number };
+const validTrustCommand = deviceSchema();
+
+export function executeCompanyTrustChange(writer: TransactionPort, command: CompanyTrustCommand, caller: AuthenticatedCaller,
+  control: RegisteredOwnerControl | undefined, pairings: ReturnType<typeof companyPairings>, now = Date.now): Receipt<OwnerChangeReceipt> {
+  if ((command.method !== 'devices.pair' && command.method !== 'devices.unpair') || !validTrustCommand(command) || !command.target.companyId)
+    return failed(command.commandId, 'INVALID_ARGUMENT', 'devices.trust');
+  const { subject } = command.params;
+  const row = trustRef(subject.peer.address);
+  const target = { row, targetId: row.domain + ':' + row.id };
+  return executeOwnerChange(writer, command, caller, control, target, (tx, decision) =>
+    changeCompanyTrust(tx, subject, command.method === 'devices.pair' ? command.params.pairingId : undefined, decision, pairings), now);
+}
+
+// Bind the port to an authenticated connection and the key from its local
+// registration. Neither a submitted control ID nor a peer's TLS key selects it.
+export function companyTrustPort(writer: TransactionPort, caller: AuthenticatedCaller,
+  registered: RegisteredOwnerControl | undefined, pairings: ReturnType<typeof companyPairings>, now = Date.now) {
+  function controlFor(control: LocalOwnerControl) {
+    if (control.principal === 'owner' && registered?.controlId === control.controlId &&
+        sameInstance(registered.address, control.address)) return registered;
+  }
+  function result<T extends Record<string, unknown>>(receipt: Receipt<T>) {
+    if ('error' in receipt) throw { error: receipt.error };
+    return receipt.result;
+  }
+  return {
+    async issue(control: LocalOwnerControl, command: ChallengeCommand) {
+      return result(issueOwnerChallenge(writer, command, caller, controlFor(control), now));
+    },
+    async consume(control: LocalOwnerControl, command: CompanyTrustCommand) {
+      return result(executeCompanyTrustChange(writer, command, caller, controlFor(control), pairings, now));
+    },
+  };
 }
 
 export async function readOwnerGrants(

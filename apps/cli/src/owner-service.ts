@@ -4,7 +4,7 @@ import { closeSync, existsSync, fsyncSync, openSync, renameSync, rmSync, writeFi
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson } from '@rawdesk/contracts/base';
-import type { OwnerChallenge } from '@rawdesk/contracts/owner';
+import type { DeviceOwnerChallenge, OwnerChallenge } from '@rawdesk/contracts/owner';
 import type { LocalEndpoint } from '@rawdesk/device-transport/local';
 
 const executable = fileURLToPath(new URL('../../../../bin/rawdesk-owner', import.meta.url));
@@ -47,7 +47,9 @@ export async function ensureOwnerRegistration(endpoint: LocalEndpoint): Promise<
   try { fsyncSync(directory); } finally { closeSync(directory); }
 }
 
-export async function signOwnerChallenge(endpoint: LocalEndpoint, challenge: OwnerChallenge, details: string, binding?: string) {
+export async function signOwnerChallenge<T extends OwnerChallenge | DeviceOwnerChallenge>(
+  endpoint: LocalEndpoint, challenge: T, details: string, binding?: string,
+) {
   const { signature } = await invoke(endpoint, 'confirm', JSON.stringify({ challenge: canonicalJson(challenge), details, binding }));
   if (!signature) throw new Error('OWNER_KEY_UNAVAILABLE');
   return { challenge, signature };

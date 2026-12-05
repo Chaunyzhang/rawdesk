@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./device-trust": {
+      "types": "./target/src/device-trust.d.ts",
+      "default": "./target/src/device-trust.js"
+    },
     "./grant": {
       "types": "./target/src/grant.d.ts",
       "default": "./target/src/grant.js"

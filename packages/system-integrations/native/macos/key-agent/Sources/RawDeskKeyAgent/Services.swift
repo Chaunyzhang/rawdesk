@@ -22,15 +22,49 @@ private func displayJSON(_ value: Any) throws -> String {
     String(decoding: try json(value), as: UTF8.self)
 }
 
-private func cliSummary(_ packet: Object, request: Object, company: Object) throws -> String {
+private func address(_ value: Any?, company: Bool) throws -> Object {
+    guard let fields = value as? Object else { throw Failure("INVALID_ARGUMENT") }
+    let keys = company ? ["deviceId", "instanceId", "companyId"] : ["deviceId", "instanceId"]
+    try check(Set(fields.keys) == Set(keys), "INVALID_ARGUMENT")
+    for key in keys { _ = try nonempty(fields[key]) }
+    return fields
+}
+
+private func trustSummary(_ method: String, _ params: Object, _ request: Object) throws -> String {
+    guard let subject = params["subject"] as? Object, let peer = subject["peer"] as? Object else { throw Failure("INVALID_ARGUMENT") }
+    let remote = try address(peer["address"], company: false)
+    let fingerprint = try nonempty(peer["fingerprint"]), role = try nonempty(peer["mode"])
+    try check(validHex(fingerprint, count: 64), "INVALID_ARGUMENT")
+    let prefix = "devices.trust:", target = try nonempty(request["targetId"])
+    guard target.hasPrefix(prefix),
+          let ids = (try? JSONSerialization.jsonObject(with: Data(target.dropFirst(prefix.count).utf8))) as? [String],
+          ids == [try nonempty(remote["deviceId"]), try nonempty(remote["instanceId"])] else { throw Failure("OWNER_DIGEST_MISMATCH") }
+    let companies: String
+    if role == "company" {
+        try check(peer["allowedCompanies"] == nil, "INVALID_ARGUMENT")
+        companies = try displayJSON([try nonempty(peer["companyId"])])
+    } else {
+        guard role == "executor", peer["companyId"] == nil, let allowed = peer["allowedCompanies"] as? [Object] else { throw Failure("INVALID_ARGUMENT") }
+        companies = try displayJSON(allowed.map { try address($0, company: true) })
+    }
+    let pair = method == "devices.pair"
+    if pair { _ = try nonempty(params["pairingId"]) }
+    else { try check(params["pairingId"] == nil, "INVALID_ARGUMENT") }
+    return [pair ? "配对设备" : "撤销设备配对", "对端 " + (try displayJSON(remote)), "SHA-256 " + fingerprint,
+            "角色 " + role, "获准公司 " + companies, "连接代次 " + String(try integer(subject["connectionGeneration"]))].joined(separator: "\n")
+}
+
+private func cliSummary(_ packet: Object, request: Object, issuer: Object) throws -> String {
     let bytes = Data(try nonempty(packet["details"]).utf8)
     try check(digest(bytes) == request["operationDigest"] as? String, "OWNER_DIGEST_MISMATCH")
     let details = try object(bytes)
     guard let method = details["method"] as? String, method == request["operation"] as? String,
-          let target = details["target"] as? NSDictionary, target.isEqual(to: company),
+          let target = details["target"] as? NSDictionary, target.isEqual(to: issuer),
           let params = details["params"] as? Object else { throw Failure("OWNER_DIGEST_MISMATCH") }
     try check(try integer(details["expectedVersion"]) == integer(request["targetVersion"]), "OWNER_DIGEST_MISMATCH")
     switch method {
+    case "devices.pair", "devices.unpair":
+        return try trustSummary(method, params, request)
     case "approvals.approve", "approvals.reject":
         let raw = Data(try nonempty(packet["binding"]).utf8)
         try check(digest(raw) == params["bindingDigest"] as? String, "OWNER_DIGEST_MISMATCH")
@@ -59,17 +93,27 @@ private func cliSummary(_ packet: Object, request: Object, company: Object) thro
 }
 
 func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instanceId: String, control: String,
+                        localDeviceId: (() throws -> String)? = nil,
                         presence: (String) throws -> Void, signature: (Data) throws -> Data) throws -> Data {
     let challenge = try object(data)
-    guard let company = challenge["company"] as? Object, let request = challenge["request"] as? Object else { throw Failure("INVALID_ARGUMENT") }
-    try check(company["instanceId"] as? String == instanceId, "INSTANCE_MISMATCH")
+    guard let request = challenge["request"] as? Object else { throw Failure("INVALID_ARGUMENT") }
+    let device = challenge["kind"] as? String == "device"
+    try check(device ? challenge["company"] == nil : challenge["kind"] == nil && challenge["device"] == nil, "INVALID_ARGUMENT")
+    let issuer = try address(challenge[device ? "device" : "company"], company: !device)
+    try check(issuer["instanceId"] as? String == instanceId, "INSTANCE_MISMATCH")
     try check(challenge["controlId"] as? String == control, "OWNER_KEY_UNAVAILABLE")
     let operation = try nonempty(request["operation"]), target = try nonempty(request["targetId"])
+    let trust = operation == "devices.pair" || operation == "devices.unpair"
+    try check(!device || trust, "INVALID_ARGUMENT")
+    if trust {
+        try check(cliPacket != nil, "PROTOCOL_UNSUPPORTED")
+        if let localDeviceId { try check(issuer["deviceId"] as? String == (try localDeviceId()), "INSTANCE_MISMATCH") }
+    }
     let version = try integer(request["targetVersion"]), expiry = try integer(challenge["expiresAtMs"])
     var reason = "确认 \(operation)，目标 \(target)，版本 \(version)（实例 \(instanceId)）"
     if let cliPacket {
-        reason += "\n" + (try cliSummary(cliPacket, request: request, company: company))
-        reason += "\n" + (try displayJSON(company))
+        reason += "\n" + (try cliSummary(cliPacket, request: request, issuer: issuer))
+        reason += "\n" + (try displayJSON(issuer))
     } else {
         try check(shown != nil && validHex(shown!, count: 64) && request["operationDigest"] as? String == shown, "OWNER_DIGEST_MISMATCH")
         // Only the details-bearing protocol can display the signed amount and switch.
@@ -104,6 +148,10 @@ func ownerResponse(_ op: String, data: Data, digest shown: String?, vault: Vault
     let challenge = try packet.map { Data(try nonempty($0["challenge"]).utf8) } ?? data
     let key = try vault.requireKey(.control)
     return try confirmedChallenge(challenge, shown: shown, cliPacket: packet, instanceId: instance.id, control: controlID(pub),
+                                  localDeviceId: {
+                                      let file = instance.directory.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("device-id")
+                                      return try String(contentsOf: file, encoding: .utf8)
+                                  },
                                   presence: { try confirm($0, instance: instance) },
                                   signature: { try sign($0, with: key) })
 }
