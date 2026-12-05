@@ -11,7 +11,8 @@ import { parseArgs } from 'node:util';
 import type { RequestEnvelope, TargetAddress } from '@rawdesk/contracts/base';
 import { operations as roundOps } from '@rawdesk/contracts/round/operations';
 import { operations as ownerOps } from '@rawdesk/contracts/owner/operations';
-import { connectLocal, connectSupervisor, localInstanceRoot, localFailure, localSocket, managedIoEndpoint } from '@rawdesk/device-transport/local';
+import { connectLocal, connectSupervisor, readLocalIdentity, localInstanceRoot, localFailure, localSocket, managedIoEndpoint } from '@rawdesk/device-transport/local';
+import { pairingCommand, runPairingCli } from './pairing.js';
 import { catalog, runToolCli, sessionTarget } from './tool.js';
 import { presentOwner } from './owner-output.js';
 import { runMailCli } from './mail.js';
@@ -116,6 +117,8 @@ if (wrapper) {
         method: 'session.' + kind, params: { secret, command } });
     } };
   });
+} else if (pairingCommand(runtimeArgs.positionals[0], runtimeArgs.positionals[1])) {
+  await runPairingCli(process.argv.slice(2));
 } else if (runtimeMethod) {
   await runRuntimeCli(connectSupervisor);
 } else if (process.argv.slice(2).some(arg => arg === '--target' || arg.startsWith('--target='))) {
@@ -128,10 +131,16 @@ if (wrapper) {
   const [method, op] = selected;
   if (op.kind === 'subscription' || !(op.callers as readonly string[]).includes('owner')) throw localFailure('ACCESS_DENIED');
   const commandId = values['command-id'] ?? randomUUID();
-  const client = await openInstance(values.instance);
+  const target = JSON.parse(values.target);
+  const instanceRoot = process.env.RAWDESK_INSTANCE_ROOT ?? localInstanceRoot(homedir(), values.instance);
+  const deviceRead = ['devices.status', 'devices.capabilities'].includes(method);
+  const local = deviceRead && readLocalIdentity({instanceId:values.instance,instanceRoot}).instance;
+  const instanceRead = local && (target.companyId === undefined || target.instanceId !== local.instanceId || target.deviceId !== local.deviceId);
+  const client = instanceRead ? await connectSupervisor({ instanceId: values.instance, instanceRoot })
+    : await openInstance(values.instance, instanceRoot);
   const send = client[op.kind] as (wire: Wire) => Promise<unknown>;
   console.log(JSON.stringify(await send({ protocolMajor: 1, commandId, method,
-    target: JSON.parse(values.target), params: JSON.parse(values.params ?? '{}'),
+    target, params: JSON.parse(values.params ?? '{}'),
     ...(values['expected-version'] !== undefined && { expectedVersion: Number(values['expected-version']) }) })));
 } else {
   const { values, positionals } = parseArgs({

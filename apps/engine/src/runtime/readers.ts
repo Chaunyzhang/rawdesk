@@ -98,7 +98,12 @@ function controlReaders(options: Start, control: ReturnType<typeof controls>, fi
       yield capacity;
     }
   };
-  return { 'occupancy.interruptStatus': byCommand,
+  const deviceQuery: Reader = async function* (wire, ctx) {
+    const companyId = wire.target.companyId ?? (ctx.caller as ReturnType<typeof sessionCaller>).session?.role.companyId;
+    if (companyId) ctx.company(companyId);
+    yield await broker(options, { devices: { wire, companyId } }, ctx.signal);
+  };
+  return { 'devices.status': deviceQuery, 'devices.capabilities': deviceQuery, 'occupancy.interruptStatus': byCommand,
     'occupancy.capacity': occupancyQuery, 'occupancy.capabilities': occupancyQuery,
     async *'occupancy.controlReadings'(wire, ctx) {
       const request = wire as WorkRequest<'occupancy.controlReadings'>;
@@ -185,7 +190,7 @@ export function cliWire(wire: unknown): boolean {
   const { target, params, commandId } = wire as WireCommandEnvelope;
   const inner = params.command as WireCommandEnvelope;
   if (typeof params.secret !== 'string' || !target.companyId || inner?.commandId !== commandId) return false;
-  return isDeepStrictEqual(inner?.target, target) || (['organization.read', 'occupancy.capacity'].includes(inner.method) &&
+  return isDeepStrictEqual(inner?.target, target) || (['organization.read', 'occupancy.capacity', 'devices.status', 'devices.capabilities'].includes(inner.method) &&
     isDeepStrictEqual(inner.target, { deviceId: target.deviceId, instanceId: target.instanceId }));
 }
 

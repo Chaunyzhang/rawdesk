@@ -14,6 +14,8 @@ import type { RuntimeSupervisor } from './runtime/rollback.js';
 import { versionDirectory } from './runtime/launcher.js';
 import { localLog } from '@rawdesk/diagnostics/local-log';
 
+import { instanceConfiguration, startPairing, type PairOptions } from './pairing.js';
+
 export class CandidatePreflightError extends Error {}
 
 // Publish fully written installation data once, including when two instances start together.
@@ -48,7 +50,7 @@ export function localStartSlots(requested: number, actualNofile: number): number
 // The launcher runs current/bin/supervisor.js with the selected version as cwd.
 export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: string,
   runtimeReady: Promise<Pick<RuntimeSupervisor, 'handle' | 'status' | 'restartDesktop'>>, key: string,
-  waitForTransfer?: (companyId?: string) => Promise<unknown> | undefined) {
+  waitForTransfer?: (companyId?: string) => Promise<unknown> | undefined, pairingOptions?: PairOptions) {
   const instance = installLocalIdentity(endpoint);
   const children = new Map<string, ChildProcess>();
   const companyLaunches = new Map<string, string>();
@@ -80,8 +82,11 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   }
   const changes = new Set<(status: UpdateStatus) => void>();
   const validate = getValidator();
+  const config = instanceConfiguration(endpoint, instance);
+  const pairing = await startPairing(endpoint, config, pairingOptions);
   const listener = await listenLocal(endpoint, 'supervisor', async function* ({ kind, companyId, mailWriter, request }, source, signal) {
     if (kind === 'discover') {
+      if (config.mode === 'executor') throw localFailure('HOST_OFFLINE');
       // A fresh client first discovers the instance without a company. Its old
       // default endpoint can already be gone while a replacement is acquiring.
       if ((mailWriter && companyId) || (!companyId && !endpointFor())) await waitForTransfer?.(companyId);
@@ -91,6 +96,11 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
       yield registration;
       return;
     }
+    if (request && typeof request.method === 'string' && pairing.handles(request.method)) {
+      yield* pairing.local(kind, request, source, signal);
+      return;
+    }
+    if (config.mode === 'executor') throw localFailure('HOST_OFFLINE', request?.commandId);
     const operation = operations[request?.method as keyof typeof operations];
     if (!operation || kind !== operation.kind || !validate(request)) throw localFailure('INVALID_ARGUMENT', request?.commandId);
     if (request.target.deviceId !== instance.deviceId || request.target.instanceId !== instance.instanceId)
@@ -131,12 +141,13 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
         yield status;
       }
     } finally { changes.delete(deliver); }
-  });
+  }).catch(async error => { await pairing.close(); throw error; });
 
   const env: NodeJS.ProcessEnv = { ...process.env, RAWDESK_EXECUTION_LINK: key };
   delete env.RAWDESK_SUPERVISOR_LOCK_FD;
   async function launch(directory: string, launchId: string, bootstrap: object,
     onMessage: (message: any, child: ChildProcess) => void) {
+    if (config.mode === 'executor') throw localFailure('HOST_OFFLINE');
     const started = performance.now();
     const child = fork(join(directory, 'bin/engine.js'), [`--instance=${instance.instanceId}`], {
       execPath: join(directory, platformLayout().versionFiles.node), cwd: directory, env, execArgv: [],
@@ -182,6 +193,8 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
     if (stopping) return exited.promise;
     stopping = true;
     firstWriter.resolve();
+    process.off('SIGTERM', stop).off('SIGINT', stop);
+    await pairing.close();
     await Promise.all([listener.close(), ...Array.from(children.values(), child => {
       const done = once(child, 'close');
       child.kill();
@@ -192,7 +205,7 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   const stop = () => { void close(); };
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
-  return { instance, launch, register, registerCompany, endpointFor, children, get writer() { return published; }, close, exited: exited.promise,
+  return { instance, config, pairing, launch, register, registerCompany, endpointFor, children, get writer() { return published; }, close, exited: exited.promise,
     finishStartup: firstWriter.resolve,
     publish(status: UpdateStatus) { for (const deliver of changes) deliver(status); } };
 }
