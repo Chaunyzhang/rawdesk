@@ -5,10 +5,10 @@ import { createServer, request, type IncomingMessage } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { duplexPair, type Duplex } from 'node:stream';
+import { duplexPair, Duplex } from 'node:stream';
 import { expect, it } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
-import type { InstanceAddress } from '@rawdesk/contracts/base';
+import type { InstanceAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { checkPeerIdentity, type ListenerEndpoint, type OpenPortPreviewParams, type PeerIdentity } from '@rawdesk/contracts/devices';
 import { createLanNode, type LanPorts } from '../../../src/lan.js';
 import {
@@ -16,7 +16,7 @@ import {
 } from '../../../src/local.js';
 import { spkiFingerprint } from '../../../src/pair-channel.js';
 import {
-  combinePreviewOperations, listPortsMethod, portPreviewHost, previewOperations, servePortPreview, type ListenerReader,
+  combinePreviewOperations, listPortsMethod, openPreviewMethod, portPreviewHost, previewOperations, servePortPreview, type ListenerReader,
 } from '../../../src/port-preview.js';
 
 function identity(name: string) {
@@ -116,10 +116,11 @@ async function get(session: PortPreviewSession, url: string, previous?: string, 
 async function fixture(run: (context: {
   local: InstanceAddress; target: InstanceAddress; client: Awaited<ReturnType<typeof connectPortPreview>>;
   remote: ReturnType<typeof app>; self: ReturnType<typeof app>; disconnect(): void; revoke(): void;
-}) => Promise<void>, options: { legacyPeer?: boolean; listener?: ListenerEndpoint } = {}) {
+}) => Promise<void>, options: { legacyPeer?: boolean; listener?: ListenerEndpoint;
+  dial?: () => Promise<Duplex>; onWrite?: (signal: AbortSignal) => void } = {}) {
   const a = identity('left'), b = identity('right'), self = app('LOCAL-MARKER'), remote = app('REMOTE-MARKER');
   const originHost = portPreviewHost(a.address, read(localEndpoint), self.dial);
-  const targetHost = portPreviewHost(b.address, read(options.listener), options.listener ? undefined : remote.dial);
+  const targetHost = portPreviewHost(b.address, read(options.listener), options.dial ?? (options.listener ? undefined : remote.dial));
   const leftTrust = trust(b.peer, originHost.remote);
   const rightTrust = trust(a.peer, options.legacyPeer ? { operations: {}, deliver: async function* () {} } : targetHost.remote);
   const server = createLanNode(b.peer, b.key, rightTrust.ports);
@@ -137,8 +138,10 @@ async function fixture(run: (context: {
     mkdirSync(local.instanceRoot);
     writeFileSync(join(local.instanceRoot, 'local-identity.json'), JSON.stringify({ instance: a.address, key: 'temporary-test-key' }));
     const exchange = (address: InstanceAddress) => address.deviceId === a.address.deviceId ? originHost.local :
-      (wire: Parameters<typeof originHost.local>[0], signal: AbortSignal) =>
-        left.stream(b.peer, previewOperations[wire.method as keyof typeof previewOperations].kind, wire, signal);
+      (wire: WireCommandEnvelope, signal: AbortSignal) => {
+        if (wire.method === 'portPreview.write' && wire.params.data !== undefined) options.onWrite?.(signal);
+        return left.stream(b.peer, previewOperations[wire.method as keyof typeof previewOperations].kind, wire, signal);
+      };
     localServer = await listenLocal(local, 'supervisor', async function* (frame, _, signal) {
       if (frame.kind !== 'query' || frame.request.method !== listPortsMethod) throw localFailure('INVALID_ARGUMENT');
       yield* exchange(frame.request.target)(frame.request, signal);
@@ -232,6 +235,129 @@ it.each([
     expect(await session.completion).toMatchObject({ state: 'failed', error: { code: 'ACCESS_DENIED' } });
     expect(self.requests).toBe(0);
   });
+});
+
+it('follows aliases of the bound IPv4 and IPv6 loopbacks without leaving the target', async () => {
+  await fixture(async ({ local, target, client, self, remote }) => {
+    const ipv6 = await client.openPortPreview(target, binding());
+    try {
+      expect(await get(ipv6, 'http://[::1]:49153/marker', origin + '/redirect'))
+        .toMatchObject({ body: 'REMOTE-MARKER' });
+      expect(await get(ipv6, origin + '/marker', 'http://[::]:49153/redirect'))
+        .toMatchObject({ body: 'REMOTE-MARKER' });
+      expect(remote.requests).toBe(2);
+      expect(self.requests).toBe(0);
+    } finally { await ipv6.close(); }
+
+    const ipv4 = await client.openPortPreview(local, { ...binding(1), listener: localEndpoint });
+    try {
+      expect(await get(ipv4, 'http://127.0.0.1:49153/marker', 'http://0.0.0.0:49153/redirect'))
+        .toMatchObject({ body: 'LOCAL-MARKER' });
+      expect(await get(ipv4, origin + '/marker', 'http://127.0.0.1:49153/redirect'))
+        .toMatchObject({ body: 'LOCAL-MARKER' });
+    } finally { await ipv4.close(); }
+  });
+});
+
+it.each([
+  ['http://localhost:49153/marker', 'http://localhost:49154/redirect'],
+  ['http://localhost:49153/marker', 'ftp://localhost:49153/redirect'],
+  ['http://localhost:49153/marker', 'http://user@localhost:49153/redirect'],
+  ['file:///marker', origin + '/redirect'],
+] as const)('rejects a redirect when either endpoint misses the binding (%s from %s)', async (url, previous) => {
+  await fixture(async ({ target, client, remote }) => {
+    const session = await client.openPortPreview(target, binding());
+    await expect(session.connect(url, previous)).rejects.toMatchObject({ error: {
+      code: 'ACCESS_DENIED', location: 'devices.portPreview.redirect',
+    } });
+    expect(await session.completion).toMatchObject({ state: 'failed' });
+    expect(remote.requests).toBe(0);
+  });
+});
+
+it('lists a scoped IPv6 listener but fails before issuing an unusable open receipt', async () => {
+  const listener = { address: 'fe80::1%test0', port: 49153 };
+  await fixture(async ({ target, client }) => {
+    expect((await client.listPorts(target)).listeners).toEqual([listener]);
+    await expect(client.openPortPreview(target, { ...binding(), listener })).rejects.toMatchObject({ error: {
+      code: 'ACCESS_DENIED', location: 'devices.portPreview.destination',
+    } });
+  }, { listener });
+});
+
+it.each(['rpc cancel', 'target close', 'session close', 'finish during target close'] as const)(
+  'settles a blocked target write on %s without acknowledging it', async reason => {
+    const holder = { deviceId: 'holder', instanceId: 'holder' };
+    const entered = Promise.withResolvers<void>();
+    const lifetime = new AbortController(), rpc = new AbortController();
+    let completed: ((error?: Error | null) => void) | undefined;
+    const outlet = new Duplex({
+      read() {},
+      write(_chunk, _encoding, done) { completed = done; entered.resolve(); },
+      destroy(error, done) {
+        if (reason === 'finish during target close') completed?.();
+        done(error);
+      },
+    });
+    if (reason === 'finish during target close') {
+      // A socket can flush its end callback without an error as it is destroyed.
+      outlet.end = ((done: () => void) => {
+        completed = done;
+        entered.resolve();
+        return outlet;
+      }) as typeof outlet.end;
+    }
+    const host = portPreviewHost(holder, read(), async () => outlet);
+    const wire = (method: string, params: Record<string, unknown>): WireCommandEnvelope =>
+      ({ method, target: holder, params, commandId: randomUUID(), protocolMajor: 1 });
+    const lease = host.local(wire(openPreviewMethod, binding(1)), lifetime.signal);
+    const opened = await lease.next();
+    const streamRef = { tunnelId: (opened.value as { tunnelId: string }).tunnelId, streamId: 'blocked' };
+    const stream = host.local(wire('portPreview.connect', { ...streamRef, url: origin }), lifetime.signal);
+    const live = lease.next();
+    try {
+      expect((await stream.next()).value).toEqual({ type: 'ready' });
+      const reading = stream.next().catch(() => {});
+      const finish = reason === 'finish during target close';
+      const pending = host.local(wire('portPreview.write', { ...streamRef,
+        ...(finish ? { end: true } : { data: 'eA==' }),
+      }), rpc.signal).next().then(result => result.value, error => error);
+      await entered.promise;
+      if (reason === 'rpc cancel') rpc.abort(localFailure('HOST_OFFLINE'));
+      else if (reason === 'session close') lifetime.abort(localFailure('HOST_OFFLINE'));
+      else outlet.destroy();
+      const turn = new Promise<string>(resolve => setImmediate(() => resolve('write still pending')));
+      expect(await Promise.race([pending, turn])).toMatchObject({ error: { code: 'HOST_OFFLINE' } });
+      if (reason === 'rpc cancel') expect(outlet.destroyed).toBe(false);
+      outlet.destroy();
+      await reading;
+    } finally {
+      lifetime.abort();
+      outlet.destroy();
+      completed?.(new Error('test cleanup'));
+      await Promise.all([live, stream.return(undefined), lease.return(undefined)]);
+      host.close();
+    }
+  });
+
+it('cancels the blocked RPC for a destroyed child while leaving its preview session open', async () => {
+  const began = Promise.withResolvers<void>();
+  const outlet = new Duplex({ read() {}, write() { began.resolve(); } });
+  const targetClosed = new Promise<void>(resolve => outlet.once('close', resolve));
+  let writeSignal: AbortSignal | undefined;
+  await fixture(async ({ target, client }) => {
+    const session = await client.openPortPreview(target, binding());
+    try {
+      const stream = await session.connect(origin);
+      const outcome = new Promise<unknown>(resolve => stream.write('blocked', error => resolve(error)));
+      await began.promise;
+      stream.destroy();
+      await targetClosed;
+      expect(writeSignal?.aborted).toBe(true);
+      expect(await outcome).toMatchObject({ error: { code: 'HOST_OFFLINE' } });
+      expect(await session.close()).toMatchObject({ state: 'closed' });
+    } finally { outlet.destroy(); await session.close(); }
+  }, { dial: async () => outlet, onWrite: signal => { writeSignal = signal; } });
 });
 
 it('releases the remote lease when the product IPC connection closes', async () => {

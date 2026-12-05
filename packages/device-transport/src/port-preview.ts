@@ -115,9 +115,9 @@ export function readListenerSnapshot(holder: InstanceAddress, input: unknown, ge
 }
 
 function dialAddress(address: string) {
+  if (!isIP(address) || !urlHost(address)) throw fault('ACCESS_DENIED', 'destination');
   if (address === '0.0.0.0') return '127.0.0.1';
   if (address === '::') return '::1';
-  if (!isIP(address)) throw fault('ACCESS_DENIED', 'destination');
   return address;
 }
 
@@ -126,18 +126,21 @@ function urlHost(address: string) {
   return address;
 }
 
-function destination(listener: ListenerEndpoint, input: string, previous?: string) {
-  const url = URL.parse(input, previous);
+function matchesListener(url: URL | null, port: number, hosts: ReadonlySet<string | undefined>): url is URL {
   if (!url || !['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol) || url.username || url.password)
-    throw fault('ACCESS_DENIED', 'destination');
-  const from = previous === undefined ? undefined : URL.parse(previous);
-  if (previous !== undefined && (!from || from.hostname !== url.hostname)) throw fault('ACCESS_DENIED', 'redirect');
-  const port = Number(url.port || (['https:', 'wss:'].includes(url.protocol) ? 443 : 80));
+    return false;
+  const effectivePort = Number(url.port || (['https:', 'wss:'].includes(url.protocol) ? 443 : 80));
+  return effectivePort === port && hosts.has(url.hostname);
+}
+
+function destination(listener: ListenerEndpoint, input: string, previous?: string) {
   const address = dialAddress(listener.address);
   const literal = urlHost(address);
-  const selected = urlHost(listener.address);
-  const loopback = (address.startsWith('127.') && isIP(address) === 4) || literal === '[::1]';
-  if (port !== listener.port || (url.hostname !== selected && url.hostname !== literal && !(loopback && url.hostname === 'localhost'))) {
+  const hosts = new Set([urlHost(listener.address), literal]);
+  if (address.startsWith('127.') || literal === '[::1]') hosts.add('localhost');
+  const url = URL.parse(input, previous);
+  if (!matchesListener(url, listener.port, hosts) ||
+      (previous !== undefined && !matchesListener(URL.parse(previous), listener.port, hosts))) {
     throw fault('ACCESS_DENIED', previous === undefined ? 'destination' : 'redirect');
   }
   return url;
@@ -263,11 +266,19 @@ export function portPreviewHost(holder: InstanceAddress, read: ListenerReader, d
       const outlet = state?.outlet;
       if (!outlet || outlet.destroyed || outlet.writableEnded) throw fault('HOST_OFFLINE', 'stream');
       const bytes = input.params.end === true ? undefined : frameBytes(input.params.data);
-      await new Promise<void>((resolve, reject) => {
-        const complete = (error?: Error | null) => error ? reject(error) : resolve();
-        if (bytes) outlet.write(bytes, complete);
-        else outlet.end(complete);
-      });
+      const closed = new AbortController();
+      const active = AbortSignal.any([signal, session.life, closed.signal]);
+      const onClose = () => closed.abort(fault('HOST_OFFLINE', 'stream'));
+      outlet.once('close', onClose);
+      try {
+        await whileOpen(() => new Promise<void>((resolve, reject) => {
+          const complete = (error?: Error | null) => error ? reject(fault('HOST_OFFLINE', 'stream')) : resolve();
+          if (bytes) outlet.write(bytes, complete);
+          else outlet.end(complete);
+        }), active);
+        active.throwIfAborted();
+        if (outlet.destroyed) throw fault('HOST_OFFLINE', 'stream');
+      } finally { outlet.off('close', onClose); }
       yield { type: 'ack' };
     } else throw fault('PROTOCOL_UNSUPPORTED', 'operation', input.commandId);
   }
@@ -352,16 +363,22 @@ export async function servePortPreview(input: WireCommandEnvelope, channel: Prev
 
     const writing = new Set<string>();
     async function write(id: string, frame: Message) {
+      const stream = streams.get(id);
+      if (!stream) {
+        if (!signal.aborted) await channel.send({ type: 'streamError', id, problem: fault('HOST_OFFLINE', 'stream').error });
+        return;
+      }
+      const scoped = AbortSignal.any([stream.closed.signal, signal]);
       if (writing.has(id)) throw fault('WRITE_CONFLICT', 'stream');
       writing.add(id);
+      let failure: CommandError | undefined;
       try {
         const ack = await first(exchange, wire(writeMethod, holder, { tunnelId, streamId: id,
-          ...(frame.type === 'finish' ? { end: true } : { data: frame.data }) }), signal);
+          ...(frame.type === 'finish' ? { end: true } : { data: frame.data }) }), scoped);
         if (record(ack).type !== 'ack') throw fault('PROTOCOL_UNSUPPORTED', 'stream');
-        if (!signal.aborted) await channel.send({ type: 'ack', id });
-      } catch (error) {
-        if (!signal.aborted) await channel.send({ type: 'streamError', id, problem: problem(error) });
-      } finally { writing.delete(id); }
+      } catch (error) { failure = problem(error); }
+      finally { writing.delete(id); }
+      if (!scoped.aborted) await channel.send(failure ? { type: 'streamError', id, problem: failure } : { type: 'ack', id });
     }
 
     for (;;) {

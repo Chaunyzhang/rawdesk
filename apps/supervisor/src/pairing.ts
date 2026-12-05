@@ -12,7 +12,7 @@ import { createLanNode, type Exchange, type LanPorts } from '@rawdesk/device-tra
 import { pairAddress, spkiFingerprint, type DeviceIdentityPort, type DialStream } from '@rawdesk/device-transport/pair-channel';
 import { localFailure, type LocalEndpoint } from '@rawdesk/device-transport/local';
 import {
-  listPortsMethod, openPreviewMethod, previewBinding, previewOperations, readListenerSnapshot,
+  listPortsMethod, previewBinding, previewOperations, readListenerSnapshot,
   servePortPreview, type portPreviewHost, type PreviewChannel, type PreviewExchange,
 } from '@rawdesk/device-transport/port-preview';
 import { openDeviceTrust } from './device-trust.js';
