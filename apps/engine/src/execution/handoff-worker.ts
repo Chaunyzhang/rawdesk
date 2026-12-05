@@ -91,11 +91,13 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
       const pending = nextMailSelection(db, tx, role);
       const active = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.attemptId;
       const prior = typeof active === 'string' ? (tx.readRow(intentRef(active))?.value as MailIntent | undefined) : undefined;
-      const source = pending && isDeepStrictEqual(pending.scope, scope) ? pending :
+      const source: Parameters<typeof settingsFor>[2] = pending && isDeepStrictEqual(pending.scope, scope) ? pending :
         prior && isDeepStrictEqual(prior.scope, scope) ? { scope, workspace: prior.workspace,
           ...(prior.roleInput?.groupId && { groupId: prior.roleInput.groupId }),
           ...(prior.roleInput?.relationId && { relationId: prior.roleInput.relationId }) } : { scope };
-      const selection = { ...source, ...(profile.workspace && { workspace: profile.workspace }) };
+      const { workspace: previousWorkspace, ...context } = source;
+      const workspace = profile.workspace ?? (previousWorkspace?.ownerDeviceId === profile.execution.deviceId ? previousWorkspace : undefined);
+      const selection = { ...context, ...(workspace && { workspace }) };
       const selected = settingsFor(tx, role, selection);
       const changes = saveRoleRelations(tx, selected);
       if (profile.workspace) changes.rows.push(...seatChange(tx, role, target.generation, profile.execution, profile.workspace).rows);

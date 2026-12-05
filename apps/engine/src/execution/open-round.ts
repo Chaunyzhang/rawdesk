@@ -77,7 +77,8 @@ export async function wake(deps: {
   const { options, company, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule } = deps;
   const root = options.endpoint.instanceRoot;
   if (!state.active || state.closing || state.relinquished) return;
-  if (await drivePeerRound(deps, role, unsent, occurrence)) return;
+  const remote = await drivePeerRound(deps, role, unsent, occurrence);
+  if (remote !== 'local') return remote === 'retry' ? remote : undefined;
   const pending = deps.probes.pending(role.roleId);
   if (pending) await pending;
   if (!state.active || state.closing || state.relinquished) return;

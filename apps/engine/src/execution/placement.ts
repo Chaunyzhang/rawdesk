@@ -40,7 +40,9 @@ export function companyPlacement({ db, writer, commit, options, peer, closeWorke
     const target = commit('occupancy.releaseAccount', tx => {
       if (placementTrustError(tx, seat.execution)) return;
       const account = db.prepare(`SELECT value_json->>'$.permit.binding.accountRef' AS accountRef FROM current_rows
-        WHERE domain='execution.remoteLaunch' AND value_json->>'$.tree.launchId'=?`).get(seat.trees[0]!.launchId);
+        WHERE domain='execution.remoteLaunch' AND value_json->>'$.permit.binding.execution.deviceId'=?
+          AND value_json->>'$.permit.binding.execution.instanceId'=? AND value_json->>'$.tree.launchId'=?`)
+        .get(seat.execution.deviceId, seat.execution.instanceId, seat.trees[0]!.launchId);
       if (typeof account?.accountRef === 'string') return { company: tx.company, accountRef: account.accountRef };
     });
     const link = target && await peer?.connect(target.company, seat.execution, target.accountRef);
@@ -89,21 +91,27 @@ export function companyPlacement({ db, writer, commit, options, peer, closeWorke
   function changed() { committed.postMessage(watermark(db)); setImmediate(schedule); }
   for (const [method, run] of placement.handlers) placement.handlers.set(method, async (command, caller) => {
     let link: PeerLink | undefined;
-    if (peer && method === 'occupancy.replace' && command.params.mode === 'carry' && 'instanceId' in command.params &&
+    if (peer && method === 'occupancy.replace' && command.params.mode === 'carry' &&
         getValidator('#')(command)) {
       const request = command as HarnessRequest<'occupancy.replace'>;
       const params = request.params;
-      if ('instanceId' in params && !sameInstance(params, options.instance) && !checkHarnessCaller(request, caller)) {
-        const execution = { deviceId: params.deviceId, instanceId: params.instanceId };
-        const company = commit('occupancy.inspectTarget', tx => {
+      if (!checkHarnessCaller(request, caller)) {
+        const target = commit('occupancy.inspectTarget', tx => {
           try { checkPlacementWrite(tx, command, caller); } catch { return; }
           const seat = tx.readRow({ domain: 'occupancy.current', id: request.target.roleId })?.value;
           if (!seat?.sessionId || seat.occupancyGeneration !== params.occupancyGeneration) return;
           const account = readRegisteredAccount(tx, params.selection.accountRef);
-          if (sameCompany(tx.company, request.target) && account && !account.suspectedIdentitySourceRef && sameInstance(account.account.registration.execution, execution)
-              && !placementTrustError(tx, execution)) return tx.company;
+          if (!account || account.suspectedIdentitySourceRef || !sameCompany(tx.company, request.target)) return;
+          const { execution, driverId } = account.account.registration;
+          if (sameInstance(execution, options.instance) || placementTrustError(tx, execution) ||
+              (params.deviceId && params.deviceId !== execution.deviceId) || ('instanceId' in params && !sameInstance(params, execution)) ||
+              (params.selection.driverId && params.selection.driverId !== driverId)) return;
+          const prior = readRegisteredAccount(tx, String(seat.accountRef));
+          const model = params.selection.model === undefined && prior?.account.registration.driverId === driverId
+            ? seat.model : params.selection.model;
+          return { company: tx.company, execution, model: typeof model === 'string' ? model : undefined };
         });
-        if (company) link = await peer.connect(company, execution, params.selection.accountRef, params.selection.model ?? undefined).catch(() => undefined);
+        if (target) link = await peer.connect(target.company, target.execution, params.selection.accountRef, target.model).catch(() => undefined);
       }
     }
     const receipt = link ? await observed.run(link, run, command, caller) : await run(command, caller);

@@ -249,7 +249,7 @@ function seatWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddres
 function placedMailWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, mail: Message<'wire'>) {
   const placed = currentPlacement(tx, role);
   const selected = dispatchWorkspace(tx, role, mail, db);
-  if (!placed || (mail.causeKind === 'assignment' && selected?.ownerDeviceId === placed.execution.deviceId)) return selected;
+  if (!placed || selected?.ownerDeviceId === placed.execution.deviceId) return selected;
   return placed.workspace;
 }
 
@@ -286,13 +286,20 @@ function supportsOccurrence(tx: TransactionReader, role: RoleAddress, versions: 
 export function occurrenceSelection(db: DatabaseSync, tx: TransactionReader, role: RoleAddress,
   request: NonNullable<WakeRequest['occurrence']>) {
   if (!supportsOccurrence(tx, role, request.commandVersions)) return;
+  return pendingOccurrenceSelection(db, tx, role, request);
+}
+
+export function pendingOccurrenceSelection(db: DatabaseSync, tx: TransactionReader, role: RoleAddress,
+  request: Pick<NonNullable<WakeRequest['occurrence']>, 'id' | 'nowMs' | 'boundary'>) {
   const occurrence = tx.readRow(occurrenceRef(request.id))?.value as WakeOccurrence | undefined;
   if (!occurrence || occurrence.round || occurrence.dueAtMs > request.nowMs || !isDeepStrictEqual(occurrence.role, role) ||
       !occurrenceReady(db, tx, occurrence, request.boundary)) return;
   const scope = workScope(tx, occurrence.scope);
-  const workspace = currentPlacement(tx, role)?.workspace ?? (occurrence.kind === 'source'
-    ? workDirectory(tx, scope, role, occurrence.workspace).workspace
-    : occurrence.workspace ?? seatWorkspace(db, tx, role, scope));
+  const placed = currentPlacement(tx, role);
+  const explicit = occurrence.workspace;
+  const selected = placed && explicit?.ownerDeviceId !== placed.execution.deviceId ? placed.workspace : explicit;
+  const workspace = occurrence.kind === 'source' && (!placed || sameInstance(placed.execution, tx.company))
+    ? workDirectory(tx, scope, role, selected).workspace : selected ?? seatWorkspace(db, tx, role, scope);
   const origin = occurrence.waitId
     ? tx.readRow({ domain: 'wakeups.waitOrigin', id: occurrence.waitId })?.value
     : occurrence.terminalAttemptId ? tx.readRow(intentRef(occurrence.terminalAttemptId))?.value : undefined;

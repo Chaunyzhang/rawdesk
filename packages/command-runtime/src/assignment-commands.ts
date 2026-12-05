@@ -130,7 +130,7 @@ function workerPort(services: AssignmentServices): WorkerPort {
       const profile = services.settingsFor(tx, worker.result, deviceId, request);
       if ('error' in profile) return profile;
       const { selection, changes, ...settings } = profile;
-      if ('instanceId' in request.params && settings.execution.instanceId !== request.params.instanceId) throw invalid('params.instanceId');
+      if ('instanceId' in request.params && settings.execution.instanceId !== request.params.instanceId) throw peerFailure('PEER_IDENTITY_MISMATCH', 'params.instanceId');
       if (settings.execution.deviceId !== deviceId) throw invalid('params.deviceId');
       const placement = assignOccupant(tx, worker.result.role, { ...settings,
         sessionId: randomUUID(), businessId: worker.result.businessId }, 0);

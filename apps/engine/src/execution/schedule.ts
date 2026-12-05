@@ -28,10 +28,10 @@ type Observation = { boundaries?: BoundaryIntent[]; ready: boolean; generation: 
 export function mailSchedule(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; state: WriterState; commit: Commit;
   committed: Pick<BroadcastChannel, 'postMessage'>;
-  reconcileRetired?(launch: Launch): Promise<void>; recoverPlacement?(): void; toolDescriptions?(): string;
+  reconcileRetired?(launch: Launch): Promise<void | 'retry'>; recoverPlacement?(): void; toolDescriptions?(): string;
   forget(roleId: string, launchId: string): void;
   liveControls: Map<string, LiveControl>; now?: () => number;
-  wake(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence): Promise<void>;
+  wake(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence): Promise<void | 'retry'>;
 }) {
   const { db, state, options, company, liveControls, wake, commit, now = Date.now } = deps;
   const active = () => state.active && !state.closing && !state.relinquished;
@@ -54,6 +54,7 @@ export function mailSchedule(deps: {
   let polling: ReturnType<typeof startTriggerPolling> | undefined;
   const pendingPeers = new Set<string>();
   const reconciling = new Set<string>();
+  const deferred = new Set<string>();
   let retryPeers: NodeJS.Timeout | undefined;
   function onPeer(role: RoleAddress) {
     const row = db.prepare("SELECT value_json->>'$.execution.deviceId' AS device, value_json->>'$.execution.instanceId' AS instance FROM current_rows WHERE domain='occupancy.current' AND id=?").get(role.roleId);
@@ -62,9 +63,11 @@ export function mailSchedule(deps: {
   const pendingRemoteHandoff = db.prepare(`SELECT 1 FROM current_rows WHERE domain='occupancy.handoff'
     AND value_json->>'$.state'='pendingHandoff' AND (value_json->>'$.outgoing.execution.deviceId'<>?
     OR value_json->>'$.outgoing.execution.instanceId'<>?) LIMIT 1`);
-  function retry() {
+  function retry(key?: string) {
+    if (key) deferred.add(key);
     if (active() && !lifetime.signal.aborted && !retryPeers) retryPeers = setTimeout(() => {
       retryPeers = undefined;
+      deferred.clear();
       if (pendingRemoteHandoff.get(company.deviceId, company.instanceId)) deps.recoverPlacement?.();
       schedule();
     }, 5000).unref();
@@ -74,13 +77,12 @@ export function mailSchedule(deps: {
       void wake(role, unsent, occurrence).catch(error => report(error, role.roleId));
       return;
     }
-    if (pendingPeers.has(role.roleId)) return;
+    const key = 'seat/' + role.roleId;
+    if (pendingPeers.has(role.roleId) || deferred.has(key)) return;
     pendingPeers.add(role.roleId);
-    void wake(role, unsent, occurrence).catch(error => report(error, role.roleId)).finally(() => {
-      pendingPeers.delete(role.roleId);
-      // Offline seats and committed sends without receipts remain on their original machine.
-      retry();
-    });
+    void wake(role, unsent, occurrence).then(result => {
+      if (result === 'retry') retry(key);
+    }).catch(error => report(error, role.roleId)).finally(() => pendingPeers.delete(role.roleId));
   }
   function drive(work: ReturnType<typeof recoverWakeWork>, commands: Record<string, number> = {}) {
     if (!active()) return;
@@ -98,12 +100,12 @@ export function mailSchedule(deps: {
         AND NOT EXISTS (SELECT 1 FROM current_rows r WHERE r.domain='execution.peerReceipt' AND r.id=l.id)`).all();
       for (const row of retired) {
         const id = String(row.id);
-        if (reconciling.has(id)) continue;
+        const key = 'retired/' + id;
+        if (reconciling.has(id) || deferred.has(key)) continue;
         reconciling.add(id);
-        void deps.reconcileRetired(JSON.parse(String(row.value_json))).catch(report).finally(() => {
-          reconciling.delete(id);
-          retry();
-        });
+        void deps.reconcileRetired(JSON.parse(String(row.value_json))).then(result => {
+          if (result === 'retry') retry(key);
+        }).catch(report).finally(() => reconciling.delete(id));
       }
     }
     for (const id of work.unsent) {

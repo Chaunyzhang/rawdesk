@@ -74,10 +74,14 @@ export function assignmentSettings(options: Start, company: CompanyAddress, db?:
     }
     if (request && qualified?.workspace && qualified.workspace.ownerDeviceId !== deviceId)
       return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.workspace');
+    if (request && qualified?.selection) {
+      if (!registered) return placementFailure(request.commandId, 'NOT_FOUND', 'params.selection.accountRef');
+      if (!sameInstance(registered.account.registration.execution, options.instance))
+        return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.selection.accountRef');
+      if (selection?.driverId && selection.driverId !== registered.account.registration.driverId)
+        return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection.driverId');
+    }
     const legacy = executionConfig(root);
-    if (request && qualified?.selection && (!registered || !sameInstance(registered.account.registration.execution, options.instance) ||
-        selection?.driverId && selection.driverId !== registered.account.registration.driverId))
-      return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection');
     const parent = resolveAccountConfig(tx, worker.parent, scope, legacy);
     const config = qualified?.selection && registered ? explicitProfile(root, registered.account, qualified.selection, legacy) : parent.source === 'explicit'
       ? sameInstance(parent.account.registration.execution, options.instance) && explicitProfile(root, parent.account, parent.binding.selection, legacy)
