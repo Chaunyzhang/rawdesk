@@ -1,3 +1,4 @@
+import { hostSystemEnvironment, vendorDescendants } from './host-platform.js';
 import { localIpcPath } from '@rawdesk/device-transport/local';
 import { realpath, stat } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
@@ -30,7 +31,7 @@ function currentOpening(checkpoint?: Checkpoint) {
 export type Origin = { open: Pick<OpenRound, 'tree' | 'header' | 'workspace' | 'permit'>; config: VendorConfig & { settingsVersion?: string; systemPrompt?: string }; version: Version; injectedNames?: string[]; legacySettings?: { settingsVersion: string; systemPrompt: string }; credentialNames: Record<string, string> };
 const run = promisify(execFile);
 const pinProgram: Ports['version'] = async (path, env) => {
-  const { stdout } = await run(path, ['--version'], { env: { PATH: process.env.PATH, ...env }, timeout: 5000 });
+  const { stdout } = await run(path, ['--version'], { env: { ...hostSystemEnvironment(), PATH: process.env.PATH, ...env }, timeout: 5000, windowsHide: true });
   return stdout.trim().split(/\s+/).find(part => /^\d+[.]/.test(part)) ?? stdout.trim();
 };
 
@@ -60,7 +61,7 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
   };
   const declaration = async (directory: string, driverId: string) => {
     const { stdout } = await run(process.execPath, [join(directory, 'bin/driver-host.js'), '--session-version', driverId],
-      { env: {}, timeout: 5000 });
+      { env: hostSystemEnvironment(), timeout: 5000, windowsHide: true });
     return JSON.parse(stdout) as { build?: BuildRef; actualHostBuild?: string; actualDriverVersion?: string; nativeResumeSetup?: boolean; readOnlyMcpAddress?: boolean; environment: NodeJS.ProcessEnv };
   };
   const discovered = new Map<string, { fingerprint: string; version: Version }>();
@@ -140,8 +141,7 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
       if (opened?.kind !== 'driver.roundOpenedV2' || !equal(opened.session, session)) throw Error('Missing original runtime');
       const [proof, processes] = await Promise.all([identity(), readProcessSnapshot(directory)]);
       if (!proof.agent || !sameProcess(proof.agent, original.agent)) throw Error('Original process identity changed');
-      const resources = [...processes.values()].filter(p => p.pid !== proof.agent!.pid &&
-        (p.parentPid === proof.agent!.pid || p.processGroupId === proof.agent!.processGroupId)).map(process => ({
+      const resources = vendorDescendants(processes, proof.proxy, proof.agent).map(process => ({
           kind: 'unknownWrite' as const, target, state: 'unconfirmed' as const, requestId: String(process.pid),
           sourceRef: JSON.stringify([id, process.pid, process.startedAtUnixMicros]) }));
       return { checkpoint, positions: proof.positions, resources, runtime: opened.runtime, loadedProgram: saved.version.executable,

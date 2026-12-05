@@ -1,9 +1,9 @@
+import { forkDriverHost } from './host-platform.js';
 import { probeHostAccount } from './account-probe.js';
 import { versionHost } from './version-host.js';
 import { wakeHost } from './wake-host.js';
 import { vendorHosts, type VendorAllocation, type VendorConfig } from './vendor-hosts.js';
 import { sampleActiveTrees } from './host-capacity.js';
-import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import type { Socket } from 'node:net';
@@ -201,10 +201,8 @@ export function hostDispatch(deps: {
       socket.end();
       return;
     } finally { reserving = false; resolvingSeats.delete(seat); }
-    const host = previous?.child ?? vendor?.peer ?? fork(join(versionRoot, 'bin/driver-host.js'), [], {
-      detached: true, execArgv: [],
-      env: { PATH: process.env.PATH, RAWDESK_INSTANCE_ID: local.instanceId }, stdio: ['ignore', 'inherit', 'inherit', 'ipc']
-    });
+    const host = previous?.child ?? vendor?.peer ?? forkDriverHost(join(versionRoot, 'bin/driver-host.js'), [],
+      { PATH: process.env.PATH, RAWDESK_INSTANCE_ID: local.instanceId });
     previous?.socket?.end();
     const current: Host = { versionRoot: previous?.versionRoot ?? versionRoot, child: host, ...(vendor && { vendor }), socket, header: previous?.header ?? challenge.header, seat,
       open, credentialNames: initial.credentialNames ?? {}, environment: previous?.environment ?? {},

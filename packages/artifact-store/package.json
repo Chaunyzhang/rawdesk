@@ -27,6 +27,7 @@
   },
   "dependencies": {
     "@rawdesk/command-runtime": "workspace:*",
-    "@rawdesk/contracts": "workspace:*"
+    "@rawdesk/contracts": "workspace:*",
+    "@rawdesk/process-platform": "workspace:*"
   }
 }

@@ -1,3 +1,4 @@
+import { hostSystemEnvironment } from '../host-platform.js';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -128,7 +129,7 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
       const host = join(root, 'bin/driver-host.js');
       // Retained hosts may predate the declaration. Never forward the daemon environment.
       const response = await promisify(execFile)(process.execPath, [host, '--session-environment', runtime.driverId],
-        { env: {}, timeout: 5000 }).catch(() => undefined);
+        { env: hostSystemEnvironment(), timeout: 5000, windowsHide: true }).catch(() => undefined);
       if (response?.stdout.trim()) {
         const value = JSON.parse(response.stdout);
         if (!value || Array.isArray(value) || typeof value !== 'object' ||

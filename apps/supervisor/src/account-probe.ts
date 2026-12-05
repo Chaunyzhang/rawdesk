@@ -1,3 +1,4 @@
+import { hostSystemEnvironment } from './host-platform.js';
 import { driverDeclaration } from './driver-declaration.js';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
@@ -49,7 +50,7 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
         [...processes.values()].some(p => p.parentPid === entry.agent!.pid || p.processGroupId === entry.agent!.processGroupId)) return;
     const cfg = { driverId, accountRef: account.accountRef, executable: profile.executable, configDir: profile.configDir };
     const { stdout } = await promisify(execFile)(process.execPath, [join(versionRoot, 'bin/driver-host.js'), '--account-status', JSON.stringify(cfg)],
-      { cwd: instanceRoot, env: { PATH: process.env.PATH }, signal, timeout: 7500 });
+      { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH }, windowsHide: true, signal, timeout: 7500 });
     const reading = JSON.parse(stdout);
     if (!reading) return;
     sample = { ...reading as Record<string, unknown>, resumable: checkpoint.resumableSession === session.vendorSessionId };

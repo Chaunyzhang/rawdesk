@@ -126,11 +126,13 @@ export function hostReconnect(deps: {
         const { request, permit } = bindings.get(tree.launchId)!;
         const { role, occupancyGeneration } = permit.binding.round;
         const peer = createConnection(localIpcPath(join(sockets, tree.launchId), 'sdk.sock'));
+        peer.on('error', () => peer.destroy());
         const lines = createInterface({ input: peer });
         const messages = lines[Symbol.asyncIterator]();
         try {
           await once(peer, 'connect');
           const pid = await socketPeerPid(versionRoot, peer);
+          if (peer.destroyed) throw localFailure('HOST_OFFLINE');
           if (pid !== drivers.get(tree.launchId)) throw localFailure('ACCESS_DENIED');
           const first = await messages.next();
           if (first.done) throw localFailure('HOST_OFFLINE');

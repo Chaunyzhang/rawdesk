@@ -1,3 +1,4 @@
+import { hostSystemEnvironment } from './host-platform.js';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
@@ -10,6 +11,7 @@ import type { HostMessageHandler } from './host-session.js';
 import type { hostTools } from './host-tools.js';
 import type { WriterCall } from './runtime/engine-control.js';
 import { nativeProgram } from '@rawdesk/process-platform/process-identity';
+import { managedToolShellEnvironment } from '@rawdesk/system-integrations/git/managed-tools';
 import { startTree } from './start-tree.js';
 
 export function launchMessages(deps: { local: InstanceAddress; instanceRoot: string; stopping(): boolean }): Record<string, HostMessageHandler> {
@@ -38,8 +40,8 @@ export function launchMessages(deps: { local: InstanceAddress; instanceRoot: str
           if (start.command !== current.pinnedProgram.requested) throw Error('Launch does not match the measured vendor program');
           start.command = current.pinnedProgram.path;
         }
-        current.environment = { ...start.env as NodeJS.ProcessEnv, PATH: wrapperPath,
-          ...(process.platform === 'win32' && { SystemRoot: process.env.SystemRoot }) };
+        current.environment = { ...hostSystemEnvironment(), ...start.env as NodeJS.ProcessEnv,
+          ...managedToolShellEnvironment(), PATH: wrapperPath };
         start.env = current.environment;
       }
       const bootstrap = {

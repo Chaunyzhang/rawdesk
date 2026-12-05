@@ -15,6 +15,7 @@ import { replaceFile } from '@rawdesk/process-platform/files';
 import { bootId, readProcessSnapshot } from '@rawdesk/process-platform/process-identity';
 import { resolveGitTools, wrapperMarker } from '@rawdesk/system-integrations/git/resolve';
 import { createWorktreeHolder } from '@rawdesk/system-integrations/git/worktree';
+import { directVendorProcess, hostSystemEnvironment, windowsVendorJobMembers } from './host-platform.js';
 import { readInventory, type InventoryEntry } from './inventory.js';
 import { installationRoot, launchAgent, registerInstanceRoot } from './launchd.js';
 import { selectedDirectory } from './runtime/launcher.js';
@@ -153,12 +154,7 @@ function childEnvironment(inherited: NodeJS.ProcessEnv, home: string, instanceId
       if (value !== undefined) env[name] = value;
     }
   }
-  const platformPaths = process.platform === 'win32'
-    ? ['SystemRoot', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'ComSpec', 'PATHEXT']
-    : process.platform === 'linux' ? ['XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'] : [];
-  for (const name of platformPaths) {
-    if (inherited[name] !== undefined) env[name] = inherited[name];
-  }
+  Object.assign(env, hostSystemEnvironment(process.platform, inherited));
   env.PATH = (inherited.PATH ?? '').split(delimiter)
     .filter(directory => isAbsolute(directory) &&
       lstatSync(join(directory, wrapperMarker), { throwIfNoEntry: false }) === undefined).join(delimiter);
@@ -199,6 +195,48 @@ export function openDevInstance(instanceId: string, home = homedir()) {
     if (!sid) throw localFailure('ACCESS_DENIED');
     return { program: join(system, 'schtasks.exe'), task: 'RawDesk-' + sid + '-' + instanceId };
   }
+  function windowsTaskActive(task: string) {
+    // Task Scheduler COM reports locale-independent task states, including queued.
+    const ps = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const query = [
+      "$ErrorActionPreference = 'Stop'",
+      "$scheduler = New-Object -ComObject 'Schedule.Service'",
+      '$scheduler.Connect()',
+      "$folder = $scheduler.GetFolder('\\')",
+      'foreach ($task in $folder.GetTasks(1)) {',
+      '  if ($task.Name -eq $env:RAWDESK_QUERY_TASK) { [int]$task.State; return }',
+      '}',
+      "'absent'",
+    ].join('\n');
+    const state = execFileSync(ps, ['-NoProfile', '-NonInteractive', '-Command', query], {
+      env: { ...hostSystemEnvironment(), RAWDESK_QUERY_TASK: task }, encoding: 'utf8', timeout: 5000, windowsHide: true,
+    }).trim();
+    if (state === '2' || state === '4') return true;
+    if (state === 'absent' || state === '1' || state === '3') return false;
+    throw new Error('Unknown scheduled task state: ' + state);
+  }
+  async function stopNativeService() {
+    if (layout.serviceManager === 'systemdUser') {
+      const unit = 'rawdesk-' + instanceId + '.service';
+      const state = execFileSync('/usr/bin/systemctl', ['--user', 'show', '-p', 'LoadState', '-p', 'ActiveState', unit],
+        { encoding: 'utf8', timeout: 5000 });
+      if (/^LoadState=not-found$/m.test(state) || /^ActiveState=(inactive|failed)$/m.test(state)) return;
+      execFileSync('/usr/bin/systemctl', ['--user', 'stop', unit], { timeout: 15000 });
+      return;
+    }
+    const { program, task } = scheduledTask();
+    if (!windowsTaskActive(task)) return;
+    try { execFileSync(program, ['/End', '/TN', task], { timeout: 15000, windowsHide: true }); }
+    catch (error) {
+      if (windowsTaskActive(task)) throw error;
+      return;
+    }
+    const deadline = performance.now() + 5000;
+    while (windowsTaskActive(task)) {
+      if (performance.now() >= deadline) throw new Error('Scheduled task still active: ' + task);
+      await delay(50);
+    }
+  }
   function serviceState(service: string) {
     const result = spawnSync('/bin/launchctl', ['print', service], { encoding: 'utf8', timeout: 5000 });
     if (result.error) throw result.error;
@@ -232,10 +270,10 @@ export function openDevInstance(instanceId: string, home = homedir()) {
 
   // Keep the identity across concurrent stops and retries. Once bootout has
   // removed a job, launchctl can no longer identify its still-exiting group.
-  async function rememberService(service: 'supervisor' | 'keyagent', p: ProcessIdentity) {
+  async function rememberService(service: 'supervisor' | 'keyagent', p: ProcessIdentity, version?: string) {
     mkdirSync(serviceDirectory, { recursive: true, mode: 0o700 });
     const mark = [service, p.pid, p.processGroupId, p.startedAtUnixMicros].join('.');
-    writeFileSync(join(serviceDirectory, mark), await bootSession(), { mode: 0o600 });
+    writeFileSync(join(serviceDirectory, mark), await bootSession(version), { mode: 0o600 });
   }
 
   // Key agents and earlier guardians only publish their PID through launchd.
@@ -267,6 +305,7 @@ export function openDevInstance(instanceId: string, home = homedir()) {
     let bootStartMicros: number | undefined;
     async function matchesBoot(recordedBoot: string, start: number) {
       if (recordedBoot) return recordedBoot === await bootSession();
+      if (!agent) return false;
       // Empty markers from earlier versions carry only the kernel start timestamp.
       if (bootStartMicros === undefined) {
         const time = execFileSync('/usr/sbin/sysctl', ['-n', 'kern.boottime'], { encoding: 'utf8' });
@@ -345,15 +384,8 @@ export function openDevInstance(instanceId: string, home = homedir()) {
         catch (error) { errors.push(error); }
       }
     } else {
-      // The native guardian completes the same stop request before its service is stopped.
-      try {
-        if (layout.serviceManager === 'systemdUser') {
-          execFileSync('/usr/bin/systemctl', ['--user', 'stop', 'rawdesk-' + instanceId + '.service'], { timeout: 15000 });
-        } else {
-          const task = scheduledTask();
-          execFileSync(task.program, ['/End', '/TN', task.task], { timeout: 15000, windowsHide: true });
-        }
-      } catch (error) { errors.push(error); }
+      try { await stopNativeService(); } catch (error) { errors.push(error); }
+      try { await waitForServicesToExit(); } catch (error) { errors.push(error); }
       try { await reconcileTrees(errors); } catch (error) { errors.push(error); }
     }
     reportErrors(errors);
@@ -377,9 +409,10 @@ export function openDevInstance(instanceId: string, home = homedir()) {
           errors.push(new Error('INSTANCE_MISMATCH: control socket for ' + entry.tree.launchId)); continue;
         }
         const proxy = entry.proxy;
-        const vendor = entry.agent ?? (proxy && sameProcess(proxy, snapshot.get(proxy.pid)) ?
-          [...snapshot.values()].find(p => p.parentPid === proxy.pid && p.pid === p.processGroupId) : undefined);
-        if (vendor) targets.push({ process: vendor, group: process.platform !== 'win32' });
+        const vendor = entry.agent ?? (proxy && directVendorProcess(snapshot, proxy));
+        if (proxy && process.platform === 'win32') {
+          for (const member of windowsVendorJobMembers(snapshot, proxy, vendor)) targets.push({ process: member });
+        } else if (vendor) targets.push({ process: vendor, group: process.platform !== 'win32' });
         if (proxy) targets.push({ process: proxy });
       }
       for (const name of files) {
@@ -425,8 +458,11 @@ export function openDevInstance(instanceId: string, home = homedir()) {
     async reapTree(entry: InventoryEntry, guardianVersion?: string) {
       if (!sameInstance(entry.execution, instance) || entry.bootId !== await bootSession(guardianVersion) ||
           entry.controlSocket !== localIpcPath(join(socketDirectory(own), entry.tree.launchId), 'control.sock')) throw localFailure('INSTANCE_MISMATCH');
-      return reapProcesses(guardianVersion ?? await versionRoot(),
-        [...(entry.agent ? [{ process: entry.agent, group: process.platform !== 'win32' }] : []),
+      const version = guardianVersion ?? await versionRoot();
+      const targets = entry.proxy && process.platform === 'win32'
+        ? windowsVendorJobMembers(await readProcessSnapshot(version), entry.proxy, entry.agent).map(process => ({ process }))
+        : entry.agent ? [{ process: entry.agent, group: process.platform !== 'win32' }] : [];
+      return reapProcesses(version, [...targets,
         ...(entry.proxy ? [{ process: entry.proxy }] : [])]);
     },
     async recordHost(pid: number, guardianVersion?: string) {
@@ -446,11 +482,10 @@ export function openDevInstance(instanceId: string, home = homedir()) {
       return () => rm(file, { force: true });
     },
     async serveStop(stop: () => Promise<void>, shutdown: () => void, guardianVersion?: string) {
-      if (agent) {
-        const guardian = (await readProcessSnapshot(guardianVersion ?? await versionRoot())).get(process.pid);
-        if (!guardian) throw new Error('Missing kernel identity for development guardian ' + process.pid);
-        await rememberService('supervisor', guardian);
-      }
+      const version = guardianVersion ?? await versionRoot();
+      const guardian = (await readProcessSnapshot(version)).get(process.pid);
+      if (!guardian) throw new Error('Missing kernel identity for development guardian ' + process.pid);
+      await rememberService('supervisor', guardian, version);
       if (process.platform !== 'win32' && process.env.RAWDESK_SUPERVISOR_LOCK_FD !== undefined) {
         rmSync(socketPath(own, stopService), { force: true });
       }
@@ -479,7 +514,7 @@ export function openDevInstance(instanceId: string, home = homedir()) {
       const temp = path + '.' + randomUUID();
       try {
         await writeFile(temp, JSON.stringify({ instanceId, companyId, reference }), { flag: 'wx', mode: 0o600, flush: true });
-        if (process.platform === 'win32') await replaceFile(temp, path, await versionRoot());
+        if (process.platform === 'win32') await replaceFile(temp, path);
         else await rename(temp, path);
       } finally { await rm(temp, { force: true }); }
     },
@@ -502,7 +537,7 @@ export function openDevInstance(instanceId: string, home = homedir()) {
         const windows = process.platform === 'win32';
         await writeFile(temp, JSON.stringify({ ...instance, host: '127.0.0.1', port }),
           { flag: 'wx', mode: 0o600, ...(windows && { flush: true }) });
-        if (windows) await replaceFile(temp, file, await versionRoot());
+        if (windows) await replaceFile(temp, file);
         else await rename(temp, file);
       } finally { await rm(temp, { force: true }); }
     },

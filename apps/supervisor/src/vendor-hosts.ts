@@ -1,6 +1,7 @@
+import { forkDriverHost } from './host-platform.js';
 import { driverDeclaration } from './driver-declaration.js';
 import { SharedTreePeer } from './shared-tree-peer.js';
-import { fork, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,10 +22,8 @@ export interface VendorConfig {
 export type TransferTree = (replacement: HostPeer, activate: () => Promise<void>) => Promise<void>;
 type RecordHost = (pid: number, versionRoot: string) => Promise<() => Promise<void>>;
 function sharedProcess(versionRoot: string, hostLaunchId: string, instanceId: string, overLimit: (rss: number) => void, recordHost?: RecordHost) {
-  const child = fork(join(versionRoot, 'bin/driver-host.js'), ['--shared-host', hostLaunchId], {
-    cwd: versionRoot, detached: true, execArgv: [], env: { PATH: process.env.PATH, TMPDIR: tmpdir(), RAWDESK_INSTANCE_ID: instanceId },
-    stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-  });
+  const child = forkDriverHost(join(versionRoot, 'bin/driver-host.js'), ['--shared-host', hostLaunchId],
+    { PATH: process.env.PATH, TMPDIR: tmpdir(), RAWDESK_INSTANCE_ID: instanceId }, versionRoot);
   const registered = recordHost?.(child.pid!, versionRoot).then(async forget => {
     if (child.exitCode !== null || child.signalCode !== null) { await forget(); throw Error('Shared host exited'); }
     child.once('exit', () => { void forget().catch(error => console.error('Shared host inventory', error)); });

@@ -1,5 +1,5 @@
 import { localIpcPath } from '@rawdesk/device-transport/local';
-import { readProcessSnapshot } from '@rawdesk/process-platform/process-identity';
+import { readProcessSnapshot, socketPeerPid } from '@rawdesk/process-platform/process-identity';
 import { readFile } from 'node:fs/promises';
 import { openAttachedPipe } from './reattach.js';
 import { installedDriver } from './installed-runtime.js';
@@ -10,7 +10,6 @@ import { dirname } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import { type EngineEndpointRegistration } from '@rawdesk/contracts/base';
-import { socketPeerPid } from '@rawdesk/process-platform/process-identity';
 import type { DriverHandshakeACK, FrameHeader, ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import type { VendorInvocation } from '@rawdesk/contracts/approval';
 import { modelUsageDifferences } from '@rawdesk/contracts/round';
@@ -412,9 +411,12 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     socket.on('error', () => socket.destroy());
     async function accept() {
       const service = createConnection(localIpcPath(dirname(initial.sockets), 's.sock'));
+      service.on('error', () => service.destroy());
       try {
         await once(service, 'connect');
-        const [caller, registered] = await Promise.all([socketPeerPid(process.cwd(), socket), socketPeerPid(process.cwd(), service)]);
+        const versionRoot = dirname(dirname(process.argv[1]!));
+        const [caller, registered] = await Promise.all([socketPeerPid(versionRoot, socket), socketPeerPid(versionRoot, service)]);
+        if (service.destroyed) throw new Error('Guardian disconnected');
         if (caller !== registered || channel.connected() || guardian || socket.destroyed) throw new Error('Wrong guardian');
       } finally { service.destroy(); }
       guardian = socket;

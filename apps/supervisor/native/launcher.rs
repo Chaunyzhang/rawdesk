@@ -126,7 +126,7 @@ fn native_platform_identity_launcher_paths() {
     for suffix in [
         r"\instance-config.json",
         r"\runtime\node.exe",
-        r"\bin\supervisor.js",
+        r"\bin\rawdesk-tree-proxy.exe",
     ] {
         let last_short = format!(r"\\?\C:\{}", "x".repeat(256 - suffix.len()));
         let first_long = format!("{last_short}x");
@@ -182,7 +182,7 @@ fn main() -> io::Result<ExitCode> {
     #[cfg(windows)]
     let child_root = child_path(root, r"\instance-config.json".len());
     #[cfg(windows)]
-    let version = child_path(&version, r"\bin\supervisor.js".len());
+    let version = child_path(&version, r"\bin\rawdesk-tree-proxy.exe".len());
     let mut command = if mode == "desktop" {
         Command::new(version.join(if cfg!(windows) {
             "RawDesk.exe"
