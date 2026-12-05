@@ -21,7 +21,7 @@ import { accountingVariants, checkPricePublication, executeAccountingLimit, prep
 // Use the engine's installed company writer, as in the owner authorization tests.
 const engine = createRequire(new URL('../../../../../apps/engine/package.json', import.meta.url));
 const { openCompanyDatabase } = engine('@rawdesk/sqlite-store/company-db') as {
-  openCompanyDatabase(options: { path: string; company: CompanyAddress }): DatabaseSync;
+  openCompanyDatabase(options: { path: string; company: CompanyAddress; testSkipFullfsync?: true }): DatabaseSync;
 };
 const { companyTransactions } = engine('@rawdesk/sqlite-store/writer') as {
   companyTransactions(db: DatabaseSync, company: CompanyAddress): TransactionPort;
@@ -86,10 +86,7 @@ it('upgrades a 010 company and keeps its business and two window ledgers writabl
     for (const [i, scope] of oldScopes.entries()) expect(oldLimit(oldWriter, scope, 0, 100 + i)).toMatchObject({ status: 'applied' });
     db.close();
     db = undefined;
-    db = openCompanyDatabase({ path, company });
-    // This fixture checks migration and ledger semantics across reopening the
-    // file. Per-command macOS hardware-cache flushes are outside that proof.
-    db.exec('PRAGMA fullfsync=OFF');
+    db = openCompanyDatabase({ path, company, testSkipFullfsync: true });
     expect(Number(db.prepare('PRAGMA user_version').get()!.user_version)).toBeGreaterThanOrEqual(11);
     expect(minimum()).toBe(previousMinimum);
     const writer = companyTransactions(db, company);

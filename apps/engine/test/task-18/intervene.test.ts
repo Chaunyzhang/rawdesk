@@ -43,7 +43,7 @@ afterEach(async () => { for (const close of cleanup.splice(0)) await close(); })
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'task18-'));
   const options = { company, path: join(dir, 'company.sqlite') };
-  const db = openCompanyDatabase(options);
+  const db = openCompanyDatabase({ ...options, testSkipFullfsync: true });
   const writer = companyTransactions(db, company);
   const reader = startCompanyReader(options);
   cleanup.push(async () => { await reader.close(); db.close(); rmSync(dir, { recursive: true }); });

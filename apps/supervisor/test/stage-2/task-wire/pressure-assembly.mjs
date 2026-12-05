@@ -335,6 +335,27 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     return { trees, approvalRound: trees[0].identity.activeRound, endpoint, proxyExecutable, enginePid: engine.pid,
       peer(tree) { const host = bound.get(tree.identity.tree.launchId); return { pid: host.child.pid,
         checkpoint: json(join(root, 'trees', host.tree.launchId, 'driver.json')) }; },
+      async waitForRecycledPeer(tree, previous) {
+        const { child } = bound.get(tree.identity.tree.launchId);
+        const abort = new AbortController();
+        const { signal } = abort;
+        const ready = new Promise((resolve, reject) => {
+          function resumed(message) {
+            if (message.method !== 'reportsResumed' || child.pid === previous) return;
+            if (message.error) reject(Error(message.error));
+            else resolve(child.pid);
+          }
+          child.on('message', resumed);
+          signal.addEventListener('abort', () => child.off('message', resumed), { once: true });
+        });
+        try {
+          return await Promise.race([
+            ready,
+            once(child, 'exit', { signal }).then(() => { throw Error('Tree exited during recycle'); }),
+            once(engine, 'exit', { signal }).then(() => { throw Error('Engine exited during recycle'); }),
+          ]);
+        } finally { abort.abort(); }
+      },
       roundFailure(roleId) {
         return db.prepare("SELECT value_json->>'$.body' AS body FROM current_rows WHERE domain='owner-inbox.item' AND value_json->>'$.kind'='execution.invalidReport' AND value_json->>'$.sourceRole.roleId'=?").get(roleId)?.body;
       },

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { ReadRoundsParams } from '@rawdesk/contracts/original';
@@ -10,6 +11,46 @@ const holder = { deviceId: 'mac', instanceId: 'instance' };
 const company = { ...holder, companyId: 'company' };
 const role = { ...company, roleId: 'leader' };
 const owner = { principal: 'owner' as const, source: holder, sourceGeneration: 1, subjectId: 'owner' };
+
+it('returns the original recorded tool input and result for each provider', () => {
+  function recorded(path: string) {
+    return readFileSync(new URL('../../../../fixtures/provider-streams/' + path, import.meta.url), 'utf8');
+  }
+  const claude = recorded('claude/control.jsonl').trim().split('\n').map(line => JSON.parse(line));
+  const codex = recorded('codex/late-item.jsonl').trim().split('\n').map(line => JSON.parse(line));
+  const agy = JSON.parse(recorded('agy/round.json'));
+  const recordings = [
+    { provider: 'claude', input: JSON.stringify(claude[4].message.content[0].input),
+      output: claude[5].message.content[0].content, call: { kind: 'toolCall', toolCallId: 'read-use' },
+      result: { kind: 'toolResult', toolCallId: 'read-use', vendorResult: JSON.stringify(claude[5].tool_use_result) } },
+    { provider: 'codex', input: JSON.stringify(codex[0].params.item), output: JSON.stringify(codex[5].params.item),
+      call: { kind: 'command', toolCallId: 'sample-1' },
+      result: { kind: 'toolResult', toolCallId: 'sample-1', vendorResult: JSON.stringify(codex[5].params.item) } },
+    { provider: 'agy', input: JSON.stringify(agy.tool.params), output: JSON.stringify(agy.completedTool.params),
+      call: { kind: 'vendorEvent' }, result: { kind: 'vendorEvent' } },
+  ] as const;
+  const db = openCompanyDatabase({ path: ':memory:', company });
+  try {
+    const put = db.prepare('INSERT INTO current_rows VALUES(?,?,1,?,?)');
+    for (const { provider, input, output, call, result } of recordings) {
+      const actor = { ...role, roleId: provider };
+      const round = { role: actor, attemptId: provider, sessionId: provider, roundId: provider, occupancyGeneration: 1 };
+      put.run('occupancy.attempt', provider, JSON.stringify({ binding: { round }, state: 'inRound' }), 1);
+      for (const [kind, body, activity] of [
+        ['action', input, call],
+        ['result', output, result],
+      ] as const) {
+        const sourceId = provider + '/' + kind;
+        put.run('execution.finalEvidence', sourceId, JSON.stringify({ kind, round, holder, sourceId, activity, body }), 2);
+        const view = readRoundActivity(db, { target: actor, params: { sourceId }, protocolMajor: 1,
+          method: 'conversation.readRounds', commandId: 'read' }, owner);
+        const [item] = view.rounds[0]!.items;
+        expect(item).toMatchObject({ sourceId, body, activity });
+        if (provider === 'codex' && kind === 'result') expect(JSON.parse(item!.body).aggregatedOutput).toBeNull();
+      }
+    }
+  } finally { db.close(); }
+});
 
 it('pages stable history while deltas hydrate only the changed rounds, including older attempts', () => {
   const db = openCompanyDatabase({ path: ':memory:', company });
