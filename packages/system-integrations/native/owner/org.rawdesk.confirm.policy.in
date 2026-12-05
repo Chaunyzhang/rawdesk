@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>RawDesk</vendor>
+  <action id="org.rawdesk.confirm.u@UID@">
+    <description>Confirm one RawDesk owner operation</description>
+    <message>RawDesk 请求本人确认&#10;$(rawdesk.operation)</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.owner">unix-user:@UID@</annotate>
+  </action>
+</policyconfig>
