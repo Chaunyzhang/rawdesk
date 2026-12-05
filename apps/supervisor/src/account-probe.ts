@@ -5,7 +5,7 @@ import { isDeepStrictEqual as equal, promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
-import { sameProcess, readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/darwin/process-identity';
+import { sameProcess, readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import type { Host } from './host-session.js';
 import { directoryIdentity, subscriptionDirectory } from './cold-start.js';

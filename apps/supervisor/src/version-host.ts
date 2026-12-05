@@ -1,3 +1,4 @@
+import { localIpcPath } from '@rawdesk/device-transport/local';
 import { realpath, stat } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -6,7 +7,7 @@ import { isDeepStrictEqual as equal, promisify } from 'node:util';
 import type { CompanyAddress, EngineEndpointRegistration, InstanceAddress } from '@rawdesk/contracts/base';
 import type { HostSession, RoundOpenedV2, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { BuildRef } from '@rawdesk/contracts/update';
-import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/darwin/process-identity';
+import { bootId, readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import type { Host, HostPeer, OpenRound } from './host-session.js';
 import { inventoryKey, publishRecord, readLaunch, readRecord } from './inventory.js';
@@ -129,7 +130,7 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
     const host = hosts.get(id);
     const identity = async () => {
       if (!host || !host.verified || host.closing || !equal(host.tree, original.session.tree)) throw Error('Original host unavailable');
-      return challengeTree(join(sockets, id, 'control.sock'), { kind: 'tree.challenge', tree: host.tree, challenge: randomUUID(),
+      return challengeTree(localIpcPath(join(sockets, id), 'control.sock'), { kind: 'tree.challenge', tree: host.tree, challenge: randomUUID(),
         header: { ...host.header, requestId: randomUUID() } });
     };
     const inspect: Ports['inspect'] = async session => {
@@ -148,7 +149,7 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
     };
     const service = sessionVersions(root, directory, pool, {
       verify, version: pinProgram, inspect,
-      bootId: async () => (await run('/usr/sbin/sysctl', ['-n','kern.bootsessionuuid'])).stdout.trim(),
+      bootId: () => bootId(directory),
       async probe(ctx, version, runtime) {
         const driver = await declaration(ctx.versionRoot, runtime.driverId);
         return { compatible: driver.nativeResumeSetup === true && driver.readOnlyMcpAddress === true && equal(driver.build, version.build), sourceRef: JSON.stringify([version.build, version.executable.digest]),

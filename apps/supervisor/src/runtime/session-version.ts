@@ -7,7 +7,7 @@ import { isDeepStrictEqual as equal, promisify } from 'node:util';
 import type { CapabilityEvidence, FormPending, HandoffStatus, HostSession, LiveResource, LiveRound, RuntimeIdentity, StreamPosition, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { ProcessIdentity, TreeRef } from '@rawdesk/contracts/tree';
 import type { BuildRef } from '@rawdesk/contracts/update';
-import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/darwin/process-identity';
+import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
 import type { HostPool } from '../host-pool.js';
 import { inventoryKey, publishRecord, readLaunch, readRecord, withInventoryLock } from '../inventory.js';
 import { releaseRegisteredTree } from '../release-tree.js';

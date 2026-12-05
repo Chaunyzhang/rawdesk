@@ -1,15 +1,16 @@
-import { readProcessSnapshot } from '@rawdesk/process-platform/darwin/process-identity';
+import { localIpcPath } from '@rawdesk/device-transport/local';
+import { readProcessSnapshot } from '@rawdesk/process-platform/process-identity';
 import { readFile } from 'node:fs/promises';
 import { openAttachedPipe } from './reattach.js';
 import { installedDriver } from './installed-runtime.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { createConnection, createServer, type Socket } from 'node:net';
-import { dirname, join } from 'node:path';
+import { dirname } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
-import { macOSLayout, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
-import { socketPeerPid } from '@rawdesk/process-platform/darwin/process-identity';
+import { type EngineEndpointRegistration } from '@rawdesk/contracts/base';
+import { socketPeerPid } from '@rawdesk/process-platform/process-identity';
 import type { DriverHandshakeACK, FrameHeader, ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import type { VendorInvocation } from '@rawdesk/contracts/approval';
 import { modelUsageDifferences } from '@rawdesk/contracts/round';
@@ -114,7 +115,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     await call('retire');
     await (initial.recovery ? session.finished : vendorEOF.promise);
     await pipe?.detach();
-    const peer = createConnection(join(initial.sockets, 'seal.sock'));
+    const peer = createConnection(localIpcPath(initial.sockets, 'seal.sock'));
     try {
       let reply = '';
       peer.end(JSON.stringify({ tree: initial.open.tree, header: { ...initial.challenge.header, ...(initial.recovery && { connectionGeneration: initial.recovery.generation }), requestId: randomUUID() },
@@ -410,7 +411,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   const listener = createServer(socket => {
     socket.on('error', () => socket.destroy());
     async function accept() {
-      const service = createConnection(join(dirname(initial.sockets), macOSLayout.supervisorSocket));
+      const service = createConnection(localIpcPath(dirname(initial.sockets), 's.sock'));
       try {
         await once(service, 'connect');
         const [caller, registered] = await Promise.all([socketPeerPid(process.cwd(), socket), socketPeerPid(process.cwd(), service)]);
@@ -426,7 +427,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     void accept().catch(() => socket.destroy());
   });
   try {
-    listener.listen(join(initial.sockets, 'sdk.sock'));
+    listener.listen(localIpcPath(initial.sockets, 'sdk.sock'));
     await once(listener, 'listening');
     listener.unref();
     handlePacket = receive;

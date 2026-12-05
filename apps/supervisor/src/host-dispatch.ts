@@ -13,7 +13,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
-import { localFailure } from '@rawdesk/device-transport/local';
+import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
 import { installManagedTools } from '@rawdesk/system-integrations/git/managed-tools';
 import type { OpenRound, WorkerSeat, Host, hostSessions } from './host-session.js';
 import type { hostTrees } from './host-trees.js';
@@ -185,7 +185,7 @@ export function hostDispatch(deps: {
       workspace = await resolveWorkspace(instanceRoot, local, open.workspace);
       if (!previous) mkdirSync(dir, { mode: 0o700 });
       wrapperPath = previous?.environment.PATH ?? await installManagedTools(join(instanceRoot, 'trees', launchId, 'bin'),
-        [process.execPath, join(versionRoot, 'bin/cli.js'), '--managed-tool', join(dir, 'git.sock')], process.env.PATH);
+        [process.execPath, join(versionRoot, 'bin/cli.js'), '--managed-tool', localIpcPath(dir, 'git.sock')], process.env.PATH);
       if (cancelled()) throw localFailure('HOST_OFFLINE');
       vendor = previous?.vendor ?? await allocate(config as VendorConfig, versionRoot, open, challenge,
         () => (reserving && !resolvingSeats.has(seat)) || cancelled());

@@ -1,3 +1,4 @@
+import { localIpcPath, localSocket } from '@rawdesk/device-transport/local';
 import { randomUUID } from 'node:crypto';
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import type { ProcessMemory } from '@rawdesk/contracts/intervention';
 import type { FrameHeader, TreeChallenge, TreeControlReceipt, TreeIdentityReport, TreeInterrupt, TreeStop } from '@rawdesk/contracts/tree';
 import { getValidator } from '@rawdesk/contracts/tree/validate';
-import { readProcessSamples } from '@rawdesk/process-platform/darwin/process-identity';
+import { readProcessSamples } from '@rawdesk/process-platform/process-identity';
 import type { InventoryEntry } from './inventory.js';
 
 const identityValid = getValidator('#/definitions/TreeIdentityReport');
@@ -21,7 +22,7 @@ export function replyHeader(request: FrameHeader): FrameHeader {
 type Exchange = (request: TreeChallenge | TreeInterrupt | TreeStop) => Promise<unknown>;
 
 async function withControlConnection<T>(controlSocket: string, run: (exchange: Exchange) => Promise<T>) {
-  const socket = createConnection(controlSocket);
+  const socket = createConnection(localSocket(controlSocket));
   const lines = createInterface({ input: socket });
   const replies = lines[Symbol.asyncIterator]();
   try {
@@ -157,7 +158,7 @@ export interface PressureBoundary {
 }
 
 export async function readPressureSample(directory: string, request: TreeChallenge) {
-  const socket = createConnection(join(directory, 'seal.sock'));
+  const socket = createConnection(localIpcPath(directory, 'seal.sock'));
   try {
     socket.end(JSON.stringify({ tree: request.tree, header: request.header, seal: false }) + '\n');
     let data = '';
@@ -165,7 +166,7 @@ export async function readPressureSample(directory: string, request: TreeChallen
     const boundary: PressureBoundary = JSON.parse(data);
     if (!isDeepStrictEqual(boundary.tree, request.tree) || !boundary.pipeWait || !Number.isSafeInteger(boundary.quotaBytes))
       throw new Error('Pressure snapshot unavailable for this tree generation');
-    const identity = await challengeTree(join(directory, 'control.sock'), request);
+    const identity = await challengeTree(localIpcPath(directory, 'control.sock'), request);
     return { identity, boundary };
   } finally {
     socket.destroy();

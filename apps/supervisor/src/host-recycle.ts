@@ -4,7 +4,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
-import { readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/darwin/process-identity';
+import { readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import { challengeTree, replyHeader } from './control.js';
 import { attachDriver } from './host-reconnect.js';
 import type { Host, HostMessage, OriginalDispatch } from './host-session.js';

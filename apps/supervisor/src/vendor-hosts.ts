@@ -1,11 +1,11 @@
 import { driverDeclaration } from './driver-declaration.js';
 import { SharedTreePeer } from './shared-tree-peer.js';
-import { execFile, fork, type ChildProcess } from 'node:child_process';
+import { fork, type ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
+import { bootId } from '@rawdesk/process-platform/process-identity';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InstanceAddress, TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
 import type { ColdMilestone } from './cold-start.js';
@@ -75,10 +75,9 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
   const holders = new Map<string, Promise<{ pool: HostPool; capacity: ReturnType<typeof holderCapacity> }>>();
   const children = new Map<string, ReturnType<typeof sharedProcess>>();
   async function holder(versionRoot: string) {
-    const boot = await promisify(execFile)('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']);
+    const boot = await bootId(versionRoot);
     const capacity = holderCapacity(instanceRoot, versionRoot);
-    const bootId = boot.stdout.trim();
-    return { capacity, pool: new HostPool({ instanceRoot, versionRoot, execution: local, bootId }, capacity) };
+    return { capacity, pool: new HostPool({ instanceRoot, versionRoot, execution: local, bootId: boot }, capacity) };
   }
   function capacityFor(versionRoot: string) {
     let existing = holders.get(versionRoot);

@@ -1,11 +1,10 @@
 import { once } from 'node:events';
 import { createConnection } from 'node:net';
-import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import type { ProcessIdentity } from '@rawdesk/contracts/tree';
-import { localFailure } from '@rawdesk/device-transport/local';
-import { readProcessSnapshot, sameProcess, socketPeerPid } from '@rawdesk/process-platform/darwin/process-identity';
+import { siblingEndpoint, localFailure } from '@rawdesk/device-transport/local';
+import { readProcessSnapshot, sameProcess, socketPeerPid } from '@rawdesk/process-platform/process-identity';
 import type { InventoryEntry } from './inventory.js';
 
 function kill(pid: number) {
@@ -33,7 +32,7 @@ export async function releaseRegisteredTree(versionRoot: string, entry: Inventor
   let group = members(agent);
   let released = false;
   if (running(proxy)) {
-    const peer = createConnection(join(dirname(entry.controlSocket), 'release.sock'));
+    const peer = createConnection(siblingEndpoint(entry.controlSocket, 'release.sock'));
     try {
       await once(peer, 'connect');
       if (await socketPeerPid(versionRoot, peer) !== proxy.pid) throw localFailure('INSTANCE_MISMATCH');

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename } from 'node:fs/promises';
+import { mkdir, open, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
+import { replaceFile } from '@rawdesk/process-platform/files';
 import { isDeepStrictEqual } from 'node:util';
 import type { FormPending, HostSession, LiveRound, RoleAddress, RoundOpened, RoundOpenedV2, RoundPermit, TreeRef, UsageReading } from '@rawdesk/contracts/driver';
 import type { HarnessReport, SendEvidence } from '@rawdesk/contracts/harness';
@@ -113,9 +114,7 @@ export class CheckpointFile {
     const fd = await open(temp, 'w', 0o600);
     try { await fd.writeFile(JSON.stringify(next)); await fd.sync(); }
     finally { await fd.close(); }
-    await rename(temp, this.file);
-    const dir = await open(dirname(this.file), 'r');
-    try { await dir.sync(); } finally { await dir.close(); }
+    await replaceFile(temp, this.file);
     this.state = next;
     return result;
   }

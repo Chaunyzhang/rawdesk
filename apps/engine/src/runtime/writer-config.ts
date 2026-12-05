@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
-import { macOSLayout, type CompanyAddress } from '@rawdesk/contracts/base';
+import { platformLayout, type CompanyAddress } from '@rawdesk/contracts/base';
 import type { BuildRef, ProxyWatermark, SignedBuild, VersionSelection, WriterIdentity } from '@rawdesk/contracts/update';
 import type { CompanyPreset } from '@rawdesk/organization/preset';
 import type { ConfigurationVersion } from '@rawdesk/sqlite-store/backup/verify';
@@ -34,7 +34,7 @@ export function sources(options: Pick<Start, 'endpoint'>, cut: Cut) {
 }
 
 export function companyFile(options: Pick<Start, 'endpoint'>, companyId: string) {
-  return macOSLayout.companyDatabase(options.endpoint.instanceRoot, companyId);
+  return platformLayout().companyDatabase(options.endpoint.instanceRoot, companyId);
 }
 
 // Keep the managed bytes with the version that was actually used. In an older

@@ -7,7 +7,7 @@ import { freemem } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import type { ProcessIdentity, TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
-import { readProcessSnapshot, sameProcess, verifyTreeIdentity } from '@rawdesk/process-platform/darwin/process-identity';
+import { readProcessSamples, readProcessSnapshot, sameProcess, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import type { HostRequest, Resources } from './host-pool.js';
 import type { Host } from './host-session.js';
 import { challengeTree } from './control.js';
@@ -15,7 +15,7 @@ import { localFailure } from '@rawdesk/device-transport/local';
 import { inventoryKey, processIsLive, publishRecord, readLaunch, readRecord, recordedIdentity } from './inventory.js';
 
 const exec = promisify(execFile);
-type Sample = ProcessIdentity & { rssBytes: number | null; threads: number | null; fileDescriptors: number | null };
+type Sample = ProcessIdentity & { rssBytes: number | null; threads?: number | null; fileDescriptors?: number | null };
 
 export function holderCapacity(instanceRoot: string, versionRoot: string) {
   const directory = join(instanceRoot, 'host-measurements');
@@ -27,14 +27,17 @@ export function holderCapacity(instanceRoot: string, versionRoot: string) {
   }
   const sampleFile = (driver: string, version: string) => join(directory, inventoryKey([driver, version]) + '.json');
   async function usage(tree: TreeIdentityReport): Promise<Resources | undefined> {
-    const { stdout } = await exec(helper, ['--usage'], { maxBuffer: Infinity });
-    const rows: Sample[] = JSON.parse(stdout);
+    const rows: Sample[] = process.platform === 'darwin'
+      ? JSON.parse((await exec(helper, ['--usage'], { maxBuffer: Infinity })).stdout)
+      : [...(await readProcessSamples(versionRoot)).values()];
     const members = new Set<number>();
     for (const identity of [tree.proxy, tree.agent]) {
       if (!identity || !rows.some(row => sameProcess(row, identity))) throw Error('Vendor tree changed during resource sampling');
       members.add(identity.pid);
     }
-    const groups = [tree.proxy.processGroupId, tree.agent!.processGroupId];
+    // Windows uses 1 when a process has no identifiable tree Job.
+    const groups = [tree.proxy.processGroupId, tree.agent!.processGroupId]
+      .filter(id => process.platform !== 'win32' || id > 1);
     let before;
     do {
       before = members.size;
@@ -42,7 +45,7 @@ export function holderCapacity(instanceRoot: string, versionRoot: string) {
     } while (before !== members.size);
     const total = { bytes: 0, threads: 0, processes: 0, fileDescriptors: 0 };
     for (const row of rows.filter(row => members.has(row.pid))) {
-      if (row.rssBytes === null || row.threads === null || row.fileDescriptors === null)
+      if (row.rssBytes === null || row.threads == null || row.fileDescriptors == null)
         return;
       total.bytes += row.rssBytes;
       total.threads += row.threads;

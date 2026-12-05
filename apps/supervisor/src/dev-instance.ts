@@ -1,19 +1,23 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { macOSLayout, type InstanceAddress } from '@rawdesk/contracts/base';
+import { platformLayout, type InstanceAddress } from '@rawdesk/contracts/base';
 import type { ProcessIdentity } from '@rawdesk/contracts/tree';
-import { connectLocal, engineAt, listenLocal, localFailure, readLocalIdentity, socketDirectory } from '@rawdesk/device-transport/local';
-import { readProcessSnapshot } from '@rawdesk/process-platform/darwin/process-identity';
+import { connectLocal, engineAt, listenLocal, localFailure, localInstanceRoot, localIpcPath,
+  readLocalIdentity, socketDirectory, socketPath } from '@rawdesk/device-transport/local';
+import { replaceFile } from '@rawdesk/process-platform/files';
+import { bootId, readProcessSnapshot } from '@rawdesk/process-platform/process-identity';
 import { resolveGitTools, wrapperMarker } from '@rawdesk/system-integrations/git/resolve';
 import { createWorktreeHolder } from '@rawdesk/system-integrations/git/worktree';
 import { readInventory, type InventoryEntry } from './inventory.js';
 import { installationRoot, launchAgent, registerInstanceRoot } from './launchd.js';
+import { selectedDirectory } from './runtime/launcher.js';
 import type { RuntimeSupervisor } from './runtime/rollback.js';
 import { liveDatabase } from './runtime/select.js';
 import { installLocalIdentity } from './start.js';
@@ -101,7 +105,7 @@ function requireInstancePath<T>(read: () => T): T {
 
 function endpoint(home: string, instanceId: string) {
   if (!isAbsolute(home) || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(instanceId)) throw localFailure('INSTANCE_MISMATCH');
-  const instanceRoot = macOSLayout.instanceRoot(home, instanceId);
+  const instanceRoot = localInstanceRoot(home, instanceId);
   // Callers verify the persisted identity before using this address.
   if (!requireInstancePath(() => statSync(instanceRoot).isDirectory() &&
       (basename(realpathSync.native(instanceRoot)) === instanceId || lstatSync(instanceRoot).isSymbolicLink()))) {
@@ -118,7 +122,14 @@ function sameInstance(a: InstanceAddress, b: InstanceAddress) {
 export function allocateDevInstance(home = homedir(), customRoot?: string) {
   if (!isAbsolute(home)) throw localFailure('INVALID_ARGUMENT');
   const instanceId = 'dev-' + randomUUID();
-  const root = installationRoot(instanceId, home, customRoot ?? macOSLayout.instanceRoot(home, instanceId));
+  const instanceRoot = localInstanceRoot(home, instanceId);
+  if (process.platform !== 'darwin') {
+    if (customRoot) throw new Error('A custom development root requires the macOS installer');
+    mkdirSync(dirname(instanceRoot), { recursive: true });
+    mkdirSync(instanceRoot, { mode: 0o700 });
+    return installLocalIdentity({ instanceId, instanceRoot });
+  }
+  const root = installationRoot(instanceId, home, customRoot ?? instanceRoot);
   mkdirSync(dirname(root), { recursive: true, mode: 0o700 });
   if (customRoot && existsSync(root)) {
     if (!statSync(root).isDirectory() || readdirSync(root).length) throw new Error('Choose an empty development instance directory');
@@ -141,6 +152,12 @@ function childEnvironment(inherited: NodeJS.ProcessEnv, home: string, instanceId
       const value = inherited[name];
       if (value !== undefined) env[name] = value;
     }
+  }
+  const platformPaths = process.platform === 'win32'
+    ? ['SystemRoot', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'ComSpec', 'PATHEXT']
+    : process.platform === 'linux' ? ['XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'] : [];
+  for (const name of platformPaths) {
+    if (inherited[name] !== undefined) env[name] = inherited[name];
   }
   env.PATH = (inherited.PATH ?? '').split(delimiter)
     .filter(directory => isAbsolute(directory) &&
@@ -170,9 +187,18 @@ export function openDevInstance(instanceId: string, home = homedir()) {
   }
 
   const root = realpathSync.native(instanceRoot);
-  const agent = launchAgent(instanceId, home, root);
+  const layout = platformLayout();
+  const agent = layout.serviceManager === 'launchd' ? launchAgent(instanceId, home, root) : undefined;
   const keyLabel = 'com.rawdesk.keyagent.' + createHash('sha256').update(instanceId).digest('hex');
-  const keyService = { service: agent.domain + '/' + keyLabel, plist: join(root, keyLabel + '.plist') };
+  const keyService = agent && { service: agent.domain + '/' + keyLabel, plist: join(root, keyLabel + '.plist') };
+  function scheduledTask() {
+    const system = join(process.env.SystemRoot!, 'System32');
+    const user = execFileSync(join(system, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'],
+      { encoding: 'utf8', windowsHide: true });
+    const sid = /,"(S-\d+(?:-\d+)+)"\s*$/i.exec(user)?.[1];
+    if (!sid) throw localFailure('ACCESS_DENIED');
+    return { program: join(system, 'schtasks.exe'), task: 'RawDesk-' + sid + '-' + instanceId };
+  }
   function serviceState(service: string) {
     const result = spawnSync('/bin/launchctl', ['print', service], { encoding: 'utf8', timeout: 5000 });
     if (result.error) throw result.error;
@@ -181,23 +207,35 @@ export function openDevInstance(instanceId: string, home = homedir()) {
     return result.stdout;
   }
   function startServices() {
+    if (layout.serviceManager === 'systemdUser') {
+      execFileSync('/usr/bin/systemctl', ['--user', 'start', 'rawdesk-' + instanceId + '.service'], { stdio: 'inherit' });
+      return;
+    }
+    if (!agent || !keyService) {
+      const task = scheduledTask();
+      execFileSync(task.program, ['/Run', '/TN', task.task], { stdio: 'inherit', windowsHide: true });
+      return;
+    }
     for (const job of [keyService, agent]) {
       if (serviceState(job.service) === undefined) execFileSync('/bin/launchctl', ['bootstrap', agent.domain, job.plist], { stdio: 'inherit' });
     }
   }
-  const version = join(root, 'current');
+  const current = join(root, layout.instanceFiles.current);
+  const versionRoot = async () => process.platform === 'win32' ? join(root, await selectedDirectory(root)) : current;
   const hostDirectory = join(root, 'dev-driver-hosts');
   const serviceDirectory = join(root, 'dev-service-processes');
   const stopService = 'dev-stop';
-  let bootId: string | undefined;
-  const bootSession = () => bootId ??= execFileSync('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { encoding: 'utf8' }).trim();
+  let boot: string | undefined;
+  const bootSession = async (directory?: string) => boot ??= agent
+    ? execFileSync('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'], { encoding: 'utf8' }).trim()
+    : await bootId(directory ?? await versionRoot());
 
   // Keep the identity across concurrent stops and retries. Once bootout has
   // removed a job, launchctl can no longer identify its still-exiting group.
-  function rememberService(service: 'supervisor' | 'keyagent', p: ProcessIdentity) {
+  async function rememberService(service: 'supervisor' | 'keyagent', p: ProcessIdentity) {
     mkdirSync(serviceDirectory, { recursive: true, mode: 0o700 });
     const mark = [service, p.pid, p.processGroupId, p.startedAtUnixMicros].join('.');
-    writeFileSync(join(serviceDirectory, mark), bootSession(), { mode: 0o600 });
+    writeFileSync(join(serviceDirectory, mark), await bootSession(), { mode: 0o600 });
   }
 
   // Key agents and earlier guardians only publish their PID through launchd.
@@ -211,12 +249,12 @@ export function openDevInstance(instanceId: string, home = homedir()) {
         if (/^\s*state = running$/m.test(state)) throw new Error('Missing running PID for ' + service);
         return;
       }
-      const p = (await readProcessSnapshot(version)).get(Number(pid));
+      const p = (await readProcessSnapshot(await versionRoot())).get(Number(pid));
       const next = serviceState(service);
       if (next === undefined) return;
       if (jobPid(next) === pid) {
         if (!p) throw new Error('Missing kernel identity for ' + service + ' pid=' + pid);
-        rememberService(name, p);
+        await rememberService(name, p);
         return;
       }
       if (performance.now() >= deadline) throw new Error('Changing PID while stopping ' + service);
@@ -227,8 +265,8 @@ export function openDevInstance(instanceId: string, home = homedir()) {
   async function waitForServicesToExit() {
     const deadline = performance.now() + 10000;
     let bootStartMicros: number | undefined;
-    function matchesBoot(recordedBoot: string, start: number) {
-      if (recordedBoot) return recordedBoot === bootSession();
+    async function matchesBoot(recordedBoot: string, start: number) {
+      if (recordedBoot) return recordedBoot === await bootSession();
       // Empty markers from earlier versions carry only the kernel start timestamp.
       if (bootStartMicros === undefined) {
         const time = execFileSync('/usr/sbin/sysctl', ['-n', 'kern.boottime'], { encoding: 'utf8' });
@@ -257,11 +295,11 @@ export function openDevInstance(instanceId: string, home = homedir()) {
           return undefined; // A concurrent stop already cleared it.
         });
         if (recordedBoot === undefined) continue;
-        if (!matchesBoot(recordedBoot, start)) {
+        if (!await matchesBoot(recordedBoot, start)) {
           await rm(file, { force: true });
           continue;
         }
-        snapshot ??= await readProcessSnapshot(version);
+        snapshot ??= await readProcessSnapshot(await versionRoot());
         const live = snapshot.get(pid);
         // launchd gives each job its own group. Engines can outlive their guardian.
         // A directly started guardian can share its caller's group.
@@ -290,20 +328,33 @@ export function openDevInstance(instanceId: string, home = homedir()) {
     } catch (error) {
       if ((error as { error?: { code: string } }).error?.code !== 'HOST_OFFLINE') errors.push(error);
     }
-    for (const [job, name] of [[agent, 'supervisor'], [keyService, 'keyagent']] as const) {
+    if (agent && keyService) {
+      for (const [job, name] of [[agent, 'supervisor'], [keyService, 'keyagent']] as const) {
+        try {
+          const state = serviceState(job.service);
+          if (state === undefined) continue;
+          try { await rememberRunningJob(name, job.service, state); } catch (error) { errors.push(error); }
+          try { execFileSync('/bin/launchctl', ['bootout', job.service], { timeout: 15000 }); }
+          catch (error) { if (serviceState(job.service) !== undefined) throw error; }
+        } catch (error) { errors.push(error); }
+      }
+      try { await waitForServicesToExit(); } catch (error) { errors.push(error); }
+      try { await reconcileTrees(errors); } catch (error) { errors.push(error); }
+      for (const job of [agent, keyService]) {
+        try { if (serviceState(job.service) !== undefined) throw new Error('Service still registered: ' + job.service); }
+        catch (error) { errors.push(error); }
+      }
+    } else {
+      // The native guardian completes the same stop request before its service is stopped.
       try {
-        const state = serviceState(job.service);
-        if (state === undefined) continue;
-        try { await rememberRunningJob(name, job.service, state); } catch (error) { errors.push(error); }
-        try { execFileSync('/bin/launchctl', ['bootout', job.service], { timeout: 15000 }); }
-        catch (error) { if (serviceState(job.service) !== undefined) throw error; }
+        if (layout.serviceManager === 'systemdUser') {
+          execFileSync('/usr/bin/systemctl', ['--user', 'stop', 'rawdesk-' + instanceId + '.service'], { timeout: 15000 });
+        } else {
+          const task = scheduledTask();
+          execFileSync(task.program, ['/End', '/TN', task.task], { timeout: 15000, windowsHide: true });
+        }
       } catch (error) { errors.push(error); }
-    }
-    try { await waitForServicesToExit(); } catch (error) { errors.push(error); }
-    try { await reconcileTrees(errors); } catch (error) { errors.push(error); }
-    for (const job of [agent, keyService]) {
-      try { if (serviceState(job.service) !== undefined) throw new Error('Service still registered: ' + job.service); }
-      catch (error) { errors.push(error); }
+      try { await reconcileTrees(errors); } catch (error) { errors.push(error); }
     }
     reportErrors(errors);
   }
@@ -317,17 +368,18 @@ export function openDevInstance(instanceId: string, home = homedir()) {
       return [];
     })).filter(name => name.endsWith('.json'));
     if (entries.some(e => e.proxy || e.agent) || files.length) {
-      const boot = bootSession(), snapshot = await readProcessSnapshot(version);
+      const version = await versionRoot();
+      const [boot, snapshot] = await Promise.all([bootSession(version), readProcessSnapshot(version)]);
       const targets: StopTarget[] = [];
       for (const entry of entries) {
         if (entry.bootId !== boot) continue;
-        if (entry.controlSocket !== join(socketDirectory(own), entry.tree.launchId, 'control.sock')) {
+        if (entry.controlSocket !== localIpcPath(join(socketDirectory(own), entry.tree.launchId), 'control.sock')) {
           errors.push(new Error('INSTANCE_MISMATCH: control socket for ' + entry.tree.launchId)); continue;
         }
         const proxy = entry.proxy;
         const vendor = entry.agent ?? (proxy && sameProcess(proxy, snapshot.get(proxy.pid)) ?
           [...snapshot.values()].find(p => p.parentPid === proxy.pid && p.pid === p.processGroupId) : undefined);
-        if (vendor) targets.push({ process: vendor, group: true });
+        if (vendor) targets.push({ process: vendor, group: process.platform !== 'win32' });
         if (proxy) targets.push({ process: proxy });
       }
       for (const name of files) {
@@ -361,39 +413,46 @@ export function openDevInstance(instanceId: string, home = homedir()) {
       env.PATH = [wrappers, env.PATH].filter(Boolean).join(delimiter);
       env.RAWDESK_SESSION_DIR = sessions;
     }
-    return { file: join(selected.instanceRoot, macOSLayout.instanceFiles.launcher),
+    return { file: join(selected.instanceRoot, layout.instanceFiles.launcher),
       args: ['--instance=' + selected.instanceId, program, ...args], env };
   }
 
   return {
     instance, instanceRoot, target, launch,
     connect: async (explicit?: string) => connectLocal(target(explicit)),
-    service: agent.label, startServices, stopServices,
-    reapTree(entry: InventoryEntry, guardianVersion = version) {
-      if (!sameInstance(entry.execution, instance) || entry.bootId !== bootSession() ||
-          entry.controlSocket !== join(socketDirectory(own), entry.tree.launchId, 'control.sock')) throw localFailure('INSTANCE_MISMATCH');
-      return reapProcesses(guardianVersion, [...(entry.agent ? [{ process: entry.agent, group: true }] : []),
+    get service() { return agent?.label ?? (layout.serviceManager === 'systemdUser' ? 'rawdesk-' + instanceId + '.service' : scheduledTask().task); },
+    startServices, stopServices,
+    async reapTree(entry: InventoryEntry, guardianVersion?: string) {
+      if (!sameInstance(entry.execution, instance) || entry.bootId !== await bootSession(guardianVersion) ||
+          entry.controlSocket !== localIpcPath(join(socketDirectory(own), entry.tree.launchId), 'control.sock')) throw localFailure('INSTANCE_MISMATCH');
+      return reapProcesses(guardianVersion ?? await versionRoot(),
+        [...(entry.agent ? [{ process: entry.agent, group: process.platform !== 'win32' }] : []),
         ...(entry.proxy ? [{ process: entry.proxy }] : [])]);
     },
-    async recordHost(pid: number, guardianVersion = version) {
-      const currentBoot = bootSession();
-      const host = (await readProcessSnapshot(guardianVersion)).get(pid);
-      if (!host || host.parentPid !== process.pid || host.processGroupId !== pid) throw localFailure('INSTANCE_MISMATCH');
+    async recordHost(pid: number, guardianVersion?: string) {
+      const version = guardianVersion ?? await versionRoot();
+      const currentBoot = await bootSession(version);
+      const host = (await readProcessSnapshot(version)).get(pid);
+      if (!host || host.parentPid !== process.pid ||
+          (process.platform !== 'win32' && host.processGroupId !== pid)) throw localFailure('INSTANCE_MISMATCH');
       mkdirSync(hostDirectory, { recursive: true, mode: 0o700 });
       const file = join(hostDirectory, pid + '-' + host.startedAtUnixMicros + '.json');
       const temp = file + '.' + randomUUID();
       try {
         await writeFile(temp, JSON.stringify({ instance, bootId: currentBoot, host }), { flag: 'wx', mode: 0o600, flush: true });
-        await rename(temp, file);
+        if (process.platform === 'win32') await replaceFile(temp, file, version);
+        else await rename(temp, file);
       } finally { await rm(temp, { force: true }); }
       return () => rm(file, { force: true });
     },
-    async serveStop(stop: () => Promise<void>, shutdown: () => void, guardianVersion = version) {
-      const guardian = (await readProcessSnapshot(guardianVersion)).get(process.pid);
-      if (!guardian) throw new Error('Missing kernel identity for development guardian ' + process.pid);
-      rememberService('supervisor', guardian);
-      if (process.env.RAWDESK_SUPERVISOR_LOCK_FD !== undefined) {
-        rmSync(join(socketDirectory(own), macOSLayout.engineSocket(stopService)), { force: true });
+    async serveStop(stop: () => Promise<void>, shutdown: () => void, guardianVersion?: string) {
+      if (agent) {
+        const guardian = (await readProcessSnapshot(guardianVersion ?? await versionRoot())).get(process.pid);
+        if (!guardian) throw new Error('Missing kernel identity for development guardian ' + process.pid);
+        await rememberService('supervisor', guardian);
+      }
+      if (process.platform !== 'win32' && process.env.RAWDESK_SUPERVISOR_LOCK_FD !== undefined) {
+        rmSync(socketPath(own, stopService), { force: true });
       }
       return listenLocal(own, stopService, async function* ({ kind, request }) {
         if (kind !== 'command' || request.method !== 'dev.stop') throw localFailure('INVALID_ARGUMENT');
@@ -403,10 +462,11 @@ export function openDevInstance(instanceId: string, home = homedir()) {
         // listenLocal writes this receipt before resuming the generator. A directly
         // launched guardian must also close its engines after acknowledging stop.
         try { yield { status: 'applied', errors }; }
-        finally { if (serviceState(agent.service) === undefined) shutdown(); }
+        finally { if (!agent || serviceState(agent.service) === undefined) shutdown(); }
       });
     },
     firstInstall(repository: string, commit: string, source?: string) {
+      if (!agent) throw new Error('Install the signed native build before starting a development instance');
       const script = 'packages/system-integrations/native/macos/key-agent/install.sh';
       const checkout = resolve(import.meta.dirname, '../../../..');
       const installer = join(existsSync(join(checkout, script)) ? checkout : resolve(source ?? process.cwd()), script);
@@ -419,10 +479,11 @@ export function openDevInstance(instanceId: string, home = homedir()) {
       const temp = path + '.' + randomUUID();
       try {
         await writeFile(temp, JSON.stringify({ instanceId, companyId, reference }), { flag: 'wx', mode: 0o600, flush: true });
-        await rename(temp, path);
+        if (process.platform === 'win32') await replaceFile(temp, path, await versionRoot());
+        else await rename(temp, path);
       } finally { await rm(temp, { force: true }); }
     },
-    current: join(instanceRoot, macOSLayout.instanceFiles.current),
+    current: join(instanceRoot, layout.instanceFiles.current),
     userData: join(instanceRoot, 'desktop'),
     logs: join(instanceRoot, 'logs'),
     backups: join(instanceRoot, 'baselines'),
@@ -438,8 +499,11 @@ export function openDevInstance(instanceId: string, home = homedir()) {
       const file = join(sessionDirectory(sessionId), 'endpoint.json');
       const temp = file + '.' + randomUUID();
       try {
-        await writeFile(temp, JSON.stringify({ ...instance, host: '127.0.0.1', port }), { flag: 'wx', mode: 0o600 });
-        await rename(temp, file);
+        const windows = process.platform === 'win32';
+        await writeFile(temp, JSON.stringify({ ...instance, host: '127.0.0.1', port }),
+          { flag: 'wx', mode: 0o600, ...(windows && { flush: true }) });
+        if (windows) await replaceFile(temp, file, await versionRoot());
+        else await rename(temp, file);
       } finally { await rm(temp, { force: true }); }
     },
     database: (companyId: string) => liveDatabase(instanceRoot, { ...instance, companyId }),
@@ -493,7 +557,7 @@ export function requestedDevCandidate(root: string, instanceId: string) {
 }
 
 function installedInstanceId(file: string, home: string) {
-  const instances = join(home, macOSLayout.instancesFromHome);
+  const instances = dirname(localInstanceRoot(home, 'prod'));
   if (!existsSync(instances)) return;
   const versions = resolve(dirname(file), '../../../../..');
   const record = join(dirname(versions), 'updater-installation.json');
@@ -541,7 +605,12 @@ if (import.meta.main) {
         throw new Error('Expected allocate [ABS_ROOT] or ID first-install|start|stop|select-candidate|supervisor|desktop|cli');
       }
       const command = await dev.launch(program, args, explicit);
-      process.execve!(command.file, [command.file, ...command.args], command.env);
+      if (process.platform !== 'win32') process.execve!(command.file, [command.file, ...command.args], command.env);
+      else {
+        const child = spawn(command.file, command.args, { env: command.env, stdio: 'inherit' });
+        const [code] = await once(child, 'exit');
+        process.exitCode = code ?? 1;
+      }
     }
   }
 }

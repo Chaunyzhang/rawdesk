@@ -5,9 +5,9 @@ import { promisify, isDeepStrictEqual as equal } from 'node:util';
 import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import type { SourceDefinition } from '@rawdesk/contracts/collaboration';
 import { readLocalSource } from '@rawdesk/system-integrations/sources/local-command';
-import { localFailure } from '@rawdesk/device-transport/local';
+import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
 import type { HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
-import { readProcessSnapshot, sameProcess, verifyTreeIdentity } from '@rawdesk/process-platform/darwin/process-identity';
+import { readProcessSnapshot, sameProcess, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import type { Host } from './host-session.js';
 import { publishRecord, readLaunch, readRecord, recordedIdentity } from './inventory.js';
@@ -94,7 +94,7 @@ export function wakeHost(instanceRoot: string, local: InstanceAddress, sockets: 
     if (proxyLive || agentLive) {
       if (!reusable) return { disposition: 'retained', forgetTree: true };
       if (checkpoint.resumableSession !== target.vendorSessionId) return { disposition: 'retained' };
-      const identity = await challengeTree(join(sockets, tree.launchId, 'control.sock'), { kind: 'tree.challenge', tree,
+      const identity = await challengeTree(localIpcPath(join(sockets, tree.launchId), 'control.sock'), { kind: 'tree.challenge', tree,
         challenge: randomUUID(), header: { ...host.header, requestId: randomUUID() } }).catch(() => undefined);
       if (!identity || !equal(identity.activeRound, round) || !identity.agent || !sameProcess(identity.agent, entry.agent) ||
           !sameProcess(identity.proxy, entry.proxy)) return { disposition: 'retained', forgetTree: true };

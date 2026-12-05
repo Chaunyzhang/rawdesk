@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
-import { macOSLayout, operations } from '@rawdesk/contracts/base';
-import { connectLocal, localFailure } from '@rawdesk/device-transport/local';
+import { operations } from '@rawdesk/contracts/base';
+import { localInstanceRoot, connectLocal, localFailure } from '@rawdesk/device-transport/local';
 
 export async function runMailCli(argv = process.argv.slice(2), home = homedir()) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
@@ -13,7 +13,7 @@ export async function runMailCli(argv = process.argv.slice(2), home = homedir())
   const method = (['runtime.status', 'organization.read', 'conversation.read'] as const)
     .find(key => operations[key].cli.join(' ') === positionals.join(' '));
   if (!method || (method === 'conversation.read' && !values.role)) throw localFailure('INVALID_ARGUMENT');
-  const client = await connectLocal({ instanceId: values.instance, instanceRoot: macOSLayout.instanceRoot(home, values.instance) });
+  const client = await connectLocal({ instanceId: values.instance, instanceRoot: localInstanceRoot(home, values.instance) });
   const header = () => ({ protocolMajor: 1, commandId: randomUUID() });
   let result;
   if (method === 'conversation.read') {
