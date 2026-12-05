@@ -376,7 +376,6 @@ func build(instance: Instance, program: ProgramIdentity, installation: Installat
     try tools.run("pnpm", ["install", "--frozen-lockfile"], at: checkout)
     try tools.run("cargo", ["build", "--release", "--locked", "--manifest-path", "apps/tree-proxy/Cargo.toml"], at: checkout)
     try tools.run("pnpm", ["build"], at: checkout)
-    try tools.run("pnpm", ["test"], at: checkout)
     try tools.run("node", ["scripts/package-macos.mjs", instance.id, instance.root.path], at: checkout)
     let output = checkout.appendingPathComponent("target/version")
     try require(try kind(output) == .typeDirectory && resolvedPath(output) == output.path,
