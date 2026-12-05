@@ -8,6 +8,8 @@ usage() {
 }
 [[ $# -ge 5 && $# -le 7 ]] || usage
 mode=$1 instance=$2 root=$3 repository=$4 commit=$5 backend=${6:-system}
+script=$0
+[[ $script == /* ]] || script="$PWD/$script"
 case "$mode" in first-install|install|resume|maintain|reinstall) ;; *) usage ;; esac
 [[ $repository =~ ^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+$ && $repository != *.git &&
    $repository != */. && $repository != */.. && $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || usage
@@ -20,8 +22,10 @@ trap 'rm -rf -- "$scratch"' EXIT
 export TMPDIR="$scratch"
 src="$scratch/source"
 source_repo="https://github.com/$repository.git"
+local_source=
 if [[ $# == 7 ]]; then
     source_repo=$(cd "$7" && pwd -P)
+    local_source=$source_repo
     origin=$(/usr/bin/git -C "$source_repo" remote get-url origin)
     case "$origin" in https://github.com/*) slug=${origin#https://github.com/} ;;
         git@github.com:*) slug=${origin#git@github.com:} ;;
@@ -65,11 +69,24 @@ helper="$root/bin/rawdesk-dev-keychain"
 password="$root/test-keychain.password"
 chain="$root/Library/Keychains/test.keychain-db"
 present() { [[ -e "$1" || -L "$1" ]]; }
+pending_first_install() {
+    # A full first install prepares versions/ before installing the keys. Older
+    # bootstraps created it before building. The key-only install does neither.
+    [[ -d "$root/versions" ]] && ! present "$root/current"
+}
+print_resume_command() {
+    echo 'After fixing the error, resume this instance with this command' >&2
+    printf '  %q %q %q %q %q %q %q' "$script" resume "$instance" "$root" "$repository" "$commit" "$backend" >&2
+    if [[ -n $local_source ]]; then printf ' %q' "$local_source" >&2; fi
+    printf '\n' >&2
+}
 check_fresh_files() {
     local part
     for part in bin/RawDeskKeyAgent updater-installation.json key-agent.cdhash build-public-key.x963 owner-control.json bootstrap/bin/RawDeskUpdater; do
         if present "$root/$part"; then
-            echo "Existing installation ($part). Select resume, maintain or reinstall explicitly." >&2; return 1
+            echo "Existing installation ($part). Select resume, maintain or reinstall explicitly." >&2
+            if pending_first_install; then print_resume_command; fi
+            return 1
         fi
     done
 }
@@ -126,8 +143,35 @@ fi
 if [[ $preflight_done == false && ( $mode == install || $mode == first-install ) ]]; then
     "$installer" preflight "$scratch/layout.json"
 fi
+finish_first_install() {
+    local build_path=$PATH status
+    if [[ -n $local_source ]]; then
+        # The bootstrap fetches its registered slug. Resolve that URL to the same
+        # explicitly selected local repository for this first build only.
+        mkdir "$scratch/local-tools"
+        printf '#!/bin/bash\nexec %q -c %q "$@"\n' /usr/bin/git \
+            "url.$local_source.insteadOf=https://github.com/$repository.git" > "$scratch/local-tools/git"
+        chmod 0700 "$scratch/local-tools/git"
+        build_path="$scratch/local-tools:$PATH"
+    fi
+    PATH="$build_path" "$root/bootstrap/bin/RawDeskUpdater" first-install "$instance" "$repository" "$commit" || {
+        status=$?
+        if pending_first_install; then print_resume_command; fi
+        return "$status"
+    }
+    local node="$root/current/runtime/bin/node" launchd="$root/current/apps/supervisor/target/src/launchd.js"
+    local launch_template=apps/supervisor/resources/macos/LaunchAgent.plist
+    "$node" "$launchd" install "$instance" "$root" "$src/$launch_template" || {
+        status=$?
+        printf 'The first version is selected. After fixing the launchd error, save %s from %s at %s as LaunchAgent.plist and run\n' \
+            "$launch_template" "$source_repo" "$commit" >&2
+        printf '  %q %q install %q %q ./LaunchAgent.plist\n' "$node" "$launchd" "$instance" "$root" >&2
+        return "$status"
+    }
+}
 if [[ $mode == resume ]]; then
     "$installer" resume "$scratch/layout.json" "$template"
+    if pending_first_install; then finish_first_install; fi
     exit
 fi
 cp "$scratch/RawDeskInstance.swift" "$native/updater/Sources/RawDeskUpdater/RawDeskInstance.swift"
@@ -142,21 +186,13 @@ fi
 if [[ $mode == maintain ]]; then
     "$installer" maintain "$scratch/instance.json" "$agent" "$template"
 elif [[ $mode == first-install ]]; then
-    "$installer" install "$scratch/instance.json" "$agent" "$bootstrap" "$template"
-    if [[ $instance != prod ]]; then exec 9<&-; fi
-    build_path=$PATH
-    if [[ $# == 7 ]]; then
-        # The bootstrap fetches its registered slug. Resolve that URL to the same
-        # explicitly selected local repository for this first build only.
-        mkdir "$scratch/local-tools"
-        printf '#!/bin/bash\nexec %q -c %q "$@"\n' /usr/bin/git \
-            "url.$source_repo.insteadOf=https://github.com/$repository.git" > "$scratch/local-tools/git"
-        chmod 0700 "$scratch/local-tools/git"
-        build_path="$scratch/local-tools:$PATH"
-    fi
-    PATH="$build_path" "$root/bootstrap/bin/RawDeskUpdater" first-install "$instance" "$repository" "$commit"
-    "$root/current/runtime/bin/node" "$root/current/apps/supervisor/target/src/launchd.js" \
-        install "$instance" "$root" "$src/apps/supervisor/resources/macos/LaunchAgent.plist"
+    mkdir -p "$root/versions"
+    "$installer" install "$scratch/instance.json" "$agent" "$bootstrap" "$template" || {
+        status=$?
+        if pending_first_install && present "$root/updater-installation.json"; then print_resume_command; fi
+        exit "$status"
+    }
+    finish_first_install
 else
     "$installer" "$mode" "$scratch/instance.json" "$agent" "$bootstrap" "$template"
 fi

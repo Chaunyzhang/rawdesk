@@ -8,7 +8,9 @@ import plistlib
 import re
 import secrets
 import select
+import shlex
 import shutil
+import signal
 import subprocess
 import time
 
@@ -869,6 +871,107 @@ def source_installation(k, base):
     assert fresh['certificate'] != initial['certificate'] and signature(f.fixed, AGENT) == fresh['hash']
     signature(f.bootstrap, UPDATER)
     print('PASS install.sh installed and resumed the selected first commit, maintained with the second commit and explicitly reinstalled it', flush=True)
+
+
+def first_install_retry(k):
+    source = HERE.parents[3]
+    repo = k.work / 'retry source'
+    run('/usr/bin/git', 'clone', '--quiet', '--shared', source, repo)
+
+    def git(*args, **kwargs):
+        return run('/usr/bin/git', '-C', repo, *args, **kwargs).stdout.decode().strip()
+
+    changes = run('/usr/bin/git', '-C', source, 'diff', 'HEAD', '--',
+                  PACKAGE.relative_to(source), PACKAGE.parent.joinpath('updater').relative_to(source)).stdout
+    if changes:
+        git('apply', '--index', '-', data=changes)
+        git('-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', '-c', 'user.name=Task-36 proof',
+            '-c', 'user.email=task-36@localhost', 'commit', '--quiet', '-m', 'Disposable first-install retry proof')
+    slug = 'rawdesk/proof'
+    git('remote', 'set-url', 'origin', f'https://github.com/{slug}.git')
+    commit, tree = git('rev-parse', 'HEAD'), git('rev-parse', 'HEAD^{tree}')
+    f = k.instance('retry', source=(slug, commit, tree))
+    home = k.work / 'home'
+    home.mkdir()
+    tools = k.work / 'retry-tools'
+    tools.mkdir()
+    checkout = k.work / 'failed-checkout'
+    pnpm = shutil.which('pnpm')
+    assert pnpm, 'Supply pnpm in PATH'
+    (tools / 'pnpm').write_text(f'''#!/bin/bash
+if [[ $1 == build && ! -f {shlex.quote(str(checkout))} ]]; then
+    pwd -P > {shlex.quote(str(checkout))}
+    echo 'Injected first-install pnpm build failure' >&2
+    exit 73
+fi
+exec {shlex.quote(pnpm)} "$@"
+''')
+    # The local-source option must work without GitHub credentials or a remote fetch.
+    for tool in ('git', 'gh'):
+        (tools / tool).write_text('#!/bin/bash\necho "Unexpected remote build tool: $0" >&2\nexit 74\n')
+    for tool in tools.iterdir():
+        tool.chmod(0o700)
+    env = {**os.environ, 'HOME': str(home), 'PATH': f'{tools}:{k.node.parent}:{os.environ["PATH"]}'}
+    args = [f.id, f.root, slug, commit, 'simulated', repo]
+
+    def invoke(mode, timeout):
+        cmd = [PACKAGE / 'install.sh', mode, *args]
+        with subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, start_new_session=True) as process:
+            try:
+                out, err = process.communicate(timeout=timeout)
+                return process.returncode, out.decode(errors='replace'), err.decode(errors='replace')
+            finally:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+    current = f.root / 'current'
+    supervisor = f'gui/{os.getuid()}/com.rawdesk.supervisor.{f.id}'
+    f.launch_attempted = True
+    try:
+        status, out, err = invoke('first-install', timeout=600)
+        assert status and 'Injected first-install pnpm build failure' in err, (status, out, err)
+        for line in err.splitlines():
+            if 'failed (73)' in line or 'Injected first-install' in line or 'install.sh resume' in line:
+                print(line, flush=True)
+        assert f.chain.is_file() and f.fixed.is_file() and f.bootstrap.is_file()
+        assert not current.exists() and not current.is_symlink()
+        key_files = [f.fixed, *(f.root / name for name in PUBLIC_COPIES)]
+        original = [path.read_bytes() for path in key_files]
+        failed_work = Path(checkout.read_text().strip()).parent
+        scratch = failed_work.parent if failed_work.name.startswith('work.') else failed_work
+        assert not scratch.exists(), 'Failed build left a checkout'
+        assert not f.stage.exists(), 'Failed build left a staged version'
+        f.stage.mkdir()
+        (f.stage / 'interrupted').write_text('stale staged build')
+        f.stage.chmod(0o500)
+
+        retry_hint = next((line for line in err.splitlines() if 'install.sh resume' in line), '')
+        status, out, err = invoke('resume', timeout=600)
+        assert status == 0, (status, out, err)
+        print(out.strip(), flush=True)
+        assert current.is_symlink() and current.is_dir(), 'resume did not publish current'
+        assert shlex.split(retry_hint) == [str(PACKAGE / 'install.sh'), 'resume', *map(str, args)], retry_hint
+        assert not f.bootstrap.exists() and not f.stage.exists() and not scratch.exists()
+        manifest = json.loads((current / 'build-manifest.json').read_bytes())['manifest']
+        assert (manifest['sourceRepository'], manifest['sourceCommit'], manifest['sourceTree']) == (slug, commit, tree)
+        assert [path.read_bytes() for path in key_files] == original
+        assert (f.root / 'bin/rawdesk-launcher').is_file()
+        run('/bin/launchctl', 'print', supervisor)
+
+        selected = current.readlink()
+        status, out, err = invoke('resume', timeout=180)
+        assert status == 0, (status, out, err)
+        assert current.readlink() == selected and not f.bootstrap.exists()
+        run('/bin/launchctl', 'print', supervisor)
+        print('PASS same instance published the original signed source, reused its keys and registered launchd', flush=True)
+        print('PASS failed checkout and stale staging removed; resume with current only restores key files', flush=True)
+    finally:
+        if run('/bin/launchctl', 'print', supervisor, ok=False).returncode == 0:
+            run('/bin/launchctl', 'bootout', supervisor)
+        assert run('/bin/launchctl', 'print', supervisor, ok=False).returncode != 0
 
 
 def system_fixture(k):

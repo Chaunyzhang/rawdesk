@@ -169,21 +169,33 @@ func checkedBaseline(_ input: Object, directory: URL, live: Object, ticket: Obje
 }
 
 struct Toolchain {
+    static let systemTemp = URL(fileURLWithPath: "/tmp", isDirectory: true)
     let env: [String: String]
     let scratch: URL
     var checkout: URL { scratch.appendingPathComponent("source", isDirectory: true) }
 
-    init(path: String, home: String, instanceID: String) throws {
+    init(path: String, home: String, instanceID: String, firstInstallScratch: URL?) throws {
         let directories = path.components(separatedBy: ":")
         try require(directories.allSatisfy { $0.hasPrefix("/") }, "Build tools require absolute PATH entries")
-        let systemTemp = URL(fileURLWithPath: "/tmp", isDirectory: true)
-        let tag = digest(Data(instanceID.utf8)).prefix(12)
-        var template = Array("\(try resolvedPath(systemTemp))/rd-b-\(tag).XXXXXX".utf8CString)
+        let physicalTemp = try resolvedPath(Self.systemTemp)
+        let templatePath: String
+        if let firstInstallScratch {
+            guard mkdir(firstInstallScratch.path, 0o700) == 0 else {
+                throw Failure("Create first-install scratch: " + String(cString: strerror(errno)))
+            }
+            // A child of an interrupted build may still have its old paths.
+            // Give each retry a distinct checkout and TMPDIR within this directory.
+            templatePath = "\(firstInstallScratch.path)/work.XXXXXX"
+        } else {
+            let tag = digest(Data(instanceID.utf8)).prefix(12)
+            templatePath = "\(physicalTemp)/rd-b-\(tag).XXXXXX"
+        }
+        var template = Array(templatePath.utf8CString)
         guard mkdtemp(&template) != nil else { throw Failure("Create build scratch: " + String(cString: strerror(errno))) }
         scratch = URL(fileURLWithPath: String(cString: template), isDirectory: true)
         // Verify package output through its physical path and give tools the usual macOS /tmp alias.
-        let temp = systemTemp.appendingPathComponent(scratch.lastPathComponent)
-        env = ["PATH": path, "HOME": home, "TMPDIR": temp.path, "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0",
+        let temp = Self.systemTemp.path + scratch.path.dropFirst(physicalTemp.count)
+        env = ["PATH": path, "HOME": home, "TMPDIR": temp, "LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0",
                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GH_PROMPT_DISABLED": "1"]
     }
 
@@ -239,6 +251,7 @@ struct Instance {
     let home: String
     let root: URL
     var versions: URL { root.appendingPathComponent("versions", isDirectory: true) }
+    var staged: URL { versions.appendingPathComponent(".RawDeskUpdater-staging", isDirectory: true) }
     var bootstrap: URL { root.appendingPathComponent("bootstrap/bin/RawDeskUpdater") }
     var current: URL { root.appendingPathComponent("current") }
 
@@ -326,13 +339,14 @@ func discardBuildDirectory(_ directory: URL) throws {
 }
 
 func build(instance: Instance, program: ProgramIdentity, installation: Installation, ticket: Object?, baseline: Object?,
-           snapshot: URL?) throws -> Object {
+           snapshot: URL?, firstInstallScratch: URL? = nil) throws -> Object {
     let repository = installation.repository
-    let tools = try Toolchain(path: ProcessInfo.processInfo.environment["PATH"] ?? "", home: instance.home, instanceID: instance.id)
-    defer { try? discardBuildDirectory(tools.scratch) }
+    let tools = try Toolchain(path: ProcessInfo.processInfo.environment["PATH"] ?? "", home: instance.home,
+                              instanceID: instance.id, firstInstallScratch: firstInstallScratch)
+    defer { try? discardBuildDirectory(firstInstallScratch ?? tools.scratch) }
     let checkout = tools.checkout
     try createDirectory(checkout)
-    let staged = instance.versions.appendingPathComponent(".RawDeskUpdater-staging", isDirectory: true)
+    let staged = instance.staged
     try discardBuildDirectory(staged)
     defer { try? discardBuildDirectory(staged) }
     var update: Object?
@@ -418,15 +432,33 @@ func build(instance: Instance, program: ProgramIdentity, installation: Installat
     return envelope
 }
 
+// Keep the path ASCII and stable for each instance so a killed build can be
+// cleaned up under the existing updater lock, even after it published a version.
+func resetFirstInstallScratch(_ instance: Instance) throws -> URL {
+    let tag = digest(Data(instance.root.path.utf8)).prefix(24)
+    let temp = URL(fileURLWithPath: try resolvedPath(Toolchain.systemTemp), isDirectory: true)
+    let scratch = temp.appendingPathComponent("rd-b-first-\(getuid())-\(tag)", isDirectory: true)
+    var info = stat()
+    if lstat(scratch.path, &info) == 0 {
+        try require((info.st_mode & S_IFMT) == S_IFDIR && info.st_uid == getuid() && (info.st_mode & 0o777) == 0o700,
+                    "Invalid first-install scratch directory")
+        try discardBuildDirectory(scratch)
+    } else if errno != ENOENT {
+        throw Failure("Inspect first-install scratch: " + String(cString: strerror(errno)))
+    }
+    return scratch
+}
+
 // First selection is create-only. If interrupted between publishing, selecting and
 // unlinking the bootstrap, finish those steps from the already signed first version.
 func firstInstall(instance: Instance, program: ProgramIdentity, installation: Installation) throws -> Object {
+    let scratch = try resetFirstInstallScratch(instance)
     let builds = try instance.builds()
     let envelope: Object
     if builds.isEmpty {
         try require((try? kind(instance.current)) == nil, "Instance already has a current version")
         envelope = try build(instance: instance, program: program, installation: installation,
-                             ticket: nil, baseline: nil, snapshot: nil)
+                             ticket: nil, baseline: nil, snapshot: nil, firstInstallScratch: scratch)
     } else {
         try require(builds.count == 1, "Instance already has installed versions")
         envelope = try parse(Data(contentsOf: builds[0].appendingPathComponent(manifestFile)))
@@ -436,6 +468,7 @@ func firstInstall(instance: Instance, program: ProgramIdentity, installation: In
                     string(first, "sourceCommit") == installation.commit && string(first, "sourceTree") == installation.tree &&
                     string(object(first["build"]), "buildId") == installation.commit &&
                     runtimeBuildId(object(first["build"])) == builds[0].lastPathComponent, "Conflicting first version")
+        try discardBuildDirectory(instance.staged)
     }
     let selected = try "versions/" + runtimeBuildId(object(object(envelope["manifest"])["build"]))
     if symlink(selected, instance.current.path) != 0 {

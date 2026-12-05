@@ -18,6 +18,7 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--local-only', action='store_true', help='check instance setup, image loading and maintenance with transient keys')
     mode.add_argument('--system-presence', action='store_true', help='start with five interactive steps in a separate non-prod instance')
+    mode.add_argument('--first-install-retry', action='store_true', help='fail one bootstrap build, then finish the same installation')
     p.add_argument('--install-base', metavar='COMMIT', help='also run install.sh from this clean commit through maintenance at the current revision')
     args = p.parse_args()
     print('Automatic proof uses simulated owner confirmation. Interactive system-presence proof:',
@@ -27,6 +28,10 @@ def main():
         with tempfile.TemporaryDirectory(prefix='rawdesk-proof36-', dir=args.work_dir) as temporary:
             kit = Kit(Path(temporary).resolve(), args.node)
             try:
+                if args.first_install_retry:
+                    from integration import first_install_retry
+                    first_install_retry(kit)
+                    return
                 if args.system_presence:
                     from integration import system_presence
                     system_presence(kit)
