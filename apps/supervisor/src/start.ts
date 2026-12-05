@@ -52,7 +52,7 @@ export function localStartSlots(requested: number, actualNofile: number): number
 // The launcher runs current/bin/supervisor.js with the selected version as cwd.
 export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: string,
   runtimeReady: Promise<Pick<RuntimeSupervisor, 'handle' | 'status' | 'restartDesktop'>>, key: string,
-  waitForTransfer?: (companyId?: string) => Promise<unknown> | undefined, pairingOptions?: PairOptions) {
+  waitForTransfer?: (companyId?: string) => Promise<unknown> | undefined, pairingOptions?: PairOptions | ((config: ReturnType<typeof instanceConfiguration>) => PairOptions)) {
   const instance = installLocalIdentity(endpoint);
   const children = new Map<string, ChildProcess>();
   const companyLaunches = new Map<string, string>();
@@ -86,8 +86,9 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   const validate = getValidator();
   const config = instanceConfiguration(endpoint, instance);
   const preview = portPreviewHost(instance, listenerReader());
+  const basePairing = typeof pairingOptions === 'function' ? pairingOptions(config) : pairingOptions;
   const pairing = await startPairing(endpoint, config, {
-    ...pairingOptions, remote: combinePreviewOperations(pairingOptions?.remote, preview.remote),
+    ...basePairing, remote: combinePreviewOperations(basePairing?.remote, preview.remote),
   }, preview);
   const listener = await listenLocal(endpoint, 'supervisor', async function* ({ kind, companyId, mailWriter, request }, source, signal) {
     if (kind === 'discover') {

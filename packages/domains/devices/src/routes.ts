@@ -31,7 +31,7 @@ export function deviceRoutes(now = Date.now) {
   return {
     observations() { return [...known.values()].map(item => structuredClone(item)); },
     observed(peer: PeerIdentity, generation: number, trustVersion: number, state: DeviceObservation['state'],
-      metrics: Pick<DeviceObservation, 'availableMemoryBytes' | 'activeSessions' | 'reason'> = {}) {
+      metrics: Pick<DeviceObservation, 'availableMemoryBytes' | 'activeSessions' | 'reason' | 'reservedBytes' | 'queuedLaunchIds' | 'logins'> = {}) {
       const id = peerId(peer.address), prior = known.get(id);
       if (prior && (prior.trustVersion > trustVersion || (prior.trustVersion === trustVersion && (prior.connectionGeneration ?? 0) > generation))) return;
       if (prior?.trustVersion === trustVersion && prior.connectionGeneration === generation && prior.state === 'offline' && state === 'online') return;

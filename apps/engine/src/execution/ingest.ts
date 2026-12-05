@@ -67,6 +67,12 @@ function receiptParts(fact: { kind: string }) {
 export class InvalidDriverReport extends Error {}
 export const invalidReportItemId = (attemptId: string) => JSON.stringify(['execution.invalidReport', attemptId]);
 
+export function resolveInvalidReport(tx: WriteTransaction, id: string, body?: string) {
+  const ref = { domain: 'owner-inbox.item', id: invalidReportItemId(id) };
+  const notice = tx.readRow(ref)?.value;
+  if (notice?.status === 'open') put(tx, ref, { ...notice, status: 'resolved', ...(body && { body }) });
+}
+
 function notifyFailure(tx: WriteTransaction, intent: MailIntent, permit: D.RoundPermit<'wire'>, failure: D.TerminalFailure, sourceRef: string) {
   const { binding } = permit;
   const label = '账号 ' + binding.accountRef;
@@ -303,9 +309,7 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
       throw new Error('Unsupported driver report');
   }
   if (report.kind === 'driver.terminal' || report.kind === 'driver.openRejected') {
-    const ref = { domain: 'owner-inbox.item', id: invalidReportItemId(id) };
-    const notice = tx.readRow(ref);
-    if (notice?.value.status === 'open') put(tx, ref, { ...notice.value, status: 'resolved' });
+    resolveInvalidReport(tx, id);
   } else if (report.kind !== 'driver.vendorReply') {
     let state = attempt.state;
     if (state === 'starting' || (state === 'needsReconciliation' && reservation.state === 'reserved')) {

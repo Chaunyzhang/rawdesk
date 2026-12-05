@@ -1,3 +1,4 @@
+import { rootCredentialReader } from './session.js';
 import { localIpcPath } from '@rawdesk/device-transport/local';
 import { readProcessSnapshot, socketPeerPid } from '@rawdesk/process-platform/process-identity';
 import { readFile } from 'node:fs/promises';
@@ -94,8 +95,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   }
 
   const header = (requestId: string) => ({
-    ...open.header, ...(initial.recovery && { connectionGeneration: initial.recovery.generation }), requestId,
-    sender: open.header.receiver, receiver: open.header.sender
+    ...open.header, ...(initial.recovery && { connectionGeneration: initial.recovery.generation }), requestId
   });
   const reports = new EventEmitter();
   let lastAck: string | undefined;
@@ -190,6 +190,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
   const hosts = pool ?? new HostedSessions('claude', claudeDriverVersion, driverLaunchId);
   const vendorInstanceId = checkpoint.snapshot().seat?.vendorInstanceId ?? randomUUID();
   const openings = new WeakMap<ClaudeBootstrap, ClaudeOpeningContext>();
+  const readCredentials = rootCredentialReader(driverLaunchId, call);
   let preparedEnvironment: Record<string, string> | undefined;
   const session = new HostedSession<HarnessOpen>(checkpoint, {
     async rawdeskMcpUrl() {
@@ -212,10 +213,11 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       return opening;
     },
     async resolve() {
-      const environment = preparedEnvironment ?? await call<Record<string, string>>('credentials');
+      const { environment, systemPrompt } = preparedEnvironment ? { environment: preparedEnvironment, systemPrompt: boot.config.systemPrompt } :
+        await readCredentials(boot.open, !!pipe || !!boot.recovery || !!boot.boundary, boot.config.systemPrompt);
       if (initial.boundary) preparedEnvironment = environment;
       return {
-        ...boot.config, ...((initial.resume || initial.recovery?.config?.resumeSession) && { resumeSession: true }),
+        ...boot.config, systemPrompt, ...((initial.resume || initial.recovery?.config?.resumeSession) && { resumeSession: true }),
         cwd: boot.cwd, environment: { ...(process.env.PATH && { PATH: process.env.PATH }), ...environment }, workspaceIdentity: boot.workspaceIdentity,
         tree: open.tree, driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion
       };

@@ -19,6 +19,7 @@ import { codexLaunchArgs } from '@rawdesk/driver-codex/capabilities';
 import { writeSdkInput } from '@rawdesk/driver-claude/sdk';
 import { CheckpointFile } from './checkpoint.js';
 import { EngineLink, type EngineConnection } from './engine-link.js';
+import { rootCredentialReader } from './session.js';
 import { HostedSessions, type SessionAuthority } from './sessions.js';
 import { vendorAdapter, NativeResumeRefused } from './vendor-adapter.js';
 
@@ -75,7 +76,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     },
   });
   let connection = connect(initial.open.header, 'report');
-  const proxyHeader = (id: string) => ({ ...initial.challenge.header, sender: initial.challenge.header.receiver,
+  const proxyHeader = (requestId: string) => ({ ...initial.challenge.header, requestId });
+  const replyHeader = (id: string) => ({ ...initial.challenge.header, sender: initial.challenge.header.receiver,
     receiver: initial.challenge.header.sender, requestId: id });
   const write = (frame: object) => new Promise<void>((resolve, reject) => {
     if (!input || input.destroyed) { reject(Error('Vendor pipe closed')); return; }
@@ -136,8 +138,9 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       void sampling.catch(fail);
     }
   }
+  const readCredentials = rootCredentialReader(hosts.driverLaunchId, call);
   async function start() {
-    const credentials = await call<Record<string, string>>('credentials');
+    const { environment: credentials, systemPrompt } = await readCredentials(boot.open, !!input || !!boot.boundary, config.systemPrompt);
     const args = driver === 'codex' ? await codexLaunchArgs(config.configDir, ['rawdesk']) :
       [...agyArguments, '--app-data-dir', config.configDir];
     const { homedir, username } = userInfo();
@@ -150,7 +153,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     await once(reader, 'connect');
     const lines = createInterface({ input: reader });
     adapter = vendorAdapter(driver as 'codex' | 'agy', {
-      generation: store.snapshot().vendorConnectionGeneration, meterCheckpoint: store.snapshot().codexMeter, ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt: config.systemPrompt,
+      generation: store.snapshot().vendorConnectionGeneration, meterCheckpoint: store.snapshot().codexMeter, ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt,
       ...(!config.officialDefaultModel && { model: config.model }), milestone: step => call('resource', { milestone: step }),
       write(message) {
         const bytes = Buffer.from(JSON.stringify(message) + '\n');
@@ -187,12 +190,12 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     async function read() {
       for await (const line of lines) {
         const frame: TreeOutput = JSON.parse(line);
-        if (!isDeepStrictEqual(frame.header, proxyHeader(frame.header.requestId))) throw Error('Output from another proxy connection');
+        if (!isDeepStrictEqual(frame.header, replyHeader(frame.header.requestId))) throw Error('Output from another proxy connection');
         const sourceRef = JSON.stringify([tree.launchId, 'rawOutput', frame.sequence]);
         await store.record(frame, next => {
           buffered = [];
           try {
-            adapter!.observe(frame, { header: proxyHeader(sourceRef), observedAtMs: Date.now(), sequence: frame.sequence, sourceRef });
+            adapter!.observe(frame, { header: replyHeader(sourceRef), observedAtMs: Date.now(), sequence: frame.sequence, sourceRef });
             const meter = adapter!.meterCheckpoint();
             if (meter) next.codexMeter = meter;
             for (const report of buffered) {
@@ -257,7 +260,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         if (observed.resumable) next.resumableSession = observed.sessionId;
         live.target = target;
         next.protocolRound = live;
-        endpoint.observe(next, { kind: 'driver.roundOpenedV2', header: proxyHeader(frame.header.requestId),
+        endpoint.observe(next, { kind: 'driver.roundOpenedV2', header: replyHeader(frame.header.requestId),
           openRequestId: frame.header.requestId, session: address, target, workspaceIdentity: boot.workspaceIdentity,
           sourceRef: observed.sourceRef, ...(typeof observed.model === 'string' && { actualModel: observed.model }),
           runtime: runtimeIdentity(observed),
