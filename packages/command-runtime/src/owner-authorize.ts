@@ -9,7 +9,8 @@ import type {
   ChallengeRequest, ListGrantsParams, LocalOwnerControl, OwnerAudit, OwnerChallenge, OwnerChangeReceipt, OwnerDecision, SetGrantParams, SignedProof,
 } from '@rawdesk/contracts/owner';
 import { changeCompanyTrust, trustRef, type companyPairings } from '@rawdesk/privacy/device-trust';
-import { grantRef, grantTargetId, listGrants, setGrant, type GrantRowsSnapshot } from '@rawdesk/privacy/grant';
+import { resolveGrantItems } from '@rawdesk/owner-inbox/item';
+import { grantDomains, grantRef, grantTargetId, listGrants, setGrant, type GrantRowsSnapshot } from '@rawdesk/privacy/grant';
 import { execute } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionPort, TransactionReader, WriteTransaction } from './ports.js';
 import type { AuthenticatedOwnerControl, OwnerAuthorizationPort } from './round-ports.js';
@@ -256,7 +257,9 @@ export function executeSetGrant(
 ) {
   const { grant } = command.params;
   const target = { targetId: grantTargetId(grant), row: grantRef(grant) };
-  return executeOwnerChange(writer, command, caller, control, target, (tx, decision) => setGrant(tx, grant, decision), now);
+  return executeOwnerChange(writer, command, caller, control, target, (tx, decision) => ({
+    rows: [...setGrant(tx, grant, decision).rows, ...resolveGrantItems(tx, grant, tx.readRow(target.row)?.value.granted === true)],
+  }), now);
 }
 
 type CompanyTrustCommand = (
@@ -315,5 +318,5 @@ export async function readOwnerGrants(
   if (!sameInstance(caller.source, company) || !sameInstance(command.target, company) || command.target.companyId !== company.companyId)
     throw failed(command.commandId, 'INSTANCE_MISMATCH', 'owner.instance');
   if (command.params.cursor !== undefined) throw failed(command.commandId, 'INVALID_ARGUMENT', 'privacy.listGrants.cursor');
-  return listGrants(await read({ domains: ['privacy.grant'] }), company, command.params.businessId, connectionGeneration);
+  return listGrants(await read({ domains: [...grantDomains] }), company, command.params.businessId, connectionGeneration);
 }
