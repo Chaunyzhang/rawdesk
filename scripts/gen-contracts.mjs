@@ -7,7 +7,7 @@ import ts from 'typescript';
 
 const contracts = fileURLToPath(new URL('../packages/contracts/', import.meta.url));
 const schemaDir = join(contracts, 'schema');
-const { values: { group } } = parseArgs({ options: { group: { type: 'string' } } });
+const { values: { group, check } } = parseArgs({ options: { group: { type: 'string' }, check: { type: 'boolean' } } });
 const available = (await readdir(schemaDir)).filter(name => name.endsWith('.json')).sort();
 if (group !== undefined && !available.includes(group + '.json')) {
   throw new Error('Unknown contract group: ' + group);
@@ -16,6 +16,17 @@ if (group !== undefined && !available.includes(group + '.json')) {
 class LocalSchemaStore extends JSONSchemaStore {
   async fetch(address) {
     return JSON.parse(await readFile(new URL(address), 'utf8'));
+  }
+}
+
+async function emit(file, source) {
+  if (!check) return writeFile(file, source);
+  const existing = await readFile(file, 'utf8').catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (existing !== source) {
+    console.error('Generated contract differs: ' + file);
+    process.exitCode = 1;
   }
 }
 
@@ -273,7 +284,7 @@ for (const filename of group === undefined ? available : [group + '.json']) {
   const output = join(contracts, 'generated', name);
   const header = 'Generated from packages/contracts/schema/' + filename +
     ' by scripts/gen-contracts.mjs. Do not edit.';
-  await mkdir(output, { recursive: true });
+  if (!check) await mkdir(output, { recursive: true });
   let projected;
   for (const [lang, file, rendererOptions] of [
     ['typescript', 'types.ts', { 'just-types': 'true', 'prefer-types': 'true', 'explicit-unions': 'true' }],
@@ -291,8 +302,8 @@ for (const filename of group === undefined ? available : [group + '.json']) {
     const unionTypes = [...unions].map(([type, refs]) => '\n' + renderUnion(type, refs, lang)).join('');
     let source = lines.join('\n').trimEnd() + '\n';
     if (lang === 'typescript') ({ source, projected } = projectTypes(source));
-    await writeFile(join(output, file), source + unionTypes + runtime);
+    await emit(join(output, file), source + unionTypes + runtime);
   }
-  await writeFile(join(output, 'operations.ts'), renderOperations(schema, filename, header, projected));
-  await writeFile(join(output, 'validate.ts'), renderValidation(filename, files, header));
+  await emit(join(output, 'operations.ts'), renderOperations(schema, filename, header, projected));
+  await emit(join(output, 'validate.ts'), renderValidation(filename, files, header));
 }

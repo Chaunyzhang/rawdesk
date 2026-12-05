@@ -1,9 +1,10 @@
 import { fork } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
 import { expect, test } from 'vitest';
 
@@ -18,14 +19,14 @@ test('creates a company in a cold writer and reads it from a cold reader', async
     mkdirSync(endpoint.instanceRoot);
     writeFileSync(join(endpoint.instanceRoot, 'local-identity.json'), JSON.stringify({ instance, key: 'fixture-key' }));
     socketDir = socketDirectory(endpoint);
-    engine = fork(resolve('apps/engine/target/src/main.js'), ['--instance=' + instance.instanceId], {
+    engine = fork(new URL('../../../target/src/main.js', import.meta.url), ['--instance=' + instance.instanceId], {
       cwd: endpoint.instanceRoot,
       env: { PATH: process.env.PATH, HOME: directory },
       execArgv: [],
       stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     });
     const registration = once(engine, 'message', { signal: AbortSignal.timeout(10_000) });
-    engine.send({ instance, endpoint, launch, presets: resolve('presets'), previous: [],
+    engine.send({ instance, endpoint, launch, presets: fileURLToPath(new URL('../../../../../presets', import.meta.url)), previous: [],
       buildId: instance.instanceId, build: { buildId: 'fixture', artifactDigest: '1'.repeat(64) } });
     expect((await registration)[0]).toMatchObject({ ...instance, engineLaunchId: launch });
 

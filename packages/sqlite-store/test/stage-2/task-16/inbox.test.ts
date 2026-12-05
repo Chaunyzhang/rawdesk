@@ -50,7 +50,7 @@ async function withInbox(run: (fixture: ReturnType<typeof setup>) => void | Prom
   let db: ReturnType<typeof openCompanyDatabase> | undefined;
   try {
     const path = directory ? join(directory, 'company.sqlite') : ':memory:';
-    db = openCompanyDatabase({ path, company });
+    db = openCompanyDatabase({ path, company, testSkipFullfsync: true });
     await run(setup(db, path));
   } finally {
     db?.close();

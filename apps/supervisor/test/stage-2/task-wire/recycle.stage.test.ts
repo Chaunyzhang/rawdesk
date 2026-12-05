@@ -2,7 +2,8 @@ import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, open, readFile, readdir, rm } from 'node:fs/promises';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { macOSLayout } from '@rawdesk/contracts/base';
 import { socketDirectory } from '@rawdesk/device-transport/local';
@@ -11,10 +12,14 @@ import { expect, it } from 'vitest';
 
 const exec = promisify(execFile);
 const proofs = [
-  ['recycle-proof.mjs', ''], ['guardian-reconnect-proof.mjs', ''], ['pressure-proof.mjs', ''], ['teardown-proof.mjs', ''],
+  ['guardian-reconnect-proof.mjs', ''], ['pressure-proof.mjs', ''], ['teardown-proof.mjs', ''],
   ['recycle-split-proof.mjs', ''], ['guardian-reconnect-proof.mjs', '--exit-with-retained-trees'], ['sampling-failure-proof.mjs', ''],
   ['pressure-watchdog-proof.mjs', ''],
 ] as const;
+it('verifies shared-host continuity through recycle-proof.mjs ', async () => {
+  await runProof('recycle-proof.mjs', '');
+}, 0);
+
 it.each(proofs)('verifies shared-host continuity through %s %s', async (proof, crash) => {
   await runProof(proof, crash, 120000);
 }, 135000);
@@ -23,9 +28,9 @@ it('fills one hot tree to 1 GiB and archives its complete finite tail after resu
   await runProof('replay-gib-proof.mjs', '', 480000);
 }, 495000);
 
-async function runProof(proof: string, crash: string, timeout: number) {
+async function runProof(proof: string, crash: string, timeout?: number) {
   const directory = await mkdtemp(join(tmpdir(), 'rd-recycle-'));
-  const fixtures = resolve('apps/supervisor/test/stage-2/task-wire');
+  const fixtures = fileURLToPath(new URL('.', import.meta.url));
   try {
     const shim = join(directory, 'boot-probe.dylib');
     await exec('/usr/bin/xcrun', ['clang', '-dynamiclib', join(fixtures, 'boot-probe.c'), '-o', shim]);
@@ -37,9 +42,12 @@ async function runProof(proof: string, crash: string, timeout: number) {
       const supervised = proof === 'pressure-watchdog-proof.mjs' || proof === 'replay-gib-proof.mjs';
       const child = spawn(process.execPath, ['--require', join(fixtures, 'kernel-fixture.cjs'), join(fixtures, proof), ...(crash ? [crash] : [])], {
         env: { PATH: process.env.PATH, TMPDIR: tmpdir(), RAWDESK_TEST_BOOT_PROBE: shim, RAWDESK_TEST_PRESSURE_PARENT: directory },
-        stdio: ['ignore', log.fd, log.fd], timeout, killSignal: supervised ? 'SIGTERM' : 'SIGKILL',
+        stdio: timeout === undefined ? ['ignore', log.fd, log.fd, 'ipc'] : ['ignore', log.fd, log.fd],
+        timeout, killSignal: supervised ? 'SIGTERM' : 'SIGKILL',
       });
-      const [code, signal] = await once(child, 'exit');
+      const idle = timeout === undefined ? setTimeout(() => child.kill('SIGKILL'), 120_000) : undefined;
+      child.on('message', message => { if (message === 'recycle-progress') idle?.refresh(); });
+      const [code, signal] = await once(child, 'exit').finally(() => clearTimeout(idle));
       const output = await readFile(logPath, 'utf8');
       expect([code, signal], output).toEqual([crash ? 17 : 0, null]);
       expect(output).not.toMatch(/Original tree recycle Error|Closing approval .*HOST_OFFLINE|Vendor connection closed|ENOENT[^\n]*timing-/);

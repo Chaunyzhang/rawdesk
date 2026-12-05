@@ -1,4 +1,5 @@
 import { failureNotice } from '../../src/execution/failure-notice.js';
+import { fileURLToPath } from 'node:url';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,7 +44,7 @@ afterEach(async () => { for (const close of cleanup.splice(0)) await close(); })
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'task18-'));
   const options = { company, path: join(dir, 'company.sqlite') };
-  const db = openCompanyDatabase(options);
+  const db = openCompanyDatabase({ ...options, testSkipFullfsync: true });
   const writer = companyTransactions(db, company);
   const reader = startCompanyReader(options);
   cleanup.push(async () => { await reader.close(); db.close(); rmSync(dir, { recursive: true }); });
@@ -60,7 +61,7 @@ function fixture() {
     });
     return result!;
   }
-  const send = interventionMailHandler(mailHandlers(join(process.cwd(), 'presets'), company)('conversation.send'));
+  const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), company)('conversation.send'));
   function mail(id: string, caller = owner, causeId?: string) {
     const request: CommandEnvelope<'conversation.send'> = { protocolMajor: 1, method: 'conversation.send', target: company,
       commandId: 'send/' + id, params: { conversationId: caller.principal + '/worker', messageId: id,
@@ -128,7 +129,7 @@ it('only shows pending legacy letters that wake the recipient at their original 
   const chat = { conversationId: 'owner/worker' };
   const other = { ...company, roleId: 'other' };
   f.write(tx => put(tx, { domain: 'organization.role', id: other.roleId }, { address: other }));
-  const send = mailHandlers(join(process.cwd(), 'presets'), company)('conversation.send');
+  const send = mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), company)('conversation.send');
   function legacy(messageId: string, recipients = [role], mentions?: typeof recipients) {
     const request: CommandEnvelope<'conversation.send'> = { method: 'conversation.send', target: company,
       protocolMajor: 1, commandId: messageId, params: { ...chat, messageId, workspace, body: messageId, recipients,
@@ -337,7 +338,7 @@ it('resolves a waiting interrupt from the matched notSent open rejection', async
 
 it('writes an update failure as system mail without adding the runtime as a member', () => {
   const { write, read } = fixture();
-  const mail = mailHandlers(join(process.cwd(), 'presets'), company);
+  const mail = mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), company);
   const before = read('conversations.membership', 'owner/worker');
   write(tx => failureNotice(tx, mail, owner, 'update-1', role, 'failure-1', '更新失败，已退回。'));
   expect(read('conversations.message', 'failure-1')).toMatchObject({

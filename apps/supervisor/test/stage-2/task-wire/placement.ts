@@ -240,7 +240,7 @@ export async function proveVendorRecovery(f: Fixture, driver: string, release: (
   const status = () => f.query('occupancy.recoveryStatus', target, {});
   const set = (key: string, contents: string) => writeFileSync(join(dir, key), contents);
   const agy = driver === 'agy';
-  if (agy) set('usage.json', readFileSync('fixtures/provider-streams/agy/quota.json', 'utf8'));
+  if (agy) set('usage.json', readFileSync(new URL('../../../../../fixtures/provider-streams/agy/quota.json', import.meta.url), 'utf8'));
   await bind(target, f.accountRef);
   await mail(target, 'initial'); await done(target, 'initial');
   await until(async () => {

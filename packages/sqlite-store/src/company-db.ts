@@ -9,6 +9,8 @@ export interface CompanyDatabase {
   path: string;
   company: CompanyAddress;
   readerPort?: MessagePort;
+  // Logic tests still use SQLite transactions and synchronous=FULL.
+  testSkipFullfsync?: true;
 }
 
 export type PageSize = 4096 | 16384;
@@ -21,14 +23,14 @@ export function verifyCompany(db: DatabaseSync, company: CompanyAddress): void {
       row.company_id !== company.companyId) throw new Error('Company database address mismatch');
 }
 
-export function openCompanyDatabase({ path, company }: CompanyDatabase, pageSize = companyPageSize): DatabaseSync {
+export function openCompanyDatabase({ path, company, testSkipFullfsync }: CompanyDatabase, pageSize = companyPageSize): DatabaseSync {
   const db = new DatabaseSync(path);
   try {
     db.exec('PRAGMA busy_timeout=500');
     const currentVersion = Number(db.prepare('PRAGMA user_version').get()!.user_version);
     if (currentVersion === 0) db.exec(`PRAGMA page_size=${pageSize}; PRAGMA auto_vacuum=INCREMENTAL`);
     else verifyCompany(db, company);
-    db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;' +
+    db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA fullfsync=${testSkipFullfsync ? 'OFF' : 'ON'};` +
       'PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0');
     const directory = join(dirname(findPackageJSON('./', import.meta.url)!), 'migrations');
     const pending = readdirSync(directory).flatMap(file => {

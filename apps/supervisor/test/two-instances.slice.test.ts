@@ -1,9 +1,10 @@
 import { execFile, execFileSync, fork, spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
@@ -19,6 +20,8 @@ import { selectDirectory } from '../src/runtime/launcher.js';
 import { saveEntry, type InventoryEntry } from '../src/inventory.js';
 import { RuntimeSupervisor } from '../src/runtime/rollback.js';
 import { installLocalIdentity } from '../src/start.js';
+
+const checkout = fileURLToPath(new URL('../../../', import.meta.url));
 
 const cleanup: string[] = [];
 afterEach(async () => {
@@ -87,7 +90,7 @@ it.skipIf(process.platform !== 'darwin')('runs the first-install compiler outsid
     '/usr/bin/stat -f "%Lp" "$TMPDIR" > "$HOME/mode"',
     '/usr/bin/xcrun swiftc -print-target-info > "$HOME/target-info.json"', 'echo 23', '',
   ].join('\n'), { mode: 0o700 });
-  const installer = resolve('packages/system-integrations/native/macos/key-agent/install.sh');
+  const installer = join(checkout, 'packages/system-integrations/native/macos/key-agent/install.sh');
   const result = spawnSync(installer, ['first-install', instanceId, root, 'fixture/rawdesk', '0'.repeat(40), 'simulated', '../source'], {
     cwd: root, env: { HOME: home, TMPDIR: inherited, PATH: [tools, '/usr/bin', '/bin'].join(delimiter) }, encoding: 'utf8',
   });
@@ -158,7 +161,7 @@ it.skipIf(process.platform !== 'darwin')('launches the desktop at the installed 
   const dev = openDevInstance(address.instanceId, home);
   const launcher = join(dev.instanceRoot, macOSLayout.instanceFiles.launcher);
   await mkdir(dirname(launcher));
-  execFileSync('xcrun', ['clang', '-std=c17', '-Wall', '-Wextra', '-Werror', 'apps/supervisor/native/launcher.c', '-o', launcher]);
+  execFileSync('xcrun', ['clang', '-std=c17', '-Wall', '-Wextra', '-Werror', join(checkout, 'apps/supervisor/native/launcher.c'), '-o', launcher]);
   const run = (program: string, extra: string[] = []) => spawnSync(launcher, ['--instance=' + dev.instance.instanceId, program, ...extra],
     { env: { HOME: home, PATH: process.env.PATH }, encoding: 'utf8' });
   for (const id of ['first', 'next']) {
@@ -232,9 +235,9 @@ it('prepares managed tools only for the supervisor and removes inherited session
 async function copyEntry(build: string) {
   const app = 'apps/supervisor';
   const src = join(app, 'target/src');
-  await cp(src, join(build, src), { recursive: true });
-  await cp(join(app, 'package.json'), join(build, app, 'package.json'));
-  await symlink(resolve(app, 'node_modules'), join(build, app, 'node_modules'));
+  await cp(join(checkout, src), join(build, src), { recursive: true });
+  await cp(join(checkout, app, 'package.json'), join(build, app, 'package.json'));
+  await symlink(join(checkout, app, 'node_modules'), join(build, app, 'node_modules'));
   return join(build, src, 'dev-instance.js');
 }
 
@@ -360,7 +363,7 @@ async function stopFixture() {
   cleanup.push(dev.sockets);
   const candidate = join(dev.instanceRoot, 'versions', 'candidate');
   await mkdir(join(candidate, 'bin'), { recursive: true });
-  execFileSync('/usr/bin/xcrun', ['clang', '-std=c17', 'packages/process-platform/native/macos/process-identity.c',
+  execFileSync('/usr/bin/xcrun', ['clang', '-std=c17', join(checkout, 'packages/process-platform/native/macos/process-identity.c'),
     '-lproc', '-o', join(candidate, 'bin', 'process-identity')]);
   await symlink(candidate, dev.current);
   // macOS sandbox tests can sample real processes but cannot query the boot sysctls.
@@ -378,7 +381,7 @@ async function stopFixture() {
     require('node:module').syncBuiltinESMExports();
   `);
   const execArgv = ['--require', boot];
-  const entry = resolve('apps/supervisor/target/src/dev-instance.js');
+  const entry = join(checkout, 'apps/supervisor/target/src/dev-instance.js');
   const env = testEnvironment({ HOME: home });
   const stop = () => promisify(execFile)(process.execPath, [...execArgv, entry, dev.instance.instanceId, 'stop'],
     { env, timeout: 25_000 });

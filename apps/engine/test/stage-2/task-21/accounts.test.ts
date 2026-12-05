@@ -1,4 +1,5 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -79,7 +80,7 @@ function fixture(directory: string, legacy?: LegacyExecutionConfig, overrides?: 
   function send(messageId: string) {
     const request: WireCommandEnvelope = { protocolMajor: 1, method: 'conversation.send', commandId: 'send/' + messageId,
       target: company, params: { messageId, conversationId, workspace, body: '继续这件事', recipients: [role], mentions: [role] } };
-    return execute(writer, request, owner, mailHandlers(join(process.cwd(), 'presets'), company)(request.method));
+    return execute(writer, request, owner, mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), company)(request.method));
   }
   try {
     write(tx => {

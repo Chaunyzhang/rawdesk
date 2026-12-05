@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
@@ -68,7 +69,7 @@ function fixture() {
     }, { caller: owner, signal, company: () => ({ changed: signal, read: query => reader.request(query ?? {}) }) });
     for await (const result of stream) return result;
   }
-  const send = interventionMailHandler(mailHandlers(join(process.cwd(), 'presets'), company)('conversation.send'));
+  const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), company)('conversation.send'));
   function sendMail(messageId: string, recipient: RoleAddress, caller = owner, conversation = conversationId) {
     const receipt = execute(writer, { method: 'conversation.send', target: company,
       protocolMajor: 1, commandId: 'send/' + messageId, params: { messageId, conversationId: conversation, workspace,
