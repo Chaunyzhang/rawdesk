@@ -1,3 +1,18 @@
+import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
+import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
+import { sameInstance } from '@rawdesk/contracts/devices';
+import { openRoundDigest } from '@rawdesk/contracts/harness';
+import { consumePermit } from '@rawdesk/budget/reserve';
+import { ledgerId } from '@rawdesk/budget/limits';
+import { rejectRound } from '@rawdesk/command-runtime/admit-round';
+import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
+import { readAccountBinding, readRegisteredAccount } from '@rawdesk/occupancy/accounts';
+import type { Occupant } from '@rawdesk/occupancy/attempt';
+import { authenticated, currentPlacement, launchRef, placementTrustError, remoteProfile,
+  type Launch, type PeerExecutionPort, type PeerLink } from './peer-placement.js';
+import { invalidReportItemId } from './ingest.js';
+import { takeOpen, markUnconfirmed } from './dispatch.js';
+import { intentRef, requeueUnsentMail } from './wake.js';
 import { boundaryServed } from './round-boundary.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -38,8 +53,10 @@ export function prepareRound(deps: {
   idle: Map<string, IdleRound>; prepareWake: typeof prepareMailWake;
 }, role: RoleAddress, unsent?: MailIntent, occurrence?: Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>) {
   const { options, db, commit, idle, prepareWake } = deps;
-  const local = executionConfig(options.endpoint.instanceRoot);
   return commit('execution.prepare', tx => {
+    const placed = currentPlacement(tx, role);
+    if (placed && !sameInstance(placed.execution, options.instance)) return;
+    const local = executionConfig(options.endpoint.instanceRoot);
     if (dispatchStatus(tx, role).paused) return;
     const currentId = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.attemptId;
     const wait = typeof currentId === 'string' ? tx.readRow({ domain: 'wakeups.finishRound', id: currentId })?.value : undefined;
@@ -160,4 +177,156 @@ export function prepareRound(deps: {
     return { intent, scope, request, credentials, configuration, reuse, boundaryTree: selectedTree, previous: retiringTree, systemPrompt,
       config: { ...config, model: bound.model }, budget };
   });
+}
+
+const validRejection = driverValidator('#/definitions/OpenRoundRejected');
+
+type PeerWake = {
+  company: CompanyAddress; db: DatabaseSync; commit: Commit; peer?: PeerExecutionPort;
+  state: { active: boolean; closing: boolean; relinquished: boolean }; prepareWake: typeof prepareMailWake;
+};
+type OccurrenceRequest = Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>;
+
+const receiptRef = (id: string) => ({ domain: 'execution.peerReceipt', id });
+const activeWriter = (deps: PeerWake) => deps.state.active && !deps.state.closing && !deps.state.relinquished;
+
+function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, link: PeerLink, seat: Occupant,
+  unsent?: MailIntent, occurrence?: OccurrenceRequest): RemoteOpenRound | undefined {
+  const { db } = deps;
+  if (unsent && (!sameInstance(unsent.execution, seat.execution) || unsent.round.sessionId !== seat.sessionId ||
+      unsent.round.occupancyGeneration !== seat.occupancyGeneration || unsent.round.attemptId !== seat.attemptId)) return;
+  if (dispatchStatus(tx, role).paused || (link.commandVersions?.['execution.openRound'] ?? 0) < 1) return;
+  const trigger = occurrence && { ...occurrence, commandVersions: link.commandVersions!,
+    boundary: (round: RoundAttempt['binding']['round']) => safeWakeBoundary(db, tx, round) };
+  const selected = unsent ? { scope: unsent.scope, workspace: unsent.workspace } :
+    trigger ? occurrenceSelection(db, tx, role, trigger) : nextMailSelection(db, tx, role);
+  if (!selected?.scope || !currentPlacement(tx, role)) return;
+  const selection = readAccountBinding(tx, role, selected.scope)?.selection ?? { accountRef: seat.accountRef, model: seat.model };
+  const account = readRegisteredAccount(tx, seat.accountRef);
+  if (!account || account.suspectedIdentitySourceRef || selection.accountRef !== seat.accountRef) return;
+  const profile = remoteProfile(db, tx, role, 'execution.prepare', seat.execution, selection, account.account, selected.workspace);
+  if ('error' in profile || profile.accountConfigVersion !== seat.accountConfigVersion) return;
+  const estimate = link.estimate;
+  if (!estimate || !Number.isSafeInteger(estimate.estimatedMicros) || estimate.estimatedMicros < 0) return;
+  const windows = profile.accountWindowIds.map(id => estimate.windows?.find(w => w.windowId === id));
+  if (windows.some(w => !w || !Number.isSafeInteger(w.reservedBps) || w.reservedBps < 0)) return;
+  const input = unsent?.roleInput ?? settingsFor(tx, role, { ...selected, scope: selected.scope });
+  const holder = unsent?.round ?? prepareRoleSession(db, tx, role, input, {
+    execution: profile.execution, accountRef: profile.accountRef, accountConfigVersion: profile.accountConfigVersion,
+    driverVersion: link.driverVersion ?? profile.driverVersion, model: seat.model, accountWindowIds: profile.accountWindowIds,
+    grantVersion: 0, ruleVersion: 0 }, { hotReload: false, selectedModel: seat.model });
+  if (!holder || holder.occupancyGeneration !== seat.occupancyGeneration) return;
+  const round = unsent?.round ?? { role, sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration,
+    roundId: randomUUID(), attemptId: randomUUID() };
+  const tree = unsent?.tree ?? { launchId: randomUUID(), treeId: randomUUID(), treeGeneration: 1 };
+  const id = ledgerId({ kind: 'company', scopeId: tx.company.companyId });
+  const ledger = tx.readRow({ domain: 'budget.ledger', id }) ?? tx.readRow({ domain: 'budget.limit', id });
+  const currency = (ledger?.value.scope as { currency?: string } | undefined)?.currency ?? 'USD';
+  const intent = deps.prepareWake(db, tx, budgetFor(undefined, db), { round, tree, workspace: profile.workspace,
+    credentialRefs: selected.scope.businessId ? link.credentialRefs?.[selected.scope.businessId] ?? [] : [], roleInput: input, ...(trigger && { occurrence: trigger }), estimate: {
+      intentId: unsent?.intentId ?? randomUUID(), estimatedMicros: estimate.estimatedMicros, currency,
+      ...(estimate.tokens && { tokens: estimate.tokens }), ...(estimate.estimatedCredits && { estimatedCredits: estimate.estimatedCredits }), windows: windows.map(w => w!),
+      basis: { kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
+        sourceRef: profile.accountRef, reason: '执行机轮前用量预估' } } });
+  if (!intent) return;
+  const local = { deviceId: tx.company.deviceId, instanceId: tx.company.instanceId };
+  const header = { sender: local, receiver: link.execution, protocolMajor: 1, requestId: intent.intentId,
+    connectionGeneration: link.connectionGeneration, engineLaunchId: link.engineLaunchId };
+  const open = takeOpen(tx, round.attemptId, { local, peer: link.execution, ...header },
+    { kind: 'tree.challenge', challenge: randomUUID(), tree, header }, link.engineLaunchId, link.commandVersions!);
+  if (!open) return;
+  const { permit, workspace, inputs } = open;
+  const launch = { header: open.header, tree, permit, workspace, parameterDigest: openRoundDigest(open) };
+  const frame: RemoteOpenRound = { kind: 'execution.openRound', launch, inputs };
+  const error = checkRemoteOpenRound(link, undefined, frame);
+  if (error) throw Error('Invalid remote launch: ' + error);
+  put(tx, launchRef(round.attemptId), launch);
+  return frame;
+}
+
+async function remoteReceipt(deps: PeerWake, link: PeerLink, original: Launch, frame?: RemoteOpenRound) {
+  const { commit, peer } = deps;
+  const id = original.permit.binding.round.attemptId;
+  let outcome: Awaited<ReturnType<PeerExecutionPort['lookup']>> | undefined;
+  try { outcome = frame ? await peer!.open(link, frame) : await peer!.lookup(link, original); }
+  catch { /* A disconnected channel cannot prove non-receipt. */ }
+  if (!activeWriter(deps)) return;
+  commit('execution.remoteReceipt', tx => {
+    if (!isDeepStrictEqual(tx.readRow(launchRef(id))?.value, original) || tx.readRow(receiptRef(id))) return;
+    const attempt = tx.readRow(attemptRef(id))?.value as RoundAttempt<'wire'> | undefined;
+    if (!attempt || attempt.terminalSourceId || attempt.state === 'released') return;
+    if (!authenticated(tx, original.permit.binding.execution, link) || !outcome || !isDeepStrictEqual(outcome.launch, original) ||
+        (outcome.state !== 'accepted' && outcome.state !== 'rejected')) {
+      if (attempt.state !== 'needsReconciliation') markUnconfirmed(tx, { attemptId: id, reason: '等待执行机核对原启动号' });
+      return;
+    }
+    if (outcome.state === 'rejected') {
+      const report = outcome.rejection;
+      if (!validRejection(report) || report.attemptId !== id || report.permitId !== original.permit.permitId ||
+          !isDeepStrictEqual(report.header, { ...original.header,
+          sender: original.header.receiver, receiver: original.header.sender })) {
+        markUnconfirmed(tx, { attemptId: id, reason: '执行机回执与原启动不符' });
+        return;
+      }
+      tx.apply(rejectRound(tx, original, report));
+      requeueUnsentMail(tx, tx.readRow(intentRef(id))!.value as MailIntent);
+    } else {
+      // Record a verified earlier use against its original reservation, even after handoff.
+      // This receipt cannot authorize another open or change the successor's settings.
+      if (!tx.readRow({ domain: 'budget.permitUse', id: original.permit.permitId }))
+        tx.apply(consumePermit(tx, original.permit));
+      const current = tx.readRow({ domain: 'occupancy.current', id: original.permit.binding.round.role.roleId })?.value;
+      if (current?.attemptId === id && attempt.state === 'needsReconciliation') put(tx, attemptRef(id), { ...attempt, state: 'starting' });
+    }
+    const noticeRef = { domain: 'owner-inbox.item', id: invalidReportItemId(id) };
+    const notice = tx.readRow(noticeRef)?.value;
+    if (notice?.status === 'open') put(tx, noticeRef, { ...notice, status: 'resolved',
+      body: outcome.state === 'accepted' ? '执行机已确认收到原启动号。' : '执行机已确认拒绝原启动，预留已释放。' });
+    put(tx, receiptRef(id), { state: outcome.state, requestId: original.header.requestId });
+  });
+}
+
+// An asynchronous connect or lookup may overlap a replacement. Re-read the seat
+// and grant in the writer before admission. Only a freshly committed frame may be sent.
+export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?: MailIntent, occurrence?: OccurrenceRequest) {
+  const row = deps.db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.current' AND id=?").get(role.roleId);
+  const seat = row && JSON.parse(String(row.value_json)) as Occupant;
+  if (!seat?.execution || sameInstance(seat.execution, deps.company)) return !!unsent && !sameInstance(unsent.execution, deps.company);
+  if (!seat.sessionId || !activeWriter(deps) || !deps.peer) return true;
+  const attemptId = seat.attemptId;
+  const original = attemptId && deps.commit('execution.originalRemoteLaunch', tx => {
+    const attempt = tx.readRow(attemptRef(attemptId))?.value;
+    if (attempt?.terminalSourceId || (attempt?.state !== 'starting' && attempt?.state !== 'needsReconciliation') ||
+        tx.readRow(receiptRef(attemptId))) return;
+    return tx.readRow(launchRef(attemptId))?.value as Launch | undefined;
+  });
+  const allowed = deps.commit('execution.checkPlacementTrust', tx => !placementTrustError(tx, seat.execution));
+  const link = allowed ? await deps.peer.connect(deps.company, seat.execution, seat.accountRef, seat.model).catch(() => undefined) : undefined;
+  if (!activeWriter(deps)) return true;
+  const frame = deps.commit('execution.prepareRemote', tx => {
+    const current = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value as Occupant | undefined;
+    if (!current || !isDeepStrictEqual(current, seat)) return;
+    if (!link || link.accountRef !== seat.accountRef || !authenticated(tx, seat.execution, link)) {
+      if (original && tx.readRow(attemptRef(original.permit.binding.round.attemptId))?.value.state === 'starting')
+        markUnconfirmed(tx, { attemptId: original.permit.binding.round.attemptId, reason: '原执行机离线，等待核对' });
+      return;
+    }
+    if (original) return original;
+    return prepareRemote(deps, tx, role, link, seat, unsent, occurrence);
+  });
+  if (link && frame) {
+    if ('kind' in frame) await remoteReceipt(deps, link, frame.launch, frame);
+    else await remoteReceipt(deps, link, frame);
+  }
+  return true;
+}
+
+// A replaced or closed seat still owes an outcome for its original consumption.
+export async function reconcileRetiredLaunch(deps: PeerWake, launch: Launch) {
+  const { execution, accountRef, model } = launch.permit.binding;
+  if (!activeWriter(deps) || deps.commit('execution.originalTrust', tx => placementTrustError(tx, execution))) return;
+  const link = await deps.peer?.connect(deps.company, execution, accountRef, model).catch(() => undefined);
+  if (!link || link.accountRef !== accountRef || !activeWriter(deps)) return;
+  if (deps.commit('execution.checkOriginalPeer', tx => authenticated(tx, execution, link)))
+    await remoteReceipt(deps, link, launch);
 }

@@ -1,3 +1,5 @@
+import { drivePeerRound } from './prepare-round.js';
+import type { PeerExecutionPort } from './peer-placement.js';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -70,10 +72,12 @@ export async function wake(deps: {
   idle: Map<string, IdleRound>; sockets: Set<Socket>; liveControls: Map<string, LiveControl>;
   tools: ReturnType<typeof createSessionTools>; sessions: ReturnType<typeof createSessionIdentity>;
   committed: BroadcastChannel; controlForRound: ReturnType<typeof roundControls>; schedule(): void;
-  probes: ReturnType<typeof companyAccountProbes>; prepareWake: typeof prepareMailWake; messages: ReadonlyMap<string, RoundMessageHandler>;
+  peer?: PeerExecutionPort; probes: ReturnType<typeof companyAccountProbes>; prepareWake: typeof prepareMailWake; messages: ReadonlyMap<string, RoundMessageHandler>;
 }, role: RoleAddress, unsent?: MailIntent, occurrence?: Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>) {
   const { options, company, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule } = deps;
   const root = options.endpoint.instanceRoot;
+  if (!state.active || state.closing || state.relinquished) return;
+  if (await drivePeerRound(deps, role, unsent, occurrence)) return;
   const pending = deps.probes.pending(role.roleId);
   if (pending) await pending;
   if (!state.active || state.closing || state.relinquished) return;

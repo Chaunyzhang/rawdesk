@@ -1,3 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
+import { getValidator } from '@rawdesk/contracts/devices/validate';
+import { sameCompany } from '@rawdesk/contracts/devices';
+import { checkPlacementWrite, placementFailure } from '@rawdesk/command-runtime/occupancy-commands';
+import { remoteProfile, placementTrustError, authenticated, type PeerExecutionPort, type PeerLink } from './peer-placement.js';
+import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BroadcastChannel } from 'node:worker_threads';
@@ -5,39 +12,69 @@ import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import { sameInstance } from '@rawdesk/command-runtime/session-caller';
 import { canonicalJson } from '@rawdesk/contracts/base';
-import { type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
+import { readRegisteredAccount, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
 import type { LiveControl } from './round-control.js';
 import type { IdleRound } from './prepare-round.js';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { explicitProfile, legacyAccountSelection, readLegacyExecutionConfig } from './account-config.js';
+import { explicitProfile, legacyAccountSelection, readLegacyExecutionConfig, type LegacyExecutionConfig } from './account-config.js';
 import { placementExecution, supervisorPlacementRelease } from './handoff-worker.js';
 
-export function companyPlacement({ db, writer, commit, options, closeWorker, committed, schedule, toolDescriptions, liveControls, idle }: {
-  db: DatabaseSync; writer: TransactionPort; commit: Commit; options: Start; closeWorker: CommandHandler;
+export function companyPlacement({ db, writer, commit, options, peer, closeWorker, committed, schedule, toolDescriptions, liveControls, idle }: {
+  db: DatabaseSync; writer: TransactionPort; commit: Commit; options: Start; peer?: PeerExecutionPort; closeWorker: CommandHandler;
   liveControls: Map<string, LiveControl>; idle: Map<string, IdleRound>;
   committed: Pick<BroadcastChannel, 'postMessage'>; schedule(): void; toolDescriptions(): string;
 }) {
   const root = options.endpoint.instanceRoot;
-  const release = supervisorPlacementRelease(options);
+  const observed = new AsyncLocalStorage<PeerLink>();
+  function carrySettings(profile: { accountRef: string; accountConfigVersion: string; driverVersion: string; model: string },
+    driverId: string, capacity: LegacyExecutionConfig['contextCapacity']) {
+    if (!capacity || capacity.model !== profile.model || ![capacity.contextTokens, capacity.outputReserveTokens,
+      capacity.estimateMarginTokens].every(n => Number.isSafeInteger(n) && n >= 0)) return {};
+    const configurationDigest = createHash('sha256').update(canonicalJson([profile.accountRef, profile.accountConfigVersion,
+      driverId, profile.driverVersion, profile.model, capacity])).digest('hex');
+    return { carry: { ...capacity, configurationDigest, toolDescriptions: toolDescriptions() } };
+  }
+  const release = supervisorPlacementRelease(options, async seat => {
+    const target = commit('occupancy.releaseAccount', tx => {
+      if (placementTrustError(tx, seat.execution)) return;
+      const account = db.prepare(`SELECT value_json->>'$.permit.binding.accountRef' AS accountRef FROM current_rows
+        WHERE domain='execution.remoteLaunch' AND value_json->>'$.tree.launchId'=?`).get(seat.trees[0]!.launchId);
+      if (typeof account?.accountRef === 'string') return { company: tx.company, accountRef: account.accountRef };
+    });
+    const link = target && await peer?.connect(target.company, seat.execution, target.accountRef);
+    const valid = () => link && commit('occupancy.checkRelease', tx => authenticated(tx, seat.execution, link));
+    if (!peer || !link || !valid()) throw Error('Execution peer unavailable');
+    const receipt = await peer.release(link, seat);
+    if (!valid() || !isDeepStrictEqual(receipt?.released, seat)) throw Error('Unconfirmed execution release');
+  });
   const placement = placementExecution(db, writer, commit, {
     closeWorker,
     identityEvidence: (tx, id) => tx.readRow({ domain: 'execution.accountIdentityEvidence', id })?.value as AccountIdentityEvidence | undefined,
     legacySelection: (tx, role, scope) => legacyAccountSelection(tx, role, scope, readLegacyExecutionConfig(root)),
-    resolveTarget(_tx, { account, selection, deviceId }) {
-      if (deviceId && deviceId !== options.instance.deviceId || account && !sameInstance(account.registration.execution, options.instance)) return;
+    resolveTarget(tx, target) {
+      const { account, selection, deviceId, instanceId, workspace } = target;
+      const execution = instanceId && deviceId ? { deviceId, instanceId } : account?.registration.execution ?? options.instance;
+      if (deviceId && execution.deviceId !== deviceId) return placementFailure(target.commandId, 'PEER_IDENTITY_MISMATCH', 'params.deviceId');
+      if (!sameInstance(execution, options.instance)) {
+        const profile = remoteProfile(db, tx, target.role, target.commandId, execution, selection, account, workspace);
+        const link = observed.getStore();
+        if ('error' in profile || !link || link.accountRef !== profile.accountRef || !authenticated(tx, execution, link)) return profile;
+        const resolved = { ...profile, driverVersion: link.driverVersion ?? profile.driverVersion };
+        return { ...resolved, ...carrySettings(resolved, profile.driverId, link.contextCapacity) };
+      }
+      if (workspace && workspace.ownerDeviceId !== execution.deviceId) return placementFailure(target.commandId, 'PEER_IDENTITY_MISMATCH', 'params.workspace');
+      if (account && !sameInstance(account.registration.execution, execution)) return placementFailure(target.commandId, 'PEER_IDENTITY_MISMATCH', 'params.selection.accountRef');
       const legacy = readLegacyExecutionConfig(root);
       const profile = account ? explicitProfile(root, account, selection, legacy) : legacy;
       if (!profile || selection.accountRef !== profile.accountRef) return;
       const { accountRef, accountConfigVersion, model, driverVersion, contextCapacity } = profile;
       const driverId = account?.registration.driverId ?? 'claude';
-      const capacity = !('officialDefaultModel' in profile && profile.officialDefaultModel) && contextCapacity?.model === model && [contextCapacity.contextTokens, contextCapacity.outputReserveTokens,
-        contextCapacity.estimateMarginTokens].every(n => Number.isSafeInteger(n) && n >= 0) ? contextCapacity : undefined;
-      const configurationDigest = createHash('sha256').update(canonicalJson([accountRef, accountConfigVersion, driverId, driverVersion, model, capacity ?? null])).digest('hex');
-      return { accountRef, accountConfigVersion, driverId, driverVersion, model, execution: options.instance,
+      const capacity = 'officialDefaultModel' in profile && profile.officialDefaultModel ? undefined : contextCapacity;
+      return { ...(workspace && { workspace }), accountRef, accountConfigVersion, driverId, driverVersion, model, execution: options.instance,
         accountWindowIds: profile.windows.map(w => w.windowId),
-        ...(capacity && { carry: { ...capacity, configurationDigest, toolDescriptions: toolDescriptions() } }) };
+        ...carrySettings(profile, driverId, capacity) };
     },
     canReadArtifact: (tx, target, assignment) => target.role.companyId === tx.company.companyId &&
       target.scope.businessId === assignment.businessId,
@@ -51,7 +88,25 @@ export function companyPlacement({ db, writer, commit, options, closeWorker, com
   });
   function changed() { committed.postMessage(watermark(db)); setImmediate(schedule); }
   for (const [method, run] of placement.handlers) placement.handlers.set(method, async (command, caller) => {
-    const receipt = await run(command, caller);
+    let link: PeerLink | undefined;
+    if (peer && method === 'occupancy.replace' && command.params.mode === 'carry' && 'instanceId' in command.params &&
+        getValidator('#')(command)) {
+      const request = command as HarnessRequest<'occupancy.replace'>;
+      const params = request.params;
+      if ('instanceId' in params && !sameInstance(params, options.instance) && !checkHarnessCaller(request, caller)) {
+        const execution = { deviceId: params.deviceId, instanceId: params.instanceId };
+        const company = commit('occupancy.inspectTarget', tx => {
+          try { checkPlacementWrite(tx, command, caller); } catch { return; }
+          const seat = tx.readRow({ domain: 'occupancy.current', id: request.target.roleId })?.value;
+          if (!seat?.sessionId || seat.occupancyGeneration !== params.occupancyGeneration) return;
+          const account = readRegisteredAccount(tx, params.selection.accountRef);
+          if (sameCompany(tx.company, request.target) && account && !account.suspectedIdentitySourceRef && sameInstance(account.account.registration.execution, execution)
+              && !placementTrustError(tx, execution)) return tx.company;
+        });
+        if (company) link = await peer.connect(company, execution, params.selection.accountRef, params.selection.model ?? undefined).catch(() => undefined);
+      }
+    }
+    const receipt = link ? await observed.run(link, run, command, caller) : await run(command, caller);
     if (!('error' in receipt)) changed();
     return receipt;
   });

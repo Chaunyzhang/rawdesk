@@ -1,3 +1,5 @@
+import { launchRef, seatChange, type ReleaseSeat } from './peer-placement.js';
+import type { FailedReceipt, WorkspaceRef } from '@rawdesk/contracts/base';
 import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import type { InstanceAddress, Message, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
@@ -30,12 +32,12 @@ import { attemptRef, deliveryRef, inputRef, intentRef, nextMailSelection, put, r
 type CarryRequest = Parameters<typeof prepareHandoffMaterial>[2];
 type Profile = {
   driverId: string; accountRef: string; execution: InstanceAddress; accountConfigVersion: string;
-  driverVersion: string; accountWindowIds: string[]; model: string; carry?: CarryTarget; encoder?: HandoffEncoder;
+  driverVersion: string; accountWindowIds: string[]; model: string; workspace?: WorkspaceRef; carry?: CarryTarget; encoder?: HandoffEncoder;
 };
 interface PlacementServices extends Pick<OccupancyCommandPorts, 'closeWorker' | 'legacySelection' | 'identityEvidence'> {
   // Only return a profile accepted by this target combination. This resolves a null
   // model to that combination's default without copying flags from the source harness.
-  resolveTarget(tx: TransactionReader, target: PlacementTarget): Profile | undefined;
+  resolveTarget(tx: TransactionReader, target: PlacementTarget): Profile | FailedReceipt | undefined;
   canReadArtifact(tx: TransactionReader, target: PlacementTarget, assignment: Parameters<CarryRequest['canReadArtifact']>[0]): boolean;
 }
 
@@ -51,6 +53,8 @@ function withdrawUnused(tx: TransactionReader, attempt: RoundAttempt<'wire'>, co
   if ((attempt.state !== 'starting' && attempt.state !== 'needsReconciliation') || attempt.terminalSourceId ||
       attempt.inputState === 'consumed' || attempt.inputState === 'vendorAccepted') return;
   const { round } = attempt.binding;
+  if (tx.readRow(launchRef(round.attemptId)) ||
+      (!sameInstance(attempt.binding.execution, tx.company) && attempt.inputState === 'possiblySent')) return;
   const intentId = tx.readRow({ domain: 'budget.consumption', id: 'round/' + round.attemptId })?.value.intentId;
   if (typeof intentId !== 'string') return;
   const reservation = tx.readRow({ domain: 'budget.reservation', id: intentId })?.value;
@@ -80,18 +84,21 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
   return occupancyHandlers({ ...services,
     prepare(tx, target) {
       const profile = services.resolveTarget(tx, target);
+      if (profile && 'error' in profile) return profile;
       if (!profile || (target.selection.driverId !== undefined && profile.driverId !== target.selection.driverId))
         return placementFailure(target.commandId, 'INVALID_ARGUMENT', 'params.selection');
       const { role, scope, mode, handoffId, sourceWatermark } = target;
       const pending = nextMailSelection(db, tx, role);
       const active = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.attemptId;
       const prior = typeof active === 'string' ? (tx.readRow(intentRef(active))?.value as MailIntent | undefined) : undefined;
-      const selection = pending && isDeepStrictEqual(pending.scope, scope) ? pending :
+      const source = pending && isDeepStrictEqual(pending.scope, scope) ? pending :
         prior && isDeepStrictEqual(prior.scope, scope) ? { scope, workspace: prior.workspace,
           ...(prior.roleInput?.groupId && { groupId: prior.roleInput.groupId }),
           ...(prior.roleInput?.relationId && { relationId: prior.roleInput.relationId }) } : { scope };
+      const selection = { ...source, ...(profile.workspace && { workspace: profile.workspace }) };
       const selected = settingsFor(tx, role, selection);
       const changes = saveRoleRelations(tx, selected);
+      if (profile.workspace) changes.rows.push(...seatChange(tx, role, target.generation, profile.execution, profile.workspace).rows);
       const { accountRef, execution, accountConfigVersion, accountWindowIds, model, driverVersion } = profile;
       const settings = { ...scope, execution, accountRef, accountConfigVersion, accountWindowIds, model, driverVersion,
         relationVersion: selected.relationVersion, settingsVersion: selected.settingsVersion, ruleVersion: 0, grantVersion: 0 };
@@ -107,6 +114,10 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
       const { role, occupancyGeneration, attemptId } = current;
       const trees = new Map<string, TreeRef>();
       for (const id of attemptsFor(db, role, occupancyGeneration)) {
+        if (!sameInstance(current.execution, tx.company)) {
+          const attempt = tx.readRow(attemptRef(id))?.value;
+          if (attempt?.state === 'released' || (!tx.readRow(launchRef(id)) && attempt?.inputState === 'intentRecorded')) continue;
+        }
         for (const ref of [intentRef(id), attemptRef(id)]) {
           const tree = tx.readRow(ref)?.value.tree as TreeRef | undefined;
           if (tree) trees.set(JSON.stringify([tree.treeId, tree.launchId, tree.treeGeneration]), tree);
@@ -165,9 +176,12 @@ function retireInputs(db: DatabaseSync, tx: WriteTransaction, attempt: RoundAtte
   }
 }
 
-type ReleaseSeat = { role: RoleAddress; execution: InstanceAddress; occupancyGeneration: number; trees: TreeRef[] };
-export const supervisorPlacementRelease = (options: Start) => async ({ execution, ...seat }: ReleaseSeat) => {
-  if (!sameInstance(execution, options.instance)) throw new Error('The outgoing execution holder is on another instance');
+export const supervisorPlacementRelease = (options: Start, remote?: (seat: ReleaseSeat) => Promise<void>) => async ({ execution, ...seat }: ReleaseSeat) => {
+  if (!sameInstance(execution, options.instance)) {
+    if (!seat.trees.length) return;
+    if (!remote) throw Error('Execution peer unavailable');
+    return remote({ ...seat, execution });
+  }
   await holder(options, 'closeWorker', seat);
 };
 

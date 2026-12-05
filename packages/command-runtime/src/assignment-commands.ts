@@ -34,7 +34,7 @@ export { receivePeerMail, lookupPeerAcknowledgement, readPeerAssignment } from '
 
 interface AssignmentServices {
   // Resolve the installed settings for the selected preset and execution device inside the writer.
-  settingsFor(tx: TransactionReader, worker: Worker, deviceId: string): Omit<OccupantSettings, 'sessionId' | 'businessId'> & { selection?: HarnessSelection };
+  settingsFor(tx: TransactionReader, worker: Worker, deviceId: string, request?: WorkRequest<'organization.spawnWorker'>): FailedReceipt | Omit<OccupantSettings, 'sessionId' | 'businessId'> & { selection?: HarnessSelection; changes?: DomainChanges };
   sessions: Pick<SessionCallPort, 'revoke'>;
   artifacts: Pick<ArtifactPort, 'registered'>;
   peerMail?: PeerMailServices;
@@ -127,11 +127,14 @@ function workerPort(services: AssignmentServices): WorkerPort {
       const businessId = roleBusiness(tx, parent, executionBusiness(tx, parent));
       const worker = spawnWorker(tx, parent, request.params, businessId);
       const deviceId = request.params.deviceId ?? tx.company.deviceId;
-      const { selection, ...settings } = services.settingsFor(tx, worker.result, deviceId);
+      const profile = services.settingsFor(tx, worker.result, deviceId, request);
+      if ('error' in profile) return profile;
+      const { selection, changes, ...settings } = profile;
+      if ('instanceId' in request.params && settings.execution.instanceId !== request.params.instanceId) throw invalid('params.instanceId');
       if (settings.execution.deviceId !== deviceId) throw invalid('params.deviceId');
       const placement = assignOccupant(tx, worker.result.role, { ...settings,
         sessionId: randomUUID(), businessId: worker.result.businessId }, 0);
-      return { result: worker.result, changes: combine(worker.changes, placement, selection ? accountBindingChange({
+      return { result: worker.result, changes: combine(worker.changes, placement, changes ?? {}, selection ? accountBindingChange({
         role: worker.result.role, scope: { scope: 'business', companyId: tx.company.companyId, businessId },
         selection, version: 1, occupancyGeneration: 1 }) : {}) };
     },

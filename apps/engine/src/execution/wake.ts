@@ -1,3 +1,5 @@
+import { currentPlacement } from './peer-placement.js';
+import { sameInstance } from '@rawdesk/contracts/devices';
 import { groupFields, roleAssignmentRelations } from '@rawdesk/organization/relations';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -58,7 +60,7 @@ export const deliveryRef = (messageId: string, roleId: string) =>
 export const inputRef = (delivery: RowRef) => ({ domain: 'execution.mailInput', id: delivery.id });
 
 export function lostRoundHost(tx: TransactionReader, attempt: Pick<RoundAttempt<'wire'>, 'state' | 'binding'>) {
-  return attempt.state === 'needsReconciliation' &&
+  return sameInstance(tx.company, attempt.binding.execution) && attempt.state === 'needsReconciliation' &&
     tx.readRow(reconnectRef(attempt.binding.round.attemptId))?.value.hostLost === true;
 }
 
@@ -244,12 +246,19 @@ function seatWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddres
   return directory.workspace;
 }
 
+function placedMailWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, mail: Message<'wire'>) {
+  const placed = currentPlacement(tx, role);
+  const selected = dispatchWorkspace(tx, role, mail, db);
+  if (!placed || (mail.causeKind === 'assignment' && selected?.ownerDeviceId === placed.execution.deviceId)) return selected;
+  return placed.workspace;
+}
+
 function nextMail(db: DatabaseSync, tx: TransactionReader, role: RoleAddress) {
   if (tx.readRow(mailWakeupRef(role))?.value.status !== 'pending') return;
   const first = available(db, role).find(mail => mailWakesRole(db, role, mail));
   if (!first) return;
   const scope = mailScope(tx, role, first);
-  const workspace = dispatchWorkspace(tx, role, first, db) ?? seatWorkspace(db, tx, role, scope);
+  const workspace = placedMailWorkspace(db, tx, role, first) ?? seatWorkspace(db, tx, role, scope);
   const selection = first.groupId || first.relationId ? roleAssignmentRelations(tx, role, scope, first, 'mail') : {};
   return { first, selection: { scope, workspace, ...groupFields(selection) } };
 }
@@ -266,19 +275,24 @@ export function nextMailSelection(db: DatabaseSync, tx: TransactionReader, role:
 }
 
 export function roleWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, businessId: string): WorkspaceRef {
-  return nextMailSelection(db, tx, role)?.workspace ?? seatWorkspace(db, tx, role, readExecutionScope(tx.company.companyId, { businessId }));
+  return nextMailSelection(db, tx, role)?.workspace ?? currentPlacement(tx, role)?.workspace ?? seatWorkspace(db, tx, role, readExecutionScope(tx.company.companyId, { businessId }));
+}
+
+function supportsOccurrence(tx: TransactionReader, role: RoleAddress, versions: Readonly<Record<string, number>>) {
+  const placed = currentPlacement(tx, role);
+  return (versions[placed && !sameInstance(placed.execution, tx.company) ? 'execution.openRound' : 'driver.openRoundV2'] ?? 0) >= 1;
 }
 
 export function occurrenceSelection(db: DatabaseSync, tx: TransactionReader, role: RoleAddress,
   request: NonNullable<WakeRequest['occurrence']>) {
-  if ((request.commandVersions['driver.openRoundV2'] ?? 0) < 1) return;
+  if (!supportsOccurrence(tx, role, request.commandVersions)) return;
   const occurrence = tx.readRow(occurrenceRef(request.id))?.value as WakeOccurrence | undefined;
   if (!occurrence || occurrence.round || occurrence.dueAtMs > request.nowMs || !isDeepStrictEqual(occurrence.role, role) ||
       !occurrenceReady(db, tx, occurrence, request.boundary)) return;
   const scope = workScope(tx, occurrence.scope);
-  const workspace = occurrence.kind === 'source'
+  const workspace = currentPlacement(tx, role)?.workspace ?? (occurrence.kind === 'source'
     ? workDirectory(tx, scope, role, occurrence.workspace).workspace
-    : occurrence.workspace ?? seatWorkspace(db, tx, role, scope);
+    : occurrence.workspace ?? seatWorkspace(db, tx, role, scope));
   const origin = occurrence.waitId
     ? tx.readRow({ domain: 'wakeups.waitOrigin', id: occurrence.waitId })?.value
     : occurrence.terminalAttemptId ? tx.readRow(intentRef(occurrence.terminalAttemptId))?.value : undefined;
@@ -296,7 +310,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
         original.intentId !== estimate.intentId)
       throw new Error('Wake intent mismatch');
     if (original.occurrence && (request.occurrence?.id !== original.occurrence.occurrenceId ||
-        (request.occurrence.commandVersions['driver.openRoundV2'] ?? 0) < 1)) return;
+        !supportsOccurrence(tx, round.role, request.occurrence.commandVersions))) return;
     const attempt = tx.readRow(attemptRef(round.attemptId))?.value;
     return attempt?.state === 'starting' && attempt.inputState === 'intentRecorded' ? original : undefined;
   }
@@ -348,7 +362,7 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
     if (!isDeepStrictEqual(mailScope(tx, round.role, message), scope)) return false;
     // A historical selector can be archived. Its own wake uses only current non-group duties.
     if (roleInput && message.messageId !== mailWake?.first.messageId && !matchesMailGroup(tx, round.role, scope, message, roleInput)) return false;
-    const selected = dispatchWorkspace(tx, round.role, message, db) ?? (defaultWorkspace ??= seatWorkspace(db, tx, round.role, scope));
+    const selected = placedMailWorkspace(db, tx, round.role, message) ?? (defaultWorkspace ??= seatWorkspace(db, tx, round.role, scope));
     return isDeepStrictEqual(selected, workspace);
   });
   if (roleInput) tx.apply(submitSettings(tx, round, roleInput));
