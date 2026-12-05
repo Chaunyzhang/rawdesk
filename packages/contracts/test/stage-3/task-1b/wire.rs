@@ -37,3 +37,25 @@ fn both_readers_keep_the_original_round_file_version_and_contiguous_position() {
     assert_eq!(segment.origin.round.attempt_id, "attempt-8");
     assert_eq!((segment.first, segment.last, ack.contiguous_through, ack.gaps[0].first), (3, 3, 1, 2));
 }
+
+#[test]
+fn readers_keep_the_open_directory_and_the_receipt_identity_across_reconnect() {
+    let samples: Value = from_str(include_str!("wire.json")).unwrap();
+    let listing = round_trip::<work::WorkspaceListing>(&samples["listing"]);
+    let read = round_trip::<work::WorkspaceFileContents>(&samples["readFile"]);
+    assert!(listing.entries.is_empty());
+    assert_eq!(listing.directory.file_id, "991");
+    assert_eq!(read.parent.file_id, listing.directory.file_id);
+    assert_ne!(read.revision.identity.file_id, read.parent.file_id);
+
+    let call = round_trip::<harness::RemoteSessionRpc>(&samples["cliRpc"]);
+    let lookup = round_trip::<harness::RemoteSessionRpcLookup>(&samples["rpcLookup"]);
+    let missing = round_trip::<harness::RemoteSessionRpcReply>(&samples["missingReply"]);
+    assert!(call.token_digest.is_some());
+    assert_eq!(call.header.connection_generation, 6);
+    assert_eq!(lookup.header.connection_generation, 7);
+    assert_eq!(lookup.original_request_id, call.original_request_id);
+    assert_eq!(lookup.parameter_digest, call.parameter_digest);
+    assert_eq!(missing.header.request_id, lookup.header.request_id);
+    assert!(matches!(missing.outcome.state, harness::OutcomeState::NotReceived));
+}

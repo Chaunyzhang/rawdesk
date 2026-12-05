@@ -73,6 +73,7 @@ it('upgrades a populated v13 company, preserves the original order and approval,
     put('assignments.remoteDelivery', link.deliveryId, link, 14);
     expect(() => put('execution.remoteLaunch', 'another', launch, 15)).toThrow(/UNIQUE/);
     expect(() => put('artifacts.remoteSegment', 'duplicate', samples.segment, 15)).toThrow(/UNIQUE/);
+    expect(() => put('artifacts.remoteArchive', 'duplicate', samples.archiveAck, 15)).toThrow(/UNIQUE/);
     const evidence = db.prepare(`SELECT a.value_json ->> '$.contiguousThrough' AS archived,
       l.value_json ->> '$.permit.consumptionId' AS consumption, d.value_json ->> '$.mail.messageId' AS message
       FROM current_rows l JOIN current_rows a ON a.domain='artifacts.remoteArchive' AND a.value_json ->> '$.origin.round.attemptId'=l.id

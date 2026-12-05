@@ -97,7 +97,7 @@
       },
       {
         "description": "List visible entries under a root on its holder.",
-        "properties": {"method": {"const": "workspaces.list"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "work.json#/definitions/WorkspaceLocation"}},
+        "properties": {"method": {"const": "workspaces.list"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "work.json#/definitions/ListWorkspaceParams"}},
         "x-kind": "query", "x-owner": "workspaces", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/WorkspaceListing"}
       },
       {
@@ -127,7 +127,7 @@
       },
       {
         "description": "Read observed commits, parents and refs on the repository holder.",
-        "properties": {"method": {"const": "workspaces.gitGraph"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "work.json#/definitions/WorkspaceLocation"}},
+        "properties": {"method": {"const": "workspaces.gitGraph"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "work.json#/definitions/ListWorkspaceParams"}},
         "x-kind": "query", "x-owner": "workspaces", "x-callers": ["owner"], "x-result": {"$ref": "work.json#/definitions/WorkspaceCommitGraph"}
       },
       {

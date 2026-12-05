@@ -1346,11 +1346,22 @@ pub struct SessionToken {
     pub tree: TreeRef,
 }
 
+/// directory identifies the opened list target or find root, including an empty directory.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceListing {
+    pub directory: FileIdentity,
+
     pub entries: Vec<WorkspaceEntry>,
 
     pub position: SnapshotPosition,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileIdentity {
+    pub file_id: String,
+
+    pub volume_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1374,14 +1385,6 @@ pub enum EntryKind {
     File,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FileIdentity {
-    pub file_id: String,
-
-    pub volume_id: String,
-}
-
 /// A path under a registered root on exactly this holding instance. The holder resolves and
 /// authorizes the actual object.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1395,7 +1398,23 @@ pub struct WorkspaceLocation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListWorkspaceParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+
+    pub holder: InstanceAddress,
+
+    pub relative_path: String,
+
+    pub root_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FindWorkspaceParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+
     #[serde(rename = "match")]
     pub find_workspace_params_match: Match,
 
@@ -1436,10 +1455,14 @@ pub struct WorkspaceFileVersion {
     pub version: i64,
 }
 
+/// parent is the opened parent directory of revision.location, as observed with the file
+/// revision.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceFileContents {
     pub bytes_base64: String,
+
+    pub parent: FileIdentity,
 
     pub revision: WorkspaceFileVersion,
 }

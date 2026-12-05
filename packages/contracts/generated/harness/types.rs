@@ -1251,10 +1251,10 @@ pub struct RemoteLaunchPermit {
     pub workspace: WorkspaceRef,
 }
 
-/// Only a live remote tree may send. The header identifies this transmission. MCP preserves
-/// the proxy's launchId:sequence command ID and hashes its original HTTP bytes. CLI
-/// preserves command.commandId and hashes canonicalJson(command). Only the original identity
-/// and digest are needed for a lost reply lookup.
+/// Only a live remote tree may send. MCP preserves the proxy's launchId:sequence ID and
+/// original HTTP bytes. CLI hashes canonicalJson(command) and presents the digest of the
+/// local CLI credential over the paired channel. The host authenticates that digest for the
+/// original session and checks revocation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteSessionRpc {
@@ -1276,6 +1276,9 @@ pub struct RemoteSessionRpc {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sequence: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token_digest: Option<String>,
 
     pub via: Via,
 }
@@ -1338,6 +1341,29 @@ pub enum Via {
     Mcp,
 }
 
+/// Receipt-only request by the paired executor on the current connection. Read by original
+/// round, tree and request ID, then compare the stored digest. A lookup never dispatches a
+/// command. The executor retains only the original receipt identity after losing a reply.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSessionRpcLookup {
+    pub header: FrameHeader,
+
+    pub kind: RemoteSessionRpcLookupKind,
+
+    pub origin: RemoteRoundRef,
+
+    pub original_request_id: String,
+
+    pub parameter_digest: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RemoteSessionRpcLookupKind {
+    #[serde(rename = "execution.rpcLookup")]
+    ExecutionRpcLookup,
+}
+
 /// Local evidence of one RPC. A new offline call finishes immediately. A possibly sent call
 /// retains its original identity for a receipt lookup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1366,6 +1392,9 @@ pub enum ErrorCode {
 
     #[serde(rename = "HOST_OFFLINE")]
     HostOffline,
+
+    #[serde(rename = "NOT_FOUND")]
+    NotFound,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1374,15 +1403,18 @@ pub enum RemoteRpcOutcomeState {
     #[serde(rename = "needsReconciliation")]
     NeedsReconciliation,
 
+    #[serde(rename = "notReceived")]
+    NotReceived,
+
     #[serde(rename = "notSent")]
     NotSent,
 
     Replied,
 }
 
-/// The host returns the original result on the authenticated RPC channel, reversing the
-/// request header and echoing its transmission ID. Offline and possibly sent are
-/// observations made by the calling executor.
+/// Echo the live call or lookup header in reverse. Only a lookup can return notReceived,
+/// after the host has established absence of the original request. An unfinished request or
+/// an unavailable receipt store does not establish absence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteSessionRpcReply {
     pub header: FrameHeader,
@@ -1419,7 +1451,10 @@ pub struct OutcomeClass {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub enum OutcomeState {
+    #[serde(rename = "notReceived")]
+    NotReceived,
+
     Replied,
 }

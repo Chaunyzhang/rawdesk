@@ -802,9 +802,18 @@ export type SessionToken<View extends "legacy" | "wire" = "legacy"> = {
     tree:                TreeRef;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
 
+/**
+ * directory identifies the opened list target or find root, including an empty directory.
+ */
 export type WorkspaceListing = {
-    entries:  WorkspaceEntry[];
-    position: SnapshotPosition;
+    directory: FileIdentity;
+    entries:   WorkspaceEntry[];
+    position:  SnapshotPosition;
+}
+
+export type FileIdentity = {
+    fileId:   string;
+    volumeId: string;
 }
 
 export type WorkspaceEntry = {
@@ -816,11 +825,6 @@ export type WorkspaceEntry = {
 
 export type EntryKind = "file" | "directory";
 
-export type FileIdentity = {
-    fileId:   string;
-    volumeId: string;
-}
-
 /**
  * A path under a registered root on exactly this holding instance. The holder resolves and
  * authorizes the actual object.
@@ -831,10 +835,18 @@ export type WorkspaceLocation = {
     rootId:       string;
 }
 
+export type ListWorkspaceParams = {
+    cursor?:      string;
+    holder:       InstanceAddress;
+    relativePath: string;
+    rootId:       string;
+}
+
 export type FindWorkspaceParams = {
-    match: Match;
-    query: string;
-    under: WorkspaceLocation;
+    cursor?: string;
+    match:   Match;
+    query:   string;
+    under:   WorkspaceLocation;
 }
 
 export type Match = "name" | "content";
@@ -859,8 +871,13 @@ export type WorkspaceFileVersion = {
     version:  number;
 }
 
+/**
+ * parent is the opened parent directory of revision.location, as observed with the file
+ * revision.
+ */
 export type WorkspaceFileContents = {
     bytesBase64: string;
+    parent:      FileIdentity;
     revision:    WorkspaceFileVersion;
 }
 

@@ -193,5 +193,116 @@
     "contiguousThrough": 1,
     "gaps": [{"first": 2, "last": 2}],
     "commitSequence": 39
+  },
+  "listing": {
+    "position": {
+      "snapshotId": "root-snapshot",
+      "target": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+      "filter": {},
+      "watermark": 8,
+      "connectionGeneration": 6,
+      "complete": true
+    },
+    "directory": {"volumeId": "volume-2", "fileId": "991"},
+    "entries": []
+  },
+  "readFile": {
+    "revision": {
+      "location": {
+        "holder": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+        "rootId": "drafts",
+        "relativePath": "chapter.txt"
+      },
+      "identity": {"volumeId": "volume-2", "fileId": "18446744073709551612"},
+      "version": 7,
+      "digest": "cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4"
+    },
+    "parent": {"volumeId": "volume-2", "fileId": "991"},
+    "bytesBase64": "b2xk"
+  },
+  "cliRpc": {
+    "kind": "execution.rpc",
+    "via": "cli",
+    "header": {
+      "protocolMajor": 1,
+      "sender": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+      "receiver": {"deviceId": "desk", "instanceId": "studio"},
+      "engineLaunchId": "engine-5",
+      "connectionGeneration": 6,
+      "requestId": "rpc-call-6"
+    },
+    "origin": {
+      "execution": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+      "tree": {"treeId": "tree-3", "launchId": "launch-3", "treeGeneration": 2},
+      "round": {
+        "role": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"},
+        "occupancyGeneration": 4,
+        "sessionId": "session-2",
+        "roundId": "round-8",
+        "attemptId": "attempt-8"
+      }
+    },
+    "originalRequestId": "cli-2",
+    "parameterDigest": "08bf0ad1fb7076121463e8c5733161a0a7318132e91bceebcef2239321aa6afe",
+    "tokenDigest": "b2781b4615ebb9b39e51139ee296fbac589ac282fda5856cb941d9dbe7d4440a",
+    "command": {
+      "protocolMajor": 1,
+      "commandId": "cli-2",
+      "target": {"deviceId": "desk", "instanceId": "studio", "companyId": "press"},
+      "method": "runtime.status",
+      "params": {}
+    }
+  },
+  "rpcLookup": {
+    "kind": "execution.rpcLookup",
+    "header": {
+      "protocolMajor": 1,
+      "sender": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+      "receiver": {"deviceId": "desk", "instanceId": "studio"},
+      "engineLaunchId": "engine-5",
+      "connectionGeneration": 7,
+      "requestId": "receipt-query-7"
+    },
+    "origin": {
+      "execution": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+      "tree": {"treeId": "tree-3", "launchId": "launch-3", "treeGeneration": 2},
+      "round": {
+        "role": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"},
+        "occupancyGeneration": 4,
+        "sessionId": "session-2",
+        "roundId": "round-8",
+        "attemptId": "attempt-8"
+      }
+    },
+    "originalRequestId": "cli-2",
+    "parameterDigest": "08bf0ad1fb7076121463e8c5733161a0a7318132e91bceebcef2239321aa6afe"
+  },
+  "missingReply": {
+    "kind": "execution.rpcReply",
+    "header": {
+      "protocolMajor": 1,
+      "sender": {"deviceId": "desk", "instanceId": "studio"},
+      "receiver": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+      "engineLaunchId": "engine-5",
+      "connectionGeneration": 7,
+      "requestId": "receipt-query-7"
+    },
+    "outcome": {
+      "origin": {
+        "execution": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+        "tree": {"treeId": "tree-3", "launchId": "launch-3", "treeGeneration": 2},
+        "round": {
+          "role": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"},
+          "occupancyGeneration": 4,
+          "sessionId": "session-2",
+          "roundId": "round-8",
+          "attemptId": "attempt-8"
+        }
+      },
+      "originalRequestId": "cli-2",
+      "parameterDigest": "08bf0ad1fb7076121463e8c5733161a0a7318132e91bceebcef2239321aa6afe",
+      "state": "notReceived",
+      "code": "NOT_FOUND"
+    }
   }
 }

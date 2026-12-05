@@ -40,13 +40,23 @@ it('keeps original placement commands usable and routes qualified device, accoun
 });
 
 it('qualifies the write baseline and opened parent and returns two independently readable versions on conflict', () => {
+  const { listing, readFile } = samples;
+  const listResult = devices(operations['workspaces.list'].result);
+  const readResult = devices(operations['workspaces.read'].result);
+  expect(listResult(listing)).toBe(true);
+  expect(listResult({ position: listing.position, entries: [] })).toBe(false);
+  expect(readResult(readFile)).toBe(true);
+  expect(readResult({ revision: readFile.revision, bytesBase64: readFile.bytesBase64 })).toBe(false);
+  const replace = { ...content, location: readFile.revision.location, parent: readFile.parent, base: readFile.revision };
+  expect(replace).toEqual(write.params);
+  expect(checkWorkspaceCommand(execution, { ...write, params: replace })).toBeUndefined();
   expect(checkWorkspaceCommand(execution, write)).toBeUndefined();
   expect(checkWorkspaceCommand(otherInstance, write)).toBe('PEER_IDENTITY_MISMATCH');
   expect(checkWorkspaceCommand(execution, { ...write, params: { ...write.params, base: { ...base, location: { ...location, holder: otherInstance } } } }))
     .toBe('PEER_IDENTITY_MISMATCH');
   expect(devices()({ ...write, params: { ...content, location } })).toBe(false);
-  const create = { writeMode: 'create', location, parent: write.params.parent, bytesBase64: '' };
-  expect(devices()({ ...write, params: create })).toBe(true);
+  const create = { writeMode: 'create', location, parent: listing.directory, bytesBase64: '' };
+  expect(checkWorkspaceCommand(execution, { ...write, params: create })).toBeUndefined();
   expect(devices()({ ...write, params: { ...create, base } })).toBe(false);
   expect(devices()({ ...write, params: { writeMode: 'create', location, bytesBase64: '' } })).toBe(false);
   const proposed = { ...base!, location: { ...location, relativePath: 'chapter-conflict.txt' },
@@ -61,11 +71,35 @@ it('qualifies the write baseline and opened parent and returns two independently
   expect(checkWorkspaceCommand(execution, command('workspaces.diff', execution, { before: base, after: proposed }))).toBeUndefined();
 });
 
+it('continues each directory or Git snapshot with its cursor and keeps cursor out of file locations', () => {
+  const root = { ...location, relativePath: '.' };
+  const position = { ...samples.listing.position, complete: false, nextCursor: 'page-2' };
+  for (const [method, params, page] of [
+    ['workspaces.list', root, { ...samples.listing, position }],
+    ['workspaces.find', { under: root, query: 'draft', match: 'name' }, { ...samples.listing, position }],
+    ['workspaces.gitGraph', root, { repository: root, commits: [], position }],
+  ] as const) {
+    expect(devices(operations[method].result)(page)).toBe(true);
+    expect(checkWorkspaceCommand(execution, command(method, execution, params))).toBeUndefined();
+    expect(checkWorkspaceCommand(execution, command(method, execution, { ...params, cursor: page.position.nextCursor }))).toBeUndefined();
+    expect(checkWorkspaceCommand(execution, command(method, execution, { ...params, cursor: '' }))).toBe('INVALID_ARGUMENT');
+  }
+  expect(checkWorkspaceCommand(execution, command('workspaces.read', execution, { location: { ...location, cursor: 'page-2' } })))
+    .toBe('INVALID_ARGUMENT');
+  for (const target of [execution, otherInstance]) {
+    const status = command('devices.status', target, {});
+    expect(devices()(status)).toBe(true);
+    expect(checkWorkspaceCommand(execution, status)).toBe('INVALID_ARGUMENT');
+  }
+});
+
 it('keeps a pinned transfer pending through a missing chunk and checks the received holder and version', () => {
   const host = { deviceId: 'desk', instanceId: 'studio' };
   const source = { location: { holder: host, rootId: 'drafts', relativePath: '.' }, version: 6, commit: 'a'.repeat(40) };
   const destination = { holder: execution, rootId: 'received', relativePath: '.' };
   const request = { commandId: 'transfer-2', params: { source, destination, targetRef: 'refs/heads/delivery', files: [] } };
+  expectTypeOf<Parameters<typeof checkWorkspaceTransferReceipt>[1]>().toEqualTypeOf<unknown>();
+  expect(checkWorkspaceTransferReceipt(request, null)).toBe('INVALID_ARGUMENT');
   expect(checkWorkspaceCommand(host, command('workspaces.transfer', host, request.params))).toBeUndefined();
   const pending = { source, destination, commandId: request.commandId, state: 'transferring' as const, chunks: [chunkProgress] };
   expect(checkWorkspaceTransferReceipt(request, pending)).toBeUndefined();
@@ -92,6 +126,8 @@ it('gives Git and listener views to the owner and binds the preview to its clien
     expect(operations[method].mcp).toBe(method.replace('.', '_'));
   }
   const binding = { clientSessionId: 'preview-A', connectionGeneration: 7, listener: { address: '::1', port: 8080 } };
+  expectTypeOf<Parameters<typeof checkPortPreviewReceipt>[2]>().toEqualTypeOf<unknown>();
+  expect(checkPortPreviewReceipt(execution, binding, null)).toBe('INVALID_ARGUMENT');
   const preview = { holder: execution, binding, state: 'open' as const, tunnelId: 'tunnel-A' };
   expect(checkPortPreviewReceipt(execution, binding, preview)).toBeUndefined();
   expect(checkPortPreviewReceipt(otherInstance, binding, preview)).toBe('PEER_IDENTITY_MISMATCH');

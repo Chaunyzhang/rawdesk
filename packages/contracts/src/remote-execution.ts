@@ -6,12 +6,13 @@ import { sameCompany, sameInstance } from './devices.js';
 import { checkOpenRound, type InputBatch } from './harness.js';
 import type * as Harness from '../generated/harness/types.js';
 import type { FrameHeader, RemoteLaunchPermit, RemoteRoundRef } from '../generated/round/types.js';
+import type { SessionToken } from '../generated/work/types.js';
 import type { RemoteArchiveACK, RemoteStream, RemoteStreamSegment, TreeOwnership } from '../generated/tree/types.js';
 import { getValidator as harness } from '../generated/harness/validate.js';
 import { getValidator as tree } from '../generated/tree/validate.js';
 
 export type { RemoteLaunchPermit, RemoteRoundRef, RemoteArchiveACK, RemoteStream, RemoteStreamSegment, TreeOwnership };
-export type { RemoteSessionRPC, RemoteSessionRPCReply, RemoteRPCOutcome } from '../generated/harness/types.js';
+export type { RemoteSessionRPC, RemoteSessionRPCLookup, RemoteSessionRPCReply, RemoteRPCOutcome } from '../generated/harness/types.js';
 export type RemoteOpenRound = Omit<Harness.RemoteOpenRound<'wire'>, 'inputs'> & { inputs: InputBatch };
 
 // Supplied by the paired transport after checking the executor's grant to this
@@ -26,6 +27,7 @@ export interface AuthenticatedExecutionLink {
 
 const validOpen = harness('#/definitions/RemoteOpenRound') as ValidateFunction<RemoteOpenRound>;
 const validRpc = harness('#/definitions/RemoteSessionRpc') as ValidateFunction<Harness.RemoteSessionRPC>;
+const validLookup = harness('#/definitions/RemoteSessionRpcLookup') as ValidateFunction<Harness.RemoteSessionRPCLookup>;
 const validReply = harness('#/definitions/RemoteSessionRpcReply') as ValidateFunction<Harness.RemoteSessionRPCReply>;
 const validOwnership = tree('#/definitions/TreeOwnership') as ValidateFunction<TreeOwnership>;
 const validSegment = tree('#/definitions/RemoteStreamSegment') as ValidateFunction<RemoteStreamSegment>;
@@ -66,9 +68,9 @@ export function checkTreeOwnership(company: CompanyAddress, execution: InstanceA
   if (!equal(input.tree, registeredTree)) return 'WRITE_CONFLICT';
 }
 
-// issued comes from the original reservation/launch registration. Its header
-// and digest cannot be refreshed by replacing fields in the incoming frame.
-export function checkRemoteOpenRound(link: AuthenticatedExecutionLink, issued: RemoteLaunchPermit<'wire'>,
+// On first receipt the paired host supplies the permit. On replay the executor
+// also binds the frame to its original durable launch registration.
+export function checkRemoteOpenRound(link: AuthenticatedExecutionLink, issued: RemoteLaunchPermit<'wire'> | undefined,
   input: unknown): ErrorCode | undefined {
   if (!validOpen(input)) return invalidFrame(input);
   const { launch, inputs } = input;
@@ -77,12 +79,13 @@ export function checkRemoteOpenRound(link: AuthenticatedExecutionLink, issued: R
   if (error) return error;
   if (!sameCompany(permit.binding.round.role, link.company) || !sameInstance(permit.binding.execution, link.execution) ||
       workspace.ownerDeviceId !== link.execution.deviceId) return 'PEER_IDENTITY_MISMATCH';
-  if (!equal(header, issued.header)) return 'WRITE_CONFLICT';
+  if (issued && !equal(header, issued.header)) return 'WRITE_CONFLICT';
+  const expected = issued ?? launch;
   return checkOpenRound({ local: link.execution, peer: link.company, engineLaunchId: link.engineLaunchId,
     connectionGeneration: link.connectionGeneration },
     { kind: 'driver.openRoundV2', header, permit, tree, workspace, parameterDigest, inputs },
-    { kind: 'driver.openRoundV2', originalRequestId: issued.header.requestId, permit: issued.permit,
-      tree: issued.tree, workspace: issued.workspace, parameterDigest: issued.parameterDigest, inputs });
+    { kind: 'driver.openRoundV2', originalRequestId: expected.header.requestId, permit: expected.permit,
+      tree: expected.tree, workspace: expected.workspace, parameterDigest: expected.parameterDigest, inputs });
 }
 
 function checkOrigin(link: AuthenticatedExecutionLink, expected: RemoteRoundRef, actual: RemoteRoundRef): ErrorCode | undefined {
@@ -90,7 +93,10 @@ function checkOrigin(link: AuthenticatedExecutionLink, expected: RemoteRoundRef,
   if (!equal(actual, expected)) return 'WRITE_CONFLICT';
 }
 
-export function checkRemoteSessionRpc(link: AuthenticatedExecutionLink, registered: RemoteRoundRef, input: unknown): ErrorCode | undefined {
+type AuthenticateSession = (digest: string, peer: InstanceAddress) => SessionToken<'wire'> | undefined;
+
+export function checkRemoteSessionRpc(link: AuthenticatedExecutionLink, registered: RemoteRoundRef, input: unknown,
+  authenticate?: AuthenticateSession): ErrorCode | undefined {
   if (!validRpc(input)) return invalidFrame(input);
   const error = checkRoute(link, input.header, false, input.kind) ?? checkOrigin(link, registered, input.origin);
   if (error) return error;
@@ -98,13 +104,35 @@ export function checkRemoteSessionRpc(link: AuthenticatedExecutionLink, register
   if (originalId !== input.originalRequestId) return 'INVALID_ARGUMENT';
   const payload = input.command ? canonicalJson(input.command) : Buffer.from(input.bytesBase64!, 'base64');
   if (createHash('sha256').update(payload).digest('hex') !== input.parameterDigest) return 'INVALID_ARGUMENT';
+  if (input.via === 'cli') {
+    const session = authenticate?.(input.tokenDigest!, link.execution);
+    const { round, tree } = registered;
+    if (!session || session.revoked || session.tokenDigest !== input.tokenDigest || !sameInstance(session.execution, link.execution) ||
+        !equal(session.role, round.role) || session.occupancyGeneration !== round.occupancyGeneration ||
+        session.sessionId !== round.sessionId || !equal(session.tree, tree)) return 'ACCESS_DENIED';
+  }
 }
 
-export function checkRemoteRpcReply(link: AuthenticatedExecutionLink, sent: Harness.RemoteSessionRPC, input: unknown): ErrorCode | undefined {
+type RpcReceiptIdentity = Pick<Harness.RemoteSessionRPC, 'origin' | 'originalRequestId' | 'parameterDigest'>;
+
+// The host reads by original occurrence and ID before comparing the digest.
+// A miss on the digest alone cannot prove that the host never received a call.
+export function checkRemoteRpcLookup(link: AuthenticatedExecutionLink, registered: RemoteRoundRef, input: unknown,
+  original?: RpcReceiptIdentity): ErrorCode | undefined {
+  if (!validLookup(input)) return invalidFrame(input);
+  const error = checkRoute(link, input.header, false, input.kind) ?? checkOrigin(link, registered, input.origin);
+  if (error) return error;
+  if (original && (!equal(original.origin, input.origin) || original.originalRequestId !== input.originalRequestId ||
+      original.parameterDigest !== input.parameterDigest)) return 'WRITE_CONFLICT';
+}
+
+export function checkRemoteRpcReply(link: AuthenticatedExecutionLink, sent: Harness.RemoteSessionRPC | Harness.RemoteSessionRPCLookup,
+  input: unknown): ErrorCode | undefined {
   if (!validReply(input)) return invalidFrame(input);
   const { header, outcome } = input;
   const error = checkRoute(link, header, true, sent.kind) ?? checkOrigin(link, sent.origin, outcome.origin);
   if (error) return error;
+  if (outcome.state === 'notReceived' && sent.kind !== 'execution.rpcLookup') return 'INVALID_ARGUMENT';
   if (header.requestId !== sent.header.requestId || header.connectionGeneration !== sent.header.connectionGeneration ||
       header.engineLaunchId !== sent.header.engineLaunchId || outcome.originalRequestId !== sent.originalRequestId ||
       outcome.parameterDigest !== sent.parameterDigest) return 'WRITE_CONFLICT';
@@ -137,10 +165,11 @@ export function remoteReclaimThrough(link: AuthenticatedExecutionLink,
       localThrough > producedThrough || ack.contiguousThrough > producedThrough) return { error: 'INVALID_ARGUMENT' };
   if (ack.contiguousThrough < previousHostThrough) return { error: 'WRITE_CONFLICT' };
   if (ack.gaps.length && ack.gaps[0]!.first !== ack.contiguousThrough + 1) return { error: 'INVALID_ARGUMENT' };
-  let previous = ack.contiguousThrough;
+  let previousEnd: number | undefined;
   for (const gap of ack.gaps) {
-    if (gap.first <= previous || gap.last < gap.first || gap.last > producedThrough) return { error: 'INVALID_ARGUMENT' };
-    previous = gap.last;
+    if (gap.last < gap.first || gap.last > producedThrough || (previousEnd !== undefined && gap.first <= previousEnd + 1))
+      return { error: 'INVALID_ARGUMENT' };
+    previousEnd = gap.last;
   }
   return { through: Math.min(localThrough, ack.contiguousThrough) };
 }

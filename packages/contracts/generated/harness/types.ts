@@ -656,10 +656,10 @@ export type RemoteLaunchPermit<View extends "legacy" | "wire" = "legacy"> = {
 }
 
 /**
- * Only a live remote tree may send. The header identifies this transmission. MCP preserves
- * the proxy's launchId:sequence command ID and hashes its original HTTP bytes. CLI
- * preserves command.commandId and hashes canonicalJson(command). Only the original identity
- * and digest are needed for a lost reply lookup.
+ * Only a live remote tree may send. MCP preserves the proxy's launchId:sequence ID and
+ * original HTTP bytes. CLI hashes canonicalJson(command) and presents the digest of the
+ * local CLI credential over the paired channel. The host authenticates that digest for the
+ * original session and checks revocation.
  */
 export type RemoteSessionRPC = {
     bytesBase64?:      string;
@@ -670,6 +670,7 @@ export type RemoteSessionRPC = {
     originalRequestId: string;
     parameterDigest:   string;
     sequence?:         number;
+    tokenDigest?:      string;
     via:               Via;
 }
 
@@ -710,6 +711,21 @@ export type RemoteRoundRef = {
 export type Via = "mcp" | "cli";
 
 /**
+ * Receipt-only request by the paired executor on the current connection. Read by original
+ * round, tree and request ID, then compare the stored digest. A lookup never dispatches a
+ * command. The executor retains only the original receipt identity after losing a reply.
+ */
+export type RemoteSessionRPCLookup = {
+    header:            FrameHeader;
+    kind:              RemoteSessionRPCLookupKind;
+    origin:            RemoteRoundRef;
+    originalRequestId: string;
+    parameterDigest:   string;
+}
+
+export type RemoteSessionRPCLookupKind = "execution.rpcLookup";
+
+/**
  * Local evidence of one RPC. A new offline call finishes immediately. A possibly sent call
  * retains its original identity for a receipt lookup.
  */
@@ -722,14 +738,14 @@ export type RemoteRPCOutcome = {
     state:             RemoteRPCOutcomeState;
 }
 
-export type ErrorCode = "HOST_OFFLINE" | "EFFECT_UNKNOWN";
+export type ErrorCode = "HOST_OFFLINE" | "EFFECT_UNKNOWN" | "NOT_FOUND";
 
-export type RemoteRPCOutcomeState = "notSent" | "needsReconciliation" | "replied";
+export type RemoteRPCOutcomeState = "notSent" | "needsReconciliation" | "replied" | "notReceived";
 
 /**
- * The host returns the original result on the authenticated RPC channel, reversing the
- * request header and echoing its transmission ID. Offline and possibly sent are
- * observations made by the calling executor.
+ * Echo the live call or lookup header in reverse. Only a lookup can return notReceived,
+ * after the host has established absence of the original request. An unfinished request or
+ * an unavailable receipt store does not establish absence.
  */
 export type RemoteSessionRPCReply = {
     header:  FrameHeader;
@@ -752,4 +768,4 @@ export type OutcomeClass = {
     state:             OutcomeState;
 }
 
-export type OutcomeState = "replied";
+export type OutcomeState = "replied" | "notReceived";

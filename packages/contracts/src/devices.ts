@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
+import type { ValidateFunction } from 'ajv';
 import { canonicalJson, type CompanyAddress, type ErrorCode, type InstanceAddress } from './base.js';
 import type { DeviceChallengeRequest } from './owner.js';
 import type { OpenPortPreviewParams, PeerIdentity, PeerMailAcknowledgement, PeerMailContent, PeerMailEnvelope,
@@ -134,7 +135,6 @@ export function checkWorkspaceCommand(holder: InstanceAddress, input: unknown): 
   if (unsupportedProtocol(input)) return 'PROTOCOL_UNSUPPORTED';
   if (!validDeviceCommand(input)) return 'INVALID_ARGUMENT';
   const request = input as WorkspaceRequest;
-  if (!sameInstance(holder, request.target)) return 'PEER_IDENTITY_MISMATCH';
   const matches = (location: { holder: InstanceAddress }) => sameInstance(holder, location.holder);
   let valid: boolean;
   switch (request.method) {
@@ -166,12 +166,12 @@ export function checkWorkspaceCommand(holder: InstanceAddress, input: unknown): 
     }
     default: return 'INVALID_ARGUMENT';
   }
-  if (!valid) return 'PEER_IDENTITY_MISMATCH';
+  if (!valid || !sameInstance(holder, request.target)) return 'PEER_IDENTITY_MISMATCH';
 }
 
-const validTransfer = getValidator('#/definitions/WorkspaceTransferReceipt');
+const validTransfer = getValidator('#/definitions/WorkspaceTransferReceipt') as ValidateFunction<WorkspaceTransferReceipt>;
 export function checkWorkspaceTransferReceipt(request: Pick<OperationTypes['workspaces.transfer'], 'params'> & { commandId: string },
-  input: WorkspaceTransferReceipt): ErrorCode | undefined {
+  input: unknown): ErrorCode | undefined {
   if (!validTransfer(input)) return 'INVALID_ARGUMENT';
   const { source, destination } = request.params;
   if (!sameInstance(source.location.holder, input.source.location.holder) || !sameInstance(destination.holder, input.destination.holder) ||
@@ -185,8 +185,8 @@ export function checkWorkspaceTransferReceipt(request: Pick<OperationTypes['work
   }
 }
 
-const validPreview = getValidator('#/definitions/PortPreviewReceipt');
-export function checkPortPreviewReceipt(holder: InstanceAddress, binding: OpenPortPreviewParams, input: PortPreviewReceipt): ErrorCode | undefined {
+const validPreview = getValidator('#/definitions/PortPreviewReceipt') as ValidateFunction<PortPreviewReceipt>;
+export function checkPortPreviewReceipt(holder: InstanceAddress, binding: OpenPortPreviewParams, input: unknown): ErrorCode | undefined {
   if (!validPreview(input)) return 'INVALID_ARGUMENT';
   if (!sameInstance(holder, input.holder)) return 'PEER_IDENTITY_MISMATCH';
   if (!equal(input.binding, binding)) return 'WRITE_CONFLICT';

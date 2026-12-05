@@ -855,13 +855,24 @@
       "required": ["location", "identity", "entryKind"]
     },
     "WorkspaceListing": {
+      "description": "directory identifies the opened list target or find root, including an empty directory.",
       "type": "object", "additionalProperties": false,
-      "properties": {"position": {"$ref": "base.json#/definitions/SnapshotPosition"}, "entries": {"type": "array", "items": {"$ref": "#/definitions/WorkspaceEntry"}}},
-      "required": ["position", "entries"]
+      "properties": {"position": {"$ref": "base.json#/definitions/SnapshotPosition"}, "directory": {"$ref": "#/definitions/FileIdentity"}, "entries": {"type": "array", "items": {"$ref": "#/definitions/WorkspaceEntry"}}},
+      "required": ["position", "directory", "entries"]
+    },
+    "ListWorkspaceParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "holder": {"$ref": "#/definitions/WorkspaceLocation/properties/holder"},
+        "rootId": {"$ref": "#/definitions/WorkspaceLocation/properties/rootId"},
+        "relativePath": {"$ref": "#/definitions/WorkspaceLocation/properties/relativePath"},
+        "cursor": {"$ref": "base.json#/definitions/SnapshotPosition/properties/nextCursor"}
+      },
+      "required": ["holder", "rootId", "relativePath"]
     },
     "FindWorkspaceParams": {
       "type": "object", "additionalProperties": false,
-      "properties": {"under": {"$ref": "#/definitions/WorkspaceLocation"}, "query": {"type": "string", "minLength": 1}, "match": {"enum": ["name", "content"]}},
+      "properties": {"under": {"$ref": "#/definitions/WorkspaceLocation"}, "query": {"type": "string", "minLength": 1}, "match": {"enum": ["name", "content"]}, "cursor": {"$ref": "base.json#/definitions/SnapshotPosition/properties/nextCursor"}},
       "required": ["under", "query", "match"]
     },
     "ReadWorkspaceParams": {
@@ -871,9 +882,10 @@
       "oneOf": [{"required": ["location"]}, {"required": ["revision"]}]
     },
     "WorkspaceFileContents": {
+      "description": "parent is the opened parent directory of revision.location, as observed with the file revision.",
       "type": "object", "additionalProperties": false,
-      "properties": {"revision": {"$ref": "#/definitions/WorkspaceFileVersion"}, "bytesBase64": {"type": "string"}},
-      "required": ["revision", "bytesBase64"]
+      "properties": {"revision": {"$ref": "#/definitions/WorkspaceFileVersion"}, "parent": {"$ref": "#/definitions/FileIdentity"}, "bytesBase64": {"type": "string"}},
+      "required": ["revision", "parent", "bytesBase64"]
     },
     "WriteWorkspaceParams": {
       "description": "The command ID identifies the write. The holder verifies the opened parent and final name before creating or replacing. Replacement also checks the observed file identity and revision.",

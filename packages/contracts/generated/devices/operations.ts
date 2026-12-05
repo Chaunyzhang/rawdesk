@@ -301,7 +301,7 @@ export const operations = {
       "role"
     ],
     "target": "base.json#/definitions/InstanceAddress",
-    "params": "work.json#/definitions/WorkspaceLocation",
+    "params": "work.json#/definitions/ListWorkspaceParams",
     "result": "work.json#/definitions/WorkspaceListing",
     "error": "base.json#/definitions/CommandError",
     "cli": [
@@ -408,7 +408,7 @@ export const operations = {
       "owner"
     ],
     "target": "base.json#/definitions/InstanceAddress",
-    "params": "work.json#/definitions/WorkspaceLocation",
+    "params": "work.json#/definitions/ListWorkspaceParams",
     "result": "work.json#/definitions/WorkspaceCommitGraph",
     "error": "base.json#/definitions/CommandError",
     "cli": null,
@@ -532,7 +532,7 @@ export interface OperationTypes {
   };
   "workspaces.list": {
     target: import("../base/types.js").InstanceAddress;
-    params: import("../work/types.js").WorkspaceLocation;
+    params: import("../work/types.js").ListWorkspaceParams;
     result: import("../work/types.js").WorkspaceListing;
   };
   "workspaces.find": {
@@ -562,7 +562,7 @@ export interface OperationTypes {
   };
   "workspaces.gitGraph": {
     target: import("../base/types.js").InstanceAddress;
-    params: import("../work/types.js").WorkspaceLocation;
+    params: import("../work/types.js").ListWorkspaceParams;
     result: import("../work/types.js").WorkspaceCommitGraph;
   };
   "devices.listPorts": {
