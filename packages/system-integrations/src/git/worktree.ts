@@ -33,12 +33,12 @@ function wrongHolder(location: string): never {
   throw Object.assign(new Error(location), { code: 'INSTANCE_MISMATCH', location, retry: 'none' });
 }
 
-function publishRegistration(directory: OpenObject, name: string, contents: string) {
+async function publishRegistration(directory: OpenObject, name: string, contents: string) {
   const temporary = randomUUID() + '.tmp';
-  directoryEntry(directory, 'stage', temporary, String(0o600), Buffer.from(contents));
-  try { directoryEntry(directory, 'create', name, temporary); }
+  await directoryEntry(directory, 'stage', temporary, String(0o600), Buffer.from(contents));
+  try { await directoryEntry(directory, 'create', name, temporary); }
   catch (error) {
-    directoryEntry(directory, 'unlink', temporary);
+    await directoryEntry(directory, 'unlink', temporary);
     throw error;
   }
 }
@@ -95,7 +95,7 @@ export function createWorktreeHolder(instanceRoot: string, local: InstanceAddres
       const existing = guard.entry(pinned, name);
       if (existing) existing.close();
       else {
-        try { directoryEntry(pinned, 'mkdir', name); }
+        try { await directoryEntry(pinned, 'mkdir', name); }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'WRITE_CONFLICT') throw error; }
       }
       if (!isDeepStrictEqual(parent, await resolveRef(parent.identity.workspace))) changed('checkout.parent');
@@ -195,10 +195,12 @@ export function createWorktreeHolder(instanceRoot: string, local: InstanceAddres
     const tree: Worktree = { worktreeId: randomUUID(), version: 1, holder: local, worker: request.target,
       repository: repository.identity, checkout: checkout.identity, baseCommit, state: 'active',
       ...(params.assignmentId !== undefined && { assignmentId: params.assignmentId }) };
-    guard.inspect(admin.realPath, obj => {
-      if (!sameFile(obj.id, admin)) changed('checkout.gitDir');
-      publishRegistration(obj, registration, JSON.stringify({ tree, repository, checkout, admin }));
-    });
+    const directory = guard.open(admin.realPath);
+    try {
+      if (!sameFile(directory.id, admin)) changed('checkout.gitDir');
+      await publishRegistration(directory, registration, JSON.stringify({ tree, repository, checkout, admin }));
+      directory.verify();
+    } finally { directory.close(); }
     return tree;
   }
 

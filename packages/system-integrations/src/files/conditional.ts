@@ -8,7 +8,7 @@ import type { InstanceAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { ChunkManifest, FileIdentity, FindWorkspaceParams, ListWorkspaceParams, ReadWorkspaceParams, ResolvedWorkspace,
   WorkspaceEntry, WorkspaceFileVersion, WorkspaceListing, WorkspaceLocation, WorkspaceWriteReceipt, WriteWorkspaceParams } from '@rawdesk/contracts/work';
 import { getValidator } from '@rawdesk/contracts/work/validate';
-import { conflict, createPathGuard, denied, identity, missing, sameFile, within } from './guard.js';
+import { conflict, createPathGuard, denied, identity, sameFile, within } from './guard.js';
 import type { OpenObject } from './guard.js';
 import { digest, FileJournal, type Intent } from './journal.js';
 import { stageArea } from './staging.js';
@@ -44,8 +44,10 @@ function invalid(): never {
   throw Object.assign(new Error('Invalid workspace request'), { code: 'INVALID_ARGUMENT', location: 'params', retry: 'correctInput' });
 }
 
-const pending = new Map<string, Promise<void>>();
-async function locked<T>(keys: string[], operation: () => Promise<T>): Promise<T> {
+// Separate holders never block one another. Adapters opened on the same
+// local journal share serialization until the last adapter closes.
+const holders = new Map<string, { pending: Map<string, Promise<void>>; users: number }>();
+async function locked<T>(pending: Map<string, Promise<void>>, keys: string[], operation: () => Promise<T>): Promise<T> {
   const previous = keys.map(key => pending.get(key));
   const { promise, resolve: release } = Promise.withResolvers<void>();
   for (const key of keys) pending.set(key, promise);
@@ -73,11 +75,27 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions) {
   const storeVolume = String(statSync(store, { bigint: true }).dev);
   const journal = new FileJournal(store);
   const guard = createPathGuard(instanceRoot, options.protectedRoots, (parent, name) => journal.hidesStage(parent, name));
-  const publish = options.publish ?? nativePublish(platform, options.versionRoot);
+  const native = nativePublish(platform, options.versionRoot);
+  const publish = options.publish ?? native;
+  const storeKey = realpathSync.native(store);
+  const locks = holders.get(storeKey) ?? { pending: new Map<string, Promise<void>>(), users: 0 };
+  holders.set(storeKey, locks);
+  locks.users++;
+  let closed = false;
+  function close() {
+    if (closed) return;
+    closed = true;
+    journal.close();
+    if (--locks.users === 0) holders.delete(storeKey);
+  }
+  function checkHolder(address: InstanceAddress) {
+    if (!isDeepStrictEqual(address, holder)) throw Object.assign(new Error('Workspace holder mismatch'),
+      { code: 'PEER_IDENTITY_MISMATCH', location: 'holder', retry: 'none' });
+  }
 
   async function rootFor(location: WorkspaceLocation) {
     if (!validLocation(location)) invalid();
-    if (!isDeepStrictEqual(location.holder, holder)) denied();
+    checkHolder(location.holder);
     if (process.platform === 'win32' && location.relativePath.split('/').some(name =>
       name !== '.' && (/[:*?"<>|]|[ .]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(name)))) denied();
     const ref = { ownerDeviceId: holder.deviceId, rootId: location.rootId, relativePath: '.' };
@@ -105,15 +123,25 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions) {
     } finally { for (const obj of opened.reverse()) obj.close(); }
   }
 
+  async function authorizeStored(location: WorkspaceLocation, ...ids: FileIdentity[]) {
+    const root = await rootFor(location);
+    try { guard.checkStored(resolve(root.path, location.relativePath), ...ids); }
+    finally { root.close(); }
+  }
   async function read(params: ReadWorkspaceParams) {
     if (!validRead(params)) invalid();
-    const location = params.location ?? params.revision!.location;
-    return withTarget(location, ({ file, addressed }) => {
-      if (params.revision) {
-        const contents = journal.read(params.revision);
-        if (!sameFile(contents.parent, addressed.id)) conflict();
+    if (params.revision) {
+      const revision = params.revision, root = await rootFor(revision.location);
+      try {
+        const path = resolve(root.path, revision.location.relativePath);
+        guard.checkStored(path, revision.identity);
+        const contents = journal.read(revision);
+        guard.checkStored(path, contents.parent);
         return contents;
-      }
+      } finally { root.close(); }
+    }
+    const location = params.location!;
+    return withTarget(location, ({ file, addressed }) => {
       if (!file) conflict();
       const bytes = guard.bytes(file);
       const revision = journal.snapshot(location, file.id, addressed.id, bytes, file.info.ctimeNs);
@@ -127,31 +155,43 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions) {
       const entries: WorkspaceEntry[] = [];
       const pending = [location], visited = new Set<string>();
       let directory: FileIdentity | undefined;
+      const links = new Map();
+      const skippable = (error: unknown) => ['ACCESS_DENIED', 'ENOENT', 'EACCES', 'EPERM', 'ELOOP', 'ENOTDIR',
+        ...(search ? ['WRITE_CONFLICT'] : [])].includes((error as NodeJS.ErrnoException).code ?? '');
       while (pending.length) {
         const current = pending.pop()!;
-        guard.inspect(resolve(root.path, current.relativePath), dir => {
-          if (!dir.info.isDirectory()) denied();
-          directory ??= dir.id;
-          const key = canonicalJson(dir.id);
-          if (visited.has(key)) return;
-          visited.add(key);
-          for (const name of readdirSync(dir.path).sort()) {
-            const child = { ...location, relativePath: posix.join(current.relativePath, name) };
-            let obj: OpenObject | undefined;
-            try {
-              obj = guard.entry(dir, name, root.path);
-              if (!obj) continue;
-              const entryKind = obj.info.isDirectory() ? 'directory' : 'file';
-              if (search && entryKind === 'directory') pending.push(child);
-              const found = !search || (search.match === 'name' ? name.includes(search.query)
-                : entryKind === 'file' && guard.bytes(obj).includes(Buffer.from(search.query)));
-              if (found) entries.push({ entryKind, identity: obj.id, location: child,
-                ...(search?.match === 'content' && { matchedText: search.query }) });
-            } catch (error) {
-              if (!['ACCESS_DENIED', 'ENOENT', 'EACCES', 'EPERM', 'ELOOP', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-            } finally { obj?.close(); }
-          }
-        }, root.path);
+        const children: WorkspaceLocation[] = [];
+        const foundEntries: WorkspaceEntry[] = [];
+        try {
+          guard.inspect(resolve(root.path, current.relativePath), dir => {
+            if (!dir.info.isDirectory()) denied();
+            directory ??= dir.id;
+            const key = canonicalJson(dir.id);
+            if (visited.has(key)) return;
+            visited.add(key);
+            for (const name of readdirSync(dir.path).sort()) {
+              const child = { ...location, relativePath: posix.join(current.relativePath, name) };
+              let obj: OpenObject | undefined;
+              try {
+                obj = guard.entry(dir, name, root.path, links);
+                if (!obj) continue;
+                const entryKind = obj.info.isDirectory() ? 'directory' : 'file';
+                if (search && entryKind === 'directory') children.push(child);
+                const found = !search || (search.match === 'name' ? name.includes(search.query)
+                  : entryKind === 'file' && guard.bytes(obj).includes(Buffer.from(search.query)));
+                if (found) foundEntries.push({ entryKind, identity: obj.id, location: child,
+                  ...(search?.match === 'content' && { matchedText: search.query }) });
+              } catch (error) {
+                if (!skippable(error)) throw error;
+              } finally { obj?.close(); }
+            }
+          }, root.path, links);
+        } catch (error) {
+          if (current === location || !skippable(error)) throw error;
+          continue;
+        }
+        for (const entry of foundEntries) entries.push(entry);
+        for (const child of children.reverse()) pending.push(child);
       }
       root.verify();
       return { directory: directory!, entries, position: { target: holder, complete: true, filter: search ? { ...search } : { ...location },
@@ -168,163 +208,232 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions) {
     t.root.verify(); t.addressed.verify(); t.parent.verify();
     if (!sameFile(t.addressed.id, parent)) conflict();
   }
-  function currentVersion(t: Target, location: WorkspaceLocation) {
+  function observe(t: Target, location: WorkspaceLocation) {
     const obj = guard.entry(t.parent, t.name, t.root.path);
     if (!obj) return;
-    try { return journal.snapshot(location, obj.id, t.addressed.id, guard.bytes(obj), obj.info.ctimeNs); } finally { obj.close(); }
+    try {
+      return { version: journal.snapshot(location, obj.id, t.addressed.id, guard.bytes(obj), obj.info.ctimeNs),
+        links: obj.info.nlink };
+    } finally { obj.close(); }
   }
-  // Acknowledgement needs the intent's exact staged inode and, for exchange,
-  // the displaced object at its nonce name. Matching target bytes alone prove nothing.
-  async function reconcile(key: string, id: string, intent: Intent, t: Target, executed = false): Promise<WorkspaceWriteReceipt> {
-    if (!sameFile(t.addressed.id, intent.parent) || !sameFile(t.parent.id, intent.targetParent) || t.name !== intent.name) return unknown(id);
-    const current = currentVersion(t, intent.location);
-    if (!current || !sameFile(current.identity, intent.proposed.identity) || current.digest !== intent.proposed.digest) return unknown(id);
-    const stage = stagePath(t, intent);
-    let receipt: WorkspaceWriteReceipt = { state: 'written', commandId: id, current };
+  function sameContents(version: WorkspaceFileVersion | undefined, expected: WorkspaceFileVersion) {
+    return !!version && sameFile(version.identity, expected.identity) && version.digest === expected.digest;
+  }
+  function stagedVersion(t: Target, intent: Intent) {
+    let fd: number;
+    try { fd = openSync(stagePath(t, intent), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); }
+    catch { return; }
+    try {
+      const info = fstatSync(fd, { bigint: true });
+      if (!info.isFile() || info.nlink !== 1n) return;
+      guard.checkIdentity(info);
+      const bytes = readFileSync(fd);
+      if (info.ctimeNs !== fstatSync(fd, { bigint: true }).ctimeNs) return;
+      return journal.snapshot(intent.location, identity(info), intent.parent, bytes, info.ctimeNs);
+    } finally { closeSync(fd); }
+  }
+
+  async function reconcile(key: string, id: string, intent: Intent, t: Target): Promise<WorkspaceWriteReceipt> {
+    const saved = journal.get(key)?.receipt;
+    if (saved) return saved;
+    checkParent(t, intent.parent);
+    if (!sameFile(t.parent.id, intent.targetParent) || t.name !== intent.name) return unknown(id);
+    let current = observe(t, intent.location)?.version;
+    if (!current) return unknown(id);
+    let receipt: WorkspaceWriteReceipt;
     if (intent.current) {
-      // This is an internal staging object inside the holder's private store.
-      // On mismatch, release bytes only if the old object can be authorized.
-      let fd: number;
-      try { fd = openSync(stage, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); }
-      catch { return unknown(id); }
-      try {
-        const info = fstatSync(fd, { bigint: true });
-        if (!info.isFile()) return unknown(id);
-        guard.checkIdentity(info);
-        const oldId = identity(info);
-        if (info.nlink !== 1n) return unknown(id);
-        const bytes = readFileSync(fd);
-        if (info.ctimeNs !== fstatSync(fd, { bigint: true }).ctimeNs) return unknown(id);
-        if (!sameFile(oldId, intent.current.identity) || digest(bytes) !== intent.current.digest) {
-          if (!executed) return unknown(id);
-          const displaced = journal.snapshot(intent.location, oldId, t.addressed.id, bytes, info.ctimeNs);
-          receipt = { state: 'conflict', commandId: id, current: displaced, proposed: current };
+      if (!intent.displaced && !sameContents(current, intent.proposed)) return unknown(id);
+      const stage = stagedVersion(t, intent);
+      if (!stage) return unknown(id);
+      if (!intent.displaced && !sameContents(stage, intent.current)) {
+        // Persist both immutable sides before attempting the compensating
+        // exchange. Restart can then recognize either orientation of the pair.
+        intent.displaced = stage;
+        journal.updateIntent(key, intent);
+      }
+      if (intent.displaced) {
+        if (sameContents(current, intent.proposed) && sameContents(stage, intent.displaced)) {
+          const area = stageArea(store, t.parent, intent.stageOnTarget);
+          try {
+            await native({ parent: t.parent, name: t.name, stage: area.path(intent.stage), stagedDirectory: area.fd,
+              base: current.identity, proposed: stage.identity });
+          } finally { await area.close(); }
         }
-      } finally { closeSync(fd); }
-    } else if (!intent.publishedCreate) {
-      // For exclusive creates the persisted stage identity binds the new
-      // entry. Requiring the native operation's completion marker on recovery
-      // also handles filesystems with unstable inode numbers.
-      return unknown(id);
+        current = observe(t, intent.location)?.version;
+        if (!current) return unknown(id);
+        const other = stagedVersion(t, intent);
+        if (!other) return unknown(id);
+        // The saved displaced version also identifies the first exchange when
+        // another writer wins the race to the live name before restoration.
+        if (!sameFile(other.identity, intent.proposed.identity) && !sameFile(other.identity, intent.displaced.identity)) return unknown(id);
+        if (!sameContents(other, intent.proposed) && !sameContents(other, intent.displaced)) {
+          // A third edit landed on the exchanged inode during restoration.
+          // Keep its immutable reference with the action before releasing the stage.
+          intent.displacedDuringRestore = other;
+          journal.updateIntent(key, intent);
+        }
+        // If restoration was unsupported, the live name still contains our
+        // proposal. In that orientation the displaced edit is the other side.
+        const alternate = sameContents(current, intent.proposed) ? intent.displaced : intent.proposed;
+        receipt = { state: 'conflict', commandId: id, current, proposed: alternate };
+      } else {
+        receipt = { state: 'written', commandId: id, current };
+      }
+    } else {
+      if (!intent.publishedCreate || !sameContents(current, intent.proposed)) return unknown(id);
+      receipt = { state: 'written', commandId: id, current };
     }
-    await platform.syncDirectory(t.parent.path);
+    try { await platform.syncDirectory(t.parent.path); } catch { return unknown(id); }
     return journal.finish(key, receipt);
   }
 
-  async function query(commandId: string, source: FileOrigin = holder) {
-    const key = actionKey(commandId, source), record = journal.get(key);
-    if (!record) return;
+  function targetLocks(t: Target) {
+    const keys = ['entry:' + canonicalJson([t.parent.id, t.name.normalize('NFC').toLowerCase()])];
+    if (t.file) keys.push('inode:' + canonicalJson(t.file.id));
+    return keys;
+  }
+  async function reconcileRecord(key: string, id: string, record: NonNullable<ReturnType<FileJournal['get']>>) {
+    const { intent } = record;
+    await authorizeStored(intent.location, intent.parent, intent.targetParent);
+    if (record.receipt) return record.receipt;
     try {
-      return await withTarget(record.intent.location, async t => {
-        if (record.receipt) return record.receipt;
-        const receipt = await reconcile(key, commandId, record.intent, t);
+      return await withTarget(intent.location, t => locked(locks.pending, targetLocks(t), async () => {
+        const receipt = await reconcile(key, id, intent, t);
         if (receipt.state !== 'unknown') {
-          const { stageOnTarget, stage, proposed, current } = record.intent;
-          const area = stageArea(store, t.parent, stageOnTarget);
+          const area = stageArea(store, t.parent, intent.stageOnTarget);
           try {
-            const ids = [proposed.identity, ...(current ? [current.identity] : [])];
-            if (area.remove(stage, ids) && stageOnTarget) journal.freeStage(t.parent.id, stage);
-          } finally { area.close(); }
+            const owned = [intent.proposed.identity, ...(intent.current ? [intent.current.identity] : []),
+              ...(intent.displaced ? [intent.displaced.identity] : [])];
+            if (await area.remove(intent.stage, owned) && intent.stageOnTarget) journal.freeStage(t.parent.id, intent.stage);
+          } finally { await area.close(); }
         }
         return receipt;
-      });
+      }));
     } catch (error) {
-      if (!record.receipt && ['WRITE_CONFLICT', 'ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return unknown(commandId);
+      if (['WRITE_CONFLICT', 'ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return unknown(id);
       throw error;
     }
+  }
+  function query(commandId: string, source: FileOrigin = holder) {
+    const key = actionKey(commandId, source);
+    return locked(locks.pending, ['cmd:' + key], async () => {
+      const record = journal.get(key);
+      if (record) return reconcileRecord(key, commandId, record);
+    });
+  }
+
+  async function publishIntent(key: string, commandId: string, t: Target, intent: Intent, area: ReturnType<typeof stageArea>) {
+    let result: Awaited<ReturnType<Publish>>;
+    try {
+      result = await publish({ parent: t.parent, name: t.name, stagedDirectory: area.fd, stage: area.path(intent.stage),
+        proposed: intent.proposed.identity, ...(intent.current && { base: intent.current.identity }) });
+    } catch (error) {
+      if ((error as { unpublished?: boolean }).unpublished) {
+        journal.discardUnpublished(key);
+        throw error;
+      }
+      return unknown(commandId);
+    }
+    if (result !== 'published') {
+      try {
+        checkParent(t, intent.parent);
+        const actual = observe(t, intent.location)?.version;
+        if (!actual) {
+          if (result === 'separate') throw Object.assign(new Error('Exclusive publication unavailable'), { code: 'EXTERNAL_UNAVAILABLE' });
+          conflict();
+        }
+        return journal.finish(key, { state: 'conflict', commandId, current: actual, proposed: intent.proposed });
+      } catch (error) { journal.discardUnpublished(key); throw error; }
+    }
+    if (!intent.current) {
+      intent.publishedCreate = true;
+      journal.updateIntent(key, intent);
+    }
+    return reconcile(key, commandId, intent, t);
+  }
+
+  async function inputBytes(params: WriteWorkspaceParams) {
+    if (params.upload) {
+      if (!options.readUpload) invalid();
+      const bytes = Buffer.from(await options.readUpload(params.upload));
+      if (bytes.length !== params.upload.byteLength || digest(bytes) !== params.upload.asset.version.digest) invalid();
+      return bytes;
+    }
+    const bytes = Buffer.from(params.bytesBase64!, 'base64');
+    if (bytes.toString('base64') !== params.bytesBase64) invalid();
+    return bytes;
   }
 
   async function write(commandId: string, params: WriteWorkspaceParams, source: FileOrigin = holder): Promise<WorkspaceWriteReceipt> {
     if (!commandId || !validWrite(params)) invalid();
     const { location, parent, base } = params;
+    checkHolder(location.holder);
+    if (params.upload) checkHolder(params.upload.asset.version.holder);
     const key = actionKey(commandId, source), parameterDigest = digest(canonicalJson(params));
-    if (base) await read({ revision: base });
-    return withTarget(location, async initial => {
-      checkParent(initial, parent);
-      const locks = ['cmd:' + key, 'entry:' + canonicalJson([initial.parent.id, initial.name.normalize('NFC').toLowerCase()])];
-      if (initial.file) locks.push('inode:' + canonicalJson(initial.file.id));
-      return locked(locks, async () => {
-        const prior = journal.get(key);
-        if (prior) {
-          if (prior.intent.parameterDigest !== parameterDigest) conflict();
-          return (await query(commandId, source))!;
-        }
-        let bytes: Buffer;
-        if (params.upload) {
-          if (!options.readUpload) invalid();
-          bytes = Buffer.from(await options.readUpload(params.upload));
-          if (bytes.length !== params.upload.byteLength || digest(bytes) !== params.upload.asset.version.digest) invalid();
-        } else {
-          bytes = Buffer.from(params.bytesBase64!, 'base64');
-          if (bytes.toString('base64') !== params.bytesBase64) invalid();
-        }
-        return withTarget(location, async t => {
-          checkParent(t, parent);
-          if (!sameFile(t.parent.id, initial.parent.id) || t.name !== initial.name) conflict();
-          const current = currentVersion(t, location);
-          if (base && !current) conflict();
-          const stageOnTarget = storeVolume !== t.parent.id.volumeId || (process.platform === 'linux' && !!base);
-          const stage = '.rawdesk-' + randomUUID();
-          const area = stageArea(store, t.parent, stageOnTarget);
-          const owned: FileIdentity[] = [];
-          let claimed = false, finished = false;
-          try {
-            if (stageOnTarget) journal.reserveStage(t.parent.id, stage);
-            const staged = area.write(stage, bytes, t.file ? Number(t.file.info.mode & 0o777n) : 0o600);
-            owned.push(staged.id);
-            const proposed = journal.snapshot(location, staged.id, parent, bytes, staged.stamp);
-            await platform.syncDirectory(area.directory);
-            const intent: Intent = { parameterDigest, location, parent, targetParent: t.parent.id, name: t.name,
-              ...(current && { current }), proposed, stage, stageOnTarget };
-            if (!journal.claim(key, intent)) {
-              if (journal.get(key)!.intent.parameterDigest !== parameterDigest) conflict();
-              return (await query(commandId, source))!;
-            }
-            claimed = true;
-            const saveConflict = (actual: WorkspaceFileVersion) => {
-              const receipt = journal.finish(key, { state: 'conflict', commandId, current: actual, proposed });
-              finished = true;
-              return receipt;
-            };
-            const registered = await rootFor(location);
-            try { if (!sameFile(registered.id, t.root.id)) conflict(); } finally { registered.close(); }
-            checkParent(t, parent);
-            const latest = currentVersion(t, location);
-            if (latest && (!base || !journal.sameObservation(base, latest) ||
-                t.file!.info.nlink > 1n)) return saveConflict(latest);
-            if (base && !latest) return unknown(commandId);
-            t.file?.verify();
-            let result: Awaited<ReturnType<Publish>>;
-            try {
-              result = await publish({ parent: t.parent, name: t.name, stagedDirectory: area.fd, stage: area.path(stage), proposed: staged.id,
-                ...(base && { base: base.identity }) });
-            } catch (error) {
-              if ((error as NodeJS.ErrnoException).code === 'ACCESS_DENIED') throw error;
-              return unknown(commandId);
-            }
-            checkParent(t, parent);
-            if (result !== 'published') {
-              const actual = currentVersion(t, location);
-              if (actual) return saveConflict(actual);
-              return unknown(commandId);
-            }
-            if (current) owned.push(current.identity);
-            if (!base) journal.markCreate(key, intent);
-            const receipt = await reconcile(key, commandId, intent, t, true);
-            finished = receipt.state !== 'unknown';
-            if (receipt.current) owned.push(receipt.current.identity);
-            return receipt;
-          } finally {
-            try {
-              if ((!claimed || finished) && area.remove(stage, owned) && stageOnTarget) journal.freeStage(t.parent.id, stage);
-            } finally { area.close(); }
+    function replay(record: NonNullable<ReturnType<FileJournal['get']>>) {
+      if (record.intent.parameterDigest !== parameterDigest) conflict();
+      return reconcileRecord(key, commandId, record);
+    }
+
+    async function stageWrite(t: Target, bytes: Buffer) {
+      const stageOnTarget = storeVolume !== t.parent.id.volumeId || (process.platform === 'linux' && !!base);
+      const stage = '.rawdesk-' + randomUUID(), area = stageArea(store, t.parent, stageOnTarget);
+      const owned: FileIdentity[] = [];
+      try {
+        if (stageOnTarget) journal.reserveStage(t.parent.id, stage);
+        const staged = await area.write(stage, bytes, t.file ? Number(t.file.info.mode & 0o777n) : 0o600);
+        owned.push(staged.id);
+        const proposed = journal.snapshot(location, staged.id, parent, bytes, staged.stamp);
+        await platform.syncDirectory(area.directory);
+        // The final binding, baseline and link count all come from this open
+        // after staging. A known conflict is inserted with its receipt.
+        return await withTarget(location, async final => {
+          checkParent(final, parent);
+          if (!sameFile(final.root.id, t.root.id) || !sameFile(final.parent.id, t.parent.id) || final.name !== t.name) conflict();
+          const latest = observe(final, location);
+          if (base && !latest) conflict();
+          const current = latest?.version;
+          const intent: Intent = { parameterDigest, location, parent, targetParent: final.parent.id, name: final.name,
+            ...(current && { current }), proposed, stage, stageOnTarget };
+          const preConflict: WorkspaceWriteReceipt | undefined = latest && (!base || latest.links > 1n || !journal.sameObservation(base, latest.version))
+            ? { commandId, state: 'conflict', current: latest.version, proposed } : undefined;
+          final.file?.verify();
+          if (!journal.claim(key, intent, preConflict)) return;
+          return preConflict ?? publishIntent(key, commandId, final, intent, area);
+        });
+      } finally {
+        try {
+          const record = journal.get(key);
+          const mine = record?.intent.stage === stage ? record : undefined;
+          if (!mine || mine.receipt) {
+            if (mine?.intent.current) owned.push(mine.intent.current.identity);
+            if (mine?.intent.displaced) owned.push(mine.intent.displaced.identity);
+            if (await area.remove(stage, owned) && stageOnTarget) journal.freeStage(t.parent.id, stage);
           }
+        } finally { await area.close(); }
+      }
+    }
+
+    return locked(locks.pending, ['cmd:' + key], async () => {
+      const prior = journal.get(key);
+      if (prior) return replay(prior);
+      if (base) await read({ revision: base });
+      const receipt = await withTarget(location, initial => {
+        checkParent(initial, parent);
+        return locked(locks.pending, targetLocks(initial), async () => {
+          const bytes = await inputBytes(params);
+          return withTarget(location, t => {
+            checkParent(t, parent);
+            if (!sameFile(t.parent.id, initial.parent.id) || t.name !== initial.name) conflict();
+            return stageWrite(t, bytes);
+          });
         });
       });
+      return receipt ?? replay(journal.get(key)!);
     });
   }
   return {
-    read, write, query, close: () => journal.close(),
+    read, write, query, close,
     async list(params: ListWorkspaceParams) {
       if (!validList(params) || params.cursor !== undefined) invalid();
       const { holder, rootId, relativePath } = params;

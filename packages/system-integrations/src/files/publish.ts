@@ -18,7 +18,7 @@ export interface PlatformFiles {
 export interface Publication {
   parent: OpenObject;
   name: string;
-  stagedDirectory: number;
+  stagedDirectory: number | undefined;
   stage: string;
   base?: FileIdentity;
   proposed: FileIdentity;
@@ -27,14 +27,16 @@ export type Publish = (input: Publication) => Promise<'published' | 'separate' |
 
 function macProgram(versionRoot?: string) {
   if (versionRoot) return join(versionRoot, 'bin', 'rawdesk-file-publish');
-  const installed = fileURLToPath(new URL('../../../../../bin/rawdesk-file-publish', import.meta.url));
+  const moduleRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
+  const pkg = basename(moduleRoot) === 'target' ? dirname(moduleRoot) : moduleRoot;
+  const installed = join(pkg, '../../bin/rawdesk-file-publish');
   if (existsSync(installed)) return installed;
-  return fileURLToPath(new URL('../../../target/native/macos/rawdesk-file-publish', import.meta.url));
+  return join(pkg, 'target/native/macos/rawdesk-file-publish');
 }
 
 export function nativePublish(platform: PlatformFiles, versionRoot?: string): Publish {
   return async ({ parent, name, stagedDirectory, stage, base, proposed }) => {
-    parent.verify();
+    try { parent.verify(); } catch (error) { throw Object.assign(error as Error, { unpublished: true }); }
     if (process.platform === 'linux') {
       // The native child resolves this descriptor in the holding process.
       const pinned = '/proc/' + process.pid + '/fd/' + parent.fd;
@@ -55,7 +57,7 @@ export function nativePublish(platform: PlatformFiles, versionRoot?: string): Pu
       catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === 'EEXIST') return 'changed';
-        if (code === 'EXDEV') return 'separate';
+        if (['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM'].includes(code ?? '')) return 'separate';
         throw error;
       }
       await unlink(stage);
@@ -66,22 +68,26 @@ export function nativePublish(platform: PlatformFiles, versionRoot?: string): Pu
     const mac = process.platform === 'darwin' ? macProgram(versionRoot) : undefined;
     if (!mac || !existsSync(mac)) {
       if (base) return 'separate';
-      try { directoryEntry(parent, 'create', name, dirname(stage) === parent.path ? basename(stage) : stage); }
+      try { await directoryEntry(parent, 'create', name, dirname(stage) === parent.path ? basename(stage) : stage); }
       catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === 'WRITE_CONFLICT') return 'changed';
-        if (code === 'EXDEV') return 'separate';
+        if (['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM'].includes(code ?? '')) return 'separate';
         throw error;
       }
       await platform.syncDirectory(parent.path);
       return 'published';
     }
+    if (stagedDirectory === undefined || parent.fd === undefined) throw new Error('Missing publication directory');
     const child = spawn(mac, [base ? 'exchange' : 'create', basename(stage), name,
       proposed.volumeId, proposed.fileId, base?.volumeId ?? '', base?.fileId ?? ''],
       { stdio: ['ignore', 'ignore', 'ignore', stagedDirectory, parent.fd] });
-    const [code] = await once(child, 'close');
+    let code: number | null;
+    try { [code] = await once(child, 'close') as [number | null]; }
+    catch (error) { throw Object.assign(error as Error, { unpublished: true }); }
     if (code === 2) return 'separate';
     if (code === 3) return 'changed';
+    if (code === 1) throw Object.assign(new Error('Workspace publication refused'), { unpublished: true, code: 'EIO' });
     if (code !== 0) throw new Error('Workspace publication could not be confirmed');
     return 'published';
   };

@@ -17,6 +17,8 @@ export interface Intent {
   targetParent: FileIdentity;
   name: string;
   publishedCreate?: boolean;
+  displaced?: WorkspaceFileVersion;
+  displacedDuringRestore?: WorkspaceFileVersion;
   stage: string;
   stageOnTarget: boolean;
 }
@@ -29,11 +31,11 @@ export class FileJournal {
   private versions: DatabaseSync;
   constructor(directory: string) {
     this.db = new DatabaseSync(join(directory, 'actions.sqlite'));
-    this.db.exec(`PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;
+    this.db.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;
       CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, intent TEXT NOT NULL, receipt TEXT);
       CREATE TABLE IF NOT EXISTS staging(volume TEXT, directory TEXT, name TEXT, PRIMARY KEY(volume,directory,name));`);
     this.versions = new DatabaseSync(join(directory, 'versions.sqlite'));
-    this.versions.exec(`PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;
+    this.versions.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;
       CREATE TABLE IF NOT EXISTS contents(digest TEXT PRIMARY KEY, bytes BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS revisions(version INTEGER PRIMARY KEY, location TEXT NOT NULL,
         identity TEXT NOT NULL, parent TEXT NOT NULL, digest TEXT NOT NULL, stamp TEXT NOT NULL, UNIQUE(location, identity, parent, digest, stamp));`);
@@ -74,11 +76,13 @@ export class FileJournal {
     const row = this.db.prepare('SELECT intent,receipt FROM actions WHERE id=?').get(id);
     if (row) return { intent: JSON.parse(String(row.intent)), ...(row.receipt ? { receipt: JSON.parse(String(row.receipt)) } : {}) };
   }
-  claim(id: string, intent: Intent) {
-    return this.db.prepare('INSERT OR IGNORE INTO actions(id,intent) VALUES (?,?)').run(id, JSON.stringify(intent)).changes === 1;
+  claim(id: string, intent: Intent, receipt?: WorkspaceWriteReceipt) {
+    return this.db.prepare('INSERT OR IGNORE INTO actions(id,intent,receipt) VALUES (?,?,?)').run(id, JSON.stringify(intent), receipt ? JSON.stringify(receipt) : null).changes === 1;
   }
-  markCreate(id: string, intent: Intent) {
-    intent.publishedCreate = true;
+  discardUnpublished(id: string) {
+    this.db.prepare('DELETE FROM actions WHERE id=? AND receipt IS NULL').run(id);
+  }
+  updateIntent(id: string, intent: Intent) {
     this.db.prepare('UPDATE actions SET intent=? WHERE id=?').run(JSON.stringify(intent), id);
   }
   finish(id: string, receipt: WorkspaceWriteReceipt) {
