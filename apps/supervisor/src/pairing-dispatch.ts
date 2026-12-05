@@ -13,13 +13,17 @@ export function deviceDispatch(pairing: Awaited<ReturnType<typeof startPairing>>
     return writerCall(writer, 'deviceTrust', value);
   }, () => [...writers.keys()]);
   return async (request, socket, launch) => {
+    const caller = new AbortController();
+    const closed = () => caller.abort(localFailure('HOST_OFFLINE', request.wire?.commandId));
+    if (socket.destroyed) return;
+    socket.once('close', closed);
     try {
       const id = request.wire?.target?.companyId ?? request.companyId;
       if (endpointFor(id)?.engineLaunchId !== launch) throw localFailure('ACCESS_DENIED');
-      const value = request.revoke ? await pairing.revoke(request.revoke, id) : await pairing.engine(request.wire, id);
-      socket.end(JSON.stringify({ value }) + '\n');
+      const value = request.revoke ? await pairing.revoke(request.revoke, id) : await pairing.engine(request.wire, id, caller.signal);
+      if (!socket.destroyed) socket.end(JSON.stringify({ value }) + '\n');
     } catch (reason) {
-      socket.end(JSON.stringify({ error: (reason as any)?.error ?? localFailure('HOST_OFFLINE').error }) + '\n');
-    }
+      if (!socket.destroyed) socket.end(JSON.stringify({ error: (reason as any)?.error ?? localFailure('HOST_OFFLINE').error }) + '\n');
+    } finally { socket.off('close', closed); }
   };
 }

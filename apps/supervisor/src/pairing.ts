@@ -9,7 +9,7 @@ import { sameInstance, type DeviceCapabilities, type DeviceObservation, type Pee
 import { getValidator } from '@rawdesk/contracts/devices/validate';
 import { deviceRoutes, deviceSnapshot, type RegisteredPeer } from '@rawdesk/devices/routes';
 import { createLanNode, type Exchange, type LanPorts } from '@rawdesk/device-transport/lan';
-import { spkiFingerprint, type DeviceIdentityPort, type DialStream } from '@rawdesk/device-transport/pair-channel';
+import { pairAddress, spkiFingerprint, type DeviceIdentityPort, type DialStream } from '@rawdesk/device-transport/pair-channel';
 import { localFailure, type LocalEndpoint } from '@rawdesk/device-transport/local';
 import { openDeviceTrust } from './device-trust.js';
 import { readInventory } from './inventory.js';
@@ -41,10 +41,11 @@ export interface PairOptions {
   remote?: Pick<LanPorts, 'operations' | 'deliver'>;
   bindListener?: (listener: ReturnType<typeof createLanNode>, host: string, port: number) => Promise<number>
 }
-type Snapshot = { peers: RegisteredPeer[]; watermark: number; observations?: DeviceObservation[] };
+type Snapshot = { peers: RegisteredPeer[]; watermark: number };
 const reads = ['devices.status', 'devices.capabilities'];
 const changes = ['owner.challenge', 'devices.pair', 'devices.unpair'];
 const valid = getValidator();
+const validPeer = getValidator('#/definitions/PeerIdentity');
 
 export async function startPairing(endpoint: LocalEndpoint, config: InstanceConfiguration, options: PairOptions = {}) {
   const { address, mode } = config;
@@ -73,7 +74,7 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     if (id) return companyCall({ action: 'snapshot' }, id);
     const ids = companyIds?.() ?? (settings?.companyId ? [settings.companyId] : []);
     const pages: Snapshot[] = await Promise.all(ids.map(companyId => companyCall({ action: 'snapshot' }, companyId)));
-    return { peers: pages.flatMap(page => page.peers), observations: pages.flatMap(page => page.observations ?? []), watermark: pages.reduce((sum, page) => sum + page.watermark, 0) };
+    return { peers: pages.flatMap(page => page.peers), watermark: pages.reduce((sum, page) => sum + page.watermark, 0) };
   }
   const operations = {
     'devices.status': { kind: 'query', version: 1 }, 'devices.capabilities': { kind: 'query', version: 1 },
@@ -89,22 +90,22 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
   }
   const listeners = new Set<() => void>();
   const notify = () => { for (const fn of listeners) fn(); };
-  async function read(wire: WireCommandEnvelope, remote?: PeerIdentity, companyId?: string) {
+  async function read(wire: WireCommandEnvelope, remote?: PeerIdentity, companyId?: string, signal?: AbortSignal) {
     if (!valid(wire)) throw localFailure('INVALID_ARGUMENT');
+    if (device && wire.target.companyId !== undefined) throw localFailure('INSTANCE_MISMATCH', wire.commandId);
     const params = wire.params as StatusParams;
     if (remote && params.peer && !sameInstance(params.peer, remote.address)) throw localFailure('ACCESS_DENIED');
     if (wire.method === 'devices.capabilities' && (!params.peer || sameInstance(params.peer, address))) return capabilities();
-    const { peers, watermark, observations } = await snapshot(wire.target.companyId ?? companyId ?? (remote ? settings?.companyId : undefined));
+    const { peers, watermark } = await snapshot(wire.target.companyId ?? companyId ?? (remote ? settings?.companyId : undefined));
     if (wire.method === 'devices.capabilities') {
       const row = peers.find(item => item.paired && sameInstance(item.peer.address, params.peer!));
       if (!row || !node || remote) throw localFailure('HOST_OFFLINE', wire.commandId);
-      return node.request(row.peer, 'query', { ...wire, target: row.peer.address, params: {} });
+      return node.request(row.peer, 'query', { ...wire, target: row.peer.address, params: {} }, undefined, signal);
     }
     // A persisted online sample from a previous guardian is no evidence of a live socket in this one.
     const live = routes.observations();
-    const measured = observations?.filter(item => live.some(o => equal(o.peer, item.peer) && o.connectionGeneration === item.connectionGeneration)) ?? live;
     return deviceSnapshot(wire.target, params, remote ? peers.filter(p => sameInstance(p.peer.address, remote.address)) : peers,
-      watermark, !device && (wire.target.companyId ?? companyId ?? settings?.companyId) !== settings?.companyId ? [] : measured);
+      watermark, !device && (wire.target.companyId ?? companyId ?? settings?.companyId) !== settings?.companyId ? [] : live);
   }
   const ports: LanPorts = {
     async read(peer) {
@@ -150,11 +151,11 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
         listeners.add(changed); signal.addEventListener('abort', changed);
         try {
           while (!signal.aborted) {
-            yield await read({ ...wire, method: 'devices.status' }, hello.source);
+            yield await read({ ...wire, method: 'devices.status' }, hello.source, undefined, signal);
             await wake.promise; wake = Promise.withResolvers<void>();
           }
         } finally { listeners.delete(changed); signal.removeEventListener('abort', changed); }
-      } else yield await read(wire, hello.source);
+      } else yield await read(wire, hello.source, undefined, signal);
     },
   };
   try {
@@ -178,15 +179,15 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     }
   } catch (e) { await node?.close(); device?.close(); throw e; }
   function candidateUrl(input: unknown) {
-    if (typeof input !== 'string') throw localFailure('INVALID_ARGUMENT');
-    const url = new URL(input);
+    const url = pairAddress(input);
     if (config.kind === 'test' && (!settings?.loopback || !['127.0.0.1', '[::1]'].includes(url.hostname)))
       throw localFailure('ACCESS_DENIED');
     return url.href;
   }
-  async function candidate(input: unknown) {
+  async function candidate(input: unknown, signal?: AbortSignal) {
+    const url = candidateUrl(input);
     if (!node) throw localFailure('HOST_OFFLINE');
-    return node.candidate(candidateUrl(input));
+    return node.candidate(url, signal);
   }
   async function* local(kind: string, wire: WireCommandEnvelope, source: InstanceAddress, signal: AbortSignal) {
     if (device && changes.includes(wire.method)) {
@@ -207,26 +208,35 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
       if (!row?.paired) throw localFailure('ACCESS_DENIED', wire.commandId);
       yield await node.request(row.peer, 'query', wire, undefined, signal); return;
     }
-    if (reads.includes(wire.method) && kind === 'query') { yield await read(wire); return; }
+    if (reads.includes(wire.method) && kind === 'query') { yield await read(wire, undefined, undefined, signal); return; }
     if (!node || wire.target.companyId !== undefined && wire.target.companyId !== settings?.companyId) throw localFailure('HOST_OFFLINE');
+    if (!p || typeof p !== 'object' || Array.isArray(p)) throw localFailure('INVALID_ARGUMENT');
+    if (['pairing.exchange', 'pairing.connect', 'pairing.probe', 'pairing.watchStatus'].includes(wire.method) && !validPeer(p.peer))
+      throw localFailure('INVALID_ARGUMENT');
     switch (wire.method) {
       case 'pairing.info': yield { self, port, pending: [...pending.values()] }; return;
       case 'pairing.offer': yield { code: device ? device.issueCode() : codes.issue() }; return;
       case 'pairing.discover': {
+        if (p.addresses !== undefined && !Array.isArray(p.addresses)) throw localFailure('INVALID_ARGUMENT');
+        for (const address of p.addresses ?? []) candidateUrl(address);
         const addresses: string[] = [...(p.addresses ?? []), ...(await discovery?.discover(signal) ?? [])];
-        const locations = await Promise.allSettled([...new Set(addresses)].map(async address => ({ address, peer: await candidate(address) })));
+        const locations = await Promise.allSettled([...new Set(addresses)].map(async address => ({ address, peer: await candidate(address, signal) })));
         yield locations.flatMap(location => location.status === 'fulfilled' ? [location.value] : []);
         return;
       }
-      case 'pairing.candidate': yield await candidate(p.address); return;
+      case 'pairing.candidate': yield await candidate(p.address, signal); return;
       case 'pairing.exchange': yield await node.pair(candidateUrl(p.address), p.peer, p.code, p.generation); return;
       case 'pairing.connect': {
+        const addresses = p.addresses ?? [p.address];
+        if (!Array.isArray(addresses) || !addresses.length ||
+          (p.generation !== undefined && (!Number.isSafeInteger(p.generation) || p.generation < 1))) throw localFailure('INVALID_ARGUMENT');
+        const urls = addresses.map(candidateUrl);
         const record = await ports.read(p.peer.address);
         if (!record?.paired || !equal(record.peer, p.peer)) throw localFailure('ACCESS_DENIED');
         let failure: unknown = localFailure('HOST_OFFLINE');
-        for (const address of p.addresses ?? [p.address]) {
+        for (const url of urls) {
           try {
-            await node.connect(candidateUrl(address), record.peer, p.generation);
+            await node.connect(url, record.peer, p.generation);
             yield { connected: true }; return;
           } catch (e) { failure = e; }
         }
@@ -236,19 +246,21 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
         const record = await ports.read(p.peer.address);
         if (!record?.paired || !equal(record.peer, p.peer)) throw localFailure('ACCESS_DENIED');
         // Called on wake or a host/network hint. Only fresh authenticated traffic updates the observation.
-        await node.probe(record.peer);
+        const binding = await node.probe(record.peer);
         const metrics = await node.client(record.peer).query({ ...wire, target: record.peer.address, params: {} }, signal);
         const sample = metrics as { availableMemoryBytes?: number; activeSessions?: number };
         if (!sample || !Number.isSafeInteger(sample.availableMemoryBytes) || sample.availableMemoryBytes! < 0 ||
           sample.activeSessions !== undefined && (!Number.isSafeInteger(sample.activeSessions) || sample.activeSessions < 0))
           throw localFailure('PROTOCOL_UNSUPPORTED');
-        const result = routes.observed(record.peer, record.connectionGeneration, record.version, 'online', {
+        const result = routes.observed(record.peer, binding.connectionGeneration, binding.trustVersion, 'online', {
           availableMemoryBytes: sample.availableMemoryBytes!, ...(sample.activeSessions !== undefined && { activeSessions: sample.activeSessions }),
         });
-        if (result) {
-          notify();
-          await publish(result);
-        }
+        if (!result) throw localFailure('HOST_OFFLINE', wire.commandId);
+        notify();
+        await publish(result);
+        const current = routes.observations().find(item => equal(item.peer, record.peer));
+        if (current?.state !== 'online' || current.connectionGeneration !== binding.connectionGeneration ||
+          current.trustVersion !== binding.trustVersion) throw localFailure('HOST_OFFLINE', wire.commandId);
         yield result;
         return;
       }
@@ -264,11 +276,11 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
       if (!node) throw localFailure('HOST_OFFLINE');
       return node.client(peer);
     },
-    async engine(wire: WireCommandEnvelope, companyId?: string) {
+    async engine(wire: WireCommandEnvelope, companyId?: string, signal?: AbortSignal) {
       if (!sameInstance(wire.target, address) || !valid(wire)) throw localFailure('INVALID_ARGUMENT');
-      if (wire.method === 'devices.attachVm') return candidate(wire.params.address);
+      if (wire.method === 'devices.attachVm') return candidate(wire.params.address, signal);
       if (!reads.includes(wire.method)) throw localFailure('INVALID_ARGUMENT');
-      return read(wire, undefined, companyId);
+      return read(wire, undefined, companyId, signal);
     },
     async revoke(peer: PeerIdentity, companyId: string) {
       if (companyId === settings?.companyId && !(await ports.read(peer.address))?.paired) node?.disconnect(peer);

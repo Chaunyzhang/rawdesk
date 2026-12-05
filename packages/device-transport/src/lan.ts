@@ -31,9 +31,9 @@ function scope(peer: PeerIdentity, local: PeerIdentity): CompanyAddress {
   if (!company.companyId) throw localFailure('PEER_IDENTITY_MISMATCH');
   return { ...company.address, companyId: company.companyId };
 }
-function targetMatches(target: WireCommandEnvelope['target'], peer: PeerIdentity, other: PeerIdentity) {
+function targetMatches(target: WireCommandEnvelope['target'], peer: PeerIdentity) {
   return target && sameInstance(target, peer.address) &&
-    (target.companyId === undefined || target.companyId === scope(peer, other).companyId);
+    (target.companyId === undefined || (peer.mode === 'company' && target.companyId === peer.companyId));
 }
 function timed(socket: PairSocket, signal: AbortSignal) {
   const close = () => socket.close(signal.reason);
@@ -58,7 +58,7 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
     try {
       await requireTrust();
       if (!validEnvelope(wire)) throw localFailure('INVALID_ARGUMENT');
-      if (!targetMatches(wire.target, self, hello.source)) throw localFailure('INSTANCE_MISMATCH');
+      if (!targetMatches(wire.target, self)) throw localFailure('INSTANCE_MISMATCH');
       const op = Object.hasOwn(ports.operations, wire.method) && ports.operations[wire.method];
       if (wire.protocolMajor !== 1 || !op || op.kind !== kind || frame.version !== op.version ||
         (hello.channel === 'chunks') !== (kind === 'chunk') || (bytes !== undefined) !== (kind === 'chunk'))
@@ -67,11 +67,16 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
       for await (const value of ports.deliver(kind, wire, hello, signal, bytes)) {
         signal.throwIfAborted();
         await requireTrust();
+        signal.throwIfAborted();
         await socket.send({ type: 'value', id, value });
       }
+      signal.throwIfAborted();
       await socket.send({ type: 'end', id });
     } catch (e) {
-      if (!socket.signal.aborted) await socket.send({ type: 'failure', id, problem: (e as any)?.error ?? localFailure('ACCESS_DENIED').error });
+      if (!socket.signal.aborted) {
+        const problem = (e as any)?.error ?? localFailure(kind === 'command' ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire?.commandId).error;
+        await socket.send({ type: 'failure', id, problem });
+      }
     } finally { serving.delete(id); }
   }
   void (async () => {
@@ -92,34 +97,44 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
   })();
   return {
     socket, hello, binding, async *call(kind: Kind, wire: WireCommandEnvelope, signal: AbortSignal, bytes?: Buffer) {
-      signal.throwIfAborted();
+      const interruptedCall = () => localFailure(kind === 'command' ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire.commandId);
+      if (signal.aborted) throw interruptedCall();
       await requireTrust();
+      if (signal.aborted) throw interruptedCall();
       socket.signal.throwIfAborted();
-      if (!targetMatches(wire.target, hello.source, self)) throw localFailure('INSTANCE_MISMATCH', wire.commandId);
+      if (!targetMatches(wire.target, hello.source)) throw localFailure('INSTANCE_MISMATCH', wire.commandId);
       const version = Object.hasOwn(hello.commandVersions ?? {}, wire.method) && hello.commandVersions![wire.method];
       if (version !== 1) throw localFailure('PROTOCOL_UNSUPPORTED', wire.commandId);
       const id = randomUUID(), queue: Record<string, any>[] = [];
       let wake = Promise.withResolvers<void>();
-      pending.set(id, f => { queue.push(f); wake.resolve(); });
+      let ended = false;
+      pending.set(id, frame => {
+        if (frame.type !== 'value') ended = true;
+        queue.push(frame);
+        wake.resolve();
+      });
       const interrupted = Promise.withResolvers<void>();
-      const abort = () => {interrupted.resolve(); wake.resolve();};
+      const abort = () => { interrupted.resolve(); wake.resolve(); };
       signal.addEventListener('abort', abort);
       try {
-        signal.throwIfAborted();
-        await Promise.race([socket.send({ type: 'call', id, kind, wire, version }, bytes),interrupted.promise]);
+        if (signal.aborted) throw interruptedCall();
+        const sending = socket.send({ type: 'call', id, kind, wire, version }, bytes);
+        // A reset can reject the write after cancellation has already released this call.
+        await Promise.race([sending.catch(() => { throw interruptedCall(); }), interrupted.promise]);
         while (true) {
-          if (signal.aborted) throw localFailure(kind === 'command' ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire.commandId);
+          if (signal.aborted) throw interruptedCall();
           if (!queue.length) { await wake.promise; wake = Promise.withResolvers<void>(); continue; }
           const f = queue.shift()!;
           if (f.type === 'failure') throw { error: f.problem };
-          if (f.type === 'lost') throw localFailure(kind === 'command' ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire.commandId);
+          if (f.type === 'lost') throw interruptedCall();
           await requireTrust();
+          if (signal.aborted) throw interruptedCall();
           if (f.type === 'end') return;
           yield f.value;
         }
       } finally {
         pending.delete(id); signal.removeEventListener('abort', abort);
-        if (!socket.signal.aborted) void socket.send({ type: 'cancel', id }).catch(() => {});
+        if (!ended && !socket.signal.aborted) void socket.send({ type: 'cancel', id }).catch(() => {});
       }
     }
   };
@@ -170,11 +185,14 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
       ports.changed(subject, binding, true);
       let checkedAt = Date.now();
       async function check() {
-        try { await socket.ping(AbortSignal.timeout(5000)); }
-        catch { socket.close(); return; }
+        try {
+          await socket.ping(AbortSignal.timeout(5000));
+          if (Date.now() - checkedAt > 35_000) {
+            await ports.require(subject, scope(h.source, self), binding);
+            if (!socket.signal.aborted) ports.changed(subject, binding, true);
+          }
+        } catch { socket.close(); return; }
         if (socket.signal.aborted) return;
-        // A long suspended timer supplies no evidence. Publish only after the peer answers a new ping.
-        if (Date.now() - checkedAt > 35_000) ports.changed(subject, binding, true);
         checkedAt = Date.now();
         heartbeat = setTimeout(check, 30_000).unref();
       }
@@ -222,8 +240,10 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
         activate(socket, h, binding);
       } else throw localFailure('INVALID_ARGUMENT');
     } catch (error) {
-      if (!socket.signal.aborted) await socket.send({ error: (error as any)?.error ?? localFailure('ACCESS_DENIED').error });
-      socket.close();
+      if (!socket.signal.aborted) {
+        await socket.send({ error: (error as any)?.error ?? localFailure('HOST_OFFLINE').error });
+        socket.end();
+      }
     } finally { untie(); }
   });
   async function open(url: string, expected: PeerIdentity | undefined, signal: AbortSignal) {
@@ -272,11 +292,14 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
   }
   return {
     listen: listener.listen, acceptStream: listener.acceptStream, disconnect, stream,
-    async candidate(url: string) {
-      const { socket, peer, untie } = await open(url, undefined, AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000)]));
+    async candidate(url: string, signal?: AbortSignal) {
+      const deadline = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000), ...(signal ? [signal] : [])]);
+      const { socket, peer, untie } = await open(url, undefined, deadline);
       untie(); socket.close(); return peer;
     },
     async pair(url: string, peer: PeerIdentity, code: string, generation: number) {
+      if (typeof code !== 'string' || !code.length || !Number.isSafeInteger(generation) || generation < 1)
+        throw localFailure('INVALID_ARGUMENT');
       return (await handshake(url, peer, generation, 'control', code))!;
     },
     async connect(url: string, peer: PeerIdentity, generation?: number) {
@@ -291,8 +314,10 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
       catch (e) { control.socket.close(); throw e; }
     },
     async request(peer: PeerIdentity, kind: 'query' | 'command' | 'chunk', wire: WireCommandEnvelope, bytes?: Buffer, signal?: AbortSignal) {
-      for await (const value of stream(peer, kind, wire, signal, bytes)) return value;
-      throw localFailure('HOST_OFFLINE', wire.commandId);
+      let reply: { value: unknown } | undefined;
+      for await (const value of stream(peer, kind, wire, signal, bytes)) reply ??= { value };
+      if (!reply) throw localFailure(kind === 'command' ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire.commandId);
+      return reply.value;
     },
     async probe(peer: PeerIdentity) {
       const ch = links.get(idOf(peer))?.control;
@@ -300,6 +325,8 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
       try {
         await ch.socket.ping(AbortSignal.timeout(5000));
         await ports.require({ peer, connectionGeneration: ch.binding.connectionGeneration }, scope(peer, self), ch.binding);
+        if (ch.socket.signal.aborted || links.get(idOf(peer))?.control !== ch) throw localFailure('HOST_OFFLINE');
+        return { ...ch.binding };
       } catch (error) { ch.socket.close(); throw error; }
     },
     client(peer: PeerIdentity) {

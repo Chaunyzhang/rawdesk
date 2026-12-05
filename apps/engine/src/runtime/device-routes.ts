@@ -4,7 +4,7 @@ import { executeCompanyTrustChange } from '@rawdesk/command-runtime/owner-author
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { DeviceObservation, TrustSubject } from '@rawdesk/contracts/devices';
-import { peerId, type RegisteredPeer } from '@rawdesk/devices/routes';
+import { peerId, unknownObservation, type RegisteredPeer } from '@rawdesk/devices/routes';
 import { companyPairings, readCompanyTrust, reconnectCompanyPeer, requireCompanyPeer } from '@rawdesk/privacy/device-trust';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { broker, type ReadCompany } from '../execution/broker.js';
@@ -30,8 +30,7 @@ export function deviceWriter(options: Start, company: CompanyAddress, writer: Tr
         if (receipt.status === 'applied' && receipt.commitSequence === tx.commitSequence) {
           const subject = command.params.subject as TrustSubject;
           const current = readCompanyTrust(tx, subject.peer.address)!;
-          const data: DeviceObservation = { ...subject, trustVersion: current.version, state: 'unknown',
-            reason: current.paired ? 'connectionNotObserved' : 'trustRevoked' };
+          const data = unknownObservation(subject, current.version, current.paired ? 'connectionNotObserved' : 'trustRevoked');
           tx.apply({events:[{eventId:randomUUID(),commandId:command.commandId,kind:'devices.changed',target:company,data}]});
         }
         return receipt;
@@ -69,6 +68,7 @@ export function deviceWriter(options: Start, company: CompanyAddress, writer: Tr
         if (error instanceof Error && 'code' in error &&
           (error.code === 'ACCESS_DENIED' || error.code === 'PEER_IDENTITY_MISMATCH' || error.code === 'WRITE_CONFLICT')) {
           const failure = localFailure(error.code);
+          if (error.code === 'WRITE_CONFLICT') failure.error.retry = 'reconcileFirst';
           if ('location' in error && typeof error.location === 'string') failure.error.location = error.location;
           throw failure;
         }

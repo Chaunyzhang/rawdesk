@@ -51,6 +51,7 @@ export interface PairSocket {
   fingerprint: string;
   signal: AbortSignal;
   close(reason?: unknown): void;
+  end(): void;
   read(): Promise<Packet>;
   ping(signal: AbortSignal): Promise<void>;
   send(frame: Record<string, unknown>, bytes?: Uint8Array): Promise<void>;
@@ -68,13 +69,13 @@ export function pairSocket(ws: WebSocket, tls: TLSSocket): PairSocket {
   function finish(reason: unknown) {
     if (stopped.signal.aborted) return;
     stopped.abort(reason);
-    queue.length = 0;
     wake?.resolve();
   }
-  function close(reason: unknown = localFailure('HOST_OFFLINE')) { finish(reason); ws.terminate(); }
-  ws.on('error', () => close());
+  function close(reason: unknown = localFailure('HOST_OFFLINE')) { queue.length = 0; finish(reason); ws.terminate(); }
+  ws.on('error', () => finish(localFailure('HOST_OFFLINE')));
   ws.once('close', () => finish(localFailure('HOST_OFFLINE')));
   ws.on('message', (data, binary) => {
+    if (stopped.signal.aborted) return;
     try {
       const packet = unpack(data, binary);
       if (!packet.frame || typeof packet.frame !== 'object' || Array.isArray(packet.frame)) throw localFailure('INVALID_ARGUMENT');
@@ -84,6 +85,11 @@ export function pairSocket(ws: WebSocket, tls: TLSSocket): PairSocket {
   });
   return {
     fingerprint, signal: stopped.signal, close,
+    end() {
+      const timer = setTimeout(() => ws.terminate(), 1000).unref();
+      ws.once('close', () => clearTimeout(timer));
+      ws.close();
+    },
     async ping(signal: AbortSignal) {
       const nonce = randomBytes(16);
       const aborted = AbortSignal.any([signal, stopped.signal]);
@@ -100,7 +106,7 @@ export function pairSocket(ws: WebSocket, tls: TLSSocket): PairSocket {
     },
     async read() {
       if (!queue.length && !stopped.signal.aborted) { wake = Promise.withResolvers<void>(); await wake.promise; wake = undefined; }
-      stopped.signal.throwIfAborted();
+      if (!queue.length) stopped.signal.throwIfAborted();
       return queue.shift()!;
     },
     async send(frame: Record<string, unknown>, bytes?: Uint8Array) {
@@ -120,9 +126,14 @@ export function pairSocket(ws: WebSocket, tls: TLSSocket): PairSocket {
 
 export type DialStream = (url: URL) => Duplex;
 
+export function pairAddress(address: unknown): URL {
+  const url = typeof address === 'string' && URL.parse(address);
+  if (!url || url.protocol !== 'wss:' || url.username || url.password || url.hash) throw localFailure('INVALID_ARGUMENT');
+  return url;
+}
+
 export function openPairSocket(address: string, identity: ReturnType<typeof deviceTls>, signal: AbortSignal, dial?: DialStream) {
-  const url = new URL(address);
-  if (url.protocol !== 'wss:' || url.username || url.password || url.hash) throw localFailure('INVALID_ARGUMENT');
+  const url = pairAddress(address);
   signal.throwIfAborted();
   return new Promise<PairSocket>((resolve, reject) => {
     // Both peers prove possession in TLS. RawDesk verifies the public key against the pairing record.

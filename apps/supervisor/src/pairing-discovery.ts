@@ -25,7 +25,9 @@ export async function announcePairing(host: string, servicePort: number) {
   });
   try {
     const listening = once(socket, 'listening');
-    socket.bind(port, group); await listening;
+    if (process.platform === 'win32') socket.bind(port);
+    else socket.bind(port, group);
+    await listening;
     socket.addMembership(group, host); socket.setMulticastInterface(host); socket.setMulticastTTL(1);
   } catch (error) { socket.close(); throw error; }
   return {

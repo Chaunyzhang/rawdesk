@@ -156,7 +156,7 @@ require('node:module').syncBuiltinESMExports();`);
         const args = ['devices', 'capabilities', '--instance', A.id, '--target', JSON.stringify(remote.address)];
         const result = await promisify(execFile)(process.execPath, [join(repo, 'apps/cli/target/src/main.js'), ...args], { env: A.env, signal: lifetime.signal });
         expect(JSON.parse(result.stdout)).toMatchObject({ address: remote.address, nativeVmEmbedding: false });
-        const wrong = { ...remote.address, companyId: 'wrong' };
+        const wrong = { ...remote.address, companyId: remote.mode === 'executor' ? A.company.companyId : 'wrong' };
         const read = A.client.query as (wire: WireCommandEnvelope) => Promise<any>;
         await expect(read({ method: 'devices.status', target: wrong, params: {}, commandId: randomUUID(), protocolMajor: 1 })).rejects.toMatchObject({ error: { code: 'INSTANCE_MISMATCH' } });
         const observation = await A.control('probe', { peer });

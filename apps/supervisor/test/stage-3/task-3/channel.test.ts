@@ -1,14 +1,20 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { startPairing } from '../../../src/pairing.js';
+import { createRequire } from 'node:module';
 import { duplexPair } from 'node:stream';
 import { once } from 'node:events';
 import { connect as tlsConnect } from 'node:tls';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
-import { checkPeerIdentity, type PeerIdentity } from '@rawdesk/contracts/devices';
+import { checkPeerIdentity, type DeviceObservation, type PeerIdentity } from '@rawdesk/contracts/devices';
 import { createLanNode, type LanPorts } from '@rawdesk/device-transport/lan';
 import { deviceTls, openPairSocket, spkiFingerprint } from '@rawdesk/device-transport/pair-channel';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { deviceRoutes } from '@rawdesk/devices/routes';
-import { expect, it } from 'vitest';
+import { getValidator } from '@rawdesk/contracts/devices/validate';
+import { deviceRoutes, deviceSnapshot } from '@rawdesk/devices/routes';
+import { expect, it, vi } from 'vitest';
+
+const transport = createRequire(new URL('../../../../../packages/device-transport/package.json', import.meta.url));
+const WebSocket = transport('ws');
 
 function identity(name: string) {
   const { privateKey: key, publicKey: pub } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -92,6 +98,7 @@ it('pins both TLS channels, fences reconnects and checks live grants before deli
           connectionGeneration: 2, sourceGeneration: 1
         }
       });
+      if (!replay.signal.aborted) await once(replay.signal, 'abort');
       expect((await replay.read()).frame.error).toMatchObject({ code: 'WRITE_CONFLICT' });
     } finally { replay.close(); }
     expect(right.received).toEqual([]);
@@ -128,3 +135,160 @@ it('pins both TLS channels, fences reconnects and checks live grants before deli
     expect(left.routes.observations()[0]).toMatchObject({ state: 'offline', connectionGeneration: 3 });
   } finally { await client.close(); await server.close(); await replacement.close(); }
 }, 4900);
+
+
+it('a new pairing without a connection produces a valid snapshot', () => {
+  const { peer } = identity('b');
+  const result = deviceSnapshot(peer.address, {}, [{ peer, connectionGeneration: 0, version: 1, paired: true }], 1, []);
+  expect(getValidator('#/definitions/DeviceSnapshot')(result)).toBe(true);
+  expect(result.devices[0]).not.toHaveProperty('connectionGeneration');
+});
+
+it('late probe results cannot revive a disconnected generation', () => {
+  const { peer } = identity('b'), routes = deviceRoutes();
+  routes.observed(peer, 2, 1, 'offline');
+  expect(routes.observed(peer, 2, 1, 'online')).toBeUndefined();
+  expect(routes.observations()[0]?.state).toBe('offline');
+  expect(routes.observed(peer, 3, 1, 'online')?.state).toBe('online');
+});
+
+async function withExecutor(run: (fixture: {
+  client: ReturnType<typeof createLanNode>; peer: PeerIdentity; ports: LanPorts; left: ReturnType<typeof registered>;
+  wire: WireCommandEnvelope;
+}) => Promise<void>) {
+  const a = identity('a'), c = identity('c');
+  const peer: PeerIdentity = { mode: 'executor', address: c.peer.address, fingerprint: c.peer.fingerprint,
+    allowedCompanies: [{ ...a.peer.address, companyId: 'a' }] };
+  const right = registered(a.peer), left = registered(peer);
+  const server = createLanNode(peer, c.identity, right.ports);
+  const client = createLanNode(a.peer, a.identity, left.ports, () => {
+    const [local, remote] = duplexPair();
+    local.once('close', () => remote.destroy()); remote.once('close', () => local.destroy());
+    server.acceptStream(remote); return local;
+  });
+  try {
+    await client.connect('wss://executor.invalid', peer, 2);
+    await run({ client, peer, ports: right.ports, left,
+      wire: { method: 'test.read', target: peer.address, commandId: randomUUID(), protocolMajor: 1, params: {} } });
+  } finally { await client.close(); await server.close(); }
+}
+
+it('an executor cannot be addressed as the calling company', () => withExecutor(async ({ client, peer, wire, ports }) => {
+  const delivered = vi.spyOn(ports, 'deliver');
+  await expect(client.request(peer, 'query', { ...wire, target: { ...peer.address, companyId: 'a' } }))
+    .rejects.toMatchObject({ error: { code: 'INSTANCE_MISMATCH' } });
+  expect(delivered).not.toHaveBeenCalled();
+}));
+
+it.each(['query', 'command'] as const)('reports internal %s failures with the request id', kind =>
+  withExecutor(async ({ client, peer, wire, ports }) => {
+    ports.deliver = async function* () { throw Error('worker failed'); };
+    await expect(client.request(peer, kind, { ...wire, method: kind === 'command' ? 'test.command' : 'test.read' }))
+      .rejects.toMatchObject({ error: { code: kind === 'command' ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', correlationId: wire.commandId } });
+  }));
+
+it.each(['command', 'query'] as const)('reports a server-side %s deadline even if the handler returns quietly', kind =>
+  withExecutor(async ({ client, peer, wire, ports }) => {
+    const started = Promise.withResolvers<void>(), serviceDeadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+      .mockReturnValueOnce(new AbortController().signal) // requester deadline stays open
+      .mockReturnValueOnce(serviceDeadline.signal);
+    ports.deliver = async function* (_kind, _wire, _hello, signal) {
+      started.resolve();
+      if (!signal.aborted) await once(signal, 'abort');
+    };
+    try {
+      const reply = client.request(peer, kind, { ...wire, method: kind === 'command' ? 'test.command' : 'test.read' });
+      const checked = expect(reply).rejects.toMatchObject({ error: {
+        code: kind === 'command' ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', correlationId: wire.commandId
+      } });
+      await started.promise;
+      serviceDeadline.abort(new DOMException('deadline', 'TimeoutError'));
+      await checked;
+    } finally { timeout.mockRestore(); }
+  }));
+
+it('a completed RPC sends no cancel, and a cancelled write can fail later', () =>
+  withExecutor(async ({ client, peer, wire }) => {
+    const original = WebSocket.prototype.send, cancel = vi.fn(), writing = Promise.withResolvers<(err: Error) => void>();
+    const second = { ...wire, commandId: randomUUID() }, stop = new AbortController();
+    const send = vi.spyOn(WebSocket.prototype, 'send').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      const frame = JSON.parse(String(args[0]));
+      if (frame.type === 'cancel') cancel();
+      if (frame.type === 'call' && frame.wire.commandId === second.commandId) {
+        writing.resolve(args[1] as (err: Error) => void);
+        return;
+      }
+      return original.apply(this, args);
+    });
+    try {
+      await expect(client.request(peer, 'query', wire)).resolves.toEqual({});
+      expect(cancel).not.toHaveBeenCalled();
+      const reply = client.request(peer, 'query', second, undefined, stop.signal);
+      const rejectWrite = await writing.promise;
+      stop.abort();
+      await expect(reply).rejects.toMatchObject({ error: { code: 'HOST_OFFLINE', correlationId: second.commandId } });
+      rejectWrite(Error('closed during write'));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally { send.mockRestore(); }
+  }));
+
+it('a pong after waking cannot renew revoked trust', async () => {
+  const checks: Array<() => Promise<void>> = [], schedule = setTimeout;
+  const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+    if (delay === 30_000) checks.push(callback as () => Promise<void>);
+    return schedule(callback, delay, ...args);
+  }) as typeof setTimeout);
+  try {
+    await withExecutor(async ({ left }) => {
+      const changed = vi.spyOn(left.ports, 'changed');
+      left.revoke();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 40_000);
+      try {
+        expect(checks).toHaveLength(2);
+        await Promise.all(checks.map(check => check()));
+        expect(changed.mock.calls.map(([, , online]) => online)).toEqual([false]);
+      } finally { clock.mockRestore(); }
+    });
+  } finally { timer.mockRestore(); }
+});
+
+it('status follows the live link when the company writer retains an older observation', async () => {
+  const a = identity('a'), b = identity('b'), local = registered(b.peer), remote = registered(a.peer);
+  const server = createLanNode(b.peer, b.identity, remote.ports);
+  let link!: ReturnType<typeof createLanNode>;
+  const service = await startPairing({ instanceId: 'a', instanceRoot: 'unused' },
+    { address: a.peer.address, kind: 'test', mode: 'company' }, {
+      identity: { open: () => a.identity }, settings: { host: '127.0.0.1', port: 0, loopback: true, companyId: 'a' },
+      bindListener: async node => { link = node; return 0; },
+      dial() {
+        const [clientSide, serverSide] = duplexPair();
+        serverSide.once('close', () => clientSide.destroy()); clientSide.once('close', () => serverSide.destroy());
+        server.acceptStream(serverSide); return clientSide;
+      }
+    });
+  let persisted: DeviceObservation | undefined;
+  const wire: WireCommandEnvelope = { method: 'devices.status', params: {}, target: { ...a.peer.address, companyId: 'a' },
+    commandId: randomUUID(), protocolMajor: 1 };
+  service.bind(async (_id, value: any) => {
+    switch (value.action) {
+      case 'read': return local.ports.read(value.peer);
+      case 'require': return local.ports.require(value.subject, value.company, value.binding);
+      case 'reconnect': return local.ports.reconnect(value.subject, value.company);
+      case 'snapshot': return { peers: [await local.ports.read(b.peer.address)], watermark: 1, observations: persisted ? [persisted] : [] };
+      case 'changed':
+        if (value.observation.state === 'offline') throw Error('writer unavailable');
+        persisted = value.observation;
+        return;
+      default: throw Error('unexpected writer action');
+    }
+  }, () => ['a']);
+  try {
+    await link.connect('wss://127.0.0.1', b.peer);
+    expect(await service.engine(wire)).toMatchObject({ devices: [{ state: 'online', connectionGeneration: 2 }] });
+    link.disconnect(b.peer);
+    expect(await service.engine(wire)).toMatchObject({ devices: [{ state: 'offline', connectionGeneration: 2 }] });
+    expect(persisted?.state).toBe('online');
+  } finally { await service.close(); await server.close(); }
+});
