@@ -3,9 +3,12 @@ import { isDeepStrictEqual } from 'node:util';
 import type {
   CompanyAddress, ErrorCode, FailedReceipt, InstanceAddress, Receipt, RequestEnvelope, WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
+import type { CompanyPairParams, CompanyUnpairParams } from '@rawdesk/contracts/devices';
+import { getValidator as deviceSchema } from '@rawdesk/contracts/devices/validate';
 import type {
-  ChallengeRequest, ListGrantsParams, OwnerAudit, OwnerChallenge, OwnerChangeReceipt, OwnerDecision, SetGrantParams, SignedProof,
+  ChallengeRequest, ListGrantsParams, LocalOwnerControl, OwnerAudit, OwnerChallenge, OwnerChangeReceipt, OwnerDecision, SetGrantParams, SignedProof,
 } from '@rawdesk/contracts/owner';
+import { changeCompanyTrust, trustRef, type companyPairings } from '@rawdesk/privacy/device-trust';
 import { grantRef, grantTargetId, listGrants, setGrant, type GrantRowsSnapshot } from '@rawdesk/privacy/grant';
 import { execute } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionPort, TransactionReader, WriteTransaction } from './ports.js';
@@ -92,7 +95,8 @@ function auditRow(
 // Check the control before even returning a cached owner receipt. execute() still owns
 // idempotency and row conflicts. A denial commits only its audit in the same company writer.
 function ownerWriter(
-  writer: TransactionPort, control: RegisteredOwnerControl | undefined, targetId: string, row?: RowRef,
+  writer: TransactionPort, control: RegisteredOwnerControl | undefined,
+  auditTarget: () => { targetId: string; row?: RowRef }, validate?: () => void,
 ): TransactionPort {
   return {
     commit<Result extends Record<string, unknown>>(
@@ -106,6 +110,7 @@ function ownerWriter(
         let receipt: Receipt<Result>;
         try {
           requireControl(tx.company, command, caller, control);
+          validate?.();
           if (proof && (proof as SignedProof).challenge?.controlId !== control.controlId) {
             throw new OwnerDenial('ACCESS_DENIED', 'owner.challenge.binding');
           }
@@ -120,6 +125,7 @@ function ownerWriter(
           receipt = failed(command.commandId, error.code, error.location);
         }
         if ('error' in receipt) {
+          const { targetId, row } = auditTarget();
           const version = row ? tx.readRow(row)?.version ?? 0 : 0;
           tx.apply({ rows: [auditRow(command, caller, control, targetId, version)] });
         }
@@ -137,7 +143,7 @@ export function issueOwnerChallenge(
 ): Receipt<OwnerChallenge> {
   const { operation, operationDigest, targetId, targetVersion } = command.params ?? {};
   const auditTarget = typeof targetId === 'string' && targetId.length > 0 ? targetId : 'owner.challenge';
-  return execute<OwnerChallenge>(ownerWriter(writer, control, auditTarget), command, caller, {
+  return execute<OwnerChallenge>(ownerWriter(writer, control, () => ({ targetId: auditTarget })), command, caller, {
     decide(tx) {
       if (typeof operation !== 'string' || !operation || typeof targetId !== 'string' || !targetId ||
           typeof operationDigest !== 'string' || !/^[0-9a-f]{64}$/.test(operationDigest) ||
@@ -205,14 +211,22 @@ export function ownerAuthorization(
 
 // The owning domain supplies the actual target row and its conditional changes.
 // Budget and approvals can use the same transaction boundary as privacy.
+type OwnerChange = (tx: TransactionReader, decision: OwnerDecision) => DomainChanges | FailedReceipt;
+
 export function executeOwnerChange(
   writer: TransactionPort, command: WireCommandEnvelope, caller: AuthenticatedCaller,
   control: RegisteredOwnerControl | undefined, target: OwnerTarget,
-  change: (tx: TransactionReader, decision: OwnerDecision) => DomainChanges | FailedReceipt, now = Date.now,
+  change: OwnerChange, now = Date.now,
 ): Receipt<OwnerChangeReceipt> {
-  return execute<OwnerChangeReceipt>(ownerWriter(writer, control, target.targetId, target.row), command, caller, {
-    versionedRow: () => target.row,
+  return applyOwnerChange(ownerWriter(writer, control, () => target), command, caller, control, () => target, change, now);
+}
+
+function applyOwnerChange(writer: TransactionPort, command: WireCommandEnvelope, caller: AuthenticatedCaller,
+  control: RegisteredOwnerControl | undefined, getTarget: () => OwnerTarget, change: OwnerChange, now: () => number) {
+  return execute<OwnerChangeReceipt>(writer, command, caller, {
+    versionedRow: () => getTarget().row,
     decide(tx) {
+      const target = getTarget();
       const expected = challengeRequest(command, target.targetId);
       const { decision, changes } = ownerAuthorization(command, caller, control, target, now)
         .consume(tx, control!, expected, command.params.proof as SignedProof);
@@ -243,6 +257,53 @@ export function executeSetGrant(
   const { grant } = command.params;
   const target = { targetId: grantTargetId(grant), row: grantRef(grant) };
   return executeOwnerChange(writer, command, caller, control, target, (tx, decision) => setGrant(tx, grant, decision), now);
+}
+
+type CompanyTrustCommand = (
+  RequestEnvelope<'devices.pair', CompanyAddress, CompanyPairParams> |
+  RequestEnvelope<'devices.unpair', CompanyAddress, CompanyUnpairParams>
+) & { expectedVersion: number };
+const validTrustCommand = deviceSchema();
+
+export function executeCompanyTrustChange(writer: TransactionPort, command: CompanyTrustCommand, caller: AuthenticatedCaller,
+  control: RegisteredOwnerControl | undefined, pairings: ReturnType<typeof companyPairings>, now = Date.now): Receipt<OwnerChangeReceipt> {
+  function target() {
+    const row = trustRef(command.params.subject.peer.address);
+    return { row, targetId: row.domain + ':' + row.id };
+  }
+  const audited = ownerWriter(writer, control,
+    () => deviceSchema('#/definitions/TrustSubject')(command.params?.subject) ? target() : { targetId: 'devices.trust' },
+    () => {
+      if ((command.method !== 'devices.pair' && command.method !== 'devices.unpair') || !validTrustCommand(command))
+        throw new OwnerDenial('INVALID_ARGUMENT', 'devices.trust');
+    });
+  const receipt = applyOwnerChange(audited, command, caller, control, target, (tx, decision) =>
+    changeCompanyTrust(tx, command.params.subject, command.method === 'devices.pair' ? command.params.pairingId : undefined, decision, pairings), now);
+  if (receipt.status === 'applied' && command.method === 'devices.pair')
+    pairings.disconnect(command.params.subject.peer.address, command.params.pairingId);
+  return receipt;
+}
+
+// Bind the port to an authenticated connection and the key from its local
+// registration. Neither a submitted control ID nor a peer's TLS key selects it.
+export function companyTrustPort(writer: TransactionPort, caller: AuthenticatedCaller,
+  registered: RegisteredOwnerControl | undefined, pairings: ReturnType<typeof companyPairings>, now = Date.now) {
+  function controlFor(control: LocalOwnerControl) {
+    if (control.principal === 'owner' && registered?.controlId === control.controlId &&
+        sameInstance(registered.address, control.address)) return registered;
+  }
+  function result<T extends Record<string, unknown>>(receipt: Receipt<T>) {
+    if ('error' in receipt) throw { error: receipt.error };
+    return receipt.result;
+  }
+  return {
+    async issue(control: LocalOwnerControl, command: ChallengeCommand) {
+      return result(issueOwnerChallenge(writer, command, caller, controlFor(control), now));
+    },
+    async consume(control: LocalOwnerControl, command: CompanyTrustCommand) {
+      return result(executeCompanyTrustChange(writer, command, caller, controlFor(control), pairings, now));
+    },
+  };
 }
 
 export async function readOwnerGrants(
