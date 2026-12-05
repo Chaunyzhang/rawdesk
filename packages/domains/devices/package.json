@@ -1,0 +1,15 @@
+{
+  "name": "@rawdesk/devices",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./ports": {
+      "types": "./target/src/ports.d.ts",
+      "default": "./target/src/ports.js"
+    }
+  },
+  "dependencies": {
+    "@rawdesk/contracts": "workspace:*"
+  }
+}

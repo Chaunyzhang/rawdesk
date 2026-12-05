@@ -3,7 +3,12 @@
 export type DeliveryStatus<View extends "legacy" | "wire" = "legacy"> = {
     corrections: Correction<View>[];
     messages:    MessageDelivery[];
-    position:    SnapshotPosition;
+    /**
+     * Visible cross-company deliveries at this snapshot; older readers and local-only snapshots
+     * can omit this projection.
+     */
+    peerDeliveries?: PeerDeliveryEvidence[];
+    position:        SnapshotPosition;
 }
 
 /**
@@ -85,6 +90,127 @@ export type MessageDelivery = {
 
 export type MessageDeliveryState = "queued" | "dispatching" | "vendorAccepted" | "consumed" | "nextRound" | "needsReconciliation";
 
+/**
+ * The sender commit, target commit, contiguous acknowledgement, attachment availability and
+ * role consumption are independent facts. An omitted report has not been observed.
+ */
+export type PeerDeliveryEvidence = {
+    attachments?:      PeerAttachmentEvidence[];
+    confirmedThrough?: number;
+    gaps?:             PeerSequenceGap[];
+    mail:              PeerMailRecord;
+    roles?:            RecipientReceipt[];
+    waitingForPeer?:   boolean;
+}
+
+export type PeerAttachmentEvidence = {
+    asset:         ScopedArtifactRef;
+    progress?:     ChunkProgress;
+    readyReceipt?: ReceiptRef;
+    state:         PeerAttachmentEvidenceState;
+}
+
+/**
+ * Open this immutable version on its holding device under the current authorization for
+ * scope.
+ */
+export type ScopedArtifactRef = {
+    scope:   ExecutionScope;
+    version: ArtifactVersionRef;
+}
+
+/**
+ * A workspace is selected separately. Company work omits businessId, business work
+ * identifies both owners.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type ExecutionScope = {
+    businessId?: string;
+    companyId:   string;
+    scope:       ScopeKind;
+}
+
+/**
+ * One immutable version. digest is SHA-256 of the artifact bytes.
+ */
+export type ArtifactVersionRef = {
+    artifactId: string;
+    digest:     string;
+    holder:     InstanceAddress;
+    version:    number;
+}
+
+/**
+ * Offsets and digests refer to the bound manifest. Only verified durable chunks count.
+ * ready requires a verified, readable version on the receiver.
+ */
+export type ChunkProgress = {
+    asset:       ScopedArtifactRef;
+    missing:     ChunkRef[];
+    readableAs?: ScopedArtifactRef;
+    ready:       boolean;
+    received:    ChunkRef[];
+    uploadId:    string;
+}
+
+export type ChunkRef = {
+    digest: string;
+    length: number;
+    offset: number;
+}
+
+/**
+ * The original command receipt on this company writer.
+ */
+export type ReceiptRef = {
+    commandId:      string;
+    commitSequence: number;
+}
+
+export type PeerAttachmentEvidenceState = "pending" | "ready";
+
+/**
+ * Inclusive missing source sequence interval above the contiguous acknowledgement.
+ */
+export type PeerSequenceGap = {
+    first: number;
+    last:  number;
+}
+
+/**
+ * Stable occurrence, reused across connections. A sequence starts at 1 for each directed
+ * source generation and target. Sender and receiver commits belong to separate databases.
+ * Absence of the target commit means unconfirmed.
+ */
+export type PeerMailRecord = {
+    commandId:             string;
+    paramsDigest:          string;
+    source:                CompanyAddress;
+    sourceCommitSequence:  number;
+    sourceGeneration:      number;
+    sourceSequence:        number;
+    target:                CompanyAddress;
+    targetCommitSequence?: number;
+}
+
+export type CompanyAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+}
+
+export type RecipientReceipt = {
+    commitSequence: number;
+    memberVersion:  number;
+    messageId:      string;
+    recipient:      RoleAddress;
+    status:         Status;
+}
+
+export type Status = "pending" | "received" | "consumed";
+
 export type SnapshotPosition = {
     complete:             boolean;
     connectionGeneration: number;
@@ -103,6 +229,12 @@ export type TargetAddress = {
     deviceId:   string;
     instanceId: string;
     roleId?:    string;
+}
+
+export type PeerDeliveryLookup = {
+    commandId:        string;
+    source:           CompanyAddress;
+    sourceGeneration: number;
 }
 
 export type DeliveryLookup = {

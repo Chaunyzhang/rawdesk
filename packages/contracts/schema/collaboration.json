@@ -283,6 +283,16 @@
     }
   ],
   "definitions": {
+    "PeerSendParams": {
+      "description": "Submit on the sender's company. destination is the holder of the addressed conversation, including when there are no named recipients. The scoped immutable references travel independently of the letter.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "destination": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "message": {"$ref": "base.json#/definitions/SendMessageParams"},
+        "attachments": {"type": "array", "items": {"$ref": "work.json#/definitions/ScopedArtifactRef"}}
+      },
+      "required": ["destination", "message"]
+    },
     "OpenConversationParams": {
       "description": "Providing a collector opens a blind discussion. Membership changes preserve the original collector of each earlier reply.",
       "type": "object",

@@ -134,6 +134,10 @@ export type ManifestSignature = {
     signature:      string;
 }
 
+/**
+ * The installed Stage-2 Mac verifier understands the original digest only. An installer
+ * that verifies the named formats reads SignedPlatformBuild.
+ */
 export type SignedBuild = {
     manifest: BuildManifest;
     proof:    ManifestSignature;
@@ -148,9 +152,15 @@ export type SignedBuild = {
  * @rawdesk/command-runtime/update-ports. The initial install omits update.
  */
 export type BuildManifest = {
-    arch:             Arch;
-    build:            BuildRef;
-    engineVersion:    number;
+    arch:                  Arch;
+    artifactDigestFormat?: ArtifactDigestFormat;
+    build:                 BuildRef;
+    engineVersion:         number;
+    /**
+     * Signed set of portable payload paths with executable bit 1. All other entries contribute
+     * 0. Use the same set at packing and verification.
+     */
+    executablePaths?: string[];
     platform:         Platform;
     sourceCommit:     string;
     sourceRepository: string;
@@ -159,6 +169,16 @@ export type BuildManifest = {
 }
 
 export type Arch = "arm64" | "x64";
+
+/**
+ * Omission selects the original Darwin byte stream. portable-v2 uses NFC UTF-8 relative
+ * paths with / separators, sorted by normalized UTF-8 bytes. Reject normalized-name
+ * collisions. Exclude only root build-manifest.json. For each entry hash the 8-byte
+ * big-endian length of the compact UTF-8 JSON header [path,kind,executableBit,length], the
+ * header, then exactly length bytes. A directory contributes zero bytes, a file its
+ * contents, a link its target bytes. Encode the signed executablePaths membership as 0 or 1.
+ */
+export type ArtifactDigestFormat = "darwin-v1" | "portable-v2";
 
 /**
  * Installed under macOSLayout.versionDirectory(buildId, artifactDigest). artifactDigest is
@@ -170,11 +190,21 @@ export type BuildRef = {
     buildId:        string;
 }
 
-export type Platform = "darwin";
+export type Platform = "darwin" | "win32" | "linux";
 
 export type BuildUpdate = {
     firstBaselineDigest: string;
     updateId:            string;
+}
+
+/**
+ * Same signed envelope and canonical manifest bytes as SignedBuild. Verify against the
+ * locally anchored Mac build key, the installation target and the declared digest format
+ * before publication.
+ */
+export type SignedPlatformBuild = {
+    manifest: BuildManifest;
+    proof:    ManifestSignature;
 }
 
 /**

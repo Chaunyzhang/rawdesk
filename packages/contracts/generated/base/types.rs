@@ -36,6 +36,42 @@ pub struct DeviceAddress {
     pub device_id: String,
 }
 
+/// Explicit startup selection. Existing installations without a mode are company hosts. An
+/// executor has an instance root and no company database. Test instances use their own
+/// identity and opt in to loopback pairing.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceConfiguration {
+    pub address: InstanceAddress,
+
+    pub kind: InstanceKind,
+
+    pub mode: InstanceMode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceKind {
+    Production,
+
+    Test,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceMode {
+    Company,
+
+    Executor,
+}
+
 /// The receiving connection supplies the authenticated caller independently of this request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -145,6 +181,9 @@ pub enum ErrorCode {
 
     #[serde(rename = "NOT_FOUND")]
     NotFound,
+
+    #[serde(rename = "PEER_IDENTITY_MISMATCH")]
+    PeerIdentityMismatch,
 
     #[serde(rename = "PROTOCOL_UNSUPPORTED")]
     ProtocolUnsupported,
@@ -667,14 +706,6 @@ pub struct RecordSourceRef {
     pub record_id: Option<String>,
 
     pub source_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstanceAddress {
-    pub device_id: String,
-
-    pub instance_id: String,
 }
 
 /// Sender comes from the authenticated connection. Recipients and membership version are

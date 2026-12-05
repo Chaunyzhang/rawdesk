@@ -100,6 +100,44 @@ export const macOSLayout = {
   engineSocket: (launchId: string) => `e-${launchId}.sock`,
 } as const;
 
+// The caller supplies the resolved instance root digest and the OS user identity
+// (UID or SID). Endpoint names have the same scope as the local registration.
+function unixEndpoint(userId: string, rootDigest: string, service: string) {
+  const name = service === 'supervisor' ? macOSLayout.supervisorSocket : macOSLayout.engineSocket(service);
+  return '/tmp/rd-' + userId + '-' + rootDigest + '/' + name;
+}
+
+const windowsLayout = {
+  instancesFromHome: 'AppData\\Local\\RawDesk\\instances',
+  instanceRoot: (home: string, id: string, localAppData = home + '\\AppData\\Local') =>
+    localAppData + '\\RawDesk\\instances\\' + id,
+  companyDatabase: (rootOrId: string, companyId?: string) => companyId === undefined
+    ? companyDatabase(rootOrId).replaceAll('/', '\\')
+    : rootOrId + '\\' + companyDatabase(companyId).replaceAll('/', '\\'),
+  instanceFiles: { launcher: 'bin\\rawdesk-launcher.exe', current: 'current' },
+  versionDirectory: (build: string, digest: string) => 'versions\\' + build + '-' + digest,
+  versionFiles: { desktop: 'RawDesk.exe', binaries: 'bin', updater: 'bin\\RawDeskUpdater.exe', node: 'runtime\\node.exe' },
+  serviceManager: 'windowsService',
+  localEndpoint: (userSid: string, rootDigest: string, service: string) =>
+    '\\\\.\\pipe\\rawdesk-' + userSid + '-' + rootDigest + '-' + (service === 'supervisor' ? 's' : 'e-' + service),
+} as const;
+
+const linuxLayout = {
+  ...macOSLayout,
+  instancesFromHome: '.local/share/rawdesk/instances',
+  instanceRoot: (home: string, id: string, dataHome = home + '/.local/share') => dataHome + '/rawdesk/instances/' + id,
+  versionFiles: { desktop: 'rawdesk', binaries: 'bin', updater: 'bin/RawDeskUpdater', node: 'runtime/bin/node' },
+  serviceManager: 'systemdUser', localEndpoint: unixEndpoint,
+} as const;
+
+const layouts = { darwin: { ...macOSLayout, serviceManager: 'launchd', localEndpoint: unixEndpoint },
+  linux: linuxLayout, win32: windowsLayout } as const;
+
+export function platformLayout(platform: NodeJS.Platform = process.platform) {
+  if (platform === 'darwin' || platform === 'linux' || platform === 'win32') return layouts[platform];
+  throw new RangeError('Unsupported RawDesk platform: ' + platform);
+}
+
 export const macOSProgramIds = {
   desktop: 'com.rawdesk.desktop',
   updater: 'com.rawdesk.updater',

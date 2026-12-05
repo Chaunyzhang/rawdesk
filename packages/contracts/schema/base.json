@@ -169,6 +169,21 @@
       "properties": {"deviceId": {"type": "string", "minLength": 1}},
       "required": ["deviceId"]
     },
+    "InstanceMode": {"type": "string", "enum": ["company", "executor"]},
+    "InstanceKind": {"type": "string", "enum": ["production", "test"]},
+    "InstanceConfiguration": {
+      "description": "Explicit startup selection. Existing installations without a mode are company hosts. An executor has an instance root and no company database. Test instances use their own identity and opt in to loopback pairing.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "address": {"$ref": "#/definitions/InstanceAddress"},
+        "mode": {"$ref": "#/definitions/InstanceMode"},
+        "kind": {"$ref": "#/definitions/InstanceKind"}
+      },
+      "required": ["address", "mode", "kind"],
+      "if": {"properties": {"kind": {"const": "production"}}},
+      "then": {"properties": {"address": {"properties": {"instanceId": {"const": "prod"}}}}},
+      "else": {"properties": {"address": {"properties": {"instanceId": {"not": {"const": "prod"}}}}}}
+    },
     "InstanceAddress": {
       "type": "object",
       "additionalProperties": false,
@@ -255,7 +270,7 @@
     },
     "ErrorCode": {
       "type": "string",
-      "enum": ["HOST_OFFLINE", "ACCOUNT_LOGIN_REQUIRED", "PROTOCOL_UNSUPPORTED", "WRITE_CONFLICT", "EFFECT_UNKNOWN", "INSTANCE_MISMATCH", "INVALID_ARGUMENT", "ACCESS_DENIED", "EXTERNAL_UNAVAILABLE", "NOT_FOUND"]
+      "enum": ["HOST_OFFLINE", "ACCOUNT_LOGIN_REQUIRED", "PROTOCOL_UNSUPPORTED", "WRITE_CONFLICT", "EFFECT_UNKNOWN", "INSTANCE_MISMATCH", "INVALID_ARGUMENT", "ACCESS_DENIED", "EXTERNAL_UNAVAILABLE", "NOT_FOUND", "PEER_IDENTITY_MISMATCH"]
     },
     "CommandError": {
       "type": "object",

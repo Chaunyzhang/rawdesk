@@ -22,6 +22,26 @@ export type DeviceAddress = {
 }
 
 /**
+ * Explicit startup selection. Existing installations without a mode are company hosts. An
+ * executor has an instance root and no company database. Test instances use their own
+ * identity and opt in to loopback pairing.
+ */
+export type InstanceConfiguration = {
+    address: InstanceAddress;
+    kind:    InstanceKind;
+    mode:    InstanceMode;
+}
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
+}
+
+export type InstanceKind = "production" | "test";
+
+export type InstanceMode = "company" | "executor";
+
+/**
  * The receiving connection supplies the authenticated caller independently of this request.
  */
 export type CommandEnvelope = {
@@ -71,7 +91,7 @@ export type CommandError = {
     retry:         Retry;
 }
 
-export type ErrorCode = "HOST_OFFLINE" | "ACCOUNT_LOGIN_REQUIRED" | "PROTOCOL_UNSUPPORTED" | "WRITE_CONFLICT" | "EFFECT_UNKNOWN" | "INSTANCE_MISMATCH" | "INVALID_ARGUMENT" | "ACCESS_DENIED" | "EXTERNAL_UNAVAILABLE" | "NOT_FOUND";
+export type ErrorCode = "HOST_OFFLINE" | "ACCOUNT_LOGIN_REQUIRED" | "PROTOCOL_UNSUPPORTED" | "WRITE_CONFLICT" | "EFFECT_UNKNOWN" | "INSTANCE_MISMATCH" | "INVALID_ARGUMENT" | "ACCESS_DENIED" | "EXTERNAL_UNAVAILABLE" | "NOT_FOUND" | "PEER_IDENTITY_MISMATCH";
 
 export type Retry = "sameCommand" | "reconcileFirst" | "loginAgain" | "correctInput" | "none";
 
@@ -366,11 +386,6 @@ export type RecordSourceRef = {
     holder:    InstanceAddress;
     recordId?: string;
     sourceId:  string;
-}
-
-export type InstanceAddress = {
-    deviceId:   string;
-    instanceId: string;
 }
 
 /**

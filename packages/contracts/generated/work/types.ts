@@ -1,5 +1,199 @@
 // Generated from packages/contracts/schema/work.json by scripts/gen-contracts.mjs. Do not edit.
 
+/**
+ * Submit to the local role. dispatch.offeredTo is the full address of the other company's
+ * role.
+ */
+export type PeerDispatchParams<View extends "legacy" | "wire" = "legacy"> = {
+    attachments?: ScopedArtifactRef[];
+    dispatch:     DispatchClass<View>;
+}
+
+/**
+ * Open this immutable version on its holding device under the current authorization for
+ * scope.
+ */
+export type ScopedArtifactRef = {
+    scope:   ExecutionScope;
+    version: ArtifactVersionRef;
+}
+
+/**
+ * A workspace is selected separately. Company work omits businessId, business work
+ * identifies both owners.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type ExecutionScope = {
+    businessId?: string;
+    companyId:   string;
+    scope:       ScopeKind;
+}
+
+export type ScopeKind = "company" | "business";
+
+/**
+ * One immutable version. digest is SHA-256 of the artifact bytes.
+ */
+export type ArtifactVersionRef = {
+    artifactId: string;
+    digest:     string;
+    holder:     InstanceAddress;
+    version:    number;
+}
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
+}
+
+/**
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
+export type DispatchClass<View extends "legacy" | "wire" = "legacy"> = {
+    body:           string;
+    businessId?:    string;
+    causeId?:       string;
+    companyId?:     string;
+    conversationId: string;
+    groupId?:       string;
+    messageId:      string;
+    offeredTo:      RoleAddress;
+    relationId?:    string;
+    scope?:         ScopeKind;
+    workspace:      WorkspaceRef;
+} & (View extends "legacy" ? { scope?: "business" } : {})
+
+export type RoleAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+}
+
+export type WorkspaceRef = {
+    ownerDeviceId: string;
+    /**
+     * POSIX path under the registered root. Use . for the root itself.
+     */
+    relativePath: string;
+    rootId:       string;
+}
+
+/**
+ * File locally against the referenced original. Compare delivery.assignmentId, the
+ * authenticated assignee and the origin ownership version before queuing its return.
+ */
+export type PeerDeliverParams = {
+    attachments?: ScopedArtifactRef[];
+    delivery:     DeliverParams;
+    original:     RemoteAssignmentRef;
+}
+
+/**
+ * The receiver loads the original return mailbox and registered artifact versions. Use
+ * reported for the author's commit, tests or PR. Older text-only deliveries are also
+ * readable.
+ */
+export type DeliverParams = {
+    artifacts:     ArtifactVersionRef[];
+    assignmentId:  string;
+    body:          string;
+    claimVersion?: number;
+    messageId:     string;
+    reported?:     ReportedWork;
+}
+
+/**
+ * References supplied by the delivery author. Holder-verified artifact versions are
+ * returned in artifacts.
+ */
+export type ReportedWork = {
+    commit?:      string;
+    pullRequest?: PullRequestRef;
+    tests?:       TestResult[];
+}
+
+/**
+ * Canonical remote repository identity and the PR number within it.
+ */
+export type PullRequestRef = {
+    number:     number;
+    repository: string;
+}
+
+export type TestResult = {
+    command: string;
+    result:  string;
+}
+
+/**
+ * The origin mailbox identifies the issuing company, role and group conversation. Keep this
+ * ownership version and its participants when the origin is offline.
+ */
+export type RemoteAssignmentRef = {
+    assignee:         RoleAddress;
+    assignmentId:     string;
+    origin:           MailboxRef;
+    ownershipVersion: number;
+    participants:     [RoleAddress, ...RoleAddress[]];
+}
+
+/**
+ * A message in a particular role mailbox. The stable role stays the addressee after its
+ * occupant or session changes.
+ */
+export type MailboxRef = {
+    conversationId: string;
+    messageId:      string;
+    role:           RoleAddress;
+}
+
+/**
+ * Register only after the receiver verifies a locally durable copy or independently
+ * readable reference for this exact version.
+ */
+export type RegisterReceivedArtifactParams = {
+    transfer: ChunkManifest;
+}
+
+/**
+ * One upload identifies this exact scope, immutable asset, total byte length and ordered
+ * partition. Each block and the entire version have independent SHA-256 digests. A
+ * zero-byte asset has no blocks.
+ */
+export type ChunkManifest = {
+    asset:      ScopedArtifactRef;
+    byteLength: number;
+    chunks:     ChunkRef[];
+    uploadId:   string;
+}
+
+export type ChunkRef = {
+    digest: string;
+    length: number;
+    offset: number;
+}
+
+export type ReadPeerArtifactParams = {
+    asset:   ScopedArtifactRef;
+    length?: number;
+    offset?: number;
+}
+
+/**
+ * Verified range actually read under the current grant. nextOffset is the first unread byte.
+ */
+export type PeerArtifactChunk = {
+    asset:       ScopedArtifactRef;
+    bytesBase64: string;
+    complete:    boolean;
+    digest:      string;
+    nextOffset:  number;
+    offset:      number;
+}
+
 export type WorkerListParams = {
     cursor?: string;
 }
@@ -83,11 +277,6 @@ export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
     settingsVersion:      string;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
 
-export type InstanceAddress = {
-    deviceId:   string;
-    instanceId: string;
-}
-
 /**
  * Original RawDesk round attempt. The role address names the holding company. The execution
  * endpoint is bound independently.
@@ -99,15 +288,6 @@ export type RoundRef = {
     roundId:             string;
     sessionId:           string;
 }
-
-export type RoleAddress = {
-    companyId:  string;
-    deviceId:   string;
-    instanceId: string;
-    roleId:     string;
-}
-
-export type ScopeKind = "company" | "business";
 
 export type InputState = "intentRecorded" | "possiblySent" | "vendorAccepted" | "consumed";
 
@@ -267,36 +447,19 @@ export type Assignment<View extends "legacy" | "wire" = "legacy"> = {
     workspace:         WorkspaceRef;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
 
-/**
- * A message in a particular role mailbox. The stable role stays the addressee after its
- * occupant or session changes.
- */
-export type MailboxRef = {
-    conversationId: string;
-    messageId:      string;
-    role:           RoleAddress;
-}
-
-export type WorkspaceRef = {
-    ownerDeviceId: string;
-    /**
-     * POSIX path under the registered root. Use . for the root itself.
-     */
-    relativePath: string;
-    rootId:       string;
-}
-
 export type AssignmentView<View extends "legacy" | "wire" = "legacy"> = {
-    actions?:   AssignmentAction[];
-    assignment: Assignment<View>;
-    claim?:     AssignmentClaim;
-    deliveries: DeliveryView<View>[];
-    graph?:     TodoGraph<View>;
-    recordId?:  string;
-    state?:     AssignmentState;
-    todos?:     Todo[];
-    version:    number;
-    worktrees:  Worktree[];
+    actions?:        AssignmentAction[];
+    assignment:      Assignment<View>;
+    attachments?:    ScopedArtifactRef[];
+    claim?:          AssignmentClaim;
+    deliveries:      DeliveryView<View>[];
+    graph?:          TodoGraph<View>;
+    recordId?:       string;
+    remoteOriginal?: RemoteAssignmentRef;
+    state?:          AssignmentState;
+    todos?:          Todo[];
+    version:         number;
+    worktrees:       Worktree[];
 }
 
 export type AssignmentAction = {
@@ -385,29 +548,6 @@ export type ArtifactVersion = {
 }
 
 /**
- * Canonical remote repository identity and the PR number within it.
- */
-export type PullRequestRef = {
-    number:     number;
-    repository: string;
-}
-
-/**
- * One immutable version. digest is SHA-256 of the artifact bytes.
- */
-export type ArtifactVersionRef = {
-    artifactId: string;
-    digest:     string;
-    holder:     InstanceAddress;
-    version:    number;
-}
-
-export type TestResult = {
-    command: string;
-    result:  string;
-}
-
-/**
  * sender identifies the addressed role. initiator is the authenticated author of the
  * delivery message in the dispatching role’s original mailbox. The delivery and the mail
  * carry the assignment as their cause. An optional claimVersion refers to the recorded
@@ -424,16 +564,6 @@ export type Delivery = {
     reported?:     ReportedWork;
     sender:        AssignmentParticipant;
     stateVersion?: number;
-}
-
-/**
- * References supplied by the delivery author. Holder-verified artifact versions are
- * returned in artifacts.
- */
-export type ReportedWork = {
-    commit?:      string;
-    pullRequest?: PullRequestRef;
-    tests?:       TestResult[];
 }
 
 /**
@@ -566,20 +696,6 @@ export type WorktreeState = "active" | "released";
 
 export type AssignmentKey = {
     assignmentId: string;
-}
-
-/**
- * The receiver loads the original return mailbox and registered artifact versions. Use
- * reported for the author's commit, tests or PR. Older text-only deliveries are also
- * readable.
- */
-export type DeliverParams = {
-    artifacts:     ArtifactVersionRef[];
-    assignmentId:  string;
-    body:          string;
-    claimVersion?: number;
-    messageId:     string;
-    reported?:     ReportedWork;
 }
 
 export type ReworkParams = {

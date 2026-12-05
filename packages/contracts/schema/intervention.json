@@ -100,11 +100,47 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "peerDeliveries": {
+          "description": "Visible cross-company deliveries at this snapshot; older readers and local-only snapshots can omit this projection.",
+          "type": "array", "items": {"$ref": "#/definitions/PeerDeliveryEvidence"}
+        },
         "messages": {"type": "array", "items": {"$ref": "#/definitions/MessageDelivery"}},
         "corrections": {"type": "array", "items": {"$ref": "#/definitions/Correction"}},
         "position": {"$ref": "base.json#/definitions/SnapshotPosition"}
       },
       "required": ["messages", "corrections", "position"]
+    },
+    "PeerDeliveryLookup": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "commandId": {"$ref": "devices.json#/definitions/Id"},
+        "source": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "sourceGeneration": {"$ref": "devices.json#/definitions/PositiveSequence"}
+      },
+      "required": ["source", "sourceGeneration", "commandId"]
+    },
+    "PeerDeliveryEvidence": {
+      "description": "The sender commit, target commit, contiguous acknowledgement, attachment availability and role consumption are independent facts. An omitted report has not been observed.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "mail": {"$ref": "devices.json#/definitions/PeerMailRecord"},
+        "confirmedThrough": {"$ref": "devices.json#/definitions/Sequence"},
+        "gaps": {"type": "array", "items": {"$ref": "devices.json#/definitions/PeerSequenceGap"}},
+        "waitingForPeer": {"type": "boolean"}, "roles": {"type": "array", "items": {"$ref": "base.json#/definitions/RecipientReceipt"}},
+        "attachments": {"type": "array", "items": {"$ref": "#/definitions/PeerAttachmentEvidence"}}
+      },
+      "required": ["mail"]
+    },
+    "PeerAttachmentEvidence": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "asset": {"$ref": "work.json#/definitions/ScopedArtifactRef"}, "state": {"type": "string", "enum": ["pending", "ready"]},
+        "progress": {"$ref": "devices.json#/definitions/ChunkProgress"}, "readyReceipt": {"$ref": "base.json#/definitions/ReceiptRef"}
+      },
+      "required": ["asset", "state"],
+      "if": {"properties": {"state": {"const": "ready"}}},
+      "then": {"required": ["readyReceipt"], "properties": {"progress": {"properties": {"ready": {"const": true}}}}},
+      "else": {"not": {"required": ["readyReceipt"]}, "properties": {"progress": {"properties": {"ready": {"const": false}}}}}
     },
     "DeliveryLookup": {
       "oneOf": [

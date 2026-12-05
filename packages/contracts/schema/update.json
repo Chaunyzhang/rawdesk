@@ -127,21 +127,47 @@
       "properties": {
         "build": {"$ref": "#/definitions/BuildRef"},
         "engineVersion": {"$ref": "#/definitions/Generation"},
-        "platform": {"enum": ["darwin"]},
-        "arch": {"enum": ["arm64", "x64"]},
+        "platform": {"$ref": "#/definitions/Platform"},
+        "arch": {"$ref": "#/definitions/Arch"},
+        "artifactDigestFormat": {"$ref": "#/definitions/ArtifactDigestFormat"},
+        "executablePaths": {
+          "description": "Signed set of portable payload paths with executable bit 1. All other entries contribute 0. Use the same set at packing and verification.",
+          "type": "array", "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1, "pattern": "^(?!/)(?![A-Za-z]:)(?!.*(?:^|/)(?:\\.{1,2}|)(?:/|$))[^\\\\\\u0000]+$"}
+        },
         "sourceRepository": {"$ref": "work.json#/definitions/PullRequestRef/properties/repository"},
         "sourceCommit": {"$ref": "#/definitions/GitOid"},
         "sourceTree": {"$ref": "#/definitions/GitOid"},
         "update": {"$ref": "#/definitions/BuildUpdate"}
       },
-      "required": ["build", "engineVersion", "platform", "arch", "sourceRepository", "sourceCommit", "sourceTree"]
+      "required": ["build", "engineVersion", "platform", "arch", "sourceRepository", "sourceCommit", "sourceTree"],
+      "if": {"required": ["artifactDigestFormat"], "properties": {"artifactDigestFormat": {"const": "portable-v2"}}},
+      "then": {"required": ["executablePaths"]},
+      "else": {"properties": {"platform": {"const": "darwin"}}, "not": {"required": ["executablePaths"]}}
+    },
+    "Platform": {"type": "string", "enum": ["darwin", "win32", "linux"]},
+    "Arch": {"type": "string", "enum": ["arm64", "x64"]},
+    "ArtifactDigestFormat": {
+      "description": "Omission selects the original Darwin byte stream. portable-v2 uses NFC UTF-8 relative paths with / separators, sorted by normalized UTF-8 bytes. Reject normalized-name collisions. Exclude only root build-manifest.json. For each entry hash the 8-byte big-endian length of the compact UTF-8 JSON header [path,kind,executableBit,length], the header, then exactly length bytes. A directory contributes zero bytes, a file its contents, a link its target bytes. Encode the signed executablePaths membership as 0 or 1.",
+      "type": "string", "enum": ["darwin-v1", "portable-v2"]
     },
     "SignedBuild": {
+      "description": "The installed Stage-2 Mac verifier understands the original digest only. An installer that verifies the named formats reads SignedPlatformBuild.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "manifest": {"$ref": "#/definitions/BuildManifest"},
         "proof": {"$ref": "#/definitions/ManifestSignature"}
       },
+      "required": ["manifest", "proof"],
+      "not": {"properties": {"manifest": {"anyOf": [
+        {"properties": {"platform": {"enum": ["win32", "linux"]}}},
+        {"required": ["artifactDigestFormat"], "properties": {"artifactDigestFormat": {"const": "portable-v2"}}}
+      ]}}}
+    },
+    "SignedPlatformBuild": {
+      "description": "Same signed envelope and canonical manifest bytes as SignedBuild. Verify against the locally anchored Mac build key, the installation target and the declared digest format before publication.",
+      "type": "object", "additionalProperties": false,
+      "properties": {"manifest": {"$ref": "#/definitions/BuildManifest"}, "proof": {"$ref": "#/definitions/ManifestSignature"}},
       "required": ["manifest", "proof"]
     },
     "DatabaseCompatibility": {

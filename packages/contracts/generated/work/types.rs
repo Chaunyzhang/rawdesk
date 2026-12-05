@@ -3,6 +3,276 @@
 use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
 
+/// Submit to the local role. dispatch.offeredTo is the full address of the other company's
+/// role.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerDispatchParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<ScopedArtifactRef>>,
+
+    pub dispatch: DispatchClass,
+}
+
+/// Open this immutable version on its holding device under the current authorization for
+/// scope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScopedArtifactRef {
+    pub scope: ExecutionScope,
+
+    pub version: ArtifactVersionRef,
+}
+
+/// A workspace is selected separately. Company work omits businessId, business work
+/// identifies both owners.
+///
+/// Existing business records may omit scope and companyId together. An explicit scope always
+/// identifies its company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionScope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    pub company_id: String,
+
+    pub scope: ScopeKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Business,
+
+    Company,
+}
+
+/// One immutable version. digest is SHA-256 of the artifact bytes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactVersionRef {
+    pub artifact_id: String,
+
+    pub digest: String,
+
+    pub holder: InstanceAddress,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+/// Some Stage-1 messages and original source references had no ownership fields at all.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DispatchClass {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub conversation_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+
+    pub message_id: String,
+
+    pub offered_to: RoleAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    pub workspace: WorkspaceRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub role_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRef {
+    pub owner_device_id: String,
+
+    /// POSIX path under the registered root. Use . for the root itself.
+    pub relative_path: String,
+
+    pub root_id: String,
+}
+
+/// File locally against the referenced original. Compare delivery.assignmentId, the
+/// authenticated assignee and the origin ownership version before queuing its return.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerDeliverParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<ScopedArtifactRef>>,
+
+    pub delivery: DeliverParams,
+
+    pub original: RemoteAssignmentRef,
+}
+
+/// The receiver loads the original return mailbox and registered artifact versions. Use
+/// reported for the author's commit, tests or PR. Older text-only deliveries are also
+/// readable.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliverParams {
+    pub artifacts: Vec<ArtifactVersionRef>,
+
+    pub assignment_id: String,
+
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub claim_version: Option<i64>,
+
+    pub message_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reported: Option<ReportedWork>,
+}
+
+/// References supplied by the delivery author. Holder-verified artifact versions are
+/// returned in artifacts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReportedWork {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pull_request: Option<PullRequestRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tests: Option<Vec<TestResult>>,
+}
+
+/// Canonical remote repository identity and the PR number within it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PullRequestRef {
+    pub number: i64,
+
+    pub repository: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TestResult {
+    pub command: String,
+
+    pub result: String,
+}
+
+/// The origin mailbox identifies the issuing company, role and group conversation. Keep this
+/// ownership version and its participants when the origin is offline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAssignmentRef {
+    pub assignee: RoleAddress,
+
+    pub assignment_id: String,
+
+    pub origin: MailboxRef,
+
+    pub ownership_version: i64,
+
+    pub participants: Vec<RoleAddress>,
+}
+
+/// A message in a particular role mailbox. The stable role stays the addressee after its
+/// occupant or session changes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailboxRef {
+    pub conversation_id: String,
+
+    pub message_id: String,
+
+    pub role: RoleAddress,
+}
+
+/// Register only after the receiver verifies a locally durable copy or independently
+/// readable reference for this exact version.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisterReceivedArtifactParams {
+    pub transfer: ChunkManifest,
+}
+
+/// One upload identifies this exact scope, immutable asset, total byte length and ordered
+/// partition. Each block and the entire version have independent SHA-256 digests. A
+/// zero-byte asset has no blocks.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkManifest {
+    pub asset: ScopedArtifactRef,
+
+    pub byte_length: i64,
+
+    pub chunks: Vec<ChunkRef>,
+
+    pub upload_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChunkRef {
+    pub digest: String,
+
+    pub length: i64,
+
+    pub offset: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadPeerArtifactParams {
+    pub asset: ScopedArtifactRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<i64>,
+}
+
+/// Verified range actually read under the current grant. nextOffset is the first unread byte.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerArtifactChunk {
+    pub asset: ScopedArtifactRef,
+
+    pub bytes_base64: String,
+
+    pub complete: bool,
+
+    pub digest: String,
+
+    pub next_offset: i64,
+
+    pub offset: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerListParams {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -144,14 +414,6 @@ pub struct RoundBinding {
     pub settings_version: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstanceAddress {
-    pub device_id: String,
-
-    pub instance_id: String,
-}
-
 /// Original RawDesk round attempt. The role address names the holding company. The execution
 /// endpoint is bound independently.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,26 +428,6 @@ pub struct RoundRef {
     pub round_id: String,
 
     pub session_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoleAddress {
-    pub company_id: String,
-
-    pub device_id: String,
-
-    pub instance_id: String,
-
-    pub role_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScopeKind {
-    Business,
-
-    Company,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -498,29 +740,6 @@ pub struct Assignment {
     pub workspace: WorkspaceRef,
 }
 
-/// A message in a particular role mailbox. The stable role stays the addressee after its
-/// occupant or session changes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MailboxRef {
-    pub conversation_id: String,
-
-    pub message_id: String,
-
-    pub role: RoleAddress,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceRef {
-    pub owner_device_id: String,
-
-    /// POSIX path under the registered root. Use . for the root itself.
-    pub relative_path: String,
-
-    pub root_id: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssignmentView {
@@ -528,6 +747,9 @@ pub struct AssignmentView {
     pub actions: Option<Vec<AssignmentAction>>,
 
     pub assignment: Assignment,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<ScopedArtifactRef>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claim: Option<AssignmentClaim>,
@@ -539,6 +761,9 @@ pub struct AssignmentView {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_original: Option<RemoteAssignmentRef>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<AssignmentState>,
@@ -685,34 +910,6 @@ pub struct ArtifactVersion {
     pub worktree_id: String,
 }
 
-/// One immutable version. digest is SHA-256 of the artifact bytes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ArtifactVersionRef {
-    pub artifact_id: String,
-
-    pub digest: String,
-
-    pub holder: InstanceAddress,
-
-    pub version: i64,
-}
-
-/// Canonical remote repository identity and the PR number within it.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PullRequestRef {
-    pub number: i64,
-
-    pub repository: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TestResult {
-    pub command: String,
-
-    pub result: String,
-}
-
 /// sender identifies the addressed role. initiator is the authenticated author of the
 /// delivery message in the dispatching role’s original mailbox. The delivery and the mail
 /// carry the assignment as their cause. An optional claimVersion refers to the recorded
@@ -742,21 +939,6 @@ pub struct Delivery {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state_version: Option<i64>,
-}
-
-/// References supplied by the delivery author. Holder-verified artifact versions are
-/// returned in artifacts.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReportedWork {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub commit: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pull_request: Option<PullRequestRef>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tests: Option<Vec<TestResult>>,
 }
 
 /// Sender comes from the authenticated connection. Recipients and membership version are
@@ -991,27 +1173,6 @@ pub enum WorktreeState {
 #[serde(rename_all = "camelCase")]
 pub struct AssignmentKey {
     pub assignment_id: String,
-}
-
-/// The receiver loads the original return mailbox and registered artifact versions. Use
-/// reported for the author's commit, tests or PR. Older text-only deliveries are also
-/// readable.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeliverParams {
-    pub artifacts: Vec<ArtifactVersionRef>,
-
-    pub assignment_id: String,
-
-    pub body: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub claim_version: Option<i64>,
-
-    pub message_id: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reported: Option<ReportedWork>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

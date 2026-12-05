@@ -95,7 +95,7 @@
         "operation": {"type": "string", "minLength": 1},
         "operationDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "targetId": {
-          "description": "For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The operation digest binds the limit, unit, creditsEnabled and expectedVersion. For privacy.setGrant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.",
+          "description": "For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>. For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON array of the same four strings. Pairing and revocation use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].",
           "type": "string", "minLength": 1
         },
         "targetVersion": {
@@ -117,6 +117,34 @@
         "expiresAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
       "required": ["challengeId", "controlId", "company", "request", "expiresAtMs"]
+    },
+    "DeviceChallengeRequest": {
+      "description": "Digest the complete local instance command, excluding proof, exactly as for a company challenge. The operation binds the peer identity, trust version and pairing session.",
+      "allOf": [
+        {"$ref": "#/definitions/ChallengeRequest"},
+        {"properties": {"operation": {"enum": ["devices.pair", "devices.unpair"]}}}
+      ]
+    },
+    "DeviceOwnerChallenge": {
+      "description": "Issued and consumed on this instance without a company database. Sign the complete UTF-8 canonical JSON including kind and device. The registered local control supplies the verification key.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["device"]},
+        "device": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "challengeId": {"$ref": "#/definitions/OwnerChallenge/properties/challengeId"},
+        "controlId": {"$ref": "#/definitions/OwnerChallenge/properties/controlId"},
+        "request": {"$ref": "#/definitions/DeviceChallengeRequest"},
+        "expiresAtMs": {"$ref": "#/definitions/OwnerChallenge/properties/expiresAtMs"}
+      },
+      "required": ["kind", "device", "challengeId", "controlId", "request", "expiresAtMs"]
+    },
+    "DeviceSignedProof": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "challenge": {"$ref": "#/definitions/DeviceOwnerChallenge"},
+        "signature": {"$ref": "#/definitions/SignedProof/properties/signature"}
+      },
+      "required": ["challenge", "signature"]
     },
     "SignedProof": {
       "description": "Base64 signature of the complete challenge serialized as UTF-8 JSON with the same canonical ordering as the operation digest. Use the registered control key after this operation’s presence confirmation.",
@@ -156,13 +184,14 @@
       ]
     },
     "ScopeGrant": {
-      "description": "The reference names one credential on the authenticated execution device for one business. Secret bytes do not travel in this command.",
+      "description": "credentialRef names one resource in the selected kind on this business and execution instance. An absent kind means credential and retains the original row, target and signed bytes. A browser identity has its own row and challenge target. Only references travel in this command.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "businessId": {"type": "string", "minLength": 1},
         "execution": {"$ref": "base.json#/definitions/InstanceAddress"},
         "credentialRef": {"type": "string", "minLength": 1},
+        "resourceKind": {"type": "string", "enum": ["credential", "browserIdentity"]},
         "granted": {"type": "boolean"}
       },
       "required": ["businessId", "execution", "credentialRef", "granted"]
@@ -210,10 +239,22 @@
       "not": {"properties": {"limit": {"properties": {"scope": {"properties": {"kind": {"enum": ["accountMoney", "accountCredits"]}}}}}}}
     },
     "SetGrantParams": {
+      "description": "The installed credential writer only accepts absent or credential resourceKind. Register the resource-aware operation with its writer.",
       "type": "object",
       "additionalProperties": false,
       "properties": {"grant": {"$ref": "#/definitions/ScopeGrant"}, "proof": {"$ref": "#/definitions/SignedProof"}},
-      "required": ["grant", "proof"]
+      "required": ["grant", "proof"],
+      "not": {"properties": {"grant": {"required": ["resourceKind"], "properties": {"resourceKind": {"const": "browserIdentity"}}}}}
+    },
+    "SetResourceGrantParams": {
+      "description": "The resource writer compares the exact kind-specific challenge target and version before consuming a decision.",
+      "type": "object", "additionalProperties": false,
+      "properties": {"grant": {"$ref": "#/definitions/ScopeGrant"}, "proof": {"$ref": "#/definitions/SignedProof"}},
+      "required": ["grant", "proof"],
+      "if": {"properties": {"grant": {"required": ["resourceKind"], "properties": {"resourceKind": {"const": "browserIdentity"}}}}},
+      "then": {"properties": {"proof": {"properties": {"challenge": {"properties": {"request": {"properties": {
+        "operation": {"const": "privacy.setGrant"}, "targetId": {"pattern": "^privacy[.]browserIdentityGrant:"}
+      }}}}}}}}
     },
     "OwnerChangeReceipt": {
       "description": "version is the target's committed limit or grant version after consuming the challenge.",

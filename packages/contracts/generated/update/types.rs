@@ -201,6 +201,8 @@ pub struct ManifestSignature {
     pub signature: String,
 }
 
+/// The installed Stage-2 Mac verifier understands the original digest only. An installer
+/// that verifies the named formats reads SignedPlatformBuild.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedBuild {
     pub manifest: BuildManifest,
@@ -219,9 +221,17 @@ pub struct SignedBuild {
 pub struct BuildManifest {
     pub arch: Arch,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub artifact_digest_format: Option<ArtifactDigestFormat>,
+
     pub build: BuildRef,
 
     pub engine_version: i64,
+
+    /// Signed set of portable payload paths with executable bit 1. All other entries contribute
+    /// 0. Use the same set at packing and verification.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub executable_paths: Option<Vec<String>>,
 
     pub platform: Platform,
 
@@ -243,6 +253,22 @@ pub enum Arch {
     X64,
 }
 
+/// Omission selects the original Darwin byte stream. portable-v2 uses NFC UTF-8 relative
+/// paths with / separators, sorted by normalized UTF-8 bytes. Reject normalized-name
+/// collisions. Exclude only root build-manifest.json. For each entry hash the 8-byte
+/// big-endian length of the compact UTF-8 JSON header [path,kind,executableBit,length], the
+/// header, then exactly length bytes. A directory contributes zero bytes, a file its
+/// contents, a link its target bytes. Encode the signed executablePaths membership as 0 or 1.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArtifactDigestFormat {
+    #[serde(rename = "darwin-v1")]
+    DarwinV1,
+
+    #[serde(rename = "portable-v2")]
+    PortableV2,
+}
+
 /// Installed under macOSLayout.versionDirectory(buildId, artifactDigest). artifactDigest is
 /// SHA-256 of the platform artifact bytes before attaching build-manifest.json.
 /// runtimeBuildId(build) returns the directory basename reported by base.RuntimeStatus.
@@ -258,6 +284,10 @@ pub struct BuildRef {
 #[serde(rename_all = "snake_case")]
 pub enum Platform {
     Darwin,
+
+    Linux,
+
+    Win32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -266,6 +296,16 @@ pub struct BuildUpdate {
     pub first_baseline_digest: String,
 
     pub update_id: String,
+}
+
+/// Same signed envelope and canonical manifest bytes as SignedBuild. Verify against the
+/// locally anchored Mac build key, the installation target and the declared digest format
+/// before publication.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignedPlatformBuild {
+    pub manifest: BuildManifest,
+
+    pub proof: ManifestSignature,
 }
 
 /// schemaVersion is PRAGMA user_version. minimumEngineVersion is
