@@ -51,7 +51,10 @@ pub fn digest(input: impl Read) -> io::Result<String> {
         let mut block = [0u8; 64];
         let mut n = 0;
         while n < 64 {
-            let read = input.read(&mut block[n..])?;
+            let read = match input.read(&mut block[n..]) {
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
             if read == 0 {
                 break;
             }

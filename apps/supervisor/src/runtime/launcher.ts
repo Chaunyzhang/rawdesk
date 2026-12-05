@@ -137,7 +137,15 @@ async function publishPointer(root: string, target: string) {
 export const selectVersion: NativeInstallPort['selectVersion'] = async input => {
   if (input.target.platform !== process.platform || input.target.arch !== process.arch) throw new Error('Wrong native install target');
   const root = await realpath(input.instanceRoot);
-  const target = checkedTarget(isAbsolute(input.versionDirectory) ? relative(root, input.versionDirectory) : input.versionDirectory);
+  let candidate = input.versionDirectory;
+  if (isAbsolute(candidate)) {
+    // Resolve parent aliases while inspecting the final directory entry itself,
+    // including when the installer supplied a trailing separator.
+    const leaf = join(await realpath(dirname(candidate)), basename(candidate));
+    if (!(await lstat(leaf)).isDirectory()) throw new Error('Expected an installed version directory');
+    candidate = relative(root, await realpath(leaf));
+  }
+  const target = checkedTarget(candidate);
   const installed = join(root, target);
   if (await realpath(installed) !== installed || !(await lstat(installed)).isDirectory()) throw new Error('Version is outside instance');
   await publishPointer(root, target);

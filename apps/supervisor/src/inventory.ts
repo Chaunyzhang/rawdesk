@@ -109,18 +109,23 @@ export async function withInventoryLock<T>(directory: string, run: () => Promise
       return await run();
     } finally { await fd.close(); }
   }
-  const child = spawn(nativeProgram(), ['--lock', path], { stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn(nativeProgram(), ['--lock', path], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
   const closed = once(child, 'close');
   void closed.catch(() => {});
+  let completed = false;
   try {
     const acquired = await Promise.race([once(child.stdout, 'data').then(([byte]) => String(byte) === '1'),
       closed.then(() => false)]);
     if (!acquired) throw new Error('Could not lock device inventory');
-    return await run();
+    const result = await run();
+    completed = true;
+    return result;
   } finally {
     child.stdin.end();
-    const [status] = await closed;
-    if (status !== 0) throw new Error('Device inventory lock holder failed');
+    if (completed) {
+      const [status] = await closed;
+      if (status !== 0) throw new Error('Device inventory lock holder failed');
+    } else await closed.catch(() => {});
   }
 }
 

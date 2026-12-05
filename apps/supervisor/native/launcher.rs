@@ -33,19 +33,27 @@ fn run(command: &mut Command, lock: Option<File>) -> io::Result<ExitCode> {
             return Err(io::Error::last_os_error());
         }
         command.env("RAWDESK_SUPERVISOR_LOCK_FD", fd.to_string());
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } < 0 {
-            return Err(io::Error::last_os_error());
+        #[cfg(target_os = "linux")]
+        command.env(
+            "RAWDESK_NOFILE",
+            rawdesk_tree_proxy::platform::configure_nofile()?.to_string(),
+        );
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            limit.rlim_cur = limit.rlim_max;
+            unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
+            if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            command.env("RAWDESK_NOFILE", limit.rlim_cur.to_string());
         }
-        limit.rlim_cur = limit.rlim_max;
-        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) };
-        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        command.env("RAWDESK_NOFILE", limit.rlim_cur.to_string());
     }
     Err(command.exec())
 }
@@ -61,10 +69,7 @@ fn run(command: &mut Command, lock: Option<File>) -> io::Result<ExitCode> {
     let status = if lock.is_some() {
         // If the fixed launcher is lost, retire the locked guardian too. Its
         // independent tree proxies are explicitly launched with breakaway.
-        let (mut child, _job) = rawdesk_tree_proxy::platform::spawn_in_job(
-            command,
-            windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-        )?;
+        let (mut child, _job) = rawdesk_tree_proxy::platform::spawn_in_job(command, true)?;
         child.wait()?
     } else {
         command.status()?
@@ -75,6 +80,45 @@ fn run(command: &mut Command, lock: Option<File>) -> io::Result<ExitCode> {
     } else {
         ExitCode::FAILURE
     })
+}
+// Only ordinary drive paths below MAX_PATH have the same interpretation
+// without the verbatim prefix. Keep UNC, long paths and verbatim-only names intact.
+#[cfg(any(windows, test))]
+fn child_path_units(path: &[u16]) -> &[u16] {
+    let prefix = [92, 92, 63, 92];
+    let Some(drive) = path.strip_prefix(&prefix[..]) else {
+        return path;
+    };
+    let ordinary = matches!(drive, [65..=90 | 97..=122, 58, 92, ..])
+        && drive.len() < 260
+        && drive
+            .split(|c| *c == 92)
+            .all(|part| !matches!(part.last(), Some(32 | 46)));
+    if ordinary {
+        drive
+    } else {
+        path
+    }
+}
+
+#[cfg(windows)]
+fn child_path(path: &Path) -> PathBuf {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let units: Vec<_> = path.as_os_str().encode_wide().collect();
+    std::ffi::OsString::from_wide(child_path_units(&units)).into()
+}
+
+#[test]
+fn native_platform_identity_launcher_paths() {
+    let child = |path: &str| {
+        String::from_utf16(child_path_units(&path.encode_utf16().collect::<Vec<_>>())).unwrap()
+    };
+    assert_eq!(child(r"\\?\C:\张 Ye\prod"), r"C:\张 Ye\prod");
+    for path in [r"\\?\UNC\server\share", r"\\?\D:\verbatim."] {
+        assert_eq!(child(path), path);
+    }
+    let long = format!(r"\\?\C:\{}", "x".repeat(257));
+    assert_eq!(child(&long), long);
 }
 fn main() -> io::Result<ExitCode> {
     let mut args = env::args_os().skip(1);
@@ -121,6 +165,8 @@ fn main() -> io::Result<ExitCode> {
         None
     };
     let version = selected(root)?;
+    #[cfg(windows)]
+    let (root, version) = (child_path(root), child_path(&version));
     let mut command = if mode == "desktop" {
         Command::new(version.join(if cfg!(windows) {
             "RawDesk.exe"
@@ -128,16 +174,18 @@ fn main() -> io::Result<ExitCode> {
             "rawdesk"
         }))
     } else if mode == "supervisor" || mode == "cli" {
-        let mut cmd = Command::new(version.join(if cfg!(windows) {
-            "runtime/node.exe"
+        let runtime = version.join("runtime");
+        let node = if cfg!(windows) {
+            runtime.join("node.exe")
         } else {
-            "runtime/bin/node"
+            runtime.join("bin").join("node")
+        };
+        let mut cmd = Command::new(node);
+        cmd.arg(Path::new("bin").join(if mode == "supervisor" {
+            "supervisor.js"
+        } else {
+            "cli.js"
         }));
-        cmd.arg(if mode == "supervisor" {
-            "bin/supervisor.js"
-        } else {
-            "bin/cli.js"
-        });
         cmd
     } else {
         return Err(invalid());

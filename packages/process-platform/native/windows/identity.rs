@@ -18,15 +18,33 @@ use windows_sys::Win32::{
 
 // Only the proxy can establish a tree membership. Test the kernel job for
 // each candidate, retaining the kernel process handle while reading its times.
-pub fn snapshot() -> io::Result<Vec<Value>> {
+fn process_entries() -> io::Result<Vec<(u32, u32, u32)>> {
     let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
     let mut entry = PROCESSENTRY32W::default();
     entry.dwSize = size_of_val(&entry) as u32;
     let mut entries = Vec::new();
-    let mut jobs = Vec::new();
     checked(unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) })?;
     loop {
         let pid = entry.th32ProcessID;
+        entries.push((pid, entry.th32ParentProcessID, entry.cntThreads));
+        if unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } == 0 {
+            if io::Error::last_os_error().raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
+                return Err(io::Error::last_os_error());
+            }
+            break;
+        }
+    }
+    Ok(entries)
+}
+
+pub fn count() -> io::Result<usize> {
+    Ok(process_entries()?.len())
+}
+
+pub fn snapshot(usage: bool) -> io::Result<Vec<Value>> {
+    let entries = process_entries()?;
+    let mut jobs = Vec::new();
+    for &(pid, _, _) in &entries {
         let name: Vec<_> = format!("Local\\RawDesk-tree-{pid}")
             .encode_utf16()
             .chain([0])
@@ -40,16 +58,9 @@ pub fn snapshot() -> io::Result<Vec<Value>> {
         }) {
             jobs.push((pid, job));
         }
-        entries.push((pid, entry.th32ParentProcessID));
-        if unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } == 0 {
-            if io::Error::last_os_error().raw_os_error() != Some(ERROR_NO_MORE_FILES as i32) {
-                return Err(io::Error::last_os_error());
-            }
-            break;
-        }
     }
     let mut result = Vec::new();
-    for (pid, parent) in entries {
+    for (pid, parent, threads) in entries {
         let Ok(handle) = owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) })
         else {
             continue;
@@ -72,6 +83,19 @@ pub fn snapshot() -> io::Result<Vec<Value>> {
         {
             continue;
         }
+        let group = jobs.iter().find_map(|(leader, job)| {
+            let mut member = 0;
+            (unsafe { IsProcessInJob(handle.as_raw_handle(), job.as_raw_handle(), &mut member) }
+                != 0
+                && member != 0)
+                .then_some(*leader)
+        });
+        // 1 is outside the Windows user PID namespace, including all tree Job leaders.
+        let ticks = (u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime);
+        let Some(start) = rawdesk_tree_proxy::platform::samples::windows_start(ticks) else {
+            continue;
+        };
+        let mut row = json!({"pid":pid, "parentPid":parent, "processGroupId":group.unwrap_or(1), "startedAtUnixMicros":start});
         let mut memory = PROCESS_MEMORY_COUNTERS::default();
         let rss = (unsafe {
             K32GetProcessMemoryInfo(
@@ -81,19 +105,14 @@ pub fn snapshot() -> io::Result<Vec<Value>> {
             )
         } != 0)
             .then_some(memory.WorkingSetSize);
-        let group = jobs.iter().find_map(|(leader, job)| {
-            let mut member = 0;
-            (unsafe { IsProcessInJob(handle.as_raw_handle(), job.as_raw_handle(), &mut member) }
-                != 0
-                && member != 0)
-                .then_some(*leader)
-        });
-        // For tree identity, never manufacture a process group from a PID.
-        if let Some(group) = group {
-            let ticks = (u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime);
-            result.push(json!({"pid":pid,"parentPid":parent,"processGroupId":group,
-                "startedAtUnixMicros":ticks/10-11644473600000000,"rssBytes":rss}));
+        row["rssBytes"] = rss.into();
+        if usage {
+            let mut handles = 0;
+            let measured = unsafe { GetProcessHandleCount(handle.as_raw_handle(), &mut handles) };
+            row["threads"] = threads.into();
+            row["fileDescriptors"] = (measured != 0).then_some(handles).into();
         }
+        result.push(row);
     }
     Ok(result)
 }
@@ -146,20 +165,48 @@ fn rename_exclusive(file: &File, destination: &Path) -> io::Result<()> {
     }
 }
 
-pub fn store(source: &Path, checkout: &Path, temp: &Path, directory: &Path) -> io::Result<()> {
+#[derive(Debug)]
+pub enum StoreError {
+    InvalidSource,
+    Conflict,
+    Io(io::Error),
+}
+impl From<io::Error> for StoreError {
+    fn from(error: io::Error) -> Self {
+        match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_LOCK_VIOLATION | ERROR_SHARING_VIOLATION) => Self::Conflict,
+            _ => Self::Io(error),
+        }
+    }
+}
+
+pub fn store(
+    source: &Path,
+    checkout: &Path,
+    temp: &Path,
+    directory: &Path,
+) -> Result<(), StoreError> {
     // No write/delete sharing while validating and copying the opened object.
     let mut input = OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(source)?;
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(source)
+        .map_err(|err| match err.raw_os_error().map(|n| n as u32) {
+            Some(ERROR_PATH_NOT_FOUND | ERROR_FILE_NOT_FOUND | ERROR_DIRECTORY) => {
+                StoreError::InvalidSource
+            }
+            _ => StoreError::from(err),
+        })?;
     let before = input.metadata()?;
     let id = identity(&input)?;
-    if !before.is_file()
-        || before.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    if before.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
         || !final_path(&input)?.starts_with(fs::canonicalize(checkout)?)
     {
-        return Err(io::ErrorKind::PermissionDenied.into());
+        return Err(StoreError::Conflict);
+    }
+    if !before.is_file() {
+        return Err(StoreError::InvalidSource);
     }
     let mut output = OpenOptions::new()
         .create_new(true)
@@ -171,7 +218,7 @@ pub fn store(source: &Path, checkout: &Path, temp: &Path, directory: &Path) -> i
     let result = (|| {
         let length = io::copy(&mut input, &mut output)?;
         if id != identity(&input)? || length != before.len() {
-            return Err(io::Error::other("source identity changed"));
+            return Err(StoreError::Conflict);
         }
         output.sync_all()?;
         output.rewind()?;
@@ -190,18 +237,18 @@ pub fn store(source: &Path, checkout: &Path, temp: &Path, directory: &Path) -> i
                     || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
                     || file_digest(existing)? != digest
                 {
-                    return Err(error);
+                    return Err(StoreError::Conflict);
                 }
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
         println!("{}", json!({"digest":digest,"byteLength":length}));
         Ok(())
     })();
     drop(output);
     if let Err(err) = fs::remove_file(temp) {
-        if err.kind() != io::ErrorKind::NotFound {
-            return Err(err);
+        if err.kind() != io::ErrorKind::NotFound && result.is_ok() {
+            return Err(err.into());
         }
     }
     result

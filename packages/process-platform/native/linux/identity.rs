@@ -1,10 +1,11 @@
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{ffi::CString, fs, io, os::unix::ffi::OsStrExt, path::Path};
-pub fn snapshot() -> io::Result<Vec<Value>> {
-    let boot = fs::read_to_string("/proc/stat")?
-        .lines()
-        .find_map(|line| line.strip_prefix("btime ")?.parse::<i64>().ok())
-        .ok_or_else(|| io::Error::other("no kernel boot time"))?;
+pub fn count() -> io::Result<usize> {
+    fs::read_dir("/proc")?.try_fold(0, |n, entry| {
+        Ok(n + usize::from(entry?.file_name().to_string_lossy().parse::<u32>().is_ok()))
+    })
+}
+pub fn snapshot(usage: bool) -> io::Result<Vec<Value>> {
     let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     if ticks <= 0 || page <= 0 {
@@ -20,23 +21,21 @@ pub fn snapshot() -> io::Result<Vec<Value>> {
         let Ok(bytes) = fs::read(entry.path().join("stat")) else {
             continue;
         };
-        let Some(tail) = bytes.iter().rposition(|b| *b == b')') else {
-            continue;
-        };
-        let Ok(fields) = std::str::from_utf8(&bytes[tail + 1..]) else {
-            continue;
-        };
-        let f: Vec<_> = fields.split_ascii_whitespace().collect();
-        let num = |i: usize| f.get(i)?.parse::<i64>().ok();
-        let (Some(parent), Some(group), Some(t), Some(rss)) = (num(1), num(2), num(19), num(21))
-        else {
-            continue;
-        };
-        if group <= 0 {
-            continue;
+        if let Some(row) = rawdesk_tree_proxy::platform::samples::linux_identity(
+            pid,
+            &bytes,
+            ticks,
+            page,
+            usage,
+            || {
+                fs::read_dir(entry.path().join("fd"))
+                    .ok()?
+                    .try_fold(0, |n, fd| fd.map(|_| n + 1))
+                    .ok()
+            },
+        ) {
+            result.push(row);
         }
-        result.push(json!({"pid":pid,"parentPid":parent,"processGroupId":group,
-            "startedAtUnixMicros":boot*1_000_000+t*1_000_000/ticks,"rssBytes":rss*page}));
     }
     Ok(result)
 }

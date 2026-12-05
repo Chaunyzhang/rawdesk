@@ -58,7 +58,10 @@ impl VendorGroup {
                 let pid: i32 = line.parse().map_err(io::Error::other)?;
                 let result = (|| {
                     let handle = crate::platform::watch_exit(pid)?;
-                    self.verify(pid as u32)?;
+                    if !membership(pid as u32)?.starts_with(&self.0) {
+                        // The enumerated PID exited or moved before we pinned it.
+                        return Ok(());
+                    }
                     if unsafe {
                         libc::syscall(
                             libc::SYS_pidfd_send_signal,

@@ -31,19 +31,21 @@ export async function bootId(versionRoot: string) {
   if (process.platform === 'linux') return (await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim();
   const { stdout } = process.platform === 'darwin'
     ? await execute('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid'])
-    : await execute(nativeProgram(versionRoot), ['--boot-id']);
+    : await execute(nativeProgram(versionRoot), ['--boot-id'], { windowsHide: true });
   return stdout.trim();
 }
 
 export async function readProcessSamples(versionRoot: string) {
   if (process.platform === 'darwin') return darwin.readProcessSamples(versionRoot);
-  const { stdout } = await execute(nativeProgram(versionRoot), ['--usage'], { maxBuffer: Infinity });
+  const { stdout } = await execute(nativeProgram(versionRoot), ['--usage'], { maxBuffer: Infinity, windowsHide: true });
   const rows: (ProcessIdentity & { rssBytes: number | null })[] = JSON.parse(stdout);
   return new Map(rows.map(row => [row.pid, row]));
 }
 export async function readProcessSnapshot(versionRoot: string): Promise<ReadonlyMap<number, ProcessIdentity>> {
-  const samples = await readProcessSamples(versionRoot);
-  return new Map(Array.from(samples, ([pid, { rssBytes, ...identity }]) => [pid, identity]));
+  if (process.platform === 'darwin') return darwin.readProcessSnapshot(versionRoot);
+  const { stdout } = await execute(nativeProgram(versionRoot), ['--snapshot'], { maxBuffer: Infinity, windowsHide: true });
+  const rows: (ProcessIdentity & { rssBytes: number | null })[] = JSON.parse(stdout);
+  return new Map(rows.map(({ rssBytes, ...identity }) => [identity.pid, identity]));
 }
 
 export async function socketPeerPid(versionRoot: string, socket: Socket) {
@@ -62,9 +64,9 @@ export async function spawnProxy(versionRoot: string, file: string, args: readon
   const program = linux ? '/usr/bin/systemd-run' : nativeProgram(versionRoot);
   const prefix = linux ? ['--user', '--scope', '--quiet', '--property=Delegate=yes',
     '--unit=rawdesk-tree-' + randomUUID(), '--'] : ['--spawn-proxy'];
-  const child = spawn(program, [...prefix, file, ...args], { detached: true, stdio: ['ignore', 'pipe', 'ignore'],
+  const child = spawn(program, [...prefix, file, ...args], { detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
     env: { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
-      SystemRoot: process.env.SystemRoot, ...environment, RAWDESK_REPORT_PROXY_PID: '1' } });
+      SystemRoot: process.env.SystemRoot, ...environment, RAWDESK_GUARDIAN_JOB: process.env.RAWDESK_GUARDIAN_JOB, RAWDESK_REPORT_PROXY_PID: '1' } });
   const lines = createInterface({ input: child.stdout });
   const firstLine = lines[Symbol.asyncIterator]().next();
   try {

@@ -391,7 +391,7 @@ impl Links {
     /// Called once per verified replacement, never from an inbound frame's claimed identity.
     fn attach(&self, output: &RawOutput, binding: Binding) -> io::Result<Connection> {
         let mut slot = self.peers[slot(&binding.consumer)].write().unwrap();
-        if let Some(old) = slot.as_ref() {
+        let old_replay = if let Some(old) = slot.as_ref() {
             let prev = &old.0.binding;
             if prev.engine_launch_id == binding.engine_launch_id
                 && binding.connection_generation <= prev.connection_generation
@@ -399,10 +399,10 @@ impl Links {
                 return Err(invalid("WRITE_CONFLICT"));
             }
             old.0.current.store(false, Ordering::Release);
-            if let Some(s) = old.0.replay.lock().unwrap().take() {
-                let _ = s.shutdown(Shutdown::Both);
-            }
-        }
+            old.0.replay.lock().unwrap().take()
+        } else {
+            None
+        };
         let peer = Connection(Arc::new(Session {
             binding,
             current: AtomicBool::new(true),
@@ -411,6 +411,9 @@ impl Links {
         *slot = Some(peer.clone());
         drop(slot);
         output.wake_readers();
+        if let Some(stream) = old_replay {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
         Ok(peer)
     }
 

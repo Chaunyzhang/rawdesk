@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, realpathSync, rmSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
-import { basename, join } from 'node:path';
+import { basename, join, win32 } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { type InstanceAddress } from '@rawdesk/contracts/base';
 import type { BuildRef, UpdateTicket, WriterIdentity } from '@rawdesk/contracts/update';
@@ -285,6 +285,9 @@ export function companyEngines(deps: {
     const recovering: WriterIdentity[] = [];
     const root = realpathSync(instanceRoot);
     const directory = join(root, await selectedDirectory(root));
+    const runningSelected = process.platform === 'win32'
+      ? win32.relative(win32.toNamespacedPath(versionRoot), win32.toNamespacedPath(directory)) === ''
+      : versionRoot === directory;
     const snapshot = await inspect();
     const record = (await readJournal(instanceRoot)).updates.at(-1);
     const state = record && await ports.activation.readExecution(record.attempt.previousWriter.company, record.updateId);
@@ -308,7 +311,7 @@ export function companyEngines(deps: {
       const observing = record && !record.rollbackReason && record.observation?.outcome !== 'healthy' &&
         path === join(root, versionDirectory(record.candidate));
       try {
-        if (observing && versionRoot !== directory && path === directory) throw new Error('Fixed launcher fell back to the healthy supervisor');
+        if (observing && !runningSelected && path === directory) throw new Error('Fixed launcher fell back to the healthy supervisor');
         build = (observing ? await verifyBuild(record.candidate) : await manifestAt(path)).manifest.build;
         await launch(path, id, { build, previous, initial });
       } catch (error) {

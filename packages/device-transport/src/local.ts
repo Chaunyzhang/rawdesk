@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { createConnection, createServer, type Socket } from 'node:net';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, win32 } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   platformLayout, type CommandEnvelope, type CommandError, type EngineEndpointRegistration,
@@ -89,26 +89,27 @@ export function localIpcPath(directory: string, leaf: string, platform: NodeJS.P
   return '\\\\.\\pipe\\rawdesk-' + scope + '-' + service;
 }
 
-export function localSocket(path: string) {
-  return process.platform !== 'win32' || path.startsWith('\\\\.\\pipe\\rawdesk-') ? path :
-    localIpcPath(dirname(path), basename(path));
+export function localSocket(path: string, platform: NodeJS.Platform = process.platform) {
+  return platform !== 'win32' || path.startsWith('\\\\.\\pipe\\rawdesk-') ? path :
+    localIpcPath(win32.dirname(path), win32.basename(path), platform);
 }
 
-export function siblingEndpoint(path: string, leaf: string) {
-  if (process.platform === 'win32' && path.startsWith('\\\\.\\pipe\\rawdesk-')) {
+export function siblingEndpoint(path: string, leaf: string, platform: NodeJS.Platform = process.platform) {
+  if (platform === 'win32' && path.startsWith('\\\\.\\pipe\\rawdesk-')) {
     if (!/^[\w.-]+$/.test(leaf) || !path.includes('!')) throw localFailure('INVALID_ARGUMENT');
     return path.slice(0, path.lastIndexOf('!') + 1) + leaf;
   }
-  return localIpcPath(dirname(path), leaf);
+  return localIpcPath((platform === 'win32' ? win32.dirname : dirname)(path), leaf, platform);
 }
 
-export function managedIoEndpoint(bridge: string, io: string) {
-  if (process.platform === 'win32' && bridge.startsWith('\\\\.\\pipe\\rawdesk-')) {
+export function managedIoEndpoint(bridge: string, io: string, platform: NodeJS.Platform = process.platform) {
+  if (platform === 'win32' && bridge.startsWith('\\\\.\\pipe\\rawdesk-')) {
     const prefix = /^(\\\\\.\\pipe\\rawdesk-S-\d+(?:-\d+)+-[a-f0-9]{20}-)/.exec(bridge);
     if (!prefix || !/^[\w-]+$/.test(io)) throw localFailure('INVALID_ARGUMENT');
     return prefix[1] + io + '.io';
   }
-  return localIpcPath(dirname(dirname(bridge)), io + '.io');
+  const parent = platform === 'win32' ? win32.dirname : dirname;
+  return localIpcPath(parent(parent(bridge)), io + '.io', platform);
 }
 
 export function socketPath(endpoint: LocalEndpoint, service: string): string {

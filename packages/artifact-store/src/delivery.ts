@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
-import { constants } from 'node:fs';
+import { constants, existsSync } from 'node:fs';
 import { link, mkdir, open, realpath, unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
@@ -88,16 +88,40 @@ async function syncPublishedDirectories(...paths: string[]) {
   }
 }
 
+export function windowsStoreProgram(nodePath: string, moduleUrl: string) {
+  const name = 'rawdesk-tree-proxy.exe';
+  const runtime = dirname(nodePath);
+  if (basename(runtime).toLowerCase() === 'runtime') {
+    const bundled = join(dirname(runtime), 'bin', name);
+    if (existsSync(bundled)) return bundled;
+  }
+  // Source and compiled workspace modules sit at different depths.
+  const packageDir = dirname(dirname(fileURLToPath(moduleUrl)));
+  const root = join(basename(packageDir) === 'target' ? dirname(packageDir) : packageDir, '../..');
+  const installed = join(root, 'bin', name);
+  return existsSync(installed) ? installed : join(root, 'apps/tree-proxy/target/release', name);
+}
+
+export function nativeStoreError(error: Error & { code?: number | string }): never {
+  if (error.code === 2) invalid('params.file');
+  if (error.code === 3) conflict('params.file');
+  if (error.code === 'ENOENT' || error.code === 'EACCES') {
+    throw Object.assign(new Error('Artifact helper unavailable', { cause: error }),
+      { code: 'EXTERNAL_UNAVAILABLE', location: 'artifact.store', retry: 'none' });
+  }
+  throw Object.assign(new Error('Artifact helper failed', { cause: error }),
+    { code: 'EFFECT_UNKNOWN', location: 'artifact.store', retry: 'reconcileFirst' });
+}
+
 // Hash exactly the bytes being published. Only complete, synced files become visible by digest.
 async function storeFile(root: string, ownerDirectory: string, source: string, checkout: string) {
   const directory = join(root, ownerDirectory);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const temporary = join(directory, randomUUID() + '.tmp');
   if (process.platform === 'win32') {
-    const runtime = dirname(process.execPath);
-    const helper = basename(runtime).toLowerCase() === 'runtime' ? join(dirname(runtime), 'bin/rawdesk-tree-proxy.exe') :
-      fileURLToPath(new URL('../../../../bin/rawdesk-tree-proxy.exe', import.meta.url));
-    const { stdout } = await promisify(execFile)(helper, ['--store', source, checkout, temporary, directory], { windowsHide: true });
+    const helper = windowsStoreProgram(process.execPath, import.meta.url);
+    const { stdout } = await promisify(execFile)(helper, ['--store', source, checkout, temporary, directory], { windowsHide: true })
+      .catch(nativeStoreError);
     const { digest, byteLength } = JSON.parse(stdout) as { digest: string; byteLength: number };
     return { digest, byteLength, contentRef: posix.join(ownerDirectory, digest) };
   }
@@ -162,9 +186,13 @@ export function createDeliveryStore(services: DeliveryServices): ArtifactPort {
       const { top, head } = await worktrees.identify(tree);
       if (commit !== head) conflict('params.commit');
       const parent = await worktrees.resolve({ ...file, relativePath: posix.dirname(file.relativePath) }).catch(sourceError);
-      const source = await realpath(join(parent.realPath, basename(file.relativePath))).catch(sourceError);
-      if (!inside(top, source)) conflict('params.file');
-      const { digest, contentRef, byteLength } = await storeFile(root, ownerDirectory, process.platform === 'win32' ? join(parent.realPath, basename(file.relativePath)) : source, top);
+      let source = join(parent.realPath, basename(file.relativePath));
+      // On Windows the helper checks the opened reparse point and its final path.
+      if (process.platform !== 'win32') {
+        source = await realpath(source).catch(sourceError);
+        if (!inside(top, source)) conflict('params.file');
+      }
+      const { digest, contentRef, byteLength } = await storeFile(root, ownerDirectory, source, top);
       if ((await worktrees.identify(tree)).head !== commit) conflict('params.commit');
       return { ref: { holder, artifactId, version, digest }, assignmentId, worktreeId, commit, tests,
         ...(pullRequest && { pullRequest }), contentRef, byteLength };

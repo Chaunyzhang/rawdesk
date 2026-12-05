@@ -12,13 +12,17 @@ import { syncDirectory } from '@rawdesk/process-platform/files';
 export { selectVersion } from './launcher.js';
 const execute = promisify(execFile);
 
+const moduleRoot = resolve(import.meta.dirname, '../..');
+const supervisorRoot = basename(moduleRoot) === 'target' ? dirname(moduleRoot) : moduleRoot;
+const repositoryRoot = resolve(supervisorRoot, '../..');
+
 export const components: NativeInstallPort['components'] = async target => {
   const windows = target.platform === 'win32';
   if (!windows && target.platform !== 'linux') throw new Error('Expected Windows or Linux build target');
   const triple = (target.arch === 'x64' ? 'x86_64' : 'aarch64') + (windows ? '-pc-windows-msvc' : '-unknown-linux-gnu');
   // package-target builds this target before opening the returned binaries.
-  return { target, launcherPath: resolve(process.env.CARGO_TARGET_DIR ?? 'apps/tree-proxy/target', triple, 'release',
-    'rawdesk-launcher' + (windows ? '.exe' : '')), serviceTemplatePath: resolve('apps/supervisor/resources',
+  return { target, launcherPath: resolve(repositoryRoot, process.env.CARGO_TARGET_DIR ?? 'apps/tree-proxy/target', triple, 'release',
+    'rawdesk-launcher' + (windows ? '.exe' : '')), serviceTemplatePath: join(supervisorRoot, 'resources',
     windows ? 'windows/logon-task.xml' : 'linux/rawdesk.service') };
 };
 
@@ -48,11 +52,17 @@ async function writeAtomic(path: string, data: string | Buffer) {
   } finally { await rm(temporary, { force: true }); }
 }
 
+export function serviceLauncherValue(launcher: string, windows: boolean) {
+  if (/[\r\n\0]/.test(launcher)) throw new Error('Invalid launcher path');
+  return windows ? launcher.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+    : launcher.replace(/[\\"%$]/g, c => c === '%' || c === '$' ? c + c : '\\' + c);
+}
+
 export const registerService: NativeInstallPort['registerService'] = async input => {
   const { id, name, path, launcher } = service(input);
   const windows = input.target.platform === 'win32';
   if (windows) {
-    const { stdout } = await execute(join(process.env.SystemRoot!, 'System32/whoami.exe'), ['/user', '/fo', 'csv', '/nh']);
+    const { stdout } = await execute(join(process.env.SystemRoot!, 'System32/whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { windowsHide: true });
     if (!stdout.trim().endsWith(',"' + input.systemUserId + '"')) throw new Error('Wrong Windows logon user');
   }
   installLocalIdentity({ instanceRoot: input.instanceRoot, instanceId: id }, input.instance.address.deviceId);
@@ -73,13 +83,11 @@ export const registerService: NativeInstallPort['registerService'] = async input
   // Consumed by the native launcher before starting the selected version.
   await writeAtomic(join(input.instanceRoot, 'instance-config.json'), JSON.stringify(input.instance));
   const template = await readFile(input.serviceTemplatePath, 'utf8');
-  const escaped = windows ? launcher.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-    : launcher.replace(/[\\"%$]/g, c => c === '%' || c === '$' ? c + c : '\\' + c);
-  if (/[\r\n\0]/.test(launcher)) throw new Error('Invalid launcher path');
-  const values: Record<string, string> = { INSTANCE: id, USER: input.systemUserId, LAUNCHER: escaped, MODE: input.instance.mode };
+
+  const values: Record<string, string> = { INSTANCE: id, USER: input.systemUserId, LAUNCHER: serviceLauncherValue(launcher, windows), MODE: input.instance.mode };
   const rendered = template.replace(/@(INSTANCE|USER|LAUNCHER|MODE)@/g, (_, key: string) => values[key]!);
   await writeAtomic(path, windows ? Buffer.from('\ufeff' + rendered, 'utf16le') : rendered);
-  if (windows) await execute(join(process.env.SystemRoot!, 'System32/schtasks.exe'), ['/Create', '/TN', name, '/XML', path, '/F']);
+  if (windows) await execute(join(process.env.SystemRoot!, 'System32/schtasks.exe'), ['/Create', '/TN', name, '/XML', path, '/F'], { windowsHide: true });
   else {
     await execute('/usr/bin/systemctl', ['--user', 'daemon-reload']);
     await execute('/usr/bin/systemctl', ['--user', 'enable', name]);
@@ -88,6 +96,6 @@ export const registerService: NativeInstallPort['registerService'] = async input
 
 export const startService: NativeInstallPort['startService'] = async input => {
   const { name } = service(input);
-  if (input.target.platform === 'win32') await execute(join(process.env.SystemRoot!, 'System32/schtasks.exe'), ['/Run', '/TN', name]);
+  if (input.target.platform === 'win32') await execute(join(process.env.SystemRoot!, 'System32/schtasks.exe'), ['/Run', '/TN', name], { windowsHide: true });
   else await execute('/usr/bin/systemctl', ['--user', 'start', name]);
 };

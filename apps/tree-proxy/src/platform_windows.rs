@@ -4,6 +4,7 @@ use std::{
     net::Shutdown,
     os::windows::{
         ffi::OsStrExt,
+        fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::Path,
@@ -11,10 +12,21 @@ use std::{
     sync::{Arc, Mutex},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
+        ERROR_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
+    },
     Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG},
-    Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX},
-    System::{Pipes::*, Threading::*},
+    Storage::FileSystem::{
+        ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+        PIPE_ACCESS_DUPLEX,
+    },
+    System::{
+        Pipes::*,
+        Threading::*,
+        IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
+    },
 };
 
 pub fn checked(result: i32) -> io::Result<()> {
@@ -76,100 +88,183 @@ pub fn exited(exit: &ExitHandle, timeout: i32) -> io::Result<bool> {
     }
 }
 pub fn terminate(pid: i32, exit: &ExitHandle) -> io::Result<()> {
-    let target = owned(unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid as u32) })?;
+    let target = match owned(unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid as u32) }) {
+        Err(_) if exited(exit, 0)? => return Ok(()),
+        result => result?,
+    };
     if exited(exit, 0)? {
         return Ok(());
     }
-    checked(unsafe { TerminateProcess(target.as_raw_handle(), 1) })
-}
-
-fn pipe_name(path: &Path) -> io::Result<String> {
-    // The on-disk namespace also holds the ready marker. Only transport names
-    // are translated. services/s.sock and e-*.sock follow platformLayout.
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.iter().rev() {
-        let part = part.to_str().ok_or(io::ErrorKind::InvalidInput)?;
-        if let Some(id) = part.strip_prefix("rd-S-") {
-            if parts.is_empty() {
-                break;
-            }
-            parts.reverse();
-            let name = if parts.len() == 1 {
-                parts[0]
-                    .strip_suffix(".sock")
-                    .unwrap_or(parts[0])
-                    .to_owned()
-            } else {
-                parts.join("!")
-            };
-            return Ok(format!(r"\\.\pipe\rawdesk-S-{id}-{name}"));
-        }
-        if !part
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        {
-            break;
-        }
-        parts.push(part);
+    match checked(unsafe { TerminateProcess(target.as_raw_handle(), 1) }) {
+        Err(_) if exited(exit, 0)? => Ok(()),
+        result => result,
     }
-    Err(io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "missing instance pipe namespace",
-    ))
 }
 
+// Each operation owns its event and buffer until completion. The short lock
+// serializes submission with shutdown; waiting never holds the lock.
+struct PipeOperation {
+    _event: OwnedHandle,
+    state: OVERLAPPED,
+}
+impl PipeOperation {
+    fn new() -> io::Result<Self> {
+        let event = owned(unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) })?;
+        let state = OVERLAPPED {
+            hEvent: event.as_raw_handle(),
+            ..Default::default()
+        };
+        Ok(Self {
+            _event: event,
+            state,
+        })
+    }
+    fn finish(&mut self, file: &File) -> io::Result<usize> {
+        let mut bytes = 0;
+        checked(unsafe { GetOverlappedResult(file.as_raw_handle(), &self.state, &mut bytes, 1) })?;
+        Ok(bytes as usize)
+    }
+}
+#[derive(Clone)]
 pub struct LocalStream {
-    file: File,
+    file: Arc<File>,
+    closed: Arc<Mutex<bool>>,
     server: bool,
 }
 impl LocalStream {
+    fn new(file: File, server: bool) -> Self {
+        Self {
+            file: Arc::new(file),
+            closed: Arc::new(Mutex::new(false)),
+            server,
+        }
+    }
     pub fn connect(path: impl AsRef<Path>) -> io::Result<Self> {
-        Ok(Self {
-            file: OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(pipe_name(path.as_ref())?)?,
-            server: false,
-        })
+        use std::time::{Duration, Instant};
+        let pipe = super::pipe_name(path.as_ref())?;
+        let wide: Vec<_> = pipe.encode_utf16().chain([0]).collect();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let file = super::connect_when_available(
+            || {
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .custom_flags(FILE_FLAG_OVERLAPPED)
+                    .open(&pipe)
+            },
+            ERROR_PIPE_BUSY as i32,
+            || {
+                deadline
+                    .checked_duration_since(Instant::now())
+                    .map(|d| d.as_millis().max(1) as u32)
+            },
+            |ms| checked(unsafe { WaitNamedPipeW(wide.as_ptr(), ms) }),
+        )?;
+        Ok(Self::new(file, false))
     }
     pub fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self {
-            file: self.file.try_clone()?,
-            server: self.server,
-        })
+        Ok(self.clone())
+    }
+    fn transfer(&self, issue: impl FnOnce(HANDLE, *mut OVERLAPPED) -> i32) -> io::Result<usize> {
+        let mut op = PipeOperation::new()?;
+        let closed = self.closed.lock().unwrap();
+        if *closed {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if issue(self.file.as_raw_handle(), &mut op.state) == 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+                return Err(err);
+            }
+        }
+        drop(closed);
+        op.finish(&self.file)
     }
     pub fn shutdown(&self, _how: Shutdown) -> io::Result<()> {
-        checked(unsafe { DisconnectNamedPipe(self.file.as_raw_handle()) })
+        let mut closed = self.closed.lock().unwrap();
+        if *closed {
+            return Ok(());
+        }
+        *closed = true;
+        let handle = self.file.as_raw_handle();
+        if unsafe { CancelIoEx(handle, ptr::null()) } == 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() != Some(ERROR_NOT_FOUND as i32) {
+                return Err(err);
+            }
+        }
+        if self.server {
+            checked(unsafe { DisconnectNamedPipe(handle) })?;
+        }
+        Ok(())
     }
 }
 impl Read for &LocalStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        (&self.file).read(buf)
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        match self.transfer(|h, op| unsafe {
+            ReadFile(
+                h,
+                buf.as_mut_ptr(),
+                buf.len().min(u32::MAX as usize) as u32,
+                ptr::null_mut(),
+                op,
+            )
+        }) {
+            Err(e) if e.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) => Ok(0),
+            result => result,
+        }
     }
 }
 impl Read for LocalStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.file.read(buf)
+        (&*self).read(buf)
     }
 }
 impl Write for LocalStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.file.write(buf)
+        self.transfer(|h, op| unsafe {
+            WriteFile(
+                h,
+                buf.as_ptr(),
+                buf.len().min(u32::MAX as usize) as u32,
+                ptr::null_mut(),
+                op,
+            )
+        })
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        Ok(())
     }
 }
-pub fn peer_pid(socket: &LocalStream) -> io::Result<i32> {
+pub fn pipe_peer_pid(handle: HANDLE) -> io::Result<i32> {
+    let mut flags = 0;
+    checked(unsafe {
+        GetNamedPipeInfo(
+            handle,
+            &mut flags,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            ptr::null_mut(),
+        )
+    })?;
     let mut pid = 0;
     checked(unsafe {
-        if socket.server {
-            GetNamedPipeClientProcessId(socket.file.as_raw_handle(), &mut pid)
+        if flags & PIPE_SERVER_END != 0 {
+            GetNamedPipeClientProcessId(handle, &mut pid)
         } else {
-            GetNamedPipeServerProcessId(socket.file.as_raw_handle(), &mut pid)
+            GetNamedPipeServerProcessId(handle, &mut pid)
         }
     })?;
+    if pid == 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     i32::try_from(pid).map_err(io::Error::other)
+}
+pub fn peer_pid(socket: &LocalStream) -> io::Result<i32> {
+    pipe_peer_pid(socket.file.as_raw_handle())
 }
 
 #[derive(Clone)]
@@ -180,6 +275,7 @@ pub struct LocalListener {
 impl LocalListener {
     fn instance(name: &[u16], first: bool) -> io::Result<File> {
         let access = PIPE_ACCESS_DUPLEX
+            | FILE_FLAG_OVERLAPPED
             | if first {
                 FILE_FLAG_FIRST_PIPE_INSTANCE
             } else {
@@ -200,7 +296,7 @@ impl LocalListener {
         Ok(File::from(owned(handle)?))
     }
     pub fn bind(path: impl AsRef<Path>) -> io::Result<Self> {
-        let pipe = pipe_name(path.as_ref())?;
+        let pipe = super::pipe_name(path.as_ref())?;
         let name = Arc::new(
             std::ffi::OsStr::new(&pipe)
                 .encode_wide()
@@ -216,19 +312,25 @@ impl LocalListener {
     pub fn incoming(&self) -> impl Iterator<Item = io::Result<LocalStream>> + '_ {
         std::iter::repeat_with(|| {
             let mut next = self.next.lock().unwrap();
-            if unsafe { ConnectNamedPipe(next.as_raw_handle(), ptr::null_mut()) } == 0 {
+            let mut op = PipeOperation::new()?;
+            if unsafe { ConnectNamedPipe(next.as_raw_handle(), &mut op.state) } == 0 {
                 let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32) {
+                let connected = match error.raw_os_error() {
+                    Some(code) if code == ERROR_PIPE_CONNECTED as i32 => Ok(()),
+                    Some(code) if code == ERROR_IO_PENDING as i32 => op.finish(&next).map(|_| ()),
+                    _ => Err(error),
+                };
+                if let Err(error) = connected {
                     // A client can disconnect before ConnectNamedPipe runs.
                     // Replace this consumed instance before accepting again.
                     *next = Self::instance(&self.name, false)?;
                     return Err(error);
                 }
             }
-            Ok(LocalStream {
-                file: std::mem::replace(&mut *next, Self::instance(&self.name, false)?),
-                server: true,
-            })
+            Ok(LocalStream::new(
+                std::mem::replace(&mut *next, Self::instance(&self.name, false)?),
+                true,
+            ))
         })
     }
 }
@@ -250,13 +352,31 @@ extern "system" {
 // unaccounted descendant before membership is established.
 pub fn spawn_in_job(
     cmd: &mut std::process::Command,
-    flags: u32,
+    guardian: bool,
 ) -> io::Result<(std::process::Child, OwnedHandle)> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::JobObjects::*;
-    let job = owned(unsafe { CreateJobObjectW(ptr::null(), ptr::null()) })?;
+    let name = format!("Local\\RawDesk-guardian-{}", std::process::id());
+    let wide: Vec<_> = name.encode_utf16().chain([0]).collect();
+    let job = owned(unsafe {
+        CreateJobObjectW(
+            ptr::null(),
+            if guardian { wide.as_ptr() } else { ptr::null() },
+        )
+    })?;
+    if guardian {
+        if unsafe { windows_sys::Win32::Foundation::GetLastError() } == ERROR_ALREADY_EXISTS {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        cmd.env("RAWDESK_GUARDIAN_JOB", name);
+    }
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | flags;
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        | if guardian {
+            JOB_OBJECT_LIMIT_BREAKAWAY_OK
+        } else {
+            0
+        };
     checked(unsafe {
         SetInformationJobObject(
             job.as_raw_handle(),
@@ -265,9 +385,21 @@ pub fn spawn_in_job(
             size_of_val(&limits) as u32,
         )
     })?;
-    let mut child = cmd
-        .creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP)
-        .spawn()?;
+    let flags = CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP;
+    let mut child = if guardian {
+        match cmd
+            .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
+            .spawn()
+        {
+            Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) => {
+                eprintln!("Outer Job denied guardian breakaway: {error}");
+                cmd.creation_flags(flags).spawn()?
+            }
+            result => result?,
+        }
+    } else {
+        cmd.creation_flags(flags).spawn()?
+    };
     // The child remains suspended until the kernel binds its descendants.
     if let Err(err) =
         checked(unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) })

@@ -37,8 +37,10 @@ export async function challengeProxy(versionRoot: string, pid: number, path: str
   if (process.platform === 'darwin') return challengeTree(path, request);
   const socket = createConnection(localSocket(path));
   try {
+    socket.on('error', () => socket.destroy());
     await once(socket, 'connect');
     if (await socketPeerPid(versionRoot, socket) !== pid) throw new Error('Wrong tree control endpoint');
+    if (socket.destroyed || socket.readableEnded) throw socket.errored ?? new Error('Proxy disconnected during identity check');
     const lines = createInterface({ input: socket });
     try {
       const response = lines[Symbol.asyncIterator]().next();

@@ -8,5 +8,5 @@
     <StartWhenAvailable>true</StartWhenAvailable><ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
     <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
   </Settings>
-  <Actions Context="owner"><Exec><Command>@LAUNCHER@</Command><Arguments>--instance=@INSTANCE@ supervisor</Arguments></Exec></Actions>
+  <Actions Context="owner"><Exec><Command>&quot;@LAUNCHER@&quot;</Command><Arguments>--instance=@INSTANCE@ supervisor</Arguments></Exec></Actions>
 </Task>

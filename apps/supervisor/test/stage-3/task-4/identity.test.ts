@@ -1,12 +1,20 @@
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
-import { expect, it } from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { expect, it, vi } from 'vitest';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
-import { localIpcPath } from '@rawdesk/device-transport/local';
+import { localIpcPath, localSocket, managedIoEndpoint, siblingEndpoint } from '@rawdesk/device-transport/local';
+import type { BuildTarget } from '@rawdesk/contracts/update';
+import { nativeStoreError, windowsStoreProgram } from '@rawdesk/artifact-store/delivery';
+import { nativeProgram } from '@rawdesk/process-platform/process-identity';
+import { exchangeFile } from '@rawdesk/process-platform/files';
+import { parseLinuxListeningPorts } from '@rawdesk/process-platform/ports';
+import { components, selectVersion, serviceLauncherValue } from '../../../src/runtime/native-install.js';
+import { selectedDirectory } from '../../../src/runtime/launcher.js';
 import { replyHeader } from '../../../src/control.js';
 import { readInventory, saveEntry, type InventoryEntry } from '../../../src/inventory.js';
 import { reconnectTree } from '../../../src/reconnect.js';
@@ -81,4 +89,95 @@ it('names Windows control, registration and stdio pipes in the same SID and inst
   expect(localIpcPath(directory, 'e-123.sock', 'win32')).toBe(prefix + 'e-123');
   expect(localIpcPath(directory, 'abc.io', 'win32')).toBe(prefix + 'abc.io');
   expect(localIpcPath(directory + '\\launch', 'register.sock', 'win32')).toBe(prefix + 'launch!register.sock');
+  const bridge = prefix + 'launch!control.sock';
+  expect(localSocket(directory + '\\launch\\control.sock', 'win32')).toBe(bridge);
+  expect(localSocket(bridge, 'win32')).toBe(bridge);
+  expect(siblingEndpoint(bridge, 'register.sock', 'win32')).toBe(prefix + 'launch!register.sock');
+  expect(managedIoEndpoint(bridge, 'abc', 'win32')).toBe(prefix + 'abc.io');
+});
+
+it('publishes the real version through an instance alias and refuses a linked version leaf', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'rd-version-'));
+  const instanceRoot = join(root, 'alias');
+  const target = { platform: process.platform, arch: process.arch } as BuildTarget;
+  const version = join('versions', 'release-' + 'a'.repeat(64));
+  try {
+    await mkdir(join(root, 'instance', version), { recursive: true });
+    if (process.platform === 'win32') {
+      const bin = join(root, 'instance', version, 'bin');
+      await mkdir(bin);
+      await copyFile(nativeProgram(), join(bin, 'rawdesk-tree-proxy.exe'));
+    }
+    await symlink(join(root, 'instance'), instanceRoot, 'junction');
+    await selectVersion({ target, instanceRoot, versionDirectory: join(instanceRoot, version) });
+    expect(await selectedDirectory(instanceRoot)).toBe(version);
+    const leaf = join(instanceRoot, 'versions', 'other-' + 'b'.repeat(64));
+    await symlink(join(instanceRoot, version), leaf, 'junction');
+    await expect(selectVersion({ target, instanceRoot, versionDirectory: leaf + sep })).rejects.toThrow();
+    expect(await selectedDirectory(instanceRoot)).toBe(version);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('locates the native packaging inputs from a foreign working directory', async () => {
+  const cwd = vi.spyOn(process, 'cwd').mockReturnValue(tmpdir());
+  try {
+    const repository = resolve(import.meta.dirname, '../../../../..');
+    for (const platform of ['win32', 'linux'] as const) {
+      const { launcherPath, serviceTemplatePath } = await components({ platform, arch: 'x64' });
+      const windows = platform === 'win32';
+      expect(serviceTemplatePath).toBe(join(repository, 'apps/supervisor/resources',
+        windows ? 'windows/logon-task.xml' : 'linux/rawdesk.service'));
+      await access(serviceTemplatePath);
+      if (windows) {
+        const rendered = (await readFile(serviceTemplatePath, 'utf8')).replace('@LAUNCHER@',
+          serviceLauncherValue('张 Ye & <demo> "test"', true));
+        expect(rendered).toContain('<Command>&quot;张 Ye &amp; &lt;demo&gt; &quot;test&quot;&quot;</Command>');
+      }
+      expect(launcherPath).toBe(resolve(repository, process.env.CARGO_TARGET_DIR ?? 'apps/tree-proxy/target',
+        windows ? 'x86_64-pc-windows-msvc' : 'x86_64-unknown-linux-gnu', 'release', windows ? 'rawdesk-launcher.exe' : 'rawdesk-launcher'));
+    }
+  } finally { cwd.mockRestore(); }
+});
+
+it('parses scoped IPv4 and bracketed IPv6 listeners including multiple owners', () => {
+  expect(parseLinuxListeningPorts([
+    'LISTEN 0 10 127.0.0.53%lo:53 0.0.0.0:*',
+    'LISTEN 0 10 [::1]%lo:631 [::]:* users:(("a",pid=11,fd=3),("b",pid=12,fd=7))',
+    'LISTEN 0 10 [fe80::1%eth0]:80 [::]:*',
+  ].join('\n'))).toEqual([
+    { address: '127.0.0.53', port: 53, pid: null }, { address: '::1', port: 631, pid: 11 },
+    { address: '::1', port: 631, pid: 12 }, { address: 'fe80::1', port: 80, pid: null },
+  ]);
+});
+
+it('retains both file contents when the old identity cannot authorize exchange', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'rd-exchange-'));
+  const old = join(root, 'published'), staged = join(root, 'staged');
+  try {
+    await Promise.all([writeFile(old, 'old'), writeFile(staged, 'new')]);
+    expect(await exchangeFile(staged, old, { device: -1n, inode: -1n })).toEqual({ state: 'separate', copy: staged });
+    expect(await readFile(old, 'utf8')).toBe('old');
+    expect(await readFile(staged, 'utf8')).toBe('new');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it('locates the delivery helper in a checkout and a bundle and reports contract errors', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'rd-delivery-'));
+  try {
+    const node = join(root, 'runtime', 'node.exe');
+    const release = join(root, 'apps/tree-proxy/target/release/rawdesk-tree-proxy.exe');
+    const module = pathToFileURL(join(root, 'packages/artifact-store/target/src/delivery.js')).href;
+    expect(windowsStoreProgram(node, module)).toBe(release);
+    await mkdir(join(root, 'bin'));
+    const bundled = join(root, 'bin/rawdesk-tree-proxy.exe');
+    await writeFile(bundled, '');
+    expect(windowsStoreProgram(node, module)).toBe(bundled);
+    for (const [status, code, location] of [
+      [2, 'INVALID_ARGUMENT', 'params.file'], [3, 'WRITE_CONFLICT', 'params.file'], [1, 'EFFECT_UNKNOWN', 'artifact.store'],
+      ['ENOENT', 'EXTERNAL_UNAVAILABLE', 'artifact.store'],
+    ] as const) {
+      expect(() => nativeStoreError(Object.assign(new Error('store'), { code: status })))
+        .toThrow(expect.objectContaining({ code, location }));
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

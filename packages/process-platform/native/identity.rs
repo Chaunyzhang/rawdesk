@@ -47,11 +47,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(windows)]
         Some("--peer-pid") => {
             use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;
-            let mut pid = 0;
-            rawdesk_tree_proxy::platform::checked(unsafe {
-                GetNamedPipeServerProcessId(io::stdin().as_raw_handle(), &mut pid)
-            })?;
+            let pid = rawdesk_tree_proxy::platform::pipe_peer_pid(io::stdin().as_raw_handle())?;
             println!("{pid}");
         }
         #[cfg(windows)]
@@ -73,10 +69,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         #[cfg(any(windows, target_os = "linux"))]
         Some("--snapshot") | Some("--usage") => {
-            serde_json::to_writer(io::stdout(), &os::snapshot()?)?
+            serde_json::to_writer(io::stdout(), &os::snapshot(args[0] == "--usage")?)?
         }
         #[cfg(any(windows, target_os = "linux"))]
-        Some("--count") => println!("{}", os::snapshot()?.len()),
+        Some("--count") => println!("{}", os::count()?),
         #[cfg(target_os = "linux")]
         Some("--exchange") if args.len() == 3 => {
             os::exchange(Path::new(&args[1]), Path::new(&args[2]))?
@@ -86,12 +82,24 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             os::replace_file(Path::new(&args[1]), Path::new(&args[2]))?
         }
         #[cfg(windows)]
-        Some("--store") if args.len() == 5 => os::store(
-            Path::new(&args[1]),
-            Path::new(&args[2]),
-            Path::new(&args[3]),
-            Path::new(&args[4]),
-        )?,
+        Some("--store") if args.len() == 5 => {
+            if let Err(error) = os::store(
+                Path::new(&args[1]),
+                Path::new(&args[2]),
+                Path::new(&args[3]),
+                Path::new(&args[4]),
+            ) {
+                let status = match error {
+                    os::StoreError::InvalidSource => 2,
+                    os::StoreError::Conflict => 3,
+                    os::StoreError::Io(cause) => {
+                        eprintln!("{cause}");
+                        1
+                    }
+                };
+                std::process::exit(status);
+            }
+        }
         _ => return Err(io::Error::from(io::ErrorKind::InvalidInput).into()),
     }
     Ok(())

@@ -15,7 +15,7 @@ export async function syncDirectory(directory: string) {
 // Input is a closed, synced temporary on the destination volume.
 export async function replaceFile(staged: string, destination: string, versionRoot?: string) {
   if (process.platform === 'win32') {
-    await execute(nativeProgram(versionRoot), ['--replace-file', staged, destination]);
+    await execute(nativeProgram(versionRoot), ['--replace-file', staged, destination], { windowsHide: true });
   } else {
     await rename(staged, destination);
     await syncDirectory(dirname(destination));
@@ -33,7 +33,7 @@ export async function exchangeFile(staged: string, target: string, expected: Fil
   const stagedFile = await open(staged, 'r+');
   try { await stagedFile.sync(); } finally { await stagedFile.close(); }
   if (process.platform === 'linux' && old.isFile() && old.dev === expected.device && old.ino === expected.inode) {
-    const { stdout } = await execute(nativeProgram(), ['--exchange', staged, target]);
+    const { stdout } = await execute(nativeProgram(), ['--exchange', staged, target], { windowsHide: true });
     if (stdout.trim() === 'exchanged') {
       await syncDirectory(dirname(target));
       const displaced = await lstat(staged, { bigint: true });

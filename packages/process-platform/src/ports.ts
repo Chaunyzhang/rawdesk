@@ -13,12 +13,16 @@ export async function listeningPorts(): Promise<ListeningPort[]> {
   }
   if (process.platform !== 'linux') throw new Error('Expected a Windows or Linux port table');
   const { stdout } = await execute('ss', ['-H', '-lntp'], { env: { ...process.env, LC_ALL: 'C' } });
+  return parseLinuxListeningPorts(stdout);
+}
+
+export function parseLinuxListeningPorts(stdout: string): ListeningPort[] {
   return stdout.trim().split('\n').filter(Boolean).flatMap<ListeningPort>(line => {
     const field = line.trim().split(/\s+/)[3]!;
-    const endpoint = /^(.*):(\d+)$/.exec(field);
+    const endpoint = /^(?:\[([^\]%]+)(?:%[^\]]+)?\]|([^%[\]]+?))(?:%[^:]+)?:(\d+)$/.exec(field);
     if (!endpoint) throw new Error('Invalid local address in ss output');
-    const address = endpoint[1]!.replace(/^\[|\]$/g, '');
-    const port = Number(endpoint[2]);
+    const address = (endpoint[1] ?? endpoint[2])!;
+    const port = Number(endpoint[3]);
     const pids = new Set([...line.matchAll(/\bpid=(\d+)/g)].map(match => Number(match[1])));
     return pids.size ? [...pids].map(pid => ({ address, port, pid })) : [{ address, port, pid: null }];
   });

@@ -37,32 +37,37 @@ pub fn initialize() -> io::Result<i64> {
         for fd in [0, 1, 2] {
             os_result(libc::dup2(null.as_raw_fd(), fd))?;
         }
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        os_result(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit))?;
-        let target = limit.rlim_max;
-        #[cfg(target_os = "macos")]
-        let target = {
-            let mut max: libc::c_int = 0;
-            let mut size = size_of_val(&max);
-            os_result(libc::sysctlbyname(
-                c"kern.maxfilesperproc".as_ptr(),
-                (&mut max as *mut libc::c_int).cast(),
-                &mut size,
-                std::ptr::null_mut(),
-                0,
-            ))?;
-            target.min(max as libc::rlim_t)
-        };
-        if limit.rlim_cur < target {
-            limit.rlim_cur = target;
-            // Even if raising it was refused, the supervisor needs the effective limit.
-            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+        #[cfg(target_os = "linux")]
+        return crate::platform::configure_nofile();
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            os_result(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit))?;
+            let target = limit.rlim_max;
+            #[cfg(target_os = "macos")]
+            let target = {
+                let mut max: libc::c_int = 0;
+                let mut size = size_of_val(&max);
+                os_result(libc::sysctlbyname(
+                    c"kern.maxfilesperproc".as_ptr(),
+                    (&mut max as *mut libc::c_int).cast(),
+                    &mut size,
+                    std::ptr::null_mut(),
+                    0,
+                ))?;
+                target.min(max as libc::rlim_t)
+            };
+            if limit.rlim_cur < target {
+                limit.rlim_cur = target;
+                // Even if raising it was refused, the supervisor needs the effective limit.
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+            os_result(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit))?;
+            Ok(limit.rlim_cur as i64)
         }
-        os_result(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit))?;
-        Ok(limit.rlim_cur as i64)
     }
 }
 

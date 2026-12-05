@@ -14,10 +14,16 @@ use std::{
 use windows_sys::Win32::System::{JobObjects::*, Threading::*};
 
 pub fn initialize() -> io::Result<i64> {
-    let mut still_in_job = 0;
-    checked(unsafe { IsProcessInJob(GetCurrentProcess(), ptr::null_mut(), &mut still_in_job) })?;
-    if still_in_job != 0 {
-        return Err(io::Error::other("proxy did not leave the guardian job"));
+    if let Some(name) = std::env::var_os("RAWDESK_GUARDIAN_JOB") {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::System::SystemServices::JOB_OBJECT_QUERY;
+        let name: Vec<_> = name.encode_wide().chain([0]).collect();
+        let job = owned(unsafe { OpenJobObjectW(JOB_OBJECT_QUERY, 0, name.as_ptr()) })?;
+        let mut member = 0;
+        checked(unsafe { IsProcessInJob(GetCurrentProcess(), job.as_raw_handle(), &mut member) })?;
+        if member != 0 {
+            return Err(io::Error::other("proxy did not leave the guardian job"));
+        }
     }
     let name: Vec<_> = format!("Local\\RawDesk-tree-{}", std::process::id())
         .encode_utf16()
@@ -82,7 +88,7 @@ impl Pipes {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let (mut child, job) = crate::platform::spawn_in_job(cmd, 0)?;
+        let (mut child, job) = crate::platform::spawn_in_job(cmd, false)?;
         let stdin = Mutex::new(child.stdin.take().unwrap());
         let mut stdout = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
