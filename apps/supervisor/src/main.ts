@@ -101,6 +101,7 @@ await stopListener?.close();
 if (choiceFile) unwatchFile(choiceFile);
 // Detached hosts retain their checkpoints across guardian shutdown. Release the
 // guardian's IPC handles even when a vendor round is still active.
+serve.detachShared();
 for (const { child } of hosts.values()) {
   if (child.connected) child.disconnect();
   child.unref?.();

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { readHostCapacity } from '@rawdesk/diagnostics/host-capacity';
 import { existsSync } from 'node:fs';
@@ -5,10 +6,13 @@ import { stat } from 'node:fs/promises';
 import { freemem } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import type { ProcessIdentity, TreeIdentityReport } from '@rawdesk/contracts/tree';
-import { sameProcess } from '@rawdesk/process-platform/darwin/process-identity';
+import type { ProcessIdentity, TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
+import { readProcessSnapshot, sameProcess, verifyTreeIdentity } from '@rawdesk/process-platform/darwin/process-identity';
 import type { HostRequest, Resources } from './host-pool.js';
-import { inventoryKey, publishRecord, readRecord } from './inventory.js';
+import type { Host } from './host-session.js';
+import { challengeTree } from './control.js';
+import { localFailure } from '@rawdesk/device-transport/local';
+import { inventoryKey, publishRecord, readLaunch, readRecord, recordedIdentity } from './inventory.js';
 
 const exec = promisify(execFile);
 type Sample = ProcessIdentity & { rssBytes: number | null; threads: number | null; fileDescriptors: number | null };
@@ -57,6 +61,7 @@ export function holderCapacity(instanceRoot: string, versionRoot: string) {
     return pending;
   }
   return {
+    availableBytes: freemem,
     async hostSessions(driverId: string, compatibilityVersion: string, request: HostRequest) {
       const file = join(versionRoot, 'sdk-capacity.json');
       if (!request.sessionConfiguration || !request.executable || !existsSync(file)) return;
@@ -102,4 +107,20 @@ export function holderCapacity(instanceRoot: string, versionRoot: string) {
       await publishRecord(await executableKey(request), version);
     },
   };
+}
+
+export async function sampleActiveTrees(hosts: ReadonlyMap<string, Host>, instanceRoot: string, versionRoot: string) {
+  const live = [...hosts.values()].filter(host => host.verified && !host.closing);
+  if (!live.length) return [];
+  const processes = await readProcessSnapshot(versionRoot);
+  return Promise.all(live.map(async host => {
+    const entry = await readLaunch(instanceRoot, host.tree.launchId);
+    if (!entry?.proxy) throw localFailure('EFFECT_UNKNOWN');
+    const request: TreeChallenge = { tree: host.tree, kind: 'tree.challenge', challenge: randomUUID(),
+      header: { ...host.header, requestId: randomUUID() } };
+    const reply = await challengeTree(entry.controlSocket, request);
+    const identity = verifyTreeIdentity(processes, recordedIdentity(entry), request, reply);
+    if (!identity) throw localFailure('EFFECT_UNKNOWN');
+    return identity;
+  }));
 }

@@ -1,0 +1,72 @@
+import { EventEmitter } from 'node:events';
+import { Socket } from 'node:net';
+import { expect, it, vi } from 'vitest';
+import { SharedTreePeer } from '../../../src/shared-tree-peer.js';
+import { dispatchControls } from '../../../src/host-dispatch.js';
+import { hostRequest } from '../../../src/version-host.js';
+import { hostTrees } from '../../../src/host-trees.js';
+import { hostReconnect } from '../../../src/host-reconnect.js';
+import { launchMessages } from '../../../src/host-messages.js';
+import type { HostSession } from '../../../src/host-session.js';
+
+function carrier() {
+  return Object.assign(new EventEmitter(), { connected: true, disconnect: vi.fn(), kill: vi.fn(() => true), send: vi.fn((_message: object, _done?: (error: Error | null) => void) => true) });
+}
+
+it('settles the old request on move and accepts only a successor reply to the next one', async () => {
+  const old = carrier(), next = carrier(), peer = new SharedTreePeer(old);
+  const pending = hostRequest(peer, 'sealSession', 'sessionSealed', {}).then(() => 'ok', () => 'lost');
+  peer.move(next);
+  expect(await Promise.race([pending, new Promise(resolve => setImmediate(() => resolve('pending')))])).toBe('lost');
+  const answer = hostRequest(peer, 'resumeStatus', 'resumedStatus', {});
+  const { id } = next.send.mock.lastCall![0] as { id: string };
+  old.emit('message', { id, method: 'resumedStatus', result: 'old' });
+  next.emit('message', { id, method: 'resumedStatus', result: 'new' });
+  await expect(answer).resolves.toBe('new');
+});
+
+it('closes a dispatched mail on physical IPC disconnect', () => {
+  const child = carrier(), socket = new Socket();
+  try {
+    const { control } = dispatchControls({ hosts: new Map([['tree', { child }]]) } as never);
+    control({ launchId: 'tree', message: { method: 'mail' } }, socket);
+    child.emit('disconnect');
+    expect(socket.destroyed).toBe(true);
+  } finally { socket.destroy(); }
+});
+
+it('reports a writer-owned round missing from the local inventory for reconciliation', async () => {
+  const tree = { launchId: 'gone', treeId: 'tree', treeGeneration: 1 };
+  const writer = {}, round = { attemptId: 'attempt', role: { roleId: 'role' } };
+  const writerCall = vi.fn(async (_writer: object, action: string, _value?: unknown) =>
+    action === 'reconnectRounds' ? { rounds: [{ id: round.attemptId, tree }] } : { expectedRound: round });
+  const service = hostReconnect({ instanceRoot: '/nonexistent-rawdesk-ov1', writers: new Map([['company', writer]]),
+    hosts: new Map(), writerCall } as never);
+  await service.reconnectHosts();
+  expect(writerCall).toHaveBeenCalledWith(writer, 'markUnconfirmed', { round, reason: expect.any(String) });
+});
+
+it('treeControl returns the command error on the wire when writer identity differs', async () => {
+  const service = hostTrees({ supervisor: { endpointFor: () => undefined } } as never);
+  const end = vi.fn();
+  await service.treeControl({ round: { role: { companyId: 'c' } }, tree: {}, action: 'read' }, { end } as never, 'old');
+  expect(JSON.parse(end.mock.calls[0]![0])).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+});
+
+it('stops waiting for a live proxy that never published ready when its seat is closing', async () => {
+  const send = vi.fn();
+  const current = { child: { connected: true, send }, tree: { launchId: 'tree' }, open: { permit: { binding: { round: {} } } },
+    vendor: { async start(_call: unknown, _header: unknown, options: { ready(pid: number): Promise<void> }) {
+      Object.assign(current, { closing: true });
+      await options.ready(process.pid);
+    } } };
+  const session = { current, versionRoot: '/tmp', original: { challenge: { header: { requestId: 'launch' } }, workspace: { cwd: '/tmp' } }, dir: '/nonexistent-rawdesk-ov1' };
+  vi.useFakeTimers();
+  try {
+    const launch = launchMessages({ local: {} as never, instanceRoot: '/tmp', stopping: () => false }).launch!(
+      session as unknown as HostSession, { id: 'call', method: 'launch', params: { cwd: '/tmp' } });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ id: 'call', error: expect.any(String) }));
+    await launch;
+  } finally { vi.useRealTimers(); }
+});

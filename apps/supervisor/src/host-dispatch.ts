@@ -2,6 +2,7 @@ import { probeHostAccount } from './account-probe.js';
 import { versionHost } from './version-host.js';
 import { wakeHost } from './wake-host.js';
 import { vendorHosts, type VendorAllocation, type VendorConfig } from './vendor-hosts.js';
+import { sampleActiveTrees } from './host-capacity.js';
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -54,12 +55,17 @@ export function dispatchControls(deps: {
       if (!host?.connected || !['mail', 'execute'].includes(message.method)) throw localFailure('EFFECT_UNKNOWN');
       const id = randomUUID();
       const response = (reply: { id: string; method: string; error?: string; result?: unknown }) => {
-        if (reply.method === 'controlled' && reply.id === id) socket.end(JSON.stringify({ value: reply.result, error: reply.error }) + '\n');
+        if (reply.method !== 'controlled' || reply.id !== id) return;
+        clear();
+        socket.end(JSON.stringify({ value: reply.result, error: reply.error }) + '\n');
       };
-      const closed = () => socket.destroy();
-      host.on('message', response);
-      host.once('exit', closed);
-      socket.once('close', () => { host.off('message', response); host.off('exit', closed); });
+      const clear = () => {
+        host.off('message', response).off('exit', closed).off('disconnect', closed).off('carrierChanged', closed);
+        socket.off('close', clear);
+      };
+      const closed = () => { clear(); socket.destroy(); };
+      host.on('message', response).once('exit', closed).once('disconnect', closed).once('carrierChanged', closed);
+      socket.once('close', clear);
       host.send({ ...message, id }, error => { if (error) closed(); });
     },
   } satisfies Record<string, DispatchHandler>;
@@ -77,7 +83,7 @@ export function hostDispatch(deps: {
   const triggers = wakeHost(instanceRoot, local, sockets, hosts, releaseSeatTree);
   const allocate = vendorHosts(instanceRoot, local, deps.recordHost);
   const versions = deps.verifyBuild && versionHost(instanceRoot, local, sockets, hosts, allocate, deps.verifyBuild, triggers.register);
-  return async function serve(socket: Socket, versionRoot: string, engineLaunchId: string) {
+  async function serve(socket: Socket, versionRoot: string, engineLaunchId: string) {
     const input = createInterface({ input: socket });
     socket.once('close', () => input.close());
     const lines = input[Symbol.asyncIterator]();
@@ -85,6 +91,20 @@ export function hostDispatch(deps: {
     if (first.done) return;
     const initial = JSON.parse(first.value);
     if (initial.token !== key) throw localFailure('ACCESS_DENIED');
+    if (initial.occupancy) {
+      try {
+        const { method, target, params } = initial.occupancy;
+        if (method !== 'occupancy.capacity') throw localFailure('PROTOCOL_UNSUPPORTED');
+        if (!isDeepStrictEqual(target, local)) throw localFailure('INSTANCE_MISMATCH');
+        if (!isDeepStrictEqual(params, {})) throw localFailure('INVALID_ARGUMENT');
+        const capacity = await allocate.capacityStatus(versionRoot);
+        const identities = await sampleActiveTrees(hosts, instanceRoot, versionRoot);
+        socket.end(JSON.stringify({ value: { execution: local, activeTrees: identities, sampledAtMs: Date.now(), ...capacity } }) + '\n');
+      } catch (reason) {
+        socket.end(JSON.stringify({ error: (reason as { error?: unknown })?.error ?? localFailure('EFFECT_UNKNOWN').error }) + '\n');
+      }
+      return;
+    }
     if (initial.wakeHost) {
       const { company, source, cursor, cwd, env, resolve } = initial.wakeHost;
       if (company.deviceId !== local.deviceId || company.instanceId !== local.instanceId ||
@@ -197,5 +217,6 @@ export function hostDispatch(deps: {
     }
     triggers.register(current, previous);
     return serveHost(current, previous, current.versionRoot ?? versionRoot, { lines, workspace, config, enginePid, challenge, wrapperPath, ...(meterSource && { meterSource }), ...(legacySettings && { legacySettings }), ...(initial.resume && { resume: initial.resume }) });
-  };
+  }
+  return Object.assign(serve, { detachShared: allocate.detach });
 }

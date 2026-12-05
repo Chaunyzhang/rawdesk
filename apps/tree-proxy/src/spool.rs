@@ -621,6 +621,7 @@ impl Spool {
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 
 struct Live {
+    sealed_resume: u64,
     spool: Spool,
     closed: bool,
 }
@@ -662,6 +663,7 @@ impl RawOutput {
             status: RwLock::new(spool.positions()),
             disk: spool.disk.clone(),
             live: Mutex::new(Live {
+                sealed_resume: 0,
                 spool,
                 closed: false,
             }),
@@ -680,11 +682,19 @@ impl RawOutput {
         self.live.lock().unwrap().spool.seal()
     }
 
-    pub(crate) fn seal_resumed_tail(&self) -> io::Result<()> {
-        if self.disk.budget.lock().unwrap().pipe.resumes > 0 {
-            self.seal()?;
+    /// Return true if the capture loop still has an idle seal to retry.
+    pub(crate) fn retry_idle_seal(&self) -> bool {
+        let mut live = self.live.lock().unwrap();
+        let resumes = self.disk.budget.lock().unwrap().pipe.resumes;
+        if live.sealed_resume == resumes {
+            return false;
         }
-        Ok(())
+        if let Err(error) = live.spool.seal() {
+            eprintln!("Seal resumed output: {error}");
+            return true;
+        }
+        live.sealed_resume = resumes;
+        false
     }
 
     pub fn archive_snapshot(&self, seal: bool) -> io::Result<ArchiveSnapshot> {
@@ -810,6 +820,46 @@ impl RawOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_seal_consumes_only_the_pending_resume_after_a_successful_checkpoint() -> io::Result<()>
+    {
+        let dir = std::env::temp_dir().join(format!("raw-resumed-tail-{}", std::process::id()));
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone());
+        let tree = TreeRef {
+            launch_id: "launch".into(),
+            tree_generation: 1,
+            tree_id: "tree".into(),
+        };
+        let output = RawOutput::new(Spool::open(&dir, tree, &InstanceConfig::default())?);
+        let capture = || {
+            output.capture(
+                &mut &b"x\n"[..],
+                &TreeOutputStream::Stdout,
+                &mut [0; 2],
+                &mut false,
+            )
+        };
+        output.disk.budget.lock().unwrap().pipe.resumes = 1;
+        capture()?;
+        fs::create_dir(dir.join("position.tmp"))?;
+        assert!(output.retry_idle_seal());
+        fs::remove_dir(dir.join("position.tmp"))?;
+        assert!(!output.retry_idle_seal());
+        assert_eq!(output.archive_snapshot(false)?.segments.len(), 1);
+        capture()?;
+        assert!(!output.retry_idle_seal());
+        let snapshot = output.archive_snapshot(false)?;
+        assert_eq!(snapshot.segments.len(), 1);
+        assert_eq!(snapshot.pipe_wait.resumes, 1);
+        Ok(())
+    }
 
     #[test]
     fn snapshot_distinguishes_the_lone_full_tail_and_replays_past_loss() -> io::Result<()> {

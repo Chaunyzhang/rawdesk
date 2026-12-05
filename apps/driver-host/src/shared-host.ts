@@ -52,6 +52,7 @@ export function serveSharedHost(hostLaunchId: string) {
       if (!slot) {
         const pending: Slot['pending'] = new Map();
         function call<T>(method: string, params?: unknown) {
+          if (!process.connected) return Promise.reject(Error('Supervisor disconnected'));
           const id = randomUUID();
           const rpc = Promise.withResolvers<unknown>();
           pending.set(id, rpc);
@@ -121,7 +122,7 @@ export function serveSharedHost(hostLaunchId: string) {
     for (const channel of claude.values()) channel.disconnected?.();
     for (const slot of trees.values()) {
       for (const p of slot.pending.values()) p.reject(Error('Supervisor disconnected'));
-      void slot.session.then(session => session.close()).catch(() => {});
+      void slot.session.then(session => session.disconnect()).catch(() => {});
     }
   });
 }

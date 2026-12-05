@@ -64,7 +64,7 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
     sample = await new Promise<Record<string, unknown> | undefined>(resolve => {
       function finish(result?: Record<string, unknown>) {
         clearTimeout(timer);
-        host!.child.off('message', receive).off('exit', closed);
+        host!.child.off('message', receive).off('exit', closed).off('carrierChanged', closed).off('disconnect', closed);
         signal.removeEventListener('abort', closed);
         resolve(result);
       }
@@ -73,7 +73,7 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
         if (message.id === id && message.method === 'accountProbed') finish(message.result);
       }
       const timer = setTimeout(closed, 6000).unref();
-      host.child.on('message', receive).once('exit', closed);
+      host.child.on('message', receive).once('exit', closed).once('carrierChanged', closed).once('disconnect', closed);
       signal.addEventListener('abort', closed, { once: true });
       host.child.send({ id, method: 'accountProbe' }, error => { if (error) closed(); });
     });
