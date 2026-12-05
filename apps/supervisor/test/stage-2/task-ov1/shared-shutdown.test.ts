@@ -23,6 +23,9 @@ it('guardian shutdown disconnects the carrier without releasing either bound ses
     permit: { binding: { round: {} } } } as never, { header: {} } as never, () => false);
   const one = await bind('one'), two = await bind('two');
   expect(one?.hostLaunchId).toBe(two?.hostLaunchId);
+  allocate.detach();
+  expect(carrier.connected).toBe(false);
+  expect(carrier.unref).toHaveBeenCalledOnce();
   for (const { peer } of [one!, two!]) {
     if (peer.connected) peer.disconnect();
     peer.unref?.();

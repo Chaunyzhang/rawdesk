@@ -70,3 +70,24 @@ it('stops waiting for a live proxy that never published ready when its seat is c
     await launch;
   } finally { vi.useRealTimers(); }
 });
+
+it('finishes reconciliation of the other round before returning when one lost its permit', async () => {
+  const writer = {}, round = { attemptId: 'second', role: { roleId: 'second' } };
+  const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const writerCall = vi.fn(async (_writer: object, action: string, value?: { attemptId?: string }) => {
+    if (action === 'reconnectRounds') return { rounds: ['first', 'second'].map(id =>
+      ({ id, tree: { launchId: id }, ...(id === 'second' && { round }) })) };
+    if (action === 'beginReconnect' && value?.attemptId === 'first') throw Error('No original confirmed send');
+    if (action === 'markUnconfirmed') { started.resolve(); await finish.promise; }
+    return { expectedRound: round };
+  });
+  const service = hostReconnect({ instanceRoot: '/nonexistent-rawdesk-ov1', writers: new Map([['company', writer]]),
+    hosts: new Map(), writerCall } as never);
+  const run = service.reconnectHosts().then(() => 'done', () => 'failed');
+  try {
+    await started.promise;
+    expect(await Promise.race([run, new Promise(resolve => setImmediate(() => resolve('waiting')))])).toBe('waiting');
+    expect(writerCall).not.toHaveBeenCalledWith(writer, 'beginReconnect', { attemptId: 'second' });
+  } finally { finish.resolve(); await run; }
+  await expect(run).resolves.toBe('done');
+});

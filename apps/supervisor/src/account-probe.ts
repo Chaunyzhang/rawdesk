@@ -1,3 +1,4 @@
+import { driverDeclaration } from './driver-declaration.js';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { isDeepStrictEqual as equal, promisify } from 'node:util';
@@ -7,8 +8,8 @@ import type { TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { sameProcess, readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/darwin/process-identity';
 import { challengeTree } from './control.js';
 import type { Host } from './host-session.js';
-import { directoryIdentity } from './cold-start.js';
-import { deviceInventoryRoot, inventoryKey, readRecord, readLaunch, recordedIdentity } from './inventory.js';
+import { directoryIdentity, subscriptionDirectory } from './cold-start.js';
+import { readRecord, readLaunch, recordedIdentity } from './inventory.js';
 
 type Probe = { account: RegisteredAccount; tree: TreeRef; session: VendorRoundRef; recovery?: boolean; liveProbe?: boolean };
 export async function probeHostAccount(instanceRoot: string, versionRoot: string, hosts: Map<string, Host>, probe: Probe, signal: AbortSignal) {
@@ -26,14 +27,14 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
   let sample: Record<string, unknown> | undefined;
   const installed = await readRecord<{ accounts?: Record<string, { executable: string; configDir: string; driverId: string; authMode?: string }>;
     executable?: string; configDir?: string }>(join(instanceRoot, 'execution.json'));
+  const policy = await driverDeclaration(host?.versionRoot ?? versionRoot, driverId);
   const profile = installed?.accounts && Object.hasOwn(installed.accounts, configRef) ? installed.accounts[configRef] :
-    driverId === 'claude' && installed?.configDir === configRef ? { ...installed, driverId, authMode } : undefined;
+    policy.legacyConfig && installed?.configDir === configRef ? { ...installed, driverId, authMode } : undefined;
   if (!profile?.executable || !profile.configDir || profile.driverId !== driverId || (profile.authMode && profile.authMode !== authMode)) return;
-  if (driverId === 'agy') {
+  if (policy.singleDeviceSubscription) {
     // The device has a single official subscription slot. A quota snapshot proves use of this bound slot,
     // not an email or a vendor principal. Never use it to merge H-39 identities.
-    const pinned = await readRecord(join(deviceInventoryRoot(instanceRoot, execution.instanceId), 'agy-subscription',
-      inventoryKey([execution.deviceId]), 'source.json'));
+    const pinned = await readRecord(join(subscriptionDirectory(instanceRoot, execution, driverId), 'source.json'));
     if (!equal(pinned, await directoryIdentity(profile.configDir))) return;
   }
   if (treeExited && probe.recovery) {
@@ -81,7 +82,7 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
   }
   const { identityEvidenceRef: _prior, ...registration } = account.registration;
   return { state: sample.state, treeExited, resumable: sample.resumable === true,
-    ...(driverId === 'agy' && sample.boundUsage === true && { boundUsage: true }),
+    ...(policy.boundUsageProbe && sample.boundUsage === true && { boundUsage: true }),
     ordinaryUsageAllowed: sample.ordinaryUsageAllowed, credits: sample.credits, authenticated: sample.authenticated,
     ...(typeof sample.subjectId === 'string' && typeof sample.identitySource === 'string' && {
       identity: { registration, subjectId: sample.subjectId, sourceRef: sample.identitySource } }),

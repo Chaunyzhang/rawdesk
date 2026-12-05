@@ -112,13 +112,14 @@ export function hostTools(deps: {
       else answer.resolve(reply.result === true);
     };
     const exited = () => answer.resolve(false);
+    const moved = () => answer.reject(localFailure('HOST_OFFLINE'));
     host.on('message', received);
-    host.once('exit', exited).once('carrierChanged', exited).once('disconnect', exited);
+    host.once('exit', exited).once('carrierChanged', moved).once('disconnect', exited);
     try {
       host.send({ method: 'probeTool', id, header: hostHeader(call.host), request: call.hook.binding.request,
         pending: !call.released }, error => { if (error) answer.reject(error); });
       return await answer.promise;
-    } finally { host.off('message', received); host.off('exit', exited).off('carrierChanged', exited).off('disconnect', exited); }
+    } finally { host.off('message', received); host.off('exit', exited).off('carrierChanged', moved).off('disconnect', exited); }
   }
   const prReadIntervalMs = 10_000;
   function observeInvocation(call: ToolCall, invocation: ToolInvocation, pinBase: boolean, preview: boolean) {

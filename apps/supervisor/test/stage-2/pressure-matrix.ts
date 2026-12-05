@@ -526,6 +526,7 @@ export async function supervisePressureGroup(assembly: string, size: GroupSize, 
       clearTimeout(watchdog);
       process.off('SIGINT', stop);
       process.off('SIGTERM', stop);
+      await terminating;
     }
   } finally {
     for await (const endpoint of fixtureRoots(parent)) {
@@ -534,6 +535,13 @@ export async function supervisePressureGroup(assembly: string, size: GroupSize, 
     }
     await rm(parent, { recursive: true, force: true });
   }
+}
+
+export function selectedPressureGroups(mode: string | undefined, size: GroupSize) {
+  if (mode === undefined) return pressureGroups;
+  const group = pressureGroups.find(group => group.trees === size.trees && group.hotPercent === size.hotPercent);
+  if (mode !== '--group' || !group) throw Error('Unknown pressure group ' + JSON.stringify(size));
+  return [group];
 }
 
 if (import.meta.main) {
@@ -550,7 +558,7 @@ if (import.meta.main) {
     }, Number(timeout), matrixQuotaBytes);
   } else {
     const failed = [];
-    for (const group of mode === '--group' ? [size] : pressureGroups) {
+    for (const group of selectedPressureGroups(mode, size)) {
       const started = performance.now();
       try { await supervisePressureGroup(assembly, group, Number(timeout)); }
       catch (error) { console.error(JSON.stringify({ kind: 'failed', ...group, error: String(error) })); failed.push(group); if (process.exitCode === 130) break; }
