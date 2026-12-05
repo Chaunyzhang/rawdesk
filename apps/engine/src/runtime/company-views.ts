@@ -3,13 +3,14 @@ import { inboxViews } from '@rawdesk/command-runtime/inbox-commands';
 import { organizationRevisionReaders } from '@rawdesk/command-runtime/organization-commands';
 import type { OrganizationRequest } from '@rawdesk/command-runtime/organization-ports';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
-import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
+import type { OperationTypes as Devices } from '@rawdesk/contracts/devices/operations';
+import { peerDeliveryStatus } from '../execution/peer-mail-read.js';
 import type { CommandEnvelope, CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { InboxItem, ListInboxParams } from '@rawdesk/contracts/owner';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
-import { canReadMailSource as canReadEvidence, readGroupDeliveryStatus, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
+import { canReadMailSource as canReadEvidence, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
 
 export function conversationViewer(company: CompanyAddress, caller: AuthenticatedCaller, trustedOwner: boolean) {
   return { author: { ...company, kind: caller.principal, subjectId: caller.subjectId }, trustedOwner };
@@ -32,8 +33,8 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
   if (method === 'revisions.list')
     return organizationRevisionReaders[method](tx, request as OrganizationRequest<typeof method>, caller, watermark(db), 1);
   if (method === 'conversation.deliveryStatus') {
-    const { target, params } = request as WorkRequest<typeof method>;
-    const result = readGroupDeliveryStatus(db, viewer, target, params);
+    const { target, params } = request as unknown as Pick<Devices[typeof method], 'target' | 'params'>;
+    const result = peerDeliveryStatus(db, viewer, target, params);
     const reader = openRoleActivityRead(db, { company, roleId: target.roleId }, viewer);
     return { ...result, messages: result.messages.filter(entry => reader.mailIsVisible(entry.message.messageId)),
       corrections: result.corrections.filter(entry => reader.mailIsVisible(entry.message.messageId)) };

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { readExecutionScope, type ActivityEvent, type Message } from '@rawdesk/contracts/base';
+import { sameCompany } from '@rawdesk/contracts/devices';
 import type { Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
 import type { Correction } from '@rawdesk/contracts/intervention';
 import type { CollectionPosition, OriginalRecord, OriginalRelation } from '@rawdesk/contracts/original';
@@ -48,7 +49,10 @@ export function finalMail(message: Message<'wire'>, origin: MailOrigin, context:
   Pick<OriginalRecord, 'round' | 'settingsVersion'>): FinalEntry {
   const { scope, companyId, businessId, ...facts } = context;
   const owner = message.scope || message.businessId ? message : { scope, companyId, businessId } as OwnerFields;
-  const mail = { ...facts, ...originalOwnership(message.sender.companyId, origin.kind === 'assignment' ? origin.assignment : owner), body: message.body, author: message.sender, conversationId: message.conversationId,
+  const role = origin.kind === 'assignment' ? origin.assignment.origin.role : origin.kind === 'delivery' ? origin.delivery.mail.role :
+    origin.kind === 'correction' ? origin.correction.message.role : origin.role;
+  const mail = { ...facts, ...originalOwnership(role.companyId, origin.kind === 'assignment' ? origin.assignment : owner),
+    body: message.body, author: message.sender, conversationId: message.conversationId,
     commandId: message.commandId, ...(message.causeId !== undefined && { causeId: message.causeId }) };
   switch (origin.kind) {
     case 'assignment': {
@@ -61,7 +65,8 @@ export function finalMail(message: Message<'wire'>, origin: MailOrigin, context:
       const d = origin.delivery;
       verifyMail(d.mail, message, d.commandId);
       const { round: _mailRound, ...deliveryMail } = mail;
-      return entry({ ...deliveryMail, kind: origin.kind, holder: instance(d.mail.role), role: d.sender.role,
+      return entry({ ...deliveryMail, kind: origin.kind, holder: instance(d.mail.role),
+        role: sameCompany(d.sender.role, d.mail.role) ? d.sender.role : d.mail.role,
         sourceId: d.deliveryId, author: d.initiator, ...(d.sender.round && { round: d.sender.round }) }, {
         kind: 'dispatchDelivery', target: { holder: d.mail.role, sourceId: d.assignmentId },
       });
@@ -232,6 +237,9 @@ export function resolveFinalChange(db: DatabaseSync, change: FinalChange, eviden
   const { sourceId, commitSequence } = change;
   if (change.domain === 'event') return evidence.event(change.event);
   if (change.domain === 'conversations.message') {
+    // An owner's cross-company send can have no local role; it is still kept in the mailbox and outbox.
+    const context = db.prepare("SELECT value_json ->> '$.withoutLocalRole' AS skip FROM current_rows WHERE domain='execution.mailContext' AND id=?").get(sourceId);
+    if (context?.skip === 1) return [];
     return [committedMail(db, sourceId, commitSequence, evidence.mail(sourceId, commitSequence))];
   }
   const read = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');

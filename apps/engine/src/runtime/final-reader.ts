@@ -37,6 +37,7 @@ import { type ApprovalReader, lookupTool } from '../execution/approval-commands.
 import { mailEvidence } from '../memory/mail-evidence.js';
 import { canReadEvidence, conversationViewer, readCompanyView, type PublicRead } from './company-views.js';
 import { failure } from '../execution/broker.js';
+import { peerAssignment, type AssignmentRead } from '../execution/peer-mail-read.js';
 import { readRoundActivity } from '../execution/round-activity.js';
 import {
   committedMail, finalRoundSource, readFinalChanges, readFinalPosition, resolveFinalChange,
@@ -53,7 +54,7 @@ type FinalQuery =
   | { kind: 'recovery'; request: HarnessRequest<'occupancy.recoveryStatus'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'roundActivity'; request: WorkRequest<'conversation.readRounds'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'graph'; request: WorkRequest<'memory.graph'>; caller: AuthenticatedCaller; trustedOwner: boolean }
-  | { kind: 'assignment'; request: WorkRequest<'assignments.read'>; caller: AuthenticatedCaller; trustedOwner: boolean }
+  | { kind: 'assignment'; request: AssignmentRead; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'assignments'; request: WorkRequest<'assignments.list'> }
   | { kind: 'approval'; request: WorkRequest<'approvals.read'>; caller: AuthenticatedCaller; trustedOwner?: boolean; source?: ManagedToolSource | null; stored?: boolean }
   | { kind: 'controlReadings'; request: WorkRequest<'occupancy.controlReadings'> }
@@ -338,7 +339,8 @@ export function serveFinalReader(options: CompanyDatabase) {
         }
         case 'assignment': {
           const page = snapshot();
-          const id = query.request.params.assignmentId;
+          const { id, original, received } = peerAssignment(db, conversationViewer(company, query.caller, query.trustedOwner), query.request, company);
+          if (received) return received;
           append(page, byKey.get('assignments.assignment', id));
           const assignment = page.rows[0]?.row.value as Assignment | undefined;
           for (const domain of ['assignments.claim', 'assignments.state', 'assignments.graph']) append(page, byKey.get(domain, id));
@@ -364,7 +366,11 @@ export function serveFinalReader(options: CompanyDatabase) {
             }
           }
           const grants = access(query.caller, query.trustedOwner);
-          try { return workViews(page, source => workRecordId(db, source, grants))['assignments.read'](query.request); }
+          try {
+            const local = { ...query.request, params: { assignmentId: id } } as WorkRequest<'assignments.read'>;
+            const view = workViews(page, source => workRecordId(db, source, grants))['assignments.read'](local);
+            return original ? { ...view, remoteOriginal: original } : view;
+          }
           catch (error) { throw failure(error, query.request.commandId); }
         }
       }
