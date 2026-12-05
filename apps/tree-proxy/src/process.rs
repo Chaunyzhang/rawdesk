@@ -103,8 +103,7 @@ impl Pipes {
                         return Err(err);
                     }
                     if ready == 0 {
-                        output.seal_resumed_tail()?;
-                        pending_tail = false;
+                        pending_tail = output.retry_idle_seal();
                         continue;
                     }
                     pending_tail = true;

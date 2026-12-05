@@ -76,7 +76,7 @@ for (const { preset, legacy } of presets) {
       const companyScope = { scope: 'company' as const, companyId: company.companyId };
       const businessScope = { scope: 'business' as const, companyId: company.companyId, businessId: preset.businessKey };
       const role = (id: string) => ({ ...company, roleId: id });
-      const dbOptions = { company, path: join(directory, preset.id + '.sqlite') };
+      const dbOptions = { company, path: join(directory, preset.id + '.sqlite'), testSkipFullfsync: true as const };
       const db = openCompanyDatabase(dbOptions);
       try {
         const writer = companyTransactions(db, company, checkSessionWrite);
@@ -272,7 +272,7 @@ function organizationFixture(path: string) {
   const definitions = defaultPreset.roles.map(id => readPreset<PresetRole>('roles/' + id + '.json'));
   const start = makeRequest('organization.create', instance, 'create-default', { presetId: defaultPreset.id, workspace });
   const company = companyAddressFor(start, owner);
-  const db = openCompanyDatabase({ company, path });
+  const db = openCompanyDatabase({ company, path, testSkipFullfsync: true });
   const tx = companyTransactions(db, company);
   const handlers = organizationHandlers(defaultPreset, definitions);
   const readRow = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');

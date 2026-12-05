@@ -62,6 +62,7 @@ it('reads legacy inbox rows and timestamps changes even when written in the old 
     const rowsBefore = inboxRows();
     db.close();
     db = openRuntimeDatabase({ path, company });
+    db.exec('PRAGMA fullfsync=OFF');
     expect(rehearseMigration(db)).toMatchObject({ before: { schemaVersion: 11 }, after: { schemaVersion: 12 } });
     expect(inboxRows()).toEqual(rowsBefore);
     const validate = getValidator('#/definitions/InboxItem');

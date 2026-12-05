@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, globSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, existsSync, globSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const root = fileURLToPath(new URL('../', import.meta.url));
@@ -30,6 +30,55 @@ export function cargo(task) {
   }
 }
 
+function publishFixtureExecutable(source, destination) {
+  if (existsSync(destination) && readFileSync(source).equals(readFileSync(destination))) return;
+  // A replacement Mach-O needs its own inode for the new code signature.
+  const temporary = destination + '.tmp.' + process.pid;
+  try {
+    copyFileSync(source, temporary);
+    renameSync(temporary, destination);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
+export function buildTestFixtures() {
+  // Cargo chooses the test executable's name. Keep a stable path for Vitest
+  // so running the proof never invokes the compiler.
+  const proxy = 'apps/tree-proxy';
+  const target = join(root, proxy, 'target');
+  const output = execFileSync('cargo', ['test', '--release', '--no-run', '--lib', '--locked',
+    '--manifest-path', join(proxy, 'Cargo.toml'), '--message-format=json'], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const harness = output.trim().split('\n').map(line => JSON.parse(line))
+    .find(message => message.profile?.test && message.target.name === 'rawdesk_tree_proxy')?.executable;
+  if (!harness) throw Error('Cargo did not emit the tree-proxy proof executable');
+  mkdirSync(target, { recursive: true });
+  publishFixtureExecutable(harness, join(target, 'pressure-proof'));
+
+  if (process.platform !== 'darwin') return;
+  const pkg = join(root, 'packages/system-integrations');
+  const source = join(pkg, 'native/macos/key-agent');
+  const fixture = join(pkg, 'target/test/task-s1owner');
+  const entry = 'Sources/RawDeskKeyAgent/main.swift';
+  for (const file of ['Package.swift', ...globSync('Sources/**/*.*', { cwd: source })]) {
+    const input = file === entry ? join(pkg, 'test/task-s1owner/main.swift') : join(source, file);
+    const destination = join(fixture, file);
+    if (existsSync(destination) && readFileSync(input).equals(readFileSync(destination))) continue;
+    mkdirSync(dirname(destination), { recursive: true });
+    copyFileSync(input, destination);
+  }
+  const args = ['build', '--package-path', fixture, '-j', '2', '--disable-sandbox',
+    '--cache-path', join(fixture, 'cache'), '--config-path', join(fixture, 'config'),
+    '--security-path', join(fixture, 'security'), '--manifest-cache', 'local',
+    '--product', 'RawDeskKeyAgent'];
+  const options = { cwd: fixture, env: { ...process.env, CLANG_MODULE_CACHE_PATH: join(fixture, 'modules') } };
+  execFileSync('/usr/bin/swift', args, { ...options, stdio: 'inherit' });
+  const bin = execFileSync('/usr/bin/swift', [...args, '--show-bin-path'], { ...options, encoding: 'utf8' }).trim();
+  publishFixtureExecutable(join(bin, 'RawDeskKeyAgent'), join(fixture, 'confirmation-proof'));
+}
+
 async function packageDesktop() {
   const dir = join(root, 'apps/desktop');
   const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
@@ -57,5 +106,6 @@ async function packageDesktop() {
 if (import.meta.main) {
   buildTypeScript(activeProjects());
   cargo('build');
+  buildTestFixtures();
   if (existsSync(join(root, 'apps/desktop/src/main.ts'))) await packageDesktop();
 }

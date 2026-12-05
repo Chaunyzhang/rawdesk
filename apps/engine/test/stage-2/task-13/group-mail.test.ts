@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -51,7 +52,7 @@ function openBlind(f: ReturnType<typeof groupFixture>, members = [editor, review
 }
 
 function sendLegacy(f: ReturnType<typeof groupFixture>, conversationId: string, id: string, caller: AuthenticatedCaller = owner) {
-  const send = interventionMailHandler(mailHandlers('presets', company)('conversation.send'));
+  const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), company)('conversation.send'));
   return execute(f.writer, { method: 'conversation.send', target: company, protocolMajor: 1, commandId: id,
     params: { conversationId, workspace: studio, body: id, messageId: id, recipients: [editor] } }, caller, send);
 }

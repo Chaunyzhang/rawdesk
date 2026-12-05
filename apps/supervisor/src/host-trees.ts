@@ -173,8 +173,12 @@ export function hostTrees(deps: {
     }
   };
   const treeControl: DispatchHandler = async (request, socket, engineLaunchId) => {
-    const value = await controlOriginalTree(request, engineLaunchId);
-    socket.end(JSON.stringify({ value }) + '\n');
+    try {
+      const value = await controlOriginalTree(request, engineLaunchId);
+      socket.end(JSON.stringify({ value }) + '\n');
+    } catch (reason) {
+      socket.end(JSON.stringify({ error: (reason as { error?: unknown })?.error ?? localFailure('EFFECT_UNKNOWN').error }) + '\n');
+    }
   };
   return { holder, treeControl, releaseSeatTree, treePositions, spaceFor };
 }

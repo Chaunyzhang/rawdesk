@@ -76,7 +76,7 @@ function setup(
     params: { presetId: 'default', workspace: ref('source') } };
   const company = companyAddressFor(creation, owner);
   const dbPath = join(path, 'company.sqlite');
-  const db = openCompanyDatabase({ company, path: dbPath });
+  const db = openCompanyDatabase({ company, path: dbPath, testSkipFullfsync: true });
   try {
     const writer = companyTransactions(db, company, checkSessionWrite);
     const seeded = execute(writer, creation, owner, {
@@ -222,7 +222,7 @@ it('installs, updates, shares, and reimports pinned versions with durable comman
     a.db.close();
     const child = fileURLToPath(new URL('../../../target/test/stage-2/task-3/unchanged-mail.js', import.meta.url));
     execFileSync(process.execPath, [child, a.dbPath, JSON.stringify(a.company), JSON.stringify(ref('source'))], { stdio: 'pipe' });
-    const reopened = openCompanyDatabase({ company: a.company, path: a.dbPath });
+    const reopened = openCompanyDatabase({ company: a.company, path: a.dbPath, testSkipFullfsync: true });
     try {
       assert.ok(reopened.prepare("SELECT 1 FROM current_rows WHERE domain='conversations.message' AND id=?").get('previous-version-letter'));
       assert.equal(reopened.prepare("SELECT count(*) AS count FROM current_rows WHERE domain='extensions.skillVersion'").get()?.count, 2);

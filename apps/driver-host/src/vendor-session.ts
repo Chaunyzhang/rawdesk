@@ -287,6 +287,10 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         }
       }
       if (!runtime || !runtime.sourceRef || !runtime.sessionId) throw Error('Missing native initialization evidence');
+      if (driver === 'agy' && firstResponse) {
+        await call('resource', { milestone: { phase: 'ready', sourceRef: runtime.sourceRef } });
+        firstResponse = false;
+      }
       const handshake = { session: address, runtime: runtimeIdentity(runtime), vendorSessionId: runtime.sessionId,
         generation: initial.boundary?.generation ?? initial.resume?.generation ?? 1, positions: source.sealedCut.positions, sourceRef: runtime.sourceRef };
       await store.update(next => { next.vendorSessionId = runtime!.sessionId; next.previousCut = positions; });

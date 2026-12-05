@@ -26,7 +26,9 @@ const run = promisify(execFile);
 const engine = createRequire(resolve(dirname(findPackageJSON('./', import.meta.url)!), '../../apps/engine/package.json'));
 const databaseModule = engine.resolve('@rawdesk/sqlite-store/company-db');
 const writerModule = engine.resolve('@rawdesk/sqlite-store/writer');
-const { openCompanyDatabase } = engine(databaseModule) as { openCompanyDatabase(o: { path: string; company: typeof company }): DatabaseSync };
+const { openCompanyDatabase } = engine(databaseModule) as {
+  openCompanyDatabase(o: { path: string; company: typeof company; testSkipFullfsync: true }): DatabaseSync;
+};
 const { companyTransactions } = engine(writerModule) as { companyTransactions(db: DatabaseSync, c: typeof company): TransactionPort };
 const company = { deviceId: 'mac', instanceId: 'test-22', companyId: 'studio' };
 const instance = { deviceId: company.deviceId, instanceId: company.instanceId };
@@ -153,7 +155,7 @@ async function wrapped(tool: keyof GitTools, args: readonly string[]) {
     import { companyTransactions } from ${JSON.stringify(pathToFileURL(writerModule).href)};
     import { createManagedToolLedger, runManagedTool } from ${JSON.stringify(import.meta.resolve('@rawdesk/system-integrations/git/managed-tools'))};
     const { company, database, worker, original, tools, now } = JSON.parse(readFileSync(process.argv[2]));
-    const db = openCompanyDatabase({ company, path: database });
+    const db = openCompanyDatabase({ company, path: database, testSkipFullfsync: true });
     const ledger = createManagedToolLedger(companyTransactions(db, company), company, worker,
       (_tx, id) => id === original.binding.actionId ? original : undefined, () => now);
     try {
@@ -198,7 +200,7 @@ beforeEach(async () => {
   writeFileSync(join(dir, 'remote.json'), JSON.stringify({ url: 'https://GitHub.com/Studio/App', head, base,
     branch: 'refs/heads/main', visible: true, merged: false }));
   database = join(dir, 'company.sqlite');
-  db = openCompanyDatabase({ company, path: database });
+  db = openCompanyDatabase({ company, path: database, testSkipFullfsync: true });
   writer = companyTransactions(db, company);
   alive = true;
   const fixture = { ...header, method: 'fixture', commandId: randomUUID(), params: {} };

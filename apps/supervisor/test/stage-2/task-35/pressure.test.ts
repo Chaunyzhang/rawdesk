@@ -3,7 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { beforeAll, expect, it } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { expect, it } from 'vitest';
 import type { TreeControlReceipt, TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
@@ -11,30 +12,11 @@ import { companyTransactions } from '@rawdesk/sqlite-store/writer';
 import { commitControlReceipt, type PressureBoundary } from '../../../src/control.js';
 import { caughtUp, checkStopped } from '../pressure-matrix.js';
 
-const coldBuildMs = 300_000;
-const proof = 'interrupt_while_pipe_is_waiting_and_replay_from_original_position';
-let stdout: string;
-
-// Run the proof once for both assertions, from a target with no compiled artifacts.
-beforeAll(async () => {
-  const target = await mkdtemp(join(tmpdir(), 'pressure-cargo-'));
-  try {
-    ({ stdout } = await promisify(execFile)('cargo', ['test', '--locked', '--manifest-path', 'apps/tree-proxy/Cargo.toml',
-      '--target-dir', target, '--lib', '--message-format=json', proof, '--', '--nocapture'], {
-      cwd: new URL('../../../../../', import.meta.url), timeout: coldBuildMs,
-    }));
-  } finally { await rm(target, { recursive: true, force: true }); }
-}, coldBuildMs + 30_000);
-
-it('compiles the tree-proxy test executable from an empty Cargo target', () => {
-  const artifacts = stdout.split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line));
-  expect(artifacts).toContainEqual(expect.objectContaining({
-    reason: 'compiler-artifact', target: expect.objectContaining({ name: 'rawdesk_tree_proxy' }),
-    executable: expect.any(String), fresh: false,
-  }));
-});
+const proof = 'control::tests::interrupt_while_pipe_is_waiting_and_replay_from_original_position';
+const executable = fileURLToPath(new URL('../../../../tree-proxy/target/pressure-proof', import.meta.url));
 
 it('correlates a control received during the native pipe wait with replay and a durable company commit', async () => {
+  const { stdout } = await promisify(execFile)(executable, ['--exact', proof, '--nocapture']);
   const line = stdout.split('\n').find(s => s.startsWith('task-35 '));
   expect(line).toBeDefined();
   const evidence: { identity: TreeIdentityReport; receipt: TreeControlReceipt; before: PressureBoundary; after: PressureBoundary } =
@@ -58,6 +40,7 @@ it('correlates a control received during the native pipe wait with replay and a 
   try {
     const db = openCompanyDatabase(database);
     try {
+      expect(db.prepare('PRAGMA fullfsync').get()?.fullfsync).toBe(1);
       const writer = companyTransactions(db, company);
       await commitControlReceipt(receipt, async original => {
         writer.commit({ method: 'occupancy.interrupt', target: company, params: { round: receipt.round },

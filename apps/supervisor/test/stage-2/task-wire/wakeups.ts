@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import type { CompanyAddress, WorkspaceRef } from '@rawdesk/contracts/base';
@@ -21,7 +22,7 @@ export async function proveWakeups(f: {
   for (const target of [pm, lead]) await f.cmd('occupancy.bindAccount', target,
     { scope, occupancyGeneration: 0, selection: { accountRef: f.accountRef, driverId: 'codex', model: 'fixture-model' } }, 0);
   const cli = async (command: string, target: typeof pm, params: object, token?: string) => {
-    const { stdout } = await promisify(execFile)(process.execPath, [resolve('apps/cli/target/src/main.js'), 'wakeups', command,
+    const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../../../../../apps/cli/target/src/main.js', import.meta.url)), 'wakeups', command,
       '--instance', company.instanceId, '--target', JSON.stringify(target), '--params', JSON.stringify(params)],
       { env: { PATH: process.env.PATH, HOME: f.home, RAWDESK_INSTANCE_ROOT: root,
         ...(token && { RAWDESK_SESSION_TOKEN: token, RAWDESK_ROLE: JSON.stringify(target) }) } });

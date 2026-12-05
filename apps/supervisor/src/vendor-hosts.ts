@@ -1,3 +1,4 @@
+import { driverDeclaration } from './driver-declaration.js';
 import { SharedTreePeer } from './shared-tree-peer.js';
 import { execFile, fork, type ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
@@ -58,7 +59,13 @@ function sharedProcess(versionRoot: string, hostLaunchId: string, instanceId: st
     get connected() { return child.connected && sessions.get(this.id) === this; }
     constructor(readonly id: string) { super(); }
     send(message: object, done?: (error: Error | null) => void) { return child.send({ treeId: this.id, message }, done); }
-    disconnect() { this.kill(); }
+    disconnect() {
+      if (!this.connected) return;
+      sessions.delete(this.id);
+      this.emit('disconnect');
+      if (!sessions.size && child.connected) child.disconnect();
+    }
+    unref() { child.unref(); }
     kill() { if (!this.connected) return false; this.send({ method: 'releaseSession' }); return true; }
   }
   return { child, registered, bind(id: string) { const peer = new TreePeer(id); sessions.set(id, peer); return peer; } };
@@ -70,7 +77,8 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
   async function holder(versionRoot: string) {
     const boot = await promisify(execFile)('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']);
     const capacity = holderCapacity(instanceRoot, versionRoot);
-    return { capacity, pool: new HostPool({ instanceRoot, versionRoot, execution: local, bootId: boot.stdout.trim() }, capacity) };
+    const bootId = boot.stdout.trim();
+    return { capacity, pool: new HostPool({ instanceRoot, versionRoot, execution: local, bootId }, capacity) };
   }
   function capacityFor(versionRoot: string) {
     let existing = holders.get(versionRoot);
@@ -78,16 +86,6 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
     return existing;
   }
   const transfers = new Map<string, () => void>();
-  const recoverable = new Map<string, Promise<{ sharedSessionRecovery?: boolean; sharedEngineContinuation?: boolean }>>();
-  function sharedCapabilities(directory: string) {
-    let probe = recoverable.get(directory);
-    if (!probe) {
-      probe = promisify(execFile)(process.execPath, [join(directory, 'bin/driver-host.js'), '--session-version', 'claude'],
-        { env: {}, timeout: 5000 }).then(({ stdout }) => JSON.parse(stdout)).catch(() => ({}));
-      recoverable.set(directory, probe);
-    }
-    return probe;
-  }
   function startShared(directory: string, id: string, pool: HostPool) {
     const shared = sharedProcess(directory, id, local.instanceId, rss => {
       void pool.markDraining(id).then(drain => {
@@ -104,19 +102,40 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
     });
     return shared;
   }
+  const queued = new Set<string>();
+  async function capacityStatus(directory: string) {
+    const { pool, capacity } = await capacityFor(directory);
+    const reservations = await pool.liveReservations();
+    const sizes = reservations.flatMap(entry => entry.state === 'reserved'
+      ? [entry.idleTree?.bytes, entry.openRound?.bytes] : [entry.openRound?.bytes]);
+    return { availableBytes: capacity.availableBytes(), queuedLaunchIds: [...queued],
+      ...(sizes.every(size => size !== undefined) && { reservedBytes: sizes.reduce((sum, size) => sum + size, 0) }) };
+  }
   async function allocate(config: VendorConfig, versionRoot: string, open: Pick<OpenRound, 'tree' | 'permit'>, challenge: TreeChallenge, cancelled: () => boolean) {
     const account = config.account;
-    if (!account || !['claude', 'codex', 'agy'].includes(account.registration.driverId)) return;
-    // An app-data-dir alone does not identify agy's shared initialization cache.
-    if (account.registration.driverId === 'agy' && !config.sharedRoot) throw Error('Missing agy shared state root in the holder profile');
-    const capabilities = account.registration.driverId === 'claude' ? await sharedCapabilities(versionRoot) : undefined;
-    if (capabilities && !capabilities.sharedSessionRecovery) return;
-    const agy = account.registration.driverId === 'agy' ? { officialRoot: config.configDir, sharedRoot: config.sharedRoot! } : undefined;
+    if (!account) return;
+    const driverId = account.registration.driverId;
+    const capabilities = await driverDeclaration(versionRoot, driverId);
+    if (!capabilities.sharedHost) return;
+    if (capabilities.coldStartSerialization && !config.sharedRoot)
+      throw Error('Missing ' + driverId + ' shared state root in the holder profile');
+    const roots = { officialRoot: config.configDir, ...(config.sharedRoot && { sharedRoot: config.sharedRoot }) };
     const { pool, capacity } = await capacityFor(versionRoot);
     const request = { tree: open.tree, account, compatibilityVersion: config.driverVersion, hostBuildRoot: versionRoot, executable: config.executable,
       sessionConfiguration: JSON.stringify({ model: config.model, officialDefaultModel: config.officialDefaultModel ?? false }) };
-    let allocation = await pool.reserve(request);
-    while (allocation.state === 'queued' && !cancelled()) { await delay(100); allocation = await pool.reserve(request); }
+    async function reserve(resume: boolean, stopped: () => boolean) {
+      const launchId = open.tree.launchId;
+      try {
+        let entry = await pool.reserve(request, resume);
+        while (entry.state === 'queued' && !stopped()) {
+          queued.add(launchId);
+          await delay(100);
+          if (!stopped()) entry = await pool.reserve(request, resume);
+        }
+        return entry;
+      } finally { queued.delete(launchId); }
+    }
+    const allocation = await reserve(false, cancelled);
     if (cancelled()) { await pool.release(open.tree); throw Error('Vendor allocation closed'); }
     if (!allocation.hostLaunchId || allocation.state === 'released') throw Error('Vendor allocation closed');
     let id = allocation.hostLaunchId;
@@ -152,7 +171,7 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
       }
     }
     function schedule() {
-      if (!capabilities?.sharedEngineContinuation || moving || !transfer || !pool.draining.has(id) || !peer.connected) return;
+      if (!capabilities.sharedEngineContinuation || moving || !transfer || !pool.draining.has(id) || !peer.connected) return;
       const previous = id, current = transfer;
       moving = move(previous, current).catch(error => console.error('Original tree recycle', error)).finally(() => {
         moving = undefined;
@@ -171,21 +190,28 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
         schedule();
       },
       async resume(next: Pick<OpenRound, 'permit'>, nextChallenge: TreeChallenge, stopped: () => boolean) {
-        let entry = await pool.reserve(request, true);
-        while (entry.state === 'queued' && !stopped()) { await delay(100); entry = await pool.reserve(request, true); }
+        const entry = await reserve(true, stopped);
         if (stopped() || entry.state === 'released') throw Error('Vendor session closed before resume');
         proof.binding = { request: nextChallenge, expectedRound: next.permit.binding.round, proxyHeader: challenge.header };
       },
       async start(call: TreeChallenge, header: TreeChallenge['header'], options: Parameters<typeof startTree>[2]) {
-        let result = await pool.start(call, header, options, agy);
-        while (result.cold && !cancelled()) { await delay(100); result = await pool.start(call, header, options, agy); }
+        let result = await pool.start(call, header, options, roots);
+        if (result.cold) {
+          queued.add(open.tree.launchId);
+          try {
+            while (result.cold && !cancelled()) {
+              await delay(100);
+              if (!cancelled()) result = await pool.start(call, header, options, roots);
+            }
+          } finally { queued.delete(open.tree.launchId); }
+        }
         if (!result.identity) throw Error('Vendor tree closed during cold start');
         identity = result.identity;
-        if (agy && (await pool.cold.read(open.tree.launchId))?.phase === 'reserved')
+        if (capabilities.coldStartSerialization && (await pool.cold.read(open.tree.launchId))?.phase === 'reserved')
           await pool.cold.advance(open.tree.launchId, { phase: 'created' }, proof);
         return identity;
       },
-      async milestone(step: ColdMilestone) { if (agy) await pool.cold.advance(open.tree.launchId, step, proof); },
+      async milestone(step: ColdMilestone) { if (capabilities.coldStartSerialization) await pool.cold.advance(open.tree.launchId, step, proof); },
       async sample(phase: 'idle' | 'hot' | 'finished', version?: string) {
         if (phase === 'finished') { await pool.observe(open.tree.launchId, 'idle', proof); return; }
         if (!identity) throw Error('Missing verified tree for resource sample');
@@ -198,7 +224,13 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
       release: () => pool.release(open.tree),
     };
   }
-  return Object.assign(allocate, { capacityFor });
+  function detach() {
+    for (const { child } of children.values()) {
+      if (child.connected) child.disconnect();
+      child.unref();
+    }
+  }
+  return Object.assign(allocate, { capacityFor, capacityStatus, detach });
 }
 
 export type VendorAllocation = NonNullable<Awaited<ReturnType<ReturnType<typeof vendorHosts>>>>;

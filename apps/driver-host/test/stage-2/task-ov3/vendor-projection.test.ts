@@ -1,0 +1,195 @@
+import { readFileSync } from 'node:fs';
+import { expect, it } from 'vitest';
+import { getValidator } from '@rawdesk/contracts/driver/validate';
+import { executionDigest, type ExecutionFrame, type ExecutionIntent, type LiveExecution, type SessionObservation } from '@rawdesk/contracts/harness';
+import type { FormPending, VendorRoundRef } from '@rawdesk/contracts/driver';
+import { claudePreToolCoverage } from '../../../src/permission.js';
+import { vendorAdapter } from '../../../src/vendor-adapter.js';
+import { device, header, setup } from '../task-7/fixtures.js';
+
+type Message = Record<string, unknown>;
+
+function replay(driver: 'codex' | 'agy', child?: string, hostPorts: {
+  resolveCredential?: (ref: string, frame: ExecutionFrame) => string | undefined | Promise<string | undefined>;
+} = {}) {
+  const { tree, round, permit, open } = setup('editor', 'fixture');
+  const session = { tree, vendorInstanceId: 'instance', driverLaunchId: 'host' };
+  const target: VendorRoundRef = { round, vendorSessionId: 'session-A', vendorConnectionGeneration: 1 };
+  const outgoing: Message[] = [];
+  const reports: SessionObservation[] = [];
+  let sequence = 0;
+  let authority: LiveExecution | undefined;
+  let nextWrite = Promise.withResolvers<Message>();
+  const adapter = vendorAdapter(driver, { session, accountRef: permit.binding.accountRef, cwd: '/fixture',
+    systemPrompt: '', url: 'http://localhost/fixture', milestone: async () => {},
+    live(frame) {
+      if (authority?.header.requestId !== frame.header.requestId) throw Error('No issued execution');
+      return { execution: authority, link: { ...frame.header, local: device, peer: device } };
+    },
+    childSession: id => id === child ? { ...target, vendorRoundId: 'parent-turn' } : undefined,
+    report: report => reports.push(report),
+    async write(frame) {
+      outgoing.push(frame);
+      nextWrite.resolve(frame);
+      nextWrite = Promise.withResolvers<Message>();
+    },
+    ...hostPorts,
+  });
+  function receive(frame: Message) {
+    const evidence = { header: header(String(++sequence)), sequence, sourceRef: 'wire/' + sequence, observedAtMs: sequence };
+    adapter.observe({ kind: 'tree.output', tree, header: evidence.header, sequence, stream: 'stdout', continued: false,
+      bytesBase64: Buffer.from(JSON.stringify(frame) + '\n').toString('base64') }, evidence);
+  }
+  function execute(intent: ExecutionIntent, form?: FormPending) {
+    const command = { kind: 'harness.execute' as const, header: header(intent.kind), session, permit,
+      target: form?.target ?? target, originalRequestId: form?.vendorRequestId ?? 'open', intent };
+    const parameterDigest = intent.kind === 'permissionReply' || intent.kind === 'formReply'
+      ? form!.parameterDigest : executionDigest({ ...command, intent });
+    const frame = { ...command, parameterDigest };
+    authority = { ...frame, ...(form && { form }) };
+    return adapter.execute(frame);
+  }
+  async function ready(model?: string) {
+    const boot = adapter.initialize();
+    expect(outgoing[0]).toMatchObject({ method: 'initialize' });
+    const initializing = outgoing[0]!.id;
+    const opening = nextWrite.promise;
+    if (driver === 'codex') {
+      receive({ id: initializing, result: {} });
+      expect(await opening).toEqual({ method: 'initialized' });
+      const thread = outgoing[2] ?? await nextWrite.promise;
+      expect(thread).toMatchObject({ method: 'thread/start' });
+      receive({ id: thread.id, result: { thread: { id: target.vendorSessionId }, ...(model && { model }) } });
+    } else {
+      receive({ jsonrpc: '2.0', id: initializing, result: { protocolVersion: 1, agentCapabilities: {} } });
+      const promptSession = await opening;
+      expect(promptSession).toMatchObject({ method: 'session/new' });
+      receive({ jsonrpc: '2.0', id: promptSession.id, result: { sessionId: target.vendorSessionId,
+        ...(model !== undefined && { models: { currentModelId: model, availableModels: [] } }) } });
+    }
+    return boot;
+  }
+  async function submit() {
+    const sending = execute({ kind: 'submit', inputs: open.inputs });
+    const request = outgoing.at(-1)!;
+    expect(request).toMatchObject({ method: driver === 'codex' ? 'turn/start' : 'session/prompt',
+      params: driver === 'codex' ? { threadId: target.vendorSessionId } : { sessionId: target.vendorSessionId } });
+    if (driver === 'codex') receive({ id: request.id, result: { turn: { id: 'parent-turn', status: 'inProgress', items: [] } } });
+    await sending;
+    return request.id;
+  }
+  return { ready, submit, receive, execute, outgoing, reports, target };
+}
+
+async function secretForm(host: ReturnType<typeof replay>) {
+  await host.ready();
+  await host.submit();
+  host.receive({ id: 'form-1', method: 'item/tool/requestUserInput', params: {
+    threadId: host.target.vendorSessionId, turnId: 'parent-turn',
+    questions: [{ id: 'key', isSecret: true, question: 'Private prompt' }],
+  } });
+  const form = host.reports.find(report => report.kind === 'driver.formPending')!;
+  expect(form.fields).toEqual([{ kind: 'secret', fieldId: 'key', label: 'key' }]);
+  return (credentialRef: string) => host.execute({ kind: 'formReply', answers: [{ fieldId: 'key', credentialRef }] }, form);
+}
+
+it('F-05 resolves only an authorized credential reference asynchronously', async () => {
+  const host = replay('codex', undefined, {
+    async resolveCredential(ref, frame) {
+      if (ref === 'vault/test' && frame.target.round.role.roleId === 'editor' &&
+          frame.originalRequestId === JSON.stringify('form-1')) return 'fixture-value';
+    },
+  });
+  const answer = await secretForm(host);
+  const written = host.outgoing.length;
+  await expect(answer('vault/denied')).resolves.toMatchObject({ state: 'notSent' });
+  expect(host.outgoing).toHaveLength(written);
+  await expect(answer('vault/test')).resolves.toMatchObject({ state: 'possiblySent' });
+  expect(host.outgoing.at(-1)).toEqual({ id: 'form-1', result: { answers: { key: { answers: ['fixture-value'] } } } });
+  expect(JSON.stringify(host.reports)).not.toContain('fixture-value');
+});
+
+it.each(['serverRequest/resolved', 'turn/completed'])('F-05 leaves the pipe untouched when %s arrives during credential lookup', async method => {
+  const lookup = Promise.withResolvers<string>();
+  const started = Promise.withResolvers<void>();
+  const host = replay('codex', undefined, { resolveCredential() {
+    started.resolve();
+    return lookup.promise;
+  } });
+  const answer = await secretForm(host);
+  const written = host.outgoing.length;
+  const reply = answer('vault/test');
+  await started.promise;
+  host.receive({ method, params: { threadId: host.target.vendorSessionId, ...(method === 'serverRequest/resolved'
+    ? { requestId: 'form-1' } : { turn: { id: 'parent-turn', status: 'interrupted', items: [] } }) } });
+  lookup.resolve('fixture-value');
+  await expect(reply).resolves.toEqual({ state: 'notSent', sourceRef: 'formReply' });
+  await expect(answer('vault/test')).resolves.toEqual({ state: 'notSent', sourceRef: 'formReply' });
+  expect(host.outgoing).toHaveLength(written);
+});
+
+it('F-05 leaves a form reply retryable after a credential lookup fails before writing', async () => {
+  const host = replay('codex', undefined, { resolveCredential(ref) {
+    if (ref === 'vault/disconnected') throw Error('Credential channel closed');
+    return Promise.resolve('fixture-value');
+  } });
+  const answer = await secretForm(host);
+  const written = host.outgoing.length;
+  await expect(answer('vault/disconnected')).resolves.toEqual({ state: 'notSent', sourceRef: 'formReply' });
+  expect(host.outgoing).toHaveLength(written);
+  await expect(answer('vault/test')).resolves.toMatchObject({ state: 'possiblySent' });
+  expect(host.outgoing.at(-1)).toEqual({ id: 'form-1', result: { answers: { key: { answers: ['fixture-value'] } } } });
+});
+
+it('F-06 keeps the observed model on an ordinary Codex turn', async () => {
+  const host = replay('codex');
+  expect(await host.ready('gpt-5.6-luna')).toMatchObject({ model: 'gpt-5.6-luna' });
+  await host.submit();
+  const total = { totalTokens: 17, inputTokens: 12, cachedInputTokens: 3, outputTokens: 5, reasoningOutputTokens: 0 };
+  host.receive({ method: 'thread/tokenUsage/updated', params: {
+    threadId: host.target.vendorSessionId, turnId: 'parent-turn', tokenUsage: { total, last: total, modelContextWindow: 1000 },
+  } });
+  expect(host.reports).toContainEqual(expect.objectContaining({ kind: 'driver.meterReading',
+    usage: expect.objectContaining({ reading: expect.objectContaining({ model: 'gpt-5.6-luna', tokens: { input: 9, cacheRead: 3, output: 5 } }) }) }));
+});
+
+it('F-07 answers a child-thread request and records it against the known original parent', async () => {
+  const host = replay('codex', 'child');
+  await host.ready();
+  await host.submit();
+  const request = { id: 0, method: 'item/commandExecution/requestApproval',
+    params: { threadId: 'child', turnId: 'child-turn', itemId: 'command-1', command: 'pwd' } };
+  host.receive(request);
+  expect(host.outgoing.at(-1)).toMatchObject({ id: 0, error: { code: -32601 } });
+  expect(host.reports).toContainEqual(expect.objectContaining({ kind: 'driver.activity',
+    target: { ...host.target, vendorRoundId: 'parent-turn' }, activity: { kind: 'vendorEvent' }, body: JSON.stringify(request) }));
+  host.receive({ ...request, id: 'foreign', params: { ...request.params, threadId: 'unbound' } });
+  expect(host.outgoing.at(-1)).toMatchObject({ id: 'foreign', error: { code: -32601 } });
+  expect(host.reports.filter(report => report.kind === 'driver.activity')).toHaveLength(1);
+});
+
+it.each([undefined, ''])('F-14 keeps title-only agy tools and token readings with model %j', async model => {
+  const host = replay('agy');
+  const opened = await host.ready(model);
+  const id = await host.submit();
+  const fixture = JSON.parse(readFileSync(new URL('../../../../../fixtures/provider-streams/agy/round.json', import.meta.url), 'utf8'));
+  delete fixture.tool.params.update.name;
+  host.receive(fixture.tool);
+  host.receive(fixture.completedTool);
+  host.receive({ ...fixture.usage, id });
+  const calls = host.reports.filter(report => report.kind === 'driver.activity' && report.activity.kind === 'toolCall');
+  const results = host.reports.filter(report => report.kind === 'driver.toolResult');
+  expect(calls).toMatchObject([{ target: host.target,
+    activity: { toolCallId: 'tool-command', toolName: './match.sh' }, body: JSON.stringify(fixture.tool.params.update) }]);
+  expect(results).toMatchObject([{ target: host.target, activity: { kind: 'toolResult', toolCallId: 'tool-command' },
+    body: JSON.stringify(fixture.completedTool.params.update) }]);
+  expect(host.reports.find(report => report.kind === 'driver.terminal')).toMatchObject({ activityVersion: 1, state: 'completed',
+    reading: { model: 'unknown', tokens: { input: 16165, output: 158, cacheRead: 11845, cacheCreation: 0 } } });
+  expect(opened.model).toBeUndefined();
+  expect(host.reports.every(report => getValidator()(report))).toBe(true);
+});
+
+it('F-20 reports the observed disposition of an orphaned Claude callback', () => {
+  expect(claudePreToolCoverage).toContainEqual(expect.objectContaining({ outcome: 'intercepted',
+    scope: expect.stringMatching(/control_cancel_request.*is_error.*工具不执行/) }));
+});

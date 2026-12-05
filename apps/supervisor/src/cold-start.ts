@@ -1,3 +1,4 @@
+import { driverDeclaration } from './driver-declaration.js';
 import { randomUUID } from 'node:crypto';
 import { realpath, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -43,21 +44,25 @@ export async function withAccountConfiguration<T>(local: LocalInventory, account
   if (!isDeepStrictEqual(registration.execution, local.execution)) throw new Error('Account belongs to a different execution instance');
   const root = deviceInventoryRoot(local.instanceRoot, local.execution.instanceId);
   const source = await directoryIdentity(officialRoot);
-  if (registration.driverId === 'agy' && registration.authMode === 'subscription') {
-    await bindAgySubscription(local, source);
+  if (registration.authMode === 'subscription' && (await driverDeclaration(local.versionRoot, registration.driverId)).singleDeviceSubscription) {
+    await bindSubscription(local, registration.driverId, source);
   }
   const key = inventoryKey([local.execution.deviceId, registration.driverId, ...source]);
   return withInventoryLock(join(root, 'account-configuration', key), change);
 }
 
-export async function bindAgySubscription(local: LocalInventory, source: Awaited<ReturnType<typeof directoryIdentity>>) {
-  const directory = join(deviceInventoryRoot(local.instanceRoot, local.execution.instanceId),
-    'agy-subscription', inventoryKey([local.execution.deviceId]));
+export function subscriptionDirectory(instanceRoot: string, execution: InstanceAddress, driverId: string) {
+  return join(deviceInventoryRoot(instanceRoot, execution.instanceId),
+    encodeURIComponent(driverId) + '-subscription', inventoryKey([execution.deviceId]));
+}
+
+export async function bindSubscription(local: LocalInventory, driverId: string, source: Awaited<ReturnType<typeof directoryIdentity>>) {
+  const directory = subscriptionDirectory(local.instanceRoot, local.execution, driverId);
   await withInventoryLock(directory, async () => {
     const file = join(directory, 'source.json');
     const selected = await readRecord<typeof source>(file);
     if (!selected) await publishRecord(file, source);
-    else if (!isDeepStrictEqual(selected, source)) throw new Error('This device already has an agy subscription source');
+    else if (!isDeepStrictEqual(selected, source)) throw new Error('This device already has an ' + driverId + ' subscription source');
   });
 }
 
@@ -70,7 +75,11 @@ export type ColdMilestone =
 type ColdPhase = 'queued' | 'reserved' | ColdMilestone['phase'] | 'exited';
 type Holder = Pick<ColdLaunch, 'execution' | 'tree'>;
 
+// Records written before driver declarations belonged to this on-disk namespace.
+const legacyColdDriver = 'agy';
+
 export type ColdLaunch = {
+  driverId?: string;
   tree: TreeRef;
   execution: InstanceAddress;
   rootIdentity: readonly [string, string];
@@ -97,7 +106,7 @@ export class ColdStarts {
   }
 
   private rootDirectory(launch: ColdLaunch) {
-    return join(this.directory, inventoryKey([launch.execution.deviceId, 'agy', ...launch.rootIdentity]));
+    return join(this.directory, inventoryKey([launch.execution.deviceId, launch.driverId ?? legacyColdDriver, ...launch.rootIdentity]));
   }
 
   private instanceRoot(execution: InstanceAddress) {
@@ -108,13 +117,13 @@ export class ColdStarts {
     return readRecord<ColdLaunch>(this.launchFile(this.local.execution, launchId));
   }
 
-  async claim(tree: TreeRef, sharedRoot: string) {
+  async claim(tree: TreeRef, sharedRoot: string, driverId = legacyColdDriver) {
     const { execution, bootId } = this.local;
     const rootIdentity = await directoryIdentity(sharedRoot);
     const launchFile = this.launchFile(execution, tree.launchId);
     const { entry } = await publishRecord<ColdLaunch>(launchFile,
-      { tree, execution, rootIdentity, phase: 'queued', bootId, evidence: [] }, true);
-    if (!isDeepStrictEqual(entry.tree, tree) || !isDeepStrictEqual(entry.rootIdentity, rootIdentity)) {
+      { tree, execution, driverId, rootIdentity, phase: 'queued', bootId, evidence: [] }, true);
+    if ((entry.driverId ?? legacyColdDriver) !== driverId || !isDeepStrictEqual(entry.tree, tree) || !isDeepStrictEqual(entry.rootIdentity, rootIdentity)) {
       throw new Error('Cold-start launch identity differs');
     }
     const directory = this.rootDirectory(entry);

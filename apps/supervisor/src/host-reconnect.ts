@@ -32,8 +32,9 @@ export async function attachDriver(local: InstanceAddress, host: Host) {
     }
   };
   const closed = () => host.handoff?.identity ? reply.reject(localFailure('HOST_OFFLINE')) : reply.resolve();
+  const moved = () => reply.reject(localFailure('HOST_OFFLINE'));
   host.child.on('message', received);
-  host.child.once('exit', closed);
+  host.child.once('exit', closed).once('carrierChanged', moved).once('disconnect', closed);
   try {
     if (!host.child.connected) { closed(); return await reply.promise; }
     host.child.send({ method: 'reattach', registration, challenge }, error => {
@@ -42,7 +43,7 @@ export async function attachDriver(local: InstanceAddress, host: Host) {
     });
     await reply.promise;
     host.registration = registration;
-  } finally { host.child.off('message', received); host.child.off('exit', closed); }
+  } finally { host.child.off('message', received); host.child.off('exit', closed).off('carrierChanged', moved).off('disconnect', closed); }
 }
 
 export class RetainedHost extends EventEmitter implements HostPeer {
@@ -97,9 +98,10 @@ export function hostReconnect(deps: {
   }
 
   async function reconnectHosts() {
-    const rounds = new Map<string, { id: string; tree: TreeRef; writer: WriterIdentity }>();
+    type Candidate = { id: string; tree: TreeRef; round?: OpenRound['permit']['binding']['round'] };
+    const rounds = new Map<string, Candidate & { writer: WriterIdentity }>();
     for (const writer of writers.values()) {
-      const result = await writerCall(writer, 'reconnectRounds') as { rounds: { id: string; tree: TreeRef }[] };
+      const result = await writerCall(writer, 'reconnectRounds') as { rounds: Candidate[] };
       for (const round of result.rounds) if (!hosts.has(round.tree.launchId)) rounds.set(round.tree.launchId, { ...round, writer });
     }
     if (!rounds.size) return;
@@ -152,9 +154,19 @@ export function hostReconnect(deps: {
           await serveHost(host, undefined, versionRoot);
         } catch (error) { peer.destroy(); throw error; }
       },
-    });
-    for (const entry of results) if (entry.status === 'unconfirmed' && rounds.has(entry.tree.launchId))
-      console.error('Tree reconnect', entry.tree.launchId, entry.reason);
+    }).catch(error => [...rounds.values()].map(({ tree }) => ({ tree, status: 'unconfirmed' as const, reason: String(error) })));
+    const byLaunch = new Map(results.map(entry => [entry.tree.launchId, entry]));
+    await Promise.all([...rounds.values()].map(async ({ id, tree, writer, round: original }) => {
+      const result = byLaunch.get(tree.launchId);
+      if (result?.status === 'reported') return;
+      try {
+        const round = bindings.get(tree.launchId)?.permit.binding.round ?? original ??
+          (await writerCall(writer, 'beginReconnect', { attemptId: id }) as { expectedRound: OpenRound['permit']['binding']['round'] }).expectedRound;
+        await writerCall(writer, 'markUnconfirmed', { round, reason: result?.reason ?? 'Original tree missing from inventory' });
+      } catch (error) {
+        console.error('Could not mark original round unconfirmed', id, error);
+      }
+    }));
   }
   return { reattach, reconnectHosts };
 }

@@ -1,15 +1,72 @@
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { ReadRoundsParams } from '@rawdesk/contracts/original';
+import type { RoundActivity, ToolResult } from '@rawdesk/contracts/driver';
 import type { ActivityDetail, ToolProgressReading } from '@rawdesk/contracts/round';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
 import { readRoundActivity } from '../../src/execution/round-activity.js';
+import { ingestReport } from '../../src/execution/ingest.js';
 import { roleWorkspace } from '../../src/execution/wake.js';
+import { ceo, fixture, global, host, office, owner as fixtureOwner } from '../stage-2/task-4/fixture.js';
 
 const holder = { deviceId: 'mac', instanceId: 'instance' };
 const company = { ...holder, companyId: 'company' };
 const role = { ...company, roleId: 'leader' };
 const owner = { principal: 'owner' as const, source: holder, sourceGeneration: 1, subjectId: 'owner' };
+
+it('returns the original recorded tool input and result for each provider', () => {
+  function recorded(path: string) {
+    return readFileSync(new URL('../../../../fixtures/provider-streams/' + path, import.meta.url), 'utf8');
+  }
+  const claude = recorded('claude/control.jsonl').trim().split('\n').map(line => JSON.parse(line));
+  const codex = recorded('codex/late-item.jsonl').trim().split('\n').map(line => JSON.parse(line));
+  const agy = JSON.parse(recorded('agy/round.json'));
+  const recordings = [
+    { provider: 'claude', input: JSON.stringify(claude[4].message.content[0].input),
+      output: claude[5].message.content[0].content, call: { kind: 'toolCall', toolCallId: 'read-use' },
+      result: { kind: 'toolResult', toolCallId: 'read-use', vendorResult: JSON.stringify(claude[5].tool_use_result) } },
+    { provider: 'codex', input: JSON.stringify(codex[0].params.item), output: JSON.stringify(codex[5].params.item),
+      call: { kind: 'command', toolCallId: 'sample-1' },
+      result: { kind: 'toolResult', toolCallId: 'sample-1', vendorResult: JSON.stringify(codex[5].params.item) } },
+    { provider: 'agy', input: JSON.stringify(agy.tool.params), output: JSON.stringify(agy.completedTool.params),
+      call: { kind: 'vendorEvent' }, result: { kind: 'vendorEvent' } },
+  ] as const;
+  for (const { provider, input, output, call, result } of recordings) {
+    const f = fixture();
+    try {
+      expect(f.post(global, provider)).toMatchObject({ status: 'received' });
+      const { frame, round } = f.open(ceo, global, office);
+      f.accept(frame);
+      const { header, tree } = frame;
+      const link = { local: host, peer: host, ...header };
+      const target = { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 };
+      const incoming = { target };
+      const toolCall: RoundActivity = { ...incoming, kind: 'driver.activity', sourceRef: provider + '/input',
+        header: { ...header, requestId: 'input' }, activity: call, body: input };
+      const outputFrame = { ...incoming, sourceRef: provider + '/output', header: { ...header, requestId: 'output' },
+        activity: result, body: output };
+      const toolResult: ToolResult | RoundActivity = 'toolCallId' in result
+        ? { ...outputFrame, kind: 'driver.toolResult', toolCallId: result.toolCallId }
+        : { ...outputFrame, kind: 'driver.activity' };
+      const read = (params: ReadRoundsParams) => readRoundActivity(f.db, { target: ceo, params, protocolMajor: 1,
+        method: 'conversation.readRounds', commandId: 'read' }, fixtureOwner).rounds[0]!.items;
+      for (const report of [toolCall, toolResult]) {
+        const ack = f.write(tx => ingestReport(f.db, tx, f.budget, link, tree, report, 1));
+        expect(ack.kind).toBe('driver.reportAck');
+      }
+      const items = read({});
+      for (const report of [toolCall, toolResult]) {
+        const kind = report.kind === 'driver.toolResult' ? 'result' : 'action';
+        const sourceId = JSON.stringify([round.attemptId, kind, report.sourceRef, 'toolCallId' in report ? report.toolCallId : null]);
+        const item = items.find(row => row.sourceId === sourceId);
+        expect(item).toMatchObject({ body: report.body, activity: report.activity });
+        expect(read({ sourceId })).toEqual([item]);
+        if (provider === 'codex' && report === toolResult) expect(JSON.parse(item!.body).aggregatedOutput).toBeNull();
+      }
+    } finally { f.db.close(); }
+  }
+});
 
 it('pages stable history while deltas hydrate only the changed rounds, including older attempts', () => {
   const db = openCompanyDatabase({ path: ':memory:', company });

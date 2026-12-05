@@ -4,7 +4,7 @@ import type { HostSession, TerminalFailure, VendorRoundRef } from '@rawdesk/cont
 import type { AuthenticatedRoundLink, ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { AgyConnection } from '@rawdesk/driver-agy/acp';
-import type { Observation } from '@rawdesk/driver-agy/events';
+import { nonEmptyString, type Observation } from '@rawdesk/driver-agy/events';
 import { CodexAppServer, initializeCodex, openCodexThread, type CodexStdio } from '@rawdesk/driver-codex/app-server';
 import { fields, type Fields, type Evidence, type TurnBinding } from '@rawdesk/driver-codex/events';
 
@@ -14,6 +14,7 @@ interface Ports {
   resume?: { vendorSessionId: string; generation: number };
   session: HostSession; accountRef: string; cwd: string; systemPrompt: string; model?: string; url: string;
   live(frame: ExecutionFrame): { link: AuthenticatedRoundLink; execution: LiveExecution };
+  resolveCredential?(ref: string, frame: ExecutionFrame): string | undefined | Promise<string | undefined>;
   childSession?(id: string): VendorRoundRef | undefined;
   childTarget?(sessionId: string, callId: string): VendorRoundRef | undefined;
   write(message: Fields): Promise<void>; report(report: SessionObservation, modelActivity?: boolean): void;
@@ -87,26 +88,44 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
       case 'response': complete(event.id, event.frame, e); break;
       case 'driver.cancelReady': p.report({ ...event, header }); break;
       case 'permission': p.report({ ...event.request, header }); break;
-      case 'update':
-        if (event.target) {
-          const content = event.update.sessionUpdate === 'agent_message_chunk' ? fields(event.update.content) : undefined;
-          const text = content?.type === 'text' && typeof content.text === 'string' ? content.text : undefined;
-          if (event.sessionId !== event.target.vendorSessionId) {
-            p.report({ kind: 'driver.activity', target: event.target, header, sourceRef: event.sourceRef, activity: { kind: 'vendorEvent' },
-              body: JSON.stringify({ sessionId: event.sessionId, update: event.update }) });
-            break;
-          }
-          if (text !== undefined) {
-            const id = event.target.round.attemptId;
-            const chunks = speech.get(id) ?? [];
-            chunks.push(text);
-            speech.set(id, chunks);
-          }
-          p.report({ kind: 'driver.activity', target: event.target, header, sourceRef: event.sourceRef,
-            body: text ?? JSON.stringify(event.update), activity: { kind: text === undefined ? 'vendorEvent' : 'speech' } },
-            ['agent_message_chunk', 'agent_thought_chunk', 'plan', 'tool_call', 'tool_call_update'].includes(String(event.update.sessionUpdate)));
+      case 'update': {
+        const { target, sessionId, update, sourceRef } = event;
+        if (!target) break;
+        const { sessionUpdate, toolCallId } = update;
+        const child = sessionId !== target.vendorSessionId;
+        const body = JSON.stringify(child ? { sessionId, update } : update);
+        const startsTool = sessionUpdate === 'tool_call';
+        const tool = (startsTool || sessionUpdate === 'tool_call_update') && typeof toolCallId === 'string' && toolCallId.length > 0;
+        const isError = update.status === 'failed';
+        const endsTool = tool && (update.status === 'completed' || isError);
+        // The checkpoint's native subagent observer consumes these original envelopes.
+        const retainChildEnvelope = child || event.subagentTool;
+        if (retainChildEnvelope) p.report({ kind: 'driver.activity', target, header, sourceRef, activity: { kind: 'vendorEvent' }, body });
+        if (tool && (startsTool || endsTool)) {
+          const toolName = nonEmptyString(update.name) ? update.name : nonEmptyString(update.title) ? update.title : undefined;
+          const detail = { toolCallId, ...(toolName && { toolName }),
+            ...(child && { taskId: sessionId }) };
+          const toolRef = retainChildEnvelope ? sourceRef + '/tool' : sourceRef;
+          if (startsTool) p.report({ kind: 'driver.activity', target, header, sourceRef: toolRef, body,
+            activity: { kind: 'toolCall', ...detail } }, true);
+          if (endsTool) p.report({ kind: 'driver.toolResult', target, header, sourceRef: startsTool ? toolRef + '/result' : toolRef,
+            toolCallId, body, activity: { kind: 'toolResult', ...detail, isError } });
+          break;
         }
+        if (retainChildEnvelope) break;
+        const content = sessionUpdate === 'agent_message_chunk' ? fields(update.content) : undefined;
+        const text = content?.type === 'text' && typeof content.text === 'string' ? content.text : undefined;
+        if (text !== undefined) {
+          const id = target.round.attemptId;
+          const chunks = speech.get(id) ?? [];
+          chunks.push(text);
+          speech.set(id, chunks);
+        }
+        p.report({ kind: 'driver.activity', target, header, sourceRef,
+          body: text ?? body, activity: { kind: text === undefined ? 'vendorEvent' : 'speech' } },
+          ['agent_message_chunk', 'agent_thought_chunk', 'plan', 'tool_call_update'].includes(String(sessionUpdate)));
         break;
+      }
       case 'terminal': {
         if (event.outcome === 'outcome_unknown') throw Error('Unconfirmed ACP prompt outcome: ' + event.sourceRef);
         const chunks = speech.get(event.target.round.attemptId);
@@ -119,9 +138,9 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
             /quota[ _-](?:exhausted|exceeded)|insufficient[ _-]quota/i.test(reason) ? 'ACCOUNT_QUOTA_EXHAUSTED' : 'VENDOR_ERROR';
           error = { code, evidenceLevel: 'direct', vendorRequestId: String(event.requestId), vendorReason: JSON.stringify(failure) };
         }
-        p.report({ kind: 'driver.terminal', ...(error && { error }), target: event.target, header, sourceRef: event.sourceRef,
+        p.report({ kind: 'driver.terminal', ...(error && { error }), target: event.target, header, sourceRef: event.sourceRef, activityVersion: 1,
           ...(event.reason === 'end_turn' && chunks?.length && { finalText: chunks.join('') }),
-          ...(event.usage && actualModel && { reading: { sourceId: event.usage.sourceId, tokens: event.usage.tokens, consumptionId: event.usage.consumptionId, model: actualModel, basis: { kind: 'reported', sourceRef: event.sourceRef,
+          ...(event.usage && { reading: { sourceId: event.usage.sourceId, tokens: event.usage.tokens, consumptionId: event.usage.consumptionId, model: actualModel ?? 'unknown', basis: { kind: 'reported', sourceRef: event.sourceRef,
             observedAtMs: e.observedAtMs } } }),
           state: event.outcome === 'provider_error' ? 'failed' : event.reason === 'cancelled' ? 'interrupted' : 'completed' });
         break;
@@ -151,8 +170,9 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         await p.milestone({ phase: 'sessionReady', sourceRef: ready.evidence.sourceRef, vendorSessionId: sessionId });
         let model = ready.result.models && fields(ready.result.models).currentModelId;
         if (p.model && model !== p.model) { await request(agy.setModel(sessionId, p.model)); model = p.model; }
-        actualModel = typeof model === 'string' ? model : undefined;
-        return { sessionId, resumable: !!(agy.handshake?.resume || agy.handshake?.load), version: agy.handshake?.executableVersion, model, sourceRef: ready.evidence.sourceRef };
+        actualModel = nonEmptyString(model) ? model : undefined;
+        return { sessionId, resumable: !!(agy.handshake?.resume || agy.handshake?.load), version: agy.handshake?.executableVersion,
+          model: actualModel, sourceRef: ready.evidence.sourceRef };
       }
       await initializeCodex(io);
       const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), baseInstructions: p.systemPrompt,
@@ -162,8 +182,9 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         bindTurn(binding) { turn = binding; if (binding.target.vendorRoundId) turns.set(binding.target.vendorRoundId, binding); },
         lookupTurn: (_thread, id) => turns.get(id), activeTurn: () => turn, report: p.report,
         sessionEvent() { /* Captured in the verified raw stream even when no turn owns this frame. */ },
-        credential() { throw Error('No authorized credential resolution on this request'); },
-      }, thread.threadId, p.resume ? 'resume' : 'start', p.meterCheckpoint);
+        credential: (ref, frame) => frame && p.resolveCredential?.(ref, frame),
+      }, thread.threadId, p.resume ? 'resume' : 'start', p.meterCheckpoint,
+      typeof thread.model === 'string' && thread.model ? thread.model : undefined);
       return { sessionId: thread.threadId, resumable: thread.persisted, version: typeof thread.cliVersion === 'string' ? thread.cliVersion : undefined,
         model: thread.model, sourceRef: thread.evidence.sourceRef };
     },
@@ -190,10 +211,15 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         else if (codex) {
           const params = message.params as Fields | undefined;
           const child = typeof params?.threadId === 'string' && p.childSession?.(params.threadId);
-          if (child && ['item/completed', 'thread/tokenUsage/updated'].includes(String(message.method)))
+          if (params?.threadId != null && params.threadId !== codex.threadId &&
+              (typeof message.id === 'number' || typeof message.id === 'string')) {
+            for (const report of codex.rejectForeignRequest(message, evidence, child || undefined)) p.report(report);
+          } else if (child && ['item/completed', 'thread/tokenUsage/updated'].includes(String(message.method)))
             p.report({ kind: 'driver.activity', target: child, header: evidence.header, sourceRef: evidence.sourceRef,
               activity: { kind: 'vendorEvent' }, body: JSON.stringify(message) });
           else for (const report of codex.observe(message, evidence)) p.report(report);
+        } else if (typeof message.id === 'number' || typeof message.id === 'string') {
+          io.finishRequest(message.id, { error: { code: -32601, message: 'No Codex thread is bound to this connection yet' } });
         }
       }
       partial = partial.subarray(start);

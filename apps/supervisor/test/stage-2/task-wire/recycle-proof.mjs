@@ -14,14 +14,19 @@ function gone(pid) {
   try { process.kill(pid, 0); return false; } catch (error) { if (error.code === 'ESRCH') return true; throw error; }
 }
 const group = await openPressureGroup({ trees: 2, hotPercent: 50 }, { recycleProbe: true });
+const progress = () => process.send?.('recycle-progress');
 try {
   const [waiting, free] = group.trees;
   const original = group.peer(free).pid;
   assert.equal(group.peer(waiting).pid, original);
   const reject = await group.rejection();
   await group.holdConsumers();
+  const siblingReleased = group.waitForRecycledPeer(free, original);
+  progress();
   process.kill(original, 'SIGWINCH');
-  await until(() => group.peer(free).pid !== original, 'sibling released independently');
+  const replacement = await siblingReleased;
+  progress();
+  assert.notEqual(replacement, original);
   assert.equal(group.peer(waiting).pid, original);
   group.registerWaitingTree();
   const client = await connectLocal(group.endpoint);
@@ -34,6 +39,7 @@ try {
   assert.equal(response.response.request_id, 'pressure-card');
   assert.equal(response.pid, waiting.identity.agent.pid);
   assert.equal(response.response.response.hookSpecificOutput.permissionDecision, 'deny');
+  progress();
   await until(() => group.peer(waiting).pid === group.peer(free).pid, 'all safe points reached');
   await group.resumeConsumers();
   for (const tree of group.trees) {
@@ -44,7 +50,7 @@ try {
     assert.equal(group.peer(tree).checkpoint.host.generation, 2);
   }
   await until(() => { try { process.kill(original, 0); } catch (e) { if (e.code === 'ESRCH') return true; throw e; } }, 'old host exited');
-  const replacement = group.peer(free).pid;
+  progress();
   const stopped = await group.stopOriginalChild(free);
   assert.ok(['requested', 'stopped'].includes(stopped.result.state), JSON.stringify(stopped.result));
   assert.equal(stopped.result.impact, 'childOnly');
@@ -62,6 +68,7 @@ try {
     for (const prompt of new Set([first.active.promptId, ...first.active.interventionMail.batches.map(input => input.promptId), oldPrompt]))
       await writeFile(join(tree.workspace, 'finish-' + prompt), '');
     await until(() => group.terminal(tree.identity.activeRound), 'original terminal committed');
+    progress();
     if (tree === free) group.migratedReports(tree.identity.activeRound, first.host.driverLaunchId, stopped.result.subagentId);
     await group.nextRound(tree);
     const next = await until(async () => {
@@ -70,6 +77,7 @@ try {
       const opened = group.peer(tree).checkpoint.admission?.opened;
       return prompt && prompt !== oldPrompt && opened?.target.round.attemptId !== tree.identity.activeRound.attemptId && opened;
     }, 'new round on original CLI');
+    progress();
     assert.notEqual(next.target.round.attemptId, tree.identity.activeRound.attemptId);
     assert.equal(next.target.round.sessionId, tree.identity.activeRound.sessionId);
     assert.equal(next.target.vendorSessionId, first.vendorSessionId);
@@ -84,6 +92,7 @@ try {
     await until(() => group.terminal(next.target.round), 'next terminal committed');
     await group.release(tree);
     for (const {pid} of [tree.identity.proxy, tree.identity.agent]) await until(() => gone(pid), 'original native process released');
+    progress();
   }
   await until(() => gone(replacement), 'last shared slot released');
 } catch (error) { console.error('Recycle regression', error); throw error; } finally { await group.close(); }

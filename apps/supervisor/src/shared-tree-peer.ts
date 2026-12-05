@@ -21,11 +21,13 @@ export class SharedTreePeer extends EventEmitter implements HostPeer {
     const old = this.carrier;
     this.carrier = peer;
     this.listen(peer);
+    this.emit('carrierChanged');
     old.kill?.('SIGTERM');
   }
   get pid() { return this.carrier.pid; }
   get connected() { return this.carrier.connected; }
   send(message: object, done?: (error: Error | null) => void) { return this.carrier.send(message, done); }
   disconnect() { this.carrier.disconnect(); }
+  unref() { this.carrier.unref?.(); }
   kill() { return this.carrier.kill?.('SIGTERM') ?? false; }
 }

@@ -36,6 +36,35 @@ export function forgetWaitTree(idle: Map<string, IdleRound>, roleId: string, lau
   if (idle.get(roleId)?.tree.launchId === launchId) idle.delete(roleId);
 }
 
+export async function waitForRawAck(consumer: Socket, ack: StreamACK, confirmed: () => Promise<boolean>, signal: AbortSignal) {
+  const receipt = async () => {
+    const lines = createInterface({ input: consumer });
+    const close = () => lines.close();
+    consumer.once('close', close);
+    try {
+      for await (const line of lines) {
+        if (!isDeepStrictEqual(JSON.parse(line), ack)) throw Error('Mismatched raw output ACK receipt');
+        return;
+      }
+    } finally { consumer.off('close', close); lines.close(); }
+    // Older proxies return an empty stream. Check what they applied.
+    if (!await confirmed()) throw Error('Proxy did not apply raw output ACK');
+  };
+  const legacy = async () => {
+    for (;;) {
+      await delay(5000, undefined, { signal });
+      if (await confirmed()) return;
+    }
+  };
+  const failure = Promise.withResolvers<never>();
+  consumer.on('error', failure.reject);
+  try {
+    const applied = receipt();
+    consumer.end(JSON.stringify(ack) + '\n');
+    await Promise.race([applied, legacy(), failure.promise]);
+  } finally { consumer.off('error', failure.reject); }
+}
+
 export async function wake(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; commit: Commit; state: WriterState;
   idle: Map<string, IdleRound>; sockets: Set<Socket>; liveControls: Map<string, LiveControl>;
@@ -113,28 +142,7 @@ export async function wake(deps: {
           p.contiguousThrough >= ack.position.contiguousThrough && !p.gaps.some(g => g.first <= ack.position.contiguousThrough));
       }
       try {
-        const receipt = async () => {
-          const lines = createInterface({ input: consumer });
-          const close = () => lines.close();
-          consumer.once('close', close);
-          try {
-            for await (const line of lines) {
-              if (!isDeepStrictEqual(JSON.parse(line), ack)) throw Error('Mismatched raw output ACK receipt');
-              return;
-            }
-          } finally { consumer.off('close', close); lines.close(); }
-          // Older proxies return an empty stream. Check what they applied.
-          if (!await confirmed()) throw Error('Proxy did not apply raw output ACK');
-        };
-        const legacy = async () => {
-          for (;;) {
-            await delay(5000, undefined, { signal: done.signal });
-            if (await confirmed()) return;
-          }
-        };
-        const applied = receipt();
-        consumer.end(JSON.stringify(ack) + '\n');
-        await Promise.race([applied, legacy()]);
+        await waitForRawAck(consumer, ack, confirmed, done.signal);
       } finally { done.abort(); sockets.delete(consumer); consumer.destroy(); }
     }
     async function rawBoundary(sealTail: boolean, signal?: AbortSignal) {
