@@ -35,6 +35,10 @@
     "./sources/local-command": {
       "types": "./target/src/sources/local-command.d.ts",
       "default": "./target/src/sources/local-command.js"
+    },
+    "./ports/listeners": {
+      "types": "./target/src/ports/listeners.d.ts",
+      "default": "./target/src/ports/listeners.js"
     }
   },
   "dependencies": {
