@@ -1,6 +1,6 @@
+import { siblingEndpoint } from '@rawdesk/device-transport/local';
 import { randomUUID } from 'node:crypto';
 import { createConnection } from 'node:net';
-import { dirname, join } from 'node:path';
 import type { FrameHeader, TreeIdentityReport } from '@rawdesk/contracts/tree';
 
 // Called by the supervisor after Task-12 verified the original proxy, CLI and round.
@@ -8,7 +8,7 @@ import type { FrameHeader, TreeIdentityReport } from '@rawdesk/contracts/tree';
 export async function bindReplacementHost(controlSocket: string, verified: TreeIdentityReport, header: FrameHeader,
   hostPid: number, hostGeneration: number) {
   if (!verified.agent) throw new Error('Original CLI is missing');
-  const socket = createConnection(join(dirname(controlSocket), 'host.sock'));
+  const socket = createConnection(siblingEndpoint(controlSocket, 'host.sock'));
   try {
     socket.write(JSON.stringify({ header: { ...header, requestId: randomUUID() }, tree: verified.tree,
       hostPid, hostGeneration }) + '\n');

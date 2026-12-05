@@ -1,3 +1,4 @@
+import { localIpcPath } from '@rawdesk/device-transport/local';
 import { installedDriver } from './installed-runtime.js';
 import { agyChildren, childForTool, codexChildNotification, codexChildren, observeChild } from './child-observations.js';
 import { agyAccountStatus } from './account-probe.js';
@@ -6,7 +7,6 @@ import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createConnection, type Socket } from 'node:net';
 import { tmpdir, userInfo } from 'node:os';
-import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import type { EngineEndpointRegistration } from '@rawdesk/contracts/base';
@@ -143,10 +143,10 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     const { homedir, username } = userInfo();
     const url = await call<string>('launch', { command: config.executable, args, cwd: boot.cwd,
       env: { PATH: process.env.PATH, ...(driver === 'codex' && { CODEX_HOME: config.configDir }), ...credentials, HOME: homedir, USER: username, LOGNAME: username, TMPDIR: tmpdir() } });
-    input = createConnection(join(boot.sockets, 'input-ack.sock'));
+    input = createConnection(localIpcPath(boot.sockets, 'input-ack.sock'));
     input.on('error', fail);
     await once(input, 'connect');
-    const reader = output = createConnection(join(boot.sockets, 'output.sock'));
+    const reader = output = createConnection(localIpcPath(boot.sockets, 'output.sock'));
     await once(reader, 'connect');
     const lines = createInterface({ input: reader });
     adapter = vendorAdapter(driver as 'codex' | 'agy', {

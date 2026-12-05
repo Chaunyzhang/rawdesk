@@ -93,17 +93,47 @@ export function bindManagedTool(original: OriginalToolRequest, observed: ToolObs
 // The instance supplies its fixed, authenticated session bridge (executable and
 // optional fixed arguments). The bridge receives tool, argv, and the actual cwd.
 export async function installManagedTools(directory: string, bridge: readonly [string, ...string[]],
-  searchPath = process.env.PATH ?? ''): Promise<string> {
+  searchPath = process.env.PATH ?? '', platform: NodeJS.Platform = process.platform): Promise<string> {
   if (!isAbsolute(directory) || !isAbsolute(bridge[0])) throw new Error('Expected absolute wrapper and bridge paths');
   const quote = (word: string) => "'" + word.replaceAll("'", "'\\''") + "'";
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, wrapperMarker), '');
   for (const tool of ['git', 'gh']) {
     const entry = join(directory, tool);
-    await writeFile(entry, '#!/bin/sh\nexec ' + [...bridge, tool].map(quote).join(' ') + ' "$@"\n', { mode: 0o755 });
+    const windows = platform === 'win32';
+    const [program, ...args] = bridge;
+    const shellBridge = [windows ? program.replaceAll('\\', '/') : program, ...args, tool];
+    await writeFile(entry, '#!/bin/sh\n' + (windows ? 'export MSYS2_ARG_CONV_EXCL="*"\n' : '') +
+      'exec ' + shellBridge.map(quote).join(' ') + ' "$@"\n', { mode: 0o755 });
     await chmod(entry, 0o755);
+    if (windows) {
+      // Keep literal paths out of CMD text. It only launches an ASCII-named
+      // shim; the bridge and its fixed arguments are data passed without a shell.
+      await writeFile(entry + '.cjs', [
+        "const { spawnSync } = require('node:child_process');",
+        'const [program, ...fixed] = ' + JSON.stringify([...bridge, tool]) + ';',
+        "const child = spawnSync(program, [...fixed, ...process.argv.slice(2)], { stdio: 'inherit', windowsHide: true });",
+        'if (child.error) throw child.error;',
+        'process.exitCode = child.status ?? 1;',
+        '',
+      ].join('\n'));
+      await writeFile(entry + '.cmd', [
+        '@echo off',
+        'setlocal DisableDelayedExpansion',
+        '"%RAWDESK_MANAGED_NODE%" "%~dp0' + tool + '.cjs" %*',
+        'exit /b %ERRORLEVEL%',
+        '',
+      ].join('\r\n'));
+    }
   }
-  return [directory, searchPath].filter(Boolean).join(delimiter);
+  return [directory, searchPath].filter(Boolean).join(platform === 'win32' ? ';' : delimiter);
+}
+
+export function managedToolShellEnvironment(platform: NodeJS.Platform = process.platform, pathExt = process.env.PATHEXT) {
+  if (platform !== 'win32') return {};
+  const extensions = pathExt || '.COM;.EXE;.BAT;.CMD';
+  return { RAWDESK_MANAGED_NODE: process.execPath,
+    PATHEXT: extensions.toUpperCase().split(';').includes('.CMD') ? extensions : extensions + ';.CMD' };
 }
 
 async function realToolEnv(env: NodeJS.ProcessEnv, cwd: string): Promise<NodeJS.ProcessEnv> {
@@ -569,10 +599,13 @@ async function nativeTool(tools: GitTools, { tool, args, cwd }: ToolInvocation, 
   wrapper?: ManagedToolSession['wrapper']): Promise<number> {
   const stdio = await wrapper?.stdio();
   wrapper?.closed.throwIfAborted();
-  const child = spawn(tools[tool], args, { cwd, env, detached: !!wrapper, stdio: stdio ? ['pipe', stdio[1], stdio[2]] : 'inherit' });
+  const windows = process.platform === 'win32';
+  const child = spawn(tools[tool], args, { cwd, env, detached: !!wrapper && !windows, windowsHide: true,
+    stdio: stdio ? ['pipe', stdio[1], stdio[2]] : 'inherit' });
   // Approved local tools can start hooks. Reap their process group when the caller goes away.
   const stop = () => {
     if (!child.pid) return;
+    if (windows) { child.kill('SIGKILL'); return; }
     try { process.kill(-child.pid, 'SIGKILL'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') child.kill('SIGKILL'); }
   };

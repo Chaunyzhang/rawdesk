@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { copyFile, mkdir, open, realpath } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, open, realpath } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
+import { syncDirectory } from '@rawdesk/process-platform/files';
 import type { BaselineReference } from '@rawdesk/contracts/update';
 
 type ManagedFile = BaselineReference & { file: string; bytes?: number };
@@ -23,7 +24,8 @@ export async function pinReferences(files: readonly ManagedFile[], directory: st
     const target = join(directory, source.ref);
     await mkdir(dirname(target), { recursive: true, mode: 0o700 });
     await copyFile(original, target, constants.COPYFILE_EXCL);
-    const handle = await open(target, 'r');
+    if (process.platform === 'win32') await chmod(target, 0o600);
+    const handle = await open(target, process.platform === 'win32' ? 'r+' : 'r');
     try {
       if (source.bytes !== undefined && (await handle.stat()).size !== source.bytes) {
         throw new Error('Wrong pinned file length: ' + source.ref);
@@ -36,9 +38,6 @@ export async function pinReferences(files: readonly ManagedFile[], directory: st
     pinned.push({ kind: source.kind, ref: source.ref, digest });
     for (let dir = dirname(target); dir !== directory; dir = dirname(dir)) directories.add(dir);
   }
-  for (const dir of [...directories].sort((a, b) => b.length - a.length)) {
-    const handle = await open(dir, 'r');
-    try { await handle.sync(); } finally { await handle.close(); }
-  }
+  for (const dir of [...directories].sort((a, b) => b.length - a.length)) await syncDirectory(dir);
   return pinned;
 }

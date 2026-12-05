@@ -1,9 +1,9 @@
+import { forkDriverHost } from './host-platform.js';
 import { probeHostAccount } from './account-probe.js';
 import { versionHost } from './version-host.js';
 import { wakeHost } from './wake-host.js';
 import { vendorHosts, type VendorAllocation, type VendorConfig } from './vendor-hosts.js';
 import { sampleActiveTrees } from './host-capacity.js';
-import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import type { Socket } from 'node:net';
@@ -13,7 +13,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
-import { localFailure } from '@rawdesk/device-transport/local';
+import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
 import { installManagedTools } from '@rawdesk/system-integrations/git/managed-tools';
 import type { OpenRound, WorkerSeat, Host, hostSessions } from './host-session.js';
 import type { hostTrees } from './host-trees.js';
@@ -185,7 +185,7 @@ export function hostDispatch(deps: {
       workspace = await resolveWorkspace(instanceRoot, local, open.workspace);
       if (!previous) mkdirSync(dir, { mode: 0o700 });
       wrapperPath = previous?.environment.PATH ?? await installManagedTools(join(instanceRoot, 'trees', launchId, 'bin'),
-        [process.execPath, join(versionRoot, 'bin/cli.js'), '--managed-tool', join(dir, 'git.sock')], process.env.PATH);
+        [process.execPath, join(versionRoot, 'bin/cli.js'), '--managed-tool', localIpcPath(dir, 'git.sock')], process.env.PATH);
       if (cancelled()) throw localFailure('HOST_OFFLINE');
       vendor = previous?.vendor ?? await allocate(config as VendorConfig, versionRoot, open, challenge,
         () => (reserving && !resolvingSeats.has(seat)) || cancelled());
@@ -201,10 +201,8 @@ export function hostDispatch(deps: {
       socket.end();
       return;
     } finally { reserving = false; resolvingSeats.delete(seat); }
-    const host = previous?.child ?? vendor?.peer ?? fork(join(versionRoot, 'bin/driver-host.js'), [], {
-      detached: true, execArgv: [],
-      env: { PATH: process.env.PATH, RAWDESK_INSTANCE_ID: local.instanceId }, stdio: ['ignore', 'inherit', 'inherit', 'ipc']
-    });
+    const host = previous?.child ?? vendor?.peer ?? forkDriverHost(join(versionRoot, 'bin/driver-host.js'), [],
+      { PATH: process.env.PATH, RAWDESK_INSTANCE_ID: local.instanceId });
     previous?.socket?.end();
     const current: Host = { versionRoot: previous?.versionRoot ?? versionRoot, child: host, ...(vendor && { vendor }), socket, header: previous?.header ?? challenge.header, seat,
       open, credentialNames: initial.credentialNames ?? {}, environment: previous?.environment ?? {},
