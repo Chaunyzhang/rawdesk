@@ -417,6 +417,9 @@ pub enum ErrorCode {
     #[serde(rename = "NOT_FOUND")]
     NotFound,
 
+    #[serde(rename = "PEER_IDENTITY_MISMATCH")]
+    PeerIdentityMismatch,
+
     #[serde(rename = "PROTOCOL_UNSUPPORTED")]
     ProtocolUnsupported,
 

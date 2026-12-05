@@ -157,8 +157,11 @@ export type ChallengeRequest = {
     /**
      * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
      * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
-     * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For
-     * privacy.setGrant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
+     * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
+     * credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
+     * For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
+     * array of the same four strings. Pairing and revocation use devices.trust: followed by the
+     * compact JSON array [peerDeviceId,peerInstanceId].
      */
     targetId: string;
     /**

@@ -4,10 +4,16 @@ use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeliveryStatus {
     pub corrections: Vec<Correction>,
 
     pub messages: Vec<MessageDelivery>,
+
+    /// Visible cross-company deliveries at this snapshot; older readers and local-only snapshots
+    /// can omit this projection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peer_deliveries: Option<Vec<PeerDeliveryEvidence>>,
 
     pub position: SnapshotPosition,
 }
@@ -148,6 +154,192 @@ pub enum MessageDeliveryState {
     VendorAccepted,
 }
 
+/// The sender commit, target commit, contiguous acknowledgement, attachment availability and
+/// role consumption are independent facts. An omitted report has not been observed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerDeliveryEvidence {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<PeerAttachmentEvidence>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confirmed_through: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gaps: Option<Vec<PeerSequenceGap>>,
+
+    pub mail: PeerMailRecord,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roles: Option<Vec<RecipientReceipt>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_for_peer: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerAttachmentEvidence {
+    pub asset: ScopedArtifactRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<ChunkProgress>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ready_receipt: Option<ReceiptRef>,
+
+    pub state: PeerAttachmentEvidenceState,
+}
+
+/// Open this immutable version on its holding device under the current authorization for
+/// scope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScopedArtifactRef {
+    pub scope: ExecutionScope,
+
+    pub version: ArtifactVersionRef,
+}
+
+/// A workspace is selected separately. Company work omits businessId, business work
+/// identifies both owners.
+///
+/// Existing business records may omit scope and companyId together. An explicit scope always
+/// identifies its company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionScope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    pub company_id: String,
+
+    pub scope: ScopeKind,
+}
+
+/// One immutable version. digest is SHA-256 of the artifact bytes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactVersionRef {
+    pub artifact_id: String,
+
+    pub digest: String,
+
+    pub holder: InstanceAddress,
+
+    pub version: i64,
+}
+
+/// Offsets and digests refer to the bound manifest. Only verified durable chunks count.
+/// ready requires a verified, readable version on the receiver.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkProgress {
+    pub asset: ScopedArtifactRef,
+
+    pub missing: Vec<ChunkRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readable_as: Option<ScopedArtifactRef>,
+
+    pub ready: bool,
+
+    pub received: Vec<ChunkRef>,
+
+    pub upload_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChunkRef {
+    pub digest: String,
+
+    pub length: i64,
+
+    pub offset: i64,
+}
+
+/// The original command receipt on this company writer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptRef {
+    pub command_id: String,
+
+    pub commit_sequence: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerAttachmentEvidenceState {
+    Pending,
+
+    Ready,
+}
+
+/// Inclusive missing source sequence interval above the contiguous acknowledgement.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerSequenceGap {
+    pub first: i64,
+
+    pub last: i64,
+}
+
+/// Stable occurrence, reused across connections. A sequence starts at 1 for each directed
+/// source generation and target. Sender and receiver commits belong to separate databases.
+/// Absence of the target commit means unconfirmed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerMailRecord {
+    pub command_id: String,
+
+    pub params_digest: String,
+
+    pub source: CompanyAddress,
+
+    pub source_commit_sequence: i64,
+
+    pub source_generation: i64,
+
+    pub source_sequence: i64,
+
+    pub target: CompanyAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_commit_sequence: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanyAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipientReceipt {
+    pub commit_sequence: i64,
+
+    pub member_version: i64,
+
+    pub message_id: String,
+
+    pub recipient: RoleAddress,
+
+    pub status: Status,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    Consumed,
+
+    Pending,
+
+    Received,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SnapshotPosition {
@@ -180,6 +372,16 @@ pub struct TargetAddress {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerDeliveryLookup {
+    pub command_id: String,
+
+    pub source: CompanyAddress,
+
+    pub source_generation: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

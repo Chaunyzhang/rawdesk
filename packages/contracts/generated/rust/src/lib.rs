@@ -1,6 +1,10 @@
 //! Wire contracts. Each module includes its quicktype output directly.
 #[path = "../../base/types.rs"]
 pub mod base;
+#[path = "../../devices/types.rs"]
+pub mod devices;
+#[path = "../../update/types.rs"]
+pub mod update;
 #[path = "../../round/types.rs"]
 pub mod round;
 #[path = "../../tree/types.rs"]
@@ -69,3 +73,7 @@ check_headers!(round, tree, driver, harness);
 #[cfg(test)]
 #[path = "../../../test/stage-2/task-6/frames.rs"]
 mod harness_frames;
+
+#[cfg(test)]
+#[path = "../../../test/stage-3/task-1a/wire.rs"]
+mod peer_contracts;

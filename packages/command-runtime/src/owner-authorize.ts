@@ -40,7 +40,7 @@ class OwnerDenial extends Error {
 const domainRetry = {
   NOT_FOUND: 'correctInput',
   INVALID_ARGUMENT: 'correctInput', ACCESS_DENIED: 'none', WRITE_CONFLICT: 'reconcileFirst',
-  EFFECT_UNKNOWN: 'reconcileFirst', INSTANCE_MISMATCH: 'none', PROTOCOL_UNSUPPORTED: 'none',
+  EFFECT_UNKNOWN: 'reconcileFirst', INSTANCE_MISMATCH: 'none', PEER_IDENTITY_MISMATCH: 'none', PROTOCOL_UNSUPPORTED: 'none',
   HOST_OFFLINE: 'sameCommand', ACCOUNT_LOGIN_REQUIRED: 'loginAgain', EXTERNAL_UNAVAILABLE: 'sameCommand',
 } as const satisfies Record<ErrorCode, FailedReceipt['error']['retry']>;
 

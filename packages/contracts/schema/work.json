@@ -208,6 +208,110 @@
     }
   ],
   "definitions": {
+    "RemoteAssignmentRef": {
+      "description": "The origin mailbox identifies the issuing company, role and group conversation. Keep this ownership version and its participants when the origin is offline.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "assignmentId": {"$ref": "#/definitions/Assignment/properties/assignmentId"},
+        "origin": {"$ref": "#/definitions/MailboxRef"},
+        "assignee": {"$ref": "base.json#/definitions/RoleAddress"},
+        "participants": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "base.json#/definitions/RoleAddress"}},
+        "ownershipVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+      },
+      "required": ["assignmentId", "origin", "assignee", "participants", "ownershipVersion"]
+    },
+    "ScopedArtifactRef": {
+      "description": "Open this immutable version on its holding device under the current authorization for scope.",
+      "type": "object", "additionalProperties": false,
+      "properties": {"scope": {"$ref": "base.json#/definitions/ExecutionScope"}, "version": {"$ref": "#/definitions/ArtifactVersionRef"}},
+      "required": ["scope", "version"]
+    },
+    "ChunkRef": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "offset": {"$ref": "#/definitions/ReadArtifactParams/properties/offset"},
+        "length": {"$ref": "#/definitions/ReadArtifactParams/properties/length"},
+        "digest": {"$ref": "#/definitions/ArtifactVersionRef/properties/digest"}
+      },
+      "required": ["offset", "length", "digest"]
+    },
+    "ChunkManifest": {
+      "description": "One upload identifies this exact scope, immutable asset, total byte length and ordered partition. Each block and the entire version have independent SHA-256 digests. A zero-byte asset has no blocks.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "uploadId": {"type": "string", "minLength": 1},
+        "asset": {"$ref": "#/definitions/ScopedArtifactRef"},
+        "byteLength": {"$ref": "#/definitions/ReadArtifactParams/properties/offset"},
+        "chunks": {"type": "array", "items": {"$ref": "#/definitions/ChunkRef"}}
+      },
+      "required": ["uploadId", "asset", "byteLength", "chunks"],
+      "if": {"properties": {"byteLength": {"const": 0}}},
+      "then": {"properties": {"chunks": {"maxItems": 0}}},
+      "else": {"properties": {"chunks": {"minItems": 1}}}
+    },
+    "PeerDispatchParams": {
+      "description": "Submit to the local role. dispatch.offeredTo is the full address of the other company's role.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "dispatch": {"$ref": "#/definitions/DispatchParams"},
+        "attachments": {"type": "array", "items": {"$ref": "#/definitions/ScopedArtifactRef"}}
+      },
+      "required": ["dispatch"],
+      "allOf": [{"properties": {"dispatch": {"required": ["offeredTo"]}}}]
+    },
+    "PeerDeliverParams": {
+      "description": "File locally against the referenced original. Compare delivery.assignmentId, the authenticated assignee and the origin ownership version before queuing its return.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "original": {"$ref": "#/definitions/RemoteAssignmentRef"},
+        "delivery": {"$ref": "#/definitions/DeliverParams"},
+        "attachments": {"type": "array", "items": {"$ref": "#/definitions/ScopedArtifactRef"}}
+      },
+      "required": ["original", "delivery"]
+    },
+    "RegisterReceivedArtifactParams": {
+      "description": "Register only after the receiver verifies a locally durable copy or independently readable reference for this exact version.",
+      "type": "object", "additionalProperties": false,
+      "properties": {"transfer": {"$ref": "#/definitions/ChunkManifest"}},
+      "required": ["transfer"]
+    },
+    "ReadPeerArtifactParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "asset": {"$ref": "#/definitions/ScopedArtifactRef"},
+        "offset": {"$ref": "#/definitions/ReadArtifactParams/properties/offset"},
+        "length": {"$ref": "#/definitions/ReadArtifactParams/properties/length"},
+        "mode": {"type": "string", "enum": ["stream", "path"], "description": "Defaults to stream. A path request uses the authenticated vendor session on the running machine."}
+      },
+      "required": ["asset"]
+    },
+    "PeerArtifactChunk": {
+      "description": "byteLength is the total size of the immutable asset. digest is the SHA-256 of the actual bytes in [offset, nextOffset). asset.version.digest covers the entire asset.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "asset": {"$ref": "#/definitions/ScopedArtifactRef"},
+        "offset": {"$ref": "#/definitions/ReadArtifactParams/properties/offset"},
+        "bytesBase64": {"type": "string"},
+        "byteLength": {"$ref": "#/definitions/ReadArtifactParams/properties/offset"},
+        "readOnlyCopy": {"$ref": "#/definitions/ReadOnlyArtifactCopy"},
+        "pathUnavailableReason": {"type": "string", "minLength": 1},
+        "digest": {"$ref": "#/definitions/ArtifactVersionRef/properties/digest"},
+        "nextOffset": {"$ref": "#/definitions/ReadArtifactParams/properties/offset"},
+        "complete": {"type": "boolean"}
+      },
+      "required": ["asset", "byteLength", "offset", "bytesBase64", "digest", "nextOffset", "complete"],
+      "not": {"required": ["readOnlyCopy", "pathUnavailableReason"]}
+    },
+    "ReadOnlyArtifactCopy": {
+      "description": "Read-only path on the running machine for the authenticated session. leaseId identifies its cleanup on expiry or revocation.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "expiresAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "leaseId": {"type": "string", "minLength": 1}
+      },
+      "required": ["path", "expiresAtMs", "leaseId"]
+    },
     "MailboxRef": {
       "description": "A message in a particular role mailbox. The stable role stays the addressee after its occupant or session changes.",
       "type": "object",
@@ -461,6 +565,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "remoteOriginal": {"$ref": "#/definitions/RemoteAssignmentRef"},
+        "attachments": {"type": "array", "items": {"$ref": "#/definitions/ScopedArtifactRef"}},
         "state": {"$ref": "#/definitions/AssignmentState"},
         "actions": {
           "type": "array",

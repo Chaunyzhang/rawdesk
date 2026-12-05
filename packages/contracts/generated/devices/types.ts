@@ -1,0 +1,736 @@
+// Generated from packages/contracts/schema/devices.json by scripts/gen-contracts.mjs. Do not edit.
+
+type ID = string;
+
+type Digest = string;
+
+type Sequence = number;
+
+type PositiveSequence = number;
+
+type LocalProofBinding = unknown;
+
+/**
+ * Check the presented TLS key against the registered peer, selected target and current
+ * trust before opening either channel. Reconnect keeps the source generation; the new
+ * connection generation invalidates old frames.
+ */
+export type PeerHello = {
+    channel: Channel;
+    /**
+     * Versions of the remote operations this install actually handles. Absence advertises no
+     * remote operation.
+     */
+    commandVersions?:     { [key: string]: number };
+    connectionGeneration: number;
+    protocolMajors:       [number, ...number[]];
+    source:               PeerIdentity;
+    sourceGeneration:     number;
+    target:               PeerIdentity;
+}
+
+export type Channel = "control" | "chunks";
+
+/**
+ * Fingerprint of the authenticated pairing public key (SHA-256 hex). A company holds its
+ * named company. An executor serves the explicitly granted company addresses.
+ */
+export type PeerIdentity = {
+    address:           InstanceAddress;
+    allowedCompanies?: CompanyAddress[];
+    companyId?:        string;
+    fingerprint:       string;
+    mode:              InstanceMode;
+}
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
+}
+
+export type CompanyAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+}
+
+export type InstanceMode = "company" | "executor";
+
+/**
+ * pairingId refers to the one-time code exchange. The code itself is not part of a durable
+ * command or audit record.
+ */
+export type CompanyPairParams = {
+    pairingId: string;
+    proof:     SignedProof;
+    subject:   TrustSubject;
+}
+
+/**
+ * Base64 signature of the complete challenge serialized as UTF-8 JSON with the same
+ * canonical ordering as the operation digest. Use the registered control key after this
+ * operation’s presence confirmation.
+ */
+export type SignedProof = {
+    challenge: OwnerChallenge;
+    signature: string;
+}
+
+/**
+ * challengeId is a fresh random nonce. The signature covers the complete challenge,
+ * including the control, target, version, digest and expiry.
+ */
+export type OwnerChallenge = {
+    challengeId: string;
+    company:     CompanyAddress;
+    controlId:   string;
+    expiresAtMs: number;
+    request:     ChallengeRequest;
+}
+
+/**
+ * Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
+ * proof omitted from params. Sort object keys recursively by UTF-16 code unit, preserve
+ * array order, use JSON.stringify escaping with no whitespace. Control identity comes from
+ * the connection.
+ */
+export type ChallengeRequest = {
+    operation:       string;
+    operationDigest: string;
+    /**
+     * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
+     * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
+     * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
+     * credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
+     * For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
+     * array of the same four strings. Pairing and revocation use devices.trust: followed by the
+     * compact JSON array [peerDeviceId,peerInstanceId].
+     */
+    targetId: string;
+    /**
+     * Use the target's limitVersion from budget.read or its grant version from
+     * privacy.listGrants, zero before the first change. The signed command carries the same
+     * expectedVersion.
+     */
+    targetVersion: number;
+}
+
+/**
+ * Bind this peer and its observed connection generation in the signed operation digest.
+ * Offline revocation references the retained registration generation.
+ */
+export type TrustSubject = {
+    connectionGeneration: number;
+    peer:                 PeerIdentity;
+}
+
+export type DevicePairParams = {
+    pairingId: string;
+    proof:     DeviceSignedProof;
+    subject:   TrustSubject;
+}
+
+export type DeviceSignedProof = {
+    challenge: DeviceOwnerChallenge;
+    signature: string;
+}
+
+/**
+ * Issued and consumed on this instance without a company database. Sign the complete UTF-8
+ * canonical JSON including kind and device. The registered local control supplies the
+ * verification key.
+ */
+export type DeviceOwnerChallenge = {
+    challengeId: string;
+    controlId:   string;
+    device:      InstanceAddress;
+    expiresAtMs: number;
+    kind:        ChallengeKind;
+    request:     DeviceChallengeRequest;
+}
+
+export type ChallengeKind = "device";
+
+/**
+ * Digest the complete local instance command, excluding proof, exactly as for a company
+ * challenge. The operation binds the peer identity, trust version and pairing session.
+ *
+ * Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
+ * proof omitted from params. Sort object keys recursively by UTF-16 code unit, preserve
+ * array order, use JSON.stringify escaping with no whitespace. Control identity comes from
+ * the connection.
+ */
+export type DeviceChallengeRequest = {
+    operation:       OperationEnum;
+    operationDigest: string;
+    /**
+     * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
+     * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
+     * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
+     * credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
+     * For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
+     * array of the same four strings. Pairing and revocation use devices.trust: followed by the
+     * compact JSON array [peerDeviceId,peerInstanceId].
+     */
+    targetId: string;
+    /**
+     * Use the target's limitVersion from budget.read or its grant version from
+     * privacy.listGrants, zero before the first change. The signed command carries the same
+     * expectedVersion.
+     */
+    targetVersion: number;
+}
+
+export type OperationEnum = "devices.pair" | "devices.unpair";
+
+export type CompanyUnpairParams = {
+    proof:   SignedProof;
+    subject: TrustSubject;
+}
+
+export type DeviceUnpairParams = {
+    proof:   DeviceSignedProof;
+    subject: TrustSubject;
+}
+
+export type StatusParams = {
+    peer?: InstanceAddress;
+}
+
+export type DeviceSnapshot = {
+    devices:  DeviceObservation[];
+    position: SnapshotPosition;
+}
+
+/**
+ * Omitted capacity and login observations are unavailable. An unknown connectivity
+ * observation includes its reason.
+ */
+export type DeviceObservation = {
+    activeSessions?:       number;
+    availableMemoryBytes?: number;
+    connectionGeneration?: number;
+    logins?:               LoginObservation[];
+    observedAtMs?:         number;
+    peer:                  PeerIdentity;
+    reason?:               string;
+    state:                 DeviceObservationState;
+    trustVersion:          number;
+}
+
+export type LoginObservation = {
+    accountRef?:  string;
+    driverId:     string;
+    observedAtMs: number;
+    reason?:      string;
+    state:        LoginObservationState;
+}
+
+export type LoginObservationState = "loggedIn" | "invalid" | "unknown";
+
+export type DeviceObservationState = "online" | "offline" | "unknown";
+
+export type SnapshotPosition = {
+    complete:             boolean;
+    connectionGeneration: number;
+    filter:               { [key: string]: unknown };
+    nextCursor?:          string;
+    snapshotId:           string;
+    target:               TargetAddress;
+    watermark:            number;
+}
+
+/**
+ * Each operation specifies the address at which its owner accepts the request.
+ */
+export type TargetAddress = {
+    companyId?: string;
+    deviceId:   string;
+    instanceId: string;
+    roleId?:    string;
+}
+
+export type DeviceCapabilities = {
+    address:           InstanceAddress;
+    nativeVmEmbedding: boolean;
+    observedAtMs:      number;
+    reason?:           string;
+}
+
+export type VirtualMachineLocation = {
+    address: string;
+}
+
+export type PeerAssignmentLookup = {
+    original: RemoteAssignmentRef;
+}
+
+/**
+ * The origin mailbox identifies the issuing company, role and group conversation. Keep this
+ * ownership version and its participants when the origin is offline.
+ */
+export type RemoteAssignmentRef = {
+    assignee:         RoleAddress;
+    assignmentId:     string;
+    origin:           MailboxRef;
+    ownershipVersion: number;
+    participants:     [RoleAddress, ...RoleAddress[]];
+}
+
+export type RoleAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+}
+
+/**
+ * A message in a particular role mailbox. The stable role stays the addressee after its
+ * occupant or session changes.
+ */
+export type MailboxRef = {
+    conversationId: string;
+    messageId:      string;
+    role:           RoleAddress;
+}
+
+/**
+ * The receiver checks both authenticated addresses and generations before reading content.
+ * paramsDigest is SHA-256 of the UTF-8 canonical JSON of content. A sender cannot
+ * acknowledge its own delivery.
+ */
+export type PeerMailEnvelope<View extends "legacy" | "wire" = "legacy"> = {
+    connectionGeneration: number;
+    content:              PeerMailContent<View>;
+    mail:                 PeerMailRecord;
+    protocolMajor:        number;
+}
+
+/**
+ * The committed letter contains the original author, membership version and addresses. Each
+ * attachment is only a scoped immutable reference with its transfer manifest.
+ */
+export type PeerMailContent<View extends "legacy" | "wire" = "legacy"> = {
+    attachments: ChunkManifest[];
+    delivery?:   Delivery;
+    kind:        PeerMailContentKind;
+    message:     Message<View>;
+    original?:   RemoteAssignmentRef;
+}
+
+/**
+ * One upload identifies this exact scope, immutable asset, total byte length and ordered
+ * partition. Each block and the entire version have independent SHA-256 digests. A
+ * zero-byte asset has no blocks.
+ */
+export type ChunkManifest = {
+    asset:      ScopedArtifactRef;
+    byteLength: number;
+    chunks:     ChunkRef[];
+    uploadId:   string;
+}
+
+/**
+ * Open this immutable version on its holding device under the current authorization for
+ * scope.
+ */
+export type ScopedArtifactRef = {
+    scope:   ExecutionScope;
+    version: ArtifactVersionRef;
+}
+
+/**
+ * A workspace is selected separately. Company work omits businessId, business work
+ * identifies both owners.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type ExecutionScope = {
+    businessId?: string;
+    companyId:   string;
+    scope:       ScopeKind;
+}
+
+export type ScopeKind = "company" | "business";
+
+/**
+ * One immutable version. digest is SHA-256 of the artifact bytes.
+ */
+export type ArtifactVersionRef = {
+    artifactId: string;
+    digest:     string;
+    holder:     InstanceAddress;
+    version:    number;
+}
+
+export type ChunkRef = {
+    digest: string;
+    length: number;
+    offset: number;
+}
+
+/**
+ * sender identifies the addressed role. initiator is the authenticated author of the
+ * delivery message in the dispatching role’s original mailbox. The delivery and the mail
+ * carry the assignment as their cause. An optional claimVersion refers to the recorded
+ * claim. Resolve the original record by the mailbox’s holding instance and deliveryId.
+ */
+export type Delivery = {
+    artifacts:     ArtifactVersionRef[];
+    assignmentId:  string;
+    claimVersion?: number;
+    commandId:     string;
+    deliveryId:    string;
+    initiator:     MessageAuthor;
+    mail:          MailboxRef;
+    reported?:     ReportedWork;
+    sender:        AssignmentParticipant;
+    stateVersion?: number;
+}
+
+/**
+ * The owner, role or system that sent the message. For a role, subjectId is its stable
+ * roleId.
+ */
+export type MessageAuthor = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    kind:       InitiatorKind;
+    subjectId:  string;
+}
+
+export type InitiatorKind = "owner" | "role" | "system";
+
+/**
+ * References supplied by the delivery author. Holder-verified artifact versions are
+ * returned in artifacts.
+ */
+export type ReportedWork = {
+    commit?:      string;
+    pullRequest?: PullRequestRef;
+    tests?:       TestResult[];
+}
+
+/**
+ * Canonical remote repository identity and the PR number within it.
+ */
+export type PullRequestRef = {
+    number:     number;
+    repository: string;
+}
+
+export type TestResult = {
+    command: string;
+    result:  string;
+}
+
+/**
+ * The target role and its current occupancy generation. Include the original round only
+ * when the role itself invokes the operation in that round.
+ */
+export type AssignmentParticipant = {
+    occupancyGeneration: number;
+    role:                RoleAddress;
+    round?:              RoundRef;
+}
+
+/**
+ * Original RawDesk round attempt. The role address names the holding company. The execution
+ * endpoint is bound independently.
+ */
+export type RoundRef = {
+    attemptId:           string;
+    occupancyGeneration: number;
+    role:                RoleAddress;
+    roundId:             string;
+    sessionId:           string;
+}
+
+export type PeerMailContentKind = "message" | "dispatch" | "delivery";
+
+/**
+ * Sender comes from the authenticated connection. Recipients and membership version are
+ * fixed on commit.
+ *
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
+export type Message<View extends "legacy" | "wire" = "legacy"> = {
+    body:           string;
+    businessId?:    string;
+    causeId?:       string;
+    causeKind?:     MessageCauseKind;
+    commandId:      string;
+    commitSequence: number;
+    companyId?:     string;
+    conversationId: string;
+    groupId?:       string;
+    memberVersion:  number;
+    mentions?:      RoleAddress[];
+    messageId:      string;
+    /**
+     * An empty list records a message for the company owner with no per-role delivery.
+     */
+    recipients: RoleAddress[];
+    /**
+     * This letter’s original record once collected.
+     */
+    recordId?:   string;
+    relationId?: string;
+    scope?:      ScopeKind;
+    sender:      MessageAuthor;
+    workspace?:  WorkspaceRef;
+} & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
+
+/**
+ * Meaning of causeId: a replied-to message, a related assignment, the original source being
+ * corrected, or an action referenced by approval mail.
+ */
+export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
+
+export type WorkspaceRef = {
+    ownerDeviceId: string;
+    /**
+     * POSIX path under the registered root. Use . for the root itself.
+     */
+    relativePath: string;
+    rootId:       string;
+}
+
+/**
+ * Stable occurrence, reused across connections. A sequence starts at 1 for each directed
+ * source generation and target. Sender and receiver commits belong to separate databases.
+ * Absence of the target commit means unconfirmed.
+ */
+export type PeerMailRecord = {
+    commandId:             string;
+    paramsDigest:          string;
+    source:                CompanyAddress;
+    sourceCommitSequence:  number;
+    sourceGeneration:      number;
+    sourceSequence:        number;
+    target:                CompanyAddress;
+    targetCommitSequence?: number;
+}
+
+/**
+ * Returned after the receiver commits. mail keeps the original forward addresses and
+ * includes the receiver's own commit. confirmedThrough is contiguous and cannot cross a gap.
+ */
+export type PeerMailAcknowledgement = {
+    attachments?:         PeerAttachmentEvidence[];
+    confirmedThrough:     number;
+    connectionGeneration: number;
+    gaps:                 PeerSequenceGap[];
+    mail:                 PeerMailAcknowledgementMail;
+    protocolMajor:        number;
+    roles?:               RecipientReceipt[];
+}
+
+export type PeerAttachmentEvidence = {
+    asset:         ScopedArtifactRef;
+    progress?:     ProgressClass;
+    readyReceipt?: ReceiptRef;
+    state:         AttachmentState;
+}
+
+/**
+ * Offsets and digests refer to the bound manifest. Only verified durable chunks count.
+ * ready requires a verified, readable version on the receiver.
+ */
+export type ProgressClass = {
+    asset:       ScopedArtifactRef;
+    missing:     ChunkRef[];
+    readableAs?: ScopedArtifactRef;
+    ready:       boolean;
+    received:    ChunkRef[];
+    uploadId:    string;
+}
+
+/**
+ * The original command receipt on this company writer.
+ */
+export type ReceiptRef = {
+    commandId:      string;
+    commitSequence: number;
+}
+
+export type AttachmentState = "pending" | "ready";
+
+/**
+ * Inclusive missing source sequence interval above the contiguous acknowledgement.
+ */
+export type PeerSequenceGap = {
+    first: number;
+    last:  number;
+}
+
+/**
+ * Stable occurrence, reused across connections. A sequence starts at 1 for each directed
+ * source generation and target. Sender and receiver commits belong to separate databases.
+ * Absence of the target commit means unconfirmed.
+ */
+export type PeerMailAcknowledgementMail = {
+    commandId:            string;
+    paramsDigest:         string;
+    source:               CompanyAddress;
+    sourceCommitSequence: number;
+    sourceGeneration:     number;
+    sourceSequence:       number;
+    target:               CompanyAddress;
+    targetCommitSequence: number;
+}
+
+export type RecipientReceipt = {
+    commitSequence: number;
+    memberVersion:  number;
+    messageId:      string;
+    recipient:      RoleAddress;
+    status:         Status;
+}
+
+export type Status = "pending" | "received" | "consumed";
+
+/**
+ * Offsets and digests refer to the bound manifest. Only verified durable chunks count.
+ * ready requires a verified, readable version on the receiver.
+ */
+export type ChunkProgress = {
+    asset:       ScopedArtifactRef;
+    missing:     ChunkRef[];
+    readableAs?: ScopedArtifactRef;
+    ready:       boolean;
+    received:    ChunkRef[];
+    uploadId:    string;
+}
+
+/**
+ * One binary payload of exactly chunk.length bytes follows this header on the authenticated
+ * block channel.
+ */
+export type ChunkWriteHeader = {
+    chunk:    ChunkRef;
+    transfer: ChunkTransferRef;
+}
+
+/**
+ * Reopen on an authenticated block channel with the same scope, holder, immutable version,
+ * upload ID and whole-file length. The asset version contains the whole-file digest.
+ */
+export type ChunkTransferRef = {
+    asset:      ScopedArtifactRef;
+    byteLength: number;
+    uploadId:   string;
+}
+
+export type DeviceChanged = {
+    causeId?:       string;
+    causeKind?:     MessageCauseKind;
+    commandId:      string;
+    commitSequence: number;
+    data:           DataClass;
+    eventId:        string;
+    kind:           DeviceChangedKind;
+    recordId?:      string;
+    target:         TargetAddress;
+}
+
+/**
+ * Omitted capacity and login observations are unavailable. An unknown connectivity
+ * observation includes its reason.
+ */
+export type DataClass = {
+    activeSessions?:       number;
+    availableMemoryBytes?: number;
+    connectionGeneration?: number;
+    logins?:               LoginObservation[];
+    observedAtMs?:         number;
+    peer:                  PeerIdentity;
+    reason?:               string;
+    state:                 DeviceObservationState;
+    trustVersion:          number;
+}
+
+export type DeviceChangedKind = "devices.changed";
+
+export type DeliveryChanged = {
+    causeId?:       string;
+    causeKind?:     MessageCauseKind;
+    commandId:      string;
+    commitSequence: number;
+    data:           PeerDeliveryEvidence;
+    eventId:        string;
+    kind:           DeliveryChangedKind;
+    recordId?:      string;
+    target:         TargetAddress;
+}
+
+/**
+ * The sender commit, target commit, contiguous acknowledgement, attachment availability and
+ * role consumption are independent facts. An omitted report has not been observed.
+ */
+export type PeerDeliveryEvidence = {
+    attachments?:      PeerAttachmentEvidence[];
+    confirmedThrough?: number;
+    gaps?:             GapElement[];
+    mail:              DataMail;
+    roles?:            RecipientReceipt[];
+    waitingForPeer?:   boolean;
+}
+
+/**
+ * Inclusive missing source sequence interval above the contiguous acknowledgement.
+ */
+export type GapElement = {
+    first: number;
+    last:  number;
+}
+
+/**
+ * Stable occurrence, reused across connections. A sequence starts at 1 for each directed
+ * source generation and target. Sender and receiver commits belong to separate databases.
+ * Absence of the target commit means unconfirmed.
+ */
+export type DataMail = {
+    commandId:             string;
+    paramsDigest:          string;
+    source:                CompanyAddress;
+    sourceCommitSequence:  number;
+    sourceGeneration:      number;
+    sourceSequence:        number;
+    target:                CompanyAddress;
+    targetCommitSequence?: number;
+}
+
+export type DeliveryChangedKind = "devices.deliveryChanged";
+
+export type DeviceQueryTarget = import("../base/types.js").CompanyAddress | import("../base/types.js").InstanceAddress;
+
+export type PairParams = CompanyPairParams | DevicePairParams;
+
+export type UnpairParams = CompanyUnpairParams | DeviceUnpairParams;
+
+export type SendMailParams = import("../collaboration/types.js").PeerSendParams | import("../collaboration/types.js").GroupPostParams | import("../collaboration/types.js").BlindReplyParams | import("../collaboration/types.js").RevealParams | import("../base/types.js").SendMessageParams;
+
+export type SendMailResult = PeerMailRecord | import("../collaboration/types.js").BlindReplyReceipt | import("../collaboration/types.js").RevealReceipt | import("../base/types.js").SentMessage;
+
+export type MailDeliveryLookup = import("../intervention/types.js").PeerDeliveryLookup | import("../intervention/types.js").DeliveryLookup;
+
+export type DispatchAssignmentParams = import("../work/types.js").PeerDispatchParams | import("../work/types.js").DispatchParams;
+
+export type DeliverAssignmentParams = import("../work/types.js").PeerDeliverParams | import("../collaboration/types.js").VersionedDeliveryParams | import("../work/types.js").DeliverParams;
+
+export type DeliverAssignmentResult = PeerMailRecord | import("../work/types.js").Delivery;
+
+export type AssignmentReadTarget = import("../base/types.js").RoleAddress | import("../base/types.js").CompanyAddress;
+
+export type ReadAssignmentParams = PeerAssignmentLookup | import("../work/types.js").AssignmentKey;
+
+export type RegisterAssetParams = import("../work/types.js").RegisterReceivedArtifactParams | import("../work/types.js").RegisterArtifactParams;
+
+export type RegisterAssetResult = import("../work/types.js").ScopedArtifactRef | import("../work/types.js").ArtifactVersion;
+
+export type ReadAssetParams = import("../work/types.js").ReadPeerArtifactParams | import("../work/types.js").ReadArtifactParams;
+
+export type ReadAssetResult = import("../work/types.js").PeerArtifactChunk | import("../work/types.js").ArtifactChunk;

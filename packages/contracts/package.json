@@ -57,8 +57,8 @@
     },
     "./schema/driver.json": "./schema/driver.json",
     "./owner": {
-      "types": "./target/generated/owner/types.d.ts",
-      "default": "./target/generated/owner/types.js"
+      "types": "./target/src/owner.d.ts",
+      "default": "./target/src/owner.js"
     },
     "./owner/operations": {
       "types": "./target/generated/owner/operations.d.ts",
@@ -122,8 +122,8 @@
     },
     "./schema/approval.json": "./schema/approval.json",
     "./update": {
-      "types": "./target/generated/update/types.d.ts",
-      "default": "./target/generated/update/types.js"
+      "types": "./target/src/update.d.ts",
+      "default": "./target/src/update.js"
     },
     "./update/operations": {
       "types": "./target/generated/update/operations.d.ts",
@@ -201,7 +201,24 @@
       "types": "./target/generated/accounting/validate.d.ts",
       "default": "./target/generated/accounting/validate.js"
     },
-    "./schema/accounting.json": "./schema/accounting.json"
+    "./schema/accounting.json": "./schema/accounting.json",
+    "./devices": {
+      "types": "./target/src/devices.d.ts",
+      "default": "./target/src/devices.js"
+    },
+    "./devices/types": {
+      "types": "./target/generated/devices/types.d.ts",
+      "default": "./target/generated/devices/types.js"
+    },
+    "./devices/operations": {
+      "types": "./target/src/device-operations.d.ts",
+      "default": "./target/src/device-operations.js"
+    },
+    "./devices/validate": {
+      "types": "./target/generated/devices/validate.d.ts",
+      "default": "./target/generated/devices/validate.js"
+    },
+    "./schema/devices.json": "./schema/devices.json"
   },
   "dependencies": {
     "ajv": "8.20.0"

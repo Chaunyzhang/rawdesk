@@ -4,6 +4,161 @@ use serde::{Serialize, Deserialize};
 
 pub type SourceCursor = Option<serde_json::Value>;
 
+/// Submit on the sender's company. destination is the holder of the addressed conversation,
+/// including when there are no named recipients. The scoped immutable references travel
+/// independently of the letter.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeerSendParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<ScopedArtifactRef>>,
+
+    pub destination: CompanyAddress,
+
+    pub message: SendMessageParams,
+}
+
+/// Open this immutable version on its holding device under the current authorization for
+/// scope.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScopedArtifactRef {
+    pub scope: ExecutionScope,
+
+    pub version: ArtifactVersionRef,
+}
+
+/// A workspace is selected separately. Company work omits businessId, business work
+/// identifies both owners.
+///
+/// Existing business records may omit scope and companyId together. An explicit scope always
+/// identifies its company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionScope {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    pub company_id: String,
+
+    pub scope: ScopeKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Business,
+
+    Company,
+}
+
+/// One immutable version. digest is SHA-256 of the artifact bytes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactVersionRef {
+    pub artifact_id: String,
+
+    pub digest: String,
+
+    pub holder: InstanceAddress,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanyAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+/// Some Stage-1 messages and original source references had no ownership fields at all.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendMessageParams {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_kind: Option<MessageCauseKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub conversation_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mentions: Option<Vec<RoleAddress>>,
+
+    pub message_id: String,
+
+    /// Recipient roles. An empty list sends only to the company owner in this conversation.
+    pub recipients: Vec<RoleAddress>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+}
+
+/// Meaning of causeId: a replied-to message, a related assignment, the original source being
+/// corrected, or an action referenced by approval mail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageCauseKind {
+    Action,
+
+    Assignment,
+
+    Correction,
+
+    Message,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub role_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRef {
+    pub owner_device_id: String,
+
+    /// POSIX path under the registered root. Use . for the root itself.
+    pub relative_path: String,
+
+    pub root_id: String,
+}
+
 /// Providing a collector opens a blind discussion. Membership changes preserve the original
 /// collector of each earlier reply.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,36 +266,10 @@ pub struct GroupPostParams {
     pub relation_id: Option<String>,
 }
 
-/// Meaning of causeId: a replied-to message, a related assignment, the original source being
-/// corrected, or an action referenced by approval mail.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MessageCauseKind {
-    Action,
-
-    Assignment,
-
-    Correction,
-
-    Message,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GroupPostParamsKind {
     Post,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoleAddress {
-    pub company_id: String,
-
-    pub device_id: String,
-
-    pub instance_id: String,
-
-    pub role_id: String,
 }
 
 /// File the text and restricted source references only in conversations_blind_reply. Resolve
@@ -177,14 +306,6 @@ pub struct RecordSourceRef {
     pub record_id: Option<String>,
 
     pub source_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstanceAddress {
-    pub device_id: String,
-
-    pub instance_id: String,
 }
 
 /// The designated collector publishes to the selected recipients in this snapshot. Each
@@ -319,19 +440,6 @@ pub struct VersionedDeliveryParams {
     pub reported: Option<ReportedWork>,
 
     pub state_version: i64,
-}
-
-/// One immutable version. digest is SHA-256 of the artifact bytes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ArtifactVersionRef {
-    pub artifact_id: String,
-
-    pub digest: String,
-
-    pub holder: InstanceAddress,
-
-    pub version: i64,
 }
 
 /// References supplied by the delivery author. Holder-verified artifact versions are
@@ -627,30 +735,6 @@ pub enum WaitConditionKind {
     Quorum,
 }
 
-/// A workspace is selected separately. Company work omits businessId, business work
-/// identifies both owners.
-///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExecutionScope {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
-    pub company_id: String,
-
-    pub scope: ScopeKind,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScopeKind {
-    Business,
-
-    Company,
-}
-
 /// One JSON object on stdout. Neighboring pages may overlap. The event ID is stable within
 /// its source.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -773,17 +857,6 @@ pub struct SourceDefinition {
     pub source_id: String,
 
     pub workspace: WorkspaceRef,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceRef {
-    pub owner_device_id: String,
-
-    /// POSIX path under the registered root. Use . for the root itself.
-    pub relative_path: String,
-
-    pub root_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

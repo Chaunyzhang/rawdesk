@@ -1,5 +1,63 @@
 // Generated from packages/contracts/schema/owner.json by scripts/gen-contracts.mjs. Do not edit.
 
+export type DeviceSignedProof = {
+    challenge: DeviceOwnerChallenge;
+    signature: string;
+}
+
+/**
+ * Issued and consumed on this instance without a company database. Sign the complete UTF-8
+ * canonical JSON including kind and device. The registered local control supplies the
+ * verification key.
+ */
+export type DeviceOwnerChallenge = {
+    challengeId: string;
+    controlId:   string;
+    device:      InstanceAddress;
+    expiresAtMs: number;
+    kind:        DeviceOwnerChallengeKind;
+    request:     DeviceChallengeRequest;
+}
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
+}
+
+export type DeviceOwnerChallengeKind = "device";
+
+/**
+ * Digest the complete local instance command, excluding proof, exactly as for a company
+ * challenge. The operation binds the peer identity, trust version and pairing session.
+ *
+ * Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
+ * proof omitted from params. Sort object keys recursively by UTF-16 code unit, preserve
+ * array order, use JSON.stringify escaping with no whitespace. Control identity comes from
+ * the connection.
+ */
+export type DeviceChallengeRequest = {
+    operation:       Operation;
+    operationDigest: string;
+    /**
+     * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
+     * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
+     * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
+     * credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
+     * For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
+     * array of the same four strings. Pairing and revocation use devices.trust: followed by the
+     * compact JSON array [peerDeviceId,peerInstanceId].
+     */
+    targetId: string;
+    /**
+     * Use the target's limitVersion from budget.read or its grant version from
+     * privacy.listGrants, zero before the first change. The signed command carries the same
+     * expectedVersion.
+     */
+    targetVersion: number;
+}
+
+export type Operation = "devices.pair" | "devices.unpair";
+
 /**
  * The committed, single consumption of the verified challenge.
  */
@@ -33,6 +91,11 @@ export type GrantSnapshot = {
 export type VersionedGrant = {
     grant: ScopeGrant;
     /**
+     * Observed browser identity runtime availability on the execution device. Omit when
+     * unreported.
+     */
+    runtimeAvailability?: RuntimeAvailability;
+    /**
      * Committed privacy.grant row version for this exact business, device, instance and
      * credential reference. Each committed grant change increments it by one.
      */
@@ -40,19 +103,28 @@ export type VersionedGrant = {
 }
 
 /**
- * The reference names one credential on the authenticated execution device for one
- * business. Secret bytes do not travel in this command.
+ * credentialRef names one resource in the selected kind on this business and execution
+ * instance. An absent kind means credential and retains the original row, target and signed
+ * bytes. A browser identity has its own row and challenge target. Only references travel in
+ * this command.
  */
 export type ScopeGrant = {
     businessId:    string;
     credentialRef: string;
     execution:     InstanceAddress;
     granted:       boolean;
+    resourceKind?: ResourceKind;
 }
 
-export type InstanceAddress = {
-    deviceId:   string;
-    instanceId: string;
+export type ResourceKind = "credential" | "browserIdentity";
+
+/**
+ * Observed browser identity runtime availability on the execution device. Omit when
+ * unreported.
+ */
+export type RuntimeAvailability = {
+    available: boolean;
+    reason?:   string;
 }
 
 export type SnapshotPosition = {
@@ -148,8 +220,11 @@ export type ChallengeRequest = {
     /**
      * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
      * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
-     * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For
-     * privacy.setGrant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
+     * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
+     * credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
+     * For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
+     * array of the same four strings. Pairing and revocation use devices.trust: followed by the
+     * compact JSON array [peerDeviceId,peerInstanceId].
      */
     targetId: string;
     /**
@@ -160,7 +235,20 @@ export type ChallengeRequest = {
     targetVersion: number;
 }
 
+/**
+ * The installed credential writer only accepts absent or credential resourceKind. Register
+ * the resource-aware operation with its writer.
+ */
 export type SetGrantParams = {
+    grant: ScopeGrant;
+    proof: SignedProof;
+}
+
+/**
+ * The resource writer compares the exact kind-specific challenge target and version before
+ * consuming a decision.
+ */
+export type SetResourceGrantParams = {
     grant: ScopeGrant;
     proof: SignedProof;
 }

@@ -1,0 +1,354 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "devices.json",
+  "title": "RawDesk paired devices, cross-company mail and attachment transfer",
+  "x-error": {"$ref": "base.json#/definitions/CommandError"},
+  "allOf": [
+    {"$ref": "base.json#/definitions/CommandEnvelope"},
+    {"oneOf": [
+      {
+        "description": "Read paired device observations at the snapshot watermark.",
+        "properties": {"method": {"const": "devices.status"}, "target": {"$ref": "#/definitions/DeviceQueryTarget"}, "params": {"$ref": "#/definitions/StatusParams"}},
+        "x-kind": "query", "x-owner": "devices", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/DeviceSnapshot"}
+      },
+      {
+        "description": "Read observed pairing and native VM embedding capabilities.",
+        "properties": {"method": {"const": "devices.capabilities"}, "target": {"$ref": "#/definitions/DeviceQueryTarget"}, "params": {"$ref": "#/definitions/StatusParams"}},
+        "x-kind": "query", "x-owner": "devices", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/DeviceCapabilities"}
+      },
+      {
+        "description": "Locate a self-managed VM as a pairing candidate.",
+        "properties": {"method": {"const": "devices.attachVm"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"}, "params": {"$ref": "#/definitions/VirtualMachineLocation"}},
+        "x-kind": "command", "x-owner": "devices", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/PeerIdentity"}
+      },
+      {
+        "description": "Issue a device-local pair or unpair challenge to its registered owner control.",
+        "properties": {"method": {"const": "owner.challenge"}, "target": {"$ref": "base.json#/definitions/InstanceAddress"}, "params": {"$ref": "owner.json#/definitions/DeviceChallengeRequest"}},
+        "x-kind": "command", "x-owner": "owner-control", "x-callers": ["trustedOwner"], "x-result": {"$ref": "owner.json#/definitions/DeviceOwnerChallenge"}
+      },
+      {
+        "description": "Consume a fresh local owner decision for this one-time pairing session.",
+        "properties": {"method": {"const": "devices.pair"}, "target": {"$ref": "#/definitions/DeviceQueryTarget"}, "params": {"$ref": "#/definitions/PairParams"}},
+        "required": ["expectedVersion"], "allOf": [{"$ref": "#/definitions/LocalProofBinding"},
+          {"properties": {"params": {"properties": {"proof": {"properties": {"challenge": {"properties": {"request": {"properties": {"operation": {"const": "devices.pair"}}}}}}}}}}}],
+        "x-kind": "command", "x-owner": "privacy", "x-callers": ["trustedOwner"], "x-result": {"$ref": "owner.json#/definitions/OwnerChangeReceipt"}
+      },
+      {
+        "description": "Consume a fresh local owner decision and revoke this trust record, including on an active connection.",
+        "properties": {"method": {"const": "devices.unpair"}, "target": {"$ref": "#/definitions/DeviceQueryTarget"}, "params": {"$ref": "#/definitions/UnpairParams"}},
+        "required": ["expectedVersion"], "allOf": [{"$ref": "#/definitions/LocalProofBinding"},
+          {"properties": {"params": {"properties": {"proof": {"properties": {"challenge": {"properties": {"request": {"properties": {"operation": {"const": "devices.unpair"}}}}}}}}}}}],
+        "x-kind": "command", "x-owner": "privacy", "x-callers": ["trustedOwner"], "x-result": {"$ref": "owner.json#/definitions/OwnerChangeReceipt"}
+      },
+      {
+        "description": "Change an individual credential or browser identity grant on its owning company.",
+        "properties": {"method": {"const": "privacy.setGrant"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"}, "params": {"$ref": "owner.json#/definitions/SetResourceGrantParams"}},
+        "required": ["expectedVersion"], "x-kind": "command", "x-owner": "privacy", "x-callers": ["trustedOwner"], "x-result": {"$ref": "owner.json#/definitions/OwnerChangeReceipt"}
+      },
+      {
+        "description": "Send a local or cross-company letter, post to a group, file a blind reply or reveal it.",
+        "properties": {"method": {"const": "conversation.send"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"}, "params": {"$ref": "#/definitions/SendMailParams"}},
+        "x-kind": "command", "x-owner": "conversations", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/SendMailResult"}
+      },
+      {
+        "description": "Read delivery evidence by local lookup or by qualified peer command.",
+        "properties": {"method": {"const": "conversation.deliveryStatus"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/MailDeliveryLookup"}},
+        "x-kind": "query", "x-owner": "conversations", "x-callers": ["owner", "role"], "x-result": {"$ref": "intervention.json#/definitions/DeliveryStatus"}
+      },
+      {
+        "description": "Dispatch an assignment locally or to an offered role on a peer company.",
+        "properties": {"method": {"const": "assignments.dispatch"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/DispatchAssignmentParams"}},
+        "x-kind": "command", "x-owner": "assignments", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/AssignmentView"}
+      },
+      {
+        "description": "File a delivery against the original local or peer assignment.",
+        "properties": {"method": {"const": "assignments.deliver"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/DeliverAssignmentParams"}},
+        "x-kind": "command", "x-owner": "assignments", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/DeliverAssignmentResult"}
+      },
+      {
+        "description": "Read an assignment by local ID or qualified original reference.",
+        "properties": {"method": {"const": "assignments.read"}, "target": {"$ref": "#/definitions/AssignmentReadTarget"}, "params": {"$ref": "#/definitions/ReadAssignmentParams"}},
+        "x-kind": "query", "x-owner": "assignments", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/AssignmentView"}
+      },
+      {
+        "description": "Register a local artifact or a verified version on its receiving holder.",
+        "properties": {"method": {"const": "artifacts.register"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/RegisterAssetParams"}},
+        "x-kind": "command", "x-owner": "artifact-store", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/RegisterAssetResult"}
+      },
+      {
+        "description": "Read a local artifact or an authorized range of a scoped peer version.",
+        "properties": {"method": {"const": "artifacts.read"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"}, "params": {"$ref": "#/definitions/ReadAssetParams"}},
+        "x-kind": "query", "x-owner": "artifact-store", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/ReadAssetResult"}
+      }
+    ]}
+  ],
+  "definitions": {
+    "Id": {"type": "string", "minLength": 1},
+    "Digest": {"$ref": "work.json#/definitions/ArtifactVersionRef/properties/digest"},
+    "Sequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "PositiveSequence": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+    "SendMailParams": {"oneOf": [
+      {"$ref": "collaboration.json#/definitions/PeerSendParams"},
+      {"$ref": "collaboration.json#/definitions/GroupPostParams"},
+      {"$ref": "collaboration.json#/definitions/BlindReplyParams"},
+      {"$ref": "collaboration.json#/definitions/RevealParams"},
+      {"$ref": "base.json#/definitions/SendMessageParams"}
+    ]},
+    "SendMailResult": {"oneOf": [
+      {"$ref": "#/definitions/PeerMailRecord"},
+      {"$ref": "collaboration.json#/definitions/BlindReplyReceipt"},
+      {"$ref": "collaboration.json#/definitions/RevealReceipt"},
+      {"$ref": "base.json#/definitions/SentMessage"}
+    ]},
+    "MailDeliveryLookup": {"oneOf": [
+      {"$ref": "intervention.json#/definitions/PeerDeliveryLookup"},
+      {"$ref": "intervention.json#/definitions/DeliveryLookup"}
+    ]},
+    "DispatchAssignmentParams": {"oneOf": [
+      {"$ref": "work.json#/definitions/PeerDispatchParams"},
+      {"$ref": "work.json#/definitions/DispatchParams"}
+    ]},
+    "DeliverAssignmentParams": {"oneOf": [
+      {"$ref": "work.json#/definitions/PeerDeliverParams"},
+      {"$ref": "collaboration.json#/definitions/VersionedDeliveryParams"},
+      {"$ref": "work.json#/definitions/DeliverParams"}
+    ]},
+    "DeliverAssignmentResult": {"oneOf": [
+      {"$ref": "#/definitions/PeerMailRecord"},
+      {"$ref": "work.json#/definitions/Delivery"}
+    ]},
+    "AssignmentReadTarget": {"oneOf": [
+      {"$ref": "base.json#/definitions/RoleAddress"},
+      {"$ref": "base.json#/definitions/CompanyAddress"}
+    ]},
+    "ReadAssignmentParams": {"oneOf": [
+      {"$ref": "#/definitions/PeerAssignmentLookup"},
+      {"$ref": "work.json#/definitions/AssignmentKey"}
+    ]},
+    "RegisterAssetParams": {"oneOf": [
+      {"$ref": "work.json#/definitions/RegisterReceivedArtifactParams"},
+      {"$ref": "work.json#/definitions/RegisterArtifactParams"}
+    ]},
+    "RegisterAssetResult": {"oneOf": [
+      {"$ref": "work.json#/definitions/ScopedArtifactRef"},
+      {"$ref": "work.json#/definitions/ArtifactVersion"}
+    ]},
+    "ReadAssetParams": {"oneOf": [
+      {"$ref": "work.json#/definitions/ReadPeerArtifactParams"},
+      {"$ref": "work.json#/definitions/ReadArtifactParams"}
+    ]},
+    "ReadAssetResult": {"oneOf": [
+      {"$ref": "work.json#/definitions/PeerArtifactChunk"},
+      {"$ref": "work.json#/definitions/ArtifactChunk"}
+    ]},
+    "DeviceQueryTarget": {"oneOf": [{"$ref": "base.json#/definitions/CompanyAddress"}, {"$ref": "base.json#/definitions/InstanceAddress"}]},
+    "PeerIdentity": {
+      "description": "Fingerprint of the authenticated pairing public key (SHA-256 hex). A company holds its named company. An executor serves the explicitly granted company addresses.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "address": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "mode": {"$ref": "base.json#/definitions/InstanceMode"},
+        "fingerprint": {"$ref": "#/definitions/Digest"},
+        "companyId": {"$ref": "#/definitions/Id"},
+        "allowedCompanies": {"type": "array", "uniqueItems": true, "items": {"$ref": "base.json#/definitions/CompanyAddress"}}
+      },
+      "required": ["address", "mode", "fingerprint"],
+      "if": {"properties": {"mode": {"const": "company"}}},
+      "then": {"required": ["companyId"], "not": {"required": ["allowedCompanies"]}},
+      "else": {"required": ["allowedCompanies"], "not": {"required": ["companyId"]}}
+    },
+    "TrustSubject": {
+      "description": "Bind this peer and its observed connection generation in the signed operation digest. Offline revocation references the retained registration generation.",
+      "type": "object", "additionalProperties": false,
+      "properties": {"peer": {"$ref": "#/definitions/PeerIdentity"}, "connectionGeneration": {"$ref": "#/definitions/Sequence"}},
+      "required": ["peer", "connectionGeneration"]
+    },
+    "PeerHello": {
+      "description": "Check the presented TLS key against the registered peer, selected target and current trust before opening either channel. Reconnect keeps the source generation; the new connection generation invalidates old frames.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "source": {"$ref": "#/definitions/PeerIdentity"}, "target": {"$ref": "#/definitions/PeerIdentity"},
+        "sourceGeneration": {"$ref": "#/definitions/PositiveSequence"}, "connectionGeneration": {"$ref": "#/definitions/PositiveSequence"},
+        "protocolMajors": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/definitions/PositiveSequence"}},
+        "commandVersions": {"description": "Versions of the remote operations this install actually handles. Absence advertises no remote operation.", "type": "object", "additionalProperties": {"$ref": "#/definitions/PositiveSequence"}},
+        "channel": {"type": "string", "enum": ["control", "chunks"]}
+      },
+      "required": ["source", "target", "sourceGeneration", "connectionGeneration", "protocolMajors", "channel"]
+    },
+    "PairParams": {
+      "oneOf": [{"$ref": "#/definitions/CompanyPairParams"}, {"$ref": "#/definitions/DevicePairParams"}]
+    },
+    "CompanyPairParams": {
+      "description": "pairingId refers to the one-time code exchange. The code itself is not part of a durable command or audit record.",
+      "type": "object", "additionalProperties": false,
+      "properties": {"subject": {"$ref": "#/definitions/TrustSubject"}, "pairingId": {"$ref": "#/definitions/Id"}, "proof": {"$ref": "owner.json#/definitions/SignedProof"}},
+      "required": ["subject", "pairingId", "proof"]
+    },
+    "DevicePairParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"subject": {"$ref": "#/definitions/TrustSubject"}, "pairingId": {"$ref": "#/definitions/Id"}, "proof": {"$ref": "owner.json#/definitions/DeviceSignedProof"}},
+      "required": ["subject", "pairingId", "proof"]
+    },
+    "UnpairParams": {
+      "oneOf": [{"$ref": "#/definitions/CompanyUnpairParams"}, {"$ref": "#/definitions/DeviceUnpairParams"}]
+    },
+    "CompanyUnpairParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"subject": {"$ref": "#/definitions/TrustSubject"}, "proof": {"$ref": "owner.json#/definitions/SignedProof"}},
+      "required": ["subject", "proof"]
+    },
+    "DeviceUnpairParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"subject": {"$ref": "#/definitions/TrustSubject"}, "proof": {"$ref": "owner.json#/definitions/DeviceSignedProof"}},
+      "required": ["subject", "proof"]
+    },
+    "LocalProofBinding": {
+      "if": {"properties": {"target": {"required": ["companyId"]}}},
+      "then": {"properties": {"params": {"properties": {"proof": {"$ref": "owner.json#/definitions/SignedProof"}}}}},
+      "else": {"properties": {"params": {"properties": {"proof": {"$ref": "owner.json#/definitions/DeviceSignedProof"}}}}}
+    },
+    "StatusParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"peer": {"$ref": "base.json#/definitions/InstanceAddress"}}
+    },
+    "LoginObservation": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "driverId": {"$ref": "#/definitions/Id"}, "accountRef": {"$ref": "#/definitions/Id"},
+        "state": {"type": "string", "enum": ["loggedIn", "invalid", "unknown"]},
+        "observedAtMs": {"$ref": "#/definitions/Sequence"}, "reason": {"$ref": "#/definitions/Id"}
+      },
+      "required": ["driverId", "state", "observedAtMs"],
+      "if": {"properties": {"state": {"const": "unknown"}}}, "then": {"required": ["reason"]}
+    },
+    "DeviceObservation": {
+      "description": "Omitted capacity and login observations are unavailable. An unknown connectivity observation includes its reason.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "peer": {"$ref": "#/definitions/PeerIdentity"}, "trustVersion": {"$ref": "#/definitions/Sequence"},
+        "state": {"type": "string", "enum": ["online", "offline", "unknown"]}, "reason": {"$ref": "#/definitions/Id"},
+        "observedAtMs": {"$ref": "#/definitions/Sequence"}, "connectionGeneration": {"$ref": "#/definitions/PositiveSequence"},
+        "availableMemoryBytes": {"$ref": "#/definitions/Sequence"}, "activeSessions": {"$ref": "#/definitions/Sequence"},
+        "logins": {"type": "array", "items": {"$ref": "#/definitions/LoginObservation"}}
+      },
+      "required": ["peer", "trustVersion", "state"],
+      "allOf": [
+        {"if": {"properties": {"state": {"const": "unknown"}}}, "then": {"required": ["reason"]}, "else": {"required": ["observedAtMs"]}},
+        {"if": {"properties": {"state": {"const": "online"}}}, "then": {"required": ["connectionGeneration"]}}
+      ]
+    },
+    "DeviceSnapshot": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"devices": {"type": "array", "items": {"$ref": "#/definitions/DeviceObservation"}}, "position": {"$ref": "base.json#/definitions/SnapshotPosition"}},
+      "required": ["devices", "position"]
+    },
+    "DeviceCapabilities": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "address": {"$ref": "base.json#/definitions/InstanceAddress"}, "observedAtMs": {"$ref": "#/definitions/Sequence"},
+        "nativeVmEmbedding": {"type": "boolean"}, "reason": {"$ref": "#/definitions/Id"}
+      },
+      "required": ["address", "observedAtMs", "nativeVmEmbedding"],
+      "if": {"properties": {"nativeVmEmbedding": {"const": false}}}, "then": {"required": ["reason"]}
+    },
+    "VirtualMachineLocation": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"address": {"type": "string", "minLength": 1}}, "required": ["address"]
+    },
+    "PeerAssignmentLookup": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"original": {"$ref": "work.json#/definitions/RemoteAssignmentRef"}}, "required": ["original"]
+    },
+    "PeerMailRecord": {
+      "description": "Stable occurrence, reused across connections. A sequence starts at 1 for each directed source generation and target. Sender and receiver commits belong to separate databases. Absence of the target commit means unconfirmed.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "source": {"$ref": "base.json#/definitions/CompanyAddress"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "sourceGeneration": {"$ref": "#/definitions/PositiveSequence"}, "sourceSequence": {"$ref": "#/definitions/PositiveSequence"},
+        "commandId": {"$ref": "#/definitions/Id"}, "paramsDigest": {"$ref": "#/definitions/Digest"},
+        "sourceCommitSequence": {"$ref": "#/definitions/PositiveSequence"}, "targetCommitSequence": {"$ref": "#/definitions/PositiveSequence"}
+      },
+      "required": ["source", "target", "sourceGeneration", "sourceSequence", "commandId", "paramsDigest", "sourceCommitSequence"]
+    },
+    "PeerMailContent": {
+      "description": "The committed letter contains the original author, membership version and addresses. Each attachment is only a scoped immutable reference with its transfer manifest.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["message", "dispatch", "delivery"]},
+        "message": {"$ref": "base.json#/definitions/Message"}, "original": {"$ref": "work.json#/definitions/RemoteAssignmentRef"},
+        "delivery": {"$ref": "work.json#/definitions/Delivery"},
+        "attachments": {"type": "array", "items": {"$ref": "work.json#/definitions/ChunkManifest"}}
+      },
+      "required": ["kind", "message", "attachments"],
+      "oneOf": [
+        {"properties": {"kind": {"const": "message"}}, "not": {"anyOf": [{"required": ["original"]}, {"required": ["delivery"]}]}},
+        {"properties": {"kind": {"const": "dispatch"}}, "required": ["original"], "not": {"required": ["delivery"]}},
+        {"properties": {"kind": {"const": "delivery"}}, "required": ["original", "delivery"]}
+      ]
+    },
+    "PeerMailEnvelope": {
+      "description": "The receiver checks both authenticated addresses and generations before reading content. paramsDigest is SHA-256 of the UTF-8 canonical JSON of content. A sender cannot acknowledge its own delivery.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "protocolMajor": {"type": "integer", "const": 1}, "connectionGeneration": {"$ref": "#/definitions/PositiveSequence"},
+        "mail": {"$ref": "#/definitions/PeerMailRecord"}, "content": {"$ref": "#/definitions/PeerMailContent"}
+      },
+      "required": ["protocolMajor", "connectionGeneration", "mail", "content"],
+      "allOf": [{"properties": {"mail": {"not": {"required": ["targetCommitSequence"]}}}}]
+    },
+    "PeerSequenceGap": {
+      "description": "Inclusive missing source sequence interval above the contiguous acknowledgement.",
+      "type": "object", "additionalProperties": false,
+      "properties": {"first": {"$ref": "#/definitions/PositiveSequence"}, "last": {"$ref": "#/definitions/PositiveSequence"}},
+      "required": ["first", "last"]
+    },
+    "PeerMailAcknowledgement": {
+      "description": "Returned after the receiver commits. mail keeps the original forward addresses and includes the receiver's own commit. confirmedThrough is contiguous and cannot cross a gap.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "protocolMajor": {"type": "integer", "const": 1}, "connectionGeneration": {"$ref": "#/definitions/PositiveSequence"},
+        "mail": {"$ref": "#/definitions/PeerMailRecord"}, "confirmedThrough": {"$ref": "#/definitions/Sequence"},
+        "gaps": {"type": "array", "items": {"$ref": "#/definitions/PeerSequenceGap"}},
+        "roles": {"type": "array", "items": {"$ref": "base.json#/definitions/RecipientReceipt"}},
+        "attachments": {"type": "array", "items": {"$ref": "intervention.json#/definitions/PeerAttachmentEvidence"}}
+      },
+      "required": ["protocolMajor", "connectionGeneration", "mail", "confirmedThrough", "gaps"],
+      "allOf": [{"properties": {"mail": {"required": ["targetCommitSequence"]}}}]
+    },
+    "ChunkProgress": {
+      "description": "Offsets and digests refer to the bound manifest. Only verified durable chunks count. ready requires a verified, readable version on the receiver.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "uploadId": {"$ref": "#/definitions/Id"}, "asset": {"$ref": "work.json#/definitions/ScopedArtifactRef"},
+        "received": {"type": "array", "items": {"$ref": "work.json#/definitions/ChunkRef"}},
+        "missing": {"type": "array", "items": {"$ref": "work.json#/definitions/ChunkRef"}},
+        "ready": {"type": "boolean"},
+        "readableAs": {"$ref": "work.json#/definitions/ScopedArtifactRef"}
+      },
+      "required": ["uploadId", "asset", "received", "missing", "ready"],
+      "if": {"properties": {"ready": {"const": true}}}, "then": {"required": ["readableAs"], "properties": {"missing": {"maxItems": 0}}},
+      "else": {"not": {"required": ["readableAs"]}}
+    },
+    "ChunkTransferRef": {
+      "description": "Reopen on an authenticated block channel with the same scope, holder, immutable version, upload ID and whole-file length. The asset version contains the whole-file digest.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "uploadId": {"$ref": "#/definitions/Id"}, "asset": {"$ref": "work.json#/definitions/ScopedArtifactRef"},
+        "byteLength": {"$ref": "#/definitions/Sequence"}
+      },
+      "required": ["uploadId", "asset", "byteLength"]
+    },
+    "ChunkWriteHeader": {
+      "description": "One binary payload of exactly chunk.length bytes follows this header on the authenticated block channel.",
+      "type": "object", "additionalProperties": false,
+      "properties": {"transfer": {"$ref": "#/definitions/ChunkTransferRef"}, "chunk": {"$ref": "work.json#/definitions/ChunkRef"}},
+      "required": ["transfer", "chunk"]
+    },
+    "DeviceChanged": {
+      "allOf": [{"$ref": "base.json#/definitions/ActivityEvent"}, {"properties": {"kind": {"enum": ["devices.changed"]}, "data": {"$ref": "#/definitions/DeviceObservation"}}}]
+    },
+    "DeliveryChanged": {
+      "allOf": [{"$ref": "base.json#/definitions/ActivityEvent"}, {"properties": {"kind": {"enum": ["devices.deliveryChanged"]}, "data": {"$ref": "intervention.json#/definitions/PeerDeliveryEvidence"}}}]
+    }
+  }
+}

@@ -10,6 +10,14 @@
     }
   },
   "dependencies": {
-    "@rawdesk/contracts": "workspace:*"
+    "@rawdesk/contracts": "workspace:*",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.2"
+  },
+  "rawdeskDependencies": {
+    "ws": "MIT. The device-transport maintainers use ws for the WebSocket server over mutually authenticated TLS. A replacement implements the same peer channel and binary chunk ports.",
+    "@types/ws": "MIT. Type declarations for the ws adapter, maintained by DefinitelyTyped and pinned with the adapter."
   }
 }

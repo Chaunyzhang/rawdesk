@@ -3,6 +3,106 @@
 type SourceCursor = unknown;
 
 /**
+ * Submit on the sender's company. destination is the holder of the addressed conversation,
+ * including when there are no named recipients. The scoped immutable references travel
+ * independently of the letter.
+ */
+export type PeerSendParams<View extends "legacy" | "wire" = "legacy"> = {
+    attachments?: ScopedArtifactRef[];
+    destination:  CompanyAddress;
+    message:      SendMessageParams<View>;
+}
+
+/**
+ * Open this immutable version on its holding device under the current authorization for
+ * scope.
+ */
+export type ScopedArtifactRef = {
+    scope:   ExecutionScope;
+    version: ArtifactVersionRef;
+}
+
+/**
+ * A workspace is selected separately. Company work omits businessId, business work
+ * identifies both owners.
+ *
+ * Existing business records may omit scope and companyId together. An explicit scope always
+ * identifies its company.
+ */
+export type ExecutionScope = {
+    businessId?: string;
+    companyId:   string;
+    scope:       ScopeKind;
+}
+
+export type ScopeKind = "company" | "business";
+
+/**
+ * One immutable version. digest is SHA-256 of the artifact bytes.
+ */
+export type ArtifactVersionRef = {
+    artifactId: string;
+    digest:     string;
+    holder:     InstanceAddress;
+    version:    number;
+}
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
+}
+
+export type CompanyAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+}
+
+/**
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
+export type SendMessageParams<View extends "legacy" | "wire" = "legacy"> = {
+    body:           string;
+    businessId?:    string;
+    causeId?:       string;
+    causeKind?:     MessageCauseKind;
+    companyId?:     string;
+    conversationId: string;
+    groupId?:       string;
+    mentions?:      RoleAddress[];
+    messageId:      string;
+    /**
+     * Recipient roles. An empty list sends only to the company owner in this conversation.
+     */
+    recipients:  RoleAddress[];
+    relationId?: string;
+    scope?:      ScopeKind;
+    workspace?:  WorkspaceRef;
+} & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
+
+/**
+ * Meaning of causeId: a replied-to message, a related assignment, the original source being
+ * corrected, or an action referenced by approval mail.
+ */
+export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
+
+export type RoleAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+}
+
+export type WorkspaceRef = {
+    ownerDeviceId: string;
+    /**
+     * POSIX path under the registered root. Use . for the root itself.
+     */
+    relativePath: string;
+    rootId:       string;
+}
+
+/**
  * Providing a collector opens a blind discussion. Membership changes preserve the original
  * collector of each earlier reply.
  */
@@ -68,20 +168,7 @@ export type GroupPostParams = {
     relationId?: string;
 }
 
-/**
- * Meaning of causeId: a replied-to message, a related assignment, the original source being
- * corrected, or an action referenced by approval mail.
- */
-export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
-
 export type GroupPostParamsKind = "post";
-
-export type RoleAddress = {
-    companyId:  string;
-    deviceId:   string;
-    instanceId: string;
-    roleId:     string;
-}
 
 /**
  * File the text and restricted source references only in conversations_blind_reply. Resolve
@@ -104,11 +191,6 @@ export type RecordSourceRef = {
     holder:    InstanceAddress;
     recordId?: string;
     sourceId:  string;
-}
-
-export type InstanceAddress = {
-    deviceId:   string;
-    instanceId: string;
 }
 
 /**
@@ -204,16 +286,6 @@ export type VersionedDeliveryParams = {
     messageId:     string;
     reported?:     ReportedWork;
     stateVersion:  number;
-}
-
-/**
- * One immutable version. digest is SHA-256 of the artifact bytes.
- */
-export type ArtifactVersionRef = {
-    artifactId: string;
-    digest:     string;
-    holder:     InstanceAddress;
-    version:    number;
 }
 
 /**
@@ -383,21 +455,6 @@ export type WaitCondition = {
 export type WaitConditionKind = "allOf" | "anyOf" | "quorum" | "deadline";
 
 /**
- * A workspace is selected separately. Company work omits businessId, business work
- * identifies both owners.
- *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
- */
-export type ExecutionScope = {
-    businessId?: string;
-    companyId:   string;
-    scope:       ScopeKind;
-}
-
-export type ScopeKind = "company" | "business";
-
-/**
  * One JSON object on stdout. Neighboring pages may overlap. The event ID is stable within
  * its source.
  */
@@ -464,15 +521,6 @@ export type SourceDefinition = {
     scope:          ExecutionScope;
     sourceId:       string;
     workspace:      WorkspaceRef;
-}
-
-export type WorkspaceRef = {
-    ownerDeviceId: string;
-    /**
-     * POSIX path under the registered root. Use . for the root itself.
-     */
-    relativePath: string;
-    rootId:       string;
 }
 
 export type UpdateLoopParams = {

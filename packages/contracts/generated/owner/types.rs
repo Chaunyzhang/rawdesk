@@ -3,6 +3,84 @@
 use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceSignedProof {
+    pub challenge: DeviceOwnerChallenge,
+
+    pub signature: String,
+}
+
+/// Issued and consumed on this instance without a company database. Sign the complete UTF-8
+/// canonical JSON including kind and device. The registered local control supplies the
+/// verification key.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceOwnerChallenge {
+    pub challenge_id: String,
+
+    pub control_id: String,
+
+    pub device: InstanceAddress,
+
+    pub expires_at_ms: i64,
+
+    pub kind: DeviceOwnerChallengeKind,
+
+    pub request: DeviceChallengeRequest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceOwnerChallengeKind {
+    Device,
+}
+
+/// Digest the complete local instance command, excluding proof, exactly as for a company
+/// challenge. The operation binds the peer identity, trust version and pairing session.
+///
+/// Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
+/// proof omitted from params. Sort object keys recursively by UTF-16 code unit, preserve
+/// array order, use JSON.stringify escaping with no whitespace. Control identity comes from
+/// the connection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceChallengeRequest {
+    pub operation: Operation,
+
+    pub operation_digest: String,
+
+    /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
+    /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
+    /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
+    /// credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
+    /// For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
+    /// array of the same four strings. Pairing and revocation use devices.trust: followed by the
+    /// compact JSON array [peerDeviceId,peerInstanceId].
+    pub target_id: String,
+
+    /// Use the target's limitVersion from budget.read or its grant version from
+    /// privacy.listGrants, zero before the first change. The signed command carries the same
+    /// expectedVersion.
+    pub target_version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Operation {
+    #[serde(rename = "devices.pair")]
+    DevicesPair,
+
+    #[serde(rename = "devices.unpair")]
+    DevicesUnpair,
+}
+
 /// The committed, single consumption of the verified challenge.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,16 +124,24 @@ pub struct GrantSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VersionedGrant {
     pub grant: ScopeGrant,
+
+    /// Observed browser identity runtime availability on the execution device. Omit when
+    /// unreported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_availability: Option<RuntimeAvailability>,
 
     /// Committed privacy.grant row version for this exact business, device, instance and
     /// credential reference. Each committed grant change increments it by one.
     pub version: i64,
 }
 
-/// The reference names one credential on the authenticated execution device for one
-/// business. Secret bytes do not travel in this command.
+/// credentialRef names one resource in the selected kind on this business and execution
+/// instance. An absent kind means credential and retains the original row, target and signed
+/// bytes. A browser identity has its own row and challenge target. Only references travel in
+/// this command.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopeGrant {
@@ -66,14 +152,28 @@ pub struct ScopeGrant {
     pub execution: InstanceAddress,
 
     pub granted: bool,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource_kind: Option<ResourceKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct InstanceAddress {
-    pub device_id: String,
+pub enum ResourceKind {
+    #[serde(rename = "browserIdentity")]
+    BrowserIdentity,
 
-    pub instance_id: String,
+    Credential,
+}
+
+/// Observed browser identity runtime availability on the execution device. Omit when
+/// unreported.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeAvailability {
+    pub available: bool,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,8 +315,11 @@ pub struct ChallengeRequest {
 
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
     /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
-    /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For
-    /// privacy.setGrant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
+    /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
+    /// credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
+    /// For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
+    /// array of the same four strings. Pairing and revocation use devices.trust: followed by the
+    /// compact JSON array [peerDeviceId,peerInstanceId].
     pub target_id: String,
 
     /// Use the target's limitVersion from budget.read or its grant version from
@@ -225,8 +328,19 @@ pub struct ChallengeRequest {
     pub target_version: i64,
 }
 
+/// The installed credential writer only accepts absent or credential resourceKind. Register
+/// the resource-aware operation with its writer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SetGrantParams {
+    pub grant: ScopeGrant,
+
+    pub proof: SignedProof,
+}
+
+/// The resource writer compares the exact kind-specific challenge target and version before
+/// consuming a decision.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetResourceGrantParams {
     pub grant: ScopeGrant,
 
     pub proof: SignedProof,
