@@ -4,12 +4,12 @@ import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, renameSync, symlinkSync, unlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createRequire } from 'node:module';
 import type { FrameHeader } from '@rawdesk/contracts/driver';
 import { promisify } from 'node:util';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { proveWakeups, proveWaitRecovery } from './wakeups.js';
 import { macOSLayout } from '@rawdesk/contracts/base';
 import { engineAt, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
@@ -23,11 +23,20 @@ import { dispatchControls, hostDispatch } from '../../../src/host-dispatch.js';
 import { launchMessages, reportMessages } from '../../../src/host-messages.js';
 import { hostSessions, type Host } from '../../../src/host-session.js';
 
-async function waitForVersionProgress(files: string[], engine: ReturnType<typeof fork>, label: string, check: () => unknown) {
+const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
+
+const versionStallMs = 60_000;
+class VersionStall extends Error {}
+
+async function waitForVersionProgress(db: DatabaseSync, files: string[], engine: ReturnType<typeof fork>, label: string, check: () => unknown) {
   let revision = 0, last: unknown;
+  let fatal: Error | undefined;
+  const readVersion = db.prepare('PRAGMA data_version');
+  let databaseVersion = readVersion.get()!.data_version;
   let change = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<never>();
-  const exited = () => closed.reject(Error('Engine exited before ' + label));
+  const stop = (error: Error) => { fatal ??= error; closed.reject(fatal); };
+  const exited = () => stop(Error('Engine exited before ' + label));
   const progressed = () => {
     revision++;
     change.resolve();
@@ -35,7 +44,14 @@ async function waitForVersionProgress(files: string[], engine: ReturnType<typeof
     idle.refresh();
   };
   // Limit a stalled fixture, even when it never emits the next expected event.
-  const idle = setTimeout(() => closed.reject(Error('No version progress before ' + label, { cause: last })), 60_000);
+  const idle = setTimeout(() => stop(Error('No version progress before ' + label, { cause: last })), versionStallMs);
+  // SQLite can commit into its existing WAL without an observable file stat change.
+  const commits = setInterval(() => {
+    try {
+      const version = readVersion.get()!.data_version;
+      if (version !== databaseVersion) { databaseVersion = version; progressed(); }
+    } catch (error) { stop(Error('Could not read version progress before ' + label, { cause: error })); }
+  }, 50);
   for (const file of files) watchFile(file, { interval: 50 }, progressed);
   engine.once('exit', exited);
   if (engine.exitCode !== null || engine.signalCode !== null) exited();
@@ -43,14 +59,23 @@ async function waitForVersionProgress(files: string[], engine: ReturnType<typeof
     for (;;) {
       const seen = revision;
       try {
-        await Promise.race([Promise.resolve().then(check), closed.promise]);
+        await Promise.race([closed.promise, Promise.resolve().then(() => {
+          if (fatal) throw fatal;
+          return check();
+        })]);
+        if (fatal) throw fatal;
         return;
-      } catch (error) { last = error; }
+      } catch (error) {
+        if (fatal) throw fatal;
+        if (error instanceof VersionStall) throw error;
+        last = error;
+      }
       if (revision === seen) await Promise.race([change.promise, closed.promise]);
     }
   } finally {
     engine.off('exit', exited);
     for (const file of files) unwatchFile(file, progressed);
+    clearInterval(commits);
     clearTimeout(idle);
   }
 }
@@ -82,9 +107,19 @@ vi.mock('node:child_process', async original => {
 export const mailboxTitle = 'drives %s through a public H-39 mailbox and the real engine report writer';
 
 export async function proveMailbox(scenario: string) {
+  const versions = scenario.startsWith('versions');
+  async function wait<T>(label: string, work: Promise<T>): Promise<T> {
+    if (!versions) return work;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([work, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new VersionStall('No version progress while waiting for ' + label)), versionStallMs);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
   const driver = scenario === 'claude-upgrade' ? 'claude' : (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['pricing','versions','versions-refused','versions-credentials','versions-settings','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
     : ['agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke','agy-load','wait-exited','wait-resident'].includes(scenario) ? 'agy' : scenario;
-  const { claudeDriverVersion } = createRequire(resolve('apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
+  const { claudeDriverVersion } = createRequire(join(checkout, 'apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
   const home = mkdtempSync(join(tmpdir(), 'rd-'));
   const root = macOSLayout.instanceRoot(home, 'wire-' + randomUUID().slice(0, 8));
   mkdirSync(root, { recursive: true });
@@ -223,6 +258,16 @@ export async function proveMailbox(scenario: string) {
     socket.on('readable', readable);
   });
   let engine: ReturnType<typeof fork> | undefined, db: DatabaseSync | undefined;
+  async function stopEngine() {
+    if (!engine || engine.exitCode !== null || engine.signalCode !== null) return;
+    const stoppingEngine = engine;
+    const done = once(stoppingEngine, 'exit');
+    const force = setTimeout(() => stoppingEngine.kill('SIGKILL'), 5_000);
+    try {
+      stoppingEngine.kill();
+      await wait('engine exit', done);
+    } finally { clearTimeout(force); }
+  }
   const workspace = { ownerDeviceId: local.deviceId, rootId: 'office', relativePath: '.' };
   const keys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   try {
@@ -230,13 +275,13 @@ export async function proveMailbox(scenario: string) {
     writeFileSync(join(root, 'owner-control.json'), JSON.stringify({ controlId: 'fixture-owner',
       publicKey: Buffer.concat([Buffer.from([4]), Buffer.from(x!, 'base64url'), Buffer.from(y!, 'base64url')]).toString('base64') }));
     mkdirSync(cfg); mkdirSync(bin); mkdirSync(sockets, { recursive: true });
-    writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(resolve('apps/driver-host/target/src/main.js')).href) + ');');
-    installed('vendor', resolve(scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs' : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
+    writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
+    installed('vendor', join(checkout, scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs' : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
     if (scenario === 'versions' || scenario === 'claude-upgrade') {
-      cpSync(resolve('apps/tree-proxy/target/release/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
-      execFileSync('/usr/bin/xcrun', ['clang', '-dynamiclib', 'apps/supervisor/test/stage-2/task-wire/boot-probe.c', '-o', join(bin, 'boot-probe.dylib')]);
-    } else installed('rawdesk-tree-proxy', resolve('apps/supervisor/test/stage-2/task-wire/proxy.cjs'));
-    execFileSync('/usr/bin/xcrun', ['clang', '-std=c17','packages/process-platform/native/macos/process-identity.c','-lproc','-o',join(bin,'process-identity')]);
+      cpSync(join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
+      execFileSync('/usr/bin/xcrun', ['clang', '-dynamiclib', join(import.meta.dirname, 'boot-probe.c'), '-o', join(bin, 'boot-probe.dylib')]);
+    } else installed('rawdesk-tree-proxy', join(checkout, 'apps/supervisor/test/stage-2/task-wire/proxy.cjs'));
+    execFileSync('/usr/bin/xcrun', ['clang', '-std=c17', join(checkout, 'packages/process-platform/native/macos/process-identity.c'),'-lproc','-o',join(bin,'process-identity')]);
     if (['claude-upgrade','versions','versions-refused','versions-credentials','versions-settings','agy-child','agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke'].includes(scenario)) {
       for (const n of [1,2]) {
         const directory = versionRoot(n);
@@ -257,7 +302,7 @@ export async function proveMailbox(scenario: string) {
         }
         if (changedCredentials && n === 1) {
           const host = join(directory, 'bin/driver-host.js');
-          writeFileSync(host, readFileSync(resolve('apps/supervisor/test/stage-2/task-wire/legacy-digest.cjs'), 'utf8') + '\n' + readFileSync(host, 'utf8'));
+          writeFileSync(host, readFileSync(join(checkout, 'apps/supervisor/test/stage-2/task-wire/legacy-digest.cjs'), 'utf8') + '\n' + readFileSync(host, 'utf8'));
         }
         if (scenario === 'versions-refused' && n === 2)
           writeFileSync(program, readFileSync(program, 'utf8').replace("if (method === 'thread/resume') thread",
@@ -275,7 +320,8 @@ export async function proveMailbox(scenario: string) {
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: { driverId: driver, executable: join(bin, 'vendor'),
       configDir: cfg, ...(driver === 'agy' && { sharedRoot: cfg }),
       ...(scenario.startsWith('agy-carry') && { contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 100, estimateMarginTokens: 100 } }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' || changeAfterCommit ? 1 : 0, estimateSource: 'local-test', windows: [], ...((scenario === 'wakeups' || changedCredentials || carryRevoke) && { credentials: { business: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) } } }));
-    server.listen(join(sockets, 'dispatch-' + launch + '.sock')); await once(server, 'listening');
+    server.listen(join(sockets, 'dispatch-' + launch + '.sock'));
+    await wait('dispatch socket', once(server, 'listening'));
     const clockModule = join(root, 'test-clock.cjs');
     if (scenario === 'wakeups') {
       writeFileSync(join(root, 'clock-offset'), '0');
@@ -288,7 +334,7 @@ export async function proveMailbox(scenario: string) {
       for (const kind of ['codex','agy','claude']) {
         const dir = join(root, kind);
         mkdirSync(dir);
-        installed(kind, resolve(kind === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
+        installed(kind, join(checkout, kind === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
         accounts[kind] = { ...profile, driverId: kind, executable: join(bin, kind), configDir: dir,
           contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 100, estimateMarginTokens: 100 },
           ...(kind === 'agy' && { sharedRoot: dir }), ...(kind === 'claude' && { driverVersion: claudeDriverVersion }) };
@@ -306,7 +352,7 @@ export async function proveMailbox(scenario: string) {
         const hash = createHash('sha256').update(JSON.stringify([company.companyId,'business',local.deviceId,local.instanceId,ref])).digest('hex');
         sourceEnvironment['RAWDESK_CREDENTIAL_' + hash] = 'fixture-' + ref;
       }
-      engine = fork(resolve('apps/engine/target/src/main.js'), ['--instance=' + local.instanceId], { cwd: root, execArgv: scenario === 'wakeups' ? ['--require', clockModule] : [],
+      engine = fork(join(checkout, 'apps/engine/target/src/main.js'), ['--instance=' + local.instanceId], { cwd: root, execArgv: scenario === 'wakeups' ? ['--require', clockModule] : [],
         env: { PATH: process.env.PATH, HOME: root, RAWDESK_EXECUTION_LINK: key, ...sourceEnvironment }, stdio: ['ignore','ignore','inherit','ipc'] });
       const startingEngine = engine;
       const abort = new AbortController();
@@ -316,14 +362,26 @@ export async function proveMailbox(scenario: string) {
           throw Error('Engine exited before registration: ' + (signal ?? code));
         }),
       ]);
-      engine.send({ instance: local, endpoint, launch, presets: resolve('presets'), previous: [], initial, buildId: basename(root),
-        build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
-      try { await ready; } finally { abort.abort(); }
+      try {
+        engine.send({ instance: local, endpoint, launch, presets: join(checkout, 'presets'), previous: [], initial, buildId: basename(root),
+          build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
+        await wait('engine registration', ready);
+      } finally { abort.abort(); }
     };
     await startEngine();
-    const client = engineAt(endpoint, launch);
+    const engineClient = engineAt(endpoint, launch);
+    const client: typeof engineClient = {
+      ...engineClient,
+      command: request => wait(request.method + ' command', engineClient.command(request)),
+      query: request => wait(request.method + ' query', engineClient.query(request)),
+    };
+    const commandFailure = (method: string) => (failure: unknown): never => {
+      if (failure instanceof Error) throw failure;
+      throw Error(method + ' ' + JSON.stringify(failure));
+    };
     const cmd = (method: string, target: any, params: object, version?: number) => client.command({ protocolMajor: 1,
-      commandId: randomUUID(), method, target, params, ...(version !== undefined && { expectedVersion: version }) } as any).catch(failure => { throw Error(method + ' ' + JSON.stringify(failure)); }) as Promise<any>;
+      commandId: randomUUID(), method, target, params, ...(version !== undefined && { expectedVersion: version }) } as any)
+      .catch(commandFailure(method)) as Promise<any>;
     const { result: { company } } = await cmd('organization.create', local, { presetId: 'default', workspace });
     db = new DatabaseSync(macOSLayout.companyDatabase(root, company.companyId), { readOnly: true });
     const { result: { accountRef } } = await cmd('occupancy.registerAccount', company, { execution: local, driverId: driver,
@@ -339,7 +397,7 @@ export async function proveMailbox(scenario: string) {
       const command = { protocolMajor: 1, method, commandId: randomUUID(), target: company, params, expectedVersion };
       const { result: challenge } = await cmd('owner.challenge', company, challengeRequest(command, targetId));
       const proof = { challenge, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge)), keys.privateKey).toString('base64') };
-      const receipt = await client.command({ ...command, params: { ...params, proof } } as any).catch(failure => { throw Error(method + ' ' + JSON.stringify(failure)); });
+      const receipt = await client.command({ ...command, params: { ...params, proof } } as any).catch(commandFailure(method));
       expect(receipt).toMatchObject({ status: 'applied' });
     };
     if (scenario === 'placement' || scenario === 'accounts' || scenario.endsWith('-account')) {
@@ -364,7 +422,7 @@ export async function proveMailbox(scenario: string) {
         if (frame.kind === 'discover') yield registration;
       });
       async function cli(group: string, action: string, params: object) {
-        const { stdout } = await promisify(execFile)(process.execPath, [resolve('apps/cli/target/src/main.js'), group, action,
+        const { stdout } = await promisify(execFile)(process.execPath, [join(checkout, 'apps/cli/target/src/main.js'), group, action,
           '--instance', local.instanceId, '--target', JSON.stringify(company), '--params', JSON.stringify(params)],
           { env: { PATH: process.env.PATH, HOME: home, RAWDESK_INSTANCE_ROOT: root } });
         return JSON.parse(stdout);
@@ -467,10 +525,10 @@ export async function proveMailbox(scenario: string) {
       await vi.waitFor(() => expect(terminalState(next.open.permit.binding.round.attemptId)).toBe('completed'), { timeout: 5000 });
       return;
     }
-    if (scenario.startsWith('versions')) {
-      const files = [macOSLayout.companyDatabase(root, company.companyId) + '-wal', join(cfg, 'in-turn'),
+    if (versions) {
+      const files = [join(cfg, 'in-turn'),
         ...['old-effect', 'vendor-inputs', 'resume-ownership'].map(name => join(root, name))];
-      const advance = (label: string, check: () => unknown) => waitForVersionProgress(files, engine!, label, check);
+      const advance = (label: string, check: () => unknown) => waitForVersionProgress(db!, files, engine!, label, check);
       const role = { ...company, roleId: 'pm' };
       const mail = (body: string) => cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role],
         messageId: body, conversationId: 'versions', body });
@@ -482,7 +540,7 @@ export async function proveMailbox(scenario: string) {
       const budget = (limit: number, version: number) => authorise('budget.setLimit', 'budget.limit:business:business',
         { limit: { scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, limit } }, version);
       if (changedCredentials) {
-        const done = once(engine!, 'exit'); engine!.kill(); await done;
+        await stopEngine();
         rmSync(join(sockets, macOSLayout.engineSocket(launch)), { force: true });
         await startEngine([company]);
         await privateCall('run', {});
@@ -494,6 +552,13 @@ export async function proveMailbox(scenario: string) {
         { rules: [{ ruleId: 'publish', operation: 'item/commandExecution/requestApproval', parameters: { command: 'publish' } }] }, 0);
       await mail('same-binding');
       await advance('opening the original turn', () => expect(existsSync(join(cfg, 'in-turn'))).toBe(true));
+      // The vendor writes in-turn before sending its permission request.
+      // Start the version boundary after the original pending card commits.
+      const pending = db.prepare(`SELECT a.value_json AS action FROM current_rows a JOIN current_rows p
+        ON p.domain='approvals.approval' AND p.value_json->>'$.actionId'=a.id
+        WHERE a.domain='approvals.action' AND p.value_json->>'$.state'='pending'`);
+      await advance('committing the original approval', () => expect(pending.get()).toBeDefined());
+      const action = JSON.parse(String(pending.get()!.action));
       servingVersion = versionRoot(2);
       symlinkSync(join(servingVersion, 'bin/vendor'), join(bin, 'candidate'));
       renameSync(join(bin, 'candidate'), join(bin, 'vendor'));
@@ -501,7 +566,6 @@ export async function proveMailbox(scenario: string) {
       await advance('the handoff reporting the pending approval', async () => expect((await status()).handoff?.state).toBe('blocked'));
       if (changeAfterCommit) await budget(0, 0);
       await mail('new-build');
-      const action = JSON.parse(String(db.prepare("SELECT value_json FROM current_rows WHERE domain='approvals.action'").get()!.value_json));
       const approvalId = 'approval/' + action.binding.actionId;
       const card: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'approvals.read', target: company, params: { approvalId } } as any);
       expect(card.approval.state).toBe('pending');
@@ -906,11 +970,7 @@ export async function proveMailbox(scenario: string) {
     for (const host of hosts.values()) { host.closing = true; host.child.kill?.('SIGTERM'); }
     for (const socket of connections) socket.destroy();
     try {
-      if (engine && engine.exitCode === null && engine.signalCode === null) {
-        const done = once(engine, 'exit');
-        engine.kill();
-        await done;
-      }
+      await stopEngine();
     } finally {
       try { await reapFixtureProcesses(root); }
       finally {

@@ -63,7 +63,7 @@ test('ordinary CLI receives a durable original-ID OS reply with the SDK stopped,
       finally { closeSync(fd); }
       guardian = child.pid;
     } else {
-      const xml = renderLaunchAgent(readFileSync('apps/supervisor/resources/macos/LaunchAgent.plist', 'utf8'), id, home);
+      const xml = renderLaunchAgent(readFileSync(new URL('../../resources/macos/LaunchAgent.plist', import.meta.url), 'utf8'), id, home);
       const plist = join(home, agent.label + '.plist');
       writeFileSync(plist, xml);
       for (const [key, value] of Object.entries({ EnvironmentVariables: env, StandardOutPath: log, StandardErrorPath: log })) {

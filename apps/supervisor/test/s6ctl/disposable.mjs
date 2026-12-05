@@ -3,12 +3,12 @@ import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { copyFileSync, cpSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { macOSLayout } from '@rawdesk/contracts/base';
 import { canonicalOwnerJSON } from '../../../../packages/command-runtime/target/src/owner-authorize.js';
 
 const task = process.env.S6CTL;
-const source = process.cwd();
+const source = fileURLToPath(new URL('../../../../', import.meta.url));
 const synthetic = process.env.S6CTL_SYNTHETIC_BOOT === '1';
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 

@@ -2,10 +2,13 @@ import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import type { ReadRoundsParams } from '@rawdesk/contracts/original';
+import type { RoundActivity, ToolResult } from '@rawdesk/contracts/driver';
 import type { ActivityDetail, ToolProgressReading } from '@rawdesk/contracts/round';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
 import { readRoundActivity } from '../../src/execution/round-activity.js';
+import { ingestReport } from '../../src/execution/ingest.js';
 import { roleWorkspace } from '../../src/execution/wake.js';
+import { ceo, fixture, global, host, office, owner as fixtureOwner } from '../stage-2/task-4/fixture.js';
 
 const holder = { deviceId: 'mac', instanceId: 'instance' };
 const company = { ...holder, companyId: 'company' };
@@ -29,27 +32,40 @@ it('returns the original recorded tool input and result for each provider', () =
     { provider: 'agy', input: JSON.stringify(agy.tool.params), output: JSON.stringify(agy.completedTool.params),
       call: { kind: 'vendorEvent' }, result: { kind: 'vendorEvent' } },
   ] as const;
-  const db = openCompanyDatabase({ path: ':memory:', company });
-  try {
-    const put = db.prepare('INSERT INTO current_rows VALUES(?,?,1,?,?)');
-    for (const { provider, input, output, call, result } of recordings) {
-      const actor = { ...role, roleId: provider };
-      const round = { role: actor, attemptId: provider, sessionId: provider, roundId: provider, occupancyGeneration: 1 };
-      put.run('occupancy.attempt', provider, JSON.stringify({ binding: { round }, state: 'inRound' }), 1);
-      for (const [kind, body, activity] of [
-        ['action', input, call],
-        ['result', output, result],
-      ] as const) {
-        const sourceId = provider + '/' + kind;
-        put.run('execution.finalEvidence', sourceId, JSON.stringify({ kind, round, holder, sourceId, activity, body }), 2);
-        const view = readRoundActivity(db, { target: actor, params: { sourceId }, protocolMajor: 1,
-          method: 'conversation.readRounds', commandId: 'read' }, owner);
-        const [item] = view.rounds[0]!.items;
-        expect(item).toMatchObject({ sourceId, body, activity });
-        if (provider === 'codex' && kind === 'result') expect(JSON.parse(item!.body).aggregatedOutput).toBeNull();
+  for (const { provider, input, output, call, result } of recordings) {
+    const f = fixture();
+    try {
+      expect(f.post(global, provider)).toMatchObject({ status: 'received' });
+      const { frame, round } = f.open(ceo, global, office);
+      f.accept(frame);
+      const { header, tree } = frame;
+      const link = { local: host, peer: host, ...header };
+      const target = { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 };
+      const incoming = { target };
+      const toolCall: RoundActivity = { ...incoming, kind: 'driver.activity', sourceRef: provider + '/input',
+        header: { ...header, requestId: 'input' }, activity: call, body: input };
+      const outputFrame = { ...incoming, sourceRef: provider + '/output', header: { ...header, requestId: 'output' },
+        activity: result, body: output };
+      const toolResult: ToolResult | RoundActivity = 'toolCallId' in result
+        ? { ...outputFrame, kind: 'driver.toolResult', toolCallId: result.toolCallId }
+        : { ...outputFrame, kind: 'driver.activity' };
+      const read = (params: ReadRoundsParams) => readRoundActivity(f.db, { target: ceo, params, protocolMajor: 1,
+        method: 'conversation.readRounds', commandId: 'read' }, fixtureOwner).rounds[0]!.items;
+      for (const report of [toolCall, toolResult]) {
+        const ack = f.write(tx => ingestReport(f.db, tx, f.budget, link, tree, report, 1));
+        expect(ack.kind).toBe('driver.reportAck');
       }
-    }
-  } finally { db.close(); }
+      const items = read({});
+      for (const report of [toolCall, toolResult]) {
+        const kind = report.kind === 'driver.toolResult' ? 'result' : 'action';
+        const sourceId = JSON.stringify([round.attemptId, kind, report.sourceRef, 'toolCallId' in report ? report.toolCallId : null]);
+        const item = items.find(row => row.sourceId === sourceId);
+        expect(item).toMatchObject({ body: report.body, activity: report.activity });
+        expect(read({ sourceId })).toEqual([item]);
+        if (provider === 'codex' && report === toolResult) expect(JSON.parse(item!.body).aggregatedOutput).toBeNull();
+      }
+    } finally { f.db.close(); }
+  }
 });
 
 it('pages stable history while deltas hydrate only the changed rounds, including older attempts', () => {

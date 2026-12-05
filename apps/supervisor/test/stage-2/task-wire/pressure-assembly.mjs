@@ -8,7 +8,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { createRequire } from 'node:module';
 import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -26,8 +26,10 @@ import { hostTrees } from '../../../target/src/host-trees.js';
 import { launchMessages, reportMessages } from '../../../target/src/host-messages.js';
 import { deviceInventoryRoot, inventoryKey } from '../../../target/src/inventory.js';
 import { reapFixtureProcesses, recordFixtureProcess } from '../../../target/test/stage-2/task-wire/fixture-processes.js';
-const { claudeDriverVersion } = createRequire(resolve('apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
-const requireEngine = createRequire(resolve('apps/engine/package.json'));
+const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
+
+const { claudeDriverVersion } = createRequire(join(checkout, 'apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
+const requireEngine = createRequire(join(checkout, 'apps/engine/package.json'));
 const { canonicalOwnerJSON, challengeRequest } = requireEngine('@rawdesk/command-runtime/owner-authorize');
 const { buildPublicKeyFile } = requireEngine('@rawdesk/command-runtime/update-ports');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -191,14 +193,14 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
   }
   try {
     for (const d of [root, sockets, bin, cfg, join(root, 'work')]) dir(d);
-    cpSync(resolve('apps/tree-proxy/target/release/rawdesk-tree-proxy'), proxyExecutable);
-    execFileSync('/usr/bin/xcrun', ['clang','-std=c17',resolve('packages/process-platform/native/macos/process-identity.c'),'-lproc','-o',join(bin,'process-identity')]);
+    cpSync(join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy'), proxyExecutable);
+    execFileSync('/usr/bin/xcrun', ['clang','-std=c17',join(checkout, 'packages/process-platform/native/macos/process-identity.c'),'-lproc','-o',join(bin,'process-identity')]);
     const preload = join(root, 'pressure-preload.cjs');
     cpSync(join(fixture, 'pressure-preload.cjs'), preload);
     if (recycleProbe) writeFileSync(join(root, 'recycle-probe'), '');
     writeFileSync(join(root, 'control-timing.cjs'), 'module.exports = require(' + JSON.stringify(fileURLToPath(import.meta.resolve('@rawdesk/diagnostics/control-timing'))) + ')');
-    writeFileSync(join(bin, 'driver-host.js'), 'require(' + JSON.stringify(preload) + ');import(' + JSON.stringify(pathToFileURL(resolve('apps/driver-host/target/src/main.js')).href) + ');');
-    const vendor = readFileSync(resolve('apps/supervisor/target/test/stage-2/task-35/pressure-vendor.js'), 'utf8').replace(/^#![^\n]*\n/, '');
+    writeFileSync(join(bin, 'driver-host.js'), 'require(' + JSON.stringify(preload) + ');import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
+    const vendor = readFileSync(join(checkout, 'apps/supervisor/target/test/stage-2/task-35/pressure-vendor.js'), 'utf8').replace(/^#![^\n]*\n/, '');
     writeFileSync(join(bin, 'vendor'), '#!' + process.execPath + '\n' + vendor, { mode: 0o700 });
     if (recycleProbe) {
       dir(directory);
@@ -213,7 +215,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     put(join(root, 'execution.json'), { treeUnconfirmedBytes, accounts: { official: { executable: join(bin, 'vendor'), configDir: cfg, driverId: 'claude',
       driverVersion: claudeDriverVersion, model: 'pressure-fixture', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [] } } });
     const presets = join(root, 'presets');
-    cpSync(resolve('presets'), presets, { recursive: true });
+    cpSync(join(checkout, 'presets'), presets, { recursive: true });
     const presetFile = join(presets, 'default/company.json'), preset = json(presetFile);
     const template = json(join(presets, 'default/roles/pm.json'));
     const names = Array.from({ length: size }, (_, i) => 'pressure-' + i);
@@ -257,7 +259,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     server.listen(path); await once(server, 'listening');
     discovery = await listenLocal(endpoint, 'supervisor', async function* ({ kind }) { if (kind === 'discover') yield registration; });
     async function boot(initial) {
-      engine = fork(resolve('apps/engine/target/src/main.js'), ['--instance=' + local.instanceId], { cwd: root,
+      engine = fork(join(checkout, 'apps/engine/target/src/main.js'), ['--instance=' + local.instanceId], { cwd: root,
         execArgv: ['--require', preload], env: { PATH: process.env.PATH, HOME: root, RAWDESK_EXECUTION_LINK: key }, stdio: ['ignore','ignore','inherit','ipc'] });
       children.set(launch, engine);
       const ready = Promise.race([once(engine, 'message'),

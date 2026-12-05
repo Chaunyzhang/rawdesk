@@ -56,9 +56,13 @@ function changedProjects(base) {
     }
   }
 
-  // This also covers workspace packages without a TS build or Vitest files.
-  const processInputs = ['apps/engine', 'apps/driver-host', proxy];
-  const processConsumers = ['apps/supervisor', 'apps/cli'];
+  // Some tests start a process or load another package without a workspace dependency.
+  const processConsumers = new Map([
+    ['apps/engine', ['apps/supervisor', 'apps/cli']],
+    ['apps/driver-host', ['apps/supervisor', 'apps/cli', 'apps/engine']],
+    [proxy, ['apps/supervisor', 'apps/cli']],
+    ['apps/cli', ['apps/engine']],
+  ]);
   for (const dir of reasons.keys()) {
     const source = workspace.find(p => p.dir === dir);
     if (source) {
@@ -67,9 +71,8 @@ function changedProjects(base) {
       }
     }
     if (dir === 'packages/contracts') add(proxy, 'depends on ' + dir);
-    if (processInputs.includes(dir)) {
-      for (const consumer of processConsumers) add(consumer, 'starts ' + dir);
-    }
+    for (const consumer of processConsumers.get(dir) ?? []) add(consumer, 'starts ' + dir);
+    if (dir === 'packages/sqlite-store') add('packages/command-runtime', 'tests load ' + dir);
   }
   console.log('Selected projects for ' + base + ':');
   for (const [dir, why] of [...reasons].sort(([a], [b]) => a.localeCompare(b))) {
@@ -86,15 +89,13 @@ const include = stage ? projects.map(dir => relative(root, dir).split(sep).join(
   : common ? commonTests : [...normal, ...(selected ? commonTests : [])];
 const exclude = [...configDefaults.exclude, ...(stage ? [] : [stageTests]), ...(selected ? [sliceTests] : [])];
 
-if (!built && !common) {
+if (!built) {
   buildTypeScript(projects);
   if (full || selected?.has('apps/supervisor') || selected?.has('packages/system-integrations') || selected?.has(proxy)) {
     buildTestFixtures();
   }
 }
-if (!stage) {
-  for (const [program, args] of full ? commonChecks.slice(1) : commonChecks) run(program, args);
-}
+if (!stage) for (const [program, args] of commonChecks) run(program, args);
 const vitest = await startVitest('test', [], { root, include, exclude, run: true, watch: false });
 await vitest.close();
 if (!process.exitCode && (full || selected?.has(proxy) || selected?.has('packages/contracts'))) cargo('test');

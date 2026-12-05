@@ -2,7 +2,8 @@ import { execFile, spawn } from 'node:child_process';
 import { mkdtemp, open, readFile, readdir, rm } from 'node:fs/promises';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { macOSLayout } from '@rawdesk/contracts/base';
 import { socketDirectory } from '@rawdesk/device-transport/local';
@@ -29,7 +30,7 @@ it('fills one hot tree to 1 GiB and archives its complete finite tail after resu
 
 async function runProof(proof: string, crash: string, timeout?: number) {
   const directory = await mkdtemp(join(tmpdir(), 'rd-recycle-'));
-  const fixtures = resolve('apps/supervisor/test/stage-2/task-wire');
+  const fixtures = fileURLToPath(new URL('.', import.meta.url));
   try {
     const shim = join(directory, 'boot-probe.dylib');
     await exec('/usr/bin/xcrun', ['clang', '-dynamiclib', join(fixtures, 'boot-probe.c'), '-o', shim]);

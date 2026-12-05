@@ -30,6 +30,18 @@ export function cargo(task) {
   }
 }
 
+function publishFixtureExecutable(source, destination) {
+  if (existsSync(destination) && readFileSync(source).equals(readFileSync(destination))) return;
+  // A replacement Mach-O needs its own inode for the new code signature.
+  const temporary = destination + '.tmp.' + process.pid;
+  try {
+    copyFileSync(source, temporary);
+    renameSync(temporary, destination);
+  } finally {
+    rmSync(temporary, { force: true });
+  }
+}
+
 export function buildTestFixtures() {
   // Cargo chooses the test executable's name. Keep a stable path for Vitest
   // so running the proof never invokes the compiler.
@@ -43,7 +55,7 @@ export function buildTestFixtures() {
     .find(message => message.profile?.test && message.target.name === 'rawdesk_tree_proxy')?.executable;
   if (!harness) throw Error('Cargo did not emit the tree-proxy proof executable');
   mkdirSync(target, { recursive: true });
-  copyFileSync(harness, join(target, 'pressure-proof'));
+  publishFixtureExecutable(harness, join(target, 'pressure-proof'));
 
   if (process.platform !== 'darwin') return;
   const pkg = join(root, 'packages/system-integrations');
@@ -64,7 +76,7 @@ export function buildTestFixtures() {
   const options = { cwd: fixture, env: { ...process.env, CLANG_MODULE_CACHE_PATH: join(fixture, 'modules') } };
   execFileSync('/usr/bin/swift', args, { ...options, stdio: 'inherit' });
   const bin = execFileSync('/usr/bin/swift', [...args, '--show-bin-path'], { ...options, encoding: 'utf8' }).trim();
-  copyFileSync(join(bin, 'RawDeskKeyAgent'), join(fixture, 'confirmation-proof'));
+  publishFixtureExecutable(join(bin, 'RawDeskKeyAgent'), join(fixture, 'confirmation-proof'));
 }
 
 async function packageDesktop() {
