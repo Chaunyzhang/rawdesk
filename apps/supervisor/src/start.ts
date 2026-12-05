@@ -15,6 +15,8 @@ import { versionDirectory } from './runtime/launcher.js';
 import { localLog } from '@rawdesk/diagnostics/local-log';
 
 import { instanceConfiguration, startPairing, type PairOptions } from './pairing.js';
+import { combinePreviewOperations, portPreviewHost } from '@rawdesk/device-transport/port-preview';
+import { listenerReader } from '@rawdesk/system-integrations/ports/listeners';
 
 export class CandidatePreflightError extends Error {}
 
@@ -83,7 +85,10 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   const changes = new Set<(status: UpdateStatus) => void>();
   const validate = getValidator();
   const config = instanceConfiguration(endpoint, instance);
-  const pairing = await startPairing(endpoint, config, pairingOptions);
+  const preview = portPreviewHost(instance, listenerReader());
+  const pairing = await startPairing(endpoint, config, {
+    ...pairingOptions, remote: combinePreviewOperations(pairingOptions?.remote, preview.remote),
+  }, preview);
   const listener = await listenLocal(endpoint, 'supervisor', async function* ({ kind, companyId, mailWriter, request }, source, signal) {
     if (kind === 'discover') {
       if (config.mode === 'executor') throw localFailure('HOST_OFFLINE');
@@ -141,7 +146,7 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
         yield status;
       }
     } finally { changes.delete(deliver); }
-  }).catch(async error => { await pairing.close(); throw error; });
+  }, pairing.preview).catch(async error => { await pairing.close(); throw error; });
 
   const env: NodeJS.ProcessEnv = { ...process.env, RAWDESK_EXECUTION_LINK: key };
   delete env.RAWDESK_SUPERVISOR_LOCK_FD;
