@@ -1,14 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
-import { canonicalJson, macOSLayout, type CompanyAddress, type InstanceAddress, type Receipt, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { canonicalJson, type CompanyAddress, type InstanceAddress, type Receipt, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import { getValidator as approvalSchema } from '@rawdesk/contracts/approval/validate';
 import { trustChallengeRequest } from '@rawdesk/contracts/devices';
 import { getValidator as deviceSchema } from '@rawdesk/contracts/devices/validate';
 import type { BudgetLimit, DeviceOwnerChallenge, OwnerChallenge, ScopeGrant } from '@rawdesk/contracts/owner';
 import { getValidator as ownerSchema } from '@rawdesk/contracts/owner/validate';
-import { connectLocal, connectSupervisor, localFailure } from '@rawdesk/device-transport/local';
+import { localInstanceRoot, connectLocal, connectSupervisor, localFailure } from '@rawdesk/device-transport/local';
 import { ensureOwnerRegistration, signOwnerChallenge } from './owner-service.js';
 
 type Change = { method: string; targetId: string; expectedVersion: number; params: Record<string, unknown>; binding?: string };
@@ -71,7 +71,7 @@ export async function runOwnerCli(args: string[], checkInstance: (id: string) =>
   const trust = command === 'pair' || command === 'unpair';
   if (!instanceId || (!values.company && !trust) || values.company === '' || group !== 'owner' || positionals.length !== 2) throw invalid();
   checkInstance(instanceId);
-  const endpoint = { instanceId, instanceRoot: process.env.RAWDESK_INSTANCE_ROOT ?? macOSLayout.instanceRoot(homedir(), instanceId) };
+  const endpoint = { instanceId, instanceRoot: process.env.RAWDESK_INSTANCE_ROOT ?? localInstanceRoot(homedir(), instanceId) };
   const client = values.company === undefined ? await services.connectSupervisor(endpoint) : await services.connectLocal(endpoint);
   const company = values.company === undefined ? undefined : { ...client.instance, companyId: values.company };
   const target = company ?? client.instance;

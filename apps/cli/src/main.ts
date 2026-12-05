@@ -5,14 +5,13 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
 import { createConnection, createServer, type Socket } from 'node:net';
-import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { constants, homedir } from 'node:os';
 import { parseArgs } from 'node:util';
-import { macOSLayout, type RequestEnvelope, type TargetAddress } from '@rawdesk/contracts/base';
+import type { RequestEnvelope, TargetAddress } from '@rawdesk/contracts/base';
 import { operations as roundOps } from '@rawdesk/contracts/round/operations';
 import { operations as ownerOps } from '@rawdesk/contracts/owner/operations';
-import { connectLocal, connectSupervisor, localFailure } from '@rawdesk/device-transport/local';
+import { connectLocal, connectSupervisor, localInstanceRoot, localFailure, localSocket, managedIoEndpoint } from '@rawdesk/device-transport/local';
 import { catalog, runToolCli, sessionTarget } from './tool.js';
 import { presentOwner } from './owner-output.js';
 import { runMailCli } from './mail.js';
@@ -24,7 +23,7 @@ async function managedTool(path: string, tool: string, args: string[]) {
   const streams: Socket[] = [];
   const output: Promise<void>[] = [];
   let server: ReturnType<typeof createServer> | undefined;
-  const socket = createConnection(path);
+  const socket = createConnection(localSocket(path));
   try {
     await once(socket, 'connect');
     const lines = createInterface({ input: socket });
@@ -53,7 +52,7 @@ async function managedTool(path: string, tool: string, args: string[]) {
             peer.pipe(index === 1 ? process.stdout : process.stderr, { end: false });
           }
         });
-        server.listen(join(dirname(dirname(path)), io + '.io'));
+        server.listen(managedIoEndpoint(path, io));
         await once(server, 'listening');
         socket.write(JSON.stringify({ io }) + '\n');
         continue;
@@ -78,7 +77,7 @@ async function managedTool(path: string, tool: string, args: string[]) {
     socket.destroy();
   }
 }
-function openInstance(instanceId: string, instanceRoot = macOSLayout.instanceRoot(homedir(), instanceId)) {
+function openInstance(instanceId: string, instanceRoot = localInstanceRoot(homedir(), instanceId)) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(instanceId)) throw localFailure('INSTANCE_MISMATCH');
   return connectLocal({ instanceId, instanceRoot });
 }
@@ -93,7 +92,7 @@ function checkInstance(requestedId: string) {
     throw localFailure('INSTANCE_MISMATCH');
   }
   const root = process.env.RAWDESK_INSTANCE_ROOT;
-  const registered = macOSLayout.instanceRoot(homedir(), requestedId);
+  const registered = localInstanceRoot(homedir(), requestedId);
   // Scoped sessions can have a different HOME. Their authenticated root is supplied by the engine.
   if (!scoped && root !== undefined && (!existsSync(root) || !existsSync(registered) ||
       realpathSync.native(root) !== realpathSync.native(registered))) throw localFailure('INSTANCE_MISMATCH');
@@ -147,7 +146,7 @@ if (wrapper) {
   else {
     const id = values.instance;
     if (!id || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) throw localFailure('INSTANCE_MISMATCH');
-    const client = await connectLocal({ instanceId: id, instanceRoot: macOSLayout.instanceRoot(homedir(), id) });
+    const client = await connectLocal({ instanceId: id, instanceRoot: localInstanceRoot(homedir(), id) });
     const base = { protocolMajor: 1, commandId: randomUUID() };
     let companyId = values.company;
     if (!companyId) {

@@ -1,12 +1,16 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { link, mkdir, open, readdir, readFile, realpath, stat, unlink } from 'node:fs/promises';
+import { lstatSync, readdirSync } from 'node:fs';
+import { readFile, realpath } from 'node:fs/promises';
 import { basename, isAbsolute, join, posix, resolve } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import type { InstanceAddress, RegisteredWorkspaceRoot, WorkspaceRef } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
 import type { ResolvedWorkspace, Worktree } from '@rawdesk/contracts/work';
 import type { WorkRequest, WorktreeHolderPort } from '@rawdesk/command-runtime/work-ports';
+import { createPathGuard, denied, sameFile, type OpenObject } from '../files/guard.js';
+import { directoryEntry } from '../files/directory-entry.js';
+import { gitDirectories } from '../files/git-guard.js';
 import type { GitTools } from './resolve.js';
 
 type ResolveWorkspace = (instanceRoot: string, local: InstanceAddress, ref: WorkspaceRef) =>
@@ -29,45 +33,51 @@ function wrongHolder(location: string): never {
   throw Object.assign(new Error(location), { code: 'INSTANCE_MISMATCH', location, retry: 'none' });
 }
 
-async function publishRegistration(directory: string, name: string, contents: string) {
-  const temporary = join(directory, randomUUID() + '.tmp');
-  const file = await open(temporary, 'wx', 0o600);
-  try {
-    try {
-      await file.writeFile(contents);
-      await file.sync();
-    } finally { await file.close(); }
-    await link(temporary, join(directory, name));
-    const parent = await open(directory, 'r');
-    try { await parent.sync(); } finally { await parent.close(); }
-  } finally { await unlink(temporary); }
+function publishRegistration(directory: OpenObject, name: string, contents: string) {
+  const temporary = randomUUID() + '.tmp';
+  directoryEntry(directory, 'stage', temporary, String(0o600), Buffer.from(contents));
+  try { directoryEntry(directory, 'create', name, temporary); }
+  catch (error) {
+    directoryEntry(directory, 'unlink', temporary);
+    throw error;
+  }
 }
 
 // Supply the supervisor's resolveWorkspace at assembly. Absolute paths and the two
 // path snapshots belong only to this instance, including across a holder restart.
 export function createWorktreeHolder(instanceRoot: string, local: InstanceAddress, tools: GitTools,
-  resolveWorkspace: ResolveWorkspace, environment = process.env) {
+  resolveWorkspace: ResolveWorkspace, environment = process.env, protectedRoots: readonly string[] = []) {
+  const guard = createPathGuard(instanceRoot, protectedRoots);
   // This private Git directory is unique to the linked checkout. Removing and
   // recreating the checkout at the same path cannot revive the old registration.
   const registration = 'rawdesk-worktree.json';
   const gitEnv = Object.fromEntries(Object.entries(environment).filter(([key]) =>
     !key.startsWith('GIT_') || ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM'].includes(key)));
   async function git(cwd: string, ...args: string[]) {
-    const { stdout } = await run(tools.git, args, { cwd, env: gitEnv, encoding: 'utf8' });
-    return stdout.replace(/\n$/, '');
+    const { gitDir, commonDir, workTree } = gitDirectories(guard, cwd);
+    const opened: OpenObject[] = [];
+    try {
+      for (const path of new Set([cwd, gitDir, commonDir])) opened.push(guard.open(path));
+      const env = { ...gitEnv, GIT_DIR: gitDir, GIT_COMMON_DIR: commonDir, ...(workTree && { GIT_WORK_TREE: workTree }) };
+      const { stdout } = await run(tools.git, args, { cwd, env, encoding: 'utf8' });
+      for (const object of opened) object.verify();
+      return stdout.replace(/\n$/, '');
+    } finally { for (const object of opened) object.close(); }
   }
 
   async function resolveRef(ref: WorkspaceRef): Promise<LocalPath> {
-    const { cwd, workspaceIdentity } = await resolveWorkspace(instanceRoot, local, ref);
     const roots: RegisteredWorkspaceRoot[] = JSON.parse(await readFile(join(instanceRoot, 'workspace-roots.json'), 'utf8'));
     const mapping = roots.find(root => root.rootId === ref.rootId && root.ownerDeviceId === local.deviceId);
-    if (!mapping || !isAbsolute(mapping.localPath) || !isDeepStrictEqual(workspaceIdentity.workspace, ref)) changed('workspace');
+    if (!mapping || !isAbsolute(mapping.localPath) || !validRef(ref)) changed('workspace');
     const selectedPath = resolve(mapping.localPath, ref.relativePath);
-    const realPath = await realpath(selectedPath);
-    const info = await stat(realPath, { bigint: true });
-    if (realPath !== cwd || String(info.dev) !== workspaceIdentity.volumeId || String(info.ino) !== workspaceIdentity.fileId)
-      changed('workspace');
-    return { selectedPath, realPath, identity: workspaceIdentity };
+    const root = await realpath(mapping.localPath);
+    guard.candidate(selectedPath, root);
+    const { cwd, workspaceIdentity } = await resolveWorkspace(instanceRoot, local, ref);
+    return guard.inspect(selectedPath, obj => {
+      if (obj.path !== cwd || !sameFile(obj.id, workspaceIdentity) ||
+          !isDeepStrictEqual(workspaceIdentity.workspace, ref)) changed('workspace');
+      return { selectedPath, realPath: obj.path, identity: workspaceIdentity };
+    }, root);
   }
 
   // Git accepts an empty destination. Resolve every existing ancestor through the
@@ -78,15 +88,19 @@ export function createWorktreeHolder(instanceRoot: string, local: InstanceAddres
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || ref.relativePath === '.') throw error;
     }
     const parent = await destination({ ...ref, relativePath: posix.dirname(ref.relativePath) });
-    const fd = await open(parent.realPath, 'r');
+    const pinned = guard.open(parent.realPath);
     try {
-      const info = await fd.stat({ bigint: true });
-      if (String(info.dev) !== parent.identity.volumeId || String(info.ino) !== parent.identity.fileId) changed('checkout.parent');
-      try { await mkdir(join(parent.realPath, basename(ref.relativePath))); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+      if (!sameFile(pinned.id, parent.identity)) changed('checkout.parent');
+      const name = basename(ref.relativePath);
+      const existing = guard.entry(pinned, name);
+      if (existing) existing.close();
+      else {
+        try { directoryEntry(pinned, 'mkdir', name); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'WRITE_CONFLICT') throw error; }
+      }
       if (!isDeepStrictEqual(parent, await resolveRef(parent.identity.workspace))) changed('checkout.parent');
       return await resolveRef(ref);
-    } finally { await fd.close(); }
+    } finally { pinned.close(); }
   }
 
   async function inspectCheckout(repository: LocalPath, checkout: LocalPath) {
@@ -98,9 +112,8 @@ export function createWorktreeHolder(instanceRoot: string, local: InstanceAddres
     const common = (cwd: string) => git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir').then(p => realpath(p));
     if (await common(repository.realPath) !== await common(top)) changed('checkout.repository');
     const admin = await realpath(await git(top, 'rev-parse', '--absolute-git-dir'));
-    const info = await stat(admin, { bigint: true });
-    return { top, head: await git(top, 'rev-parse', '--verify', 'HEAD^{commit}'),
-      admin: { realPath: admin, volumeId: String(info.dev), fileId: String(info.ino) } };
+    const adminIdentity = guard.inspect(admin, obj => ({ realPath: obj.path, ...obj.id }));
+    return { top, head: await git(top, 'rev-parse', '--verify', 'HEAD^{commit}'), admin: adminIdentity };
   }
 
   async function resolveRecorded(expected: ResolvedWorkspace) {
@@ -123,7 +136,7 @@ export function createWorktreeHolder(instanceRoot: string, local: InstanceAddres
     const checkout = await resolveRecorded(tree.checkout);
     const { top, head, admin } = await inspectCheckout(repository, checkout);
     let saved;
-    try { saved = JSON.parse(await readFile(join(admin.realPath, registration), 'utf8')); }
+    try { saved = guard.inspect(join(admin.realPath, registration), obj => JSON.parse(guard.bytes(obj).toString('utf8'))); }
     catch (error) {
       if (error instanceof SyntaxError || ['ENOENT', 'ENOTDIR', 'EISDIR'].includes((error as NodeJS.ErrnoException).code ?? ''))
         changed('checkout.gitDir');
@@ -143,6 +156,11 @@ export function createWorktreeHolder(instanceRoot: string, local: InstanceAddres
     if (!validRef(params.repository)) invalid('params.repository');
     if (params.repository.ownerDeviceId !== local.deviceId) wrongHolder('params.repository.ownerDeviceId');
     const repository = await resolveRef(params.repository);
+    // resolveRef checks each existing ancestor even when the final name is absent.
+    let existing: LocalPath | undefined;
+    try { existing = await resolveRef(params.checkout); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    if (existing && lstatSync(join(existing.realPath, '.git'), { throwIfNoEntry: false })) gitDirectories(guard, existing.realPath);
     const baseCommit = await git(repository.realPath, 'rev-parse', '--verify', '--quiet', '--end-of-options',
       params.baseRevision + '^{commit}').catch(error => {
       if (error.code === 1) invalid('params.baseRevision');
@@ -162,8 +180,12 @@ export function createWorktreeHolder(instanceRoot: string, local: InstanceAddres
     }
     const ref = { ...params.checkout, relativePath: posix.normalize(params.checkout.relativePath).replace(/\/$/, '') };
     const target = await destination(ref);
-    if ((await readdir(target.realPath)).length !== 0) changed('params.checkout');
+    guard.inspect(target.realPath, obj => {
+      if (!obj.info.isDirectory()) denied();
+      if (readdirSync(obj.path).length) changed('params.checkout');
+    });
     const branchArgs = params.branch === undefined ? ['--detach'] : ['-b', params.branch];
+    if (!isDeepStrictEqual(target, await resolveRef(ref))) changed('checkout.parent');
     await git(repository.realPath, 'worktree', 'add', ...branchArgs, '--', target.realPath, baseCommit);
     const checkout = await resolveRef(params.checkout);
     if (target.realPath !== checkout.realPath || target.identity.fileId !== checkout.identity.fileId ||
@@ -173,17 +195,24 @@ export function createWorktreeHolder(instanceRoot: string, local: InstanceAddres
     const tree: Worktree = { worktreeId: randomUUID(), version: 1, holder: local, worker: request.target,
       repository: repository.identity, checkout: checkout.identity, baseCommit, state: 'active',
       ...(params.assignmentId !== undefined && { assignmentId: params.assignmentId }) };
-    await publishRegistration(admin.realPath, registration, JSON.stringify({ tree, repository, checkout, admin }));
+    guard.inspect(admin.realPath, obj => {
+      if (!sameFile(obj.id, admin)) changed('checkout.gitDir');
+      publishRegistration(obj, registration, JSON.stringify({ tree, repository, checkout, admin }));
+    });
     return tree;
   }
 
   async function release(tree: Worktree): Promise<Worktree> {
     const { repository, top } = await identify(tree);
+    gitDirectories(guard, top);
+    guard.checkRemoval(top);
     try { await git(repository.realPath, 'worktree', 'remove', '--', top); }
     catch (failure) {
+      if ((failure as NodeJS.ErrnoException).code === 'ACCESS_DENIED') throw failure;
       // Only report a refusal when the originally registered checkout is still there.
       try { await identify(tree); }
-      catch {
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ACCESS_DENIED') throw error;
         throw Object.assign(new Error('Cannot confirm worktree removal', { cause: failure }), {
           code: 'EFFECT_UNKNOWN', location: 'checkout', retry: 'reconcileFirst',
         });

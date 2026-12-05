@@ -77,12 +77,12 @@ impl Spool {
 
     fn append_request(&mut self, mut upload: Upload) -> io::Result<i64> {
         let seq = self.state.next;
-        write_record(&mut upload.file, seq, 0, &upload.fragment)?;
-        upload.file.sync_all()?;
+        write_record(upload.file.as_mut().unwrap(), seq, 0, &upload.fragment)?;
+        upload.file.take().unwrap().sync_all()?;
         let path = segment_path(&self.dir, seq);
         fs::rename(upload.path.as_ref().unwrap(), &path)?;
         upload.path = Some(path);
-        File::open(&self.dir)?.sync_all()?;
+        super::sync_dir(&self.dir)?;
         // Only published requests own numbers. Reopen scans these filenames,
         // and collection checkpoints the next number before unlinking them.
         self.state.next += 1;
@@ -100,7 +100,7 @@ impl Spool {
 
 struct Upload {
     path: Option<PathBuf>,
-    file: File,
+    file: Option<File>,
     fragment: Vec<u8>,
     payload: u64,
     reserved: Reservation,
@@ -114,7 +114,7 @@ impl Upload {
             .open(&path)?;
         Ok(Self {
             path: Some(path),
-            file,
+            file: Some(file),
             fragment: Vec::with_capacity(FRAGMENT_BYTES),
             payload: 0,
             reserved: Reservation::new(disk),
@@ -133,7 +133,7 @@ impl Upload {
         self.payload += bytes.len() as u64;
         while !bytes.is_empty() {
             if self.fragment.len() == FRAGMENT_BYTES {
-                write_record(&mut self.file, 0, 2, &self.fragment)?;
+                write_record(self.file.as_mut().unwrap(), 0, 2, &self.fragment)?;
                 self.fragment.clear();
             }
             let count = bytes.len().min(FRAGMENT_BYTES - self.fragment.len());
@@ -146,6 +146,7 @@ impl Upload {
 
 impl Drop for Upload {
     fn drop(&mut self) {
+        drop(self.file.take());
         if let Some(path) = &self.path {
             let _ = fs::remove_file(path);
         }
@@ -175,6 +176,9 @@ impl Endpoint {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let host = listener.local_addr()?.to_string();
         let mut secret = [0; 32];
+        #[cfg(windows)]
+        crate::platform::random(&mut secret)?;
+        #[cfg(unix)]
         File::open("/dev/urandom")?.read_exact(&mut secret)?;
         Ok(Arc::new(Self {
             listener,

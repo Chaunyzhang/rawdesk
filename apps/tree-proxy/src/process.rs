@@ -2,6 +2,9 @@
 //! A process-group leader in the supervisor's session cannot call setsid.
 //! Call initialize in the newly exec'd proxy, before starting its workers.
 //! The CLI is in its own process group inside that session.
+#[cfg(target_os = "linux")]
+#[path = "linux_scope.rs"]
+mod scope;
 use crate::{
     spool::{RawOutput, FRAGMENT_BYTES},
     tree::TreeOutputStream,
@@ -30,39 +33,47 @@ pub fn initialize() -> io::Result<i64> {
         if libc::getsid(0) != libc::getpid() {
             os_result(libc::setsid())?;
         }
+        crate::platform::announce_proxy()?;
         for fd in [0, 1, 2] {
             os_result(libc::dup2(null.as_raw_fd(), fd))?;
         }
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        os_result(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit))?;
-        let mut target = limit.rlim_max;
-        #[cfg(target_os = "macos")]
+        #[cfg(target_os = "linux")]
+        return crate::platform::configure_nofile();
+        #[cfg(not(target_os = "linux"))]
         {
-            let mut max: libc::c_int = 0;
-            let mut size = size_of_val(&max);
-            os_result(libc::sysctlbyname(
-                c"kern.maxfilesperproc".as_ptr(),
-                (&mut max as *mut libc::c_int).cast(),
-                &mut size,
-                std::ptr::null_mut(),
-                0,
-            ))?;
-            target = target.min(max as libc::rlim_t);
+            let mut limit = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            os_result(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit))?;
+            let target = limit.rlim_max;
+            #[cfg(target_os = "macos")]
+            let target = {
+                let mut max: libc::c_int = 0;
+                let mut size = size_of_val(&max);
+                os_result(libc::sysctlbyname(
+                    c"kern.maxfilesperproc".as_ptr(),
+                    (&mut max as *mut libc::c_int).cast(),
+                    &mut size,
+                    std::ptr::null_mut(),
+                    0,
+                ))?;
+                target.min(max as libc::rlim_t)
+            };
+            if limit.rlim_cur < target {
+                limit.rlim_cur = target;
+                // Even if raising it was refused, the supervisor needs the effective limit.
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+            os_result(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit))?;
+            Ok(limit.rlim_cur as i64)
         }
-        if limit.rlim_cur < target {
-            limit.rlim_cur = target;
-            // Even if raising it was refused, the supervisor needs the effective limit.
-            libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
-        }
-        os_result(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit))?;
-        Ok(limit.rlim_cur as i64)
     }
 }
 
 pub struct Pipes {
+    #[cfg(target_os = "linux")]
+    group: scope::VendorGroup,
     pid: u32,
     child: Mutex<Option<Child>>,
     pub(crate) stdin: Mutex<ChildStdin>,
@@ -72,6 +83,8 @@ pub struct Pipes {
 impl Pipes {
     /// command contains the holding device's resolved cwd, executable and per-session env.
     pub fn spawn(command: &mut Command, output: Arc<RawOutput>) -> io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        let group = scope::VendorGroup::prepare(command)?;
         let mut child = command
             .process_group(0)
             .stdin(Stdio::piped())
@@ -134,11 +147,18 @@ impl Pipes {
             result.and(sealed)
         });
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            group,
             pid: child.id(),
             child: Mutex::new(Some(child)),
             stdin: Mutex::new(stdin),
             capture,
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn verify_membership(&self) -> io::Result<()> {
+        self.group.verify(self.pid)
     }
 
     pub fn pid(&self) -> u32 {
@@ -159,15 +179,33 @@ impl Pipes {
                 libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
             )
         })?;
-        if status.si_pid != 0 {
+        #[cfg(target_os = "macos")]
+        let pid = status.si_pid;
+        #[cfg(target_os = "linux")]
+        let pid = unsafe { status.si_pid() };
+        if pid != 0 {
             return Err(io::ErrorKind::NotFound.into());
         }
+        #[cfg(target_os = "linux")]
+        {
+            self.group.verify(child.id())?;
+            self.group.interrupt()
+        }
+        #[cfg(target_os = "macos")]
         os_result(unsafe { libc::kill(-(child.id() as i32), libc::SIGINT) })
     }
 
     pub fn reap_group(&self) -> io::Result<()> {
         let mut owner = self.child.lock().unwrap();
         if let Some(child) = owner.as_mut() {
+            #[cfg(target_os = "linux")]
+            {
+                if child.try_wait()?.is_none() {
+                    self.group.verify(child.id())?;
+                }
+                self.group.kill()?;
+            }
+            #[cfg(target_os = "macos")]
             if let Err(error) =
                 os_result(unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) })
             {
