@@ -8,7 +8,7 @@ import { vendorSession, type VendorBoot } from './vendor-session.js';
 
 export function serveSharedHost(hostLaunchId: string) {
   type Session = Awaited<ReturnType<typeof vendorSession>>;
-  type Slot = { session: Promise<Session>; pending: Map<string, PromiseWithResolvers<unknown>> };
+  type Slot = { session: Promise<Session>; pending: Map<string, PromiseWithResolvers<unknown> & { method: string }> };
   const trees = new Map<string, Slot>();
   let hosts: HostedSessions | undefined;
   let monitor: NodeJS.Timeout | undefined;
@@ -55,12 +55,17 @@ export function serveSharedHost(hostLaunchId: string) {
           if (!process.connected) return Promise.reject(Error('Supervisor disconnected'));
           const id = randomUUID();
           const rpc = Promise.withResolvers<unknown>();
-          pending.set(id, rpc);
+          pending.set(id, { ...rpc, method });
           process.send!({ treeId, message: { method, params, id } }, undefined, undefined, (error: Error | null) => { if (error) rpc.reject(error); });
           return rpc.promise.finally(() => pending.delete(id)) as Promise<T>;
         }
+        function engineDetached() {
+          for (const rpc of pending.values()) {
+            if (rpc.method === 'issuedIntervention') rpc.reject(Error('Engine disconnected'));
+          }
+        }
         slot = { pending, session: vendorSession(message, hosts, call, reason =>
-          send(treeId, { method: 'unconfirmed', params: { reason: String(reason) } })) };
+          send(treeId, { method: 'unconfirmed', params: { reason: String(reason) } }), engineDetached) };
         trees.set(treeId, slot);
       }
       if (message.method === 'prepareResume') {

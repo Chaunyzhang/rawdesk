@@ -1,10 +1,9 @@
 import { replaceProviderHost } from './provider-requests.js';
-import { currentBoundaryCredentials } from './boundary-credentials.js';
+import { currentBoundaryCredentials, scopedCredentialValue } from './boundary-credentials.js';
 import { reconcileReservation } from '@rawdesk/budget/settle';
 import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
 import { revokeSessionTokens } from '@rawdesk/command-runtime/session-caller';
 import { requeueUnsentMail } from './wake.js';
-import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
@@ -82,17 +81,24 @@ export const roundLinkMessages: Record<string, RoundMessageHandler> = {
 };
 
 export const roundPermitMessages: Record<string, RoundMessageHandler> = {
-  issuedIntervention: roundRequest(({ commit, intent, link }, id) =>
-    commit('execution.lookupIntervention', tx => lookupIssuedIntervention(tx, id, intent.round, link))),
+  issuedIntervention(context, { id, params }) {
+    requireRoundHandshake(context);
+    const { commit, intent, link } = context;
+    try {
+      const result = commit('execution.lookupIntervention', tx => lookupIssuedIntervention(tx, params, intent.round, link));
+      return { id, result };
+    } catch {
+      // Refusing a stale command or a revoked grant leaves the original round connected.
+      return { id, error: 'Issued intervention lookup failed' };
+    }
+  },
   credentials: roundRequest(({ frame, intent, role, link, credentials, commit, company, root, cliSecret }) => {
     const environment: Record<string, string> = Object.create(null);
     const { businessId } = frame.permit.binding;
     if (businessId !== undefined) commit('execution.inject', tx => injectForOpen(tx, {
       peer: link.peer, round: intent.round, businessId, inject(ref, value) { environment[credentials[ref]!] = value; }
     },
-      scope => !Object.hasOwn(credentials, scope.credentialRef) ? undefined : process.env['RAWDESK_CREDENTIAL_' + createHash('sha256').update(JSON.stringify([
-        company.companyId, scope.businessId, scope.execution.deviceId, scope.execution.instanceId, scope.credentialRef
-      ])).digest('hex')]));
+      scope => Object.hasOwn(credentials, scope.credentialRef) ? scopedCredentialValue(company.companyId, scope) : undefined));
     return { ...environment, RAWDESK_SESSION_TOKEN: cliSecret, RAWDESK_INSTANCE: company.instanceId, RAWDESK_INSTANCE_ROOT: root,
       RAWDESK_ROLE: JSON.stringify(role), RAWDESK_WORKSPACE: JSON.stringify(intent.workspace) };
   }),

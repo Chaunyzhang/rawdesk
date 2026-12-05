@@ -235,7 +235,7 @@ export class CodexAppServer implements TrustedExecutionPort {
         report = { kind: 'driver.approvalPending', ...base, toolCallId: string(p.itemId), toolName: method, input: p };
       } else return this.unsupported(frame, evidence, binding.target);
       const prior = this.pending.get(vendorRequestId);
-      if (prior) {
+      if (prior && !prior.closed) {
         if (prior.report.parameterDigest !== parameterDigest) throw Error('Codex reused a live request id');
         return [];
       }

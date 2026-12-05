@@ -1,12 +1,20 @@
 import { createHash } from 'node:crypto';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import { isDeepStrictEqual } from 'node:util';
-import { grantRef } from '@rawdesk/privacy/grant';
+import { grantRef, type CredentialScope } from '@rawdesk/privacy/grant';
 import { injectForRestore } from '@rawdesk/privacy/injection';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { ResumeSession } from './round-boundary.js';
 import { intentRef, put, type MailIntent } from './wake.js';
+
+// Callers first validate the frozen grant on the authenticated execution.
+export function scopedCredentialValue(companyId: string, { businessId, execution, credentialRef }: CredentialScope) {
+  const key = createHash('sha256').update(JSON.stringify([
+    companyId, businessId, execution.deviceId, execution.instanceId, credentialRef,
+  ])).digest('hex');
+  return process.env['RAWDESK_CREDENTIAL_' + key];
+}
 
 export function prepareBoundaryCredentials(tx: WriteTransaction, request: ResumeSession) {
   const { round } = request.target;
@@ -22,8 +30,7 @@ export function prepareBoundaryCredentials(tx: WriteTransaction, request: Resume
     const frozen = new Map(intent.credentials);
     const result = injectForRestore(tx, attempt, { round, businessId, peer: intent.execution,
       inject(key, value) { environment[names[key]!] = value; held[key] = frozen.get(key)!; } }, frozen, scope =>
-      Object.hasOwn(names, scope.credentialRef) ? process.env['RAWDESK_CREDENTIAL_' + createHash('sha256').update(JSON.stringify([
-        tx.company.companyId, scope.businessId, scope.execution.deviceId, scope.execution.instanceId, scope.credentialRef])).digest('hex')] : undefined, tree);
+      Object.hasOwn(names, scope.credentialRef) ? scopedCredentialValue(tx.company.companyId, scope) : undefined, tree);
     if (!tx.readRow(ref)) {
       const auditIds: Record<string, string> = {};
       for (const { next } of result.changes.rows) {

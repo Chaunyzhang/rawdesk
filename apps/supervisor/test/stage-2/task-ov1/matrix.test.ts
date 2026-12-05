@@ -11,7 +11,8 @@ it('rejects an unknown group before starting a worker', () => {
   expect(selectedPressureGroups('--group', { trees: 50, hotPercent: 10 })).toEqual([{ trees: 50, hotPercent: 10 }]);
 });
 
-it('waits for the terminating identity snapshot before starting directory cleanup', async () => {
+it.each([false, true])('waits for the identity snapshot and preserves the worker failure (snapshot fails=%s)', async fails => {
+  fake.readdir.mockClear();
   vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval', 'clearInterval', 'clearTimeout'] });
   const started = Promise.withResolvers<void>(), snapshot = Promise.withResolvers<string[]>();
   const child = Object.assign(new EventEmitter(), { pid: 123, kill: vi.fn(() => true) });
@@ -25,5 +26,8 @@ it('waits for the terminating identity snapshot before starting directory cleanu
     child.emit('exit', 1);
     await new Promise(resolve => setImmediate(resolve));
     expect(fake.readdir).toHaveBeenCalledOnce();
+    if (fails) snapshot.reject(Error('snapshot unavailable'));
+    else snapshot.resolve([]);
+    expect((await running).message).toContain('exit 1');
   } finally { snapshot.resolve([]); child.emit('exit', 1); await running; vi.useRealTimers(); }
 });
