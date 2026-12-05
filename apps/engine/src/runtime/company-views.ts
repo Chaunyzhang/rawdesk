@@ -28,8 +28,8 @@ export interface PublicRead {
 function sendWaitingReason(tx: Pick<TransactionReader, 'company' | 'readRow'>, mail: PeerMailRecord,
   status: PeerSendEvidence['status']): PeerWaitingReason | undefined {
   const trust = readCompanyTrust(tx, mail.target);
-  if (!trust || trust.peer.mode !== 'company' || checkPeerIdentity(trust.peer, trust.peer, mail.target)) return 'connectionNotObserved';
-  if (!trust.paired) return 'trustRevoked';
+  if (!trust) return 'connectionNotObserved';
+  if (!trust.paired || trust.peer.mode !== 'company' || checkPeerIdentity(trust.peer, trust.peer, mail.target)) return 'trustRevoked';
   const observed = tx.readRow({ domain: 'devices.observation', id: peerId(mail.target) })?.value as DeviceObservation | undefined;
   if (!observed || observed.trustVersion !== trust.version || observed.connectionGeneration !== trust.connectionGeneration ||
       checkPeerIdentity(trust.peer, observed.peer, mail.target))
@@ -58,9 +58,10 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
     const peerDeliveries: PeerDeliveryEvidence[] = [];
     const lookup = 'conversationId' in params ? params.conversationId : params.commandId;
     if (lookup !== undefined && sameCompany(company, target) && (!('source' in params) || sameCompany(company, params.source))) {
-      const filter = params.commandId !== undefined ? 'o.command_id' : "o.payload_json ->> '$.content.message.conversationId'";
-      const rows = db.prepare(`SELECT p.id, p.value_json AS mail, o.payload_json -> '$.content.message' AS message
+      const filter = params.commandId !== undefined ? 'o.command_id' : "m.value_json ->> '$.conversationId'";
+      const rows = db.prepare(`SELECT p.id, p.value_json AS mail, m.value_json AS message
         FROM current_rows p JOIN outbox o ON o.action_id=p.id AND o.kind='devices.peerMail'
+        JOIN current_rows m ON m.domain='conversations.message' AND m.id=o.payload_json ->> '$.content.message.messageId'
         WHERE p.domain='devices.peerOutbox' AND ${filter}=? ORDER BY o.commit_sequence,p.id`);
       for (const row of rows.iterate(lookup)) {
         const mail = JSON.parse(String(row.mail)) as PeerMailRecord;
@@ -68,7 +69,8 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
         const message = JSON.parse(String(row.message)) as Message<'wire'>;
         const authored = message.sender.kind === 'role' && message.sender.subjectId === target.roleId;
         const addressed = message.recipients.some(role => sameCompany(role, target) && role.roleId === target.roleId);
-        const ownerSent = caller.principal === 'owner' && message.sender.kind === 'owner';
+        const ownerSent = caller.principal === 'owner' && message.sender.kind === 'owner' &&
+          !message.recipients.some(role => sameCompany(role, target));
         if (!(authored || addressed || ownerSent) || !reader.mailIsVisible(message.messageId)) continue;
         const state = tx.readRow({ domain: 'devices.peerSendState', id: String(row.id) })?.value as PeerSendEvidence | undefined;
         if (!state) continue;
