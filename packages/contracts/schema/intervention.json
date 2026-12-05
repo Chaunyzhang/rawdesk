@@ -127,9 +127,17 @@
         "confirmedThrough": {"$ref": "devices.json#/definitions/Sequence"},
         "gaps": {"type": "array", "items": {"$ref": "devices.json#/definitions/PeerSequenceGap"}},
         "waitingForPeer": {"type": "boolean"}, "roles": {"type": "array", "items": {"$ref": "base.json#/definitions/RecipientReceipt"}},
+        "sendStatus": {"$ref": "#/definitions/PeerSendStatus"},
+        "waitingReason": {"$ref": "#/definitions/PeerWaitingReason"},
         "attachments": {"type": "array", "items": {"$ref": "#/definitions/PeerAttachmentEvidence"}}
       },
       "required": ["mail"]
+    },
+    "PeerSendStatus": {"type": "string", "enum": ["queued", "possiblySent", "needsReconciliation", "cancelled", "confirmed"]},
+    "PeerWaitingReason": {
+      "description": "Latest evidence explaining the wait. A missing current connection observation does not prove the peer offline.",
+      "type": "string",
+      "enum": ["peerOffline", "trustRevoked", "protocolUnsupported", "connectionNotObserved", "receiptPending"]
     },
     "PeerAttachmentEvidence": {
       "type": "object", "additionalProperties": false,

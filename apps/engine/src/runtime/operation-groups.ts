@@ -18,7 +18,7 @@ import { getValidator as workValidator } from '@rawdesk/contracts/work/validate'
 
 // The collaboration branches include both the original inputs and the new variants.
 const { 'conversation.send': _send, ...baseMethods } = base;
-const { 'occupancy.interruptStatus': _status, ...interventionMethods } = intervention;
+const { 'occupancy.interruptStatus': _status, 'conversation.deliveryStatus': _deliveryStatus, ...interventionMethods } = intervention;
 export { accountingVariants } from '@rawdesk/command-runtime/pricing-ports';
 export { getValidator as accountingValidator } from '@rawdesk/contracts/accounting/validate';
 const { 'assignments.deliver': _deliver, 'occupancy.close': _close, 'organization.spawnWorker': _spawn, ...workMethods } = work;
@@ -27,8 +27,10 @@ export const publicGroups = [
     'devices.status': devices['devices.status'],
     'devices.capabilities': devices['devices.capabilities'],
     'devices.attachVm': devices['devices.attachVm'],
+    'devices.cancelMail': devices['devices.cancelMail'],
     'devices.pair': devices['devices.pair'],
     'devices.unpair': devices['devices.unpair'],
+    'conversation.deliveryStatus': devices['conversation.deliveryStatus'],
     'organization.spawnWorker': devices['organization.spawnWorker'],
     'occupancy.start': devices['occupancy.start'],
     'occupancy.replace': devices['occupancy.replace']

@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { CompanyAddress, ErrorCode, MessageAuthor, RecipientReceipt, RoleAddress, SendMessageParams, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { CompanyAddress, ErrorCode, MessageAuthor, RecipientReceipt, RequestEnvelope, RoleAddress, SendMessageParams, WorkspaceRef } from '@rawdesk/contracts/base';
 import { checkPeerAcknowledgement, peerOutboxKey, peerParamsDigest, type AuthenticatedMailLink,
-  type PeerAttachmentEvidence, type PeerMailAcknowledgement, type PeerMailContent, type PeerMailEnvelope, type PeerMailRecord,
+  type CancelPeerMailParams, type CancelPeerMailResult, type PeerAttachmentEvidence, type PeerMailAcknowledgement, type PeerMailContent, type PeerMailEnvelope, type PeerMailRecord,
   type PeerSequenceGap } from '@rawdesk/contracts/devices';
 import { getValidator } from '@rawdesk/contracts/devices/validate';
+import type { PeerSendStatus } from '@rawdesk/contracts/intervention';
 import type { ChunkManifest, ScopedArtifactRef } from '@rawdesk/contracts/work';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { sameCompany } from '@rawdesk/conversations/members';
@@ -11,6 +12,7 @@ import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery'
 import { hasRole } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { membershipVersionRef } from './collaboration-ports.js';
+import type { CommandHandler } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader, WriteTransaction } from './ports.js';
 
 export type PeerRoute = Omit<AuthenticatedMailLink, 'connectionGeneration'>;
@@ -85,8 +87,8 @@ export function peerChange(domain: string, id: string, value: Record<string, unk
   return { ref: { domain, id }, expectedVersion: version, next: { version: version + 1, value } };
 }
 
-type SendEvidence = {
-  status: 'queued' | 'possiblySent' | 'needsReconciliation' | 'cancelled' | 'confirmed';
+export type PeerSendEvidence = {
+  status: PeerSendStatus;
   roles?: RecipientReceipt[];
   attachments?: PeerAttachmentEvidence[];
 };
@@ -121,7 +123,7 @@ function deliveryChanged(tx: TransactionReader, id: string, mail: PeerMailRecord
 function sendState(tx: TransactionReader, id: string) {
   const row = tx.readRow({ domain: 'devices.peerSendState', id });
   if (!row) throw peerFailure('INVALID_ARGUMENT', 'peer.outbox');
-  return { version: row.version, value: row.value as SendEvidence };
+  return { version: row.version, value: row.value as PeerSendEvidence };
 }
 
 // Commit this transition before the transport writes bytes. Reconciliation presents
@@ -139,20 +141,36 @@ export function preparePeerSend(tx: WriteTransaction, index: PeerMailIndex, link
   return { ...intent, protocolMajor: 1, connectionGeneration: link.connectionGeneration };
 }
 
-export function cancelPeerSend(tx: WriteTransaction, id: string) {
+function cancelDecision(tx: TransactionReader, id: string): { status: PeerSendStatus; changes: DomainChanges } {
   const { value, version } = sendState(tx, id);
-  if (value.status !== 'queued' && value.status !== 'possiblySent') return value.status;
+  if (value.status !== 'queued' && value.status !== 'possiblySent') return { status: value.status, changes: {} };
   const status = value.status === 'queued' ? 'cancelled' : 'needsReconciliation';
-  tx.apply({ rows: [peerChange('devices.peerSendState', id, { status }, version)] });
+  return { status, changes: { rows: [peerChange('devices.peerSendState', id, { status }, version)] } };
+}
+
+export function cancelPeerSend(tx: WriteTransaction, id: string) {
+  const { status, changes } = cancelDecision(tx, id);
+  if (changes.rows) tx.apply(changes);
   return status;
 }
+
+export const cancelPeerMailHandler: CommandHandler<CancelPeerMailResult> = {
+  decide(tx, wire, caller) {
+    const { target, params } = wire as RequestEnvelope<'devices.cancelMail', RoleAddress, CancelPeerMailParams>;
+    if (caller.principal === 'role' && caller.subjectId !== target.roleId) throw peerFailure('ACCESS_DENIED', 'target.roleId');
+    if (!hasRole(tx, target)) throw peerFailure('INVALID_ARGUMENT', 'target.roleId');
+    if (!sameCompany(tx.company, params.source)) throw peerFailure('PEER_IDENTITY_MISMATCH', 'params.source');
+    const { status, changes } = cancelDecision(tx, peerOutboxKey(params));
+    return { status: 'applied', result: { status }, changes };
+  },
+};
 
 function sameRole(left: RoleAddress, right: RoleAddress) {
   return sameCompany(left, right) && left.roleId === right.roleId;
 }
 
 // Role and attachment observations can arrive later than the mail receipt, or out of order.
-function mergeEvidence(previous: SendEvidence, ack: PeerMailAcknowledgement, content: MailContent): SendEvidence {
+function mergeEvidence(previous: PeerSendEvidence, ack: PeerMailAcknowledgement, content: MailContent): PeerSendEvidence {
   const roles = [...previous.roles ?? []];
   const statuses = ['pending', 'received', 'consumed'];
   for (const role of ack.roles ?? []) {
