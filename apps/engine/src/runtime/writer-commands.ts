@@ -62,7 +62,8 @@ export function serveWriterCommands(commands: ReadonlyMap<string, CompanyCommand
       const handle = commands.get(command.method);
       if (!handle) throw localFailure('INVALID_ARGUMENT', command.commandId);
       markCommand(command, 'startedMs');
-      const receipt = await handle(command, caller, ownerFor(caller));
+      const signed = ['owner.challenge', 'privacy.setGrant', 'budget.setLimit', 'approvals.approve', 'approvals.reject', 'approvals.setRules'];
+      const receipt = await handle(command, caller, signed.includes(command.method) ? ownerFor(caller) : undefined);
       if (typeof receipt === 'object' && receipt !== null && 'commitSequence' in receipt) markCommand(command, 'committedMs');
       return receipt;
     } catch (error) { throw failure(error, command.commandId); }

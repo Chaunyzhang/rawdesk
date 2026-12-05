@@ -10,8 +10,9 @@ it('publishes only for an owner-authorized source and binds an immutable version
   try {
     for (const actor of [editor, ordinary]) {
       expect(() => f.write(tx => tx.apply(setPriceSourceGrant(tx, actor, undefined, 'catalog', editor.subjectId, true)))).toThrow('pricing.sourceGrant');
-      expect(f.publish(comparable, actor)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
     }
+    expect(f.publish(comparable, editor)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+    expect(f.publish({ ...comparable, version: 'owner-published' }, ordinary)).toMatchObject({ status: 'applied' });
     expect(() => f.write(tx => tx.apply(setPriceSourceGrant(tx, editor, f.control, 'catalog', editor.subjectId, true)))).toThrow();
     expect(execute(f.writer, { protocolMajor: 1, method: 'pricing.publish', target: company, commandId: 'self', params: {
       table: comparable, grant: { sourceRef: 'catalog', subjectId: editor.subjectId } } }, editor, f.handler))

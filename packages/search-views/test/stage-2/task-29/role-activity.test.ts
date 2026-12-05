@@ -145,7 +145,7 @@ it('keeps role identities and live resources through incomplete or late snapshot
   const desktop = f.read('worker', 'desktop');
   const update = f.read('worker', 'subscription', viewer, current.position.watermark);
   expect(closed.roles[0]).toMatchObject({ state: 'archived', chat: { role: worker, conversationId: 'owner/worker' },
-    resources: [{ resource: { requestId: 'tool-request' } }] });
+    resources: [{ resource: { requestId: 'tool-request' } }], blockingCalls: [] });
   expect(closed.events.map(({ kind }) => kind)).toEqual(['occupancy.closed']);
   expect(desktop.position.watermark).toBe(closedSequence);
   expect(desktop.roles).toEqual(closed.roles);

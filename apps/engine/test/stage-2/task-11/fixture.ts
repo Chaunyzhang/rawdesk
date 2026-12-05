@@ -60,8 +60,7 @@ export function requested(f: ReturnType<typeof running>, child?: D.SubagentRef) 
   });
 }
 
-export function decide(f: ReturnType<typeof running>, outcome: 'approve' | 'reject') {
-  const now = () => 1000;
+export function signedDecision(f: ReturnType<typeof running>, outcome: 'approve' | 'reject', now = () => 1000) {
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const control = { address: company, controlId: 'test-owner', publicKey };
   const lookup = (_tx: unknown, actionId: string) => actionId === f.action.binding.actionId ? f.action : undefined;
@@ -75,8 +74,15 @@ export function decide(f: ReturnType<typeof running>, outcome: 'approve' | 'reje
     params: challengeRequest(command, approvalId) }, owner, control, now);
   if ('error' in challenge) throw Error(JSON.stringify(challenge.error));
   const proof = { challenge: challenge.result, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge.result)), privateKey).toString('base64') };
-  const decision = executeApprovalOwnerChange(f.writer, command.method === 'approvals.reject' ?
-    { ...command, params: { ...command.params, proof } } : { ...command, params: { ...params, proof } }, owner, control, lookup, now);
+  const signed = command.method === 'approvals.reject' ? { ...command, params: { ...command.params, proof } }
+    : { ...command, params: { ...params, proof } };
+  return { signed, control, lookup, approvalId };
+}
+
+export function decide(f: ReturnType<typeof running>, outcome: 'approve' | 'reject') {
+  const now = () => 1000;
+  const { signed, control, lookup, approvalId } = signedDecision(f, outcome, now);
+  const decision = executeApprovalOwnerChange(f.writer, signed, owner, control, lookup, now);
   if ('error' in decision) throw Error(JSON.stringify(decision.error));
   return { lookup, decision: decision.result, approvalId };
 }

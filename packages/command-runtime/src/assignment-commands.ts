@@ -1,3 +1,5 @@
+import type { HarnessSelection } from '@rawdesk/contracts/harness';
+import { accountBindingChange } from '@rawdesk/occupancy/accounts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type ExecutionScope, type CommandError, type FailedReceipt, type Message, type MessageAuthor,
@@ -22,7 +24,7 @@ import type { ArtifactPort, SessionCallPort, WorkerPort, WorkRequest } from './w
 
 interface AssignmentServices {
   // Resolve the installed settings for the selected preset and execution device inside the writer.
-  settingsFor(tx: TransactionReader, worker: Worker, deviceId: string): Omit<OccupantSettings, 'sessionId' | 'businessId'>;
+  settingsFor(tx: TransactionReader, worker: Worker, deviceId: string): Omit<OccupantSettings, 'sessionId' | 'businessId'> & { selection?: HarnessSelection };
   sessions: Pick<SessionCallPort, 'revoke'>;
   artifacts: Pick<ArtifactPort, 'registered'>;
 }
@@ -58,7 +60,8 @@ export function workScope(tx: TransactionReader, fields: OwnerFields, role?: Rol
 export function workDirectory(tx: TransactionReader, owner: ExecutionScope, role?: RoleAddress, selected?: WorkspaceRef) {
   const office = organizationReadPort.office(tx)?.value;
   const business = owner.scope === 'business' ? organizationReadPort.roots(tx, owner)?.value : undefined;
-  if (owner.scope === 'business' && !business?.preferredRoot) throw invalid('params.businessId');
+  if (owner.scope === 'business' && !business?.preferredRoot &&
+      !tx.readRow({ domain: 'organization.business', id: owner.businessId })) throw invalid('params.businessId');
   const roots = [...(business?.roots.map(entry => entry.workspace) ?? []), ...(office ? [office] : [])];
   const registered = (ref: WorkspaceRef) => roots.some(root => withinWorkspace(root, ref));
   const seat = role && organizationObject(tx, { kind: 'role', id: role.roleId });
@@ -118,11 +121,13 @@ function workerPort(services: AssignmentServices): WorkerPort {
       const businessId = roleBusiness(tx, parent, executionBusiness(tx, parent));
       const worker = spawnWorker(tx, parent, request.params, businessId);
       const deviceId = request.params.deviceId ?? tx.company.deviceId;
-      const settings = services.settingsFor(tx, worker.result, deviceId);
+      const { selection, ...settings } = services.settingsFor(tx, worker.result, deviceId);
       if (settings.execution.deviceId !== deviceId) throw invalid('params.deviceId');
       const placement = assignOccupant(tx, worker.result.role, { ...settings,
         sessionId: randomUUID(), businessId: worker.result.businessId }, 0);
-      return { result: worker.result, changes: combine(worker.changes, placement) };
+      return { result: worker.result, changes: combine(worker.changes, placement, selection ? accountBindingChange({
+        role: worker.result.role, scope: { scope: 'business', companyId: tx.company.companyId, businessId },
+        selection, version: 1, occupancyGeneration: 1 }) : {}) };
     },
     close(tx, request) {
       const generation = request.params.occupancyGeneration;

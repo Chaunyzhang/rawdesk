@@ -25,7 +25,7 @@ import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import type { EngineAssembly } from '../server.js';
 import { markUnconfirmed } from './dispatch.js';
 import { batchRef, ingestReport, InvalidDriverReport, sameVendorRound, type MailBatch } from './ingest.js';
-import { currentProviderSession, currentRoundLink, issuedPermission } from './provider-requests.js';
+import { currentProviderSession, currentRoundLink, issuedPermission, resolveIssuedForm } from './provider-requests.js';
 import { attemptRef, deliveryRef, dispatchWorkspace, matchesMailGroup, mailScope, inputRef, intentRef, put, requeueUnsentMail, returnUnsentOccurrence, type MailIntent } from './wake.js';
 
 const vendorRef = (id: string) => ({ domain: 'execution.vendorRound', id });
@@ -265,6 +265,13 @@ function interventionInput(tx: TransactionReader, intent: MailIntent, session: D
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit<'wire'>;
   return { session, target: batch.target, permit, originalRequestId: batch.promptId,
     intent: { kind: 'intervene', inputs: [inputs[0]!, ...inputs.slice(1)] } } satisfies Pick<ExecutionFrame, 'session' | 'target' | 'permit' | 'originalRequestId' | 'intent'>;
+}
+
+export function lookupIssuedIntervention(tx: TransactionReader, query: string | { requestId: string; resolveFormCredentials: true },
+  round: RoundRef, link: AuthenticatedRoundLink) {
+  if (typeof query === 'string') return issuedIntervention(tx, query, round, link);
+  if (query?.resolveFormCredentials !== true || typeof query.requestId !== 'string') throw new InvalidDriverReport('Invalid form lookup');
+  return resolveIssuedForm(tx, query.requestId, round, link);
 }
 
 // The encoder looks up its authority by ID on the authenticated writer.

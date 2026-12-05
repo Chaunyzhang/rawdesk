@@ -64,20 +64,20 @@ function ruleConditions(tx: ApprovalReader, { binding, parameters, credential }:
     digest: digest({ parameters, ruleId: rule?.ruleId, credentialRef: credential?.credentialRef }) };
 }
 
-function approvalOccupancy(tx: ApprovalReader, round: ActionBinding['originalAction']['round']): ReturnType<typeof occupancyOf> | decisions.Invalidation {
-  if (tx.readRow({ domain: 'occupancy.interrupt', id: round.attemptId })) {
+function approvalOccupancy(tx: ApprovalReader, round: ActionBinding['originalAction']['round'], retained?: boolean): ReturnType<typeof occupancyOf> | decisions.Invalidation {
+  if (!retained && tx.readRow({ domain: 'occupancy.interrupt', id: round.attemptId })) {
     return { state: 'requestClosed', reason: '原轮的打断请求已提交。' };
   }
   return occupancyOf(tx, round.role);
 }
 
-function bindingNow(tx: ApprovalReader, live: LiveManagedAction, ruleVersion: number,
-  occupancy = approvalOccupancy(tx, live.binding.originalAction.round)): ActionBinding | decisions.Invalidation {
-  if ('state' in occupancy) return occupancy;
+function bindingNow(tx: ApprovalReader, live: LiveManagedAction, ruleVersion: number): ActionBinding | decisions.Invalidation {
   const { binding, credential } = live;
   const { round, settingsVersion } = binding.originalAction;
-  const { current } = occupancy;
   const retained = binding.request.kind === 'vendor' && typeof live.childAttempt === 'function' ? live.childAttempt(tx) : undefined;
+  const occupancy = approvalOccupancy(tx, round, !!retained);
+  if ('state' in occupancy) return occupancy;
+  const { current } = occupancy;
   const attempt = retained ?? occupancy.attempt;
   if (!current || !attempt || (!retained && (attempt.terminalSourceId !== undefined || !['starting', 'inRound', 'waitingOwner'].includes(attempt.state)))) {
     return { state: 'requestClosed', reason: '原轮已结束或已离开可执行状态。' };
@@ -246,18 +246,42 @@ export function recheckManagedApproval(tx: ApprovalReader, approvalId: string, l
   const { value } = decisions.approvalFor(tx, approvalId);
   const original = decisions.actionFor(tx, value.actionId).binding;
   // A committed interrupt already closes this invocation even if its host cannot answer.
-  const occupancy = approvalOccupancy(tx, original.originalAction.round);
-  if ('state' in occupancy) return occupancy;
+  const { round } = original.originalAction;
+  if (tx.readRow({ domain: 'occupancy.interrupt', id: round.attemptId })) {
+    const request = original.request;
+    const pendingChild = request.kind === 'vendor' && tx.readRow({ domain: 'execution.providerRequest',
+      id: JSON.stringify([round.attemptId, request.vendorRequestId]) })?.value.child;
+    if (!pendingChild) return { state: 'requestClosed', reason: '原轮的打断请求已提交。' };
+  }
   if (nowMs >= original.expiresAtMs) return decisions.expiredApproval;
   const live = lookup(tx, value.actionId);
   if (!live) return { state: 'requestClosed', reason: '原工具请求已关闭。' };
   const conditions = ruleConditions(tx, live);
-  const current = bindingNow(tx, live, conditions.version, occupancy);
+  const current = bindingNow(tx, live, conditions.version);
   if ('state' in current) return current;
   const invalid = decisions.bindingInvalidation(original, current, nowMs);
   if (invalid) return invalid;
   if (conditions.digest !== value.conditionsDigest) return { state: 'targetChanged', reason: '规范参数或所用凭据引用已改变。' };
   return current;
+}
+
+function recheckLocalRejection(tx: ApprovalReader, approval: Approval, lookup: LookupManagedAction, nowMs: number): ActionBinding | decisions.Invalidation {
+  const binding = decisions.actionFor(tx, approval.actionId).binding as ActionBinding;
+  const { request } = binding;
+  if (request.kind === 'vendor') {
+    const { attemptId } = binding.originalAction.round;
+    const pending = tx.readRow({ domain: 'execution.providerRequest', id: JSON.stringify([attemptId, request.vendorRequestId]) })?.value;
+    // Negotiated native permissions use their own live binding. A managed
+    // PreToolUse hook has a recorded callback but no harness.permissionReply header.
+    if (!pending || pending.permissionHeader) return recheckManagedApproval(tx, approval.approvalId, lookup, nowMs);
+    if (pending.closed || pending.actionId !== binding.actionId || pending.toolCallId !== request.toolCallId ||
+        pending.parameterDigest !== binding.parameterDigest || tx.readRow({ domain: 'execution.reconnect', id: attemptId })?.value.hostLost) {
+      return { state: 'requestClosed', reason: '原工具请求已关闭。' };
+    }
+  }
+  if (nowMs >= binding.expiresAtMs) return decisions.expiredApproval;
+  if (decisions.rules(tx).version !== binding.ruleVersion) return { state: 'targetChanged', reason: '不可逆操作清单的版本已改变。' };
+  return bindingNow(tx, { binding, parameters: {}, coverage: [] }, binding.ruleVersion);
 }
 
 function closeCard(tx: TransactionReader, approval: Approval, invalid: decisions.Invalidation): DomainChanges {
@@ -293,14 +317,15 @@ function rejectionMail(tx: TransactionReader, request: WorkRequest<'approvals.re
 }
 
 type OwnerCommand = WorkRequest<'approvals.approve' | 'approvals.reject' | 'approvals.setRules'>;
+type DecisionLookup = LookupManagedAction | { localRejection: LookupManagedAction };
 type OwnerResult = ApprovalDecision | RuleSet;
 
 export function executeApprovalOwnerChange(writer: TransactionPort, command: WorkRequest<'approvals.setRules'>,
   caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined, lookup: LookupManagedAction, now?: () => number): Receipt<RuleSet>;
 export function executeApprovalOwnerChange(writer: TransactionPort, command: WorkRequest<'approvals.approve' | 'approvals.reject'>,
-  caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined, lookup: LookupManagedAction, now?: () => number): Receipt<ApprovalDecision>;
+  caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined, lookup: DecisionLookup, now?: () => number): Receipt<ApprovalDecision>;
 export function executeApprovalOwnerChange(writer: TransactionPort, command: OwnerCommand, caller: AuthenticatedCaller,
-  control: RegisteredOwnerControl | undefined, lookup: LookupManagedAction, now = Date.now): Receipt<OwnerResult> {
+  control: RegisteredOwnerControl | undefined, lookup: DecisionLookup, now = Date.now): Receipt<OwnerResult> {
   const target = command.method === 'approvals.setRules' ? { targetId: decisions.rulesTargetId(command.target), row: decisions.rulesRef } :
     { targetId: command.params.approvalId, row: decisions.approvalRef(command.params.approvalId) };
   let result: OwnerResult | undefined;
@@ -333,7 +358,9 @@ export function executeApprovalOwnerChange(writer: TransactionPort, command: Own
     }
     const { value } = decisions.approvalFor(tx, command.params.approvalId);
     if (value.state === 'pending') {
-      const current = recheckManagedApproval(tx, value.approvalId, lookup, owner.decidedAtMs);
+      const current = command.method === 'approvals.reject' && typeof lookup !== 'function'
+        ? recheckLocalRejection(tx, value, lookup.localRejection, owner.decidedAtMs)
+        : recheckManagedApproval(tx, value.approvalId, typeof lookup === 'function' ? lookup : lookup.localRejection, owner.decidedAtMs);
       if ('state' in current) {
         invalidation = closeCard(tx, value, current);
         throw new decisions.ApprovalError('WRITE_CONFLICT', current.state);
@@ -394,7 +421,7 @@ export const recordManagedResult: ApprovalPort['recordResult'] = (tx, result) =>
 export const approvalReadDomains = {
   'approvals.read': [
     'approvals.approval', 'approvals.action', 'approvals.decision', 'approvals.consumption', 'approvals.result', 'approvals.rules',
-    'owner-inbox.item', 'occupancy.current', 'occupancy.attempt', 'occupancy.interrupt', 'privacy.grant', 'organization.role', 'organization.company',
+    'owner-inbox.item', 'occupancy.current', 'occupancy.attempt', 'occupancy.interrupt', 'execution.providerRequest', 'privacy.grant', 'organization.role', 'organization.company',
   ],
   'approvals.readRules': ['approvals.rules'],
 } satisfies Record<'approvals.read' | 'approvals.readRules', string[]>;
@@ -437,10 +464,10 @@ export function readApprovalCard(tx: ApprovalReader, params: ReadApprovalParams,
   return { approval, action, version, report: value.report ?? '', options: value.options ?? [], round: action.binding.originalAction.round, ...(reason && { reason }), ...(decision && { decision }), ...(consumption && { consumption }), ...(result && { result }) };
 }
 
-export function readApprovalRules(tx: ApprovalReader, caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined) {
-  if (caller.principal !== 'owner' || !control || !sameInstance(control.address, caller.source)) {
+export function readApprovalRules(tx: ApprovalReader, caller: AuthenticatedCaller, _control?: RegisteredOwnerControl) {
+  if (caller.principal !== 'owner') {
     throw new decisions.ApprovalError('ACCESS_DENIED', 'owner.control');
   }
-  if (!sameInstance(control.address, tx.company)) throw new decisions.ApprovalError('INSTANCE_MISMATCH', 'owner.instance');
+  if (!sameInstance(caller.source, tx.company)) throw new decisions.ApprovalError('INSTANCE_MISMATCH', 'owner.instance');
   return decisions.rules(tx);
 }

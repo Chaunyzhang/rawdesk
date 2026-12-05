@@ -44,8 +44,10 @@ function inboxMetadata(tx: ReadRows, itemId: string) {
 
 function projectInboxItem(tx: ReadRows, item: InboxItem<'wire'>): InboxItem<'wire'> {
   const { createdAtMs, updatedAtMs, legacyResolved } = inboxMetadata(tx, item.itemId) ?? {};
+  const formVersion = item.kind === 'execution.formPending' ? tx.readRow({ domain: 'owner-inbox.item', id: item.itemId })?.version : undefined;
   return {
     ...item,
+    ...(formVersion !== undefined && { version: formVersion }),
     // Zero represents an unknown time and cannot replace a recorded one.
     createdAtMs: createdAtMs || item.createdAtMs || 0,
     ...(updatedAtMs !== undefined && { updatedAtMs }),

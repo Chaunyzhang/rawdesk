@@ -250,12 +250,9 @@ export async function readOwnerGrants(
   caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined, connectionGeneration: number,
   read: (query: { domains: string[] }) => Promise<GrantRowsSnapshot>,
 ) {
-  try {
-    requireControl(company, command, caller, control);
-  } catch (error) {
-    if (!(error instanceof OwnerDenial)) throw error;
-    throw failed(command.commandId, error.code, error.location);
-  }
+  if (caller.principal !== 'owner') throw failed(command.commandId, 'ACCESS_DENIED', 'owner.control');
+  if (!sameInstance(caller.source, company) || !sameInstance(command.target, company) || command.target.companyId !== company.companyId)
+    throw failed(command.commandId, 'INSTANCE_MISMATCH', 'owner.instance');
   if (command.params.cursor !== undefined) throw failed(command.commandId, 'INVALID_ARGUMENT', 'privacy.listGrants.cursor');
   return listGrants(await read({ domains: ['privacy.grant'] }), company, command.params.businessId, connectionGeneration);
 }

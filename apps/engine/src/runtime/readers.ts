@@ -16,12 +16,13 @@ import {
   type ActivitySnapshot, type CommandEnvelope, type CompanyAddress, type ConversationSnapshot,
   type WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
+import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import type { OpenRound } from '@rawdesk/contracts/driver';
 import type { ControlReadings, InterruptReceipt, LiveControlReadings } from '@rawdesk/contracts/intervention';
 import { operations as originalOps } from '@rawdesk/contracts/original/operations';
 import { getValidator as originalValidator } from '@rawdesk/contracts/original/validate';
-import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
+import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
 import { wakeReadDomains, wakeStatus } from '../execution/triggers.js';
 import { operations as allOwnerOps } from '@rawdesk/contracts/owner/operations';
@@ -33,8 +34,10 @@ import type { SessionToken } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
 import type { CompanyRead, CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { ManagedToolSource } from '@rawdesk/system-integrations/git/managed-tools';
+import type { StopMeasurement } from '../execution/subagent-reports.js';
+import type { observedCapabilities } from '../execution/capabilities.js';
 import { observeTool, observationError } from '../execution/approval-commands.js';
-import { type ReadCompany, failure, broker, deliveryStore } from '../execution/broker.js';
+import { type ReadCompany, failure, broker, BrokerNotConnected, deliveryStore } from '../execution/broker.js';
 import { interventionAssembly } from '../execution/intervene.js';
 import { executionConfig } from '../execution/round-config.js';
 import { occupancyAssembly } from '../execution/wake.js';
@@ -70,7 +73,33 @@ function controlReaders(options: Start, control: ReturnType<typeof controls>, fi
     const page = await finalReader(options, request.target.companyId).request({ kind: 'status', request }) as CompanySnapshot;
     yield* readers[wire.method]!(wire, { ...ctx, company: () => ({ changed: ctx.signal, read: async () => page }) });
   };
+  const occupancyQuery: Reader = async function* (wire, ctx) {
+    const request = wire as HarnessRequest<'occupancy.capacity' | 'occupancy.capabilities'>;
+    const error = checkHarnessCaller(request, ctx.caller);
+    if (error) throw localFailure(error, wire.commandId);
+    if (request.method === 'occupancy.capabilities') {
+      ctx.company(request.target.companyId);
+      const { session, report } = await finalReader(options, request.target.companyId).request({ kind: 'capabilities', request,
+        caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) }) as ReturnType<typeof observedCapabilities>;
+      const { runtime } = report;
+      if (runtime.actualHostBuild && runtime.actualDriverVersion && runtime.actualExecutableVersion) {
+        const { roleId, ...company } = request.target;
+        const measurement = await broker<StopMeasurement | undefined>(options, { wakeHost: { company, childStopMeasurement: { session, runtime } } }).catch(() => undefined);
+        if (measurement?.feature === 'subagent.independentStop' && isDeepStrictEqual(measurement.runtime, runtime) &&
+            measurement.sourceRef && (measurement.state === 'supported' || measurement.state === 'unsupported')) {
+          report.subagents.independentStop = { state: measurement.state, sourceRef: measurement.sourceRef };
+        }
+      }
+      yield report;
+    } else {
+      const capacity = await broker(options, { occupancy: { method: request.method, target: request.target, params: request.params } })
+        .catch(error => { throw error instanceof BrokerNotConnected ? localFailure('HOST_OFFLINE', request.commandId) : failure(error, request.commandId); });
+      if (!harnessValidator('#/definitions/CapacityStatus')(capacity)) throw localFailure('PROTOCOL_UNSUPPORTED', request.commandId);
+      yield capacity;
+    }
+  };
   return { 'occupancy.interruptStatus': byCommand,
+    'occupancy.capacity': occupancyQuery, 'occupancy.capabilities': occupancyQuery,
     async *'occupancy.controlReadings'(wire, ctx) {
       const request = wire as WorkRequest<'occupancy.controlReadings'>;
       const { round } = request.params;
@@ -84,12 +113,12 @@ function controlReaders(options: Start, control: ReturnType<typeof controls>, fi
     async *'conversation.readRounds'(wire, ctx) {
       const request = wire as WorkRequest<'conversation.readRounds'>;
       ctx.company(request.target.companyId);
-      yield await finalReader(options, request.target.companyId).request({ kind: 'roundActivity', request, caller: ctx.caller, trustedOwner: !!control.forCaller(ctx.caller) });
+      yield await finalReader(options, request.target.companyId).request({ kind: 'roundActivity', request, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
     },
     async *'memory.graph'(wire, ctx) {
       const request = wire as WorkRequest<'memory.graph'>;
       ctx.company(request.target.companyId);
-      yield await finalReader(options, request.target.companyId).request({ kind: 'graph', request, caller: ctx.caller, trustedOwner: !!control.forCaller(ctx.caller) });
+      yield await finalReader(options, request.target.companyId).request({ kind: 'graph', request, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
     },
   };
 }
@@ -101,7 +130,7 @@ function workReaders(options: Start, control: ReturnType<typeof controls>, final
     const method = wire.method as ViewMethod;
     if (method === 'assignments.read') {
       ctx.company(company.companyId);
-      yield await finalReader(options, company.companyId).request({ kind: 'assignment', request: wire as WorkRequest<'assignments.read'>, caller: ctx.caller, trustedOwner: !!control.forCaller(ctx.caller) });
+      yield await finalReader(options, company.companyId).request({ kind: 'assignment', request: wire as WorkRequest<'assignments.read'>, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
       return;
     }
     const snapshot = await ctx.company(company.companyId).read({ domains: workReadDomains[method] });
@@ -156,7 +185,7 @@ export function cliWire(wire: unknown): boolean {
   const { target, params, commandId } = wire as WireCommandEnvelope;
   const inner = params.command as WireCommandEnvelope;
   if (typeof params.secret !== 'string' || !target.companyId || inner?.commandId !== commandId) return false;
-  return isDeepStrictEqual(inner?.target, target) || (inner.method === 'organization.read' &&
+  return isDeepStrictEqual(inner?.target, target) || (['organization.read', 'occupancy.capacity'].includes(inner.method) &&
     isDeepStrictEqual(inner.target, { deviceId: target.deviceId, instanceId: target.instanceId }));
 }
 
@@ -164,7 +193,7 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
   const projection = (request: WireCommandEnvelope, ctx: ReadContext, after?: number) => {
     ctx.company(request.target.companyId!);
     return finalReader(options, request.target.companyId!).request({ kind: 'public', request, ...(after !== undefined && { after }),
-      caller: ctx.caller, trustedOwner: !!control.forCaller(ctx.caller) });
+      caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
   };
   const view: Reader = async function* (wire, ctx) { yield await projection(wire, ctx); };
   const subscribe: Reader = async function* (wire, context) {
@@ -195,7 +224,7 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       const request = wire as WorkRequest<'approvals.read'>;
       ctx.company(request.target.companyId);
       const reader = finalReader(options, request.target.companyId);
-      const query = { kind: 'approval' as const, request, caller: ctx.caller, trustedOwner: !!control.forCaller(ctx.caller) };
+      const query = { kind: 'approval' as const, request, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) };
       let view = await reader.request(query) as ApprovalView;
       if ('observe' in view) {
         let source: ManagedToolSource | null;
@@ -215,7 +244,7 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       const { rows } = await ctx.company(company.companyId).read({ domains: approvalReadDomains['approvals.readRules'] });
       try {
         yield readApprovalRules({ company, readRow: ref => rows.find(r => r.ref.id === ref.id)?.row },
-          ctx.caller, control.forCaller(ctx.caller));
+          ctx.caller);
       } catch (error) { throw failure(error, wire.commandId); }
     },
     async *'session.query'(wire, ctx) {
@@ -240,7 +269,7 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       const request = wire as HarnessRequest<'occupancy.recoveryStatus'>;
       context.company(request.target.companyId);
       yield await finalReader(options, request.target.companyId).request({ kind: 'recovery', request,
-        caller: context.caller, trustedOwner: !!control.forCaller(context.caller) });
+        caller: context.caller, trustedOwner: control.localOwner(context.caller) });
     },
     async *'budget.read'(wire, context) {
       const company = wire.target as CompanyAddress;
@@ -255,7 +284,7 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
     },
     async *'privacy.listGrants'(wire, context) {
       const request = wire as OwnerCommand<'privacy.listGrants'>;
-      yield await readOwnerGrants(request.target, request, context.caller, control.forCaller(context.caller), 1,
+      yield await readOwnerGrants(request.target, request, context.caller, undefined, 1,
         query => context.company(request.target.companyId).read(query));
     },
   };

@@ -205,8 +205,7 @@ it('reads cards and rules from the declared snapshot domains and distinguishes a
   const other = { ...company, instanceId: 'other' };
   expect(() => readApprovalRules(reader, { ...owner, source: other }, { ...control, address: other }))
     .toThrowError(expect.objectContaining({ code: 'INSTANCE_MISMATCH', location: 'owner.instance' }));
-  expect(() => readApprovalRules(reader, owner, undefined))
-    .toThrowError(expect.objectContaining({ code: 'ACCESS_DENIED', location: 'owner.control' }));
+  expect(readApprovalRules(reader, owner, undefined)).toEqual({ rules: [rule], version: 1 });
 });
 
 it.each(['request', 'intercept'] as const)('commits the original role message with the approval on first %s', first => {

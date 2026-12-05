@@ -42,12 +42,14 @@ import {
   committedMail, finalRoundSource, readFinalChanges, readFinalPosition, resolveFinalChange,
   type FinalChange, type FinalEvidence,
 } from '../memory/consume-final.js';
+import { observedCapabilities } from '../execution/capabilities.js';
 import { type Start, companyFile } from './writer-config.js';
 
 type SourceContext = ReturnType<FinalEvidence['mail']>;
 type FinalQuery =
   | ({ kind: 'public' } & PublicRead)
   | { kind: 'snapshot'; query: CompanyRead } | { kind: 'position' } | { kind: 'changes'; after: number } | { kind: 'resolve'; change: FinalChange }
+  | { kind: 'capabilities'; request: HarnessRequest<'occupancy.capabilities'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'recovery'; request: HarnessRequest<'occupancy.recoveryStatus'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'roundActivity'; request: WorkRequest<'conversation.readRounds'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'graph'; request: WorkRequest<'memory.graph'>; caller: AuthenticatedCaller; trustedOwner: boolean }
@@ -269,6 +271,10 @@ export function serveFinalReader(options: CompanyDatabase) {
         case 'position': return readFinalPosition(db);
         case 'changes': return readFinalChanges(db, query.after);
         case 'resolve': return resolveFinalChange(db, query.change, evidence);
+        case 'capabilities': {
+          const view = openRoleActivityRead(db, { company, roleId: query.request.target.roleId }, conversationViewer(company, query.caller, query.trustedOwner));
+          return observedCapabilities(db, query.request, view.canReadSourceRef);
+        }
         case 'status': return status(query.request);
         case 'controlReadings': {
           const { params: { round }, target, commandId } = query.request;

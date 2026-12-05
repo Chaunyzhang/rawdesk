@@ -22,6 +22,7 @@ import { holder } from './broker.js';
 import { prepareHandoffMaterial } from './handoff-material.js';
 import { batchRef } from './ingest.js';
 import { mailNotSent } from './intervene.js';
+import { releaseExitedResources } from './subagent-reports.js';
 import { closeProviderRequests } from './provider-requests.js';
 import { settingsFor } from './role-input.js';
 import { attemptRef, deliveryRef, inputRef, intentRef, nextMailSelection, put, refreshWake, requeueUnsentMail, type MailIntent } from './wake.js';
@@ -187,6 +188,7 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
     return commit('occupancy.publishHandoff', tx => {
       const latest = get(tx, id);
       if (latest.state !== 'pendingHandoff') return placementReceipt(latest);
+      const released = new Set<string>();
       const published = publishHandoff(tx, id);
       for (const attemptId of attemptsFor(db, role, generation)) {
         const ref = attemptRef(attemptId);
@@ -199,6 +201,15 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
           put(tx, ref, { ...attempt, state: 'needsReconciliation' });
         }
         const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
+        for (const tree of [attempt.tree, intent?.tree]) {
+          if (!tree || !outgoing!.trees.some(original => isDeepStrictEqual(original, tree))) continue;
+          const sessionId = attempt.binding.round.sessionId;
+          const key = JSON.stringify([sessionId, tree.treeId, tree.launchId, tree.treeGeneration]);
+          if (!released.has(key)) {
+            releaseExitedResources(db, tx, sessionId, tree, id);
+            released.add(key);
+          }
+        }
         if (intent) retireInputs(db, tx, attempt, intent);
         tx.apply({ rows: closeProviderRequests(db, tx, attemptId, Date.now()) });
       }
