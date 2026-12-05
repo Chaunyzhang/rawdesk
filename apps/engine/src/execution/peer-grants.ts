@@ -1,6 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
-import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
+import { readExecutionScope, type CompanyAddress, type InstanceAddress } from '@rawdesk/contracts/base';
 import type { TrustSubject } from '@rawdesk/contracts/devices';
 import type { RoundAttempt, RoundRef, TreeRef } from '@rawdesk/contracts/round';
 import { requestGrantItem } from '@rawdesk/owner-inbox/item';
@@ -12,7 +12,7 @@ import { attemptRef, intentRef, put, type MailIntent } from './wake.js';
 
 type NamedResource = Pick<CredentialScope, 'credentialRef' | 'resourceKind'>;
 type FrozenResource = Required<NamedResource> & { version: number };
-type Placement = { company: CompanyAddress; businessId: string; execution: InstanceAddress; round: RoundRef; tree: TreeRef };
+type Placement = { company: CompanyAddress; businessId?: string; execution: InstanceAddress; round: RoundRef; tree: TreeRef };
 type Selection = Omit<Placement, 'tree'> & { resources: FrozenResource[] };
 const selectionRef = (id: string) => ({ domain: 'execution.peerGrantSelection', id });
 
@@ -26,8 +26,9 @@ function roundPlacement(tx: WriteTransaction, round: RoundRef) {
   const { roleId: _roleId, ...company } = round.role;
   if (!attempt || !intent || !equal(tx.company, company) || !equal(round, attempt.binding.round) ||
       !equal(round, intent.round) || !equal(attempt.binding.execution, intent.execution) ||
-      (attempt.tree && !equal(attempt.tree, intent.tree)) || !attempt.binding.businessId ||
-      attempt.binding.businessId !== intent.scope?.businessId) mismatch();
+      (attempt.tree && !equal(attempt.tree, intent.tree))) mismatch();
+  const scope = readExecutionScope(company.companyId, attempt.binding);
+  if (!equal(scope, intent.scope)) mismatch();
   return { attempt, intent, company, businessId: attempt.binding.businessId, execution: attempt.binding.execution };
 }
 
@@ -36,17 +37,18 @@ function roundPlacement(tx: WriteTransaction, round: RoundRef) {
 export function freezePeerGrants(tx: WriteTransaction, round: RoundRef, requested: readonly NamedResource[]) {
   const ref = selectionRef(round.attemptId);
   const previous = tx.readRow(ref)?.value as Selection | undefined;
-  if (previous) {
-    if (!equal(previous.round, round)) mismatch();
-    return previous;
+  if (previous && !equal(previous.round, round)) mismatch();
+  const { company, businessId, execution } = previous ?? roundPlacement(tx, round);
+  if (businessId === undefined && requested.length) {
+    throw Object.assign(new Error('execution.peerGrants.companyResources'), { code: 'INVALID_ARGUMENT' });
   }
-  const { company, businessId, execution } = roundPlacement(tx, round);
+  if (previous) return previous;
   const resources = new Map<string, FrozenResource>();
   for (const { credentialRef, resourceKind = 'credential' } of requested) {
-    const row = grantRef({ businessId, execution, credentialRef, resourceKind });
+    const row = grantRef({ businessId: businessId!, execution, credentialRef, resourceKind });
     resources.set(row.domain + row.id, { credentialRef, resourceKind, version: tx.readRow(row)?.version ?? 0 });
   }
-  const selection = { company, round, execution, businessId, resources: [...resources.values()] };
+  const selection = { company, round, execution, ...(businessId !== undefined && { businessId }), resources: [...resources.values()] };
   put(tx, ref, selection);
   return selection;
 }
@@ -86,28 +88,30 @@ export function injectPeerGrants(tx: WriteTransaction, port: PeerGrantPort,
   const missing: Missing[] = [];
   const resident = port.resident;
   if (resident === 'unknown') return { status: 'replaceProcess', missing };
-  const held = new Map(resident.credentials.map(entry => [entry.credentialRef, entry.version]));
-  if (held.size) {
+  if (businessId === undefined) return { status: resident.credentials.length ? 'replaceProcess' : 'ready', missing };
+  const held = new Set<string>();
+  if (resident.credentials.length) {
     const origin = resident.placement;
     if (!equal(origin.company, company) || !equal(origin.execution, execution) || !equal(origin.tree, tree) ||
         origin.businessId !== businessId || !equal(origin.round.role, round.role) || origin.round.sessionId !== round.sessionId ||
         origin.round.occupancyGeneration !== round.occupancyGeneration) return { status: 'replaceProcess', missing };
-    for (const [credentialRef, version] of held) {
+    for (const { credentialRef, version } of resident.credentials) {
       const grant = tx.readRow(grantRef({ businessId, execution, credentialRef }));
       if (grant?.value.granted !== true || !isCredentialKind(grant.value.resourceKind) || grant.version !== version ||
           !selection.resources.some(r => r.resourceKind === 'credential' && r.credentialRef === credentialRef && r.version === version))
         return { status: 'replaceProcess', missing };
+      held.add(credentialRef);
     }
   }
   for (const { resourceKind, credentialRef, version } of selection.resources) {
     const scope = { businessId, execution, resourceKind, credentialRef };
     const grant = tx.readRow(grantRef(scope));
     let reason: Missing['reason'];
-    if ((grant?.version ?? 0) !== version) {
-      reason = 'grantChanged';
-    } else if (resourceKind === 'browserIdentity') {
-      reason = grant?.value.granted === true ? browserRuntimeReason : 'notGranted';
+    const changed = (grant?.version ?? 0) !== version;
+    if (resourceKind === 'browserIdentity') {
+      reason = changed ? 'grantChanged' : grant?.value.granted === true ? browserRuntimeReason : 'notGranted';
     } else {
+      if (port.signal.aborted) return { status: 'replaceProcess', missing };
       if (held.has(credentialRef)) continue;
       const delivery = injectNamedCredential(tx, attempt, { peer: execution, businessId, round,
         inject(name, value) {
@@ -119,7 +123,7 @@ export function injectPeerGrants(tx: WriteTransaction, port: PeerGrantPort,
       if (result === 'injected') continue;
       if (result === 'executionMismatch') mismatch();
       if (result === 'effectUnknown') return { status: 'replaceProcess', missing };
-      reason = result;
+      reason = changed ? 'grantChanged' : result;
     }
     const entry: Missing = { credentialRef, resourceKind, reason };
     if (reason === 'notGranted' || reason === 'credentialUnavailable') {
@@ -130,5 +134,5 @@ export function injectPeerGrants(tx: WriteTransaction, port: PeerGrantPort,
     }
     missing.push(entry);
   }
-  return { status: 'ready', missing };
+  return { status: port.signal.aborted ? 'replaceProcess' : 'ready', missing };
 }

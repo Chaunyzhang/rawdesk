@@ -97,26 +97,28 @@ function pair(address: InstanceAddress) {
 
 // Independent instance root and a paired, authenticated in-memory channel per root process.
 // The receiving endpoint has its own placement, session key, and resident environment.
-function bind(device: ReturnType<typeof pair>, businessId: string, roleId: string,
-  requests: Parameters<typeof freezePeerGrants>[2] = [credential]) {
+function bind(device: ReturnType<typeof pair>, businessId: string | undefined, roleId: string,
+  requests: Parameters<typeof freezePeerGrants>[2] = [credential], trigger: 'message' | 'timer' = 'message') {
   const execution = device.subject.peer.address;
   const role = { ...company, roleId };
   const round = { role, attemptId: randomUUID(), roundId: randomUUID(), sessionId: randomUUID(), occupancyGeneration: 1 };
   const tree = { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 };
-  const placement = { company, execution, businessId, round, tree };
+  const scope = businessId === undefined ? { scope: 'company' as const, companyId: company.companyId }
+    : { scope: 'business' as const, companyId: company.companyId, businessId };
+  const placement = { company, execution, ...(businessId !== undefined && { businessId }), round, tree };
   const conversationId = 'owner/' + roleId;
   const origin = command('conversation.send', {});
   const messageId = origin.commandId;
   transact(tx => {
-    const attempt: RoundAttempt<'wire'> = { state: 'starting', tree, binding: { businessId, round, execution,
+    const attempt: RoundAttempt<'wire'> = { state: 'starting', tree, binding: { ...(businessId === undefined ? scope : { businessId }), round, execution,
       accountConfigVersion: '1', accountRef: 'vendor', accountWindowIds: [], driverVersion: '1', grantVersion: 0,
       model: 'model', relationVersion: 1, ruleVersion: 0, settingsVersion: '1' } };
     const intent: MailIntent = { round, tree, execution, workspace: { ownerDeviceId: execution.deviceId, rootId: 'w', relativePath: '.' },
-      scope: { scope: 'business', companyId: company.companyId, businessId }, conversationId, causeId: messageId,
-      commandId: origin.commandId, intentId: randomUUID(), messageIds: [messageId], credentials: [] };
+      scope, conversationId, causeId: messageId,
+      commandId: origin.commandId, intentId: randomUUID(), messageIds: trigger === 'message' ? [messageId] : [], credentials: [] };
     put(tx, attemptRef(round.attemptId), attempt);
     put(tx, intentRef(round.attemptId), intent);
-    put(tx, { domain: 'conversations.message', id: messageId }, { businessId, conversationId, messageId,
+    if (trigger === 'message') put(tx, { domain: 'conversations.message', id: messageId }, { ...scope, conversationId, messageId,
       commandId: origin.commandId, workspace: intent.workspace, body: '开始', sender: owner, recipients: [role], memberVersion: 1, commitSequence: tx.commitSequence });
     freezePeerGrants(tx, round, requests);
   });
@@ -248,7 +250,7 @@ it('keeps same-name browser consent separate and never resolves it as a credenti
   transact(tx => {
     const attempt = tx.readRow(attemptRef(target.port.round.attemptId))!.value as RoundAttempt<'wire'>;
     const sink = vi.fn();
-    expect(() => injectNamedCredential(tx, attempt, { ...target.port, peer: first, inject: sink }, browser, 1, resolver))
+    expect(() => injectNamedCredential(tx, attempt, { round: target.port.round, businessId: scope.businessId, peer: first, inject: sink }, browser, 1, resolver))
       .toThrow('privacy.inject.resourceKind');
     expect(resolver).toHaveBeenCalledTimes(1);
     expect(sink).not.toHaveBeenCalled();
@@ -298,6 +300,21 @@ it('rejects a different holder or stale link and retires a prewarmed process aft
   expect(fresh.environment.size).toBe(0);
 });
 
+function refuse(item: InboxItem<'wire'>) {
+  const handler = inboxHandlers({ trustedOwner: identity => identity === caller,
+    canReadSource: (_tx, viewer, source) => canReadEvidence(db, viewer, source) })['inbox.reply'];
+  const reply = command('inbox.reply', { kind: 'decision', option: '拒绝', itemId: item.itemId,
+    causeKind: 'message', causeId: item.sourceId, messageId: randomUUID() }, 1);
+  expect(execute(writer, reply, caller, handler)).toMatchObject({ status: 'applied', result: { status: 'resolved', version: 2 } });
+}
+
+function release(port: PeerGrantPort) {
+  transact(tx => {
+    const ref = attemptRef(port.round.attemptId);
+    put(tx, ref, { ...tx.readRow(ref)!.value, state: 'released' });
+  });
+}
+
 it('keeps a chat refusal separate from consent and resolves outstanding items on signed revocation', () => {
   const b = pair(first);
   const approved = { ...credential, execution: first, businessId: 'edit', granted: true };
@@ -312,14 +329,113 @@ it('keeps a chat refusal separate from consent and resolves outstanding items on
     });
   }
   const original = items().find(i => i.conversationId === one.conversationId)!;
-  const handler = inboxHandlers({ trustedOwner: identity => identity === caller,
-    canReadSource: (_tx, viewer, source) => canReadEvidence(db, viewer, source) })['inbox.reply'];
-  const reply = command('inbox.reply', { kind: 'decision', option: '拒绝', itemId: original.itemId,
-    causeKind: 'message', causeId: original.sourceId, messageId: randomUUID() }, 1);
-  expect(execute(writer, reply, caller, handler)).toMatchObject({ status: 'applied', result: { status: 'resolved', version: 2 } });
+  refuse(original);
+  const replay = transact(tx => injectPeerGrants(tx, one.port, () => undefined));
+  expect(replay.missing[0]?.itemId).toBe(original.itemId);
+  expect(items()).toHaveLength(2);
   expect(transact(tx => tx.readRow(grantRef(approved)))).toMatchObject({ version: 1, value: { granted: true } });
   decide({ ...approved, granted: false }, 1);
   expect(items().find(i => i.itemId === original.itemId)).toMatchObject({ version: 2, responses: [{ option: '拒绝' }] });
   expect(items().find(i => i.conversationId === two.conversationId)).toMatchObject({ version: 2, status: 'resolved',
     body: expect.stringContaining('本人已撤销授权') });
+});
+
+it('keeps retries idempotent but opens a replyable item for a new source after a timer or refusal', () => {
+  const device = pair(first);
+  const role = 'editor';
+  transact(tx => put(tx, { domain: 'organization.role', id: role }, { displayName: role, scope: 'business', businessId: 'edit' }));
+  const timer = bind(device, 'edit', role, [credential], 'timer');
+  const itemId = (port: PeerGrantPort) => deliver(port).missing[0]!.itemId!;
+  const timerId = itemId(timer.port);
+  expect(items().find(i => i.itemId === timerId)?.origin).toBeUndefined();
+  release(timer.port);
+  const chat = bind(device, 'edit', role);
+  const chatId = itemId(chat.port);
+  expect(chatId).not.toBe(timerId);
+  expect(items().find(i => i.itemId === chatId)?.origin?.conversationId).toBe(chat.conversationId);
+  release(chat.port);
+  const pending = bind(device, 'edit', role);
+  expect(itemId(pending.port)).toBe(chatId);
+  refuse(items().find(i => i.itemId === chatId)!);
+  expect(itemId(pending.port)).toBe(chatId);
+  expect(items()).toHaveLength(2);
+  release(pending.port);
+  const next = bind(device, 'edit', role);
+  const newId = itemId(next.port);
+  expect(newId).not.toBe(chatId);
+  expect(items().find(i => i.itemId === newId)).toMatchObject({ status: 'open', origin: { conversationId: next.conversationId } });
+  expect(itemId(next.port)).toBe(newId);
+  decide({ ...credential, execution: first, businessId: 'edit', granted: true });
+  expect(items().filter(i => i.itemId === timerId || i.itemId === newId).map(i => i.status)).toEqual(['resolved', 'resolved']);
+});
+
+it('checks the resident process even for a company round with no credential requests', () => {
+  const device = pair(first);
+  expect(() => bind(device, undefined, 'ceo', [credential])).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+  const { port } = bind(device, undefined, 'ceo', []);
+  expect(deliver(port)).toEqual({ status: 'ready', missing: [] });
+  expect(deliver({ ...port, resident: 'unknown' }).status).toBe('replaceProcess');
+  expect(deliver({ ...port, resident: { placement: { ...port, businessId: 'edit' },
+    credentials: [{ credentialRef: name, version: 1 }] } }).status).toBe('replaceProcess');
+  expect(() => transact(tx => freezePeerGrants(tx, port.round, [browser]))).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+});
+
+it('checks every resident credential version and its original business and session', () => {
+  const device = pair(first);
+  const grant = { ...credential, execution: first, businessId: 'edit', granted: true };
+  decide(grant);
+  decide(grant, 1);
+  const { port } = bind(device, 'edit', 'editor');
+  const current = { credentialRef: name, version: 2 };
+  expect(deliver({ ...port, resident: { placement: port, credentials: [current, current] } }).status).toBe('ready');
+  for (const credentials of [[{ ...current, version: 1 }, current], [current, { ...current, version: 1 }]]) {
+    expect(deliver({ ...port, resident: { placement: port, credentials } }).status).toBe('replaceProcess');
+  }
+  for (const placement of [{ ...port, businessId: 'sales' }, { ...port, round: { ...port.round, sessionId: 'previous' } }]) {
+    expect(deliver({ ...port, resident: { placement, credentials: [current] } }).status).toBe('replaceProcess');
+  }
+});
+
+it('stops before resolving another secret on disconnect and audits an uncertain handoff', () => {
+  const device = pair(first);
+  const grant = { ...credential, execution: first, businessId: 'edit', granted: true };
+  const secondRef = { credentialRef: 'second' };
+  decide(grant);
+  decide({ ...grant, ...secondRef });
+  const { port } = bind(device, 'edit', 'editor', [credential, secondRef]);
+  const abort = new AbortController();
+  const resolve = vi.fn(() => 'test-value');
+  const result = transact(tx => injectPeerGrants(tx, { ...port, signal: abort.signal, inject(...args) {
+    port.inject(...args);
+    abort.abort();
+  } }, resolve));
+  expect(result.status).toBe('replaceProcess');
+  expect(resolve).toHaveBeenCalledTimes(1);
+  const audit = () => snapshotReader(db)({ domains: ['privacy.injectionAudit'] }).rows.map(r => r.row.value);
+  const fresh = bind(device, 'edit', 'other', [secondRef]);
+  const unknown = transact(tx => injectPeerGrants(tx, { ...fresh.port, inject() { throw Error('handoff lost'); } }, resolve));
+  expect(unknown.status).toBe('replaceProcess');
+  expect(audit()).toContainEqual(expect.objectContaining({ attemptId: fresh.port.round.attemptId, result: 'effectUnknown' }));
+});
+
+it('records a denial audit for a frozen credential whose version changed', () => {
+  const { port } = bind(pair(first), 'edit', 'editor');
+  decide({ ...credential, execution: first, businessId: 'edit', granted: true });
+  const resolve = vi.fn(() => 'test-value');
+  expect(transact(tx => injectPeerGrants(tx, port, resolve)).missing).toEqual([{ ...credential, resourceKind: 'credential', reason: 'grantChanged' }]);
+  expect(resolve).not.toHaveBeenCalled();
+  expect(snapshotReader(db)({ domains: ['privacy.injectionAudit'] }).rows.map(r => r.row.value)).toMatchObject([
+    { attemptId: port.round.attemptId, authorizationVersion: 1, result: 'notGranted' }]);
+  expect(items()).toHaveLength(0);
+});
+
+it('authenticates before rejecting and auditing an invalid direct grant request', () => {
+  const grant = { ...credential, businessId: 'edit', execution: first, granted: true };
+  const change = command('privacy.setGrant', { grant });
+  const signed = { ...change, params: { proof: proof(change, scopeGrantKeys(grant).targetId), grant: { ...grant, resourceKind: 'unknown' as never } } };
+  expect(executeSetGrant(writer, signed, caller, undefined, now)).toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED' } });
+  expect(executeSetGrant(writer, signed, caller, control, now)).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT' } });
+  const rows = snapshotReader(db)({ domains: ['owner.audit', 'owner.decision', 'privacy.grant', 'privacy.browserIdentityGrant'] }).rows;
+  expect(rows.map(r => [r.ref.domain, r.row.value.result, r.row.value.commandId])).toEqual([
+    ['owner.audit', 'denied', signed.commandId], ['owner.audit', 'denied', signed.commandId]]);
 });

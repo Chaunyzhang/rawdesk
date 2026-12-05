@@ -6,7 +6,7 @@ import type {
 import type { CompanyPairParams, CompanyUnpairParams } from '@rawdesk/contracts/devices';
 import { getValidator as deviceSchema } from '@rawdesk/contracts/devices/validate';
 import type {
-  ChallengeRequest, ListGrantsParams, LocalOwnerControl, OwnerAudit, OwnerChallenge, OwnerChangeReceipt, OwnerDecision, SetGrantParams, SignedProof,
+  ChallengeRequest, ListGrantsParams, LocalOwnerControl, OwnerAudit, OwnerChallenge, OwnerChangeReceipt, OwnerDecision, SetResourceGrantParams, SignedProof,
 } from '@rawdesk/contracts/owner';
 import { changeCompanyTrust, trustRef, type companyPairings } from '@rawdesk/privacy/device-trust';
 import { resolveGrantItems } from '@rawdesk/owner-inbox/item';
@@ -252,13 +252,19 @@ function applyOwnerChange(writer: TransactionPort, command: WireCommandEnvelope,
 }
 
 export function executeSetGrant(
-  writer: TransactionPort, command: RequestEnvelope<'privacy.setGrant', CompanyAddress, SetGrantParams>,
+  writer: TransactionPort, command: RequestEnvelope<'privacy.setGrant', CompanyAddress, SetResourceGrantParams>,
   caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined, now = Date.now,
 ) {
-  const { grant } = command.params;
-  const target = { targetId: grantTargetId(grant), row: grantRef(grant) };
-  return executeOwnerChange(writer, command, caller, control, target, (tx, decision) => ({
-    rows: [...setGrant(tx, grant, decision).rows, ...resolveGrantItems(tx, grant, tx.readRow(target.row)?.value.granted === true)],
+  const grant = command.params?.grant;
+  const validGrant = deviceSchema('owner.json#/definitions/ScopeGrant');
+  const target = () => ({ targetId: grantTargetId(grant), row: grantRef(grant) });
+  const audited = ownerWriter(writer, control,
+    () => validGrant(grant) ? target() : { targetId: 'privacy.setGrant' },
+    () => {
+      if (!validGrant(grant)) throw new OwnerDenial('INVALID_ARGUMENT', 'params.grant');
+    });
+  return applyOwnerChange(audited, command, caller, control, target, (tx, decision) => ({
+    rows: [...setGrant(tx, grant, decision).rows, ...resolveGrantItems(tx, grant, tx.readRow(grantRef(grant))?.value.granted === true)],
   }), now);
 }
 
