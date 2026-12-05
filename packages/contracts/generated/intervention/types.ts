@@ -100,7 +100,9 @@ export type PeerDeliveryEvidence = {
     gaps?:             PeerSequenceGap[];
     mail:              PeerMailRecord;
     roles?:            RecipientReceipt[];
+    sendStatus?:       PeerSendStatus;
     waitingForPeer?:   boolean;
+    waitingReason?:    PeerWaitingReason;
 }
 
 export type PeerAttachmentEvidence = {
@@ -210,6 +212,14 @@ export type RecipientReceipt = {
 }
 
 export type Status = "pending" | "received" | "consumed";
+
+export type PeerSendStatus = "queued" | "possiblySent" | "needsReconciliation" | "cancelled" | "confirmed";
+
+/**
+ * Latest evidence explaining the wait. A missing current connection observation does not
+ * prove the peer offline.
+ */
+export type PeerWaitingReason = "peerOffline" | "trustRevoked" | "protocolUnsupported" | "connectionNotObserved" | "receiptPending";
 
 export type SnapshotPosition = {
     complete:             boolean;

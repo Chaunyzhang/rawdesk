@@ -8,6 +8,7 @@ import { BroadcastChannel, isMainThread, parentPort, workerData } from 'node:wor
 import { registered } from '@rawdesk/artifact-store/delivery';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
+import { cancelPeerMailHandler } from '@rawdesk/command-runtime/peer-outbox';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { operations as approvalOps } from '@rawdesk/contracts/approval/operations';
 import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
@@ -126,6 +127,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const mutations = new Map<string, CommandHandler>(Object.entries({ ...assignments, ...companyPricing(db, root),
     ...companyMutations(db, mail, control.localOwner, peerMail.services) }));
   mutations.set('occupancy.interrupt', interruptHandler);
+  mutations.set('devices.cancelMail', cancelPeerMailHandler);
   const liveControls = new Map<string, LiveControl>();
   const probes = companyAccountProbes(options, company, db, commit, state, committed);
   const peer = supervisorPeerExecution(options);
