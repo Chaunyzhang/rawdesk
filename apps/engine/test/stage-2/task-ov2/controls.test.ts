@@ -8,6 +8,7 @@ import { companyReaders } from '../../../src/runtime/readers.js';
 import { workCommands } from '../../../src/execution/work-commands.js';
 import { approvalDecisionCommands } from '../../../src/execution/approval-commands.js';
 import { interruptHandler, issuedIntervention, lookupIssuedIntervention } from '../../../src/execution/intervene.js';
+import { roundPermitMessages, type RoundMessageContext } from '../../../src/execution/round-messages.js';
 import { companyMutations } from '../../../src/execution/company-commands.js';
 import { companyCommit } from '../../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../../src/server.js';
@@ -61,6 +62,13 @@ function formAnswer(f: ReturnType<typeof formFixture>) {
     params: { kind: 'answer', itemId: f.itemId, messageId: 'answer-mail', causeKind: 'action', causeId: f.form.sourceRef,
       body: JSON.stringify(answers) } };
 }
+
+it('F-05 returns a correlated error for an unknown issued command on the live round', () => {
+  const f = formFixture();
+  const context = { handshaken: true, intent: f.intent, link, commit: companyCommit(f.writer, company, owner) } as RoundMessageContext;
+  expect(roundPermitMessages.issuedIntervention!(context, { method: 'issuedIntervention', id: 'lookup', params: 'unknown' }))
+    .toEqual({ id: 'lookup', error: 'Issued intervention lookup failed' });
+});
 
 it.each([{ instanceId: 'other' }, { deviceId: 'other' }])('F-05 rejects a form reply addressed to %o', async other => {
   const f = formFixture();

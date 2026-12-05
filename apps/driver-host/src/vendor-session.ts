@@ -39,7 +39,8 @@ function immutableConfig({ systemPrompt: _prompt, settingsVersion: _settings, ..
   return identity;
 }
 
-export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, call: Call, lost: (error: unknown) => void) {
+export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, call: Call, lost: (error: unknown) => void,
+  engineDetached?: () => void) {
   let boot = initial;
   const { tree } = initial.open;
   const store = await CheckpointFile.load(initial.checkpoint, tree, initial.boundary?.generation ?? initial.resume?.generation ?? 1, initial.resume?.vendorSessionId);
@@ -63,7 +64,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   let closed = false, lostReported = false;
   let adapter: ReturnType<typeof vendorAdapter> | undefined;
   let runtime: Awaited<ReturnType<ReturnType<typeof vendorAdapter>['initialize']>> | undefined;
-  const engine = new EngineLink(store, hosts.driverLaunchId, async () => boot.registration, () => !!input && !input.destroyed);
+  const engine = new EngineLink(store, hosts.driverLaunchId, async () => boot.registration, () => !!input && !input.destroyed, engineDetached);
   let issued: Reply['issued'], negotiated: Reply['open'];
   const connect = (header: FrameHeader, delivery: string): EngineConnection => ({
     local: header.receiver, peer: header.sender, engineLaunchId: header.engineLaunchId, generation: header.connectionGeneration,

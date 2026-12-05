@@ -59,8 +59,13 @@ export function serveSharedHost(hostLaunchId: string) {
           process.send!({ treeId, message: { method, params, id } }, undefined, undefined, (error: Error | null) => { if (error) rpc.reject(error); });
           return rpc.promise.finally(() => pending.delete(id)) as Promise<T>;
         }
+        function engineDetached() {
+          for (const rpc of pending.values()) {
+            if (rpc.method === 'issuedIntervention') rpc.reject(Error('Engine disconnected'));
+          }
+        }
         slot = { pending, session: vendorSession(message, hosts, call, reason =>
-          send(treeId, { method: 'unconfirmed', params: { reason: String(reason) } })) };
+          send(treeId, { method: 'unconfirmed', params: { reason: String(reason) } }), engineDetached) };
         trees.set(treeId, slot);
       }
       if (message.method === 'prepareResume') {
@@ -99,13 +104,7 @@ export function serveSharedHost(hostLaunchId: string) {
       catch (error) { send(treeId, { method: 'sessionSealed', id: message.id, error: String(error) }); }
       return;
     }
-    if (message.method === 'disconnect') {
-      session.disconnect();
-      for (const rpc of slot.pending.values()) {
-        if (rpc.method === 'issuedIntervention') rpc.reject(Error('Engine disconnected'));
-      }
-      return;
-    }
+    if (message.method === 'disconnect') { session.disconnect(); return; }
     if (message.method === 'accountProbe') {
       try { send(treeId, { method: 'accountProbed', id: message.id, result: await session.accountStatus() }); }
       catch { send(treeId, { method: 'accountProbed', id: message.id }); }
