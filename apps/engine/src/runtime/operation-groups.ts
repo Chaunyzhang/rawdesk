@@ -21,14 +21,17 @@ const { 'conversation.send': _send, ...baseMethods } = base;
 const { 'occupancy.interruptStatus': _status, ...interventionMethods } = intervention;
 export { accountingVariants } from '@rawdesk/command-runtime/pricing-ports';
 export { getValidator as accountingValidator } from '@rawdesk/contracts/accounting/validate';
-const { 'assignments.deliver': _deliver, 'occupancy.close': _close, ...workMethods } = work;
+const { 'assignments.deliver': _deliver, 'occupancy.close': _close, 'organization.spawnWorker': _spawn, ...workMethods } = work;
 export const publicGroups = [
   { operations: {
     'devices.status': devices['devices.status'],
     'devices.capabilities': devices['devices.capabilities'],
     'devices.attachVm': devices['devices.attachVm'],
     'devices.pair': devices['devices.pair'],
-    'devices.unpair': devices['devices.unpair']
+    'devices.unpair': devices['devices.unpair'],
+    'organization.spawnWorker': devices['organization.spawnWorker'],
+    'occupancy.start': devices['occupancy.start'],
+    'occupancy.replace': devices['occupancy.replace']
   }, getValidator: devicesValidator },
   { operations: accounting, getValidator: priceValidator },
   { operations: baseMethods, getValidator: baseValidator },
@@ -40,9 +43,7 @@ export const publicGroups = [
     'occupancy.capacity': harness['occupancy.capacity'],
     'occupancy.capabilities': harness['occupancy.capabilities'],
     'occupancy.stopSubagent': harness['occupancy.stopSubagent'],
-    'occupancy.start': harness['occupancy.start'],
     'occupancy.close': harness['occupancy.close'],
-    'occupancy.replace': harness['occupancy.replace'],
     'occupancy.reset': harness['occupancy.reset'],
     'occupancy.recoveryStatus': harness['occupancy.recoveryStatus'],
     'occupancy.interruptStatus': harness['occupancy.interruptStatus'],

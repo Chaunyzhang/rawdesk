@@ -1,0 +1,87 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { CompanyAddress, InstanceAddress, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import { checkPeerIdentity, sameCompany, sameInstance, type TrustSubject } from '@rawdesk/contracts/devices';
+import { checkExecutionPlacement, type AuthenticatedExecutionLink, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
+import type { HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { OpenRoundRejected } from '@rawdesk/contracts/driver';
+import type { TreeRef } from '@rawdesk/contracts/round';
+import type { TransactionReader } from '@rawdesk/command-runtime/ports';
+import { placementFailure } from '@rawdesk/command-runtime/occupancy-commands';
+import { readCompanyTrust, requireCompanyPeer } from '@rawdesk/privacy/device-trust';
+import type { ReservationInput } from '@rawdesk/budget/reserve';
+import type { LegacyExecutionConfig } from './account-config.js';
+import type { Start } from '../runtime/writer-config.js';
+import { broker } from './broker.js';
+
+const seatRef = (role: RoleAddress, generation: number) =>
+  ({ domain: 'execution.seatPlacement', id: JSON.stringify([role.roleId, generation]) });
+export const launchRef = (attemptId: string) => ({ domain: 'execution.remoteLaunch', id: attemptId });
+
+export function currentPlacement(tx: TransactionReader, role: RoleAddress) {
+  const current = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
+  if (!current?.sessionId) return;
+  const placed = tx.readRow(seatRef(role, Number(current.occupancyGeneration)))?.value as
+    { execution: InstanceAddress; workspace: WorkspaceRef } | undefined;
+  if (placed && sameInstance(placed.execution, current.execution as InstanceAddress)) return placed;
+}
+
+export function seatChange(tx: TransactionReader, role: RoleAddress, generation: number, execution: InstanceAddress, workspace: WorkspaceRef) {
+  const ref = seatRef(role, generation);
+  const version = tx.readRow(ref)?.version ?? 0;
+  return { rows: [{ ref, expectedVersion: version, next: { version: version + 1, value: { execution, workspace } } }] };
+}
+
+export function placementTrustError(tx: TransactionReader, execution: InstanceAddress) {
+  const trust = readCompanyTrust(tx, execution);
+  if (!trust?.paired || trust.peer.mode !== 'executor') return 'ACCESS_DENIED' as const;
+  return checkPeerIdentity(trust.peer, trust.peer, tx.company);
+}
+
+export function remoteProfile(db: DatabaseSync | undefined, tx: TransactionReader, role: RoleAddress, commandId: string,
+  execution: InstanceAddress, selection: HarnessSelection, account?: RegisteredAccount, requested?: WorkspaceRef) {
+  const fail = (code: Parameters<typeof placementFailure>[1], location: string) => placementFailure(commandId, code, location);
+  if (!account) return fail('NOT_FOUND', 'params.selection.accountRef');
+  const previous = currentPlacement(tx, role);
+  const workspace = requested ?? (previous && sameInstance(previous.execution, execution) ? previous.workspace : undefined);
+  const mismatch = checkExecutionPlacement(execution, account, { ...execution, occupancyGeneration: 0, selection, ...(workspace && { workspace }) });
+  if (mismatch) return fail(mismatch, 'params.selection');
+  if (!workspace) return fail('INVALID_ARGUMENT', 'params.workspace');
+  const denied = placementTrustError(tx, execution);
+  if (denied) return fail(denied, 'devices.trust');
+  const accountWindowIds = db?.prepare(`SELECT value_json->>'$.scope.windowId' AS windowId FROM current_rows
+    WHERE domain='budget.limit' AND value_json->>'$.scope.kind'='accountWindow'
+    AND value_json->>'$.scope.scopeId'=? ORDER BY windowId`).all(account.accountRef).map(r => String(r.windowId)) ?? [];
+  return { execution, workspace, driverId: account.registration.driverId, accountRef: account.accountRef,
+    model: selection.model ?? 'official-default', driverVersion: 'pending-observation',
+    accountConfigVersion: String(account.version), accountWindowIds };
+}
+
+// Supplied by the paired channel. Every operation is addressed to this exact authenticated link.
+export type PeerLink = AuthenticatedExecutionLink & { accountRef: string; subject: TrustSubject; trustVersion: number;
+  estimate: Pick<ReservationInput, 'estimatedMicros' | 'windows' | 'tokens' | 'estimatedCredits'>;
+  driverVersion?: string; contextCapacity?: NonNullable<LegacyExecutionConfig['contextCapacity']>; credentialRefs?: Record<string, string[]> };
+export type Launch = RemoteOpenRound['launch'];
+type Outcome = { launch: Launch; state: 'accepted' | 'unknown' } |
+  { launch: Launch; state: 'rejected'; rejection: OpenRoundRejected };
+export type ReleaseSeat = { role: RoleAddress; execution: InstanceAddress; occupancyGeneration: number; trees: TreeRef[] };
+export interface PeerExecutionPort {
+  connect(company: CompanyAddress, execution: InstanceAddress, accountRef: string, model?: string): Promise<PeerLink | undefined>;
+  open(link: PeerLink, frame: RemoteOpenRound): Promise<Outcome>;
+  lookup(link: PeerLink, original: Launch): Promise<Outcome>;
+  release(link: PeerLink, seat: ReleaseSeat): Promise<{ released: ReleaseSeat }>;
+}
+export function supervisorPeerExecution(options: Start): PeerExecutionPort {
+  const call = <T>(method: string, params: object) => broker<T>(options, { peerExecution: { method, ...params } }, AbortSignal.timeout(8000));
+  return { async connect(company, execution, accountRef, model) {
+    const link = await call<PeerLink | undefined>('connect', { company, execution, accountRef, model });
+    return link?.engineLaunchId === options.launch ? link : undefined;
+  },
+    open: (link, frame) => call('open', { link, frame }), lookup: (link, original) => call('lookup', { link, original }),
+    release: (link, seat) => call('release', { link, seat }) };
+}
+export function authenticated(tx: TransactionReader, execution: InstanceAddress, link: PeerLink) {
+  if (!link.company || !link.execution || !link.subject?.peer?.address || !sameCompany(link.company, tx.company) || !sameInstance(link.execution, execution) ||
+      !sameInstance(link.subject.peer.address, execution) || link.subject.peer.mode !== 'executor') return false;
+  try { requireCompanyPeer(tx, link.subject, tx.company, link); return true; }
+  catch { return false; }
+}

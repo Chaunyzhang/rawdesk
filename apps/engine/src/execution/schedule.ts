@@ -1,4 +1,5 @@
 import type { RoundRef } from '@rawdesk/contracts/driver';
+import type { Launch } from './peer-placement.js';
 import type { AuthenticatedRoundLink, SendEvidence } from '@rawdesk/contracts/harness';
 import { takeNativePermissions, recordProviderReply } from './provider-requests.js';
 import { versionSchedule } from './version-schedule.js';
@@ -27,10 +28,10 @@ type Observation = { boundaries?: BoundaryIntent[]; ready: boolean; generation: 
 export function mailSchedule(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; state: WriterState; commit: Commit;
   committed: Pick<BroadcastChannel, 'postMessage'>;
-  recoverPlacement?(): void; toolDescriptions?(): string;
+  reconcileRetired?(launch: Launch): Promise<void | 'retry'>; recoverPlacement?(): void; toolDescriptions?(): string;
   forget(roleId: string, launchId: string): void;
   liveControls: Map<string, LiveControl>; now?: () => number;
-  wake(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence): Promise<void>;
+  wake(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence): Promise<void | 'retry'>;
 }) {
   const { db, state, options, company, liveControls, wake, commit, now = Date.now } = deps;
   const active = () => state.active && !state.closing && !state.relinquished;
@@ -51,20 +52,70 @@ export function mailSchedule(deps: {
   const versions = versionSchedule(db, change, read, deps.forget, deps.toolDescriptions ?? (() => ''), schedule);
   let observation: Observation | undefined;
   let polling: ReturnType<typeof startTriggerPolling> | undefined;
+  const pendingPeers = new Set<string>();
+  const reconciling = new Set<string>();
+  const deferred = new Set<string>();
+  let retryPeers: NodeJS.Timeout | undefined;
+  function onPeer(role: RoleAddress) {
+    const row = db.prepare("SELECT value_json->>'$.execution.deviceId' AS device, value_json->>'$.execution.instanceId' AS instance FROM current_rows WHERE domain='occupancy.current' AND id=?").get(role.roleId);
+    return !!row?.device && (row.device !== company.deviceId || row.instance !== company.instanceId);
+  }
+  const pendingRemoteHandoff = db.prepare(`SELECT 1 FROM current_rows WHERE domain='occupancy.handoff'
+    AND value_json->>'$.state'='pendingHandoff' AND (value_json->>'$.outgoing.execution.deviceId'<>?
+    OR value_json->>'$.outgoing.execution.instanceId'<>?) LIMIT 1`);
+  function retry(key?: string) {
+    if (key) deferred.add(key);
+    if (active() && !lifetime.signal.aborted && !retryPeers) retryPeers = setTimeout(() => {
+      retryPeers = undefined;
+      deferred.clear();
+      if (pendingRemoteHandoff.get(company.deviceId, company.instanceId)) deps.recoverPlacement?.();
+      schedule();
+    }, 5000).unref();
+  }
   function launch(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence) {
-    void wake(role, unsent, occurrence).catch(error => report(error, role.roleId));
+    if (!onPeer(role)) {
+      void wake(role, unsent, occurrence).catch(error => report(error, role.roleId));
+      return;
+    }
+    const key = 'seat/' + role.roleId;
+    if (pendingPeers.has(role.roleId) || deferred.has(key)) return;
+    pendingPeers.add(role.roleId);
+    void wake(role, unsent, occurrence).then(result => {
+      if (result === 'retry') retry(key);
+    }).catch(error => report(error, role.roleId)).finally(() => pendingPeers.delete(role.roleId));
   }
   function drive(work: ReturnType<typeof recoverWakeWork>, commands: Record<string, number> = {}) {
     if (!active()) return;
     const trigger = (id: string) => ({ id, nowMs: now(), ...(observation && { generation: observation.generation }), commandVersions: commands });
+    for (const row of db.prepare(`SELECT c.id FROM current_rows c JOIN current_rows l ON l.domain='execution.remoteLaunch'
+      AND l.id=c.value_json->>'$.attemptId' JOIN current_rows a ON a.domain='occupancy.attempt' AND a.id=l.id
+      WHERE c.domain='occupancy.current' AND a.value_json->>'$.state' IN ('starting','needsReconciliation')
+      AND NOT EXISTS (SELECT 1 FROM current_rows r WHERE r.domain='execution.peerReceipt' AND r.id=l.id)`).all())
+      launch({ ...company, roleId: String(row.id) });
+    if (deps.reconcileRetired) {
+      const retired = db.prepare(`SELECT l.id, l.value_json FROM current_rows l JOIN current_rows a
+        ON a.domain='occupancy.attempt' AND a.id=l.id WHERE l.domain='execution.remoteLaunch'
+        AND a.value_json->>'$.state' IN ('starting','needsReconciliation')
+        AND NOT EXISTS (SELECT 1 FROM current_rows c WHERE c.domain='occupancy.current' AND c.value_json->>'$.attemptId'=l.id)
+        AND NOT EXISTS (SELECT 1 FROM current_rows r WHERE r.domain='execution.peerReceipt' AND r.id=l.id)`).all();
+      for (const row of retired) {
+        const id = String(row.id);
+        const key = 'retired/' + id;
+        if (reconciling.has(id) || deferred.has(key)) continue;
+        reconciling.add(id);
+        void deps.reconcileRetired(JSON.parse(String(row.value_json))).then(result => {
+          if (result === 'retry') retry(key);
+        }).catch(report).finally(() => reconciling.delete(id));
+      }
+    }
     for (const id of work.unsent) {
       const saved = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.mailIntent' AND id=?").get(id);
       if (!saved) continue;
       const intent = JSON.parse(String(saved.value_json)) as MailIntent;
-      if (!intent.occurrence || commands['driver.openRoundV2']) launch(intent.round.role, intent, intent.occurrence && trigger(intent.occurrence.occurrenceId));
+      if (!intent.occurrence || onPeer(intent.round.role) || commands['driver.openRoundV2']) launch(intent.round.role, intent, intent.occurrence && trigger(intent.occurrence.occurrenceId));
     }
     for (const occurrence of work.occurrences) {
-      if (!liveControls.has(occurrence.role.roleId) && commands['driver.openRoundV2']) launch(occurrence.role, undefined, trigger(occurrence.occurrenceId));
+      if (!liveControls.has(occurrence.role.roleId) && (onPeer(occurrence.role) || commands['driver.openRoundV2'])) launch(occurrence.role, undefined, trigger(occurrence.occurrenceId));
     }
     for (const role of work.mail) {
       const control = liveControls.get(role.roleId);
@@ -72,13 +123,25 @@ export function mailSchedule(deps: {
       else launch(role);
     }
   }
+  let lastPeerScan: number | undefined;
+  function driveWithoutLocalHost() {
+    if (!active()) return;
+    const time = now();
+    const since = Math.min(lastPeerScan ?? time, time);
+    lastPeerScan = time;
+    const due = db.prepare(`SELECT value_json->>'$.role.roleId' AS role FROM current_rows WHERE domain='wakeups.schedule'
+      AND value_json->>'$.active'=1 AND value_json->>'$.nextDueAtMs' <= ?`).all(time);
+    if (due.some(r => onPeer({ ...company, roleId: String(r.role) })))
+      change('wakeups.scanPeerSchedules', tx => scanSchedules(db, tx, time, since, randomUUID(), undefined, onPeer));
+    drive(recoverWakeWork(db, time));
+  }
   function start() {
     return startTriggerPolling({
       now,
       driveMail() {
         if (!active()) return;
         for (const controls of liveControls.values()) controls.drive();
-        drive(recoverWakeWork(db, now()));
+        driveWithoutLocalHost();
       },
       async observeHost() {
         if (!active()) return { ready: false, generation: options.launch };
@@ -90,12 +153,13 @@ export function mailSchedule(deps: {
           observation = await read<Observation>({ boundaryRoles: roles });
         } catch (error) {
           // An older holder can still deliver ordinary mail through its original transport.
-          if (active()) drive(recoverWakeWork(db, now()));
+          driveWithoutLocalHost();
           throw error;
         }
         return observation;
       },
       async scan(time, since) {
+        lastPeerScan = time;
         if (active()) change('wakeups.scan', tx => {
           const id = randomUUID();
           scanSchedules(db, tx, time, since, id);
@@ -203,6 +267,7 @@ export function mailSchedule(deps: {
   }
   function schedule(attemptId?: string) {
     if (!active()) return;
+    if (pendingRemoteHandoff.get(company.deviceId, company.instanceId)) retry();
     childPermissions(attemptId);
     const configured = db.prepare(`SELECT 1 FROM current_rows WHERE domain IN
       ('wakeups.schedule','wakeups.wait','wakeups.loop','wakeups.source','wakeups.occurrence','occupancy.sessionHandoff')
@@ -218,5 +283,5 @@ export function mailSchedule(deps: {
     for (const controls of liveControls.values()) controls.drive();
     schedule();
   }
-  return { schedule, recover, close() { clearTimeout(childExpiry); polling?.(); lifetime.abort(); } };
+  return { schedule, recover, close() { clearTimeout(retryPeers); clearTimeout(childExpiry); polling?.(); lifetime.abort(); } };
 }

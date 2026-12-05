@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./files": { "types": "./target/src/files.d.ts", "default": "./target/src/files.js" },
     "./trees": {
       "types": "./target/src/trees.d.ts",
       "default": "./target/src/trees.js"
