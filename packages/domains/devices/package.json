@@ -7,6 +7,10 @@
     "./ports": {
       "types": "./target/src/ports.d.ts",
       "default": "./target/src/ports.js"
+    },
+    "./routes": {
+      "types": "./target/src/routes.d.ts",
+      "default": "./target/src/routes.js"
     }
   },
   "dependencies": {

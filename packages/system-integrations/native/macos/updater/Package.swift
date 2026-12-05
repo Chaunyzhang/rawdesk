@@ -8,5 +8,6 @@ let package = Package(
     dependencies: [.package(path: "../key-agent")],
     targets: [.executableTarget(name: "RawDeskUpdater", dependencies: [
         .product(name: "KeyAgentIPC", package: "key-agent")
-    ], linkerSettings: [.linkedFramework("Security"), .linkedLibrary("sqlite3")])]
+    ], linkerSettings: [.linkedFramework("Security"), .linkedLibrary("sqlite3")]),
+    .testTarget(name: "RawDeskUpdaterTests", dependencies: ["RawDeskUpdater"])]
 )

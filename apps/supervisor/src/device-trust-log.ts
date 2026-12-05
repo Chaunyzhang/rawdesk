@@ -62,7 +62,7 @@ export function deviceTrustLog(root: string, instance: InstanceAddress) {
     }
   } catch (error) { close(); throw error; }
   return {
-    requests, challenges, peers, close, requireOpen,
+    requests, challenges, peers, close, requireOpen, watermark: () => sequence,
     append(entry: TrustEntry) {
       requireOpen();
       try {

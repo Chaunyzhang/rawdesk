@@ -1,3 +1,9 @@
+#[path = "../../../packages/process-platform/native/identity.rs"]
+mod platform_command;
+use rawdesk_tree_proxy::platform::{
+    boot_id, executable_digest, exited, peer_pid, terminate, watch_exit, ExitHandle, LocalListener,
+    LocalStream,
+};
 // The supervisor supplies bootstrap data before exec. Authenticate each local socket
 // against the kernel peer PID before handing its descriptor to the pipe owner.
 use rawdesk_tree_proxy::{
@@ -11,10 +17,6 @@ use std::{
     collections::HashMap,
     env, fs,
     io::{self, BufRead, BufReader, Write},
-    os::{
-        fd::AsRawFd,
-        unix::net::{UnixListener, UnixStream},
-    },
     path::PathBuf,
     process::Command,
     sync::{mpsc, Arc, Mutex, OnceLock, RwLock},
@@ -36,6 +38,7 @@ struct Launch {
     sockets: PathBuf,
     spool: PathBuf,
     config_file: PathBuf,
+    #[cfg(target_os = "macos")]
     identity_program: PathBuf,
     command: PathBuf,
     args: Vec<String>,
@@ -57,7 +60,7 @@ struct Boundary {
 }
 
 impl Boundary {
-    fn receive(socket: &UnixStream, expected: &FrameHeader, tree: &TreeRef) -> io::Result<Self> {
+    fn receive(socket: &LocalStream, expected: &FrameHeader, tree: &TreeRef) -> io::Result<Self> {
         use std::io::{BufRead, BufReader};
         let mut line = String::new();
         BufReader::new(socket).read_line(&mut line)?;
@@ -84,25 +87,7 @@ impl Boundary {
     }
 }
 
-fn peer_pid(socket: &UnixStream) -> io::Result<i32> {
-    let mut pid: libc::pid_t = 0;
-    let mut len = size_of_val(&pid) as libc::socklen_t;
-    let status = unsafe {
-        libc::getsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            (&mut pid as *mut libc::pid_t).cast(),
-            &mut len,
-        )
-    };
-    if status != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(pid)
-}
-
-fn listen(listener: UnixListener, serve: impl Fn(i32, UnixStream) + Send + Sync + 'static) {
+fn listen(listener: LocalListener, serve: impl Fn(i32, LocalStream) + Send + Sync + 'static) {
     let serve = Arc::new(serve);
     thread::spawn(move || {
         for socket in listener.incoming().flatten() {
@@ -122,7 +107,7 @@ fn output(command: &mut Command) -> io::Result<String> {
     String::from_utf8(output.stdout).map_err(io::Error::other)
 }
 
-fn serve_mcp(endpoint: &Arc<Endpoint>, binding: Binding, socket: UnixStream) -> io::Result<()> {
+fn serve_mcp(endpoint: &Arc<Endpoint>, binding: Binding, socket: LocalStream) -> io::Result<()> {
     let is_engine = matches!(binding.consumer, Consumer::Engine);
     let mut replay = endpoint.attach(binding)?;
     let mut writer = socket.try_clone()?;
@@ -156,62 +141,23 @@ fn serve_mcp(endpoint: &Arc<Endpoint>, binding: Binding, socket: UnixStream) -> 
 
 // Register before spawning. The kernel notification follows this process identity,
 // including a host killed before it could open its first pipe.
-fn watch_exit(pid: i32) -> io::Result<std::os::fd::OwnedFd> {
-    use std::os::fd::{FromRawFd, OwnedFd};
-    let fd = unsafe { libc::kqueue() };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let queue = unsafe { OwnedFd::from_raw_fd(fd) };
-    let event = libc::kevent {
-        ident: pid as _,
-        filter: libc::EVFILT_PROC,
-        flags: libc::EV_ADD | libc::EV_ONESHOT,
-        fflags: libc::NOTE_EXIT,
-        data: 0,
-        udata: std::ptr::null_mut(),
-    };
-    if unsafe { libc::kevent(fd, &event, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(queue)
-}
-
 // Keep the kernel exit notification with the PID. A later process reusing the
 // same number cannot connect as this host even when the supervisor is offline.
 struct Host {
     pid: i32,
-    exit: std::os::fd::OwnedFd,
+    exit: ExitHandle,
     header: FrameHeader,
     link: Connection,
     retiring: bool,
 }
 
-fn exited(exit: &std::os::fd::OwnedFd, timeout: i32) -> io::Result<bool> {
-    let mut poll = libc::pollfd {
-        fd: exit.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    loop {
-        let count = unsafe { libc::poll(&mut poll, 1, timeout) };
-        if count >= 0 {
-            return Ok(count > 0);
-        }
-        let error = io::Error::last_os_error();
-        if error.kind() != io::ErrorKind::Interrupted {
-            return Err(error);
-        }
-    }
-}
-
-fn running(exit: &std::os::fd::OwnedFd) -> bool {
+fn running(exit: &ExitHandle) -> bool {
     matches!(exited(exit, 0), Ok(false))
 }
 
 struct Peer {
     pid: i32,
-    exit: std::os::fd::OwnedFd,
+    exit: ExitHandle,
 }
 
 impl Peer {
@@ -274,6 +220,9 @@ impl Host {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if env::args_os().len() > 1 {
+        return platform_command::run();
+    }
     let launch: Launch = serde_json::from_str(&env::var("RAWDESK_TREE_LAUNCH")?)?;
     let seat = (launch.round.role.clone(), launch.round.occupancy_generation);
     let host_exit = watch_exit(launch.host_pid)?;
@@ -293,8 +242,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &mut cli,
     )?;
     proxy.set_active_round(Some(launch.round))?;
-    let processes: Vec<ProcessIdentity> =
-        serde_json::from_str(&output(&mut Command::new(launch.identity_program))?)?;
+    let processes: Vec<ProcessIdentity> = {
+        #[cfg(target_os = "macos")]
+        let mut command = Command::new(launch.identity_program);
+        #[cfg(not(target_os = "macos"))]
+        let mut command = Command::new(env::current_exe()?);
+        #[cfg(not(target_os = "macos"))]
+        command.arg("--snapshot");
+        serde_json::from_str(&output(&mut command)?)?
+    };
     let identity_of = |pid| {
         processes
             .iter()
@@ -303,18 +259,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or_else(|| io::Error::other("missing kernel process identity"))
     };
     let identity = Arc::new(Identity {
-        boot_id: output(Command::new("/usr/sbin/sysctl").args(["-n", "kern.bootsessionuuid"]))?
-            .trim()
-            .into(),
-        executable_digest: output(
-            Command::new("/usr/bin/shasum")
-                .args(["-a", "256"])
-                .arg(env::current_exe()?),
-        )?
-        .split_whitespace()
-        .next()
-        .ok_or("missing digest")?
-        .into(),
+        boot_id: boot_id()?,
+        executable_digest: executable_digest(&env::current_exe()?)?,
         proxy: identity_of(std::process::id())?,
         agent: Some(identity_of(proxy.pipes.pid())?),
     });
@@ -330,7 +276,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let address = endpoint.url();
     let address_owner = controller.clone();
     listen(
-        UnixListener::bind(launch.sockets.join("m-url.sock"))?,
+        LocalListener::bind(launch.sockets.join("m-url.sock"))?,
         move |pid, mut socket| {
             if address_owner.read().unwrap().guardian.matches(pid) {
                 let _ = writeln!(socket, "{address}");
@@ -343,7 +289,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("m-engine.sock", Consumer::Engine),
         ("m-archive.sock", Consumer::Archive),
     ] {
-        let listener = UnixListener::bind(launch.sockets.join(name))?;
+        let listener = LocalListener::bind(launch.sockets.join(name))?;
         let service = endpoint.clone();
         let owners = controller.clone();
         listen(listener, move |pid, mut socket| {
@@ -374,7 +320,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tree = launch.tree.clone();
     let bind_guardian = controller.clone();
     listen(
-        UnixListener::bind(launch.sockets.join("host.sock"))?,
+        LocalListener::bind(launch.sockets.join("host.sock"))?,
         move |pid, mut socket| {
             let owners = bind_guardian.read().unwrap();
             if !owners.guardian.matches(pid) {
@@ -438,7 +384,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     for (name, archive) in [("archive.sock", true), ("engine.sock", false)] {
-        let listener = UnixListener::bind(launch.sockets.join(name))?;
+        let listener = LocalListener::bind(launch.sockets.join(name))?;
         let p = proxy.clone();
         let owners = controller.clone();
         listen(listener, move |pid, socket| {
@@ -457,7 +403,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    let rounds = UnixListener::bind(launch.sockets.join("round.sock"))?;
+    let rounds = LocalListener::bind(launch.sockets.join("round.sock"))?;
     let p = proxy.clone();
     let tree = launch.tree.clone();
     let round_guardian = controller.clone();
@@ -487,7 +433,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("missing instance socket directory")?
         .to_owned();
     let guardian_socket = services.join("s.sock");
-    let register = UnixListener::bind(launch.sockets.join("register.sock"))?;
+    let register = LocalListener::bind(launch.sockets.join("register.sock"))?;
     listen(register, move |pid, mut socket| {
         let register = || -> io::Result<i32> {
             let mut line = String::new();
@@ -507,11 +453,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .engine_launch_id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                || peer_pid(&UnixStream::connect(services.join("s.sock"))?)? != pid
+                || peer_pid(&LocalStream::connect(services.join("s.sock"))?)? != pid
             {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
-            let engine_pid = peer_pid(&UnixStream::connect(
+            let engine_pid = peer_pid(&LocalStream::connect(
                 services.join(format!("e-{}.sock", next.engine_launch_id)),
             )?)?;
             if !owners.guardian.matches(pid)
@@ -533,7 +479,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = writeln!(socket, "{host_pid}");
         }
     });
-    let seals = UnixListener::bind(launch.sockets.join("seal.sock"))?;
+    let seals = LocalListener::bind(launch.sockets.join("seal.sock"))?;
     let p = proxy.clone();
     let (retire, retired) = mpsc::channel();
     let finish = OnceLock::new();
@@ -542,7 +488,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let release_driver = host.clone();
     let release_proxy = proxy.clone();
     let release_controller = controller.clone();
-    let release_socket = UnixListener::bind(launch.sockets.join("release.sock"))?;
+    let release_socket = LocalListener::bind(launch.sockets.join("release.sock"))?;
     listen(release_socket, move |pid, mut socket| {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -555,7 +501,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let owner = release_controller.read().unwrap();
             if !owner.guardian.matches(pid)
                 && (running(&owner.guardian.exit)
-                    || peer_pid(&UnixStream::connect(&guardian_socket)?)? != pid)
+                    || peer_pid(&LocalStream::connect(&guardian_socket)?)? != pid)
             {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
@@ -573,12 +519,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut driver = release_driver.lock().unwrap();
             driver.retiring = true;
             if !launch.shared_host && driver.pid == launch.host_pid && running(&driver.exit) {
-                if unsafe { libc::kill(driver.pid, libc::SIGTERM) } < 0 {
-                    let error = io::Error::last_os_error();
-                    if error.raw_os_error() != Some(libc::ESRCH) {
-                        return Err(error);
-                    }
-                }
+                terminate(driver.pid, &driver.exit)?;
                 exited(&driver.exit, -1)?;
             }
             Ok(())

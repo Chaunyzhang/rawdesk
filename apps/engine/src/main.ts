@@ -30,6 +30,7 @@ import { companyAccountProbes } from './execution/account-probes.js';
 import { companyPlacement } from './execution/placement.js';
 import { interruptHandler } from './execution/intervene.js';
 import { companyMutations, companySkillCommands } from './execution/company-commands.js';
+import { deviceWriter } from './runtime/device-routes.js';
 import { publicGroups, accountingVariants, accountingValidator } from './runtime/operation-groups.js';
 import { forgetWaitTree, wake } from './execution/open-round.js';
 import type { IdleRound } from './execution/prepare-round.js';
@@ -105,6 +106,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const actor: AuthenticatedCaller = { source: options.instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
   const commit = companyCommit(writer, company, actor);
   const reader = finalReaders.companyReader(options, company.companyId);
+  const devices = deviceWriter(options, company, writer, commit, reader.read, committed);
   const sessions = companySessions(db);
   const artifactStore = deliveryStore(options, company.companyId, reader.read);
   const assignments = assignmentHandlers({
@@ -126,6 +128,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
     options, company, db, writer, commit, mutations, artifactStore, liveControls, committed, decisionsChanged, schedule,
   });
   const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed))]);
+  writeHandlers.set('devices.attachVm', devices.attach);
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, company, db, writer, committed, decisionsChanged }));
   const cliTools = createSessionTools(groups, writeHandlers);
   const readContext = sessionReadContext(company, reader.read);
@@ -140,12 +143,14 @@ function companyWriter(options: Start, company: CompanyAddress) {
     })),
   };
   const actions = new Map(Object.entries({
+    deviceTrust: devices.trust,
     ...runtimeActions({ db, options, company, actor, commit, mail, cut, bound, collection, state, schedule, recover }),
     ...roundWriterActions({ observeAccount: probes.observe, db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule }),
     ...managedToolActions({ options, company, db, writer, commit, committed }),
   }));
   const commands = new Map<string, CompanyCommand>([
     ...writeHandlers,
+    ['devices.pair', devices.change], ['devices.unpair', devices.change],
     ...Object.entries(ownerControlCommands(writer, decisionsChanged)),
     ...Object.entries(budgetCommands(root, writer, schedule, db)),
     ...Object.entries(approvalDecisionCommands({ options, company, db, writer, committed, decisionsChanged, schedule })),

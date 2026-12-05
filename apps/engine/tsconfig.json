@@ -35,6 +35,9 @@
       "path": "../../packages/device-transport"
     },
     {
+      "path": "../../packages/domains/devices"
+    },
+    {
       "path": "../../packages/diagnostics"
     },
     {

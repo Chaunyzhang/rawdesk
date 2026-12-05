@@ -170,6 +170,11 @@ export function openDeviceTrust(endpoint: LocalEndpoint, now = Date.now) {
       const id = peerKey(peer);
       if (exchanges.get(id)?.pairingId === pairingId) exchanges.delete(id);
     },
+    snapshot() {
+      log.requireOpen();
+      return { watermark: log.watermark(), peers: Array.from(log.peers.values(), ({ subject, paired, version }) =>
+        ({ ...structuredClone(subject), paired, version })) };
+    },
     localControl,
     async issue(control: LocalOwnerControl, wire: Issue) {
       return command({ principal: control.principal, source: control.address, subjectId: control.controlId }, wire, control).result as DeviceOwnerChallenge;

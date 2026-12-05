@@ -1,13 +1,13 @@
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createConnection } from 'node:net';
-import { dirname, join } from 'node:path';
-import { isDeepStrictEqual, promisify } from 'node:util';
+import { siblingEndpoint } from '@rawdesk/device-transport/local';
+import { isDeepStrictEqual } from 'node:util';
 import type {
   FrameHeader, InstanceAddress, ProcessIdentity, RoundRef, TreeChallenge, TreeIdentityReport, TreeRef,
 } from '@rawdesk/contracts/tree';
-import { readProcessSnapshot, socketPeerPid, verifyTreeIdentity } from '@rawdesk/process-platform/darwin/process-identity';
+import { bootId, readProcessSnapshot, socketPeerPid, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
+import { challengeProxy } from './start-tree.js';
 import { challengeTree, replyHeader } from './control.js';
 import { readInventory, recordedIdentity, type InventoryEntry } from './inventory.js';
 
@@ -25,10 +25,12 @@ type ReconnectBinding = {
 };
 
 export async function registerTreeController(versionRoot: string, entry: InventoryEntry, header: FrameHeader) {
-  const socket = createConnection(join(dirname(entry.controlSocket), 'register.sock'));
+  const socket = createConnection(siblingEndpoint(entry.controlSocket, 'register.sock'));
   try {
+    socket.on('error', () => socket.destroy());
     await once(socket, 'connect');
     if (await socketPeerPid(versionRoot, socket) !== entry.proxy?.pid) throw new Error('Wrong registration endpoint');
+    if (socket.destroyed || socket.readableEnded) throw socket.errored ?? new Error('Proxy disconnected during identity check');
     socket.end(JSON.stringify({ tree: entry.tree, header }) + '\n');
     let reply = '';
     for await (const chunk of socket) reply += chunk.toString();
@@ -38,7 +40,8 @@ export async function registerTreeController(versionRoot: string, entry: Invento
 }
 
 export async function reconnectTree(entry: InventoryEntry, device: DeviceSnapshot,
-  binding: ReconnectBinding | (() => Promise<ReconnectBinding>), register?: (entry: InventoryEntry, header: FrameHeader) => Promise<void>) {
+  binding: ReconnectBinding | (() => Promise<ReconnectBinding>), register?: (entry: InventoryEntry, header: FrameHeader) => Promise<void>,
+  challengeOriginal: typeof challengeTree = challengeTree) {
   if (!isDeepStrictEqual(entry.execution, device.execution) || entry.bootId !== device.bootId)
     throw new Error('Inventory differs from the current device or boot');
   const inventory = recordedIdentity(entry);
@@ -58,7 +61,7 @@ export async function reconnectTree(entry: InventoryEntry, device: DeviceSnapsho
   const challenge: TreeChallenge = {
     kind: 'tree.challenge', tree: entry.tree, challenge: randomUUID(), header: proxyHeader,
   };
-  const response = await challengeTree(entry.controlSocket, challenge);
+  const response = await challengeOriginal(entry.controlSocket, challenge);
   const identity = verifyTreeIdentity(device.processes, inventory, challenge, response);
   if (!identity || !isDeepStrictEqual(identity.activeRound, expectedRound) ||
       (expectedRound && !identity.agent)) {
@@ -80,12 +83,13 @@ export async function reconnectInventory(instanceRoot: string, versionRoot: stri
   if (!entries.length) return [];
   const [processes, boot] = await Promise.all([
     readProcessSnapshot(versionRoot),
-    promisify(execFile)('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']),
+    bootId(versionRoot),
   ]);
-  const device = { execution, bootId: boot.stdout.trim(), processes };
+  const device = { execution, bootId: boot, processes };
   return Promise.all(entries.map(async entry => {
     try {
-      const identity = await reconnectTree(entry, device, () => ports.binding(entry.controller, entry.tree), ports.register);
+      const identity = await reconnectTree(entry, device, () => ports.binding(entry.controller, entry.tree), ports.register,
+        (path, challenge) => challengeProxy(versionRoot, recordedIdentity(entry).proxy.pid, path, challenge));
       await ports.report(identity);
       return { tree: entry.tree, status: 'reported' as const };
     } catch (error) {

@@ -1,0 +1,12 @@
+[Unit]
+Description=RawDesk supervisor (@INSTANCE@)
+
+[Service]
+Type=exec
+ExecStart="@LAUNCHER@" --instance=@INSTANCE@ supervisor
+Environment=RAWDESK_INSTANCE_MODE=@MODE@
+Restart=on-failure
+LimitNOFILE=65536
+
+[Install]
+WantedBy=default.target

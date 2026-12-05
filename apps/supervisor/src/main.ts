@@ -3,9 +3,8 @@ import { existsSync, realpathSync, unwatchFile, watchFile } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { macOSLayout } from '@rawdesk/contracts/base';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
-import { localFailure, socketDirectory } from '@rawdesk/device-transport/local';
+import { localInstanceRoot, localFailure, socketDirectory } from '@rawdesk/device-transport/local';
 import { resolveGitTools } from '@rawdesk/system-integrations/git/resolve';
 import { createWorktreeHolder } from '@rawdesk/system-integrations/git/worktree';
 import { devCandidateFile, openDevInstance } from './dev-instance.js';
@@ -19,12 +18,14 @@ import { companyEngines } from './runtime/company-engines.js';
 import { startEngineControl } from './runtime/engine-control.js';
 import type { RuntimeSupervisor } from './runtime/rollback.js';
 import { resolveWorkspace } from './start-tree.js';
+import { runInstanceMode } from './pairing.js';
+import { deviceDispatch } from './pairing-dispatch.js';
 import { startSupervisor } from './start.js';
 
 const { values } = parseArgs({ options: { instance: { type: 'string' } } });
 const instanceId = values.instance;
 if (!instanceId || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(instanceId)) throw localFailure('INSTANCE_MISMATCH');
-const instanceRoot = macOSLayout.instanceRoot(homedir(), instanceId);
+const instanceRoot = localInstanceRoot(homedir(), instanceId);
 if ([process.env.RAWDESK_INSTANCE_ID, process.env.RAWDESK_INSTANCE].some(id => id !== undefined && id !== instanceId) ||
     (process.env.RAWDESK_INSTANCE_ROOT !== undefined && (!existsSync(instanceRoot) ||
      !existsSync(process.env.RAWDESK_INSTANCE_ROOT) || realpathSync.native(process.env.RAWDESK_INSTANCE_ROOT) !== realpathSync.native(instanceRoot)))) {
@@ -39,71 +40,77 @@ const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.pro
   if (companyId) return transfers.get(companyId)?.promise;
   if (transfers.size) return Promise.any([...transfers.values()].map(transfer => transfer.promise));
 });
-const sockets = socketDirectory(endpoint);
-const local = supervisor.instance;
-const development = instanceId === 'prod' ? undefined : openDevInstance(instanceId);
-const hosts = new Map<string, Host>();
-let stoppingDevelopment = false;
-const writers = new Map<string, WriterIdentity>();
-const released = new Set<string>();
-function retire(launchId: string) {
-  if (!released.has(launchId) || supervisor.writer?.engineLaunchId === launchId ||
-      [...writers.values()].some(writer => writer.engineLaunchId === launchId) ||
-      [...hosts.values()].some(host => host.header.engineLaunchId === launchId)) return;
-  released.delete(launchId);
-  supervisor.children.get(launchId)?.kill();
-}
+await runInstanceMode(supervisor.config, startCompany, () => supervisor.exited);
 
-const resolvingSeats = new Set<WorkerSeat>();
-const gitTools = await resolveGitTools();
-const worktrees = createWorktreeHolder(instanceRoot, local, gitTools, resolveWorkspace);
-const onError = (error: unknown) => console.error('Runtime handoff', error);
-const stopping = () => stoppingDevelopment;
-const control = startEngineControl(endpoint, versionRoot, key, supervisor);
-const { writerCall } = control;
-const tools = hostTools({ sockets, hosts, gitTools, writers, transfers, writerCall, local, supervisor });
-const trees = hostTrees({ instanceRoot, versionRoot, local, sockets, hosts, resolvingSeats, supervisor, worktrees, writers, transfers, writerCall });
-const { releaseSeatTree } = trees;
-const messages = new Map(Object.entries({
-  ...launchMessages({ local, instanceRoot, stopping }),
-  ...tools.messages,
-  ...reportMessages({ closeToolReports: tools.closeToolReports, writerCall, onError }),
-}));
-const serveHost = hostSessions({
-  instanceRoot, sockets, local, hosts, writers, transfers, development, stopping, writerCall, tools, releaseSeatTree, retire, messages, onError,
-});
-const { original, control: deliverControl } = dispatchControls({ hosts, writers, transfers, writerCall });
-const serve = hostDispatch({
-  verifyBuild: control.verifyBuild,
-  key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, recordHost: development?.recordHost,
-  handlers: new Map(Object.entries({
-    approval: tools.approval,
-    original,
-    treeControl: trees.treeControl,
-    control: deliverControl,
-    holder: trees.holder,
-  })),
-});
-const reconnect = hostReconnect({ instanceRoot, versionRoot, local, sockets, writers, hosts, writerCall, treePositions: trees.treePositions, stopping, serveHost });
-const { boot, scanPublications, ready } = companyEngines({
-  endpoint, versionRoot, sockets, local, supervisor, development, control, writers, transfers, released, retire, trees, reconnect, serve, onError,
-});
-runtimeReady.resolve(ready);
-const stopListener = development && await development.serveStop(async () => {
-  stoppingDevelopment = true;
-  await stopDevelopmentHosts({ development, hosts, local, sockets, versionRoot });
-}, () => { void supervisor.close(); }, versionRoot);
-const choiceFile = development && join(instanceRoot, devCandidateFile);
-if (choiceFile) watchFile(choiceFile, { persistent: false }, () => { void scanPublications().catch(onError); });
-void boot().catch(onError).finally(supervisor.finishStartup);
-await supervisor.exited;
-await stopListener?.close();
-if (choiceFile) unwatchFile(choiceFile);
-// Detached hosts retain their checkpoints across guardian shutdown. Release the
-// guardian's IPC handles even when a vendor round is still active.
-serve.detachShared();
-for (const { child } of hosts.values()) {
-  if (child.connected) child.disconnect();
-  child.unref?.();
+async function startCompany() {
+  const sockets = socketDirectory(endpoint);
+  const local = supervisor.instance;
+  const instanceId = local.instanceId;
+  const development = instanceId === 'prod' ? undefined : openDevInstance(instanceId);
+  const hosts = new Map<string, Host>();
+  let stoppingDevelopment = false;
+  const writers = new Map<string, WriterIdentity>();
+  const released = new Set<string>();
+  function retire(launchId: string) {
+    if (!released.has(launchId) || supervisor.writer?.engineLaunchId === launchId ||
+        [...writers.values()].some(writer => writer.engineLaunchId === launchId) ||
+        [...hosts.values()].some(host => host.header.engineLaunchId === launchId)) return;
+    released.delete(launchId);
+    supervisor.children.get(launchId)?.kill();
+  }
+
+  const resolvingSeats = new Set<WorkerSeat>();
+  const gitTools = await resolveGitTools();
+  const worktrees = createWorktreeHolder(instanceRoot, local, gitTools, resolveWorkspace);
+  const onError = (error: unknown) => console.error('Runtime handoff', error);
+  const stopping = () => stoppingDevelopment;
+  const control = startEngineControl(endpoint, versionRoot, key, supervisor);
+  const { writerCall } = control;
+  const devices = deviceDispatch(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor);
+  const tools = hostTools({ sockets, hosts, gitTools, writers, transfers, writerCall, local, supervisor });
+  const trees = hostTrees({ instanceRoot, versionRoot, local, sockets, hosts, resolvingSeats, supervisor, worktrees, writers, transfers, writerCall });
+  const { releaseSeatTree } = trees;
+  const messages = new Map(Object.entries({
+    ...launchMessages({ local, instanceRoot, stopping }),
+    ...tools.messages,
+    ...reportMessages({ closeToolReports: tools.closeToolReports, writerCall, onError }),
+  }));
+  const serveHost = hostSessions({
+    instanceRoot, sockets, local, hosts, writers, transfers, development, stopping, writerCall, tools, releaseSeatTree, retire, messages, onError,
+  });
+  const { original, control: deliverControl } = dispatchControls({ hosts, writers, transfers, writerCall });
+  const serve = hostDispatch({
+    verifyBuild: control.verifyBuild,
+    key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, recordHost: development?.recordHost,
+    handlers: new Map(Object.entries({
+      devices, approval: tools.approval,
+      original,
+      treeControl: trees.treeControl,
+      control: deliverControl,
+      holder: trees.holder,
+    })),
+  });
+  const reconnect = hostReconnect({ instanceRoot, versionRoot, local, sockets, writers, hosts, writerCall, treePositions: trees.treePositions, stopping, serveHost });
+  const { boot, scanPublications, ready } = companyEngines({
+    endpoint, versionRoot, sockets, local, supervisor, development, control, writers, transfers, released, retire, trees, reconnect, serve, onError,
+  });
+  runtimeReady.resolve(ready);
+  const stopListener = development && await development.serveStop(async () => {
+    stoppingDevelopment = true;
+    await stopDevelopmentHosts({ development, hosts, local, sockets, versionRoot });
+  }, () => { void supervisor.close(); }, versionRoot);
+  const choiceFile = development && join(instanceRoot, devCandidateFile);
+  if (choiceFile) watchFile(choiceFile, { persistent: false }, () => { void scanPublications().catch(onError); });
+  void boot().catch(onError).finally(supervisor.finishStartup);
+  await supervisor.exited;
+  await stopListener?.close();
+  if (choiceFile) unwatchFile(choiceFile);
+  // Detached hosts retain their checkpoints across guardian shutdown. Release the
+  // guardian's IPC handles even when a vendor round is still active.
+  serve.detachShared();
+  for (const { child } of hosts.values()) {
+    if (child.connected) child.disconnect();
+    child.unref?.();
+  }
+  await control.terminate();
 }
-await control.terminate();
