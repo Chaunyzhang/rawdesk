@@ -243,7 +243,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
       .map(r => JSON.parse(String(r.value_json)) as WakeOccurrence).filter(occurrence => equal(occurrence.role, role));
     const resources = db.prepare(`SELECT value_json FROM current_rows WHERE domain='occupancy.liveResource'
       AND value_json ->> '$.resource.target.round.role.roleId'=? AND value_json ->> '$.resource.target.round.occupancyGeneration'=?
-      ORDER BY commit_sequence,id`).all(id, occupant?.sessionId ? occupant.occupancyGeneration : null)
+      ORDER BY commit_sequence,id`).all(id, occupant?.occupancyGeneration ?? null)
       .map(r => JSON.parse(String(r.value_json)) as Resource)
       .filter(({ resource }) => equal(resource.target.round.role, role));
     const children = resources.flatMap(({ resource, end }) => {

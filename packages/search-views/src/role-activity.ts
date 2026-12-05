@@ -108,7 +108,7 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readH
       ({ occurrenceId, kind, dueAtMs, receipt, waitId })),
     resources: resources.filter(({ resource }) => visibleResource(resource)),
     children: children.filter(child => !hiddenChildren.has(child.subagentId)),
-    blockingCalls: [...blockerMap.values()].filter(visibleResource),
+    blockingCalls: occupant?.sessionId ? [...blockerMap.values()].filter(visibleResource) : [],
     ...(originalRequests && { openRequest: originalRequests.open, providerRequests: originalRequests.provider.filter(visibleProvider),
       reconciliations: originalRequests.reconciliations }),
     ...(handoff && { handoffState: handoff.state, streamPositions: handoff.positions }),
