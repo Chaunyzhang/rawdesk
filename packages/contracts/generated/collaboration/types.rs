@@ -1095,8 +1095,15 @@ pub struct InboxItem {
 
     pub conversation_id: String,
 
+    /// Unix time in milliseconds at the engine write. Zero means the legacy item has no recorded
+    /// creation time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<i64>,
+
     pub item_id: String,
 
+    /// Kinds produced by RawDesk are listed in examples. Readers preserve other nonempty values
+    /// for compatibility.
     pub kind: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1126,11 +1133,18 @@ pub struct InboxItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,
 
+    /// For organization.changed this is the activity event ID. Its data.revisions lists the
+    /// changed subjects, their new and previous versions and the author. Use revisions.read for
+    /// the full before and after states.
     pub source_id: String,
 
     pub source_role: RoleAddress,
 
     pub status: InboxItemStatus,
+
+    /// Unix time in milliseconds of the latest committed content or status change, when recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at_ms: Option<i64>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<i64>,

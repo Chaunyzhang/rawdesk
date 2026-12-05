@@ -163,7 +163,8 @@ for (const { preset, legacy } of presets) {
         assert.deepEqual(run(update, leadCaller), won);
         assert.equal(count('owner-inbox.item'), items);
         const notice = read('owner-inbox.item', change.itemId) as InboxItem;
-        assert.match(notice.body, /relations/);
+        assert.match(notice.body, /组织关系。请查看这项变更。$/);
+        assert.equal(notice.status, 'open');
         assert.equal(notice.sourceRole.roleId, lead.roleId);
         assert.equal(notice.conversationId, 'owner/' + lead.roleId);
         assert.equal(revision(subject, 2).summary.previousVersion, 1);
@@ -253,25 +254,25 @@ for (const { preset, legacy } of presets) {
   }, 15_000);
 }
 
-function withDefaultCompany(use: (fixture: ReturnType<typeof organizationFixture>) => void) {
-  const directory = mkdtempSync(join(tmpdir(), 'task-2-organization-'));
+function withDefaultCompany(use: (fixture: ReturnType<typeof organizationFixture>) => void, { inMemory = false } = {}) {
+  const directory = inMemory ? undefined : mkdtempSync(join(tmpdir(), 'task-2-organization-'));
   try {
-    const fixture = organizationFixture(directory);
+    const fixture = organizationFixture(directory ? join(directory, 'company.sqlite') : ':memory:');
     try {
       use(fixture);
     } finally {
       fixture.db.close();
     }
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    if (directory) rmSync(directory, { recursive: true, force: true });
   }
 }
 
-function organizationFixture(directory: string) {
+function organizationFixture(path: string) {
   const definitions = defaultPreset.roles.map(id => readPreset<PresetRole>('roles/' + id + '.json'));
   const start = makeRequest('organization.create', instance, 'create-default', { presetId: defaultPreset.id, workspace });
   const company = companyAddressFor(start, owner);
-  const db = openCompanyDatabase({ company, path: join(directory, 'company.sqlite') });
+  const db = openCompanyDatabase({ company, path });
   const tx = companyTransactions(db, company);
   const handlers = organizationHandlers(defaultPreset, definitions);
   const readRow = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
@@ -317,6 +318,9 @@ it('1. creates the default company with initial revisions and preserves credenti
       assert.match(state.state.settings!.prompt!, /子代理/);
     }
     assert.equal(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='owner-inbox.item'").get()?.n, 1);
+    const notice = reader.readRow({ domain: 'owner-inbox.item', id: initialItem })?.value;
+    assert.equal(notice?.body, '公司建好了，包含 1 个业务和 4 个岗位（CEO、Leader、PM、Worker）。无需你处理。');
+    assert.equal(notice.status, 'resolved');
 
     const ref = { domain: 'privacy.grant', id: 'existing-grant' };
     const grant = { businessId: businessScope.businessId, execution: instance, credentialRef: 'credential', granted: false };
@@ -365,7 +369,7 @@ it('1. allows any authenticated role in the company to page and read revisions a
       const { code, location } = (reason as { error: CommandError }).error;
       return code === 'INVALID_ARGUMENT' && location === 'params.cursor';
     });
-  });
+  }, { inMemory: true });
 });
 
 const workerCommands = assignmentHandlers({
@@ -445,8 +449,8 @@ it('3. spawns Workers with a consistent business scope and rejects withdrawn tem
   });
 });
 
-it('4. puts the author and concrete relation, workplace and archive changes in the owner inbox', () => {
-  withDefaultCompany(({ run, notice, start, company, companySubject, nodeSubject }) => {
+it('4. summarizes owner changes in a resolved item and links to the complete revisions', () => {
+  withDefaultCompany(({ db, run, notice, start, company, companySubject, nodeSubject, revision, reader }) => {
     success(run(start));
     const subject = roleSubject('worker');
     const retained: OrganizationRelation = { relationId: 'editing', kind: 'collaborates',
@@ -455,25 +459,33 @@ it('4. puts the author and concrete relation, workplace and archive changes in t
     const added = { ...retained, relationId: 'added', responsibility: '新关系' };
     const relations = { subject, changes: { relations: [retained, removed] } };
     success(run(makeRequest('organization.update', company, 'relations-start', relations, 1)));
-    const diff = notice(success(run(makeRequest('organization.update', company, 'relations-edit', { subject,
-      changes: { relations: [{ ...retained, responsibility: '新职责' }, added], displayName: '审稿员' } }, 2))));
-    assert.match(diff, /老板 owner/);
-    assert.match(diff, /修改 editing.*旧职责.*新职责/);
-    assert.match(diff, /删除 removed/);
-    assert.match(diff, /新增 added/);
-    assert.match(diff, /displayName："Worker" → "审稿员"/);
+    const updated = [{ ...retained, responsibility: '新职责' }, added];
+    const edit = success(run(makeRequest('organization.update', company, 'relations-edit', { subject,
+      changes: { relations: updated, displayName: '审稿员' } }, 2)));
+    assert.equal(notice(edit), '将岗位「Worker」改名为「审稿员」，并更新了组织关系。无需你处理。');
+    const item = reader.readRow({ domain: 'owner-inbox.item', id: String(edit.itemId) })?.value;
+    assert.equal(item?.status, 'resolved');
+    const event = db.prepare('SELECT event_json FROM events WHERE event_id=?').get(String(item.sourceId));
+    assert.deepEqual(JSON.parse(String(event?.event_json)).data.revisions, [edit]);
+    assert.equal(revision(subject, 3).summary.author.kind, 'owner');
+    assert.deepEqual(revision(subject, 2).state.values.relations, [retained, removed]);
+    assert.deepEqual(revision(subject, 3).state.values.relations, updated);
     const second = { ...workspace, rootId: 'second', relativePath: 'drafts' };
     const office = notice(success(run(makeRequest('organization.update', company, 'office', { subject: companySubject,
       changes: { office: second } }, 1))));
-    assert.match(office, /office：work\/\..*→ second\/drafts/);
+    assert.equal(office, '更新了公司的办公室。无需你处理。');
+    assert.deepEqual(revision(companySubject, 2).state.values.office, second);
     const roots = { preferredRoot: second, roots: [{ kind: 'folder', workspace: second }] };
     const rootChange = notice(success(run(makeRequest('organization.update', company, 'roots', { subject: nodeSubject,
       changes: { roots } }, 1))));
-    assert.match(rootChange, /roots：首选 work\/\..*→ 首选 second\/drafts/);
+    assert.equal(rootChange, '更新了组织单元的工作目录。无需你处理。');
+    assert.deepEqual(revision(nodeSubject, 2).state.values.roots, roots);
     const archived = notice(success(run(makeRequest('organization.archive', company, 'archive', { subject }, 3))));
-    assert.match(archived, /archived：在册 → 已撤回/);
+    assert.equal(archived, '撤回了岗位「审稿员」。无需你处理。');
+    assert.equal(revision(subject, 4).state.archived, true);
     const restored = notice(success(run(makeRequest('organization.update', company, 'restore', { subject, restoreVersion: 3 }, 4))));
-    assert.match(restored, /archived：已撤回 → 在册/);
+    assert.equal(restored, '恢复了岗位「审稿员」。无需你处理。');
+    assert.equal(revision(subject, 5).state.archived, false);
   });
 });
 

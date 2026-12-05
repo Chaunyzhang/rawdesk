@@ -133,6 +133,13 @@ it('uses authenticated role tools and the public engine for group mail, revision
       const activity = await call('activity.query', company, { roleId: 'ceo' }, { role: 'leader', query: true });
       expect(activity).toMatchObject({ events: expect.arrayContaining([expect.objectContaining({ kind: 'organization.changed' })]) });
       expect(JSON.stringify(activity)).not.toContain('secret score');
+      const notices = await call('inbox.list', company, {}, { query: true });
+      expect(notices).toMatchObject({ items: expect.arrayContaining([
+        expect.objectContaining({ kind: 'organization.changed', status: 'resolved', createdAtMs: expect.any(Number),
+          body: '公司建好了，包含 1 个业务和 4 个岗位（CEO、Leader、PM、Worker）。无需你处理。' }),
+        expect.objectContaining({ kind: 'organization.changed', status: 'open', createdAtMs: expect.any(Number),
+          body: '将岗位「CEO」改名为「总编」。请查看这项变更。' }),
+      ]) });
       const reveal = { kind: 'reveal', conversationId: 'jury', replyId: 'r', memberVersion: 1,
         messageId: 'published', recipients: [role('leader')] };
       expect(await call('conversation.send', company, reveal, { role: 'pm' })).toMatchObject({ status: 'applied' });
@@ -162,16 +169,20 @@ it('uses authenticated role tools and the public engine for group mail, revision
       expect(await call('assignments.read', company, { assignmentId }, { role: 'ceo', query: true }))
         .toMatchObject({ assignment: { origin: { messageId: 'offer' } }, version: 2 });
       const question = { itemId: 'sample', conversationId: 'editorial', messageId: 'need', recipient: author('pm'), body: '哪一份？' };
-      expect(await call('inbox.ask', role('ceo'), question, { role: 'ceo' })).toMatchObject({ status: 'applied' });
+      const opened = await call('inbox.ask', role('ceo'), question, { role: 'ceo' });
+      expect(opened).toMatchObject({ status: 'applied', result: { createdAtMs: expect.any(Number) } });
       const item = await call('inbox.read', company, { itemId: 'sample' }, { query: true, role: 'pm' });
       expect(item).toMatchObject({ itemId: 'sample', origin: { messageId: 'need' } });
+      expect(opened).toHaveProperty('result', item);
       expect(await call('conversation.read', role('pm'), { conversationId: 'editorial' }, { query: true, role: 'pm' }))
         .toMatchObject({ itemIds: ['sample'], messages: [{ messageId: 'need' }] });
       const answer = { kind: 'answer', itemId: 'sample', messageId: 'answered', causeKind: 'message', causeId: 'need', body: '第二份' };
       const reply = () => call('inbox.reply', company, answer, { role: 'pm', version: 1, id: 'answer' });
-      expect(await reply()).toEqual(await reply());
-      expect(await call('inbox.read', company, { itemId: 'sample' }, { query: true, role: 'ceo' }))
-        .toMatchObject({ version: 2, responses: [{ mail: { messageId: 'answered' } }] });
+      const answered = await reply();
+      expect(answered).toEqual(await reply());
+      const updated = await call('inbox.read', company, { itemId: 'sample' }, { query: true, role: 'ceo' });
+      expect(updated).toMatchObject({ version: 2, updatedAtMs: expect.any(Number), responses: [{ mail: { messageId: 'answered' } }] });
+      expect(answered).toHaveProperty('result', updated);
       const rule = { ruleId: 'proof', scope: { scope: 'business', companyId: company.companyId, businessId: 'business' },
         localTime: '2099-01-01T09:00', timeZone: 'UTC', overlap: 'earlier', gap: 'skip', missed: 'skip', prompt: '开会' };
       expect(await call('wakeups.schedule', role('pm'), rule, { role: 'pm' })).toMatchObject({ status: 'applied' });

@@ -37,6 +37,17 @@ type Reference = Pick<Open['params'], 'causeKind' | 'causeId' | 'recordId'>;
 type ReadRows = Pick<TransactionReader, 'company' | 'readRow'>;
 type SessionCaller = AuthenticatedCaller & { session?: SessionToken<'wire'> };
 
+function withInboxTime(tx: ReadRows, item: InboxItem<'wire'>): InboxItem<'wire'> {
+  const time = tx.readRow({ domain: 'owner-inbox.time', id: item.itemId })?.value as
+    Pick<InboxItem<'wire'>, 'createdAtMs' | 'updatedAtMs'> | undefined;
+  return { ...item, createdAtMs: 0, ...time };
+}
+
+const projectItemResult: NonNullable<CommandHandler<InboxItem<'wire'>>['projectResult']> = (tx, item, sequence) => {
+  if (sequence === tx.commitSequence) return withInboxTime(tx, item);
+  return item.createdAtMs === undefined ? { ...item, createdAtMs: 0 } : item;
+};
+
 function fail(code: 'ACCESS_DENIED' | 'INVALID_ARGUMENT' | 'WRITE_CONFLICT', location: string): never {
   throw Object.assign(new Error(location), { code, location,
     retry: code === 'ACCESS_DENIED' ? 'none' : code === 'INVALID_ARGUMENT' ? 'correctInput' : 'reconcileFirst' });
@@ -271,9 +282,15 @@ export function inboxHandlers(services: InboxServices) {
     } };
   }
 
-  const ask = handler((tx, wire, caller, viewer) => open(tx, wire as Open, caller, viewer.author, services));
-  const respond = handler((tx, wire, caller, viewer) => reply(tx, wire as Reply, caller, viewer, services),
-    wire => inboxItemRef(String(wire.params.itemId)));
+  const ask = {
+    ...handler((tx, wire, caller, viewer) => open(tx, wire as Open, caller, viewer.author, services)),
+    projectResult: projectItemResult,
+  };
+  const respond = {
+    ...handler((tx, wire, caller, viewer) => reply(tx, wire as Reply, caller, viewer, services),
+      wire => inboxItemRef(String(wire.params.itemId))),
+    projectResult: projectItemResult,
+  };
   return {
     'inbox.ask': ask,
     'inbox.requestMaterial': ask,
@@ -287,7 +304,7 @@ export function inboxHandlers(services: InboxServices) {
   };
 }
 
-export const inboxReadDomains = ['owner-inbox.item', 'memory.original', 'notifications.settings'] as const;
+export const inboxReadDomains = ['owner-inbox.item', 'owner-inbox.time', 'memory.original', 'notifications.settings'] as const;
 
 // The chat and inbox use the same projection over the same committed item rows.
 export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], viewer: ConversationViewer, canRead: CanReadSource) {
@@ -302,7 +319,7 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], vi
     const { recordId, responses, ...rest } = item;
     const itemRecord = readableRecordId(recordId);
     return {
-      ...rest, ...(itemRecord !== undefined && { recordId: itemRecord }),
+      ...withInboxTime(tx, rest), ...(itemRecord !== undefined && { recordId: itemRecord }),
       ...(responses && { responses: responses.flatMap(({ recordId, ...response }) => {
         if (!canRead(viewer, sourceRef(tx, response.mail.messageId)) || !canRead(viewer, sourceRef(tx, response.causeId))) return [];
         const visibleRecord = readableRecordId(recordId);

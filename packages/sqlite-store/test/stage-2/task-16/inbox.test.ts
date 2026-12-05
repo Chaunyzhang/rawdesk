@@ -45,16 +45,16 @@ function change(domain: string, id: string, value: Record<string, unknown>) {
   return { ref: { domain, id }, expectedVersion: 0, next: { version: 1, value } };
 }
 
-async function withInbox(run: (fixture: ReturnType<typeof setup>) => void | Promise<void>) {
-  const directory = mkdtempSync(join(tmpdir(), 'rawdesk-inbox-'));
+async function withInbox(run: (fixture: ReturnType<typeof setup>) => void | Promise<void>, { inMemory = false } = {}) {
+  const directory = inMemory ? undefined : mkdtempSync(join(tmpdir(), 'rawdesk-inbox-'));
   let db: ReturnType<typeof openCompanyDatabase> | undefined;
   try {
-    const path = join(directory, 'company.sqlite');
+    const path = directory ? join(directory, 'company.sqlite') : ':memory:';
     db = openCompanyDatabase({ path, company });
     await run(setup(db, path));
   } finally {
     db?.close();
-    rmSync(directory, { recursive: true, force: true });
+    if (directory) rmSync(directory, { recursive: true, force: true });
   }
 }
 
@@ -122,9 +122,13 @@ it('answers a material request in the original chat with one mail, one wake and 
   const ask = wire('inbox.requestMaterial', 'ask', {
     itemId: 'materials', conversationId: chat, messageId: 'need', body: '还缺两样材料', materials, recipient: boss,
   }, editor);
+  const before = Date.now();
   const opened = command('inbox.requestMaterial', ask, editorAuthor);
   const item = result(opened);
   expect(validateItem(item)).toBe(true);
+  expect(item.createdAtMs).toBeGreaterThanOrEqual(before);
+  expect(item.createdAtMs).toBeLessThanOrEqual(Date.now());
+  expect(item.updatedAtMs).toBeUndefined();
   expect(item).toMatchObject({ version: 1, kind: 'material', materials, businessId: 'press', sourceRole: editor, sourceId: 'need',
     origin: { role: editor, conversationId: chat, messageId: 'need' } });
   expect(views(boss, read => read.list())).toEqual([item]);
@@ -143,6 +147,9 @@ it('answers a material request in the original chat with one mail, one wake and 
   const answered = command('inbox.reply', answer, boss);
   const resolved = result(answered);
   expect(validateItem(resolved)).toBe(true);
+  expect(resolved.createdAtMs).toBe(item.createdAtMs);
+  expect(resolved.updatedAtMs).toBeGreaterThanOrEqual(item.createdAtMs as number);
+  expect(command('inbox.requestMaterial', ask, editorAuthor)).toEqual(opened);
   expect(resolved).toMatchObject({ itemId: 'materials', status: 'resolved', resolution: 'answered', version: 2,
     responses: [{ kind: 'answer', author: boss, causeId: 'need', receipt: { commandId: 'answer' },
       mail: { role: editor, conversationId: chat, messageId: 'supplied' } }] });
@@ -154,7 +161,9 @@ it('answers a material request in the original chat with one mail, one wake and 
   expect(stored('conversations.delivery')).toMatchObject([{ commitSequence, value: { recipient: editor, messageId: 'supplied' } }]);
   expect(stored('conversations.roundDelivery')).toMatchObject([{ commitSequence, value: { state: 'queued', commandId: 'answer' } }]);
   expect(stored('wakeups.mail')).toMatchObject([{ version: 1, commitSequence, value: { messageId: 'supplied' } }]);
-  expect(stored('owner-inbox.item')).toMatchObject([{ commitSequence, value: resolved }]);
+  const { createdAtMs, updatedAtMs, ...savedItem } = resolved;
+  expect(stored('owner-inbox.item')).toMatchObject([{ commitSequence, value: savedItem }]);
+  expect(stored('owner-inbox.time')).toMatchObject([{ commitSequence, value: { createdAtMs, updatedAtMs } }]);
   expect(stored('notifications.intent')).toMatchObject([
     { value: { itemId: 'materials', itemVersion: 1, target: boss } },
     { commitSequence, value: { itemId: 'materials', itemVersion: 2, target: editorAuthor } },
@@ -252,7 +261,8 @@ it('withdraws a question addressed to a role once and keeps the original history
     tx(tx => tx.apply({ rows: [change('owner-inbox.item', approval.itemId, approval)] }));
     const ordinary = { ...answer, params: { ...answer.params, itemId: approval.itemId }, expectedVersion: 1 };
     expect(command('inbox.reply', ordinary, boss, true)).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
-    expect(views(boss, read => read.read(approval.itemId), true)).toEqual(approval);
+    expect(views(boss, read => read.read(approval.itemId), true))
+      .toEqual({ ...approval, createdAtMs: expect.any(Number) });
   }));
 
 it('delivers a content-free notification intent once and applies the live source read rules on resolution', () =>
@@ -351,7 +361,7 @@ it('checks causal mail and canonical original records before writing a question,
       expect(stored('execution.mailContext').find(row => row.id === 'reply-to-' + causeId)?.value)
         .toMatchObject({ replyTo: { recordId: record.ref.id, sourceId: record.next.value.sourceId } });
     }
-  }));
+  }, { inMemory: true }));
 
 it('filters a blind response in each view and retains the reply when only the original record is missing', () =>
   withInbox(({ command, tx, stored, views }) => {
