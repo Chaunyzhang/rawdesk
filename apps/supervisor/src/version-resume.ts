@@ -1,3 +1,4 @@
+import { localIpcPath } from '@rawdesk/device-transport/local';
 import { once } from 'node:events';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
@@ -23,7 +24,7 @@ type Context = Parameters<Connect>[0];
 type Claim = Parameters<Connect>[1];
 
 async function mcpAddress(directory: string) {
-  const peer = createConnection(join(directory, 'm-url.sock'));
+  const peer = createConnection(localIpcPath(directory, 'm-url.sock'));
   try {
     await once(peer, 'connect');
     const lines = createInterface({ input: peer })[Symbol.asyncIterator]();
@@ -66,7 +67,7 @@ export async function prepareVersionHost({ root, local, sockets, hosts, allocate
   const config = { ...saved.config, driverVersion: version.driverVersion, ...(systemPrompt !== undefined && { systemPrompt }) };
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const wrapperPath = await installManagedTools(join(journal, 'bin'), [process.execPath, join(ctx.versionRoot, 'bin/cli.js'),
-    '--managed-tool', join(dir, 'git.sock')], process.env.PATH);
+    '--managed-tool', localIpcPath(dir, 'git.sock')], process.env.PATH);
   const secretFile = join(journal, 'boundary-cli');
   let secret = randomBytes(32).toString('base64url');
   try { await writeFile(secretFile, secret, { flag: 'wx', mode: 0o600 }); }

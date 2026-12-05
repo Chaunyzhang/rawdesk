@@ -31,7 +31,7 @@ export type Resources = {
 export type CapacityReading = {
   // Available to new launches after the control reserve and OS pressure.
   // Kernel usage already includes resident idle and hot trees.
-  available: Omit<Resources, 'threads'> & { threads?: number };
+  available: Pick<Resources, 'bytes'> & Partial<Omit<Resources, 'bytes'>>;
   // Holder-side sample for this account/configuration, including global MCP
   // and the proxy. The round increment is measured separately from residency.
   idleTree?: Resources;
@@ -62,6 +62,17 @@ export type HostAllocation = {
 
 const resources = ['bytes', 'threads', 'processes', 'fileDescriptors'] as const;
 const active = (entry: HostAllocation) => entry.state !== 'queued' && entry.state !== 'released';
+
+export function fitsHostReservation({ available, idleTree, openRound }: CapacityReading,
+  entries: readonly Pick<HostAllocation, 'state' | 'openRound' | 'idleTree'>[], resume: boolean) {
+  const pending = entries.filter(entry => entry.state === 'reserved' || entry.state === 'openingRound');
+  return resources.every(resource => {
+    const reserved = pending.reduce((sum, entry) => sum + (entry.openRound?.[resource] ?? 0) +
+      (entry.state === 'reserved' ? (entry.idleTree?.[resource] ?? 0) : 0), 0);
+    const room = available[resource];
+    return room === undefined || (room > 0 && room >= reserved + (resume ? 0 : idleTree?.[resource] ?? 0) + (openRound?.[resource] ?? 0));
+  });
+}
 
 export class HostPool {
   private readonly directory: string;
@@ -201,14 +212,9 @@ export class HostPool {
         if (state !== 'queued' && !(resume && state === 'idle')) return previous;
       }
 
-      const { available, idleTree, openRound } = await this.capacity.measure(request);
-      const pending = entries.filter(entry => entry.state === 'reserved' || entry.state === 'openingRound');
-      const fits = resources.every(resource => {
-        const reserved = pending.reduce((sum, entry) => sum + (entry.openRound?.[resource] ?? 0) +
-          (entry.state === 'reserved' ? (entry.idleTree?.[resource] ?? 0) : 0), 0);
-        const room = available[resource];
-        return room === undefined || (room > 0 && room >= reserved + (resume ? 0 : idleTree?.[resource] ?? 0) + (openRound?.[resource] ?? 0));
-      });
+      const reading = await this.capacity.measure(request);
+      const { idleTree, openRound } = reading;
+      const fits = fitsHostReservation(reading, entries, resume);
       if (resume && previous && active(previous)) {
         if (!fits) return { ...previous, state: 'queued' };
         const opening = { ...previous, ...(openRound && { openRound }), state: 'openingRound' } as const;

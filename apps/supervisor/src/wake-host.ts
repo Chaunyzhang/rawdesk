@@ -1,3 +1,4 @@
+import { hostSystemEnvironment, vendorDescendants } from './host-platform.js';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -5,9 +6,9 @@ import { promisify, isDeepStrictEqual as equal } from 'node:util';
 import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import type { SourceDefinition } from '@rawdesk/contracts/collaboration';
 import { readLocalSource } from '@rawdesk/system-integrations/sources/local-command';
-import { localFailure } from '@rawdesk/device-transport/local';
+import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
 import type { HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
-import { readProcessSnapshot, sameProcess, verifyTreeIdentity } from '@rawdesk/process-platform/darwin/process-identity';
+import { readProcessSnapshot, sameProcess, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import type { Host } from './host-session.js';
 import { publishRecord, readLaunch, readRecord, recordedIdentity } from './inventory.js';
@@ -56,7 +57,7 @@ export function wakeHost(instanceRoot: string, local: InstanceAddress, sockets: 
       // Query the installed binary for this build. An older host has no occurrence encoder.
       try {
         const { stdout } = await promisify(execFile)(process.execPath, [join(versionRoot, 'bin/driver-host.js'), '--open-commands'],
-          { env: { PATH: process.env.PATH }, encoding: 'utf8' });
+          { env: { ...hostSystemEnvironment(), PATH: process.env.PATH }, windowsHide: true, encoding: 'utf8' });
         commands = JSON.parse(stdout) as Record<string, number>;
       } catch { commands = {}; }
       builds.set(versionRoot, commands);
@@ -88,13 +89,11 @@ export function wakeHost(instanceRoot: string, local: InstanceAddress, sockets: 
     const host = hosts.get(tree.launchId);
     const proxyLive = alive(entry.proxy), agentLive = alive(entry.agent);
     const reusable = host?.verified && !host.closing && proxyLive && agentLive && equal(host.open.permit.binding.round, round);
-    const children = [...processes.values()].some(p => p.parentPid === entry.agent!.pid ||
-      (p.processGroupId === entry.agent!.processGroupId && p.pid !== entry.agent!.pid));
-    if (children) return { disposition: 'retained', forgetTree: !reusable };
+    if (vendorDescendants(processes, entry.proxy, entry.agent).length) return { disposition: 'retained', forgetTree: !reusable };
     if (proxyLive || agentLive) {
       if (!reusable) return { disposition: 'retained', forgetTree: true };
       if (checkpoint.resumableSession !== target.vendorSessionId) return { disposition: 'retained' };
-      const identity = await challengeTree(join(sockets, tree.launchId, 'control.sock'), { kind: 'tree.challenge', tree,
+      const identity = await challengeTree(localIpcPath(join(sockets, tree.launchId), 'control.sock'), { kind: 'tree.challenge', tree,
         challenge: randomUUID(), header: { ...host.header, requestId: randomUUID() } }).catch(() => undefined);
       if (!identity || !equal(identity.activeRound, round) || !identity.agent || !sameProcess(identity.agent, entry.agent) ||
           !sameProcess(identity.proxy, entry.proxy)) return { disposition: 'retained', forgetTree: true };

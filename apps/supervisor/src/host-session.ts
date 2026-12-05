@@ -10,7 +10,7 @@ import type { DriverHandshake } from '@rawdesk/contracts/driver';
 import type { OpenRound } from '@rawdesk/contracts/harness';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
 import type { ProxyWatermark, WriterIdentity } from '@rawdesk/contracts/update';
-import { localFailure } from '@rawdesk/device-transport/local';
+import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
 import type { openDevInstance } from './dev-instance.js';
 import { attachDriver } from './host-reconnect.js';
 import { hostStreams } from './host-streams.js';
@@ -81,7 +81,7 @@ export function hostSessions(deps: {
   return async function serveHost(current: Host, previous: Host | undefined, versionRoot: string, original?: OriginalDispatch) {
     const { child: host, socket, tree: { launchId }, seat: { role }, open, registration } = current;
     const dir = join(sockets, launchId);
-    const bridgeSocket = join(dir, 'git.sock');
+    const bridgeSocket = localIpcPath(dir, 'git.sock');
     const send = (message: object) => socket?.write(JSON.stringify(message) + '\n');
     const done = Promise.withResolvers<void>();
     previous?.superseded?.();
@@ -143,7 +143,7 @@ export function hostSessions(deps: {
         void tools.serveTool(peer, active).catch(error => peer.end(JSON.stringify({ exitCode: 1,
           reason: error instanceof Error ? error.message : '受管工具无法核对原动作。' }) + '\n'));
       });
-      if (!original) rmSync(bridgeSocket, { force: true });
+      if (!original && process.platform !== 'win32') rmSync(bridgeSocket, { force: true });
       bridge.listen(bridgeSocket);
       await once(bridge, 'listening');
       bridge.unref();

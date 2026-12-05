@@ -1,3 +1,4 @@
+import { syncDirectory } from '@rawdesk/process-platform/files';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { link, mkdir, open, unlink } from 'node:fs/promises';
@@ -80,10 +81,8 @@ async function archive(root: string, input: SealedSegment): Promise<ArchivedSegm
     const file = join(directory, sha256 + '.zst');
     try { await link(temp, join(root, file)); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    for (const directory of [dir, root]) {
-      const handle = await open(directory, 'r');
-      try { await handle.sync(); } finally { await handle.close(); }
-    }
+    await syncDirectory(dir);
+    await syncDirectory(root);
     const { sourceFile, ...segment } = input;
     return { ...segment, file, bytes, sha256 };
   } finally { await unlink(temp); }
