@@ -69,7 +69,9 @@ export function peerLetter(tx: TransactionReader, commandId: string, sender: Mes
     commitSequence: tx.commitSequence, hasRole: role => hasRole(tx, role),
     ...(membership && { membership: { value: membership.value as ConversationMembership, version: frozenVersion ?? membership.version } }),
   });
-  const wakes = sent.wakeRecipients.flatMap(role => {
+  const wakeRecipients = frozenVersion === undefined ? sent.wakeRecipients :
+    sent.wakeRecipients.filter(to => params.mentions?.some(role => sameRole(role, to)));
+  const wakes = wakeRecipients.flatMap(role => {
     const queued = recordDelivery(tx, queuedDelivery(sent.message, role));
     return [markMailPending(sent.message, role, tx.readRow(mailWakeupRef(role))?.version ?? 0), queued];
   });
@@ -173,8 +175,10 @@ function mergeEvidence(previous: SendEvidence, ack: PeerMailAcknowledgement, con
     if (i < 0) attachments.push(evidence);
     else {
       const prior = attachments[i]!;
-      if (prior.state !== 'ready' && (evidence.state === 'ready' || !prior.progress ||
-          prior.progress.received.every(chunk => evidence.progress?.received.some(c => isDeepStrictEqual(c, chunk))))) {
+      const progress = evidence.progress;
+      const retainsProgress = progress && (prior.progress?.received ?? []).every(chunk =>
+        progress.received.some(c => isDeepStrictEqual(c, chunk)));
+      if (prior.state !== 'ready' && (evidence.state === 'ready' || retainsProgress)) {
         attachments[i] = evidence;
       }
     }
@@ -186,7 +190,8 @@ function mergeEvidence(previous: SendEvidence, ack: PeerMailAcknowledgement, con
 const validAck = getValidator('#/definitions/PeerMailAcknowledgement');
 
 export function acknowledgePeerMail(tx: WriteTransaction, index: PeerMailIndex, link: AuthenticatedMailLink, ack: PeerMailAcknowledgement) {
-  if (ack?.protocolMajor !== 1) throw peerFailure('PROTOCOL_UNSUPPORTED', 'peer.acknowledgement');
+  if (typeof ack === 'object' && ack !== null && 'protocolMajor' in ack && ack.protocolMajor !== 1)
+    throw peerFailure('PROTOCOL_UNSUPPORTED', 'peer.acknowledgement');
   if (!validAck(ack)) throw peerFailure('INVALID_ARGUMENT', 'peer.acknowledgement');
   const id = peerOutboxKey(ack.mail);
   const row = tx.readRow({ domain: 'devices.peerOutbox', id });

@@ -27,7 +27,7 @@ function peerMailIndex(db: DatabaseSync): PeerMailIndex {
     },
     receivedPosition(route) {
       const id = streamId(route);
-      return { confirmedThrough: Number(position.get(id)!.confirmed_through),
+      return { confirmedThrough: Number(position.get(id)?.confirmed_through ?? 0),
         gaps: gaps.all(id).map(row => ({ first: Number(row.first_missing), last: Number(row.last_missing) })) };
     },
     intent(id) {

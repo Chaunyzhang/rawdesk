@@ -37,10 +37,18 @@ function includesRole(roles: readonly RoleAddress[], role: RoleAddress) {
   return roles.some(r => isDeepStrictEqual(r, role));
 }
 
+function addressesParticipants(message: Content['message'], participants: RoleAddress[], sendingRole: RoleAddress) {
+  // A role already has its sent copy. When the owner acts, that role needs a recipient copy too.
+  return participants.every(role => includesRole(message.recipients, role) ||
+      (message.sender.kind === 'role' && isDeepStrictEqual(role, sendingRole))) &&
+    message.recipients.every(role => includesRole(participants, role));
+}
+
 function checkOriginal(content: Content) {
   const { original, message } = content;
   if (!original || message.causeKind !== 'assignment' || message.causeId !== original.assignmentId ||
-      message.conversationId !== original.origin.conversationId || !includesRole(original.participants, original.assignee)) {
+      message.conversationId !== original.origin.conversationId || !includesRole(original.participants, original.assignee) ||
+      !includesRole(original.participants, original.origin.role)) {
     throw peerFailure('INVALID_ARGUMENT', 'peer.original');
   }
   return original;
@@ -55,8 +63,7 @@ function incomingDispatch(tx: TransactionReader, mail: PeerMailRecord, content: 
       (message.sender.kind === 'role' && message.sender.subjectId !== origin.role.roleId) ||
       message.messageId !== origin.messageId || !includesRole(message.recipients, assignee) ||
       !isDeepStrictEqual(message.mentions, [assignee]) || !message.workspace ||
-      participants.some(r => !includesRole(message.recipients, r) && !isDeepStrictEqual(r, origin.role)) ||
-      message.recipients.some(r => !includesRole(participants, r) && !isDeepStrictEqual(r, origin.role))) {
+      !addressesParticipants(message, participants, origin.role)) {
     throw peerFailure('INVALID_ARGUMENT', 'peer.dispatch');
   }
   const { deviceId, instanceId, companyId } = origin.role;
@@ -72,14 +79,16 @@ function incomingDelivery(tx: TransactionReader, mail: PeerMailRecord, content: 
   const original = checkOriginal(content);
   const { message, delivery } = content;
   const { origin, assignmentId } = original;
+  const round = delivery?.sender.round;
   if (!delivery || !sameCompany(origin.role, tx.company) || !sameCompany(original.assignee, mail.source) ||
       !isDeepStrictEqual(delivery.sender.role, original.assignee) || !isDeepStrictEqual(delivery.initiator, message.sender) ||
       message.sender.kind === 'system' || (message.sender.kind === 'role' && message.sender.subjectId !== original.assignee.roleId) ||
+      (round && (message.sender.kind !== 'role' || !isDeepStrictEqual(round.role, delivery.sender.role) ||
+        round.occupancyGeneration !== delivery.sender.occupancyGeneration)) ||
       delivery.assignmentId !== assignmentId || delivery.commandId !== mail.commandId ||
       !isDeepStrictEqual(delivery.mail, { ...origin, messageId: message.messageId }) ||
       !includesRole(message.recipients, origin.role) || !isDeepStrictEqual(message.mentions, [origin.role]) ||
-      original.participants.some(r => !includesRole(message.recipients, r) && !isDeepStrictEqual(r, original.assignee)) ||
-      message.recipients.some(r => !includesRole(original.participants, r) && !isDeepStrictEqual(r, origin.role))) {
+      !addressesParticipants(message, original.participants, original.assignee)) {
     throw peerFailure('INVALID_ARGUMENT', 'peer.delivery');
   }
   const saved = readPeerAssignment(tx, original);
@@ -90,7 +99,7 @@ function incomingDelivery(tx: TransactionReader, mail: PeerMailRecord, content: 
   if (!isDeepStrictEqual(assignment.origin, origin) || !isDeepStrictEqual(assignee, original.assignee) ||
       (state?.version ?? claim?.claimVersion ?? 1) !== original.ownershipVersion ||
       (delivery.claimVersion !== undefined && delivery.claimVersion !== claim?.claimVersion) ||
-      (delivery.stateVersion !== undefined && delivery.stateVersion !== original.ownershipVersion)) {
+      (delivery.stateVersion !== undefined && delivery.stateVersion !== state?.version)) {
     throw peerFailure('WRITE_CONFLICT', 'peer.ownershipVersion');
   }
   // Keep the announced versions with the letter. The work ledger only accepts
@@ -140,13 +149,14 @@ function fileIncoming(tx: TransactionReader, index: PeerMailIndex, envelope: Pee
     ...(workspace && { workspace }), ...(delivery && groupFields(delivery.assignment)),
     ...(mentions && { mentions }), ...(causeKind && { causeKind }),
     ...(causeId && { causeId: dispatch ? remoteAssignmentKey(content.original!) : causeId }),
-  }, home, { address: mail.source, ...(workspace?.ownerDeviceId === mail.source.deviceId && { workspace }) }, delivery?.memberVersion);
+  }, home, { address: mail.source, ...(workspace && { workspace }) }, delivery?.memberVersion);
   const attachments: PeerAttachmentEvidence[] = content.attachments.map(m => ({ asset: m.asset, state: 'pending' }));
   const received = { ...mail, targetCommitSequence: tx.commitSequence };
   const changes = joinMailChanges(delivery?.changes ?? {}, letter.changes, { rows: [
     ...(dispatch ? [rememberPeerAssignment({ ...dispatch, memberVersion: letter.message.memberVersion })] : []),
     peerChange('devices.peerInbox', id, received),
-    peerChange('devices.peerLetter', id, { messageId: localId, sourceMessageId: message.messageId, attachments, manifests: content.attachments }),
+    peerChange('devices.peerLetter', id, { messageId: localId, sourceMessageId: message.messageId,
+      ...(workspace && { workspace }), attachments, manifests: content.attachments }),
   ], events: [{ kind: 'devices.deliveryChanged', eventId: JSON.stringify(['devices.peerInbox', id]),
     commandId: mail.commandId, target: tx.company, data: { mail: received, attachments } }] });
   return { status: 'received' as const, result: { localId }, changes };

@@ -38,10 +38,10 @@ export function sendMessage(command: CommandEnvelope<'conversation.send', 'wire'
     try { readExecutionScope(command.target.companyId, params); }
     catch { throw invalidArgument('params.scope', 'Message ownership differs from the addressed company'); }
   }
-  const selected = params.workspace ?? workspace;
+  const { workspace: requestedWorkspace, ...fields } = params;
+  const selected = requestedWorkspace ?? workspace;
   const peer = context.peer;
-  const peerWorkspace = peer?.workspace && selected.ownerDeviceId === peer.address.deviceId &&
-    withinWorkspace(peer.workspace, selected);
+  const peerWorkspace = peer?.workspace && withinWorkspace(peer.workspace, selected);
   if (!peerWorkspace && !(context.roots ?? [workspace]).some(root => withinWorkspace(root, selected))) {
     throw invalidArgument('params.workspace', 'Message workspace is outside the registered roots');
   }
@@ -70,8 +70,11 @@ export function sendMessage(command: CommandEnvelope<'conversation.send', 'wire'
   const previousVersion = membership?.version ?? 0;
   const expanded = members.size > previousSize;
   const memberVersion = expanded ? previousVersion + 1 : previousVersion;
+  // A scoped local message can leave execution on the recipient's current workspace.
+  // Only the legacy message shape requires a directory even without a local selection.
+  const localWorkspace = (peerWorkspace ? undefined : requestedWorkspace) ?? (params.scope === undefined ? workspace : undefined);
   const message = {
-    ...params, ...(params.workspace || params.scope === undefined ? { workspace: peerWorkspace ? workspace : selected } : {}),
+    ...fields, ...(localWorkspace && { workspace: localWorkspace }),
     sender, commandId: command.commandId, commitSequence, memberVersion,
   } satisfies Message<'wire'>;
   const deliveries: RecipientReceipt[] = localRecipients.map(recipient => ({

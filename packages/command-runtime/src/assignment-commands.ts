@@ -208,7 +208,7 @@ function dispatchAssignment(tx: TransactionReader, request: Omit<WorkRequest<'as
     const participants: RemoteAssignmentRef['participants'] = [origin.role, offeredTo];
     const members = tx.readRow(membershipRef(origin.conversationId))?.value as ConversationMembership | undefined;
     for (const member of members?.members ?? []) {
-      if (member.kind !== 'role') continue;
+      if (member.kind !== 'role' || (!sameCompany(member, tx.company) && !sameCompany(member, peer.route.target))) continue;
       const { deviceId, instanceId, companyId, subjectId: roleId } = member;
       const role = { deviceId, instanceId, companyId, roleId };
       if (!participants.some(p => isDeepStrictEqual(p, role))) participants.push(role);
@@ -263,6 +263,7 @@ function registeredArtifacts(tx: TransactionReader, services: AssignmentServices
 
 function returnPeerDelivery(tx: TransactionReader, services: AssignmentServices, commandId: string, params: PeerDeliverParams,
   sender: AssignmentParticipant, caller: AuthenticatedCaller) {
+  ownRole(caller, sender.role);
   const { original, delivery } = params;
   const saved = readPeerAssignment(tx, original);
   if (delivery.assignmentId !== original.assignmentId || !isDeepStrictEqual(sender.role, original.assignee))
@@ -425,7 +426,8 @@ export function assignmentHandlers(services: AssignmentServices) {
         const sent = dispatchAssignment(tx, { ...request, params: dispatch }, source,
           { ...peer, attachments: peerManifests(tx, caller, peer.services, attachments) });
         return { status: 'received', changes: sent.changes,
-          result: { assignment: sent.result, remoteOriginal: sent.remoteOriginal!, version: 1, deliveries: [], worktrees: [] } };
+          result: { assignment: sent.result, remoteOriginal: sent.remoteOriginal!, version: 1, deliveries: [], worktrees: [],
+            ...(attachments?.length && { attachments }) } };
       }
       const { result, changes } = dispatchAssignment(tx, { ...request, params: request.params }, source);
       return { changes, result: { assignment: result, version: 1, deliveries: [], worktrees: [] } };
