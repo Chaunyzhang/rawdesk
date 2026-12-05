@@ -4,7 +4,7 @@
 
 | 最迟何时 | 准备什么 | 用在哪一步 |
 |---|---|---|
-| Task-4、5 开工前 | 第二系统已定为原生 Windows（老板 2026-12-05 定）。老板提供该机架构（x64/arm64）、内存、文件系统（NTFS 等）和可用系统账号。 | 仅 Task-4、5 的现场部分等这些信息，施工不等。Task-6 按平台参数和固定样本施工；Mac 双实例承担其余任务证明。真机在 F 前到场。 |
+| Task-4、5 开工前 | 真机验证用原生 Windows（老板 2026-12-05 定），代码同时写 Windows 和 Linux 两个分支。老板提供该机架构（x64/arm64）、内存、文件系统（NTFS 等）和可用系统账号。 | 仅 Task-4、5 的现场部分等这些信息，施工不等。Task-6 按平台参数和固定样本施工；Mac 双实例承担其余任务证明。真机在 F 前到场。 |
 | Stage 联验前 | 一台 Mac、上述低配机、同一可控局域网；可丢弃的公司、目录、Git 仓、足够放置 1 GiB 附件和副本的空间。调度方备同一批准提交的签名候选、可信 Mac 导出的实例构建公钥及其 SHA-256 指纹、上一健康版、三家程序与两个账号的既有测试组合。 | 同一对机器分次做双公司及执行机实验。第二台的公司根和执行机根分开，不搬库或清库切模式。 |
 | 真机服务管理器实验前 | 老板在第二台机器以运行守护的系统用户登录该机的官方 Agent，备可完成工具调用的账号；Mac 上的 Stage-2 联验账号也须可用。本人在场完成首装/登记、核对两端指纹、系统本人确认、逐项授权、批准/驳回和撤配对。 | 先验签、重启服务并接回原代理，再验跨公司交货和无公司库执行机。密码、厂商登录和控制密钥由各自设备保管。 |
 
@@ -117,7 +117,7 @@
 
 **并行窗口与汇合点**
 
-- 1a 合入即放行 1b、2、6、7、10。4、5 的契约也已就绪，按 Windows 同批开工。1b 与上述分支并行，交给 12、14、15、16。每个窗口用独立工作树，按 no-pitfall 约束施工。
+- 1a 合入即放行 1b、2、6、7、10。4、5 的契约也已就绪，按 Windows、Linux 两个分支同批开工。1b 与上述分支并行，交给 12、14、15、16。每个窗口用独立工作树，按 no-pitfall 约束施工。
 - 3 交付 Mac 上的无库模式。3 与 7 汇合于 9，9 与 10 汇合于 11。13 直接消费 3、10、12；附件入信箱的工作可同时推进。17 汇合 3、15、16 后，18、19、20 可分窗；21 汇合实物、工作区与归档。22 只等表中的业务路径。
 - 4/5 产出目标系统后端，6 交平台参数化的构建/首装入口。Slice-2 收口装配并验证三者与 3 的模式入口，阶段 F 首项上真机。4/5/6 均不在 Slice-6～8 的施工前置中。最长任务链 **7 个节点**，包括 1a → 2 → 3 → 17 → 20 → 21 → 22 和 1a → 2 → 3 → 9 → 11 → 21 → 22。阶段退出同时需要第二系统的真实证据。
 
@@ -143,7 +143,7 @@ Slice-1 · 退出 1～3、5 · Reasoning Medium (8) · Critical，Astra max
 
 - **复用与新增**　扩 contracts 的 `schema/{base,owner,update,intervention}.json` 和 work/collaboration 既有跨公司信件/派单变体。新增设备协议组、devices 领域公开端口与迁移 013（来源序号、双端水位、缺口；复用 current_rows、outbox 和 command_receipts）。`intervention.json` 接 conversation.deliveryStatus；新增 PEER_IDENTITY_MISMATCH 时同步补 `command-runtime/owner-authorize.ts` 的 domainRetry 穷举。用现有生成器产 TS、Rust 及验证器。
 - **动作**　信封分开认证的源/目标设备、实例、公司、稳定来源代次和连接代次；固定命令号、参数摘要、确认水位与块引用，去重键含完整来源。owner 冻结公司挑战与无库设备挑战两种签名字节、控制端资格及一次消费端口。ScopeGrant 增可选 `resourceKind: credential | browserIdentity`，缺省沿用 credential 和旧签名；两类同名引用独立授权。固化测试/生产实例和公司/执行机模式。devices.status、信箱/块端口交 2、3、7、10。
-- **动作**　contracts/src/base.ts 增 `platformLayout`，保留 macOSLayout 及原解析。冻结 OS/架构、服务模板/启动器输入及首装接口，供 4、5、6 分开施工。update 的 BuildManifest 支持 Windows 与具名摘要格式版本（Linux 留 Stage-6），旧 Mac 清单按旧字节验。device-transport 选用 `ws`（MIT）提供 TLS 上的 WebSocket 服务端，由该包维护适配，可替换传输实现；在所属 manifest 与 pnpm-lock.yaml 固定版本，由调度方备锁定的离线包缓存。引入条目按工程规范记用途、维护、许可和替换路径。
+- **动作**　contracts/src/base.ts 增 `platformLayout`，保留 macOSLayout 及原解析。冻结 OS/架构、服务模板/启动器输入及首装接口，供 4、5、6 分开施工。update 的 BuildManifest 支持 Windows、Linux 与具名摘要格式版本，旧 Mac 清单按旧字节验。device-transport 选用 `ws`（MIT）提供 TLS 上的 WebSocket 服务端，由该包维护适配，可替换传输实现；在所属 manifest 与 pnpm-lock.yaml 固定版本，由调度方备锁定的离线包缓存。引入条目按工程规范记用途、维护、许可和替换路径。
 - **本地证明**　测试包 `packages/contracts`。用固定旧/新信封、两种挑战及同名异类 grant 校验生成结果、兼容字节和错误重试策略，错目标及省略必需身份被拒；旧 grant 仍按原键查。增量构建检验 TS/Rust 消费者和锁文件一致。
 
 ### Task-1b — 冻结工作区、端口与远程执行契约
@@ -170,13 +170,13 @@ Slice-1 · 退出 1、2、4 · Reasoning Medium (8) · Critical，Astra max
 - **动作**　发现/手填地址后经双向 TLS 验对端和版本，绑定控制 WS 与独立块通道；重连换代，核目的和信任后才递交内容。切换候选仍核原设备。普通 HTTP 失败或宿主通知不能单独推翻健康 WS；睡眠恢复用新探测/连接证据。查询设备状态、能力与真实观测时间；devices.attachVm 将自备 VM 的地址交同一配对入口，嵌入能力随平台如实返回。在 supervisor/start.ts 按显式实例模式装配，执行机空根只启守护及配对监听，按需启宿主/代理，跳过 company-engines 和建库。将守护模式入口交给 17。超时、撤销、取消和断线释放 pending RPC、监听与订阅。
 - **本地证明**　测试包 `apps/supervisor`。临时证书和成对内存流驱动实际握手/路由，换指纹、错公司、重复旧代次均无业务交付；撤权后的活连接、局部 HTTP 故障与失联分别给出正确状态。以同一装配入口和假进程工厂核空根既无 engine 子进程也无 company.sqlite。
 
-### Task-4 — 在 Windows 启动树并按原身份接回
+### Task-4 — 在 Windows 和 Linux 启动树并按原身份接回
 
 Slice-2 · 退出 1、5 · Reasoning Medium (8)
 
-- **复用与新增**　保留 macOS 的进程身份和 launchd 后端。改 `supervisor/start-tree.ts` 的 Darwin 静态导入和 `/usr/sbin/sysctl -n kern.bootsessionuuid` 为 process-platform 按实际宿主分发的 bootId/进程身份端口。守护 main、start、runtime/launcher、runtime/company-engines，engine/server、cli/main、cli/owner、device-transport/local 改从 1a 的 platformLayout 解析端点和目录。`supervisor/native/launcher.c` 的编译、实例锁与 `supervisor/start.ts` 的 RAWDESK_NOFILE 强检按原生 OS 契约处理，xcrun clang 限 macOS。向 6 的安装端口提供原生启动器和服务模板。4 写 Windows 的原生文件交换/刷新、端口枚举后端，12、14 用固定接口与 Mac 现有系统工具先完成通用行为。
-- **动作**　Windows 分支用设备、实例、启动号、bootId、进程启动身份及活代理挑战接回原树，保留控制通道和管道；PID 复用或后代归属不明时保持待核对。
-- **不做 Linux**　老板定第二系统为 Windows，Linux 后端（systemd、Secret Service 等）留 Stage-6，本段不写 Linux 分支。
+- **复用与新增**　保留 macOS 的进程身份和 launchd 后端。改 `supervisor/start-tree.ts` 的 Darwin 静态导入和 `/usr/sbin/sysctl -n kern.bootsessionuuid` 为 process-platform 按实际宿主分发的 bootId/进程身份端口。守护 main、start、runtime/launcher、runtime/company-engines，engine/server、cli/main、cli/owner、device-transport/local 改从 1a 的 platformLayout 解析端点和目录。`supervisor/native/launcher.c` 的编译、实例锁与 `supervisor/start.ts` 的 RAWDESK_NOFILE 强检按原生 OS 契约处理，xcrun clang 限 macOS。向 6 的安装端口提供原生启动器和服务模板。4 写 Windows 和 Linux 的原生文件交换/刷新、端口枚举后端，12、14 用固定接口与 Mac 现有系统工具先完成通用行为。
+- **动作**　两种原生分支均用设备、实例、启动号、bootId、进程启动身份及活代理挑战接回原树，保留控制通道和管道；PID 复用或后代归属不明时保持待核对。
+- **Linux 分支**　桌面 Linux（x64/arm64，ext4/xfs）。从 /proc 读 boot_id 与进程启动身份，Unix socket 用 SO_PEERCRED，代理及后代置独立 systemd scope/cgroup，守护由 systemd --user 管理。目标编译器构建启动器，核实例锁和实际 nofile 上限。持有机支持时以 renameat2(RENAME_EXCHANGE) 交换并验旧件，不能证明安全时保存独立副本。本段只做沙箱内能证的部分（TS 定向用例、`cargo check --target` Linux 三元组），Linux 真机服务管理器实验在 Stage-6。
 - **Windows 分支**　替换 `device-transport/local.ts` 的 getuid、/tmp/rd-* 和 Unix socket 为用户 SID、实例限定目录与命名管道；`tree-proxy/{main,control,process}.rs` 以管道客户端身份、启动时刻、原生句柄及独立 Job 认领后代，代理脱离守护 Job。`tree-proxy/mcp.rs` 改用系统安全随机源取代 /dev/urandom，`cli/main.ts` 的受管 .io 改命名管道。登录任务去掉三天上限、配置重启；Windows 原生 launcher 取实例锁、传实际句柄容量，替换 flock/RLIMIT_NOFILE。runtime/launcher.ts 的 symlink+rename 改实例内持久记录的原子指针切换；`artifact-store/delivery.ts` 的 O_NOFOLLOW、link 和目录 fsync 改基于打开句柄的重解析点检查、文件 ID、独占发布及平台持久刷新；不能证明原子覆盖时走独立副本。Windows 绑定若需 windows-sys，随代码更新 tree-proxy/Cargo.toml、Cargo.lock，备好离线缓存供 cargo --locked 使用。
 - **本地证明**　测试包 `apps/supervisor`。同 PID 换启动时间不认领，两实例仅接回原代理。和 TS 定向用例合计 ≤3 分钟：在已增量构建的宿主上跑 `cargo test --locked --manifest-path apps/tree-proxy/Cargo.toml <本次平台身份用例>`；有目标工具链时补 `cargo check --locked --manifest-path apps/tree-proxy/Cargo.toml --target <目标三元组>`（编译单计）。原生内核/服务行为由 F 验。
 
@@ -185,7 +185,7 @@ Slice-2 · 退出 1、5 · Reasoning Medium (8)
 Slice-2 · 退出 1、5、6 · Reasoning Medium (7) · Critical，Astra max
 
 - **复用与新增**　复用 `system-integrations/darwin/owner-port.ts` 及 `cli/owner-output.ts` 的挑战语义、现有 owner schema 与 `engine/runtime/owner-control.ts` 验签。新增选定系统的秘密存储和可信本人客户端适配、按实例定位服务的绑定；Mac 走 Task-2 扩充的固定持钥程序与挑战契约。
-- **动作**　Windows 使用 Credential Manager/DPAPI 及系统本人验证；配对设备身份和控制签名分用途。展示目标指纹/操作/影响，按原字节逐笔签短期挑战，锁定或系统取消有操作出口。公司模式可在本端当可信控制端；执行机只为其角色取得所需设备钥匙，不向会话提供老板签名。官方账号继续用其本机配置引用。
+- **动作**　Windows 使用 Credential Manager/DPAPI 及系统本人验证，Linux 使用 Secret Service 及系统本人验证（Linux 真机验证在 Stage-6）；配对设备身份和控制签名分用途。展示目标指纹/操作/影响，按原字节逐笔签短期挑战，锁定或系统取消有操作出口。公司模式可在本端当可信控制端；执行机只为其角色取得所需设备钥匙，不向会话提供老板签名。官方账号继续用其本机配置引用。
 - **本地证明**　测试包 `packages/system-integrations`。测试后端分别回锁定、取消、为错误实例签名和有效结果，仅最后一笔原挑战能验证；采集命令/日志无测试秘密。正式系统提示保留到老板现场。
 
 ### Task-6 — 用可信 Mac 的构建公钥完成第二机首装
@@ -234,7 +234,7 @@ Slice-4 · 退出 2、3 · Reasoning Medium (7) · Critical，Astra max
 Slice-5 · 退出 4 · Reasoning Medium (9) · Critical，Astra max
 
 - **复用与新增**　复用 `supervisor/start-tree.ts` 的 resolveWorkspace、`system-integrations/git/worktree.ts` 的根及文件身份核对和 `workspaces/trees.ts` 的登记。新增 `system-integrations/files/conditional.ts`、可注入的交换/同步端口及 Mac 后端、持有机操作日志及 `workspaces/files.ts` 端口。执行机日志只存动作证据。
-- **动作**　所有 workspaces.* 先经同一持有机校验入口：以已打开的父目录和文件句柄核验最终身份，统一拒绝对 RawDesk 数据区、密钥区、老板私密库进行列举、搜索、读写、比较或导出。目录内受保护的项不返回目录名、内容或命中片段；符号链接、硬链接、目录改指和创建新文件均核真实对象或父目录，身份不明拒绝操作。list/find/read 按目标机解析根、卷、文件句柄/ID、相对名和基准；创建绑定父目录。条件写锁真实身份及目录项，持久化内容、意图、原子替换、目录同步、新身份回执。macOS 支持交换时核换出的原件；别名、同基准冲突或不能保证覆盖时留双方独立版本/引用。重启按动作号和持久证据核对，只有当前哈希相同仍属未知。标明原生工具有无写前基准和实际保护范围。
+- **动作**　所有 workspaces.* 先经同一持有机校验入口：以已打开的父目录和文件句柄核验最终身份，统一拒绝对 RawDesk 数据区、密钥区、老板私密库进行列举、搜索、读写、比较或导出。目录内受保护的项不返回目录名、内容或命中片段；符号链接、硬链接、目录改指和创建新文件均核真实对象或父目录，身份不明拒绝操作。list/find/read 按目标机解析根、卷、文件句柄/ID、相对名和基准；创建绑定父目录。条件写锁真实身份及目录项，持久化内容、意图、原子替换、目录同步、新身份回执。macOS/Linux 支持交换时核换出的原件；别名、同基准冲突或不能保证覆盖时留双方独立版本/引用。重启按动作号和持久证据核对，只有当前哈希相同仍属未知。标明原生工具有无写前基准和实际保护范围。
 - **本地证明**　测试包 `packages/system-integrations`。临时目录通过别名从同一基准提交两个内容，能分别打开二者；在替换与回执间注入中断，丢弃可归属证据后查询仍为未知。在宽根中放入三类受保护标记，直接路径、符号链接逃逸、硬链接别名均读写失败；搜索不命中、目标内容不变。平台不支持安全替换的夹具产独立副本。
 
 ### Task-13 — 在目标设备比较并显式移交工作区
