@@ -1,5 +1,6 @@
 //! The wiring layer authenticates each socket and installs the supervisor's binding.
 //! Frames cannot choose their own role, active round, or connection generation.
+use crate::platform::{LocalListener, LocalStream};
 use crate::{
     base, invalid,
     process::{self, Pipes},
@@ -13,7 +14,6 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::Shutdown,
-    os::unix::net::{UnixListener, UnixStream},
     path::Path,
     process::Command,
     sync::{
@@ -25,17 +25,17 @@ use std::{
 
 /// Bind the three endpoints inside the launch's private short socket directory.
 pub struct Endpoints {
-    pub control: UnixListener,
-    pub output: UnixListener,
-    pub input_ack: UnixListener,
+    pub control: LocalListener,
+    pub output: LocalListener,
+    pub input_ack: LocalListener,
 }
 
 impl Endpoints {
     pub fn bind(dir: &Path) -> io::Result<Self> {
         Ok(Self {
-            control: UnixListener::bind(dir.join("control.sock"))?,
-            output: UnixListener::bind(dir.join("output.sock"))?,
-            input_ack: UnixListener::bind(dir.join("input-ack.sock"))?,
+            control: LocalListener::bind(dir.join("control.sock"))?,
+            output: LocalListener::bind(dir.join("output.sock"))?,
+            input_ack: LocalListener::bind(dir.join("input-ack.sock"))?,
         })
     }
 }
@@ -53,7 +53,7 @@ pub struct Connection(Arc<Session>);
 struct Session {
     binding: Binding,
     current: AtomicBool,
-    replay: Mutex<Option<UnixStream>>,
+    replay: Mutex<Option<LocalStream>>,
 }
 
 pub struct Proxy {
@@ -125,7 +125,7 @@ fn read_line<T: DeserializeOwned>(r: &mut impl BufRead, limit: usize) -> io::Res
     }
     Ok(Some(serde_json::from_slice(&line)?))
 }
-fn send(w: &mut UnixStream, frame: &impl Serialize) -> io::Result<()> {
+fn send(w: &mut LocalStream, frame: &impl Serialize) -> io::Result<()> {
     let mut line = serde_json::to_vec(frame)?;
     line.push(b'\n');
     w.write_all(&line)
@@ -212,7 +212,7 @@ impl Proxy {
     pub fn serve_control(
         self: &Arc<Self>,
         peer: Connection,
-        mut socket: UnixStream,
+        mut socket: LocalStream,
         identity: Arc<Identity>,
     ) -> JoinHandle<io::Result<()>> {
         let proxy = Arc::clone(self);
@@ -225,6 +225,8 @@ impl Proxy {
                             proxy
                                 .links
                                 .checked(&peer, &c.header, &c.tree, &proxy.tree, || {
+                                    #[cfg(target_os = "linux")]
+                                    proxy.pipes.verify_membership()?;
                                     Ok(TreeIdentityReport {
                                         header: reply_header(c.header.clone()),
                                         kind: TreeIdentityReportKind::TreeIdentity,
@@ -302,14 +304,14 @@ impl Proxy {
 
     /// Fixed-role engine/archive sockets carry one ACK. The receipt follows
     /// application of that cursor, independent of the request writer's FIN.
-    pub fn serve_ack(&self, peer: &Connection, mut socket: UnixStream) -> io::Result<()> {
+    pub fn serve_ack(&self, peer: &Connection, mut socket: LocalStream) -> io::Result<()> {
         let ack: StreamAck = read_line(&mut BufReader::new(&socket), 1 << 20)?
             .ok_or_else(|| invalid("missing acknowledgement"))?;
         self.acknowledge(peer, &ack)?;
         send(&mut socket, &ack)
     }
 
-    pub fn serve_input(&self, peer: &Connection, socket: UnixStream) -> io::Result<()> {
+    pub fn serve_input(&self, peer: &Connection, socket: LocalStream) -> io::Result<()> {
         let mut r = BufReader::new(socket);
         let mut partial = Vec::new();
         while let Some(command) = read_line(&mut r, 1 << 20)? {
@@ -350,7 +352,7 @@ impl Proxy {
     }
 
     /// A challenge on the authenticated output socket subscribes from the role's durable cursor.
-    pub fn serve_output(&self, peer: &Connection, mut socket: UnixStream) -> io::Result<()> {
+    pub fn serve_output(&self, peer: &Connection, mut socket: LocalStream) -> io::Result<()> {
         let subscribe: TreeChallenge = read_line(&mut BufReader::new(&socket), FRAGMENT_BYTES)?
             .ok_or_else(|| invalid("missing subscription"))?;
         let mut sequence =
@@ -644,7 +646,7 @@ mod tests {
                 started_at_unix_micros: 1,
             },
         };
-        let mut control = UnixStream::connect(dir.join("control.sock"))?;
+        let mut control = LocalStream::connect(dir.join("control.sock"))?;
         let timeout = Some(std::time::Duration::from_secs(10));
         control.set_read_timeout(timeout)?;
         let server = proxy.serve_control(
@@ -685,7 +687,7 @@ mod tests {
         let snapshot = proxy.output.archive_snapshot(false)?;
         assert!(snapshot.gaps.is_empty());
         assert_eq!(snapshot.positions[1].gaps[0].first, 1);
-        let mut output = UnixStream::connect(dir.join("output.sock"))?;
+        let mut output = LocalStream::connect(dir.join("output.sock"))?;
         output.set_read_timeout(timeout)?;
         let peer = proxy.endpoints.output.accept()?.0;
         let reader = proxy.clone();
@@ -713,7 +715,7 @@ mod tests {
                 if matches!(request.position.consumer, Consumer::DriverHost) {
                     proxy.acknowledge(link, &request)?;
                 } else {
-                    let (mut client, socket) = UnixStream::pair()?;
+                    let (mut client, socket) = LocalStream::pair()?;
                     client.set_read_timeout(timeout)?;
                     send(&mut client, &request)?;
                     // Keep the request writer open until the applied receipt arrives.

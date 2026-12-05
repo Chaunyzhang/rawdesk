@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ApprovalCard as WireApprovalCard, VendorInvocation } from '@rawdesk/contracts/approval';
 import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
-import { localFailure } from '@rawdesk/device-transport/local';
+import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
 import {
   approvalCheckFailure, observeManagedTool, runManagedTool, type ManagedToolLedger, type ManagedToolSource,
   type ToolInvocation, type ToolObservation,
@@ -312,7 +312,7 @@ export function hostTools(deps: {
           const io = !next.done && JSON.parse(next.value).io;
           if (typeof io !== 'string' || !/^[0-9a-f-]{36}$/.test(io)) throw localFailure('EFFECT_UNKNOWN');
           for (let i = 0; i < 3; i++) {
-            const stream = createConnection({ path: join(sockets, io + '.io'), allowHalfOpen: true });
+            const stream = createConnection({ path: localIpcPath(sockets, io + '.io'), allowHalfOpen: true });
             stream.on('error', () => stream.destroy());
             streams.push(stream);
             await once(stream, 'connect');

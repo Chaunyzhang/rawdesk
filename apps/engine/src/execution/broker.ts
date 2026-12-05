@@ -8,7 +8,7 @@ import { createDeliveryStore } from '@rawdesk/artifact-store/delivery';
 import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { CommandError } from '@rawdesk/contracts/base';
 import type { OpenRound } from '@rawdesk/contracts/driver';
-import { localFailure, socketDirectory } from '@rawdesk/device-transport/local';
+import { localFailure, socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
 import type { CompanyRead, CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { createWorktreeHolder } from '@rawdesk/system-integrations/git/worktree';
 import type { Start } from '../runtime/writer-config.js';
@@ -33,7 +33,7 @@ export class BrokerNotConnected extends Error {}
 
 export async function broker<T>(options: Start, payload: object, signal?: AbortSignal): Promise<T> {
   if (signal?.aborted) throw new BrokerNotConnected('Dispatch was cancelled before connect', { cause: signal.reason });
-  const socket = createConnection({ path: join(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock'), signal });
+  const socket = createConnection({ path: localIpcPath(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock'), signal });
   try {
     try { await once(socket, 'connect'); }
     catch (cause) { throw new BrokerNotConnected('Dispatch socket did not connect', { cause }); }

@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
-import { canonicalJson, macOSLayout, type CompanyAddress, type Receipt, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { canonicalJson, type CompanyAddress, type Receipt, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import { getValidator as approvalSchema } from '@rawdesk/contracts/approval/validate';
 import type { BudgetLimit, OwnerChallenge, ScopeGrant } from '@rawdesk/contracts/owner';
 import { getValidator as ownerSchema } from '@rawdesk/contracts/owner/validate';
-import { connectLocal, localFailure } from '@rawdesk/device-transport/local';
+import { localInstanceRoot, connectLocal, localFailure } from '@rawdesk/device-transport/local';
 import { ensureOwnerRegistration, signOwnerChallenge } from './owner-service.js';
 
 type Change = { method: string; targetId: string; expectedVersion: number; params: Record<string, unknown>; binding?: string };
@@ -55,7 +55,7 @@ export async function runOwnerCli(args: string[], checkInstance: (id: string) =>
   const [group, command] = positionals;
   if (!instanceId || !values.company || group !== 'owner' || positionals.length !== 2) throw invalid();
   checkInstance(instanceId);
-  const endpoint = { instanceId, instanceRoot: process.env.RAWDESK_INSTANCE_ROOT ?? macOSLayout.instanceRoot(homedir(), instanceId) };
+  const endpoint = { instanceId, instanceRoot: process.env.RAWDESK_INSTANCE_ROOT ?? localInstanceRoot(homedir(), instanceId) };
   const client = await connectLocal(endpoint);
   const target = { ...client.instance, companyId: values.company };
   const publicClient = client as unknown as OwnerClient;

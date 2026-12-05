@@ -1,14 +1,17 @@
-import { execFile, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { createConnection } from 'node:net';
+import { createInterface } from 'node:readline';
+import { localSocket } from '@rawdesk/device-transport/local';
+import { getValidator as treeValidator } from '@rawdesk/contracts/tree/validate';
+import { randomUUID } from 'node:crypto';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
-import { isDeepStrictEqual, promisify } from 'node:util';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { RegisteredWorkspaceRoot, WorkspaceRef } from '@rawdesk/contracts/base';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import type { ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import type { FrameHeader, InstanceAddress, TreeChallenge, TreeIdentityReport, TreeInput } from '@rawdesk/contracts/tree';
-import { readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/darwin/process-identity';
+import { bootId, readProcessSnapshot, socketPeerPid, spawnProxy, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import { recordedIdentity, reserveLaunch, saveEntry } from './inventory.js';
 
@@ -21,11 +24,32 @@ export async function resolveWorkspace(instanceRoot: string, local: InstanceAddr
   const root = await realpath(mapping.localPath);
   const cwd = await realpath(resolve(root, workspace.relativePath));
   const path = relative(root, cwd);
-  if (path === '..' || path.startsWith('../') || isAbsolute(path)) throw new Error('Workspace resolves outside its root');
+  if (path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) throw new Error('Workspace resolves outside its root');
   const file = await stat(cwd, { bigint: true });
   if (!file.isDirectory()) throw new Error('Workspace is not a directory');
   const workspaceIdentity: ResolvedWorkspace = { workspace, volumeId: String(file.dev), fileId: String(file.ino) };
   return { cwd, workspaceIdentity };
+}
+
+// On the new native backends bind the challenge to the same connected handle
+// whose kernel peer we measured. A copied inventory cannot act as a live proxy.
+export async function challengeProxy(versionRoot: string, pid: number, path: string, request: TreeChallenge) {
+  if (process.platform === 'darwin') return challengeTree(path, request);
+  const socket = createConnection(localSocket(path));
+  try {
+    await once(socket, 'connect');
+    if (await socketPeerPid(versionRoot, socket) !== pid) throw new Error('Wrong tree control endpoint');
+    const lines = createInterface({ input: socket });
+    try {
+      const response = lines[Symbol.asyncIterator]().next();
+      socket.write(JSON.stringify(request) + '\n');
+      const line = await response;
+      if (line.done) throw new Error('Proxy closed before identity response');
+      const report: unknown = JSON.parse(line.value);
+      if (!treeValidator('#/definitions/TreeIdentityReport')(report)) throw new Error('Invalid proxy identity response');
+      return report as TreeIdentityReport;
+    } finally { lines.close(); }
+  } finally { socket.destroy(); }
 }
 
 // The authenticated supervisor link supplies the expected incoming header.
@@ -37,17 +61,16 @@ export async function startTree(request: TreeChallenge, expected: FrameHeader, h
   proxyHeader(requestId: string): FrameHeader;
 }): Promise<TreeIdentityReport> {
   if (!isDeepStrictEqual(request.header, expected) || expected.protocolMajor !== 1) throw new Error('Wrong supervisor link');
-  const boot = await promisify(execFile)('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']);
+  const boot = await bootId(host.versionRoot);
+  const executable = process.platform === 'win32' && !host.executable.toLowerCase().endsWith('.exe')
+    ? host.executable + '.exe' : host.executable;
   const reservation = await reserveLaunch(host.instanceRoot, {
     tree: request.tree, execution: expected.receiver, controller: expected.sender,
-    bootId: boot.stdout.trim(), controlSocket: host.controlSocket,
-  }, host.executable);
+    bootId: boot, controlSocket: localSocket(host.controlSocket),
+  }, executable);
   const entry = reservation.entry;
   if (reservation.created) {
-    const child = spawn(host.executable, host.args, { detached: true, stdio: 'ignore', env: host.environment });
-    await once(child, 'spawn');
-    const pid = child.pid!;
-    child.unref();
+    const pid = await spawnProxy(host.versionRoot, executable, host.args, host.environment);
     const processes = await readProcessSnapshot(host.versionRoot);
     const proxy = processes.get(pid);
     if (!proxy || proxy.processGroupId !== pid) throw new Error('Cannot establish proxy process identity');
@@ -58,7 +81,7 @@ export async function startTree(request: TreeChallenge, expected: FrameHeader, h
   const inventory = recordedIdentity(entry);
   const challenge: TreeChallenge = { kind: 'tree.challenge', tree: entry.tree, challenge: randomUUID(),
     header: host.proxyHeader(randomUUID()) };
-  const reply = await challengeTree(entry.controlSocket, challenge);
+  const reply = await challengeProxy(host.versionRoot, inventory.proxy.pid, entry.controlSocket, challenge);
   const snapshot = await readProcessSnapshot(host.versionRoot);
   const verified = verifyTreeIdentity(snapshot, inventory, challenge, reply);
   if (!verified) throw new Error('Proxy challenge or kernel process identity mismatch');

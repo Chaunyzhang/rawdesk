@@ -5,9 +5,9 @@ import { existsSync, realpathSync, rmSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { basename, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { macOSLayout, type InstanceAddress } from '@rawdesk/contracts/base';
+import { type InstanceAddress } from '@rawdesk/contracts/base';
 import type { BuildRef, UpdateTicket, WriterIdentity } from '@rawdesk/contracts/update';
-import { engineAt, type LocalEndpoint } from '@rawdesk/device-transport/local';
+import { engineAt, localIpcPath, socketPath, type LocalEndpoint } from '@rawdesk/device-transport/local';
 import { type openDevInstance, requestedDevCandidate } from '../dev-instance.js';
 import type { hostDispatch } from '../host-dispatch.js';
 import type { hostReconnect } from '../host-reconnect.js';
@@ -69,8 +69,8 @@ export function companyEngines(deps: {
     const start = async () => {
       // A persisted attempt keeps its launch ID after a supervisor crash. Reclaim
       // only sockets with no listener, under the fixed launcher's instance lock.
-      const dispatch = join(sockets, 'dispatch-' + launchId + '.sock');
-      for (const path of [dispatch, join(sockets, macOSLayout.engineSocket(launchId))]) {
+      const dispatch = localIpcPath(sockets, 'dispatch-' + launchId + '.sock');
+      for (const path of [dispatch, socketPath(endpoint, launchId)]) {
         if (!existsSync(path)) continue;
         const peer = createConnection(path);
         try { await once(peer, 'connect'); throw new Error('Launch is still listening: ' + launchId); }

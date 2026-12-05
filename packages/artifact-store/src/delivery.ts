@@ -1,8 +1,10 @@
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { link, mkdir, open, realpath, unlink } from 'node:fs/promises';
-import { basename, isAbsolute, join, posix, relative, sep } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
+import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { readExecutionScope, type CompanyAddress, type InstanceAddress } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
 import type { ArtifactVersion, ArtifactVersionRef, Assignment, Worktree } from '@rawdesk/contracts/work';
@@ -68,7 +70,7 @@ export const register: ArtifactPort['register'] = (tx, verified) => {
   const { holder, artifactId, version, digest } = verified.ref;
   const assignment = assignmentFor(tx, verified.assignmentId);
   treeFor(tx, verified.worktreeId, verified.assignmentId, holder);
-  if (verified.contentRef !== join(assignmentDirectory(tx.company.companyId, assignment), digest)) conflict('artifact.contentRef');
+  if (verified.contentRef !== posix.join(assignmentDirectory(tx.company.companyId, assignment), digest)) conflict('artifact.contentRef');
   const ref = artifactRow(holder, artifactId, version);
   if (version > 1 && !tx.readRow(artifactRow(holder, artifactId, version - 1))) conflict('artifact.version');
   return { rows: [{ ref, expectedVersion: 0, next: { version: 1, value: verified } }] };
@@ -79,11 +81,26 @@ function inside(directory: string, path: string) {
   return part !== '' && part !== '..' && !part.startsWith('..' + sep) && !isAbsolute(part);
 }
 
+async function syncPublishedDirectories(...paths: string[]) {
+  for (const path of paths) {
+    const handle = await open(path, 'r');
+    try { await handle.sync(); } finally { await handle.close(); }
+  }
+}
+
 // Hash exactly the bytes being published. Only complete, synced files become visible by digest.
-async function storeFile(root: string, ownerDirectory: string, source: string) {
+async function storeFile(root: string, ownerDirectory: string, source: string, checkout: string) {
   const directory = join(root, ownerDirectory);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const temporary = join(directory, randomUUID() + '.tmp');
+  if (process.platform === 'win32') {
+    const runtime = dirname(process.execPath);
+    const helper = basename(runtime).toLowerCase() === 'runtime' ? join(dirname(runtime), 'bin/rawdesk-tree-proxy.exe') :
+      fileURLToPath(new URL('../../../../bin/rawdesk-tree-proxy.exe', import.meta.url));
+    const { stdout } = await promisify(execFile)(helper, ['--store', source, checkout, temporary, directory], { windowsHide: true });
+    const { digest, byteLength } = JSON.parse(stdout) as { digest: string; byteLength: number };
+    return { digest, byteLength, contentRef: posix.join(ownerDirectory, digest) };
+  }
   const input = await open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(sourceError);
   try {
     const before = await input.stat({ bigint: true });
@@ -103,13 +120,10 @@ async function storeFile(root: string, ownerDirectory: string, source: string) {
         await output.sync();
       } finally { await output.close(); }
       const digest = hash.digest('hex');
-      const contentRef = join(ownerDirectory, digest);
+      const contentRef = posix.join(ownerDirectory, digest);
       try { await link(temporary, join(root, contentRef)); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-      for (const path of [directory, root]) {
-        const handle = await open(path, 'r');
-        try { await handle.sync(); } finally { await handle.close(); }
-      }
+      await syncPublishedDirectories(directory, root);
       return { digest, contentRef, byteLength };
     } finally { await unlink(temporary); }
   } finally { await input.close(); }
@@ -150,7 +164,7 @@ export function createDeliveryStore(services: DeliveryServices): ArtifactPort {
       const parent = await worktrees.resolve({ ...file, relativePath: posix.dirname(file.relativePath) }).catch(sourceError);
       const source = await realpath(join(parent.realPath, basename(file.relativePath))).catch(sourceError);
       if (!inside(top, source)) conflict('params.file');
-      const { digest, contentRef, byteLength } = await storeFile(root, ownerDirectory, source);
+      const { digest, contentRef, byteLength } = await storeFile(root, ownerDirectory, process.platform === 'win32' ? join(parent.realPath, basename(file.relativePath)) : source, top);
       if ((await worktrees.identify(tree)).head !== commit) conflict('params.commit');
       return { ref: { holder, artifactId, version, digest }, assignmentId, worktreeId, commit, tests,
         ...(pullRequest && { pullRequest }), contentRef, byteLength };

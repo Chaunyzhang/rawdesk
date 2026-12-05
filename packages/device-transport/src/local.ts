@@ -1,10 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { createConnection, createServer, type Socket } from 'node:net';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
-  macOSLayout, type CommandEnvelope, type CommandError, type EngineEndpointRegistration,
+  platformLayout, type CommandEnvelope, type CommandError, type EngineEndpointRegistration,
   type ErrorCode, type InstanceAddress, type RequestEnvelope, type MethodOfKind, type OperationTypes, type Receipt, type WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 
@@ -42,21 +43,79 @@ export function readLocalIdentity(endpoint: LocalEndpoint): LocalIdentity {
   return identity;
 }
 
+export function localInstanceRoot(home: string, instanceId: string) {
+  const dataHome = process.platform === 'win32' ? process.env.LOCALAPPDATA : process.env.XDG_DATA_HOME;
+  return platformLayout().instanceRoot(home, instanceId, dataHome);
+}
+
+let windowsSid: string | undefined;
+function currentSid() {
+  if (windowsSid) return windowsSid;
+  const output = execFileSync(join(process.env.SystemRoot!, 'System32', 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'],
+    { encoding: 'utf8', windowsHide: true });
+  const match = /,"(S-\d+(?:-\d+)+)"\s*$/i.exec(output);
+  if (!match) throw localFailure('ACCESS_DENIED');
+  return windowsSid = match[1]!;
+}
+
 export function socketDirectory(endpoint: LocalEndpoint): string {
-  const digest = createHash('sha256').update(realpathSync(endpoint.instanceRoot)).digest('hex').slice(0, 20);
+  const root = realpathSync.native(endpoint.instanceRoot);
+  const digest = createHash('sha256').update(root).digest('hex').slice(0, 20);
+  if (process.platform === 'win32') {
+    const directory = join(root, 'ipc', 'rd-' + currentSid() + '-' + digest);
+    mkdirSync(directory, { recursive: true });
+    return directory;
+  }
   const uid = process.getuid!();
-  const directory = `/tmp/rd-${uid}-${digest}`;
+  const directory = dirname(platformLayout().localEndpoint(String(uid), digest, 'supervisor'));
   mkdirSync(directory, { mode: 0o700, recursive: true });
   const stat = lstatSync(directory);
   if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o777) !== 0o700) throw localFailure('ACCESS_DENIED');
   return directory;
 }
 
-function socketPath(endpoint: LocalEndpoint, service: string): string {
+// The physical directory also holds readiness files. Windows pipes use a
+// flat namespace with the user SID, canonical root digest and launch ID.
+export function localIpcPath(directory: string, leaf: string, platform: NodeJS.Platform = process.platform) {
+  if (!/^[\w.-]+$/.test(leaf) || leaf === '.' || leaf === '..') throw localFailure('INVALID_ARGUMENT');
+  if (platform !== 'win32') return join(directory, leaf);
+  const parts = directory.split(/[\\/]/);
+  const index = parts.findLastIndex(part => /^rd-S-\d+(?:-\d+)+-[a-f0-9]{20}$/.test(part));
+  if (index < 0) throw localFailure('INSTANCE_MISMATCH');
+  const scope = parts[index]!.slice(3);
+  const suffix = parts.slice(index + 1);
+  if (suffix.some(part => !/^[\w-]+$/.test(part))) throw localFailure('INVALID_ARGUMENT');
+  const service = suffix.length ? [...suffix, leaf].join('!') : leaf.replace(/\.sock$/, '');
+  return '\\\\.\\pipe\\rawdesk-' + scope + '-' + service;
+}
+
+export function localSocket(path: string) {
+  return process.platform !== 'win32' || path.startsWith('\\\\.\\pipe\\rawdesk-') ? path :
+    localIpcPath(dirname(path), basename(path));
+}
+
+export function siblingEndpoint(path: string, leaf: string) {
+  if (process.platform === 'win32' && path.startsWith('\\\\.\\pipe\\rawdesk-')) {
+    if (!/^[\w.-]+$/.test(leaf) || !path.includes('!')) throw localFailure('INVALID_ARGUMENT');
+    return path.slice(0, path.lastIndexOf('!') + 1) + leaf;
+  }
+  return localIpcPath(dirname(path), leaf);
+}
+
+export function managedIoEndpoint(bridge: string, io: string) {
+  if (process.platform === 'win32' && bridge.startsWith('\\\\.\\pipe\\rawdesk-')) {
+    const prefix = /^(\\\\\.\\pipe\\rawdesk-S-\d+(?:-\d+)+-[a-f0-9]{20}-)/.exec(bridge);
+    if (!prefix || !/^[\w-]+$/.test(io)) throw localFailure('INVALID_ARGUMENT');
+    return prefix[1] + io + '.io';
+  }
+  return localIpcPath(dirname(dirname(bridge)), io + '.io');
+}
+
+export function socketPath(endpoint: LocalEndpoint, service: string): string {
   if (!/^[A-Za-z0-9-]+$/.test(service)) throw localFailure('INVALID_ARGUMENT');
-  const name = service === 'supervisor' ? macOSLayout.supervisorSocket : macOSLayout.engineSocket(service);
-  const path = join(socketDirectory(endpoint), name);
-  if (Buffer.byteLength(path) > 96) throw localFailure('INVALID_ARGUMENT');
+  const directory = socketDirectory(endpoint);
+  const path = localIpcPath(directory, service === 'supervisor' ? 's.sock' : 'e-' + service + '.sock');
+  if (process.platform !== 'win32' && Buffer.byteLength(path) > 96) throw localFailure('INVALID_ARGUMENT');
   return path;
 }
 
