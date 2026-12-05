@@ -28,6 +28,7 @@ function stageNativePrograms(instanceId, instanceRoot) {
   copy(process.execPath, join(version, files.node));
   const cargoTarget = resolve(root, process.env.CARGO_TARGET_DIR || 'apps/tree-proxy/target');
   copy(join(cargoTarget, 'release/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
+  copy(join(root, 'apps/supervisor/resources/macos/LaunchAgent.plist'), join(version, 'service/LaunchAgent.plist'));
   run('/usr/bin/xcrun', ['clang', '-std=c17', '-O2', 'apps/supervisor/native/launcher.c', '-o', join(bin, 'rawdesk-launcher')]);
   run('/usr/bin/xcrun', ['clang', '-std=c17', '-O2', 'packages/process-platform/native/macos/process-identity.c',
     '-lproc', '-o', join(bin, 'process-identity')]);
@@ -82,7 +83,7 @@ export async function configureDesktop(app) {
   }
 }
 
-function stageRuntime() {
+export function stageRuntime(target) {
   // Keep package boundaries, Worker URLs, migrations and schema imports intact.
   // A production-only install makes the pnpm links point inside this version.
   for (const file of ['package.json', 'pnpm-workspace.yaml', 'pnpm-lock.yaml']) copy(join(root, file), join(version, file));
@@ -99,7 +100,9 @@ function stageRuntime() {
   }
   run('pnpm', ['install', '--prod', '--frozen-lockfile', '--ignore-scripts',
     '--config.package-import-method=copy', '--config.virtual-store-dir=node_modules/.pnpm',
-    '--config.enable-global-virtual-store=false'], version);
+    '--config.enable-global-virtual-store=false',
+    ...(target ? ['--os=' + target.platform, '--cpu=' + target.arch,
+      target.platform === 'linux' ? '--libc=glibc' : '--config.node-linker=hoisted'] : [])], version);
   for (const app of ['engine', 'supervisor', 'cli', 'driver-host']) {
     const entry = 'apps/' + app + '/target/src/main.js';
     if (!existsSync(join(version, entry))) throw new Error('Missing built entry ' + entry);

@@ -281,8 +281,8 @@ struct Instance {
         return try CompanyFacts(file("companies/company-" + name + "/company.sqlite"))
     }
 
-    func builds() throws -> [URL] {
-        try fm.contentsOfDirectory(at: versions, includingPropertiesForKeys: [.creationDateKey], options: .skipsHiddenFiles)
+    func builds(in directory: URL? = nil) throws -> [URL] {
+        try fm.contentsOfDirectory(at: directory ?? versions, includingPropertiesForKeys: [.creationDateKey], options: .skipsHiddenFiles)
             .filter { fm.fileExists(atPath: $0.appendingPathComponent(manifestFile).path) }
             .sorted { (try $0.resourceValues(forKeys: [.creationDateKey]).creationDate ?? .distantPast) >
                       (try $1.resourceValues(forKeys: [.creationDateKey]).creationDate ?? .distantPast) }
@@ -302,10 +302,17 @@ func runtimeBuildId(_ ref: Object) throws -> String {
     try string(ref, "buildId") + "-" + string(ref, "artifactDigest")
 }
 
-func publish(_ version: URL, in versions: URL, envelope: Object, installation: Installation, fingerprint: String) throws {
-    let verified = try verifyArtifact(version, envelope, installation: installation, fingerprint: fingerprint)
+func publish(_ version: URL, in versions: URL, envelope: Object, installation: Installation, fingerprint: String,
+             target: PackageTarget? = nil) throws {
+    let verified = try verifyArtifact(version, envelope, installation: installation, fingerprint: fingerprint, target: target)
     let ref = try object(verified["build"])
     let destination = versions.appendingPathComponent(try runtimeBuildId(ref))
+    if let target, fm.fileExists(atPath: destination.path) {
+        let stored = try parse(Data(contentsOf: destination.appendingPathComponent(manifestFile)))
+        let prior = try verifyArtifact(destination, stored, installation: installation, fingerprint: fingerprint, target: target)
+        try require(try same(verified, prior), "Conflicting published target package")
+        return
+    }
     try canonical(envelope).write(to: version.appendingPathComponent(manifestFile), options: .withoutOverwriting)
     for file in try payload(version).reversed() + [version.appendingPathComponent(manifestFile)] { try seal(file) }
     // macOS 26.3 refuses to rename a read-only directory even among siblings
@@ -338,15 +345,34 @@ func discardBuildDirectory(_ directory: URL) throws {
     try fm.removeItem(at: directory)
 }
 
+// The native producer is a module from the approved checkout implementing the
+// components(target) part of NativeInstallPort. The Node distribution is an
+// offline input checked against the digest pinned in that same checkout.
+struct PackageTarget {
+    let platform, arch, nodeDistribution: String
+
+    init(_ args: ArraySlice<String>) throws {
+        let values = Array(args)
+        try require(values.count == 3, "Expected PLATFORM ARCH NODE_DISTRIBUTION")
+        platform = values[0]
+        arch = values[1]
+        nodeDistribution = values[2]
+        try require(["win32", "linux"].contains(platform) && ["x64", "arm64"].contains(arch) &&
+                    nodeDistribution.hasPrefix("/"), "Invalid target build inputs")
+    }
+}
+
 func build(instance: Instance, program: ProgramIdentity, installation: Installation, ticket: Object?, baseline: Object?,
-           snapshot: URL?, firstInstallScratch: URL? = nil) throws -> Object {
+           snapshot: URL?, firstInstallScratch: URL? = nil, target: PackageTarget? = nil) throws -> Object {
     let repository = installation.repository
     let tools = try Toolchain(path: ProcessInfo.processInfo.environment["PATH"] ?? "", home: instance.home,
                               instanceID: instance.id, firstInstallScratch: firstInstallScratch)
     defer { try? discardBuildDirectory(firstInstallScratch ?? tools.scratch) }
     let checkout = tools.checkout
     try createDirectory(checkout)
-    let staged = instance.staged
+    let versions = try target.map { try instance.file("packages/\($0.platform)-\($0.arch)") } ?? instance.versions
+    if target != nil { try createDirectory(versions) }
+    let staged = versions.appendingPathComponent(".RawDeskUpdater-staging", isDirectory: true)
     try discardBuildDirectory(staged)
     defer { try? discardBuildDirectory(staged) }
     var update: Object?
@@ -362,16 +388,17 @@ func build(instance: Instance, program: ProgramIdentity, installation: Installat
         let confirmed = try oid(string(object(ticket["mergeReceipt"]), "resultCommit"))
         update = ["updateId": updateID, "firstBaselineDigest": try string(object(baseline["proof"]), "manifestDigest")]
         audit["ticket"] = ticket
-        for old in history {
+        let candidates = target == nil ? history : try instance.builds(in: versions)
+        for old in candidates {
             guard let stored = try? parse(Data(contentsOf: old.appendingPathComponent(manifestFile))),
                   let manifest = stored["manifest"] as? Object, let prior = manifest["update"] as? Object,
                   prior["updateId"] as? String == updateID else { continue }
-            _ = try verifyArtifact(old, stored, installation: installation, fingerprint: program.fingerprint)
+            _ = try verifyArtifact(old, stored, installation: installation, fingerprint: program.fingerprint, target: target)
             try require(try old.lastPathComponent == runtimeBuildId(object(manifest["build"])) && same(prior, update) &&
                         string(manifest, "sourceRepository") == repository && string(manifest, "sourceCommit") == confirmed &&
                         string(object(manifest["build"]), "buildId") == confirmed,
                         "Conflicting candidate for update")
-            return stored
+            return target == nil ? stored : ["directory": old.path, "signed": stored]
         }
         let number = try integer(pr, "number", minimum: 1)
         let result = try tools.run("gh", ["api", "--hostname", "github.com", "repos/\(repository)/pulls/\(number)"], at: checkout, capture: true)
@@ -388,9 +415,13 @@ func build(instance: Instance, program: ProgramIdentity, installation: Installat
     let tree = try tools.checkout(repository, commit: commit, at: checkout)
     try require(ticket != nil || tree == installation.tree, "First-install source tree mismatch")
     try tools.run("pnpm", ["install", "--frozen-lockfile"], at: checkout)
-    try tools.run("cargo", ["build", "--release", "--locked", "--manifest-path", "apps/tree-proxy/Cargo.toml"], at: checkout)
-    try tools.run("pnpm", ["build"], at: checkout)
-    try tools.run("node", ["scripts/package-macos.mjs", instance.id, instance.root.path], at: checkout)
+    if let target {
+        try tools.run("node", ["scripts/package-target.mjs", target.platform, target.arch, target.nodeDistribution], at: checkout)
+    } else {
+        try tools.run("cargo", ["build", "--release", "--locked", "--manifest-path", "apps/tree-proxy/Cargo.toml"], at: checkout)
+        try tools.run("pnpm", ["build"], at: checkout)
+        try tools.run("node", ["scripts/package-macos.mjs", instance.id, instance.root.path], at: checkout)
+    }
     let output = checkout.appendingPathComponent("target/version")
     try require(try kind(output) == .typeDirectory && resolvedPath(output) == output.path,
                 "Package output is not a checkout directory")
@@ -407,28 +438,34 @@ func build(instance: Instance, program: ProgramIdentity, installation: Installat
         }
         compat += ["--window", String(window)]
     }
-    try tools.run("pnpm", compat + ["--candidate", staged.path], at: checkout)
+    // The candidate JS runs on the Mac's Node for the compatibility window.
+    // The cross-compiled runtime itself is exercised on the target host.
+    try tools.run("pnpm", target == nil ? compat + ["--candidate", staged.path] : compat, at: checkout)
     try require(try tools.run("/usr/bin/git", ["rev-parse", "HEAD"], at: checkout, capture: true) == commit &&
                 tools.run("/usr/bin/git", ["rev-parse", "HEAD^{tree}"], at: checkout, capture: true) == tree &&
                 tools.run("/usr/bin/git", ["status", "--porcelain", "--untracked-files=no"], at: checkout, capture: true).isEmpty,
                 "Build changed the checked-out source")
-    let items = try signingPlan(staged)
-    let plan: Object = ["directory": staged.path, "items": items.map(\.request)]
-    _ = try instance.buildService("code", canonical(plan))
+    if target == nil {
+        let items = try signingPlan(staged)
+        let plan: Object = ["directory": staged.path, "items": items.map(\.request)]
+        _ = try instance.buildService("code", canonical(plan))
+    }
     audit["sourceCommit"] = commit
     audit["sourceTree"] = tree
     try canonical(audit).write(to: staged.appendingPathComponent("build-audit.json"), options: .withoutOverwriting)
-    let hash = try artifactDigest(staged)
     #if arch(arm64)
     let arch = "arm64"
     #else
     let arch = "x64"
     #endif
-    var manifest: Object = ["build": ["buildId": commit, "artifactDigest": hash], "platform": "darwin", "arch": arch,
-                            "engineVersion": engineVersion, "sourceRepository": repository, "sourceCommit": commit, "sourceTree": tree]
-    if let update { manifest["update"] = update }
+    let manifest = try buildManifest(in: staged, platform: target?.platform ?? "darwin", arch: target?.arch ?? arch,
+                                     repository: repository, commit: commit, tree: tree, engineVersion: engineVersion, update: update)
     let envelope = try instance.signed(manifest, installation: installation)
-    try publish(staged, in: instance.versions, envelope: envelope, installation: installation, fingerprint: program.fingerprint)
+    try publish(staged, in: versions, envelope: envelope, installation: installation, fingerprint: program.fingerprint, target: target)
+    if target != nil {
+        let directory = versions.appendingPathComponent(try runtimeBuildId(object(manifest["build"])))
+        return ["directory": directory.path, "signed": try parse(Data(contentsOf: directory.appendingPathComponent(manifestFile)))]
+    }
     return envelope
 }
 
@@ -486,13 +523,18 @@ func firstInstall(instance: Instance, program: ProgramIdentity, installation: In
 
 func execute(_ args: [String]) throws -> Object {
     guard args.count >= 2 else {
-        throw Failure("RawDeskUpdater first-install INSTANCE owner/repo SHA | sign-baseline INSTANCE COMPANY | build-candidate INSTANCE COMPANY")
+        throw Failure("RawDeskUpdater first-install INSTANCE owner/repo SHA | sign-baseline/build-candidate INSTANCE COMPANY | package-target INSTANCE COMPANY PLATFORM ARCH NODE_DISTRIBUTION | build-key-fingerprint INSTANCE")
     }
     let command = args[0], instance = try Instance(args[1])
     let first = command == "first-install" && args.count == 4
-    try require(first || (["sign-baseline", "build-candidate"].contains(command) && args.count == 3), "Invalid updater invocation")
+    let fingerprint = command == "build-key-fingerprint" && args.count == 2
+    let target = command == "package-target" ? try PackageTarget(args.dropFirst(3)) : nil
+    try require(first || fingerprint || target != nil || (["sign-baseline", "build-candidate"].contains(command) && args.count == 3), "Invalid updater invocation")
     let program = try ProgramIdentity()
     let installation = try program.registration(in: instance)
+    if fingerprint {
+        return ["publicKeyPath": try instance.file("build-public-key.x963").path, "fingerprint": installation.publicKeyRef]
+    }
     _ = try instance.file("versions")
     if first {
         try require(try resolvedPath(program.path) == instance.bootstrap.path &&
@@ -530,7 +572,7 @@ func execute(_ args: [String]) throws -> Object {
     let baseline = try object(input["baseline"])
     try require(try same(published, baseline), "Baseline is not the first publication")
     return try build(instance: instance, program: program, installation: installation, ticket: ticket,
-                     baseline: baseline, snapshot: snapshot)
+                     baseline: baseline, snapshot: snapshot, target: target)
 }
 
 do {
