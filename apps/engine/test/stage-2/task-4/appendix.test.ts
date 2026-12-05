@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
+import { revisionRef } from '@rawdesk/command-runtime/organization-ports';
 import type { CreateCompanyRequest } from '@rawdesk/contracts/base';
 import { companyAddressFor } from '@rawdesk/organization/preset';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
@@ -13,7 +14,7 @@ import { localSkillPackages } from '@rawdesk/system-integrations/skills/local-pa
 const host = { deviceId: 'mac', instanceId: 'office' };
 const workspace = { ownerDeviceId: host.deviceId, rootId: 'desk', relativePath: '.' };
 
-it('describes the first empty relation set in the committed owner inbox item', () => {
+it('summarizes a flat company in the owner inbox and retains its first empty relation set in the revision', () => {
   const owner = { source: host, subjectId: 'owner', principal: 'owner' as const, sourceGeneration: 1 };
   const preset = { id: 'flat', businessKey: 'desk', roles: ['ceo'], version: 1, relations: [] };
   const role = { key: 'ceo', displayName: '总办', scope: 'company', responsibility: '总办', contextHint: '',
@@ -25,8 +26,23 @@ it('describes the first empty relation set in the committed owner inbox item', (
   try {
     const receipt = execute(companyTransactions(db, company), create, owner, organizationHandlers(preset, [role])['organization.create']);
     expect(receipt.status).toBe('applied');
-    const item = db.prepare("SELECT value_json ->> '$.body' AS body FROM current_rows WHERE domain='owner-inbox.item'").get();
-    expect(item?.body).toContain('relations：未设置 → 无关系');
+    const item = db.prepare("SELECT value_json FROM current_rows WHERE domain='owner-inbox.item'").get();
+    const notice = JSON.parse(String(item?.value_json));
+    expect(notice).toMatchObject({
+      body: '公司建好了，包含 1 个业务和 1 个岗位（总办）。无需你处理。',
+      kind: 'organization.changed', status: 'resolved',
+    });
+    const event = db.prepare('SELECT event_json FROM events WHERE event_id=?').get(String(notice.sourceId));
+    const { data } = JSON.parse(String(event?.event_json));
+    const subject = { kind: 'company' as const, id: company.companyId };
+    const ref = revisionRef(subject, 1);
+    const revision = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(ref.domain, ref.id);
+    const { state, summary } = JSON.parse(String(revision?.value_json));
+    expect(data.revisions).toContainEqual(summary);
+    expect(summary).toMatchObject({ subject, version: 1, itemId: notice.itemId });
+    expect(summary.changedFields).toContain('relations');
+    expect(summary).not.toHaveProperty('previousVersion');
+    expect(state.values.relations).toEqual([]);
   } finally { db.close(); }
 });
 
