@@ -39,12 +39,26 @@ try {
   assert.throws(() => confirm(a, details, canonicalJson({ ...challenge, expiresAtMs: 0 })), /OWNER_CHALLENGE_EXPIRED/);
   const signature = confirm(a);
   assert(verify('sha256', Buffer.from(original), publicKey(point), signature));
+  // Direct native callers may serialize the same address fields in a different order.
+  const reordered = JSON.stringify({ ...challenge, device: { instanceId: device.instanceId, deviceId: device.deviceId } });
+  assert(verify('sha256', Buffer.from(reordered), publicKey(point), confirm(a, details, reordered)));
+  const extra = { ...change, target: { ...device, companyId: 'unexpected' } };
+  assert.throws(() => confirm(a, canonicalJson(extra), canonicalJson({ ...challenge, request: trustChallengeRequest(extra) })),
+    /OWNER_DIGEST_MISMATCH/);
+  const { companyId, ...peer } = subject.peer;
+  const allowedCompanies = [{ ...device, companyId }];
+  for (const invalidPeer of [{ ...peer }, { ...subject.peer, allowedCompanies }, { ...peer, mode: 'executor' },
+    { ...subject.peer, mode: 'executor', allowedCompanies }]) {
+    const bad = { ...change, params: { subject: { ...subject, peer: invalidPeer } } };
+    assert.throws(() => confirm(a, canonicalJson(bad), canonicalJson({ ...challenge, request: trustChallengeRequest(bad) })),
+      /OWNER_DIGEST_MISMATCH/);
+  }
   assert(!verify('sha256', Buffer.from(original), publicKey(other), signature));
   assert(!verify('sha256', Buffer.from(original.replace('original', 'changed')), publicKey(point), signature));
   const tls = createPublicKey({ key: os.device(a, config, true), format: 'der', type: 'pkcs8' });
   assert(!verify('sha256', Buffer.from(original), tls, signature));
   assert.deepEqual(Object.getOwnPropertyNames(os).sort(), ['confirm', 'device', 'enroll']);
-  console.log('PASS native signer: exact bytes, locked/cancelled, wrong instance/digest, expiry and key purposes');
+  console.log('PASS native signer: exact bytes, locked/cancelled, instance/digest, expiry, key purposes, address order and peer scope');
 } finally {
   delete process.env.RAWDESK_TEST_LOCKED;
   delete process.env.RAWDESK_TEST_CANCEL;

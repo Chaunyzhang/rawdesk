@@ -19,8 +19,9 @@
       }],
       ["OS=='linux'", {
         "sources": ["linux.cc"],
+        "cflags!": ["-fno-exceptions"],
         "cflags_cc!": ["-fno-exceptions"],
-        "cflags_cc": ["-std=c++20", "<!@(pkg-config --cflags libsecret-1 polkit-gobject-1)"],
+        "cflags_cc": ["-std=c++20", "-fexceptions", "<!@(pkg-config --cflags libsecret-1 polkit-gobject-1)"],
         "libraries": ["<!@(pkg-config --libs libsecret-1 polkit-gobject-1)"]
       }]
     ]

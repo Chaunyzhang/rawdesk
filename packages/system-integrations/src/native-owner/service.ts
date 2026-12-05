@@ -42,9 +42,9 @@ export function bindOwnerClient(instance: InstanceConfiguration, root: string,
     const original = inspectChallenge(location.instance, record.controlId, packet);
     const start = now();
     checkExpiry(original.challenge, start);
-    const remaining = original.challenge.expiresAtMs - start;
-    // Node timers only represent signed 32-bit delays. Issued owner challenges last one minute.
-    const reply = await command('confirm', JSON.stringify(packet), remaining <= 0x7fffffff ? remaining : undefined)
+    // Allow timer rounding when reaping the helper. The signer and client enforce the actual expiry.
+    const helperTimeout = original.challenge.expiresAtMs - start + 50;
+    const reply = await command('confirm', JSON.stringify(packet), helperTimeout <= 0x7fffffff ? helperTimeout : undefined)
       .catch(error => { checkExpiry(original.challenge, now()); throw error; });
     if ('error' in reply) throw new Error(reply.error);
     checkExpiry(original.challenge, now());

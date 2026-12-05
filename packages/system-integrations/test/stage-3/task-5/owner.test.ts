@@ -32,7 +32,7 @@ class TestVault implements NativeKeys {
   readonly prompts: string[] = [];
   locked = false;
   afterPresence = () => {};
-  verdict: number | 'authorized' | 'dismissed';
+  verdict: number | 'authorized' | 'dismissed' | 'unavailable';
   constructor(readonly platform: 'win32' | 'linux', readonly time: () => number) {
     this.verdict = platform === 'win32' ? 0 : 'authorized';
   }
@@ -187,5 +187,104 @@ it.each(['win32', 'linux'] as const)('%s keeps executor transport keys separate 
       challenge: canonicalJson(challenge), details: shown,
     }), () => { throw new Error(pairingId); });
     expect(bad).toEqual({ error: 'OWNER_KEY_UNAVAILABLE' } satisfies OwnerReply);
+  } finally { f.close(); }
+});
+
+it.each(['win32', 'linux'] as const)('%s reports unavailable system authentication through both client interfaces', async platform => {
+  const f = fixture(platform);
+  try {
+    const { client, record } = await f.enroll(local, f.root);
+    f.vault.verdict = platform === 'win32' ? 1 : 'unavailable';
+    const challenge = challengeFor(record.controlId);
+    await expect(client.confirm(challenge, details)).rejects.toThrow('OWNER_AUTH_UNAVAILABLE');
+    await expect(client.forOperation(details).confirmAndSign(challenge, challenge.request.operationDigest))
+      .rejects.toThrow('OWNER_AUTH_UNAVAILABLE');
+  } finally { f.close(); }
+});
+
+it('reports expiry when the helper timeout fires one millisecond early', async () => {
+  const f = fixture('linux');
+  try {
+    const { record } = await f.enroll(local, f.root);
+    const client = bindOwnerClient(local, f.root, { now: () => f.time.value, invoke: async (_exe, _args, _input, timeout) => {
+      if (timeout === undefined) throw new Error('missing timeout');
+      f.time.value += timeout - 1;
+      throw new Error('OWNER_KEY_UNAVAILABLE');
+    } });
+    await expect(client.confirm(challengeFor(record.controlId), details)).rejects.toThrow('OWNER_CHALLENGE_EXPIRED');
+  } finally { f.close(); }
+});
+
+function companyRequest(controlId: string, operation: OwnerChallenge['request']['operation'], targetId: string, params: object) {
+  const details = canonicalJson({ method: operation, target: company, expectedVersion: 3, params });
+  const challenge: OwnerChallenge = { company, controlId, challengeId: 'company-decision', expiresAtMs: clockExpiry,
+    request: { operation, targetId, targetVersion: 3, operationDigest: digest(details) } };
+  return { challenge, details };
+}
+
+const role = { ...company, roleId: 'editor' };
+const round = { role, occupancyGeneration: 2, sessionId: 'session', roundId: 'round', attemptId: 'attempt' };
+const legacy = {
+  actionId: 'publish-action', businessId: 'news', execution: local.address,
+  mailbox: { role, conversationId: 'editor-mail', messageId: 'review' },
+  originalAction: { round, holder: local.address, sourceId: 'tool', commandId: 'start', causeId: 'job',
+    settingsVersion: '1', originalRef: 'archive/tool' },
+  operation: 'publish', parameterDigest: 'original-content', request: { kind: 'session', requestId: 'req', connectionId: 'local' },
+  target: { kind: 'object', objectId: 'article', version: '2' }, grantVersion: 1, ruleVersion: 2, expiresAtMs: clockExpiry,
+};
+
+it.each(['approvals.approve', 'approvals.reject'] as const)('%s signs legacy and explicit ownership only for the issuing company', async method => {
+  const f = fixture('win32');
+  try {
+    const { client, record } = await f.enroll(local, f.root);
+    function decide(action: object) {
+      const binding = canonicalJson(action);
+      const { challenge, details } = companyRequest(record.controlId, method, 'card', { actionId: legacy.actionId,
+        approvalId: 'card', bindingDigest: digest(binding), ...(method === 'approvals.reject' && { reason: 'needs revision' }) });
+      return client.confirm(challenge, details, binding);
+    }
+    const scoped = { ...legacy, scope: 'business', companyId: company.companyId };
+    const { businessId, ...companyAction } = legacy;
+    for (const binding of [legacy, scoped, { ...companyAction, scope: 'company', companyId: company.companyId }]) {
+      expect((await decide(binding)).challenge.request.operation).toBe(method);
+      const prompt = f.vault.prompts.at(-1)!;
+      for (const shown of [method, 'publish', 'article', ...(method === 'approvals.reject' ? ['needs revision'] : [])])
+        expect(prompt).toContain(shown);
+    }
+    const before = f.vault.prompts.length;
+    const foreign = { ...role, companyId: 'another-company' };
+    for (const binding of [{ ...legacy, mailbox: { ...legacy.mailbox, role: foreign } },
+      { ...legacy, originalAction: { ...legacy.originalAction, round: { ...round, role: foreign } } },
+      { ...scoped, companyId: foreign.companyId }]) {
+      await expect(decide(binding)).rejects.toThrow('OWNER_DIGEST_MISMATCH');
+    }
+    expect(f.vault.prompts).toHaveLength(before);
+  } finally { f.close(); }
+});
+
+const grant = { businessId: 'news', execution: local.address, credentialRef: 'editor-ref', granted: true };
+const settings = [
+  { operation: 'budget.setLimit', target: 'budget.limit:company:studio',
+    params: { limit: { scope: { kind: 'company', scopeId: 'studio', currency: 'USD' }, limit: 1250000 } }, shown: ['1.25 USD'] },
+  { operation: 'budget.setLimit', target: 'budget.limit:accountWindow:account:weekly',
+    params: { limit: { scope: { kind: 'accountWindow', scopeId: 'account', windowId: 'weekly' }, limit: 125 } }, shown: ['1.25%', 'weekly'] },
+  { operation: 'budget.setLimit', target: 'budget.limit:accountCredits:account',
+    params: { limit: { scope: { kind: 'accountCredits', scopeId: 'account', currency: 'CREDIT' }, limit: 2500000, creditsEnabled: true } },
+    shown: ['2.5 CREDIT', '开启'] },
+  { operation: 'privacy.setGrant', target: 'privacy.grant:news:second:test:editor-ref',
+    params: { grant: { ...grant, resourceKind: 'credential' } }, shown: ['credential', '"granted":true', 'editor-ref'] },
+  { operation: 'privacy.setGrant', target: 'privacy.browserIdentityGrant:["news","second","test","editor-ref"]',
+    params: { grant: { ...grant, resourceKind: 'browserIdentity', granted: false } }, shown: ['browserIdentity', '"granted":false', 'editor-ref'] },
+  { operation: 'approvals.setRules', target: 'approvals.rules:studio',
+    params: { rules: [{ ruleId: 'release', operation: 'publish' }] }, shown: ['release', 'publish'] },
+] as const;
+
+it.each(settings)('signs $operation for $target and shows its effect', async ({ operation, target, params, shown }) => {
+  const f = fixture('linux');
+  try {
+    const { client, record } = await f.enroll(local, f.root);
+    const request = companyRequest(record.controlId, operation, target, params);
+    expect((await client.confirm(request.challenge, request.details)).challenge).toEqual(request.challenge);
+    for (const part of [operation, ...shown]) expect(f.vault.prompts.at(-1)).toContain(part);
   } finally { f.close(); }
 });

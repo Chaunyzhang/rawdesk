@@ -6,33 +6,52 @@ import type { DeviceOwnerChallenge, OwnerChallenge } from '@rawdesk/contracts/ow
 export function reviewOperation(config: string, controlId: string, raw: string, details: string,
   detailsHash: string, binding: string, bindingHash: string) {
   const reject = (code: string): never => { throw new Error(code); };
+  const isAddress = (value: unknown, company: boolean) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const fields = company ? ['deviceId', 'instanceId', 'companyId'] : ['deviceId', 'instanceId'];
+    const address = value as Record<string, unknown>;
+    return Object.keys(address).length === fields.length &&
+      fields.every(key => typeof address[key] === 'string' && address[key].length > 0);
+  };
   const instance: InstanceConfiguration = JSON.parse(config);
   const challenge: OwnerChallenge | DeviceOwnerChallenge = JSON.parse(raw);
   const { operation, targetId, operationDigest, targetVersion } = challenge.request;
   const company = 'company' in challenge;
   const target = company ? challenge.company : challenge.device;
   const pair = operation === 'devices.pair' || operation === 'devices.unpair';
-  if ((instance.mode === 'company') !== company || (company && 'device' in challenge) ||
+  if (!isAddress(target, company) || (instance.mode === 'company') !== company || (company && 'device' in challenge) ||
       (!company && (challenge.kind !== 'device' || !pair)) ||
       challenge.controlId !== controlId || target.deviceId !== instance.address.deviceId ||
       target.instanceId !== instance.address.instanceId) reject('INSTANCE_MISMATCH');
   if (!Number.isSafeInteger(challenge.expiresAtMs)) reject('INVALID_ARGUMENT');
   const change = JSON.parse(details);
   if (operationDigest !== detailsHash || change.method !== operation || change.expectedVersion !== targetVersion ||
-      JSON.stringify(change.target) !== JSON.stringify(target)) reject('OWNER_DIGEST_MISMATCH');
+      !isAddress(change.target, company) || change.target.deviceId !== target.deviceId ||
+      change.target.instanceId !== target.instanceId || (company && change.target.companyId !== challenge.company.companyId))
+    reject('OWNER_DIGEST_MISMATCH');
   const params = change.params;
   let effect: string;
   if (pair) {
     const { peer, connectionGeneration } = params.subject;
     if (targetId !== 'devices.trust:' + JSON.stringify([peer.address.deviceId, peer.address.instanceId]) ||
         !/^[0-9a-f]{64}$/.test(peer.fingerprint)) reject('OWNER_DIGEST_MISMATCH');
+    let companies;
+    if (peer.mode === 'company' && typeof peer.companyId === 'string' && peer.companyId.length && !('allowedCompanies' in peer)) {
+      companies = peer.companyId;
+    } else if (peer.mode === 'executor' && !('companyId' in peer) && Array.isArray(peer.allowedCompanies) &&
+               peer.allowedCompanies.every((address: unknown) => isAddress(address, true))) {
+      companies = peer.allowedCompanies;
+    } else { return reject('OWNER_DIGEST_MISMATCH'); }
     effect = [operation === 'devices.pair' ? '允许配对' : '撤销配对', JSON.stringify(peer.address),
-      'SHA-256 ' + peer.fingerprint, peer.mode, '公司 ' + JSON.stringify(peer.companyId ?? peer.allowedCompanies),
+      'SHA-256 ' + peer.fingerprint, peer.mode, '公司 ' + JSON.stringify(companies),
       '连接代次 ' + connectionGeneration].join('\n');
   } else if (operation === 'approvals.approve' || operation === 'approvals.reject') {
     if (!binding || bindingHash !== params.bindingDigest || params.approvalId !== targetId) reject('OWNER_DIGEST_MISMATCH');
     const action = JSON.parse(binding);
-    if (action.actionId !== params.actionId || !company || action.companyId !== challenge.company.companyId)
+    if (action.actionId !== params.actionId || !company || action.mailbox?.role?.companyId !== challenge.company.companyId ||
+        action.originalAction?.round?.role?.companyId !== challenge.company.companyId ||
+        (action.scope === undefined) !== (action.companyId === undefined) ||
+        (action.companyId !== undefined && action.companyId !== challenge.company.companyId))
       reject('OWNER_DIGEST_MISMATCH');
     effect = JSON.stringify(action.operation) + '\n' + JSON.stringify(action.target);
     if (operation === 'approvals.reject') effect += '\n驳回原因 ' + JSON.stringify(params.reason);
