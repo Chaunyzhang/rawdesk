@@ -3,9 +3,8 @@ import { existsSync, realpathSync, unwatchFile, watchFile } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { macOSLayout } from '@rawdesk/contracts/base';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
-import { localFailure, socketDirectory } from '@rawdesk/device-transport/local';
+import { localInstanceRoot, localFailure, socketDirectory } from '@rawdesk/device-transport/local';
 import { resolveGitTools } from '@rawdesk/system-integrations/git/resolve';
 import { createWorktreeHolder } from '@rawdesk/system-integrations/git/worktree';
 import { devCandidateFile, openDevInstance } from './dev-instance.js';
@@ -24,7 +23,7 @@ import { startSupervisor } from './start.js';
 const { values } = parseArgs({ options: { instance: { type: 'string' } } });
 const instanceId = values.instance;
 if (!instanceId || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(instanceId)) throw localFailure('INSTANCE_MISMATCH');
-const instanceRoot = macOSLayout.instanceRoot(homedir(), instanceId);
+const instanceRoot = localInstanceRoot(homedir(), instanceId);
 if ([process.env.RAWDESK_INSTANCE_ID, process.env.RAWDESK_INSTANCE].some(id => id !== undefined && id !== instanceId) ||
     (process.env.RAWDESK_INSTANCE_ROOT !== undefined && (!existsSync(instanceRoot) ||
      !existsSync(process.env.RAWDESK_INSTANCE_ROOT) || realpathSync.native(process.env.RAWDESK_INSTANCE_ROOT) !== realpathSync.native(instanceRoot)))) {
