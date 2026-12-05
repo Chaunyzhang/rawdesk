@@ -1,3 +1,4 @@
+import { syncDirectory } from '@rawdesk/process-platform/files';
 import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
@@ -89,8 +90,8 @@ async function listFiles(root: string, directory = ''): Promise<SourceFile[]> {
   return files;
 }
 
-async function sync(path: string) {
-  const handle = await open(path, 'r');
+async function syncFile(path: string) {
+  const handle = await open(path, process.platform === 'win32' ? 'r+' : 'r');
   try { await handle.sync(); } finally { await handle.close(); }
 }
 
@@ -135,7 +136,7 @@ async function publish(temporary: string, target: string, manifest: Manifest, lo
       await verifyPublished(target, manifest, location);
     }
   }
-  await sync(dirname(target));
+  await syncDirectory(dirname(target));
 }
 
 async function withPreparedPackage<Result>(
@@ -162,7 +163,7 @@ async function withPreparedPackage<Result>(
       const digest = await fileDigest(output);
       if (entry.digest !== undefined && digest !== entry.digest) throw problem('INVALID_ARGUMENT', member + '#digest');
       files.push({ path: entry.path, digest, executable });
-      await sync(output);
+      await syncFile(output);
     }
     const { format, packageId, version, name, purpose, digest: expected } = manifest;
     const body = { format, packageId, version, name, purpose, files };
@@ -171,8 +172,8 @@ async function withPreparedPackage<Result>(
     const verified: Manifest = { ...body, digest };
     const manifestPath = join(temporary, manifestName);
     await writeFile(manifestPath, canonicalJson(verified) + '\n', { flag: 'wx' });
-    await sync(manifestPath);
-    for (const dir of [...directories].sort((a, b) => b.length - a.length)) await sync(dir);
+    await syncFile(manifestPath);
+    for (const dir of [...directories].sort((a, b) => b.length - a.length)) await syncDirectory(dir);
     return await use(temporary, verified);
   } finally {
     await rm(temporary, { recursive: true, force: true });
@@ -203,7 +204,7 @@ export function localSkillPackages(instanceRoot: string, resolveDirectory: (ref:
       const directory = join(instance, 'skills');
       await mkdir(directory, { recursive: true });
       if (await realpath(directory) !== directory) throw problem('EXTERNAL_UNAVAILABLE', 'skill.installedPath');
-      await sync(instance);
+      await syncDirectory(instance);
       return withPreparedPackage(root, directory, manifest, location, async (temporary, verified) => {
         const { packageId, version, digest, name, purpose } = verified;
         const installedPath = join(directory, sha256(canonicalJson([packageId, version, digest])));

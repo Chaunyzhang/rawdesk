@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { open, readFile, rename, rm } from 'node:fs/promises';
+import { open, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { isDeepStrictEqual as same } from 'node:util';
-import { macOSLayout } from '@rawdesk/contracts/base';
+import { platformLayout } from '@rawdesk/contracts/base';
 import type {
   Activation, BuildRef, CompanyAddress, ExecutionState, HandoffTicket, InstanceAddress, RuntimeStatus, SignedBuild,
   UpdateObservation, UpdateStatus, VersionSelection, WriterAcquired, WriterIdentity,
 } from '@rawdesk/contracts/update';
-import { selectDirectory, selectedDirectory, syncDirectory, versionDirectory } from './launcher.js';
+import { replaceFile } from '@rawdesk/process-platform/files';
+import { selectDirectory, selectedDirectory, versionDirectory } from './launcher.js';
 
 type HandoffRequest = Pick<HandoffTicket, 'updateId' | 'previousWriter' | 'nextBuild' | 'nextEngineLaunchId'>;
 
@@ -86,8 +87,7 @@ export async function saveJournal(root: string, journal: Journal) {
   try {
     try { await fd.writeFile(JSON.stringify(journal)); await fd.sync(); }
     finally { await fd.close(); }
-    await rename(temp, file);
-    await syncDirectory(root);
+    await replaceFile(temp, file);
   } finally { await rm(temp, { force: true }); }
 }
 
@@ -118,7 +118,7 @@ export function matchesAttempt(writer: WriterIdentity, attempt: Attempt) {
 }
 
 export function liveDatabase(root: string, company: CompanyAddress) {
-  return macOSLayout.companyDatabase(root, company.companyId);
+  return platformLayout().companyDatabase(root, company.companyId);
 }
 
 export async function updateStatus(root: string, instance: InstanceAddress, ports: RuntimePorts, record?: UpdateRecord):

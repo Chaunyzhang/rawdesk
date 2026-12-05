@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { macOSLayout, type ActivityEvent, type CompanyAddress, type RequestEnvelope } from '@rawdesk/contracts/base';
+import { posix, win32 } from 'node:path';
+import { platformLayout, type ActivityEvent, type CompanyAddress, type RequestEnvelope } from '@rawdesk/contracts/base';
 import type * as Update from '@rawdesk/contracts/update';
 import type { OperationTypes } from '@rawdesk/contracts/update/operations';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
@@ -11,21 +12,23 @@ export const buildManifestFile = 'build-manifest.json';
 export const buildPublicKeyFile = 'build-public-key.x963';
 
 // Paths are relative to the instance. Both programs come from the one selected directory.
-export function installedBuildPaths(build: Update.BuildRef) {
-  const directory = macOSLayout.versionDirectory(build.buildId, build.artifactDigest);
+export function installedBuildPaths(build: Update.BuildRef, platform: NodeJS.Platform = process.platform) {
+  const layout = platformLayout(platform);
+  const path = platform === 'win32' ? win32 : posix;
+  const directory = layout.versionDirectory(build.buildId, build.artifactDigest);
   return {
-    current: macOSLayout.instanceFiles.current,
+    current: layout.instanceFiles.current,
     directory,
-    manifest: directory + '/' + buildManifestFile,
-    desktop: directory + '/' + macOSLayout.versionFiles.desktop,
-    updater: directory + '/' + macOSLayout.versionFiles.updater,
+    manifest: path.join(directory, buildManifestFile),
+    desktop: path.join(directory, layout.versionFiles.desktop),
+    updater: path.join(directory, layout.versionFiles.updater),
   };
 }
 
 // The supervisor reports the full selected directory name as RuntimeStatus.buildId.
-export function runtimeBuildId(build: Update.BuildRef): string {
-  const directory = macOSLayout.versionDirectory(build.buildId, build.artifactDigest);
-  return directory.slice(directory.lastIndexOf('/') + 1);
+export function runtimeBuildId(build: Update.BuildRef, platform: NodeJS.Platform = process.platform): string {
+  const directory = platformLayout(platform).versionDirectory(build.buildId, build.artifactDigest);
+  return (platform === 'win32' ? win32 : posix).basename(directory);
 }
 
 // Instance-relative paths shared by the snapshot writer and the native updater.

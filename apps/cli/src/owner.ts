@@ -6,7 +6,7 @@ import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import { getValidator as approvalSchema } from '@rawdesk/contracts/approval/validate';
 import { trustChallengeRequest } from '@rawdesk/contracts/devices';
 import { getValidator as deviceSchema } from '@rawdesk/contracts/devices/validate';
-import type { BudgetLimit, DeviceOwnerChallenge, OwnerChallenge, ScopeGrant } from '@rawdesk/contracts/owner';
+import { scopeGrantKeys, type BudgetLimit, type DeviceOwnerChallenge, type OwnerChallenge } from '@rawdesk/contracts/owner';
 import { getValidator as ownerSchema } from '@rawdesk/contracts/owner/validate';
 import { localInstanceRoot, connectLocal, connectSupervisor, localFailure } from '@rawdesk/device-transport/local';
 import { ensureOwnerRegistration, signOwnerChallenge } from './owner-service.js';
@@ -35,9 +35,9 @@ function settings(command: string, input: string, version: string | undefined, t
     return { method: 'budget.setLimit', params, expectedVersion, targetId: ['budget.limit', kind, scopeId, ...(windowId ? [windowId] : [])].join(':') };
   }
   if (command === 'set-grant' && ownerSchema('#/definitions/ScopeGrant')(params?.grant)) {
-    const { businessId, execution, credentialRef } = params.grant as ScopeGrant;
+    if (Object.keys(params).length !== 1) throw invalid();
     return { method: 'privacy.setGrant', params, expectedVersion,
-      targetId: ['privacy.grant', businessId, execution.deviceId, execution.instanceId, credentialRef].join(':') };
+      targetId: scopeGrantKeys(params.grant).targetId };
   }
   if (command === 'set-rules' && approvalSchema('#/definitions/RuleSet')({ rules: params?.rules, version: expectedVersion })) {
     return { method: 'approvals.setRules', targetId: 'approvals.rules:' + target.companyId, expectedVersion, params };

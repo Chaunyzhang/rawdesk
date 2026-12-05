@@ -138,7 +138,7 @@ export async function wake(deps: {
         : Promise.resolve(commit('execution.archive', tx => registerSegment(tx, segment)));
     }
     async function acknowledge(ack: StreamACK) {
-      const consumer = createConnection(join(treeSockets, ack.position.consumer + '.sock'));
+      const consumer = createConnection(localIpcPath(treeSockets, ack.position.consumer + '.sock'));
       sockets.add(consumer);
       const done = new AbortController();
       async function confirmed() {
@@ -152,7 +152,7 @@ export async function wake(deps: {
     }
     async function rawBoundary(sealTail: boolean, signal?: AbortSignal) {
       if (state.closing) throw new Error('Company writer closing');
-      const boundary = createConnection({ path: join(treeSockets, 'seal.sock'), signal });
+      const boundary = createConnection({ path: localIpcPath(treeSockets, 'seal.sock'), signal });
       sockets.add(boundary);
       let data = '';
       try {
@@ -224,7 +224,7 @@ export async function wake(deps: {
     }
     async function publishEndpoint() {
       const attach = async (name: string) => {
-        const peer = createConnection(join(treeSockets, name));
+        const peer = createConnection(localIpcPath(treeSockets, name));
         sockets.add(peer);
         peer.once('close', () => sockets.delete(peer));
         await once(peer, 'connect');

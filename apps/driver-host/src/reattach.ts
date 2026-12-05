@@ -1,7 +1,7 @@
+import { localIpcPath } from '@rawdesk/device-transport/local';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createConnection } from 'node:net';
-import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import type { PendingVendorRequest, VendorRoundRef } from '@rawdesk/contracts/driver';
@@ -78,8 +78,8 @@ export class SessionHandoff {
 
 // Called in the authorized replacement process. End just its sockets on detach.
 export async function openAttachedPipe(sockets: string, tree: AttachedPipe['tree'], header: AttachedPipe['header']) {
-  const input = createConnection(join(sockets, 'input-ack.sock'));
-  const output = createConnection(join(sockets, 'output.sock'));
+  const input = createConnection(localIpcPath(sockets, 'input-ack.sock'));
+  const output = createConnection(localIpcPath(sockets, 'output.sock'));
   // Write callbacks carry the error to the affected SDK session. Keep listening
   // for subsequent errors on this same socket throughout its lifetime.
   input.on('error', () => {});

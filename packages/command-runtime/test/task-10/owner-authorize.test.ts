@@ -131,11 +131,11 @@ it('returns only the wire grant and its SQLite row version to the trusted reader
   executeSetGrant(writer, command, caller, control, now);
   const query = { protocolMajor: 1, commandId: 'read', method: 'privacy.listGrants' as const, target: company, params: { businessId: 'a' } };
   const read = async ({ domains }: { domains: string[] }) => {
-    expect(domains).toEqual(['privacy.grant']);
-    const rows = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=?').all(domains[0]!);
+    expect(domains).toEqual(['privacy.grant', 'privacy.browserIdentityGrant']);
+    const rows = db.prepare('SELECT domain, version, value_json FROM current_rows WHERE domain IN (SELECT value FROM json_each(?))').all(JSON.stringify(domains));
     const watermark = Number(db.prepare('SELECT commit_sequence FROM company_state WHERE singleton=1').get()?.commit_sequence);
-    return { watermark, rows: rows.map(({ version, value_json }) => ({
-      ref: { domain: 'privacy.grant' }, row: { version: Number(version), value: JSON.parse(String(value_json)) },
+    return { watermark, rows: rows.map(({ domain, version, value_json }) => ({
+      ref: { domain: String(domain) }, row: { version: Number(version), value: JSON.parse(String(value_json)) },
     })) };
   };
   const snapshot = await readOwnerGrants(company, query, caller, control, 3, read);

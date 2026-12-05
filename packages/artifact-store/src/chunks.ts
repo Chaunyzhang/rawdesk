@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { mkdir, open, readFile, readdir, rename, rm, rmdir } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
+import { replaceFile, syncDirectory } from '@rawdesk/process-platform/files';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import type { ChunkProgress, ChunkTransferRef } from '@rawdesk/contracts/devices';
 import { getValidator as deviceValidator } from '@rawdesk/contracts/devices/validate';
@@ -50,29 +51,9 @@ export interface ChunkDurability {
   rename(temporary: string, destination: string): Promise<void>;
 }
 
-async function syncPath(path: string, flags: 'r' | 'r+') {
-  const handle = await open(path, flags);
-  try { await handle.sync(); } finally { await handle.close(); }
-}
-
-const posixDurability: ChunkDurability = {
-  rename,
-  syncDirectory: directory => syncPath(directory, 'r'),
-};
-
-const windowsDurability: ChunkDurability = {
-  // Node/libuv renames on the same volume via MoveFileExW. Flush the named
-  // file via FlushFileBuffers after rename. Directory handles cannot use the
-  // POSIX open-and-sync sequence here.
-  async rename(temporary, destination) {
-    await rename(temporary, destination);
-    try { await syncPath(destination, 'r+'); }
-    catch (error) {
-      await rm(destination, { force: true });
-      throw error;
-    }
-  },
-  async syncDirectory() {},
+const durabilityByPlatform: ChunkDurability = {
+  syncDirectory,
+  rename: process.platform === 'win32' ? replaceFile : rename,
 };
 
 async function writeTemporary(path: string, bytes: string | Uint8Array | AsyncIterable<Uint8Array>) {
@@ -87,7 +68,7 @@ async function writeTemporary(path: string, bytes: string | Uint8Array | AsyncIt
 function paths(root: string, { uploadId, asset }: ChunkTransferRef) {
   const job = 'upload-' + digest(canonicalJson([asset.scope, uploadId]));
   const directory = join(root, job);
-  const contentRef = join(job, asset.version.digest);
+  const contentRef = posix.join(job, asset.version.digest);
   const content = join(root, contentRef);
   return { directory, manifest: join(directory, 'manifest.json'), blocks: join(directory, 'blocks'),
     contentRef, content, temporary: content + '.tmp' };
@@ -142,7 +123,7 @@ export interface ChunkReceiver extends ChunkChannel {
 // The adapter checks the caller's identity and grant before invoking this port.
 // root is an existing, private directory for this holder's received content.
 export function createChunkReceiver(root: string, durability?: ChunkDurability): ChunkReceiver {
-  const disk = durability ?? (process.platform === 'win32' ? windowsDurability : posixDurability);
+  const disk = durability ?? durabilityByPlatform;
   root = resolve(root);
 
   async function publish(temporary: string, path: string, parent: string) {
