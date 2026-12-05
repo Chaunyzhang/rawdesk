@@ -21,6 +21,7 @@ import { resolveWorkspace } from './start-tree.js';
 import { runInstanceMode } from './pairing.js';
 import { deviceDispatch } from './pairing-dispatch.js';
 import { startSupervisor } from './start.js';
+import { peerMailRoutes } from './peer-mail.js';
 
 const { values } = parseArgs({ options: { instance: { type: 'string' } } });
 const instanceId = values.instance;
@@ -36,10 +37,11 @@ const versionRoot = process.cwd();
 const key = randomBytes(32).toString('hex');
 const runtimeReady = Promise.withResolvers<Pick<RuntimeSupervisor, 'handle' | 'status' | 'restartDesktop'>>();
 const transfers = new Map<string, ReturnType<typeof Promise.withResolvers<WriterIdentity>>>();
+const peerMail = peerMailRoutes();
 const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.promise, key, companyId => {
   if (companyId) return transfers.get(companyId)?.promise;
   if (transfers.size) return Promise.any([...transfers.values()].map(transfer => transfer.promise));
-});
+}, { companyRemote: peerMail.remote });
 await runInstanceMode(supervisor.config, startCompany, () => supervisor.exited);
 
 async function startCompany() {
@@ -83,7 +85,7 @@ async function startCompany() {
     verifyBuild: control.verifyBuild,
     key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, recordHost: development?.recordHost,
     handlers: new Map(Object.entries({
-      devices, approval: tools.approval,
+      devices, peerMail: peerMail.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor), approval: tools.approval,
       original,
       treeControl: trees.treeControl,
       control: deliverControl,
