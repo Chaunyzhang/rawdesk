@@ -93,6 +93,8 @@ export async function wake(deps: {
     let through = reuse?.through ?? 0;
     const proxyHeader = reuse?.proxyHeader ?? challenge.header;
     let archiving = Promise.resolve();
+    let archiveFailed = false;
+    let scanQueued = false;
     function original<T>(action: string, value: unknown) {
       return broker<T>(options, { original: { tree: intent.tree, action, value } });
     }
@@ -106,6 +108,7 @@ export async function wake(deps: {
       try {
         await once(consumer, 'connect');
         const closed = once(consumer, 'close');
+        consumer.resume(); // An ACK socket carries no payload back. Drain its FIN.
         consumer.end(JSON.stringify(ack) + '\n');
         await closed;
       } finally { sockets.delete(consumer); consumer.destroy(); }
@@ -143,8 +146,10 @@ export async function wake(deps: {
         commit: archiveSegment,
         async acknowledge(ack) {
           // The engine now has its own durable company-side copy and range registration.
-          await acknowledge(ack);
-          await acknowledge({ ...ack, position: { ...ack.position, consumer: 'engine' } });
+          await Promise.all([
+            acknowledge(ack),
+            acknowledge({ ...ack, position: { ...ack.position, consumer: 'engine' } }),
+          ]);
           through = ack.position.contiguousThrough;
         },
       });
@@ -156,9 +161,16 @@ export async function wake(deps: {
       }
     }
     function queueArchive(sealTail: boolean) {
-      archiving = archiving.then(() => archive(sealTail));
-      // The socket reader observes this same rejection before accepting more reports.
-      void archiving.catch(() => socket.destroy());
+      // A blocked reader needs only the next snapshot of all sealed segments.
+      if (!sealTail && scanQueued) return archiving;
+      if (!sealTail) scanQueued = true;
+      archiving = archiving.then(() => {
+        if (!sealTail) scanQueued = false;
+        return archive(sealTail);
+      });
+      // Terminal settlement joins the sealed archive. Ordinary control and
+      // protocol reports can continue while a durable reader is behind.
+      void archiving.catch(() => { archiveFailed = true; socket.destroy(); });
       return archiving;
     }
     async function publishEndpoint() {
@@ -257,7 +269,7 @@ export async function wake(deps: {
       }) + '\n');
       await once(socket, 'connect');
       for await (const line of lines) {
-        await archiving;
+        if (archiveFailed) break;
         let message;
         try { message = JSON.parse(line); }
         catch { throw new InvalidDriverReport('Driver sent an invalid JSON line'); }

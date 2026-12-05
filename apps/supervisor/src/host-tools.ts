@@ -70,9 +70,9 @@ export function hostTools(deps: {
     toolCalls.delete(call.source.binding.actionId);
     wakeTool(call);
     if (call.direct && call.permission && call.permission.phase !== 'claimed') {
-      void unusedDispatch(call, call.permission.dispatch).catch(error => console.error('Closing unused dispatch', error));
+      return unusedDispatch(call, call.permission.dispatch).catch(error => console.error('Closing unused dispatch', error));
     } else if (call.card?.approval.state === 'pending') {
-      void ledgerCall(call, 'closed', call.source).catch(error => console.error('Closing approval', call.source.binding.actionId, error));
+      return ledgerCall(call, 'closed', call.source).catch(error => console.error('Closing approval', call.source.binding.actionId, error));
     }
   }
   function unusedDispatch(call: ToolCall, dispatch: Dispatch) {
@@ -384,7 +384,7 @@ export function hostTools(deps: {
       for (const call of toolCalls.values()) if (call.host === previous) call.host = current;
     },
     forgetHost(host: HostPeer) {
-      for (const call of toolCalls.values()) if (call.host.child === host) forgetTool(call);
+      return Promise.all([...toolCalls.values()].filter(call => call.host.child === host).map(forgetTool));
     },
   };
 }

@@ -66,6 +66,9 @@ export class HostPool {
   private readonly directory: string;
   private readonly starts = new Map<string, Promise<unknown>>();
   readonly draining = new Set<string>();
+  // Only replacements allocated without a matching capacity measurement participate.
+  private readonly unmeasuredReplacements = new Map<string, string>();
+  private readonly observedLimits = new Map<string, number>();
   readonly cold: ColdStarts;
 
   constructor(private readonly local: LocalInventory, private readonly capacity: {
@@ -123,8 +126,40 @@ export class HostPool {
     return { entries: remaining, supervisor: processes.get(process.pid) };
   }
 
+  private buildKey(request: HostRequest) {
+    return JSON.stringify([request.account.registration.driverId, request.compatibilityVersion, request.hostBuildRoot]);
+  }
+
+  async markDraining(id: string) {
+    if (this.draining.has(id)) return false;
+    const build = this.unmeasuredReplacements.get(id);
+    if (build === undefined) {
+      this.draining.add(id);
+      return true;
+    }
+    return withInventoryLock(this.directory, async () => {
+      // Include incoming reservations under the same lock as reserveMove.
+      const entries = await this.inventory();
+      if (this.draining.has(id) || this.unmeasuredReplacements.get(id) !== build) return false;
+      const slots = entries.filter(entry => active(entry) && isDeepStrictEqual(entry.execution, this.local.execution) &&
+        (entry.hostLaunchId === id || entry.movingTo === id)).length;
+      if (!slots) return false;
+      const limit = Math.max(1, Math.floor(slots / 2));
+      this.observedLimits.set(build, Math.min(this.observedLimits.get(build) ?? Infinity, limit));
+      // Moving an already isolated session again cannot split the load.
+      if (slots === 1) return false;
+      this.draining.add(id);
+      return true;
+    });
+  }
+
+  forgetHost(id: string) {
+    this.draining.delete(id);
+    this.unmeasuredReplacements.delete(id);
+  }
+
   private selectHost(entries: HostAllocation[], request: HostRequest, measured: MeasuredHostCapacity, cohort?: string, exclude?: string) {
-    const limit = typeof measured === 'object' ? measured.sessions : measured;
+    const limit = typeof measured === 'object' ? measured.sessions : measured ?? this.observedLimits.get(this.buildKey(request));
     if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw Error('Invalid measured host capacity');
     const counts = new Map<string, number>();
     for (const entry of entries) {
@@ -287,6 +322,7 @@ export class HostPool {
       const replacement = entry.movingTo ?? (entry.capacityCohort === cohort
         ? this.selectHost(await this.inventory(), request, measured, cohort, previous) : randomUUID());
       await publishRecord(this.file(entry.execution, entry.tree.launchId), { ...entry, movingTo: replacement });
+      if (measured === undefined && entry.capacityCohort === undefined) this.unmeasuredReplacements.set(replacement, this.buildKey(request));
       return replacement;
     });
   }

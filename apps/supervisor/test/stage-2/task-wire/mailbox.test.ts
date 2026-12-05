@@ -18,8 +18,7 @@ import { canonicalOwnerJSON, challengeRequest } from '../../../../../packages/co
 import { deviceInventoryRoot, inventoryKey } from '../../../src/inventory.js';
 import { hostTrees } from '../../../src/host-trees.js';
 import { proveAccountAdmission, provePlacement, proveVendorRecovery } from './placement.js';
-import { releaseRegisteredTree } from '../../../src/release-tree.js';
-import { readLaunch } from '../../../src/inventory.js';
+import { reapFixtureProcesses, recordFixtureProcess } from './fixture-processes.js';
 import { dispatchControls, hostDispatch } from '../../../src/host-dispatch.js';
 import { launchMessages, reportMessages } from '../../../src/host-messages.js';
 import { hostSessions, type Host } from '../../../src/host-session.js';
@@ -74,6 +73,7 @@ it.each(['claude-upgrade','pricing','versions','versions-refused','versions-cred
   const registrations: number[] = [], forgotten: number[] = [];
   let cancelAllocation = false;
   const recordHost = async (pid: number) => {
+    await recordFixtureProcess(root, pid);
     registrations.push(pid);
     if (cancelAllocation) resolvingSeats.clear();
     return async () => { forgotten.push(pid); };
@@ -863,16 +863,10 @@ it.each(['claude-upgrade','pricing','versions','versions-refused','versions-cred
   } finally {
     if (clockShifted) vi.mocked(Date.now).mockRestore();
     launchGate.resolve();
-    for (const host of hosts.values()) {
-      const entry = await readLaunch(root, host.tree.launchId);
-      if (entry?.proxy) {
-        if (scenario === 'versions' || scenario === 'claude-upgrade') await releaseRegisteredTree(root, entry, host.seat, true);
-        else try { process.kill(entry.proxy.pid); } catch {}
-      }
-      host.child.kill?.('SIGTERM');
-    }
+    for (const host of hosts.values()) { host.closing = true; host.child.kill?.('SIGTERM'); }
     for (const socket of connections) socket.destroy();
     if (engine && engine.exitCode === null && engine.signalCode === null) { const done = once(engine, 'exit'); engine.kill(); await done; }
+    await reapFixtureProcesses(root);
     server.close(); db?.close(); rmSync(sockets, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true });
   }
 }, 60000);

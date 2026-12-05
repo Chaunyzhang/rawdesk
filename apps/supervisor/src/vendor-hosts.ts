@@ -1,6 +1,6 @@
 import { SharedTreePeer } from './shared-tree-peer.js';
 import { execFile, fork, type ChildProcess } from 'node:child_process';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -27,7 +27,14 @@ function sharedProcess(versionRoot: string, hostLaunchId: string, instanceId: st
   const registered = recordHost?.(child.pid!, versionRoot).then(async forget => {
     if (child.exitCode !== null || child.signalCode !== null) { await forget(); throw Error('Shared host exited'); }
     child.once('exit', () => { void forget().catch(error => console.error('Shared host inventory', error)); });
-  }).catch(error => { child.kill(); throw error; });
+  }).catch(async error => {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+    throw error;
+  });
   const sessions = new Map<string, TreePeer>();
   function closed(id: string) {
     const peer = sessions.get(id);
@@ -83,13 +90,18 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
   }
   function startShared(directory: string, id: string, pool: HostPool) {
     const shared = sharedProcess(directory, id, local.instanceId, rss => {
-      if (pool.draining.has(id)) return;
-      pool.draining.add(id);
-      console.warn('Driver host waiting for safe points', id, rss);
-      for (const schedule of transfers.values()) schedule();
+      void pool.markDraining(id).then(drain => {
+        if (children.get(id) !== shared || !drain) return;
+        console.warn('Driver host waiting for safe points', id, rss);
+        for (const schedule of transfers.values()) schedule();
+      }).catch(error => console.error('Driver host pressure observation', error));
     }, recordHost);
     children.set(id, shared);
-    shared.child.once('exit', () => { pool.draining.delete(id); if (children.get(id) === shared) children.delete(id); });
+    shared.child.once('exit', () => {
+      if (children.get(id) !== shared) return;
+      children.delete(id);
+      pool.forgetHost(id);
+    });
     return shared;
   }
   async function allocate(config: VendorConfig, versionRoot: string, open: Pick<OpenRound, 'tree' | 'permit'>, challenge: TreeChallenge, cancelled: () => boolean) {

@@ -45,6 +45,15 @@ try {
   }
   await until(() => { try { process.kill(original, 0); } catch (e) { if (e.code === 'ESRCH') return true; throw e; } }, 'old host exited');
   const replacement = group.peer(free).pid;
+  const stopped = await group.stopOriginalChild(free);
+  assert.ok(['requested', 'stopped'].includes(stopped.result.state), JSON.stringify(stopped.result));
+  assert.equal(stopped.result.impact, 'childOnly');
+  const observed = JSON.parse(await readFile(join(free.workspace, 'child-stopped'), 'utf8'));
+  assert.equal(observed.pid, free.identity.agent.pid);
+  assert.deepEqual(observed.request, { subtype: 'stop_task', task_id: 'child-before-recycle' });
+  assert.ok(observed.request_id);
+  console.log('original child stop', { originalHost: original, replacement, cli: observed.pid,
+    request: observed.request, requestId: observed.request_id, state: stopped.result.state });
   const load = await group.finishLoad();
   assert.deepEqual(load.processes.filter(p => p.process === 'driverHost').map(p => p.pid).sort(), [original, replacement].sort());
   for (const tree of group.trees) {
@@ -53,7 +62,7 @@ try {
     for (const prompt of new Set([first.active.promptId, ...first.active.interventionMail.batches.map(input => input.promptId), oldPrompt]))
       await writeFile(join(tree.workspace, 'finish-' + prompt), '');
     await until(() => group.terminal(tree.identity.activeRound), 'original terminal committed');
-    if (tree === free) group.migratedReports(tree.identity.activeRound, first.host.driverLaunchId);
+    if (tree === free) group.migratedReports(tree.identity.activeRound, first.host.driverLaunchId, stopped.result.subagentId);
     await group.nextRound(tree);
     const next = await until(async () => {
       assert.ifError(group.roundFailure(tree.identity.activeRound.role.roleId));

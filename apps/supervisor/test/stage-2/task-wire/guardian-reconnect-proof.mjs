@@ -35,4 +35,8 @@ try {
     await closed;
   }
   await exited;
+  if (process.argv.includes('--exit-with-retained-trees')) process.exit(17);
 } finally { await group.close(); }
+for (const tree of group.trees) {
+  for (const { pid } of [tree.identity.proxy, tree.identity.agent]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+}

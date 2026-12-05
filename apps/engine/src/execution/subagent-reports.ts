@@ -293,7 +293,7 @@ export function takeSubagentStop(tx: WriteTransaction, request: HarnessRequest<'
   const sameChild = native.taskId === child.child.taskId && native.taskGeneration === child.child.taskGeneration &&
     (native.parentTaskId === undefined || (child.parent.kind !== 'round' && (child.child.parentTaskId === undefined ||
       (native.parentTaskId === child.child.parentTaskId && native.parentTaskGeneration === child.child.parentTaskGeneration))));
-  if (!context || !sameChild || !sameResourceRound(child.target, opened.target) || !equal(savedHostSession(tx, id), opened.session) ||
+  if (!context || !sameChild || !sameResourceRound(child.target, opened.target) || !witnessedProviderSession(tx, id, opened.session) ||
       !equal(readOpened(opened, evidence).verifiedRuntime, runtime) || serving === undefined ||
       !equal(currentProviderSession(tx, serving), session) || !currentRoundLink(tx, serving, link) ||
       link.local.deviceId !== tx.company.deviceId || link.local.instanceId !== tx.company.instanceId ||

@@ -4,7 +4,7 @@
 // workspaces. Stdin stays readable while the producer waits for pipe capacity.
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { access, appendFile, writeFile, unlink } from 'node:fs/promises';
+import { access, link, readFile, writeFile, unlink } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -16,11 +16,13 @@ async function produce(sessionId: string, signal: AbortSignal) {
   }
   // Exceed the shared 1 GiB quota even with OS buffering. Once ACKs resume
   // both streams have a finite tail for the archive and host to drain.
+  if (signal.aborted) return;
+  const target = Number(await readFile('start-pressure', 'utf8')) || 2 ** 30;
   const padding = ' '.repeat(64 * 1024);
-  for (let sent = 0; !signal.aborted && sent < 2 ** 30 + 4 * 2 ** 20;) {
+  for (let sent = 0; !signal.aborted && sent < target + 4 * 2 ** 20;) {
     const row = JSON.stringify({ type: 'system', subtype: 'status', status: null, uuid: randomUUID(), session_id: sessionId }) + padding + '\n';
-    if (!process.stdout.write(row)) await once(process.stdout, 'drain');
-    if (!process.stderr.write('pressure stderr\n')) await once(process.stderr, 'drain');
+    if (!process.stdout.write(row)) await once(process.stdout, 'drain', { signal });
+    if (!process.stderr.write('pressure stderr\n')) await once(process.stderr, 'drain', { signal });
     sent += Buffer.byteLength(row);
   }
 }
@@ -29,6 +31,8 @@ if (import.meta.main) {
   // The matrix measures the OS signal and the independently addressed vendor
   // callback. Keep the original CLI alive across the signal for replay.
   process.on('SIGINT', () => {});
+  if (process.argv.includes('--version')) { console.log('1.0.0'); process.exit(0); }
+  let liveChild: string | undefined, parentSession: string | undefined;
   let hook: string | undefined;
   let producing: Promise<void> | undefined;
   const recycleRounds = await access('recycle-rounds').then(() => true, () => false);
@@ -38,14 +42,31 @@ if (import.meta.main) {
       const message = JSON.parse(line);
       if (message.type === 'control_request') {
         if (message.request.subtype === 'interrupt') continue; // Simulated vendor supplies no ACK or terminal.
+        if (message.request.subtype === 'stop_task') {
+          const accepted = !!liveChild && message.request.task_id === liveChild;
+          if (accepted) {
+            process.stdout.write(JSON.stringify({ type: 'system', subtype: 'task_notification', uuid: randomUUID(),
+              session_id: parentSession, task_id: liveChild, tool_use_id: 'original-child-call', status: 'stopped', summary: 'stopped' }) + '\n');
+            liveChild = undefined;
+            await writeFile('child-stopped', JSON.stringify({ pid: process.pid, ...message }));
+          }
+          process.stdout.write(JSON.stringify({ type: 'control_response', response: accepted
+            ? { subtype: 'success', request_id: message.request_id, response: {} }
+            : { subtype: 'error', request_id: message.request_id, error: 'No such live child' } }) + '\n');
+          continue;
+        }
         if (message.request.subtype === 'initialize') hook = message.request.hooks?.PreToolUse?.[0]?.hookCallbackIds?.[0];
         const response = message.request.subtype === 'initialize'
-          ? { commands: [], agents: [], models: [], account: {}, output_style: 'default', available_output_styles: ['default'] }
+          ? { claude_code_version: '1.0.0', commands: [], agents: [], models: [], account: {}, output_style: 'default', available_output_styles: ['default'] }
           : { added: ['rawdesk'], removed: [], errors: {} };
         process.stdout.write(JSON.stringify({ type: 'control_response', response: {
           subtype: 'success', request_id: message.request_id, response } }) + '\n');
       } else if (message.type === 'control_response' && message.response.request_id === 'pressure-card') {
-        await appendFile('pressure-decisions', JSON.stringify({ pid: process.pid, response: message.response }) + '\n');
+        // The original hook has exactly one answer. Publish its complete evidence
+        // at once and fail on a duplicate instead of replacing the first reply.
+        await writeFile('pressure-decisions.tmp', JSON.stringify({ pid: process.pid, response: message.response }) + '\n', { flag: 'wx' });
+        await link('pressure-decisions.tmp', 'pressure-decisions');
+        await unlink('pressure-decisions.tmp');
       } else if (message.type === 'user') {
         if (!producing || recycleRounds) await writeFile('vendor-inputs', message.uuid);
         if (recycleRounds) {
@@ -71,16 +92,24 @@ if (import.meta.main) {
           continue;
         }
         process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', uuid: randomUUID(),
-          session_id: message.session_id, model: 'pressure-fixture', tools: [], mcp_servers: [] }) + '\n');
+          session_id: message.session_id, claude_code_version: '1.0.0', model: 'pressure-fixture', tools: [], mcp_servers: [] }) + '\n');
         process.stdout.write(JSON.stringify({ ...message, isReplay: true }) + '\n');
         const body = JSON.parse(message.message.content);
+        if (recycleRounds && body.inputs.some((item: { body?: string }) => item.body === 'pressure-hold')) {
+          parentSession = message.session_id;
+          liveChild = 'child-before-recycle';
+          process.stdout.write(JSON.stringify({ type: 'system', subtype: 'task_started', uuid: randomUUID(), session_id: message.session_id,
+            task_id: liveChild, task_type: 'local_agent', tool_use_id: 'original-child-call', description: 'child' }) + '\n');
+        }
         if (hook && body.inputs.some((item: { body?: string }) => item.body === 'pressure-card')) {
           process.stdout.write(JSON.stringify({ type: 'control_request', request_id: 'pressure-card', request: { subtype: 'hook_callback',
             callback_id: hook, tool_use_id: 'original-call', input: { hook_event_name: 'PreToolUse', session_id: message.session_id,
               cwd: process.cwd(), transcript_path: '', permission_mode: 'default', tool_name: 'Bash', tool_use_id: 'original-call',
               tool_input: { command: 'publish' } } } }) + '\n');
         }
-        producing ??= produce(message.session_id, cancel.signal);
+        producing ??= produce(message.session_id, cancel.signal).catch(error => {
+          if (!cancel.signal.aborted) throw error;
+        });
       }
     }
   } finally {

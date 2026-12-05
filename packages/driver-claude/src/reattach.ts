@@ -101,6 +101,7 @@ export function attachClaude(config: Pick<SessionConfig, 'executable' | 'cwd' | 
   void finished.catch(() => {});
   return {
     initialized: sdk.initializationResult(), finished, detach,
+    stopTask: (id: string) => sdk.stopTask(id),
     send(uuid: UUID, body: string) {
       prompt.write({ type: 'user', uuid, session_id: sessionId, parent_tool_use_id: null,
         message: { role: 'user', content: body } } satisfies SDKUserMessage);
