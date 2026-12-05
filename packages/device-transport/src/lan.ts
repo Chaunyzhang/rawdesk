@@ -277,9 +277,9 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
     } catch (e) { socket.close(); throw e; } finally { untie(); }
   }
   function disconnect(peer: PeerIdentity) { links.get(idOf(peer))?.control?.socket.close(); }
-  function stream(peer: PeerIdentity, kind: Kind, wire: WireCommandEnvelope, signal?: AbortSignal, bytes?: Buffer) {
+  function stream(peer: PeerIdentity, kind: Kind, wire: WireCommandEnvelope, signal?: AbortSignal, bytes?: Buffer, generation?: number) {
     const ch = links.get(idOf(peer))?.[kind === 'chunk' ? 'chunks' : 'control'];
-    if (!ch) throw localFailure('HOST_OFFLINE', wire.commandId);
+    if (!ch || (generation !== undefined && generation !== ch.binding.connectionGeneration)) throw localFailure('HOST_OFFLINE', wire.commandId);
     if (!equal(peer, ch.hello.source)) throw localFailure('PEER_IDENTITY_MISMATCH', wire.commandId);
     const stop = new AbortController();
     const deadlines = kind === 'subscription' ? [] : [AbortSignal.timeout(30_000)];
@@ -292,6 +292,11 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
   }
   return {
     listen: listener.listen, acceptStream: listener.acceptStream, disconnect, stream,
+    live(address: InstanceAddress) {
+      const ch = links.get(JSON.stringify([address.deviceId, address.instanceId]))?.control;
+      if (!ch || ch.socket.signal.aborted) return;
+      return { ...ch.binding, peer: structuredClone(ch.hello.source), commandVersions: { ...ch.hello.commandVersions }, signal: ch.socket.signal };
+    },
     async candidate(url: string, signal?: AbortSignal) {
       const deadline = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000), ...(signal ? [signal] : [])]);
       const { socket, peer, untie } = await open(url, undefined, deadline);
@@ -313,9 +318,9 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
       try { await handshake(url, peer, control.binding.connectionGeneration, 'chunks'); }
       catch (e) { control.socket.close(); throw e; }
     },
-    async request(peer: PeerIdentity, kind: 'query' | 'command' | 'chunk', wire: WireCommandEnvelope, bytes?: Buffer, signal?: AbortSignal) {
+    async request(peer: PeerIdentity, kind: 'query' | 'command' | 'chunk', wire: WireCommandEnvelope, bytes?: Buffer, signal?: AbortSignal, generation?: number) {
       let reply: { value: unknown } | undefined;
-      for await (const value of stream(peer, kind, wire, signal, bytes)) reply ??= { value };
+      for await (const value of stream(peer, kind, wire, signal, bytes, generation)) reply ??= { value };
       if (!reply) throw localFailure(kind === 'command' ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire.commandId);
       return reply.value;
     },

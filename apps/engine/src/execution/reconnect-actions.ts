@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { BroadcastChannel } from 'node:worker_threads';
 import { registerSegment } from '@rawdesk/artifact-store/raw-segments';
+import { sameInstance } from '@rawdesk/contracts/devices';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import type { createSessionIdentity } from '../mcp/identity.js';
 import { createSessionServer, type createSessionTools } from '../mcp/server.js';
@@ -13,6 +14,7 @@ import { ingestControlResponse, lookupIssuedIntervention, recordTreeControl } fr
 import { executionConfig, budgetFor } from './round-config.js';
 import type { LiveControl, roundControls } from './round-control.js';
 import type { DriverCheckpoint } from '@rawdesk/contracts/driver';
+import { peerRoundAction } from './peer-round-actions.js';
 import { put, type MailIntent } from './wake.js';
 
 export function roundWriterActions(deps: {
@@ -37,7 +39,8 @@ export function roundWriterActions(deps: {
     const source = report.target?.round.attemptId ?? report.attemptId ?? value.attemptId;
     const stored = typeof source === 'string' && db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.mailIntent' AND id=?").get(source);
     const intent = stored ? JSON.parse(String(stored.value_json)) as MailIntent : undefined;
-    const budget = budgetFor(intent?.launchProfile ?? executionConfig(root), db);
+    const remote = intent && !sameInstance(intent.execution, identity.company);
+    const budget = budgetFor(remote ? undefined : intent?.launchProfile ?? executionConfig(root), db);
     const result = commit('execution.report', tx => {
       if (reconnect) requireReconnectedReport(tx, value.attemptId, link, tree, report);
       if (report.kind === 'driver.controlResponse') return ingestControlResponse(db, tx, budget, link, tree, value.attemptId, report);
@@ -58,6 +61,12 @@ export function roundWriterActions(deps: {
     return result;
   }
   return {
+    peerRound(value) {
+      const result = commit('execution.peerRound', tx => peerRoundAction(tx, db, value.peer, value.launch, value.method, value.params));
+      if (result && typeof result === 'object' && 'forward' in result) return report(result, false);
+      if (value.method === 'failed') setImmediate(schedule);
+      return result;
+    },
     issuedIntervention(value) {
       return commit('execution.lookupIntervention', tx => lookupIssuedIntervention(tx, value.id, value.round, value.link));
     },
@@ -76,7 +85,8 @@ export function roundWriterActions(deps: {
       return { rounds: db.prepare(`SELECT send.id, send.value_json -> '$.identity.tree' AS tree
         FROM current_rows holder JOIN current_rows send ON send.domain='execution.send'
           AND send.id=holder.value_json->>'$.attemptId'
-        WHERE holder.domain='occupancy.current' AND holder.value_json->>'$.sessionId' IS NOT NULL
+        WHERE NOT EXISTS (SELECT 1 FROM current_rows remote WHERE remote.domain='execution.remoteLaunch' AND remote.id=send.id)
+          AND holder.domain='occupancy.current' AND holder.value_json->>'$.sessionId' IS NOT NULL
           AND send.value_json->>'$.identity.agent.pid' IS NOT NULL`).all()
         .map(row => ({ id: String(row.id), tree: JSON.parse(String(row.tree)) })) };
     },
