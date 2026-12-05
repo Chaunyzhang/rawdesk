@@ -1,11 +1,12 @@
+import { forkDriverHost } from './host-platform.js';
 import { driverDeclaration } from './driver-declaration.js';
 import { SharedTreePeer } from './shared-tree-peer.js';
-import { execFile, fork, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { promisify } from 'node:util';
+import { bootId } from '@rawdesk/process-platform/process-identity';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InstanceAddress, TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
 import type { ColdMilestone } from './cold-start.js';
@@ -21,10 +22,8 @@ export interface VendorConfig {
 export type TransferTree = (replacement: HostPeer, activate: () => Promise<void>) => Promise<void>;
 type RecordHost = (pid: number, versionRoot: string) => Promise<() => Promise<void>>;
 function sharedProcess(versionRoot: string, hostLaunchId: string, instanceId: string, overLimit: (rss: number) => void, recordHost?: RecordHost) {
-  const child = fork(join(versionRoot, 'bin/driver-host.js'), ['--shared-host', hostLaunchId], {
-    cwd: versionRoot, detached: true, execArgv: [], env: { PATH: process.env.PATH, TMPDIR: tmpdir(), RAWDESK_INSTANCE_ID: instanceId },
-    stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-  });
+  const child = forkDriverHost(join(versionRoot, 'bin/driver-host.js'), ['--shared-host', hostLaunchId],
+    { PATH: process.env.PATH, TMPDIR: tmpdir(), RAWDESK_INSTANCE_ID: instanceId }, versionRoot);
   const registered = recordHost?.(child.pid!, versionRoot).then(async forget => {
     if (child.exitCode !== null || child.signalCode !== null) { await forget(); throw Error('Shared host exited'); }
     child.once('exit', () => { void forget().catch(error => console.error('Shared host inventory', error)); });
@@ -75,10 +74,9 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
   const holders = new Map<string, Promise<{ pool: HostPool; capacity: ReturnType<typeof holderCapacity> }>>();
   const children = new Map<string, ReturnType<typeof sharedProcess>>();
   async function holder(versionRoot: string) {
-    const boot = await promisify(execFile)('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']);
+    const boot = await bootId(versionRoot);
     const capacity = holderCapacity(instanceRoot, versionRoot);
-    const bootId = boot.stdout.trim();
-    return { capacity, pool: new HostPool({ instanceRoot, versionRoot, execution: local, bootId }, capacity) };
+    return { capacity, pool: new HostPool({ instanceRoot, versionRoot, execution: local, bootId: boot }, capacity) };
   }
   function capacityFor(versionRoot: string) {
     let existing = holders.get(versionRoot);

@@ -7,7 +7,7 @@ import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { checkExecutionFrame, checkOpenRound, openRoundDigest, type ExecutionFrame, type LiveExecution,
   type OpenRound, type SendEvidence, type SessionObservation } from '@rawdesk/contracts/harness';
 import type { FrameHeader, ProcessIdentity, StreamACK, TreeChallenge, TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
-import { verifyTreeIdentity, type TreeInventoryIdentity } from '@rawdesk/process-platform/darwin/process-identity';
+import { verifyTreeIdentity, type TreeInventoryIdentity } from '@rawdesk/process-platform/process-identity';
 import type { PreToolRound } from '@rawdesk/driver-claude/pre-tool';
 import { CheckpointFile, enqueue, enqueueHarnessReport, liveRound, type ProtocolMapping, type SeatBinding, type SessionCheckpoint } from './checkpoint.js';
 import { checkHeader, EngineLink, type EngineConnection } from './engine-link.js';
