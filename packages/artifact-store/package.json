@@ -15,6 +15,14 @@
     "./pin-references": {
       "types": "./target/src/pin-references.d.ts",
       "default": "./target/src/pin-references.js"
+    },
+    "./chunks": {
+      "types": "./target/src/chunks.d.ts",
+      "default": "./target/src/chunks.js"
+    },
+    "./chunk-client": {
+      "types": "./target/src/chunk-client.d.ts",
+      "default": "./target/src/chunk-client.js"
     }
   },
   "dependencies": {

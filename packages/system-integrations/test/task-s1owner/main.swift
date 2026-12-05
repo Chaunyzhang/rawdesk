@@ -10,7 +10,7 @@ var signed = false
 var result: Object = [:]
 do {
     let output = try confirmedChallenge(data, shown: input["shown"] as? String, cliPacket: input["packet"] as? Object,
-                                        instanceId: "test", control: "owner", presence: {
+                                        instanceId: "test", control: "owner", instanceRoot: input["instanceRoot"] as? String, presence: {
         prompt = $0
         if let error = input["presenceError"] as? String { throw Failure(error) }
     }, signature: {
