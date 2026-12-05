@@ -84,13 +84,13 @@ fn run(command: &mut Command, lock: Option<File>) -> io::Result<ExitCode> {
 // Only ordinary drive paths below MAX_PATH have the same interpretation
 // without the verbatim prefix. Keep UNC, long paths and verbatim-only names intact.
 #[cfg(any(windows, test))]
-fn child_path_units(path: &[u16]) -> &[u16] {
+fn child_path_units(path: &[u16], suffix_units: usize) -> &[u16] {
     let prefix = [92, 92, 63, 92];
     let Some(drive) = path.strip_prefix(&prefix[..]) else {
         return path;
     };
     let ordinary = matches!(drive, [65..=90 | 97..=122, 58, 92, ..])
-        && drive.len() < 260
+        && drive.len() + suffix_units < 260
         && drive
             .split(|c| *c == 92)
             .all(|part| !matches!(part.last(), Some(32 | 46)));
@@ -102,23 +102,37 @@ fn child_path_units(path: &[u16]) -> &[u16] {
 }
 
 #[cfg(windows)]
-fn child_path(path: &Path) -> PathBuf {
+fn child_path(path: &Path, suffix_units: usize) -> PathBuf {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     let units: Vec<_> = path.as_os_str().encode_wide().collect();
-    std::ffi::OsString::from_wide(child_path_units(&units)).into()
+    std::ffi::OsString::from_wide(child_path_units(&units, suffix_units)).into()
 }
 
 #[test]
 fn native_platform_identity_launcher_paths() {
-    let child = |path: &str| {
-        String::from_utf16(child_path_units(&path.encode_utf16().collect::<Vec<_>>())).unwrap()
+    let child = |path: &str, suffix| {
+        String::from_utf16(child_path_units(
+            &path.encode_utf16().collect::<Vec<_>>(),
+            suffix,
+        ))
+        .unwrap()
     };
-    assert_eq!(child(r"\\?\C:\张 Ye\prod"), r"C:\张 Ye\prod");
+    assert_eq!(child(r"\\?\C:\张 Ye\prod", 0), r"C:\张 Ye\prod");
     for path in [r"\\?\UNC\server\share", r"\\?\D:\verbatim."] {
-        assert_eq!(child(path), path);
+        assert_eq!(child(path, 0), path);
     }
     let long = format!(r"\\?\C:\{}", "x".repeat(257));
-    assert_eq!(child(&long), long);
+    assert_eq!(child(&long, 0), long);
+    for suffix in [
+        r"\instance-config.json",
+        r"\runtime\node.exe",
+        r"\bin\rawdesk-tree-proxy.exe",
+    ] {
+        let last_short = format!(r"\\?\C:\{}", "x".repeat(256 - suffix.len()));
+        let first_long = format!("{last_short}x");
+        assert_eq!(child(&last_short, suffix.len()), last_short[4..]);
+        assert_eq!(child(&first_long, suffix.len()), first_long);
+    }
 }
 fn main() -> io::Result<ExitCode> {
     let mut args = env::args_os().skip(1);
@@ -166,7 +180,9 @@ fn main() -> io::Result<ExitCode> {
     };
     let version = selected(root)?;
     #[cfg(windows)]
-    let (root, version) = (child_path(root), child_path(&version));
+    let child_root = child_path(root, r"\instance-config.json".len());
+    #[cfg(windows)]
+    let version = child_path(&version, r"\bin\rawdesk-tree-proxy.exe".len());
     let mut command = if mode == "desktop" {
         Command::new(version.join(if cfg!(windows) {
             "RawDesk.exe"
@@ -192,6 +208,8 @@ fn main() -> io::Result<ExitCode> {
     };
     command.arg(instance.clone());
     if mode == "desktop" {
+        #[cfg(windows)]
+        let root = &child_root;
         command.arg(format!("--instance-root={}", root.display()));
     }
     for arg in args {
@@ -217,6 +235,8 @@ fn main() -> io::Result<ExitCode> {
         }
         command.env("RAWDESK_INSTANCE_MODE", mode);
     }
+    #[cfg(windows)]
+    let root = child_root;
     command
         .current_dir(version)
         .env("RAWDESK_INSTANCE_ID", id)

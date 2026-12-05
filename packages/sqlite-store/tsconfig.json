@@ -18,6 +18,9 @@
     },
     {
       "path": "../domains/conversations"
+    },
+    {
+      "path": "../process-platform"
     }
   ]
 }

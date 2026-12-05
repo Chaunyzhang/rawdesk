@@ -3,12 +3,12 @@ import { once } from 'node:events';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { macOSLayout, type CompanyAddress, type InstanceAddress } from '@rawdesk/contracts/base';
+import { platformLayout, type CompanyAddress, type InstanceAddress } from '@rawdesk/contracts/base';
 import type { LiveControlReadings, TreeControlEvidence } from '@rawdesk/contracts/intervention';
 import type { TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
 import type { ProxyWatermark, WriterIdentity } from '@rawdesk/contracts/update';
-import { localFailure } from '@rawdesk/device-transport/local';
-import { readProcessSamples } from '@rawdesk/process-platform/darwin/process-identity';
+import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
+import { readProcessSamples } from '@rawdesk/process-platform/process-identity';
 import type { createWorktreeHolder } from '@rawdesk/system-integrations/git/worktree';
 import {
   challengeTree, commitControlReceipt, controlReadings, readPressureSample, interruptTree, sampleProcessMemory, stopTree,
@@ -78,7 +78,7 @@ export function hostTrees(deps: {
   }
 
   function currentTreeIdentity(host: Host, requestId: string) {
-    return challengeTree(join(sockets, host.tree.launchId, 'control.sock'), { kind: 'tree.challenge', tree: host.tree,
+    return challengeTree(localIpcPath(join(sockets, host.tree.launchId), 'control.sock'), { kind: 'tree.challenge', tree: host.tree,
       challenge: randomUUID(), header: { ...host.header, requestId } }).catch(error => {
       if (!host.child.connected || hosts.get(host.tree.launchId) !== host) return;
       throw error;
@@ -122,7 +122,7 @@ export function hostTrees(deps: {
     }
     // A reused tree can have a different binding from the current engine-to-host link.
     const header = { ...host.header, requestId };
-    const socket = join(sockets, tree.launchId, 'control.sock');
+    const socket = localIpcPath(join(sockets, tree.launchId), 'control.sock');
     if (action === 'stop') return stopTree(socket, { kind: 'tree.stop', header, tree, round });
     if (action !== 'interrupt') throw localFailure('INVALID_ARGUMENT');
     const evidence = await interruptTree(socket, { kind: 'tree.interrupt', header, tree, round }, deps.markControl);
@@ -148,7 +148,7 @@ export function hostTrees(deps: {
     return readings.filter((reading): reading is ProxyWatermark => reading !== undefined);
   }
   async function spaceFor(company: CompanyAddress) {
-    const database = macOSLayout.companyDatabase(instanceRoot, company.companyId);
+    const database = platformLayout().companyDatabase(instanceRoot, company.companyId);
     const size = statSync(database).size;
     const config = join(instanceRoot, 'execution.json');
     const capacity = existsSync(config) ? JSON.parse(readFileSync(config, 'utf8')).treeUnconfirmedBytes : undefined;

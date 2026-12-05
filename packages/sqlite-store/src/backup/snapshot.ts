@@ -1,3 +1,4 @@
+import { replaceFile, syncDirectory } from '@rawdesk/process-platform/files';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
@@ -61,8 +62,8 @@ export interface BaselinePreparation {
   updater: Pick<UpdaterPort, 'signBaseline'>;
 }
 
-async function syncPath(path: string) {
-  const handle = await open(path, 'r');
+async function syncFile(path: string) {
+  const handle = await open(path, process.platform === 'win32' ? 'r+' : 'r');
   try { await handle.sync(); } finally { await handle.close(); }
 }
 
@@ -120,8 +121,8 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
       }
       pinned = await options.pinReferences(files, temporary);
     } finally { copy.close(); }
-    await syncPath(destination);
-    await syncPath(temporary);
+    await syncFile(destination);
+    await syncDirectory(temporary);
 
     // Only an unsigned candidate can be left here by an interrupted attempt.
     // The exclusive company claim covers candidate replacement through publication.
@@ -136,8 +137,8 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
       await rename(temporary, directory);
     }
     installedUnsigned = true;
-    await syncPath(parent);
-    await syncPath(dirname(parent));
+    await syncDirectory(parent);
+    await syncDirectory(dirname(parent));
     const manifest = await inspectBaseline(options.instanceRoot, database.company, updateId);
     if (manifest.commitSequence !== cut.commitSequence || !isDeepStrictEqual(manifest.references, pinned)) {
       throw new Error('Prepared baseline differs from the fixed cut or pinned files');
@@ -145,9 +146,11 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
     const reply = await options.updater.signBaseline(structuredClone(manifest));
     if (!isDeepStrictEqual(reply.manifest, manifest)) throw new Error('Updater returned a different baseline manifest');
     const signed = await verifyBaseline(options.instanceRoot, database.company, updateId, reply);
-    const envelope = join(workspace, baselineManifestFile);
+    const destinationEnvelope = join(directory, baselineManifestFile);
+    const envelope = process.platform === 'win32' ? destinationEnvelope + '.tmp' : join(workspace, baselineManifestFile);
     await writeFile(envelope, JSON.stringify(signed), { flag: 'wx', mode: 0o600, flush: true });
-    await rename(envelope, join(directory, baselineManifestFile));
+    if (process.platform === 'win32') await replaceFile(envelope, destinationEnvelope);
+    else await rename(envelope, destinationEnvelope);
     installedUnsigned = false; // A failed company commit can now resume from this envelope.
     await rm(workspace, { recursive: true });
     return signed;
@@ -178,7 +181,7 @@ export async function prepareBaseline(options: BaselinePreparation, updateId: st
     } else {
       await verifyBaseline(instanceRoot, database.company, updateId, signed);
     }
-    await syncPath(directory);
+    await syncDirectory(directory);
     const result = await write({ operation: 'publish', job, baseline: signed });
     if (result.state !== 'published' || !isDeepStrictEqual(result.baseline, signed)) throw new Error('Baseline publication mismatch');
     return result;

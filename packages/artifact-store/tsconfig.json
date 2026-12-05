@@ -15,6 +15,9 @@
     },
     {
       "path": "../contracts"
+    },
+    {
+      "path": "../process-platform"
     }
   ]
 }

@@ -177,6 +177,9 @@ importers:
       '@rawdesk/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@rawdesk/process-platform':
+        specifier: workspace:*
+        version: link:../process-platform
 
   packages/command-runtime:
     dependencies:
@@ -376,6 +379,9 @@ importers:
       '@rawdesk/conversations':
         specifier: workspace:*
         version: link:../domains/conversations
+      '@rawdesk/process-platform':
+        specifier: workspace:*
+        version: link:../process-platform
 
   packages/system-integrations:
     dependencies:
@@ -385,6 +391,9 @@ importers:
       '@rawdesk/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@rawdesk/process-platform':
+        specifier: workspace:*
+        version: link:../process-platform
 
 packages:
 

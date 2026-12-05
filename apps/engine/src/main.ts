@@ -12,6 +12,8 @@ import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { operations as approvalOps } from '@rawdesk/contracts/approval/operations';
 import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
 import type { CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { operations as deviceOps } from '@rawdesk/contracts/devices/operations';
+import { getValidator as deviceValidator } from '@rawdesk/contracts/devices/validate';
 import { operations as originalOps } from '@rawdesk/contracts/original/operations';
 import { getValidator as originalValidator } from '@rawdesk/contracts/original/validate';
 import { operations as allOwnerOps } from '@rawdesk/contracts/owner/operations';
@@ -57,7 +59,7 @@ import { type Start, runtimeKey, privateMethod, type Cut, sources } from './runt
 import { mailHandlers, startEngine, type EngineAssembly } from './server.js';
 
 const { 'budget.read': _roundBudget, ...roundOps } = allRoundOps;
-const { 'budget.setLimit': _ownerBudget, ...ownerOps } = allOwnerOps;
+const { 'budget.setLimit': _ownerBudget, 'privacy.setGrant': _ownerGrant, ...ownerOps } = allOwnerOps;
 const entry = new URL(import.meta.url);
 const finalReaders = createFinalReaders(entry, workerData?.readerPort);
 
@@ -77,6 +79,7 @@ function assemble(options: Start): EngineAssembly {
       { operations: accountingVariants, validate: accountingValidator() },
       { operations: roundOps, validate: roundValidator() },
       { operations: ownerOps, validate: ownerValidator() },
+      { operations: { 'privacy.setGrant': deviceOps['privacy.setGrant'] }, validate: deviceValidator() },
     ],
     companyReader: id => finalReaders.companyReader(options, id),
     readers: companyReaders(options, control, finalReaders),

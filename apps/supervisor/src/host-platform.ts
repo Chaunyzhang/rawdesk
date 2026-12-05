@@ -1,0 +1,47 @@
+import { fork, spawn, type SpawnOptions } from 'node:child_process';
+import type { ProcessIdentity } from '@rawdesk/contracts/tree';
+import { sameProcess } from '@rawdesk/process-platform/process-identity';
+
+export function hostSystemEnvironment(platform: NodeJS.Platform = process.platform, inherited = process.env): NodeJS.ProcessEnv {
+  const names = platform === 'win32'
+    ? ['SystemRoot', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'ComSpec', 'PATHEXT']
+    : platform === 'linux' ? ['XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS'] : [];
+  const environment: NodeJS.ProcessEnv = {};
+  for (const name of names) {
+    const value = inherited[name];
+    if (value !== undefined) environment[name] = value;
+  }
+  return environment;
+}
+
+export function forkDriverHost(file: string, args: string[], environment: NodeJS.ProcessEnv, cwd?: string) {
+  const options: SpawnOptions = { cwd, env: { ...hostSystemEnvironment(), ...environment }, detached: true,
+    stdio: ['ignore', 'inherit', 'inherit', 'ipc'] };
+  if (process.platform === 'win32') return spawn(process.execPath, [file, ...args], { ...options, windowsHide: true });
+  return fork(file, args, { ...options, execArgv: [] });
+}
+
+export function directVendorProcess(processes: ReadonlyMap<number, ProcessIdentity>, proxy: ProcessIdentity,
+  platform: NodeJS.Platform = process.platform) {
+  const live = processes.get(proxy.pid);
+  if (!live || !sameProcess(live, proxy)) return;
+  const children = [...processes.values()].filter(p => p.parentPid === proxy.pid &&
+    (platform === 'win32' ? p.processGroupId === proxy.pid : p.pid === p.processGroupId));
+  if (platform === 'win32' && children.length !== 1) return;
+  return children[0];
+}
+
+export function vendorDescendants(processes: ReadonlyMap<number, ProcessIdentity>, proxy: ProcessIdentity,
+  agent: ProcessIdentity, platform: NodeJS.Platform = process.platform) {
+  return [...processes.values()].filter(p => p.pid !== proxy.pid && p.pid !== agent.pid &&
+    (p.parentPid === agent.pid || (p.processGroupId === agent.processGroupId &&
+      (platform !== 'win32' || (agent.processGroupId === proxy.pid && p.startedAtUnixMicros >= proxy.startedAtUnixMicros)))));
+}
+
+export function windowsVendorJobMembers(processes: ReadonlyMap<number, ProcessIdentity>, proxy: ProcessIdentity,
+  agent?: ProcessIdentity) {
+  const proxyNow = processes.get(proxy.pid);
+  if (proxyNow && !sameProcess(proxyNow, proxy)) return [];
+  return [...processes.values()].filter(p => p.pid !== proxy.pid && ((agent && sameProcess(p, agent)) ||
+    (proxy.processGroupId === proxy.pid && p.processGroupId === proxy.pid && p.startedAtUnixMicros >= proxy.startedAtUnixMicros)));
+}
