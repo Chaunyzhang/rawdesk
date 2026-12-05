@@ -82,33 +82,6 @@ pub enum ActivityDetailKind {
     VendorEvent,
 }
 
-/// Every frame is bound to both authenticated endpoints and the engine launch registered by
-/// the supervisor. A reply reverses the endpoints and echoes the request ID. A new handshake
-/// changes the link, never the vendor request.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FrameHeader {
-    pub connection_generation: i64,
-
-    pub engine_launch_id: String,
-
-    pub protocol_major: i64,
-
-    pub receiver: InstanceAddress,
-
-    pub request_id: String,
-
-    pub sender: InstanceAddress,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstanceAddress {
-    pub device_id: String,
-
-    pub instance_id: String,
-}
-
 /// The business and company share this monetary reservation. An applicable accountMoney
 /// ledger shares the same reservation. A company-only round has no business ledger. The
 /// reservation records the estimate made at admission. Its optional token vector, priced
@@ -228,6 +201,14 @@ pub struct RoundBinding {
     pub scope: Option<ScopeKind>,
 
     pub settings_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
 }
 
 /// Original RawDesk round attempt. The role address names the holding company. The execution
@@ -817,4 +798,62 @@ pub enum HandoffState {
     PendingRecovery,
 
     Released,
+}
+
+/// Stable across reconnects. The role identifies the owning company, execution identifies
+/// the running instance, and tree and round identify this occurrence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteRoundRef {
+    pub execution: InstanceAddress,
+
+    pub round: RoundRef,
+
+    pub tree: TreeRef,
+}
+
+/// Issued with the original budget reservation for one open. The stored header pins the host
+/// launch, directed endpoints, connection generation and original request ID.
+/// parameterDigest is the existing openRoundDigest of permit, tree, workspace and inputs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteLaunchPermit {
+    pub header: FrameHeader,
+
+    pub parameter_digest: String,
+
+    pub permit: RoundPermit,
+
+    pub tree: TreeRef,
+
+    pub workspace: WorkspaceRef,
+}
+
+/// Every frame is bound to both authenticated endpoints and the engine launch registered by
+/// the supervisor. A reply reverses the endpoints and echoes the request ID. A new handshake
+/// changes the link, never the vendor request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameHeader {
+    pub connection_generation: i64,
+
+    pub engine_launch_id: String,
+
+    pub protocol_major: i64,
+
+    pub receiver: InstanceAddress,
+
+    pub request_id: String,
+
+    pub sender: InstanceAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRef {
+    pub owner_device_id: String,
+
+    /// POSIX path under the registered root. Use . for the root itself.
+    pub relative_path: String,
+
+    pub root_id: String,
 }

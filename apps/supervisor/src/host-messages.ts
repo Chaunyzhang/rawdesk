@@ -1,3 +1,4 @@
+import { hostSystemEnvironment } from './host-platform.js';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
@@ -5,10 +6,12 @@ import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
-import { localFailure } from '@rawdesk/device-transport/local';
+import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
 import type { HostMessageHandler } from './host-session.js';
 import type { hostTools } from './host-tools.js';
 import type { WriterCall } from './runtime/engine-control.js';
+import { nativeProgram } from '@rawdesk/process-platform/process-identity';
+import { managedToolShellEnvironment } from '@rawdesk/system-integrations/git/managed-tools';
 import { startTree } from './start-tree.js';
 
 export function launchMessages(deps: { local: InstanceAddress; instanceRoot: string; stopping(): boolean }): Record<string, HostMessageHandler> {
@@ -22,7 +25,7 @@ export function launchMessages(deps: { local: InstanceAddress; instanceRoot: str
       if (message.method === 'resume') {
         if (!previous) throw new Error('No live host to resume');
         await current.vendor?.resume(open, challenge, () => stopping() || current.closing === true);
-        const round = createConnection(join(dir, 'round.sock'));
+        const round = createConnection(localIpcPath(dir, 'round.sock'));
         try {
           await once(round, 'connect');
           round.write(JSON.stringify({ round: open.permit.binding.round, tree: open.tree, header: { ...previous.header, requestId: randomUUID() } }) + '\n');
@@ -37,19 +40,20 @@ export function launchMessages(deps: { local: InstanceAddress; instanceRoot: str
           if (start.command !== current.pinnedProgram.requested) throw Error('Launch does not match the measured vendor program');
           start.command = current.pinnedProgram.path;
         }
-        current.environment = { ...start.env as NodeJS.ProcessEnv, PATH: wrapperPath };
+        current.environment = { ...hostSystemEnvironment(), ...start.env as NodeJS.ProcessEnv,
+          ...managedToolShellEnvironment(), PATH: wrapperPath };
         start.env = current.environment;
       }
       const bootstrap = {
         ...start, local, header: challenge.header, tree: open.tree, round: open.permit.binding.round,
         sharedHost: !!current.vendor, supervisorPid: process.pid, hostPid: host.pid, enginePid, sockets: dir,
         spool: join(instanceRoot, 'trees', launchId, 'spool'), configFile: join(instanceRoot, 'execution.json'),
-        identityProgram: join(versionRoot, 'bin/process-identity')
+        ...(process.platform === 'darwin' && { identityProgram: join(versionRoot, 'bin/process-identity') }),
       };
       if (stopping() || current.closing) throw localFailure('HOST_OFFLINE');
       const starting = (current.vendor?.start ?? startTree)(challenge, { ...open.header, requestId: challenge.header.requestId }, {
-        instanceRoot, versionRoot, executable: join(versionRoot, 'bin/rawdesk-tree-proxy'), args: [],
-        controlSocket: join(dir, 'control.sock'), environment: { RAWDESK_TREE_LAUNCH: JSON.stringify(bootstrap) },
+        instanceRoot, versionRoot, executable: nativeProgram(versionRoot), args: [],
+        controlSocket: localIpcPath(dir, 'control.sock'), environment: { RAWDESK_TREE_LAUNCH: JSON.stringify(bootstrap) },
         proxyHeader: requestId => ({ ...(previous?.header ?? challenge.header), requestId }),
         async ready(pid) {
           const deadline = performance.now() + 30_000;

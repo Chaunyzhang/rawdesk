@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { FrameHeader, InstanceAddress, ProcessIdentity, TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
-import { readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/darwin/process-identity';
+import { readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import {
   deviceInventoryRoot, instanceInventoryRoot, inventoryKey, processIsLive, publishRecord, readLaunch, readRecord,

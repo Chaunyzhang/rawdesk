@@ -1,13 +1,13 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createConnection, type Socket } from 'node:net';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import type { ApprovalCard as WireApprovalCard, VendorInvocation } from '@rawdesk/contracts/approval';
 import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
-import { localFailure } from '@rawdesk/device-transport/local';
+import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
 import {
   approvalCheckFailure, observeManagedTool, runManagedTool, type ManagedToolLedger, type ManagedToolSource,
   type ToolInvocation, type ToolObservation,
@@ -21,6 +21,9 @@ import type { WriterCall } from './runtime/engine-control.js';
 import type { startSupervisor } from './start.js';
 
 type ApprovalCard = WireApprovalCard<'wire'>;
+export function isManagedToolCwd(value: unknown, platform: NodeJS.Platform = process.platform): value is string {
+  return typeof value === 'string' && (platform === 'win32' ? win32 : posix).isAbsolute(value);
+}
 type Gate = Awaited<ReturnType<ManagedToolLedger['admit']>>;
 type Dispatch = Extract<Gate, { kind: 'dispatch' }>['dispatch'];
 type Hook = {
@@ -234,7 +237,7 @@ export function hostTools(deps: {
     const { token, tool, args, cwd, bindingToken, environment } = JSON.parse(first.value);
     if (!host.verified || !token || token !== host.environment.RAWDESK_SESSION_TOKEN ||
         (tool !== 'git' && tool !== 'gh') || !Array.isArray(args) || !args.every(arg => typeof arg === 'string') ||
-        typeof cwd !== 'string' || !cwd.startsWith('/') ||
+        !isManagedToolCwd(cwd) ||
         !environment || typeof environment !== 'object' || Array.isArray(environment) ||
         !Object.values(environment).every(value => typeof value === 'string'))
       throw localFailure('ACCESS_DENIED');
@@ -312,7 +315,7 @@ export function hostTools(deps: {
           const io = !next.done && JSON.parse(next.value).io;
           if (typeof io !== 'string' || !/^[0-9a-f-]{36}$/.test(io)) throw localFailure('EFFECT_UNKNOWN');
           for (let i = 0; i < 3; i++) {
-            const stream = createConnection({ path: join(sockets, io + '.io'), allowHalfOpen: true });
+            const stream = createConnection({ path: localIpcPath(sockets, io + '.io'), allowHalfOpen: true });
             stream.on('error', () => stream.destroy());
             streams.push(stream);
             await once(stream, 'connect');

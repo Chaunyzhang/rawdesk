@@ -1353,6 +1353,49 @@ pub struct DispatchParams {
     pub workspace: WorkspaceRef,
 }
 
+/// Committed with the verified delivery on the owning company. The original delivery carries
+/// the mailbox and readable host artifacts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDeliveryLink {
+    pub assignment_id: String,
+
+    pub delivery_id: String,
+
+    pub remote_source: RemoteDeliverySource,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDeliverySource {
+    pub consumption_id: String,
+
+    pub origin: RemoteRoundRef,
+
+    pub original_request_id: String,
+}
+
+/// Stable across reconnects. The role identifies the owning company, execution identifies
+/// the running instance, and tree and round identify this occurrence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteRoundRef {
+    pub execution: InstanceAddress,
+
+    pub round: RoundRef,
+
+    pub tree: TreeRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeRef {
+    pub launch_id: String,
+
+    pub tree_generation: i64,
+
+    pub tree_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ReplyItemParams {

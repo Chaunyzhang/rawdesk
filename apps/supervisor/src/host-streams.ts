@@ -11,7 +11,7 @@ import {
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import type { MCPRequest, StreamACK, StreamPosition } from '@rawdesk/contracts/tree';
 import type { ProxyWatermark } from '@rawdesk/contracts/update';
-import { localFailure } from '@rawdesk/device-transport/local';
+import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
 import type { Host } from './host-session.js';
 import { transient } from './runtime/engine-control.js';
 
@@ -40,7 +40,7 @@ export function hostStreams(deps: {
   const binding = archiveBinding(open.permit.binding, open.tree);
   const register = (segment: ArchivedSegment) => currentCall<StreamPosition>('archive', segment);
   async function proxyRequest(name: string, request: object) {
-    const conn = createConnection(join(dir, name));
+    const conn = createConnection(localIpcPath(dir, name));
     let data = '';
     try {
       conn.end(JSON.stringify(request) + '\n');
@@ -156,7 +156,7 @@ export function hostStreams(deps: {
     }
     for (const consumer of ['engine', 'archive'] as const) {
       if (mcpReaders.has(consumer)) continue;
-      const peer = createConnection(join(dir, 'm-' + consumer + '.sock'));
+      const peer = createConnection(localIpcPath(dir, 'm-' + consumer + '.sock'));
       mcpReaders.set(consumer, peer);
       mcpFailures.delete(consumer);
       void recoverMcp(consumer, peer).catch(error => {

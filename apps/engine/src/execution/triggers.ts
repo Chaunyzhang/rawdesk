@@ -103,12 +103,13 @@ export function triggerHandlers(now: () => number, expand?: ExpandRecurrence) {
 }
 
 export function scanSchedules(db: DatabaseSync, tx: WriteTransaction, nowMs: number, onTimeSinceMs: number,
-  commandId: string, expand?: ExpandRecurrence) {
+  commandId: string, expand?: ExpandRecurrence, includeRole?: (role: RoleAddress) => boolean) {
   const due = db.prepare(`SELECT value_json FROM current_rows WHERE domain='wakeups.schedule'
     AND value_json ->> '$.active'=1 AND value_json ->> '$.nextDueAtMs' <= ?
     ORDER BY value_json ->> '$.nextDueAtMs', id`).all(nowMs);
   for (const row of due) {
     const registration = JSON.parse(String(row.value_json)) as ScheduleRegistration;
+    if (includeRole && !includeRole(registration.role)) continue;
     const progress = advanceSchedule(registration, nowMs, onTimeSinceMs, { commandId, commitSequence: tx.commitSequence }, expand);
     if (!progress) continue;
     tx.apply({ rows: [{ ref: scheduleRef(registration.rule.ruleId), expectedVersion: registration.version,

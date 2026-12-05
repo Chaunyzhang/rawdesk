@@ -1,3 +1,5 @@
+import { sameInstance } from '@rawdesk/contracts/devices';
+import { launchRef } from './peer-placement.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type Message } from '@rawdesk/contracts/base';
@@ -78,7 +80,7 @@ export function takeOpen(tx: WriteTransaction, attemptId: string, link: Authenti
       }) };
     const parameters = { ...common, inputs: [input, ...inputs] as [OccurrenceInput, ...typeof inputs] };
     const delivery = commandForPeer({ kind: 'driver.openRoundV2', ...parameters,
-      parameterDigest: openRoundDigest(parameters) }, commandVersions);
+      parameterDigest: openRoundDigest(parameters) }, sameInstance(intent.execution, tx.company) ? commandVersions : { 'driver.openRoundV2': commandVersions?.['execution.openRound'] ?? 0 });
     if (delivery.state === 'pending') return;
     const ref = occurrenceRef(occurrenceId);
     const occurrence = tx.readRow(ref)?.value;
@@ -208,16 +210,18 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
   const intent = tx.readRow(intentRef(attemptId))!.value as MailIntent;
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as RoundPermit<'wire'>;
   const itemId = invalidReportItemId(attemptId);
-  const reservation = reconcileReservation(tx, permit.consumptionId, itemId);
-  tx.apply(reservation.changes);
-  const unsent = reservation.state === 'released';
+  const remote = !!tx.readRow(launchRef(attemptId)) ||
+    (!sameInstance(attempt.binding.execution, tx.company) && attempt.inputState === 'possiblySent');
+  const reservation = remote ? undefined : reconcileReservation(tx, permit.consumptionId, itemId);
+  if (reservation) tx.apply(reservation.changes);
+  const unsent = reservation?.state === 'released';
   if (unsent) {
     tx.apply(releaseUnsentAttempt(tx, intent.round));
     requeueUnsentMail(tx, intent);
   } else if (attempt.state !== 'needsReconciliation') {
     put(tx, ref, { ...attempt, state: 'needsReconciliation' });
   }
-  if (send.hostLost && !unsent) {
+  if (!remote && send.hostLost && !unsent) {
     const connection = reconnectRef(attemptId);
     const state = tx.readRow(connection)?.value;
     if (!state?.hostLost) put(tx, connection, { ...state, hostLost: true });

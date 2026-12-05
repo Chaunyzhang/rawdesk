@@ -603,3 +603,169 @@ export type HostSession = {
     tree:             TreeRef;
     vendorInstanceId: string;
 }
+
+export type PlacedSpawnWorkerParams = {
+    deviceId:      string;
+    displayName:   string;
+    instanceId:    string;
+    presetRoleKey: string;
+    selection?:    HarnessSelection;
+    workspace?:    WorkspaceRef;
+}
+
+export type PlacedStartOccupancyParams = {
+    deviceId:            string;
+    instanceId:          string;
+    occupancyGeneration: number;
+    selection?:          HarnessSelection;
+    workspace?:          WorkspaceRef;
+}
+
+export type PlacedReplaceOccupancyParams = {
+    deviceId:            string;
+    instanceId:          string;
+    mode:                Mode;
+    occupancyGeneration: number;
+    selection:           HarnessSelection;
+    workspace?:          WorkspaceRef;
+}
+
+/**
+ * Negotiate execution.openRound on the authenticated control channel. An unconfirmed open
+ * is looked up by the original request and launch.
+ */
+export type RemoteOpenRound<View extends "legacy" | "wire" = "legacy"> = {
+    inputs: [Input, ...Input[]];
+    kind:   RemoteOpenRoundKind;
+    launch: RemoteLaunchPermit<View>;
+}
+
+export type RemoteOpenRoundKind = "execution.openRound";
+
+/**
+ * Issued with the original budget reservation for one open. The stored header pins the host
+ * launch, directed endpoints, connection generation and original request ID.
+ * parameterDigest is the existing openRoundDigest of permit, tree, workspace and inputs.
+ */
+export type RemoteLaunchPermit<View extends "legacy" | "wire" = "legacy"> = {
+    header:          FrameHeader;
+    parameterDigest: string;
+    permit:          RoundPermit<View>;
+    tree:            TreeRef;
+    workspace:       WorkspaceRef;
+}
+
+/**
+ * Only a live remote tree may send. MCP preserves the proxy's launchId:sequence ID and
+ * original HTTP bytes. CLI hashes canonicalJson(command) and presents the digest of the
+ * local CLI credential over the paired channel. The host authenticates that digest for the
+ * original session and checks revocation.
+ */
+export type RemoteSessionRPC = {
+    bytesBase64?:      string;
+    command?:          CommandEnvelope;
+    header:            FrameHeader;
+    kind:              RemoteSessionRPCKind;
+    origin:            RemoteRoundRef;
+    originalRequestId: string;
+    parameterDigest:   string;
+    sequence?:         number;
+    tokenDigest?:      string;
+    via:               Via;
+}
+
+/**
+ * The receiving connection supplies the authenticated caller independently of this request.
+ */
+export type CommandEnvelope = {
+    commandId:        string;
+    expectedVersion?: number;
+    method:           string;
+    params:           { [key: string]: unknown };
+    protocolMajor:    number;
+    target:           TargetAddress;
+}
+
+/**
+ * Each operation specifies the address at which its owner accepts the request.
+ */
+export type TargetAddress = {
+    companyId?: string;
+    deviceId:   string;
+    instanceId: string;
+    roleId?:    string;
+}
+
+export type RemoteSessionRPCKind = "execution.rpc";
+
+/**
+ * Stable across reconnects. The role identifies the owning company, execution identifies
+ * the running instance, and tree and round identify this occurrence.
+ */
+export type RemoteRoundRef = {
+    execution: InstanceAddress;
+    round:     RoundRef;
+    tree:      TreeRef;
+}
+
+export type Via = "mcp" | "cli";
+
+/**
+ * Receipt-only request by the paired executor on the current connection. Read by original
+ * round, tree and request ID, then compare the stored digest. A lookup never dispatches a
+ * command. The executor retains only the original receipt identity after losing a reply.
+ */
+export type RemoteSessionRPCLookup = {
+    header:            FrameHeader;
+    kind:              RemoteSessionRPCLookupKind;
+    origin:            RemoteRoundRef;
+    originalRequestId: string;
+    parameterDigest:   string;
+}
+
+export type RemoteSessionRPCLookupKind = "execution.rpcLookup";
+
+/**
+ * Local evidence of one RPC. A new offline call finishes immediately. A possibly sent call
+ * retains its original identity for a receipt lookup.
+ */
+export type RemoteRPCOutcome = {
+    code?:             ErrorCode;
+    origin:            RemoteRoundRef;
+    originalRequestId: string;
+    parameterDigest:   string;
+    replyBase64?:      string;
+    state:             RemoteRPCOutcomeState;
+}
+
+export type ErrorCode = "HOST_OFFLINE" | "EFFECT_UNKNOWN" | "NOT_FOUND";
+
+export type RemoteRPCOutcomeState = "notSent" | "needsReconciliation" | "replied" | "notReceived";
+
+/**
+ * Echo the live call or lookup header in reverse. Only a lookup can return notReceived,
+ * after the host has established absence of the original request. An unfinished request or
+ * an unavailable receipt store does not establish absence.
+ */
+export type RemoteSessionRPCReply = {
+    header:  FrameHeader;
+    kind:    RemoteSessionRPCReplyKind;
+    outcome: OutcomeClass;
+}
+
+export type RemoteSessionRPCReplyKind = "execution.rpcReply";
+
+/**
+ * Local evidence of one RPC. A new offline call finishes immediately. A possibly sent call
+ * retains its original identity for a receipt lookup.
+ */
+export type OutcomeClass = {
+    code?:             ErrorCode;
+    origin:            RemoteRoundRef;
+    originalRequestId: string;
+    parameterDigest:   string;
+    replyBase64?:      string;
+    state:             OutcomeState;
+}
+
+export type OutcomeState = "replied" | "notReceived";

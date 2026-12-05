@@ -7,6 +7,7 @@
     "build:owner-cli": "sh native/macos/owner-cli/build.sh"
   },
   "exports": {
+    "./files/conditional": { "types": "./target/src/files/conditional.d.ts", "default": "./target/src/files/conditional.js" },
     "./darwin/owner-port": {
       "types": "./target/src/darwin/owner-port.d.ts",
       "default": "./target/src/darwin/owner-port.js"
@@ -34,10 +35,15 @@
     "./sources/local-command": {
       "types": "./target/src/sources/local-command.d.ts",
       "default": "./target/src/sources/local-command.js"
+    },
+    "./ports/listeners": {
+      "types": "./target/src/ports/listeners.d.ts",
+      "default": "./target/src/ports/listeners.js"
     }
   },
   "dependencies": {
     "@rawdesk/command-runtime": "workspace:*",
-    "@rawdesk/contracts": "workspace:*"
+    "@rawdesk/contracts": "workspace:*",
+    "@rawdesk/process-platform": "workspace:*"
   }
 }

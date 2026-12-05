@@ -1,3 +1,5 @@
+import { drivePeerRound } from './prepare-round.js';
+import type { PeerExecutionPort } from './peer-placement.js';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -17,7 +19,7 @@ import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { OpenRound } from '@rawdesk/contracts/harness';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { MCPRequest, StreamACK, StreamPosition, TreeChallenge } from '@rawdesk/contracts/tree';
-import { socketDirectory } from '@rawdesk/device-transport/local';
+import { socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
 import type { createSessionIdentity } from '../mcp/identity.js';
 import { createSessionServer, type createSessionTools } from '../mcp/server.js';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
@@ -70,10 +72,13 @@ export async function wake(deps: {
   idle: Map<string, IdleRound>; sockets: Set<Socket>; liveControls: Map<string, LiveControl>;
   tools: ReturnType<typeof createSessionTools>; sessions: ReturnType<typeof createSessionIdentity>;
   committed: BroadcastChannel; controlForRound: ReturnType<typeof roundControls>; schedule(): void;
-  probes: ReturnType<typeof companyAccountProbes>; prepareWake: typeof prepareMailWake; messages: ReadonlyMap<string, RoundMessageHandler>;
+  peer?: PeerExecutionPort; probes: ReturnType<typeof companyAccountProbes>; prepareWake: typeof prepareMailWake; messages: ReadonlyMap<string, RoundMessageHandler>;
 }, role: RoleAddress, unsent?: MailIntent, occurrence?: Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>) {
   const { options, company, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule } = deps;
   const root = options.endpoint.instanceRoot;
+  if (!state.active || state.closing || state.relinquished) return;
+  const remote = await drivePeerRound(deps, role, unsent, occurrence);
+  if (remote !== 'local') return remote === 'retry' ? remote : undefined;
   const pending = deps.probes.pending(role.roleId);
   if (pending) await pending;
   if (!state.active || state.closing || state.relinquished) return;
@@ -109,7 +114,7 @@ export async function wake(deps: {
       tx.apply(issued.changes);
       return issued.secret;
     });
-    const socket = createConnection(join(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock'));
+    const socket = createConnection(localIpcPath(socketDirectory(options.endpoint), 'dispatch-' + options.launch + '.sock'));
     sockets.add(socket);
     const treeSockets = join(socketDirectory(options.endpoint), intent.tree.launchId);
     const spool = join(root, 'trees', intent.tree.launchId, 'spool');
@@ -133,7 +138,7 @@ export async function wake(deps: {
         : Promise.resolve(commit('execution.archive', tx => registerSegment(tx, segment)));
     }
     async function acknowledge(ack: StreamACK) {
-      const consumer = createConnection(join(treeSockets, ack.position.consumer + '.sock'));
+      const consumer = createConnection(localIpcPath(treeSockets, ack.position.consumer + '.sock'));
       sockets.add(consumer);
       const done = new AbortController();
       async function confirmed() {
@@ -147,7 +152,7 @@ export async function wake(deps: {
     }
     async function rawBoundary(sealTail: boolean, signal?: AbortSignal) {
       if (state.closing) throw new Error('Company writer closing');
-      const boundary = createConnection({ path: join(treeSockets, 'seal.sock'), signal });
+      const boundary = createConnection({ path: localIpcPath(treeSockets, 'seal.sock'), signal });
       sockets.add(boundary);
       let data = '';
       try {
@@ -219,7 +224,7 @@ export async function wake(deps: {
     }
     async function publishEndpoint() {
       const attach = async (name: string) => {
-        const peer = createConnection(join(treeSockets, name));
+        const peer = createConnection(localIpcPath(treeSockets, name));
         sockets.add(peer);
         peer.once('close', () => sockets.delete(peer));
         await once(peer, 'connect');

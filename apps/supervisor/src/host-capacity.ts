@@ -7,17 +7,19 @@ import { freemem } from 'node:os';
 import { join } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import type { ProcessIdentity, TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
-import { readProcessSnapshot, sameProcess, verifyTreeIdentity } from '@rawdesk/process-platform/darwin/process-identity';
+import { readProcessSamples, readProcessSnapshot, sameProcess, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import type { HostRequest, Resources } from './host-pool.js';
 import type { Host } from './host-session.js';
 import { challengeTree } from './control.js';
 import { localFailure } from '@rawdesk/device-transport/local';
+import { hostSystemEnvironment } from './host-platform.js';
 import { inventoryKey, processIsLive, publishRecord, readLaunch, readRecord, recordedIdentity } from './inventory.js';
 
 const exec = promisify(execFile);
-type Sample = ProcessIdentity & { rssBytes: number | null; threads: number | null; fileDescriptors: number | null };
+type Sample = ProcessIdentity & { rssBytes: number | null; threads?: number | null; fileDescriptors?: number | null };
 
-export function holderCapacity(instanceRoot: string, versionRoot: string) {
+export function holderCapacity(instanceRoot: string, versionRoot: string,
+  { platform = process.platform, availableBytes = freemem }: { platform?: NodeJS.Platform; availableBytes?: () => number } = {}) {
   const directory = join(instanceRoot, 'host-measurements');
   const helper = join(versionRoot, 'bin/process-identity');
   async function executableKey(request: HostRequest) {
@@ -27,14 +29,17 @@ export function holderCapacity(instanceRoot: string, versionRoot: string) {
   }
   const sampleFile = (driver: string, version: string) => join(directory, inventoryKey([driver, version]) + '.json');
   async function usage(tree: TreeIdentityReport): Promise<Resources | undefined> {
-    const { stdout } = await exec(helper, ['--usage'], { maxBuffer: Infinity });
-    const rows: Sample[] = JSON.parse(stdout);
+    const rows: Sample[] = platform === 'darwin'
+      ? JSON.parse((await exec(helper, ['--usage'], { maxBuffer: Infinity })).stdout)
+      : [...(await readProcessSamples(versionRoot)).values()];
     const members = new Set<number>();
     for (const identity of [tree.proxy, tree.agent]) {
       if (!identity || !rows.some(row => sameProcess(row, identity))) throw Error('Vendor tree changed during resource sampling');
       members.add(identity.pid);
     }
-    const groups = [tree.proxy.processGroupId, tree.agent!.processGroupId];
+    // Windows uses 1 when a process has no identifiable tree Job.
+    const groups = [tree.proxy.processGroupId, tree.agent!.processGroupId]
+      .filter(id => platform !== 'win32' || id > 1);
     let before;
     do {
       before = members.size;
@@ -42,7 +47,7 @@ export function holderCapacity(instanceRoot: string, versionRoot: string) {
     } while (before !== members.size);
     const total = { bytes: 0, threads: 0, processes: 0, fileDescriptors: 0 };
     for (const row of rows.filter(row => members.has(row.pid))) {
-      if (row.rssBytes === null || row.threads === null || row.fileDescriptors === null)
+      if (row.rssBytes === null || row.threads == null || row.fileDescriptors == null)
         return;
       total.bytes += row.rssBytes;
       total.threads += row.threads;
@@ -61,19 +66,20 @@ export function holderCapacity(instanceRoot: string, versionRoot: string) {
     return pending;
   }
   return {
-    availableBytes: freemem,
+    availableBytes,
     async hostSessions(driverId: string, compatibilityVersion: string, request: HostRequest) {
       const file = join(versionRoot, 'sdk-capacity.json');
       if (!request.sessionConfiguration || !request.executable || !existsSync(file)) return;
       try {
         const driver = await cached(declarations, driverId, async () => {
           const installed = await exec(process.execPath, [join(versionRoot, 'bin/driver-host.js'), '--session-version', driverId],
-            { env: {}, timeout: 5000 });
+            { env: hostSystemEnvironment(platform), timeout: 5000, windowsHide: true });
           return JSON.parse(installed.stdout);
         });
         if (!driver.actualHostBuild || !driver.actualDriverVersion || !driver.sdkVersion) return;
         const cliVersion = await cached(cliVersions, await executableKey(request), async () => {
-          const cli = await exec(request.executable!, ['--version'], { env: { PATH: process.env.PATH, ...driver.environment }, timeout: 5000 });
+          const cli = await exec(request.executable!, ['--version'],
+            { env: { ...hostSystemEnvironment(platform), PATH: process.env.PATH, ...driver.environment }, timeout: 5000, windowsHide: true });
           return cli.stdout.trim().split(/\s+/).find(part => /^\d+[.]/.test(part)) ?? cli.stdout.trim();
         });
         const build = { source: 'realSdk' as const, driverId, compatibilityVersion, sdkVersion: driver.sdkVersion,
@@ -86,12 +92,8 @@ export function holderCapacity(instanceRoot: string, versionRoot: string) {
       }
     },
     async measure(request: HostRequest) {
-      const [limits, count, key] = await Promise.all([
-        exec('/usr/sbin/sysctl', ['-n', 'kern.maxproc', 'kern.maxfiles', 'kern.num_files']),
-        exec(helper, ['--count']), executableKey(request),
-      ]);
-      const [maxProc, maxFiles, usedFiles] = limits.stdout.trim().split(/\s+/).map(Number);
-      const available = { bytes: freemem(), processes: maxProc! - Number(count.stdout), fileDescriptors: maxFiles! - usedFiles! };
+      const [kernel, key] = await Promise.all([availableKernelResources(), executableKey(request)]);
+      const available = { bytes: availableBytes(), ...kernel };
       if (!Object.values(available).every(Number.isFinite)) throw Error('Incomplete holder capacity reading');
       const version = await readRecord<string>(key);
       const measured = version && await readRecord<{ idleTree: Resources; openRound: Resources }>(
@@ -107,6 +109,16 @@ export function holderCapacity(instanceRoot: string, versionRoot: string) {
       await publishRecord(await executableKey(request), version);
     },
   };
+
+  async function availableKernelResources() {
+    if (platform !== 'darwin') return {};
+    const [limits, count] = await Promise.all([
+      exec('/usr/sbin/sysctl', ['-n', 'kern.maxproc', 'kern.maxfiles', 'kern.num_files']),
+      exec(helper, ['--count']),
+    ]);
+    const [maxProc, maxFiles, usedFiles] = limits.stdout.trim().split(/\s+/).map(Number);
+    return { processes: maxProc! - Number(count.stdout), fileDescriptors: maxFiles! - usedFiles! };
+  }
 }
 
 export async function sampleActiveTrees(hosts: ReadonlyMap<string, Host>, instanceRoot: string, versionRoot: string) {

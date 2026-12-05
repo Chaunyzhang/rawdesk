@@ -127,15 +127,57 @@ func payload(_ directory: URL, excludingRootFile: String? = manifestFile) throws
 // Platform artifact byte stream: each entry has an 8-byte big-endian length and UTF-8
 // canonical JSON header [relative path, kind, executable bits, byte length], followed by
 // the exact file or link bytes. Directories have empty content. Excludes only the envelope.
-func artifactDigest(_ directory: URL) throws -> String {
+func portablePath(_ file: URL, in root: URL) throws -> String {
+    let relative = String(decoding: file.path.utf8.dropFirst(root.path.utf8.count + 1), as: UTF8.self)
+    try require(!relative.contains("\\") && !matches(relative, #"\A[A-Za-z]:"#), "Invalid portable payload path")
+    return relative.precomposedStringWithCanonicalMapping
+}
+
+func linkBytes(_ file: URL, portable: Bool) throws -> Data {
+    if !portable { return try Data(fm.destinationOfSymbolicLink(atPath: file.path).utf8) }
+    // Preserve the stored target bytes even when Foundation presents an NFC or
+    // decomposed spelling of the same path. Only the entry name is normalized.
+    var bytes = [UInt8](repeating: 0, count: Int(PATH_MAX))
+    let length = readlink(file.path, &bytes, bytes.count)
+    try require(length >= 0 && length < bytes.count, "Cannot read portable payload link")
+    let data = Data(bytes.prefix(length))
+    let text = String(decoding: data, as: UTF8.self)
+    try require(!text.hasPrefix("\\") && !matches(text, #"\A[A-Za-z]:"#), "Invalid portable link target")
+    return data
+}
+
+// The packer declares file permissions once. On the destination, NTFS modes
+// or an unpacker's umask are not evidence of the signed execute bit.
+func executablePaths(in directory: URL) throws -> [String] {
+    let root = URL(fileURLWithPath: try resolvedPath(directory), isDirectory: true)
+    return try payload(root).compactMap { file -> String? in
+        let attrs = try fm.attributesOfItem(atPath: file.path)
+        guard attrs[.type] as? FileAttributeType == .typeRegular,
+              (attrs[.posixPermissions] as! NSNumber).intValue & 0o111 != 0 else { return nil }
+        return try portablePath(file, in: root)
+    }.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
+}
+
+func artifactDigest(_ directory: URL, executablePaths: [String]? = nil) throws -> String {
     var hash = SHA256()
     let root = URL(fileURLWithPath: try resolvedPath(directory), isDirectory: true)
-    for file in try payload(root) {
-        let name = String(file.path.dropFirst(root.path.count + 1))
+    var entries = try payload(root).map { file in
+        (file, executablePaths == nil ? String(file.path.dropFirst(root.path.count + 1)) : try portablePath(file, in: root))
+    }
+    var executable = Set(executablePaths ?? [])
+    if let paths = executablePaths {
+        try require(executable.count == paths.count, "Duplicate normalized executable path")
+        entries.sort { $0.1.utf8.lexicographicallyPrecedes($1.1.utf8) }
+    }
+    var previous: String?
+    for (file, name) in entries {
+        if executablePaths != nil { try require(name != previous, "Duplicate normalized payload path: \(name)") }
+        previous = name
         let attrs = try fm.attributesOfItem(atPath: file.path)
         let type = attrs[.type] as! FileAttributeType
-        let mode = (attrs[.posixPermissions] as! NSNumber).intValue & 0o111
-        let link = type == .typeSymbolicLink ? try Data(fm.destinationOfSymbolicLink(atPath: file.path).utf8) : Data()
+        let mode = executablePaths == nil ? (attrs[.posixPermissions] as! NSNumber).intValue & 0o111 :
+            (executable.remove(name) == nil ? 0 : 1)
+        let link = type == .typeSymbolicLink ? try linkBytes(file, portable: executablePaths != nil) : Data()
         let length = type == .typeRegular ? (attrs[.size] as! NSNumber).int64Value : Int64(link.count)
         let tag = type == .typeDirectory ? "directory" : type == .typeRegular ? "file" : "link"
         let header = try canonical([name, tag, mode, length] as [Any])
@@ -143,7 +185,29 @@ func artifactDigest(_ directory: URL) throws -> String {
         hash.update(data: header)
         if type == .typeRegular { try hashFile(file, into: &hash) } else { hash.update(data: link) }
     }
+    try require(executable.isEmpty, "Executable path is absent from the payload")
     return hex(hash.finalize())
+}
+
+func buildManifest(in directory: URL, platform: String, arch: String, repository: String, commit: String,
+                   tree: String, engineVersion: Int, update: Object?) throws -> Object {
+    let executables = platform == "darwin" ? nil : try executablePaths(in: directory)
+    let hash = try artifactDigest(directory, executablePaths: executables)
+    var manifest: Object = ["build": ["buildId": commit, "artifactDigest": hash], "platform": platform, "arch": arch,
+                            "engineVersion": engineVersion, "sourceRepository": repository, "sourceCommit": commit, "sourceTree": tree]
+    if let executables {
+        manifest["artifactDigestFormat"] = "portable-v2"
+        manifest["executablePaths"] = executables
+    }
+    if let update { manifest["update"] = update }
+    return manifest
+}
+
+func signedEnvelope(_ manifest: Object, publicKeyRef: String, sign: (Data) throws -> Data) throws -> Object {
+    let bytes = try canonical(manifest)
+    let proof: Object = ["manifestDigest": digest(bytes), "publicKeyRef": publicKeyRef,
+                         "signature": try sign(bytes).base64EncodedString()]
+    return ["manifest": manifest, "proof": proof]
 }
 
 func signatureRequirement(_ id: String, _ fingerprint: String) -> String {
@@ -266,11 +330,7 @@ extension Instance {
     }
 
     func signed(_ manifest: Object, installation: Installation) throws -> Object {
-        let bytes = try canonical(manifest)
-        let signature = try buildService("manifest", bytes)
-        let proof: Object = ["manifestDigest": digest(bytes), "publicKeyRef": installation.publicKeyRef,
-                             "signature": signature.base64EncodedString()]
-        let envelope: Object = ["manifest": manifest, "proof": proof]
+        let envelope = try signedEnvelope(manifest, publicKeyRef: installation.publicKeyRef) { try buildService("manifest", $0) }
         _ = try installation.verify(envelope)
         return envelope
     }
@@ -382,12 +442,21 @@ func signingPlan(_ version: URL) throws -> [SigningItem] {
     return items.reversed()
 }
 
-func verifyArtifact(_ directory: URL, _ envelope: Object, installation: Installation, fingerprint: String) throws -> Object {
+func verifyArtifact(_ directory: URL, _ envelope: Object, installation: Installation, fingerprint: String,
+                    target: PackageTarget? = nil) throws -> Object {
     let manifest = try installation.verify(envelope)
     let build = try object(manifest["build"])
-    try require(try string(build, "artifactDigest") == artifactDigest(directory), "Version payload digest mismatch")
-    for item in try signingPlan(directory) {
-        try item.verify(in: directory, fingerprint: fingerprint)
+    if let target {
+        guard manifest["platform"] as? String == target.platform, manifest["arch"] as? String == target.arch,
+              manifest["artifactDigestFormat"] as? String == "portable-v2", let paths = manifest["executablePaths"] as? [String]
+        else { throw Failure("Portable manifest target or format mismatch") }
+        try require(try string(build, "artifactDigest") == artifactDigest(directory, executablePaths: paths), "Version payload digest mismatch")
+    } else {
+        try require(manifest["platform"] as? String == "darwin" && manifest["executablePaths"] == nil &&
+                    (manifest["artifactDigestFormat"] == nil || manifest["artifactDigestFormat"] as? String == "darwin-v1"),
+                    "Invalid Mac artifact format")
+        try require(try string(build, "artifactDigest") == artifactDigest(directory), "Version payload digest mismatch")
+        for item in try signingPlan(directory) { try item.verify(in: directory, fingerprint: fingerprint) }
     }
     return manifest
 }

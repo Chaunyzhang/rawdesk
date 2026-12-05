@@ -1,3 +1,4 @@
+import { operations as devices } from '@rawdesk/contracts/devices/operations';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { operations as base, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
@@ -14,7 +15,11 @@ import { operations as harness } from '@rawdesk/contracts/harness';
 import { localFailure } from '@rawdesk/device-transport/local';
 
 export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ...intervention, ...original, ...approval,
-  ...organization, ...collaboration, 'occupancy.registerAccount': harness['occupancy.registerAccount'],
+  ...organization, ...collaboration,
+  'devices.status': devices['devices.status'],
+  'devices.capabilities': devices['devices.capabilities'],
+  'devices.attachVm': devices['devices.attachVm'],
+  'occupancy.registerAccount': harness['occupancy.registerAccount'],
   'occupancy.bindAccount': harness['occupancy.bindAccount'], 'actions.reconcile': harness['actions.reconcile'],
     'occupancy.capacity': harness['occupancy.capacity'],
     'occupancy.capabilities': harness['occupancy.capabilities'],
@@ -42,7 +47,7 @@ function jsonObject(text: string | undefined, field: string, id: string) {
 }
 
 export function sessionTarget(command: WireCommandEnvelope, role: string | undefined) {
-  if (!['organization.read', 'occupancy.capacity'].includes(command.method) || command.target.companyId !== undefined) return command.target;
+  if (!['organization.read', 'occupancy.capacity', 'devices.status', 'devices.capabilities'].includes(command.method) || command.target.companyId !== undefined) return command.target;
   const seat = jsonObject(role, 'RAWDESK_ROLE', command.commandId);
   if (seat.deviceId !== command.target.deviceId || seat.instanceId !== command.target.instanceId ||
       typeof seat.companyId !== 'string') throw localFailure('INSTANCE_MISMATCH', command.commandId);

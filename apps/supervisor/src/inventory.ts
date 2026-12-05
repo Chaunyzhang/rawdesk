@@ -6,7 +6,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { link, mkdir, open, readFile, rename, unlink, readdir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { InstanceAddress, ProcessIdentity, TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
-import type { TreeInventoryIdentity } from '@rawdesk/process-platform/darwin/process-identity';
+import { nativeProgram, type TreeInventoryIdentity } from '@rawdesk/process-platform/process-identity';
+import { syncDirectory } from '@rawdesk/process-platform/files';
 
 export type InventoryEntry = {
   tree: TreeRef;
@@ -71,8 +72,7 @@ export async function publishRecord<T>(file: string, entry: T, create = false) {
         return { created: false, entry: existing };
       }
     } else await rename(temp, file);
-    const directory = await open(dirname(file), 'r');
-    try { await directory.sync(); } finally { await directory.close(); }
+    await syncDirectory(dirname(file));
     return { created: create, entry };
   } finally { await unlink(temp).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
 }
@@ -94,19 +94,39 @@ export function processIsLive(processes: ReadonlyMap<number, ProcessIdentity>, i
   return processes.get(identity.pid)?.startedAtUnixMicros === identity.startedAtUnixMicros;
 }
 
-// The native installer uses the same inherited-descriptor flock. Perl acquires
-// it on our open file description, so closing Node's descriptor releases it.
-// Keep the inode in place so concurrent processes always lock the same file.
+// A kernel lock follows the native helper's file handle. Closing the input
+// (including on guardian death) releases it without a stale PID lockfile.
 export async function withInventoryLock<T>(directory: string, run: () => Promise<T>): Promise<T> {
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const fd = await open(join(directory, 'write.lock'), 'a', 0o600);
+  const path = join(directory, 'write.lock');
+  if (process.platform !== 'win32') {
+    // flock follows the open file description inherited from this process.
+    const fd = await open(path, 'a', 0o600);
+    try {
+      const lock = spawn(nativeProgram(), ['--lock-fd'], { stdio: [fd.fd, 'ignore', 'ignore'] });
+      const [status] = await once(lock, 'close');
+      if (status !== 0) throw new Error('Could not lock device inventory');
+      return await run();
+    } finally { await fd.close(); }
+  }
+  const child = spawn(nativeProgram(), ['--lock', path], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const closed = once(child, 'close');
+  void closed.catch(() => {});
+  let completed = false;
   try {
-    const lock = spawn('/usr/bin/perl', ['-MFcntl=:flock', '-e', 'flock(STDIN, LOCK_EX) or die "$!"'],
-      { stdio: [fd.fd, 'ignore', 'ignore'] });
-    const [status] = await once(lock, 'close');
-    if (status !== 0) throw new Error('Could not lock device inventory');
-    return await run();
-  } finally { await fd.close(); }
+    const acquired = await Promise.race([once(child.stdout, 'data').then(([byte]) => String(byte) === '1'),
+      closed.then(() => false)]);
+    if (!acquired) throw new Error('Could not lock device inventory');
+    const result = await run();
+    completed = true;
+    return result;
+  } finally {
+    child.stdin.end();
+    if (completed) {
+      const [status] = await closed;
+      if (status !== 0) throw new Error('Device inventory lock holder failed');
+    } else await closed.catch(() => {});
+  }
 }
 
 export async function reserveLaunch(root: string, launch: Omit<InventoryEntry, 'proxy' | 'agent' | 'executableDigest'>,

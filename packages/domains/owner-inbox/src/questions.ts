@@ -1,6 +1,6 @@
 import type { MessageAuthor, ReceiptRef } from '@rawdesk/contracts/base';
 import type { AskParams, RequestMaterialParams } from '@rawdesk/contracts/collaboration';
-import type { InboxItem, ItemResponse } from '@rawdesk/contracts/owner';
+import type { InboxItem, ItemResponse, ScopeGrant } from '@rawdesk/contracts/owner';
 import type { MailboxRef } from '@rawdesk/contracts/work';
 
 export const inboxItemRef = (id: string) => ({ domain: 'owner-inbox.item', id });
@@ -37,4 +37,19 @@ export function appendResponse(item: Question, response: ItemResponse): Question
     ...item, version: item.version + 1, responses: [...item.responses ?? [], response],
     ...(resolution && { status: 'resolved', resolution }),
   };
+}
+
+// A grant decision is visible in the requesting chat, including a scheduled
+// round with no originating message. Only a real mailbox origin accepts replies.
+export function grantQuestion(grant: Omit<ScopeGrant, 'granted'>, itemId: string, source: MailboxRef, hasMessage: boolean,
+  unavailable: boolean): InboxItem<'wire'> {
+  const { role, conversationId, messageId } = source;
+  const { deviceId, instanceId, companyId } = role;
+  const resource = grant.resourceKind === 'browserIdentity' ? '浏览身份' : '凭据';
+  const target = grant.execution;
+  return { itemId, kind: 'decision', companyId, businessId: grant.businessId, scope: 'business',
+    conversationId, sourceRole: role, sourceId: messageId, status: 'open', version: 1, visibility: 'business',
+    body: `${grant.businessId} · ${target.deviceId}/${target.instanceId} · ${resource} ${grant.credentialRef}：${unavailable ? '已授权，凭据值不可用' : '请求本人授权'}`,
+    ...(hasMessage && { origin: source, recipient: { deviceId, instanceId, companyId, kind: 'owner', subjectId: 'owner' },
+      options: ['拒绝'] }) };
 }

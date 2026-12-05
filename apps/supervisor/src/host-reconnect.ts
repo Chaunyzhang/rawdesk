@@ -9,10 +9,10 @@ import type { InstanceAddress } from '@rawdesk/contracts/base';
 import type { DriverHandshake } from '@rawdesk/contracts/driver';
 import type { ProcessIdentity, TreeChallenge, TreeRef } from '@rawdesk/contracts/tree';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
-import { localFailure } from '@rawdesk/device-transport/local';
+import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
 import {
   readProcessSnapshot, sameProcess, socketPeerPid, verifyTreeIdentity,
-} from '@rawdesk/process-platform/darwin/process-identity';
+} from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import { type openDevInstance, reapProcesses, reportErrors, waitForDevStop } from './dev-instance.js';
 import type { OpenRound, HostPeer, Host, hostSessions } from './host-session.js';
@@ -125,12 +125,14 @@ export function hostReconnect(deps: {
         const { writer } = rounds.get(tree.launchId)!;
         const { request, permit } = bindings.get(tree.launchId)!;
         const { role, occupancyGeneration } = permit.binding.round;
-        const peer = createConnection(join(sockets, tree.launchId, 'sdk.sock'));
+        const peer = createConnection(localIpcPath(join(sockets, tree.launchId), 'sdk.sock'));
+        peer.on('error', () => peer.destroy());
         const lines = createInterface({ input: peer });
         const messages = lines[Symbol.asyncIterator]();
         try {
           await once(peer, 'connect');
           const pid = await socketPeerPid(versionRoot, peer);
+          if (peer.destroyed) throw localFailure('HOST_OFFLINE');
           if (pid !== drivers.get(tree.launchId)) throw localFailure('ACCESS_DENIED');
           const first = await messages.next();
           if (first.done) throw localFailure('HOST_OFFLINE');
@@ -187,7 +189,7 @@ export async function stopDevelopmentHosts(deps: {
       return { execution: local, tree: host?.tree ?? entry.tree, async stopAndWait() {
         // Old, disconnected and incomplete launches are reconciled from the inventory after bootout.
         if (!host?.verified || !host.finish || !entry.proxy) return;
-        if (entry.controlSocket !== join(sockets, entry.tree.launchId, 'control.sock')) throw new Error('INSTANCE_MISMATCH: control socket for ' + entry.tree.launchId);
+        if (entry.controlSocket !== localIpcPath(join(sockets, entry.tree.launchId), 'control.sock')) throw new Error('INSTANCE_MISMATCH: control socket for ' + entry.tree.launchId);
         const snapshot = await readProcessSnapshot(versionRoot);
         const running = (original: ProcessIdentity) => {
           const live = snapshot.get(original.pid);

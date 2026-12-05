@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import { isDeepStrictEqual } from 'node:util';
-import { grantRef, type CredentialScope } from '@rawdesk/privacy/grant';
+import { grantRef, isCredentialKind, type CredentialScope } from '@rawdesk/privacy/grant';
 import { injectForRestore } from '@rawdesk/privacy/injection';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
@@ -9,7 +9,9 @@ import type { ResumeSession } from './round-boundary.js';
 import { intentRef, put, type MailIntent } from './wake.js';
 
 // Callers first validate the frozen grant on the authenticated execution.
-export function scopedCredentialValue(companyId: string, { businessId, execution, credentialRef }: CredentialScope) {
+export function scopedCredentialValue(companyId: string, scope: CredentialScope) {
+  if (!isCredentialKind(scope.resourceKind)) return;
+  const { businessId, execution, credentialRef } = scope;
   const key = createHash('sha256').update(JSON.stringify([
     companyId, businessId, execution.deviceId, execution.instanceId, credentialRef,
   ])).digest('hex');
@@ -66,7 +68,7 @@ export function currentBoundaryCredentials(tx: Pick<TransactionReader,'readRow'>
       !isDeepStrictEqual(execution, recorded.execution)) return false;
   const authorized = Object.fromEntries(Object.keys(names).flatMap(credentialRef => {
     const grant = tx.readRow(grantRef({ businessId, execution, credentialRef }));
-    return grant?.value.granted === true ? [[credentialRef, grant.version]] : [];
+    return grant?.value.granted === true && isCredentialKind(grant.value.resourceKind) ? [[credentialRef, grant.version]] : [];
   }));
   return isDeepStrictEqual(recorded.held, authorized);
 }

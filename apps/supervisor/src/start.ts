@@ -3,9 +3,9 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { fstatSync, linkSync, mkdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { macOSLayout, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
+import { platformLayout, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
 import {
-  listenLocal, localFailure, readLocalIdentity, socketDirectory, type LocalEndpoint,
+  listenLocal, localFailure, readLocalIdentity, socketPath, type LocalEndpoint,
 } from '@rawdesk/device-transport/local';
 import type { UpdateStatus } from '@rawdesk/contracts/update';
 import { operations } from '@rawdesk/contracts/update/operations';
@@ -13,6 +13,10 @@ import { getValidator } from '@rawdesk/contracts/update/validate';
 import type { RuntimeSupervisor } from './runtime/rollback.js';
 import { versionDirectory } from './runtime/launcher.js';
 import { localLog } from '@rawdesk/diagnostics/local-log';
+
+import { instanceConfiguration, startPairing, type PairOptions } from './pairing.js';
+import { combinePreviewOperations, portPreviewHost } from '@rawdesk/device-transport/port-preview';
+import { listenerReader } from '@rawdesk/system-integrations/ports/listeners';
 
 export class CandidatePreflightError extends Error {}
 
@@ -25,14 +29,15 @@ function installFile(path: string, data: string) {
   } finally { unlinkSync(tmp); }
 }
 
-export function installLocalIdentity(endpoint: LocalEndpoint) {
+export function installLocalIdentity(endpoint: LocalEndpoint, expectedDeviceId?: string) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(endpoint.instanceId) || basename(endpoint.instanceRoot) !== endpoint.instanceId) {
     throw localFailure('INSTANCE_MISMATCH');
   }
   mkdirSync(endpoint.instanceRoot, { recursive: true, mode: 0o700 });
   const deviceFile = join(dirname(dirname(endpoint.instanceRoot)), 'device-id');
-  installFile(deviceFile, randomUUID());
+  installFile(deviceFile, expectedDeviceId ?? randomUUID());
   const instance = { deviceId: readFileSync(deviceFile, 'utf8'), instanceId: endpoint.instanceId };
+  if (expectedDeviceId !== undefined && instance.deviceId !== expectedDeviceId) throw localFailure('INSTANCE_MISMATCH');
   installFile(join(endpoint.instanceRoot, 'local-identity.json'),
     JSON.stringify({ instance, key: randomBytes(32).toString('hex') }));
   const installed = readLocalIdentity(endpoint).instance;
@@ -47,7 +52,7 @@ export function localStartSlots(requested: number, actualNofile: number): number
 // The launcher runs current/bin/supervisor.js with the selected version as cwd.
 export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: string,
   runtimeReady: Promise<Pick<RuntimeSupervisor, 'handle' | 'status' | 'restartDesktop'>>, key: string,
-  waitForTransfer?: (companyId?: string) => Promise<unknown> | undefined) {
+  waitForTransfer?: (companyId?: string) => Promise<unknown> | undefined, pairingOptions?: PairOptions) {
   const instance = installLocalIdentity(endpoint);
   const children = new Map<string, ChildProcess>();
   const companyLaunches = new Map<string, string>();
@@ -64,23 +69,29 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   }
   const exited = Promise.withResolvers<void>();
   const log = localLog(endpoint.instanceRoot, basename(versionRoot), 'supervisor', randomUUID());
-  const actualNofile = Number(process.env.RAWDESK_NOFILE);
+  const actualNofile = Number(process.platform === 'win32' ? process.env.RAWDESK_HANDLE_CAPACITY : process.env.RAWDESK_NOFILE);
   if (!Number.isSafeInteger(actualNofile) || actualNofile < 1) throw new Error('Missing launcher descriptor limit');
-  if (actualNofile < 65536) {
+  if (process.platform !== 'win32' && actualNofile < 65536) {
     log({ commandId: randomUUID(), result: 'nofile-limited', durationMs: 0 });
     process.stderr.write(`RawDesk: descriptor limit ${actualNofile}/65536; local start slots reduced proportionally.\n`);
   }
   const lockFd = process.env.RAWDESK_SUPERVISOR_LOCK_FD;
-  if (lockFd !== undefined) {
+  if (process.platform !== 'win32' && lockFd !== undefined) {
     const held = fstatSync(Number(lockFd));
     const lock = statSync(join(endpoint.instanceRoot, 'supervisor.lock'));
     if (held.dev !== lock.dev || held.ino !== lock.ino) throw localFailure('INSTANCE_MISMATCH');
-    rmSync(join(socketDirectory(endpoint), macOSLayout.supervisorSocket), { force: true });
+    rmSync(socketPath(endpoint, 'supervisor'), { force: true });
   }
   const changes = new Set<(status: UpdateStatus) => void>();
   const validate = getValidator();
+  const config = instanceConfiguration(endpoint, instance);
+  const preview = portPreviewHost(instance, listenerReader());
+  const pairing = await startPairing(endpoint, config, {
+    ...pairingOptions, remote: combinePreviewOperations(pairingOptions?.remote, preview.remote),
+  }, preview);
   const listener = await listenLocal(endpoint, 'supervisor', async function* ({ kind, companyId, mailWriter, request }, source, signal) {
     if (kind === 'discover') {
+      if (config.mode === 'executor') throw localFailure('HOST_OFFLINE');
       // A fresh client first discovers the instance without a company. Its old
       // default endpoint can already be gone while a replacement is acquiring.
       if ((mailWriter && companyId) || (!companyId && !endpointFor())) await waitForTransfer?.(companyId);
@@ -90,6 +101,11 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
       yield registration;
       return;
     }
+    if (request && typeof request.method === 'string' && pairing.handles(request.method)) {
+      yield* pairing.local(kind, request, source, signal);
+      return;
+    }
+    if (config.mode === 'executor') throw localFailure('HOST_OFFLINE', request?.commandId);
     const operation = operations[request?.method as keyof typeof operations];
     if (!operation || kind !== operation.kind || !validate(request)) throw localFailure('INVALID_ARGUMENT', request?.commandId);
     if (request.target.deviceId !== instance.deviceId || request.target.instanceId !== instance.instanceId)
@@ -130,15 +146,16 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
         yield status;
       }
     } finally { changes.delete(deliver); }
-  });
+  }, pairing.preview).catch(async error => { await pairing.close(); throw error; });
 
   const env: NodeJS.ProcessEnv = { ...process.env, RAWDESK_EXECUTION_LINK: key };
   delete env.RAWDESK_SUPERVISOR_LOCK_FD;
   async function launch(directory: string, launchId: string, bootstrap: object,
     onMessage: (message: any, child: ChildProcess) => void) {
+    if (config.mode === 'executor') throw localFailure('HOST_OFFLINE');
     const started = performance.now();
     const child = fork(join(directory, 'bin/engine.js'), [`--instance=${instance.instanceId}`], {
-      execPath: join(directory, macOSLayout.versionFiles.node), cwd: directory, env, execArgv: [],
+      execPath: join(directory, platformLayout().versionFiles.node), cwd: directory, env, execArgv: [],
       stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
     });
     children.set(launchId, child);
@@ -181,6 +198,8 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
     if (stopping) return exited.promise;
     stopping = true;
     firstWriter.resolve();
+    process.off('SIGTERM', stop).off('SIGINT', stop);
+    await pairing.close();
     await Promise.all([listener.close(), ...Array.from(children.values(), child => {
       const done = once(child, 'close');
       child.kill();
@@ -191,7 +210,7 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   const stop = () => { void close(); };
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
-  return { instance, launch, register, registerCompany, endpointFor, children, get writer() { return published; }, close, exited: exited.promise,
+  return { instance, config, pairing, launch, register, registerCompany, endpointFor, children, get writer() { return published; }, close, exited: exited.promise,
     finishStartup: firstWriter.resolve,
     publish(status: UpdateStatus) { for (const deliver of changes) deliver(status); } };
 }

@@ -1,14 +1,18 @@
+import { execFileSync } from 'node:child_process';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { createConnection, createServer, type Socket } from 'node:net';
-import { basename, join } from 'node:path';
+import { basename, dirname, join, win32 } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
-  macOSLayout, type CommandEnvelope, type CommandError, type EngineEndpointRegistration,
+  platformLayout, type CommandEnvelope, type CommandError, type EngineEndpointRegistration,
   type ErrorCode, type InstanceAddress, type RequestEnvelope, type MethodOfKind, type OperationTypes, type Receipt, type WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 
 import type { UpdateLookup, UpdateStatus, WatchStatusParams } from '@rawdesk/contracts/update';
+import type { OpenPortPreviewParams } from '@rawdesk/contracts/devices';
+import type { PreviewChannel } from './port-preview.js';
+export type { PortPreviewSession } from './port-preview.js';
 
 export interface LocalEndpoint { instanceId: string; instanceRoot: string }
 export interface LocalIdentity { instance: InstanceAddress; key: string }
@@ -42,21 +46,80 @@ export function readLocalIdentity(endpoint: LocalEndpoint): LocalIdentity {
   return identity;
 }
 
+export function localInstanceRoot(home: string, instanceId: string) {
+  const dataHome = process.platform === 'win32' ? process.env.LOCALAPPDATA : process.env.XDG_DATA_HOME;
+  return platformLayout().instanceRoot(home, instanceId, dataHome);
+}
+
+let windowsSid: string | undefined;
+function currentSid() {
+  if (windowsSid) return windowsSid;
+  const output = execFileSync(join(process.env.SystemRoot!, 'System32', 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'],
+    { encoding: 'utf8', windowsHide: true });
+  const match = /,"(S-\d+(?:-\d+)+)"\s*$/i.exec(output);
+  if (!match) throw localFailure('ACCESS_DENIED');
+  return windowsSid = match[1]!;
+}
+
 export function socketDirectory(endpoint: LocalEndpoint): string {
-  const digest = createHash('sha256').update(realpathSync(endpoint.instanceRoot)).digest('hex').slice(0, 20);
+  const root = realpathSync.native(endpoint.instanceRoot);
+  const digest = createHash('sha256').update(root).digest('hex').slice(0, 20);
+  if (process.platform === 'win32') {
+    const directory = join(root, 'ipc', 'rd-' + currentSid() + '-' + digest);
+    mkdirSync(directory, { recursive: true });
+    return directory;
+  }
   const uid = process.getuid!();
-  const directory = `/tmp/rd-${uid}-${digest}`;
+  const directory = dirname(platformLayout().localEndpoint(String(uid), digest, 'supervisor'));
   mkdirSync(directory, { mode: 0o700, recursive: true });
   const stat = lstatSync(directory);
   if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o777) !== 0o700) throw localFailure('ACCESS_DENIED');
   return directory;
 }
 
-function socketPath(endpoint: LocalEndpoint, service: string): string {
+// The physical directory also holds readiness files. Windows pipes use a
+// flat namespace with the user SID, canonical root digest and launch ID.
+export function localIpcPath(directory: string, leaf: string, platform: NodeJS.Platform = process.platform) {
+  if (!/^[\w.-]+$/.test(leaf) || leaf === '.' || leaf === '..') throw localFailure('INVALID_ARGUMENT');
+  if (platform !== 'win32') return join(directory, leaf);
+  const parts = directory.split(/[\\/]/);
+  const index = parts.findLastIndex(part => /^rd-S-\d+(?:-\d+)+-[a-f0-9]{20}$/.test(part));
+  if (index < 0) throw localFailure('INSTANCE_MISMATCH');
+  const scope = parts[index]!.slice(3);
+  const suffix = parts.slice(index + 1);
+  if (suffix.some(part => !/^[\w-]+$/.test(part))) throw localFailure('INVALID_ARGUMENT');
+  const service = suffix.length ? [...suffix, leaf].join('!') : leaf.replace(/\.sock$/, '');
+  return '\\\\.\\pipe\\rawdesk-' + scope + '-' + service;
+}
+
+export function localSocket(path: string, platform: NodeJS.Platform = process.platform) {
+  return platform !== 'win32' || path.startsWith('\\\\.\\pipe\\rawdesk-') ? path :
+    localIpcPath(win32.dirname(path), win32.basename(path), platform);
+}
+
+export function siblingEndpoint(path: string, leaf: string, platform: NodeJS.Platform = process.platform) {
+  if (platform === 'win32' && path.startsWith('\\\\.\\pipe\\rawdesk-')) {
+    if (!/^[\w.-]+$/.test(leaf) || !path.includes('!')) throw localFailure('INVALID_ARGUMENT');
+    return path.slice(0, path.lastIndexOf('!') + 1) + leaf;
+  }
+  return localIpcPath((platform === 'win32' ? win32.dirname : dirname)(path), leaf, platform);
+}
+
+export function managedIoEndpoint(bridge: string, io: string, platform: NodeJS.Platform = process.platform) {
+  if (platform === 'win32' && bridge.startsWith('\\\\.\\pipe\\rawdesk-')) {
+    const prefix = /^(\\\\\.\\pipe\\rawdesk-S-\d+(?:-\d+)+-[a-f0-9]{20}-)/.exec(bridge);
+    if (!prefix || !/^[\w-]+$/.test(io)) throw localFailure('INVALID_ARGUMENT');
+    return prefix[1] + io + '.io';
+  }
+  const parent = platform === 'win32' ? win32.dirname : dirname;
+  return localIpcPath(parent(parent(bridge)), io + '.io', platform);
+}
+
+export function socketPath(endpoint: LocalEndpoint, service: string): string {
   if (!/^[A-Za-z0-9-]+$/.test(service)) throw localFailure('INVALID_ARGUMENT');
-  const name = service === 'supervisor' ? macOSLayout.supervisorSocket : macOSLayout.engineSocket(service);
-  const path = join(socketDirectory(endpoint), name);
-  if (Buffer.byteLength(path) > 96) throw localFailure('INVALID_ARGUMENT');
+  const directory = socketDirectory(endpoint);
+  const path = localIpcPath(directory, service === 'supervisor' ? 's.sock' : 'e-' + service + '.sock');
+  if (process.platform !== 'win32' && Buffer.byteLength(path) > 96) throw localFailure('INVALID_ARGUMENT');
   return path;
 }
 
@@ -93,8 +156,9 @@ function verify(actual: unknown, expected: string) {
 
 type Handle = (frame: { kind: string; companyId?: string; mailWriter?: boolean; request: WireCommandEnvelope }, source: InstanceAddress,
   signal: AbortSignal) => AsyncIterable<unknown>;
+type HandlePreview = (request: WireCommandEnvelope, wire: PreviewChannel, signal: AbortSignal) => Promise<void>;
 
-export async function listenLocal(endpoint: LocalEndpoint, service: string, handle: Handle) {
+export async function listenLocal(endpoint: LocalEndpoint, service: string, handle: Handle, preview?: HandlePreview) {
   const identity = readLocalIdentity(endpoint);
   const sockets = new Set<Socket>();
   const server = createServer(socket => {
@@ -114,6 +178,10 @@ export async function listenLocal(endpoint: LocalEndpoint, service: string, hand
       verify((await wire.read()).proof, proof(identity, service, hello.nonce, nonce, 'client'));
       await wire.send({ ready: true });
       const frame = await wire.read();
+      if (service === 'supervisor' && frame.kind === 'portPreview' && preview) {
+        await preview(frame.request, wire, stop.signal);
+        return;
+      }
       if (service !== 'supervisor') {
         const request = frame.request as WireCommandEnvelope | undefined;
         if (request?.target?.instanceId !== instanceId || request.target.deviceId !== deviceId) {
@@ -272,3 +340,38 @@ export async function connectSupervisor(endpoint: LocalEndpoint): Promise<Superv
     return clientFor(endpoint, identity, 'supervisor');
   } catch (reason) { throw failure(reason, 'HOST_OFFLINE'); }
 }
+
+export async function connectPortPreview(endpoint: LocalEndpoint) {
+  let identity: LocalIdentity;
+  try { identity = readLocalIdentity(endpoint); }
+  catch (reason) { throw failure(reason, 'HOST_OFFLINE'); }
+  const { listPortsMethod, openPreviewMethod, openPreviewSession, readListenerSnapshot } = await import('./port-preview.js');
+  async function supervisor(signal?: AbortSignal) {
+    try { return await open(endpoint, identity, 'supervisor', signal); }
+    catch (reason) { throw failure(reason, 'HOST_OFFLINE'); }
+  }
+  return {
+    instance: identity.instance,
+    async listPorts(target: InstanceAddress, signal?: AbortSignal) {
+      const request = { method: listPortsMethod, protocolMajor: 1, commandId: randomUUID(), target, params: {} };
+      const { socket, wire } = await supervisor(signal);
+      try {
+        await wire.send({ kind: 'query', request });
+        return readListenerSnapshot(target, (await wire.read()).value);
+      } catch (reason) { throw failure(reason, 'HOST_OFFLINE', request.commandId); }
+      finally { socket.destroy(); }
+    },
+    async openPortPreview(target: InstanceAddress, params: OpenPortPreviewParams, signal?: AbortSignal) {
+      const request = { method: openPreviewMethod, protocolMajor: 1, commandId: randomUUID(), target, params };
+      const { socket, wire } = await supervisor(signal);
+      try {
+        await wire.send({ kind: 'portPreview', request });
+        return await openPreviewSession(request, wire, () => socket.destroy());
+      } catch (reason) {
+        socket.destroy();
+        throw failure(reason, 'HOST_OFFLINE', request.commandId);
+      }
+    },
+  };
+}
+export type PortPreviewClient = Awaited<ReturnType<typeof connectPortPreview>>;

@@ -422,6 +422,22 @@
         "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
       "required": ["role", "paused", "commitSequence"]
+    },
+    "RemoteRoundRef": {
+      "description": "Stable across reconnects. The role identifies the owning company, execution identifies the running instance, and tree and round identify this occurrence.",
+      "type": "object", "additionalProperties": false,
+      "properties": {"execution": {"$ref": "base.json#/definitions/InstanceAddress"}, "tree": {"$ref": "#/definitions/TreeRef"}, "round": {"$ref": "#/definitions/RoundRef"}},
+      "required": ["execution", "tree", "round"]
+    },
+    "RemoteLaunchPermit": {
+      "description": "Issued with the original budget reservation for one open. The stored header pins the host launch, directed endpoints, connection generation and original request ID. parameterDigest is the existing openRoundDigest of permit, tree, workspace and inputs.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "header": {"$ref": "#/definitions/FrameHeader"}, "permit": {"$ref": "#/definitions/RoundPermit"},
+        "tree": {"$ref": "#/definitions/TreeRef"}, "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "parameterDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      },
+      "required": ["header", "permit", "tree", "workspace", "parameterDigest"]
     }
   }
 }

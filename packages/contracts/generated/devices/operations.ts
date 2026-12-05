@@ -237,6 +237,210 @@ export const operations = {
       "read"
     ],
     "mcp": "artifacts_read"
+  },
+  "organization.spawnWorker": {
+    "description": "Spawn a worker with a local or instance-qualified placement.",
+    "kind": "command",
+    "owner": "organization",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/RoleAddress",
+    "params": "#/definitions/SpawnPlacementParams",
+    "result": "work.json#/definitions/Worker",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "organization",
+      "spawn-worker"
+    ],
+    "mcp": "organization_spawn_worker"
+  },
+  "occupancy.start": {
+    "description": "Start the addressed role on the selected execution instance.",
+    "kind": "command",
+    "owner": "occupancy",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/RoleAddress",
+    "params": "#/definitions/StartPlacementParams",
+    "result": "harness.json#/definitions/PlacementReceipt",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "occupancy",
+      "start"
+    ],
+    "mcp": "occupancy_start"
+  },
+  "occupancy.replace": {
+    "description": "Replace the occupant using the selected account, instance and workspace.",
+    "kind": "command",
+    "owner": "occupancy",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/RoleAddress",
+    "params": "#/definitions/ReplacePlacementParams",
+    "result": "harness.json#/definitions/PlacementReceipt",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "occupancy",
+      "replace"
+    ],
+    "mcp": "occupancy_replace"
+  },
+  "workspaces.list": {
+    "description": "List visible entries under a root on its holder.",
+    "kind": "query",
+    "owner": "workspaces",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "work.json#/definitions/ListWorkspaceParams",
+    "result": "work.json#/definitions/WorkspaceListing",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "workspaces",
+      "list"
+    ],
+    "mcp": "workspaces_list"
+  },
+  "workspaces.find": {
+    "description": "Find by name or content under the selected directory on its holder.",
+    "kind": "query",
+    "owner": "workspaces",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "work.json#/definitions/FindWorkspaceParams",
+    "result": "work.json#/definitions/WorkspaceListing",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "workspaces",
+      "find"
+    ],
+    "mcp": "workspaces_find"
+  },
+  "workspaces.read": {
+    "description": "Read the current file or an exact readable version from its holder.",
+    "kind": "query",
+    "owner": "workspaces",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "work.json#/definitions/ReadWorkspaceParams",
+    "result": "work.json#/definitions/WorkspaceFileContents",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "workspaces",
+      "read"
+    ],
+    "mcp": "workspaces_read"
+  },
+  "workspaces.write": {
+    "description": "Conditionally create or replace a file on its holder.",
+    "kind": "command",
+    "owner": "workspaces",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "work.json#/definitions/WriteWorkspaceParams",
+    "result": "work.json#/definitions/WorkspaceWriteReceipt",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "workspaces",
+      "write"
+    ],
+    "mcp": "workspaces_write"
+  },
+  "workspaces.diff": {
+    "description": "Compare two file revisions or two commits on the holder.",
+    "kind": "query",
+    "owner": "workspaces",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "#/definitions/CompareWorkspaceParams",
+    "result": "work.json#/definitions/WorkspaceDiff",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "workspaces",
+      "diff"
+    ],
+    "mcp": "workspaces_diff"
+  },
+  "workspaces.transfer": {
+    "description": "Copy a pinned source and selected changes to a named destination.",
+    "kind": "command",
+    "owner": "workspaces",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "work.json#/definitions/TransferWorkspaceParams",
+    "result": "#/definitions/WorkspaceTransferReceipt",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "workspaces",
+      "transfer"
+    ],
+    "mcp": "workspaces_transfer"
+  },
+  "workspaces.gitGraph": {
+    "description": "Read observed commits, parents and refs on the repository holder.",
+    "kind": "query",
+    "owner": "workspaces",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "work.json#/definitions/ListWorkspaceParams",
+    "result": "work.json#/definitions/WorkspaceCommitGraph",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
+  "devices.listPorts": {
+    "description": "Observe listeners on the specified online instance.",
+    "kind": "query",
+    "owner": "devices",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "#/definitions/ListPortsParams",
+    "result": "#/definitions/ListenerSnapshot",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
+  "devices.openPortPreview": {
+    "description": "Bind one client preview session to an observed listener and live route.",
+    "kind": "command",
+    "owner": "devices",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/InstanceAddress",
+    "params": "#/definitions/OpenPortPreviewParams",
+    "result": "#/definitions/PortPreviewReceipt",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
   }
 } as const;
 
@@ -310,5 +514,65 @@ export interface OperationTypes {
     target: import("../base/types.js").CompanyAddress;
     params: import("./types.js").ReadAssetParams;
     result: import("./types.js").ReadAssetResult;
+  };
+  "organization.spawnWorker": {
+    target: import("../base/types.js").RoleAddress;
+    params: import("./types.js").SpawnPlacementParams;
+    result: import("../work/types.js").Worker;
+  };
+  "occupancy.start": {
+    target: import("../base/types.js").RoleAddress;
+    params: import("./types.js").StartPlacementParams;
+    result: import("../harness/types.js").PlacementReceipt;
+  };
+  "occupancy.replace": {
+    target: import("../base/types.js").RoleAddress;
+    params: import("./types.js").ReplacePlacementParams;
+    result: import("../harness/types.js").PlacementReceipt;
+  };
+  "workspaces.list": {
+    target: import("../base/types.js").InstanceAddress;
+    params: import("../work/types.js").ListWorkspaceParams;
+    result: import("../work/types.js").WorkspaceListing;
+  };
+  "workspaces.find": {
+    target: import("../base/types.js").InstanceAddress;
+    params: import("../work/types.js").FindWorkspaceParams;
+    result: import("../work/types.js").WorkspaceListing;
+  };
+  "workspaces.read": {
+    target: import("../base/types.js").InstanceAddress;
+    params: import("../work/types.js").ReadWorkspaceParams;
+    result: import("../work/types.js").WorkspaceFileContents;
+  };
+  "workspaces.write": {
+    target: import("../base/types.js").InstanceAddress;
+    params: import("../work/types.js").WriteWorkspaceParams;
+    result: import("../work/types.js").WorkspaceWriteReceipt;
+  };
+  "workspaces.diff": {
+    target: import("../base/types.js").InstanceAddress;
+    params: import("./types.js").CompareWorkspaceParams;
+    result: import("../work/types.js").WorkspaceDiff;
+  };
+  "workspaces.transfer": {
+    target: import("../base/types.js").InstanceAddress;
+    params: import("../work/types.js").TransferWorkspaceParams;
+    result: import("./types.js").WorkspaceTransferReceipt;
+  };
+  "workspaces.gitGraph": {
+    target: import("../base/types.js").InstanceAddress;
+    params: import("../work/types.js").ListWorkspaceParams;
+    result: import("../work/types.js").WorkspaceCommitGraph;
+  };
+  "devices.listPorts": {
+    target: import("../base/types.js").InstanceAddress;
+    params: Record<string, never>;
+    result: import("./types.js").ListenerSnapshot;
+  };
+  "devices.openPortPreview": {
+    target: import("../base/types.js").InstanceAddress;
+    params: import("./types.js").OpenPortPreviewParams;
+    result: import("./types.js").PortPreviewReceipt;
   };
 }
