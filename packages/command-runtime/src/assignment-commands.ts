@@ -2,10 +2,13 @@ import type { HarnessSelection } from '@rawdesk/contracts/harness';
 import { accountBindingChange } from '@rawdesk/occupancy/accounts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { readExecutionScope, type ExecutionScope, type CommandError, type FailedReceipt, type Message, type MessageAuthor,
+import { readExecutionScope, type CompanyAddress, type ExecutionScope, type CommandError, type FailedReceipt, type Message, type MessageAuthor, type RequestEnvelope,
   type RoleAddress, type WireCommandEnvelope, type WorkspaceRef } from '@rawdesk/contracts/base';
 import type { ArtifactVersion, ArtifactVersionRef, Assignment, AssignmentAction, AssignmentParticipant, AssignmentView, Delivery,
-  SessionToken, Todo, TodoGraph, Worker, WorkerList, WorkerView, Worktree } from '@rawdesk/contracts/work';
+  PeerDeliverParams, PeerDispatchParams, RemoteAssignmentRef, SessionToken, Todo, TodoGraph, Worker, WorkerList, WorkerView, Worktree } from '@rawdesk/contracts/work';
+import type { PeerSendParams } from '@rawdesk/contracts/collaboration';
+import type { PeerMailRecord } from '@rawdesk/contracts/devices';
+import { sameCompany } from '@rawdesk/conversations/members';
 import * as work from '@rawdesk/assignments/work';
 import { followUpDispatches, graphOriginRef, graphRef, todoDispatchRef, todoRef, updateTodo } from '@rawdesk/assignments/todos';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
@@ -21,17 +24,20 @@ import { recordedAssignmentAction, type CollaborationRequest } from './collabora
 import type { CommandHandler } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, RowRef, TransactionReader, VersionedRow } from './ports.js';
 import type { ArtifactPort, SessionCallPort, WorkerPort, WorkRequest } from './work-ports.js';
+import { enqueuePeerMail, joinMailChanges as combine, pairedRoute, peerChange, peerFailure, peerLetter, peerManifests,
+  type PeerMailServices, type PeerRoute } from './peer-outbox.js';
+import { readPeerAssignment, rememberPeerAssignment, remoteAssignmentKey } from './peer-inbox.js';
+
+export { acknowledgePeerMail, cancelPeerSend, preparePeerSend, type PeerIntent, type PeerMailIndex, type PeerMailServices,
+  type PeerRoute } from './peer-outbox.js';
+export { receivePeerMail, lookupPeerAcknowledgement, readPeerAssignment } from './peer-inbox.js';
 
 interface AssignmentServices {
   // Resolve the installed settings for the selected preset and execution device inside the writer.
   settingsFor(tx: TransactionReader, worker: Worker, deviceId: string): Omit<OccupantSettings, 'sessionId' | 'businessId'> & { selection?: HarnessSelection };
   sessions: Pick<SessionCallPort, 'revoke'>;
   artifacts: Pick<ArtifactPort, 'registered'>;
-}
-
-function combine(...changes: DomainChanges[]): DomainChanges {
-  return { rows: changes.flatMap(c => c.rows ?? []), events: changes.flatMap(c => c.events ?? []),
-    outbox: changes.flatMap(c => c.outbox ?? []) };
+  peerMail?: PeerMailServices;
 }
 
 function invalid(location: string, message = location) {
@@ -181,18 +187,44 @@ function dispatchOwnership(tx: TransactionReader, target: RoleAddress, fields: O
   return { owner, ownership };
 }
 
+// An author already has the sent copy. Only the other addressed roles need a mailbox delivery.
+function addressedParticipants(roles: RoleAddress[], sender: MessageAuthor) {
+  return roles.filter(role => sender.kind !== 'role' || !sameCompany(role, sender) || role.roleId !== sender.subjectId);
+}
+
 function dispatchAssignment(tx: TransactionReader, request: Omit<WorkRequest<'assignments.dispatch', 'wire'>, 'target'>,
-  source: DispatchOrigin) {
+  source: DispatchOrigin, peer?: { route: PeerRoute; services: PeerMailServices; attachments: ReturnType<typeof peerManifests> }) {
   if (!hasRole(tx, source.target)) throw invalid('target.roleId');
   const { offeredTo, body } = request.params;
-  if (offeredTo && !canReceiveOffer(tx, offeredTo)) throw invalid('params.offeredTo');
+  if (offeredTo && !peer && !canReceiveOffer(tx, offeredTo)) throw invalid('params.offeredTo');
   const fields = hasOwnership(request.params) ? request.params : source.ownerFields;
   const { owner, ownership } = dispatchOwnership(tx, source.target, fields);
-  workDirectory(tx, owner, source.target, request.params.workspace);
-  const selected = offeredTo && roleAssignmentRelations(tx, offeredTo, owner, request.params);
-  if (!offeredTo) validateGroupSelection(tx, owner, request.params, []);
+  const directory = workDirectory(tx, owner, source.target, request.params.workspace);
+  const selected = offeredTo && !peer && roleAssignmentRelations(tx, offeredTo, owner, request.params);
+  if (!offeredTo || peer) validateGroupSelection(tx, owner, request.params, []);
   const dispatch = work.dispatchOwned(source.target, ownership, request.commandId, { ...request.params, ...(selected && groupFields(selected)) });
   const { origin } = dispatch.result;
+  if (peer && offeredTo) {
+    const participants: RemoteAssignmentRef['participants'] = [origin.role, offeredTo];
+    const members = tx.readRow(membershipRef(origin.conversationId))?.value as ConversationMembership | undefined;
+    for (const member of members?.members ?? []) {
+      if (member.kind !== 'role' || (!sameCompany(member, tx.company) && !sameCompany(member, peer.route.target))) continue;
+      const { deviceId, instanceId, companyId, subjectId: roleId } = member;
+      const role = { deviceId, instanceId, companyId, roleId };
+      if (!participants.some(p => isDeepStrictEqual(p, role))) participants.push(role);
+    }
+    const original: RemoteAssignmentRef = { assignmentId: dispatch.result.assignmentId, origin, assignee: offeredTo,
+      ownershipVersion: 1, participants };
+    const letter = peerLetter(tx, request.commandId, source.sender, { ...owner, ...groupFields(dispatch.result), body,
+      conversationId: origin.conversationId, messageId: origin.messageId, workspace: directory.workspace,
+      recipients: addressedParticipants(participants, source.sender), mentions: [offeredTo], causeKind: 'assignment', causeId: original.assignmentId },
+    directory, { address: peer.route.target });
+    const out = enqueuePeerMail(tx, peer.services.index, peer.route,
+      { kind: 'dispatch', original, message: letter.message, attachments: peer.attachments });
+    const reference = rememberPeerAssignment({ original, assignment: dispatch.result, conversationId: origin.conversationId,
+      memberVersion: letter.message.memberVersion });
+    return { result: dispatch.result, remoteOriginal: original, changes: combine(dispatch.changes, letter.changes, { rows: [reference] }, out.changes) };
+  }
   const recipients = offeredTo ? [offeredTo] : [origin.role];
   if (source.sender.kind === 'owner' && offeredTo && !isDeepStrictEqual(origin.role, offeredTo)) recipients.push(origin.role);
   const letter = mail(tx, { ...request, target: source.target }, source.sender, dispatch.result, { conversationId: origin.conversationId,
@@ -227,6 +259,35 @@ function registeredArtifacts(tx: TransactionReader, services: AssignmentServices
       throw invalid('params.artifacts');
     return item;
   });
+}
+
+function returnPeerDelivery(tx: TransactionReader, services: AssignmentServices, commandId: string, params: PeerDeliverParams,
+  sender: AssignmentParticipant, caller: AuthenticatedCaller) {
+  ownRole(caller, sender.role);
+  const { original, delivery } = params;
+  const saved = readPeerAssignment(tx, original);
+  if (delivery.assignmentId !== original.assignmentId || !isDeepStrictEqual(sender.role, original.assignee))
+    throw peerFailure('ACCESS_DENIED', 'params.original.assignee');
+  const { route, services: peer } = pairedRoute(tx, services.peerMail, original.origin.role);
+  const initiator = author(tx, caller);
+  const artifacts = registeredArtifacts(tx, services, original.assignmentId, delivery.artifacts);
+  const filed = work.deliver(saved.assignment, undefined, sender, initiator, commandId, original.ownershipVersion, delivery, artifacts).result;
+  const owner = workScope(tx, sessionOwnerFields(caller), sender.role);
+  const assets = [...params.attachments ?? []];
+  for (const { ref } of artifacts) {
+    if (!assets.some(asset => isDeepStrictEqual(asset.version, ref))) assets.push({ version: ref, scope: owner });
+  }
+  const attachments = peerManifests(tx, caller, peer, assets);
+  const recipients = [...original.participants];
+  if (!recipients.some(r => isDeepStrictEqual(r, original.origin.role))) recipients.push(original.origin.role);
+  const letter = peerLetter(tx, commandId, initiator, { ...owner, conversationId: saved.conversationId,
+    messageId: delivery.messageId, body: delivery.body, recipients: addressedParticipants(recipients, initiator), mentions: [original.origin.role],
+    causeKind: 'assignment', causeId: remoteAssignmentKey(original) }, workDirectory(tx, owner, sender.role), { address: route.target }, saved.memberVersion);
+  const out = enqueuePeerMail(tx, peer.index, route, { kind: 'delivery', original, delivery: filed, attachments,
+    message: { ...letter.message, causeId: original.assignmentId, conversationId: original.origin.conversationId } });
+  return { status: 'received' as const, result: out.result, changes: combine(letter.changes, out.changes, {
+    rows: [peerChange('assignments.peerDelivery', filed.deliveryId, { original, delivery: filed, messageId: delivery.messageId })],
+  }) };
 }
 
 function putTodo(tx: TransactionReader, request: CollaborationRequest<'assignments.putTodo'>, caller: AuthenticatedCaller,
@@ -295,32 +356,55 @@ type CollaborationMutation = 'assignments.transfer' | 'assignments.withdraw' | '
 type LegacyMutation = 'organization.spawnWorker' | 'occupancy.close' | 'occupancy.pause' | 'occupancy.resume' |
   'assignments.dispatch' | 'assignments.claim' | 'assignments.returnForRework';
 type Mutation = LegacyMutation | CollaborationMutation;
-type MutationRequest<M extends Mutation> = ({
+type LocalMutationRequest<M extends Mutation> = ({
   [K in CollaborationMutation]: CollaborationRequest<K>;
 } & {
   [K in LegacyMutation]: WorkRequest<K, 'wire'>;
 })[M];
+type PeerDispatch = RequestEnvelope<'assignments.dispatch', RoleAddress, PeerDispatchParams<'wire'>>;
+type PeerDeliver = RequestEnvelope<'assignments.deliver', RoleAddress, PeerDeliverParams>;
+type PeerSend = RequestEnvelope<'conversation.send', CompanyAddress, PeerSendParams<'wire'>>;
+type MutationRequest<M extends Mutation | 'conversation.send'> = M extends Mutation ? LocalMutationRequest<M> |
+  (M extends 'assignments.dispatch' ? PeerDispatch : M extends 'assignments.deliver' ? PeerDeliver : never) : PeerSend;
 
-function handler<M extends Mutation, Result extends Record<string, unknown>>(
+function handler<M extends Mutation | 'conversation.send', Result extends Record<string, unknown>>(
   method: M, decide: (tx: TransactionReader, request: MutationRequest<M>, caller: AuthenticatedCaller) =>
-    { result: Result; changes: DomainChanges } | FailedReceipt, versionedRow?: (request: MutationRequest<M>) => RowRef,
+    { result: Result; changes: DomainChanges; status?: 'received' | 'applied' } | FailedReceipt, versionedRow?: (request: MutationRequest<M>) => RowRef,
 ): CommandHandler {
   return {
     ...(versionedRow && { versionedRow: wire => versionedRow(wire as MutationRequest<M>) }),
     decide(tx, wire, caller) {
-      if (wire.method !== method) throw new Error('Wrong assignment handler');
+      if (wire.method !== method) throw new Error('Wrong command handler');
       try {
         const decision = decide(tx, wire as MutationRequest<M>, caller);
         return 'error' in decision ? decision : { status: 'applied', ...decision };
       } catch (reason) {
         const err = reason as Partial<CommandError> | null;
         if (!err?.location || !err.retry ||
-            (err.code !== 'WRITE_CONFLICT' && err.code !== 'INVALID_ARGUMENT' && err.code !== 'ACCESS_DENIED')) throw reason;
+            (err.code !== 'WRITE_CONFLICT' && err.code !== 'INVALID_ARGUMENT' && err.code !== 'ACCESS_DENIED' &&
+             err.code !== 'PEER_IDENTITY_MISMATCH')) throw reason;
         return { status: 'failed', commandId: wire.commandId, error: { code: err.code, location: err.location, retry: err.retry,
           correlationId: wire.commandId } } satisfies FailedReceipt;
       }
     },
   };
+}
+
+// Register for the paired variant of conversation.send on the company writer.
+export function peerSendHandler(services: PeerMailServices): CommandHandler {
+  return handler('conversation.send', (tx, wire, caller) => {
+    const { message, destination, attachments } = wire.params;
+    const { route } = pairedRoute(tx, services, destination);
+    const role = caller.principal === 'role' ? { ...tx.company, roleId: caller.subjectId } : undefined;
+    if (role) requireRole(tx, caller, role);
+    const owner = workScope(tx, hasOwnership(message) ? message : sessionOwnerFields(caller), role);
+    const directory = workDirectory(tx, owner, role, message.workspace);
+    validateGroupSelection(tx, owner, message, (message.mentions ?? []).filter(r => sameCompany(tx.company, r)));
+    const letter = peerLetter(tx, wire.commandId, author(tx, caller), { ...message, ...owner }, directory, { address: route.target });
+    const out = enqueuePeerMail(tx, services.index, route, { kind: 'message', message: letter.message,
+      attachments: peerManifests(tx, caller, services, attachments) });
+    return { status: 'received', result: out.result, changes: combine(letter.changes, out.changes) };
+  }, wire => membershipRef(wire.params.message.conversationId));
 }
 
 // Install with execute() on the company writer. The shared command runtime owns CAS,
@@ -333,10 +417,19 @@ export function assignmentHandlers(services: AssignmentServices) {
     'occupancy.close': handler('occupancy.close', workers.close, r => ({ domain: 'organization.worker', id: r.target.roleId })),
     'occupancy.pause': handler('occupancy.pause', workers.setDispatch, r => dispatchRef(r.target)),
     'occupancy.resume': handler('occupancy.resume', workers.setDispatch, r => dispatchRef(r.target)),
-    'assignments.dispatch': handler('assignments.dispatch', (tx, request, caller) => {
+    'assignments.dispatch': handler<'assignments.dispatch', AssignmentView<'wire'>>('assignments.dispatch', (tx, request, caller) => {
       ownRole(caller, request.target);
-      const { result, changes } = dispatchAssignment(tx, request,
-        { target: request.target, sender: author(tx, caller), ownerFields: sessionOwnerFields(caller) });
+      const source = { target: request.target, sender: author(tx, caller), ownerFields: sessionOwnerFields(caller) };
+      if ('dispatch' in request.params) {
+        const { dispatch, attachments } = request.params;
+        const peer = pairedRoute(tx, services.peerMail, dispatch.offeredTo);
+        const sent = dispatchAssignment(tx, { ...request, params: dispatch }, source,
+          { ...peer, attachments: peerManifests(tx, caller, peer.services, attachments) });
+        return { status: 'received', changes: sent.changes,
+          result: { assignment: sent.result, remoteOriginal: sent.remoteOriginal!, version: 1, deliveries: [], worktrees: [],
+            ...(attachments?.length && { attachments }) } };
+      }
+      const { result, changes } = dispatchAssignment(tx, { ...request, params: request.params }, source);
       return { changes, result: { assignment: result, version: 1, deliveries: [], worktrees: [] } };
     }),
     'assignments.claim': handler('assignments.claim', (tx, request, caller) => {
@@ -347,8 +440,9 @@ export function assignmentHandlers(services: AssignmentServices) {
     }, key),
     'assignments.transfer': handler('assignments.transfer', assignmentAction),
     'assignments.withdraw': handler('assignments.withdraw', assignmentAction),
-    'assignments.deliver': handler('assignments.deliver', (tx, request, caller) => {
+    'assignments.deliver': handler<'assignments.deliver', Delivery | PeerMailRecord>('assignments.deliver', (tx, request, caller) => {
       const sender = participant(tx, request.target, caller);
+      if ('original' in request.params) return returnPeerDelivery(tx, services, request.commandId, request.params, sender, caller);
       const { assignmentId } = request.params;
       const { assignment, version } = work.readAssignment(tx, assignmentId);
       const claim = work.readClaim(tx, assignmentId);
@@ -360,7 +454,8 @@ export function assignmentHandlers(services: AssignmentServices) {
       const { messageId, conversationId, role } = delivery.result.mail;
       const letter = mail(tx, request, initiator, assignment, { messageId, conversationId, body: request.params.body }, [role], [role]);
       return { result: delivery.result, changes: combine(delivery.changes, letter) };
-    }, key),
+    }, request => 'original' in request.params
+      ? { domain: 'assignments.peerOriginal', id: remoteAssignmentKey(request.params.original) } : key({ params: request.params })),
     'assignments.returnForRework': handler('assignments.returnForRework', (tx, request, caller) => {
       requireRole(tx, caller, request.target);
       const { assignmentId, body } = request.params;
