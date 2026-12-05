@@ -1038,6 +1038,16 @@
       "required": ["itemId", "itemVersion", "target", "conversationId", "sourceRole"]
     },
     "InboxItem": {"$ref": "owner.json#/definitions/InboxItem"},
-    "TodoGraph": {"$ref": "work.json#/definitions/TodoGraph"}
+    "TodoGraph": {"$ref": "work.json#/definitions/TodoGraph"},
+    "RemoteDeliveryLink": {
+      "description": "Committed with the verified delivery on the owning company. The original delivery carries the mailbox and readable host artifacts.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "remoteSource": {"$ref": "work.json#/definitions/RemoteDeliverySource"},
+        "assignmentId": {"$ref": "work.json#/definitions/AssignmentKey/properties/assignmentId"},
+        "deliveryId": {"$ref": "work.json#/definitions/Delivery/properties/deliveryId"}
+      },
+      "required": ["remoteSource", "assignmentId", "deliveryId"]
+    }
   }
 }

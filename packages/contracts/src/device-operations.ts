@@ -3,10 +3,11 @@
 import type { OperationTypes as Generated } from '../generated/devices/operations.js';
 import type { SendMessageParams } from '../generated/base/types.js';
 import type { PeerSendParams } from '../generated/collaboration/types.js';
-import type { AssignmentView, DispatchParams, PeerDispatchParams } from '../generated/work/types.js';
+import type { DeliveryStatus } from '../generated/intervention/types.js';
+import type { AssignmentView, DispatchParams, PeerDispatchParams, Worker } from '../generated/work/types.js';
 
 export { operations, schemaFile } from '../generated/devices/operations.js';
-export interface OperationTypes extends Omit<Generated, 'conversation.send' | 'assignments.dispatch' | 'assignments.read'> {
+export interface OperationTypes extends Omit<Generated, 'conversation.send' | 'conversation.deliveryStatus' | 'assignments.dispatch' | 'assignments.read' | 'organization.spawnWorker'> {
   'conversation.send': Omit<Generated['conversation.send'], 'params'> & {
     params: Generated['conversation.send']['params'] | SendMessageParams<'wire'> | PeerSendParams<'wire'>;
   };
@@ -14,4 +15,6 @@ export interface OperationTypes extends Omit<Generated, 'conversation.send' | 'a
     params: DispatchParams<'wire'> | PeerDispatchParams<'wire'>; result: AssignmentView<'wire'>;
   };
   'assignments.read': Omit<Generated['assignments.read'], 'result'> & { result: AssignmentView<'wire'> };
+  'conversation.deliveryStatus': Omit<Generated['conversation.deliveryStatus'], 'result'> & { result: DeliveryStatus<'wire'> };
+  'organization.spawnWorker': Omit<Generated['organization.spawnWorker'], 'result'> & { result: Worker<'wire'> };
 }

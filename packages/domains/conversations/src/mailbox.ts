@@ -1,7 +1,7 @@
 import { posix } from 'node:path';
 import { readExecutionScope } from '@rawdesk/contracts/base';
 import type {
-  CommandEnvelope, CommandError, Message, MessageAuthor, RecipientReceipt, RoleAddress, SentMessage, WorkspaceRef,
+  CommandEnvelope, CommandError, CompanyAddress, Message, MessageAuthor, RecipientReceipt, RoleAddress, SentMessage, WorkspaceRef,
 } from '@rawdesk/contracts/base';
 
 import { asMember, memberKey, membershipRef, requestsWake, sameCompany, type ConversationMembership } from './members.js';
@@ -14,6 +14,8 @@ type MailContext = {
   hasRole: (address: RoleAddress) => boolean;
   commitSequence: number;
   membership?: { version: number; value: ConversationMembership };
+  // Supplied by the writer from the pairing (and, on receive, the authenticated letter).
+  peer?: { address: CompanyAddress; workspace?: WorkspaceRef; frozenMembership?: boolean };
 };
 
 // A root can itself be a subdirectory of the registered device root.
@@ -36,20 +38,27 @@ export function sendMessage(command: CommandEnvelope<'conversation.send', 'wire'
     try { readExecutionScope(command.target.companyId, params); }
     catch { throw invalidArgument('params.scope', 'Message ownership differs from the addressed company'); }
   }
-  const selected = params.workspace ?? workspace;
-  if (!(context.roots ?? [workspace]).some(root => withinWorkspace(root, selected))) {
+  const { workspace: requestedWorkspace, ...fields } = params;
+  const selected = requestedWorkspace ?? workspace;
+  const peer = context.peer;
+  const peerWorkspace = peer?.workspace && withinWorkspace(peer.workspace, selected);
+  if (!peerWorkspace && !(context.roots ?? [workspace]).some(root => withinWorkspace(root, selected))) {
     throw invalidArgument('params.workspace', 'Message workspace is outside the registered roots');
   }
-  if (params.recipients.some(role => !sameCompany(command.target, role))) {
+  if (params.recipients.some(role => !sameCompany(command.target, role) && !(peer && sameCompany(peer.address, role)))) {
     throw invalidArgument('params.recipients', 'Recipient address is outside the target company');
   }
-  if (params.recipients.some(role => !context.hasRole(role))) {
+  const localRecipients = params.recipients.filter(role => sameCompany(command.target, role));
+  if (localRecipients.some(role => !context.hasRole(role))) {
     throw invalidArgument('params.recipients', 'Unknown recipient role');
   }
 
   const members = new Map(membership?.value.members.map(author => [memberKey(author), author]));
   const previousSize = members.size;
-  if (membership?.value.kind) {
+  if (membership?.value.kind || peer?.frozenMembership) {
+    if (peer && !peer.frozenMembership && !members.has(memberKey(sender))) {
+      throw invalidArgument('params.conversationId', 'Sender is outside the selected membership');
+    }
     if (params.recipients.some(role => !members.has(memberKey(asMember(role))))) {
       throw invalidArgument('params.recipients', 'Recipient is outside the selected membership');
     }
@@ -61,10 +70,14 @@ export function sendMessage(command: CommandEnvelope<'conversation.send', 'wire'
   const previousVersion = membership?.version ?? 0;
   const expanded = members.size > previousSize;
   const memberVersion = expanded ? previousVersion + 1 : previousVersion;
+  // A scoped local message can leave execution on the recipient's current workspace.
+  // Only the legacy message shape requires a directory even without a local selection.
+  const localWorkspace = (peerWorkspace ? undefined : requestedWorkspace) ?? (params.scope === undefined ? workspace : undefined);
   const message = {
-    ...params, ...(params.workspace || params.scope === undefined ? { workspace: selected } : {}), sender, commandId: command.commandId, commitSequence, memberVersion,
+    ...fields, ...(localWorkspace && { workspace: localWorkspace }),
+    sender, commandId: command.commandId, commitSequence, memberVersion,
   } satisfies Message<'wire'>;
-  const deliveries: RecipientReceipt[] = message.recipients.map(recipient => ({
+  const deliveries: RecipientReceipt[] = localRecipients.map(recipient => ({
     messageId: message.messageId, memberVersion, recipient, commitSequence, status: 'pending',
   }));
   const result: SentMessage = { messageId: message.messageId, deliveries };
@@ -89,6 +102,6 @@ export function sendMessage(command: CommandEnvelope<'conversation.send', 'wire'
     data: { messageId: message.messageId, conversationId: message.conversationId, memberVersion },
   }];
   const selectedMembership = membership?.value.kind ? membership.value : { members: [...members.values()] };
-  const wakeRecipients = message.recipients.filter(recipient => requestsWake(message, recipient, selectedMembership));
+  const wakeRecipients = localRecipients.filter(recipient => requestsWake(message, recipient, selectedMembership));
   return { message, result, changes: { rows, events }, wakeRecipients };
 }
