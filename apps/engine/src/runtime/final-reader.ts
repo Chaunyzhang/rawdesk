@@ -37,6 +37,7 @@ import { type ApprovalReader, lookupTool } from '../execution/approval-commands.
 import { mailEvidence } from '../memory/mail-evidence.js';
 import { canReadEvidence, conversationViewer, readCompanyView, type PublicRead } from './company-views.js';
 import { failure } from '../execution/broker.js';
+import { peerAssignment, type AssignmentRead } from '../execution/peer-mail-read.js';
 import { readRoundActivity } from '../execution/round-activity.js';
 import {
   committedMail, finalRoundSource, readFinalChanges, readFinalPosition, resolveFinalChange,
@@ -53,7 +54,7 @@ type FinalQuery =
   | { kind: 'recovery'; request: HarnessRequest<'occupancy.recoveryStatus'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'roundActivity'; request: WorkRequest<'conversation.readRounds'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'graph'; request: WorkRequest<'memory.graph'>; caller: AuthenticatedCaller; trustedOwner: boolean }
-  | { kind: 'assignment'; request: WorkRequest<'assignments.read'>; caller: AuthenticatedCaller; trustedOwner: boolean }
+  | { kind: 'assignment'; request: AssignmentRead; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'assignments'; request: WorkRequest<'assignments.list'> }
   | { kind: 'approval'; request: WorkRequest<'approvals.read'>; caller: AuthenticatedCaller; trustedOwner?: boolean; source?: ManagedToolSource | null; stored?: boolean }
   | { kind: 'controlReadings'; request: WorkRequest<'occupancy.controlReadings'> }
@@ -337,35 +338,39 @@ export function serveFinalReader(options: CompanyDatabase) {
             watermark: watermark(db), snapshotId: commandId, connectionGeneration: 1, complete: true } };
         }
         case 'assignment': {
-          const page = snapshot();
-          const id = query.request.params.assignmentId;
-          append(page, byKey.get('assignments.assignment', id));
-          const assignment = page.rows[0]?.row.value as Assignment | undefined;
-          for (const domain of ['assignments.claim', 'assignments.state', 'assignments.graph']) append(page, byKey.get(domain, id));
-          const matches = db.prepare("SELECT * FROM current_rows WHERE domain=? AND json_extract(value_json,'$.assignmentId')=? ORDER BY commit_sequence,id");
-          for (const domain of ['assignments.delivery', 'assignments.action', 'assignments.todo', 'workspaces.worktree']) {
-            for (const result of matches.iterate(domain, id)) append(page, result);
-          }
-          if (assignment) {
-            const { ownerDeviceId, rootId, relativePath } = assignment.workspace;
-            const byCheckout = db.prepare(`SELECT * FROM current_rows WHERE domain='workspaces.worktree'
-              AND value_json ->> '$.assignmentId' IS NULL AND value_json ->> '$.checkout.workspace.ownerDeviceId'=?
-              AND value_json ->> '$.checkout.workspace.rootId'=? AND value_json ->> '$.checkout.workspace.relativePath'=?`);
-            for (const result of byCheckout.iterate(ownerDeviceId, rootId, relativePath)) append(page, result);
-          }
-          for (const item of page.rows.filter(item => item.ref.domain === 'assignments.delivery')) {
-            const delivery = item.row.value as Delivery;
-            if (canReadEvidence(db, conversationViewer(company, query.caller, query.trustedOwner),
-              { holder: company, sourceId: delivery.mail.messageId })) append(page, byKey.get('conversations.message', delivery.mail.messageId));
-            for (const ref of delivery.artifacts) {
-              const artifact = byKey.get('artifacts.version', JSON.stringify([ref.holder.deviceId, ref.holder.instanceId, ref.artifactId, ref.version]));
-              append(page, artifact);
-              if (artifact) append(page, byKey.get('workspaces.worktree', JSON.parse(String(artifact.value_json)).worktreeId));
+          try {
+            const page = snapshot();
+            const { id, original, received } = peerAssignment(db, conversationViewer(company, query.caller, query.trustedOwner), query.request, company);
+            if (received) return received;
+            append(page, byKey.get('assignments.assignment', id));
+            const assignment = page.rows[0]?.row.value as Assignment | undefined;
+            for (const domain of ['assignments.claim', 'assignments.state', 'assignments.graph']) append(page, byKey.get(domain, id));
+            const matches = db.prepare("SELECT * FROM current_rows WHERE domain=? AND json_extract(value_json,'$.assignmentId')=? ORDER BY commit_sequence,id");
+            for (const domain of ['assignments.delivery', 'assignments.action', 'assignments.todo', 'workspaces.worktree']) {
+              for (const result of matches.iterate(domain, id)) append(page, result);
             }
-          }
-          const grants = access(query.caller, query.trustedOwner);
-          try { return workViews(page, source => workRecordId(db, source, grants))['assignments.read'](query.request); }
-          catch (error) { throw failure(error, query.request.commandId); }
+            if (assignment) {
+              const { ownerDeviceId, rootId, relativePath } = assignment.workspace;
+              const byCheckout = db.prepare(`SELECT * FROM current_rows WHERE domain='workspaces.worktree'
+                AND value_json ->> '$.assignmentId' IS NULL AND value_json ->> '$.checkout.workspace.ownerDeviceId'=?
+                AND value_json ->> '$.checkout.workspace.rootId'=? AND value_json ->> '$.checkout.workspace.relativePath'=?`);
+              for (const result of byCheckout.iterate(ownerDeviceId, rootId, relativePath)) append(page, result);
+            }
+            for (const item of page.rows.filter(item => item.ref.domain === 'assignments.delivery')) {
+              const delivery = item.row.value as Delivery;
+              if (canReadEvidence(db, conversationViewer(company, query.caller, query.trustedOwner),
+                { holder: company, sourceId: delivery.mail.messageId })) append(page, byKey.get('conversations.message', delivery.mail.messageId));
+              for (const ref of delivery.artifacts) {
+                const artifact = byKey.get('artifacts.version', JSON.stringify([ref.holder.deviceId, ref.holder.instanceId, ref.artifactId, ref.version]));
+                append(page, artifact);
+                if (artifact) append(page, byKey.get('workspaces.worktree', JSON.parse(String(artifact.value_json)).worktreeId));
+              }
+            }
+            const grants = access(query.caller, query.trustedOwner);
+            const local = { ...query.request, params: { assignmentId: id } } as WorkRequest<'assignments.read'>;
+            const view = workViews(page, source => workRecordId(db, source, grants))['assignments.read'](local);
+            return original ? { ...view, remoteOriginal: original } : view;
+          } catch (error) { throw failure(error, query.request.commandId); }
         }
       }
     } finally { db.exec('ROLLBACK'); }

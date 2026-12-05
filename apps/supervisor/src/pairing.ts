@@ -11,6 +11,10 @@ import { deviceRoutes, deviceSnapshot, type RegisteredPeer } from '@rawdesk/devi
 import { createLanNode, type Exchange, type LanPorts } from '@rawdesk/device-transport/lan';
 import { pairAddress, spkiFingerprint, type DeviceIdentityPort, type DialStream } from '@rawdesk/device-transport/pair-channel';
 import { localFailure, type LocalEndpoint } from '@rawdesk/device-transport/local';
+import {
+  listPortsMethod, previewBinding, previewOperations, readListenerSnapshot,
+  servePortPreview, type portPreviewHost, type PreviewChannel, type PreviewExchange,
+} from '@rawdesk/device-transport/port-preview';
 import { openDeviceTrust } from './device-trust.js';
 import { readInventory } from './inventory.js';
 import { announcePairing } from './pairing-discovery.js';
@@ -39,6 +43,7 @@ interface PairSettings {
 export interface PairOptions {
   identity?: DeviceIdentityPort; settings?: PairSettings; dial?: DialStream;
   remote?: Pick<LanPorts, 'operations' | 'deliver'>;
+  companyRemote?: Pick<LanPorts, 'operations' | 'deliver'>;
   bindListener?: (listener: ReturnType<typeof createLanNode>, host: string, port: number) => Promise<number>
 }
 type Snapshot = { peers: RegisteredPeer[]; watermark: number };
@@ -47,7 +52,8 @@ const changes = ['owner.challenge', 'devices.pair', 'devices.unpair'];
 const valid = getValidator();
 const validPeer = getValidator('#/definitions/PeerIdentity');
 
-export async function startPairing(endpoint: LocalEndpoint, config: InstanceConfiguration, options: PairOptions = {}) {
+export async function startPairing(endpoint: LocalEndpoint, config: InstanceConfiguration, options: PairOptions = {},
+  previewHost?: ReturnType<typeof portPreviewHost>) {
   const { address, mode } = config;
   const device = mode === 'executor' ? openDeviceTrust(endpoint) : undefined;
   const settings = options.settings ?? configFile<PairSettings>(endpoint.instanceRoot, 'pairing.json');
@@ -80,7 +86,8 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     'devices.status': { kind: 'query', version: 1 }, 'devices.capabilities': { kind: 'query', version: 1 },
     'pairing.probe': { kind: 'query', version: 1 }, 'pairing.watchStatus': { kind: 'subscription', version: 1 }
   } as const;
-  const available = { ...options.remote?.operations, ...operations };
+  const companyRemote = mode === 'company' ? options.companyRemote : undefined;
+  const available = { ...options.remote?.operations, ...companyRemote?.operations, ...operations };
   const versions = Object.fromEntries(Object.entries(available).map(([k, op]) => [k, op.version]));
   function capabilities(): DeviceCapabilities {
     return {
@@ -137,6 +144,10 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     },
     operations: available,
     async *deliver(kind, wire, hello, signal, bytes) {
+      if (companyRemote && Object.hasOwn(companyRemote.operations, wire.method) && !Object.hasOwn(operations, wire.method)) {
+        yield* companyRemote.deliver(kind, wire, hello, signal, bytes);
+        return;
+      }
       if (!Object.hasOwn(operations, wire.method) && options.remote) {
         yield* options.remote.deliver(kind, wire, hello, signal, bytes);
         return;
@@ -189,7 +200,46 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     if (!node) throw localFailure('HOST_OFFLINE');
     return node.candidate(url, signal);
   }
+  async function previewRoute(target: InstanceAddress): Promise<{ generation: number; exchange: PreviewExchange }> {
+    if (!previewHost) throw localFailure('PROTOCOL_UNSUPPORTED');
+    if (sameInstance(target, address)) return { generation: 1, exchange: previewHost.local };
+    if (!node) throw localFailure(settings ? 'HOST_OFFLINE' : 'ACCESS_DENIED');
+    const row = await ports.read(target);
+    if (!row?.paired) throw localFailure('ACCESS_DENIED');
+    const live = routes.observations().find(item => equal(item.peer, row.peer));
+    const link = node;
+    if (live?.state !== 'online' || !live.connectionGeneration ||
+      live.connectionGeneration !== row.connectionGeneration || live.trustVersion !== row.version) {
+      throw localFailure('HOST_OFFLINE');
+    }
+    return { generation: live.connectionGeneration, exchange(input, signal) {
+      const operation = previewOperations[input.method as keyof typeof previewOperations];
+      return link.stream(row.peer, operation.kind, input, signal);
+    } };
+  }
+  async function preview(input: WireCommandEnvelope, wire: PreviewChannel, signal: AbortSignal) {
+    const binding = previewBinding(input);
+    await servePortPreview(input, wire, signal, async target => {
+      const route = await previewRoute(target);
+      if (binding.params.connectionGeneration !== route.generation) {
+        const reason = localFailure('WRITE_CONFLICT', input.commandId);
+        reason.error.location = 'devices.portPreview.connectionGeneration';
+        reason.error.retry = 'reconcileFirst';
+        throw reason;
+      }
+      return route.exchange;
+    });
+  }
   async function* local(kind: string, wire: WireCommandEnvelope, source: InstanceAddress, signal: AbortSignal) {
+    if (wire.method === listPortsMethod && previewHost) {
+      if (kind !== 'query' || !valid(wire)) throw localFailure('INVALID_ARGUMENT', wire.commandId);
+      const { generation, exchange } = await previewRoute(wire.target);
+      for await (const sample of exchange(wire, signal)) {
+        yield readListenerSnapshot(wire.target, sample, generation);
+        return;
+      }
+      throw localFailure('HOST_OFFLINE', wire.commandId);
+    }
     if (device && changes.includes(wire.method)) {
       const caller = { source, principal: 'owner' as const, subjectId: 'owner' };
       const command = kind === 'command' ? wire : { ...wire, protocolMajor: 0 };
@@ -270,11 +320,31 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     }
   }
   return {
-    config, local, handles(method: string) { return reads.includes(method) || method.startsWith('pairing.') || (!!device && changes.includes(method)); },
+    config, local, preview, handles(method: string) {
+      return (method === listPortsMethod && !!previewHost) ||
+        reads.includes(method) || method.startsWith('pairing.') || (!!device && changes.includes(method));
+    },
     bind(call: NonNullable<typeof writerCall>, ids: () => string[]) { writerCall = call; companyIds = ids; },
     client(peer: PeerIdentity) {
       if (!node) throw localFailure('HOST_OFFLINE');
       return node.client(peer);
+    },
+    async companyControl(source: CompanyAddress, target: CompanyAddress) {
+      if (!node || self?.mode !== 'company' || self.companyId !== source.companyId || !sameInstance(self.address, source))
+        throw localFailure('HOST_OFFLINE');
+      const retained = await ports.read(target);
+      if (!retained?.paired) throw localFailure('ACCESS_DENIED');
+      if (retained.peer.mode !== 'company' || retained.peer.companyId !== target.companyId || !sameInstance(retained.peer.address, target))
+        throw localFailure('PEER_IDENTITY_MISMATCH');
+      const link = node.control(retained.peer);
+      if (!link) throw localFailure('HOST_OFFLINE');
+      if (link.connectionGeneration !== retained.connectionGeneration || link.trustVersion !== retained.version)
+        throw localFailure('WRITE_CONFLICT');
+      return link;
+    },
+    requestOnControl(peer: PeerIdentity, generation: number, kind: 'query' | 'command', wire: WireCommandEnvelope, signal: AbortSignal) {
+      if (!node) throw localFailure('HOST_OFFLINE', wire.commandId);
+      return node.requestOnControl(peer, generation, kind, wire, signal);
     },
     async engine(wire: WireCommandEnvelope, companyId?: string, signal?: AbortSignal) {
       if (!sameInstance(wire.target, address) || !valid(wire)) throw localFailure('INVALID_ARGUMENT');
@@ -285,6 +355,6 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     async revoke(peer: PeerIdentity, companyId: string) {
       if (companyId === settings?.companyId && !(await ports.read(peer.address))?.paired) node?.disconnect(peer);
     },
-    async close() { discovery?.close(); await node?.close(); device?.close(); }
+    async close() { previewHost?.close(); discovery?.close(); await node?.close(); device?.close(); }
   };
 }

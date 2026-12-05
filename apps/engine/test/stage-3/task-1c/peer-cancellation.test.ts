@@ -247,9 +247,14 @@ it('shows an offline return in the local conversation and in the role represente
     expect(localView).toMatchObject({ messages: [{ message: { messageId: 'local-draft' } }] });
     expect(localView).not.toHaveProperty('peerDeliveries');
     const conversationId = JSON.stringify([source.deviceId, source.instanceId, source.companyId, 'project']);
-    expect(second.deliveryStatus({ conversationId }, recipient, second.owner)).toMatchObject({
-      peerDeliveries: [{ mail, sendStatus: 'queued', waitingReason: 'peerOffline' }],
-    });
+    const conversation = second.deliveryStatus({ conversationId }, recipient, second.owner);
+    expect(conversation).toMatchObject({ peerDeliveries: [
+      { mail: ack.mail, confirmedThrough: 1, gaps: [], roles: [{ recipient }] },
+      { mail, confirmedThrough: 0, gaps: [], sendStatus: 'queued', waitingForPeer: true, waitingReason: 'peerOffline' },
+    ] });
+    expect(conversation).not.toHaveProperty('peerDeliveries.0.sendStatus');
+    expect(conversation).not.toHaveProperty('peerDeliveries.0.waitingReason');
+    expect(conversation).not.toHaveProperty('peerDeliveries.0.waitingForPeer');
     expect(second.deliveryStatus({ commandId: 'return' }, { ...recipient, roleId: 'other' }, second.owner))
       .not.toHaveProperty('peerDeliveries');
     const direct = first.send(first.owner);

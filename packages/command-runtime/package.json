@@ -36,6 +36,10 @@
       "types": "./target/src/assignment-commands.d.ts",
       "default": "./target/src/assignment-commands.js"
     },
+    "./peer-inbox": {
+      "types": "./target/src/peer-inbox.d.ts",
+      "default": "./target/src/peer-inbox.js"
+    },
     "./session-caller": {
       "types": "./target/src/session-caller.d.ts",
       "default": "./target/src/session-caller.js"

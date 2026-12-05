@@ -1,4 +1,5 @@
 import type { BroadcastChannel } from 'node:worker_threads';
+import { peerSendHandler, type PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
 import type { DatabaseSync } from 'node:sqlite';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
@@ -30,19 +31,23 @@ export function waitServices(db: DatabaseSync, now = Date.now): WaitServices {
 }
 
 export function companyMutations(db: DatabaseSync, mail: ReturnType<typeof mailHandlers>,
-  trustedOwner: (caller: AuthenticatedCaller) => boolean) {
+  trustedOwner: (caller: AuthenticatedCaller) => boolean, peerMail?: PeerMailServices) {
   const groups = groupHandlers({ trustedOwner, readBlindReply: (...args) => readBlindReply(db, ...args) });
   const ordinary = interventionMailHandler(mail('conversation.send'));
+  const remote = peerMail && peerSendHandler(peerMail);
   const post = interventionMailHandler(groups['conversation.send']);
   return {
     ...groups, ...inboxHandlers({ trustedOwner, canReadSource: (_tx, ...args) => canReadEvidence(db, ...args) }),
     ...triggerHandlers(Date.now), ...waitHandlers(waitServices(db)), 'actions.reconcile': reconcileAction(db),
     'organization.create': mail('organization.create'), 'organization.archive': mail('organization.archive'),
     'organization.update': mail('organization.update'), 'organization.reviseSettings': mail('organization.reviseSettings'),
-    'conversation.send': { ...ordinary, decide(...args: Parameters<typeof ordinary.decide>) {
-      const { kind } = args[1].params;
-      return (kind === undefined ? ordinary : kind === 'post' ? post : groups['conversation.send']).decide(...args);
-    } },
+    'conversation.send': { ...ordinary,
+      versionedRow: (wire: WireCommandEnvelope) => (remote && 'destination' in wire.params ? remote : ordinary).versionedRow!(wire),
+      decide(...args: Parameters<typeof ordinary.decide>) {
+        const { params } = args[1];
+        if (remote && 'destination' in params) return remote.decide(...args);
+        return (params.kind === undefined ? ordinary : params.kind === 'post' ? post : groups['conversation.send']).decide(...args);
+      } },
   };
 }
 

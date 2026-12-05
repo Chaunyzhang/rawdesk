@@ -15,6 +15,10 @@
     "./pair-channel": {
       "types": "./target/src/pair-channel.d.ts",
       "default": "./target/src/pair-channel.js"
+    },
+    "./port-preview": {
+      "types": "./target/src/port-preview.d.ts",
+      "default": "./target/src/port-preview.js"
     }
   },
   "dependencies": {
