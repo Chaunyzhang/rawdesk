@@ -1,0 +1,197 @@
+{
+  "localOpen": {
+    "kind": "driver.openRound",
+    "header": {
+      "protocolMajor": 1,
+      "sender": {"deviceId": "desk", "instanceId": "studio"},
+      "receiver": {"deviceId": "desk", "instanceId": "studio"},
+      "engineLaunchId": "engine-5",
+      "connectionGeneration": 1,
+      "requestId": "local-open"
+    },
+    "permit": {
+      "permitId": "permit-8",
+      "intentId": "intent-8",
+      "reservationId": "reserve-8",
+      "consumptionId": "usage-8",
+      "binding": {
+        "round": {
+          "role": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"},
+          "occupancyGeneration": 4,
+          "sessionId": "session-2",
+          "roundId": "round-8",
+          "attemptId": "attempt-8"
+        },
+        "businessId": "books",
+        "relationVersion": 3,
+        "execution": {"deviceId": "desk", "instanceId": "studio"},
+        "accountRef": "account-7",
+        "accountConfigVersion": "cfg-2",
+        "accountWindowIds": [],
+        "model": "model-1",
+        "driverVersion": "driver-2",
+        "settingsVersion": "settings-4",
+        "ruleVersion": 1,
+        "grantVersion": 2
+      }
+    },
+    "tree": {"treeId": "tree-3", "launchId": "launch-3", "treeGeneration": 2},
+    "workspace": {"ownerDeviceId": "desk", "rootId": "drafts", "relativePath": "."},
+    "inputs": [
+      {
+        "messageId": "mail-1",
+        "conversationId": "role-chat",
+        "sender": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "kind": "owner", "subjectId": "owner"},
+        "recipients": [{"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"}],
+        "workspace": {"ownerDeviceId": "desk", "rootId": "drafts", "relativePath": "."},
+        "body": "Read the draft."
+      }
+    ]
+  },
+  "remoteOpen": {
+    "kind": "execution.openRound",
+    "launch": {
+      "header": {
+        "protocolMajor": 1,
+        "sender": {"deviceId": "desk", "instanceId": "studio"},
+        "receiver": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+        "engineLaunchId": "engine-5",
+        "connectionGeneration": 6,
+        "requestId": "open-8"
+      },
+      "permit": {
+        "permitId": "permit-8",
+        "intentId": "intent-8",
+        "reservationId": "reserve-8",
+        "consumptionId": "usage-8",
+        "binding": {
+          "round": {
+            "role": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"},
+            "occupancyGeneration": 4,
+            "sessionId": "session-2",
+            "roundId": "round-8",
+            "attemptId": "attempt-8"
+          },
+          "businessId": "books",
+          "relationVersion": 3,
+          "execution": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+          "accountRef": "account-7",
+          "accountConfigVersion": "cfg-2",
+          "accountWindowIds": [],
+          "model": "model-1",
+          "driverVersion": "driver-2",
+          "settingsVersion": "settings-4",
+          "ruleVersion": 1,
+          "grantVersion": 2
+        }
+      },
+      "tree": {"treeId": "tree-3", "launchId": "launch-3", "treeGeneration": 2},
+      "workspace": {"ownerDeviceId": "worker-box", "rootId": "drafts", "relativePath": "."},
+      "parameterDigest": "c50f9f3dd48af94cbdeac23443952516870dddbc5b0cc5ad71d38e22705cfa11"
+    },
+    "inputs": [
+      {
+        "messageId": "mail-1",
+        "conversationId": "role-chat",
+        "sender": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "kind": "owner", "subjectId": "owner"},
+        "recipients": [{"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"}],
+        "workspace": {"ownerDeviceId": "worker-box", "rootId": "drafts", "relativePath": "."},
+        "body": "Read the draft."
+      }
+    ]
+  },
+  "write": {
+    "protocolMajor": 1,
+    "target": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+    "method": "workspaces.write",
+    "commandId": "write-9",
+    "params": {
+      "location": {
+        "holder": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+        "rootId": "drafts",
+        "relativePath": "chapter.txt"
+      },
+      "parent": {"volumeId": "volume-2", "fileId": "991"},
+      "writeMode": "replace",
+      "base": {
+        "location": {
+          "holder": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+          "rootId": "drafts",
+          "relativePath": "chapter.txt"
+        },
+        "identity": {"volumeId": "volume-2", "fileId": "18446744073709551612"},
+        "version": 7,
+        "digest": "cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4"
+      },
+      "bytesBase64": "bmV3"
+    }
+  },
+  "chunkProgress": {
+    "uploadId": "upload-4",
+    "asset": {
+      "scope": {"scope": "business", "companyId": "press", "businessId": "books"},
+      "version": {
+        "holder": {"deviceId": "desk", "instanceId": "studio"},
+        "artifactId": "draft-4",
+        "version": 3,
+        "digest": "76ecdaec0cc05ceaf5781f2731926d291107c1c2f2f9a2e229a89db2f2080ab3"
+      }
+    },
+    "received": [{"offset": 0, "length": 3, "digest": "cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4"}],
+    "missing": [{"offset": 3, "length": 3, "digest": "11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437"}],
+    "ready": false
+  },
+  "segment": {
+    "kind": "execution.segment",
+    "header": {
+      "protocolMajor": 1,
+      "sender": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+      "receiver": {"deviceId": "desk", "instanceId": "studio"},
+      "engineLaunchId": "engine-5",
+      "connectionGeneration": 7,
+      "requestId": "segment-3"
+    },
+    "origin": {
+      "execution": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+      "tree": {"treeId": "tree-3", "launchId": "launch-3", "treeGeneration": 2},
+      "round": {
+        "role": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"},
+        "occupancyGeneration": 4,
+        "sessionId": "session-2",
+        "roundId": "round-8",
+        "attemptId": "attempt-8"
+      }
+    },
+    "stream": "rawOutput",
+    "first": 3,
+    "last": 3,
+    "byteLength": 3,
+    "digest": "11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437"
+  },
+  "archiveAck": {
+    "kind": "execution.archiveAck",
+    "header": {
+      "protocolMajor": 1,
+      "sender": {"deviceId": "desk", "instanceId": "studio"},
+      "receiver": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+      "engineLaunchId": "engine-5",
+      "connectionGeneration": 7,
+      "requestId": "ack-3"
+    },
+    "origin": {
+      "execution": {"deviceId": "worker-box", "instanceId": "exec-blue"},
+      "tree": {"treeId": "tree-3", "launchId": "launch-3", "treeGeneration": 2},
+      "round": {
+        "role": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"},
+        "occupancyGeneration": 4,
+        "sessionId": "session-2",
+        "roundId": "round-8",
+        "attemptId": "attempt-8"
+      }
+    },
+    "stream": "rawOutput",
+    "contiguousThrough": 1,
+    "gaps": [{"first": 2, "last": 2}],
+    "commitSequence": 39
+  }
+}

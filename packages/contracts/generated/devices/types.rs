@@ -289,7 +289,13 @@ pub struct DeviceObservation {
     pub peer: PeerIdentity,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued_launch_ids: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reserved_bytes: Option<i64>,
 
     pub state: DeviceObservationState,
 
@@ -371,6 +377,9 @@ pub struct TargetAddress {
 #[serde(rename_all = "camelCase")]
 pub struct DeviceCapabilities {
     pub address: InstanceAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command_versions: Option<HashMap<String, i64>>,
 
     pub native_vm_embedding: bool,
 
@@ -890,25 +899,6 @@ pub enum Status {
     Received,
 }
 
-/// Offsets and digests refer to the bound manifest. Only verified durable chunks count.
-/// ready requires a verified, readable version on the receiver.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChunkProgress {
-    pub asset: ScopedArtifactRef,
-
-    pub missing: Vec<ChunkRef>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub readable_as: Option<ScopedArtifactRef>,
-
-    pub ready: bool,
-
-    pub received: Vec<ChunkRef>,
-
-    pub upload_id: String,
-}
-
 /// One binary payload of exactly chunk.length bytes follows this header on the authenticated
 /// block channel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -978,7 +968,13 @@ pub struct DataClass {
     pub peer: PeerIdentity,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub queued_launch_ids: Option<Vec<String>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reserved_bytes: Option<i64>,
 
     pub state: DeviceObservationState,
 
@@ -1075,6 +1071,214 @@ pub struct DataMail {
 pub enum DeliveryChangedKind {
     #[serde(rename = "devices.deliveryChanged")]
     DevicesDeliveryChanged,
+}
+
+/// The destination returns its own verified workspace revision only after receiving the
+/// selected content. Progress retains the original upload IDs and missing ranges.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceTransferReceipt {
+    pub chunks: Vec<ChunkProgress>,
+
+    pub command_id: String,
+
+    pub destination: WorkspaceLocation,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub received: Option<WorkspaceRevision>,
+
+    pub source: WorkspaceRevision,
+
+    pub state: WorkspaceTransferReceiptState,
+}
+
+/// Offsets and digests refer to the bound manifest. Only verified durable chunks count.
+/// ready requires a verified, readable version on the receiver.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChunkProgress {
+    pub asset: ScopedArtifactRef,
+
+    pub missing: Vec<ChunkRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readable_as: Option<ScopedArtifactRef>,
+
+    pub ready: bool,
+
+    pub received: Vec<ChunkRef>,
+
+    pub upload_id: String,
+}
+
+/// A path under a registered root on exactly this holding instance. The holder resolves and
+/// authorizes the actual object.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceLocation {
+    pub holder: InstanceAddress,
+
+    pub relative_path: String,
+
+    pub root_id: String,
+}
+
+/// The holder pins a directory revision or a Git checkout revision and its exact commit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceRevision {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+
+    pub location: WorkspaceLocation,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceTransferReceiptState {
+    Received,
+
+    Transferring,
+
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListPortsParams {
+}
+
+/// An empty list is an observation on the named connection. A device that could not be
+/// observed returns a command error.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListenerSnapshot {
+    pub holder: InstanceAddress,
+
+    pub listeners: Vec<ListenerEndpoint>,
+
+    pub observed_at_ms: i64,
+
+    pub position: SnapshotPosition,
+}
+
+/// The literal listening address and port are interpreted on the observed instance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListenerEndpoint {
+    pub address: String,
+
+    pub port: i32,
+}
+
+/// A tunnel is live for this client, target and connection only. Closing the session,
+/// revoking trust or losing the connection ends the tunnel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortPreviewReceipt {
+    pub binding: OpenPortPreviewParams,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<CommandError>,
+
+    pub holder: InstanceAddress,
+
+    pub state: PortPreviewReceiptState,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tunnel_id: Option<String>,
+}
+
+/// Bind this client session to the observed target connection. The target resolves HTTP,
+/// WebSocket and redirect traffic within the tunnel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenPortPreviewParams {
+    pub client_session_id: String,
+
+    pub connection_generation: i64,
+
+    pub listener: ListenerEndpoint,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandError {
+    pub code: ErrorCode,
+
+    pub correlation_id: String,
+
+    pub location: String,
+
+    pub retry: Retry,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    #[serde(rename = "ACCESS_DENIED")]
+    AccessDenied,
+
+    #[serde(rename = "ACCOUNT_LOGIN_REQUIRED")]
+    AccountLoginRequired,
+
+    #[serde(rename = "EFFECT_UNKNOWN")]
+    EffectUnknown,
+
+    #[serde(rename = "EXTERNAL_UNAVAILABLE")]
+    ExternalUnavailable,
+
+    #[serde(rename = "HOST_OFFLINE")]
+    HostOffline,
+
+    #[serde(rename = "INSTANCE_MISMATCH")]
+    InstanceMismatch,
+
+    #[serde(rename = "INVALID_ARGUMENT")]
+    InvalidArgument,
+
+    #[serde(rename = "NOT_FOUND")]
+    NotFound,
+
+    #[serde(rename = "PEER_IDENTITY_MISMATCH")]
+    PeerIdentityMismatch,
+
+    #[serde(rename = "PROTOCOL_UNSUPPORTED")]
+    ProtocolUnsupported,
+
+    #[serde(rename = "WRITE_CONFLICT")]
+    WriteConflict,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Retry {
+    #[serde(rename = "correctInput")]
+    CorrectInput,
+
+    #[serde(rename = "loginAgain")]
+    LoginAgain,
+
+    #[serde(rename = "reconcileFirst")]
+    ReconcileFirst,
+
+    #[serde(rename = "none")]
+    RetryNone,
+
+    #[serde(rename = "sameCommand")]
+    SameCommand,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PortPreviewReceiptState {
+    Closed,
+
+    Failed,
+
+    Open,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1186,4 +1390,32 @@ pub enum ReadAssetParams {
 pub enum ReadAssetResult {
     PeerArtifactChunk(super::work::PeerArtifactChunk),
     ArtifactChunk(super::work::ArtifactChunk),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SpawnPlacementParams {
+    PlacedSpawnWorkerParams(super::harness::PlacedSpawnWorkerParams),
+    SpawnWorkerParams(super::work::SpawnWorkerParams),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StartPlacementParams {
+    PlacedStartOccupancyParams(super::harness::PlacedStartOccupancyParams),
+    StartOccupancyParams(super::harness::StartOccupancyParams),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ReplacePlacementParams {
+    PlacedReplaceOccupancyParams(super::harness::PlacedReplaceOccupancyParams),
+    ReplaceOccupancyParams(super::harness::ReplaceOccupancyParams),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CompareWorkspaceParams {
+    FileComparison(super::work::FileComparison),
+    CommitComparison(super::work::CommitComparison),
 }

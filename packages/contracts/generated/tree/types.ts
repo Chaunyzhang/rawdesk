@@ -242,3 +242,69 @@ export type EndpointRecord = {
     sequence:    number;
     sourceRef:   string;
 }
+
+/**
+ * Registered at tree launch. Legacy local launches have no ownership record. Local MCP
+ * keeps its spool across an engine restart. Remote MCP requires a live route to the owning
+ * company.
+ */
+export type TreeOwnership = {
+    company:   CompanyAddress;
+    execution: InstanceAddress;
+    route:     Route;
+    tree:      TreeRef;
+}
+
+export type CompanyAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+}
+
+export type Route = "local" | "remote";
+
+/**
+ * Header for a sealed inclusive sequence interval. The authenticated data channel carries
+ * exactly byteLength bytes with this SHA-256, independently of control traffic.
+ */
+export type RemoteStreamSegment = {
+    byteLength: number;
+    digest:     string;
+    first:      number;
+    header:     FrameHeader;
+    kind:       RemoteStreamSegmentKind;
+    last:       number;
+    origin:     RemoteRoundRef;
+    stream:     RemoteStream;
+}
+
+export type RemoteStreamSegmentKind = "execution.segment";
+
+/**
+ * Stable across reconnects. The role identifies the owning company, execution identifies
+ * the running instance, and tree and round identify this occurrence.
+ */
+export type RemoteRoundRef = {
+    execution: InstanceAddress;
+    round:     RoundRef;
+    tree:      TreeRef;
+}
+
+export type RemoteStream = "rawOutput" | "mcpRequest" | "protocol" | "usage";
+
+/**
+ * Sent by the company after durable archive and domain commit. The same original tree and
+ * round can be acknowledged on a new authenticated connection. Only whole segments ending
+ * at or below every required reader's contiguous position can be reclaimed.
+ */
+export type RemoteArchiveACK = {
+    commitSequence:    number;
+    contiguousThrough: number;
+    gaps:              SequenceGap[];
+    header:            FrameHeader;
+    kind:              RemoteArchiveACKKind;
+    origin:            RemoteRoundRef;
+    stream:            RemoteStream;
+}
+
+export type RemoteArchiveACKKind = "execution.archiveAck";

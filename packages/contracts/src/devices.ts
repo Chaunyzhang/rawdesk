@@ -1,17 +1,20 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalJson, type CompanyAddress, type ErrorCode, type InstanceAddress } from './base.js';
 import type { DeviceChallengeRequest } from './owner.js';
-import type { PeerIdentity, PeerMailAcknowledgement, PeerMailContent, PeerMailEnvelope, PeerMailRecord, TrustSubject } from '../generated/devices/types.js';
+import type { OpenPortPreviewParams, PeerIdentity, PeerMailAcknowledgement, PeerMailContent, PeerMailEnvelope,
+  PeerMailRecord, PortPreviewReceipt, TrustSubject, WorkspaceTransferReceipt } from '../generated/devices/types.js';
 import { getValidator } from '../generated/devices/validate.js';
+import type { OperationTypes } from './device-operations.js';
 
 export type * from '../generated/devices/types.js';
 export { operations, schemaFile, type OperationTypes } from './device-operations.js';
 
-function sameInstance(a: InstanceAddress, b: InstanceAddress) {
+export function sameInstance(a: InstanceAddress, b: InstanceAddress) {
   return a.deviceId === b.deviceId && a.instanceId === b.instanceId;
 }
 
-function sameCompany(a: CompanyAddress, b: CompanyAddress) {
+export function sameCompany(a: CompanyAddress, b: CompanyAddress) {
   return sameInstance(a, b) && a.companyId === b.companyId;
 }
 
@@ -115,4 +118,76 @@ export function checkPeerAcknowledgement(link: AuthenticatedMailLink, original: 
         (gap.first <= mail.sourceSequence && mail.sourceSequence <= gap.last)) return 'INVALID_ARGUMENT';
     previousEnd = gap.last;
   }
+}
+
+type WorkspaceMethod = Extract<keyof OperationTypes, `workspaces.${string}`>;
+type WorkspaceRequest = {
+  [M in WorkspaceMethod]: Pick<OperationTypes[M], 'target' | 'params'> & { method: M };
+}[WorkspaceMethod];
+
+const validDeviceCommand = getValidator();
+
+// The authenticated holder is independent of the caller's target and paths.
+// A transfer is handled by the source. The receiver checks the destination
+// against its own registration before making its copy available.
+export function checkWorkspaceCommand(holder: InstanceAddress, input: unknown): ErrorCode | undefined {
+  if (unsupportedProtocol(input)) return 'PROTOCOL_UNSUPPORTED';
+  if (!validDeviceCommand(input)) return 'INVALID_ARGUMENT';
+  const request = input as WorkspaceRequest;
+  if (!sameInstance(holder, request.target)) return 'PEER_IDENTITY_MISMATCH';
+  const matches = (location: { holder: InstanceAddress }) => sameInstance(holder, location.holder);
+  let valid: boolean;
+  switch (request.method) {
+    case 'workspaces.list':
+    case 'workspaces.gitGraph':
+      valid = matches(request.params);
+      break;
+    case 'workspaces.find':
+      valid = matches(request.params.under);
+      break;
+    case 'workspaces.read':
+      valid = matches(request.params.location ?? request.params.revision!.location);
+      break;
+    case 'workspaces.write': {
+      const { location, base } = request.params;
+      valid = matches(location) && (!base || matches(base.location));
+      break;
+    }
+    case 'workspaces.diff': {
+      const comparison = request.params;
+      valid = 'repository' in comparison ? matches(comparison.repository)
+        : matches(comparison.before.location) && matches(comparison.after.location);
+      break;
+    }
+    case 'workspaces.transfer': {
+      const { source, files } = request.params;
+      valid = matches(source.location) && files.every(file => matches(file.location));
+      break;
+    }
+    default: return 'INVALID_ARGUMENT';
+  }
+  if (!valid) return 'PEER_IDENTITY_MISMATCH';
+}
+
+const validTransfer = getValidator('#/definitions/WorkspaceTransferReceipt');
+export function checkWorkspaceTransferReceipt(request: Pick<OperationTypes['workspaces.transfer'], 'params'> & { commandId: string },
+  input: WorkspaceTransferReceipt): ErrorCode | undefined {
+  if (!validTransfer(input)) return 'INVALID_ARGUMENT';
+  const { source, destination } = request.params;
+  if (!sameInstance(source.location.holder, input.source.location.holder) || !sameInstance(destination.holder, input.destination.holder) ||
+      (input.received && !sameInstance(destination.holder, input.received.location.holder))) return 'PEER_IDENTITY_MISMATCH';
+  if (request.commandId !== input.commandId || !equal(source, input.source) || !equal(destination, input.destination) ||
+      (input.received && (!equal(destination, input.received.location) || source.commit !== input.received.commit))) return 'WRITE_CONFLICT';
+  for (const { asset, readableAs } of input.chunks) {
+    if (!sameInstance(asset.version.holder, source.location.holder) ||
+        (readableAs && !sameInstance(readableAs.version.holder, destination.holder))) return 'PEER_IDENTITY_MISMATCH';
+    if (readableAs && (!equal(asset.scope, readableAs.scope) || asset.version.digest !== readableAs.version.digest)) return 'WRITE_CONFLICT';
+  }
+}
+
+const validPreview = getValidator('#/definitions/PortPreviewReceipt');
+export function checkPortPreviewReceipt(holder: InstanceAddress, binding: OpenPortPreviewParams, input: PortPreviewReceipt): ErrorCode | undefined {
+  if (!validPreview(input)) return 'INVALID_ARGUMENT';
+  if (!sameInstance(holder, input.holder)) return 'PEER_IDENTITY_MISMATCH';
+  if (!equal(input.binding, binding)) return 'WRITE_CONFLICT';
 }

@@ -1,6 +1,7 @@
 /// Generated from packages/contracts/schema/harness.json by scripts/gen-contracts.mjs. Do not edit.
 
 use serde::{Serialize, Deserialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1163,4 +1164,262 @@ pub struct HostSession {
     pub tree: TreeRef,
 
     pub vendor_instance_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacedSpawnWorkerParams {
+    pub device_id: String,
+
+    pub display_name: String,
+
+    pub instance_id: String,
+
+    pub preset_role_key: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<HarnessSelection>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacedStartOccupancyParams {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub occupancy_generation: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<HarnessSelection>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacedReplaceOccupancyParams {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub mode: Mode,
+
+    pub occupancy_generation: i64,
+
+    pub selection: HarnessSelection,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+}
+
+/// Negotiate execution.openRound on the authenticated control channel. An unconfirmed open
+/// is looked up by the original request and launch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteOpenRound {
+    pub inputs: Vec<Input>,
+
+    pub kind: RemoteOpenRoundKind,
+
+    pub launch: RemoteLaunchPermit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RemoteOpenRoundKind {
+    #[serde(rename = "execution.openRound")]
+    ExecutionOpenRound,
+}
+
+/// Issued with the original budget reservation for one open. The stored header pins the host
+/// launch, directed endpoints, connection generation and original request ID.
+/// parameterDigest is the existing openRoundDigest of permit, tree, workspace and inputs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteLaunchPermit {
+    pub header: FrameHeader,
+
+    pub parameter_digest: String,
+
+    pub permit: RoundPermit,
+
+    pub tree: TreeRef,
+
+    pub workspace: WorkspaceRef,
+}
+
+/// Only a live remote tree may send. The header identifies this transmission. MCP preserves
+/// the proxy's launchId:sequence command ID and hashes its original HTTP bytes. CLI
+/// preserves command.commandId and hashes canonicalJson(command). Only the original identity
+/// and digest are needed for a lost reply lookup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSessionRpc {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_base64: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<CommandEnvelope>,
+
+    pub header: FrameHeader,
+
+    pub kind: RemoteSessionRpcKind,
+
+    pub origin: RemoteRoundRef,
+
+    pub original_request_id: String,
+
+    pub parameter_digest: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sequence: Option<i64>,
+
+    pub via: Via,
+}
+
+/// The receiving connection supplies the authenticated caller independently of this request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommandEnvelope {
+    pub command_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_version: Option<i64>,
+
+    pub method: String,
+
+    pub params: HashMap<String, Option<serde_json::Value>>,
+
+    pub protocol_major: i64,
+
+    pub target: TargetAddress,
+}
+
+/// Each operation specifies the address at which its owner accepts the request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetAddress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RemoteSessionRpcKind {
+    #[serde(rename = "execution.rpc")]
+    ExecutionRpc,
+}
+
+/// Stable across reconnects. The role identifies the owning company, execution identifies
+/// the running instance, and tree and round identify this occurrence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteRoundRef {
+    pub execution: InstanceAddress,
+
+    pub round: RoundRef,
+
+    pub tree: TreeRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Via {
+    Cli,
+
+    Mcp,
+}
+
+/// Local evidence of one RPC. A new offline call finishes immediately. A possibly sent call
+/// retains its original identity for a receipt lookup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteRpcOutcome {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<ErrorCode>,
+
+    pub origin: RemoteRoundRef,
+
+    pub original_request_id: String,
+
+    pub parameter_digest: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_base64: Option<String>,
+
+    pub state: RemoteRpcOutcomeState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ErrorCode {
+    #[serde(rename = "EFFECT_UNKNOWN")]
+    EffectUnknown,
+
+    #[serde(rename = "HOST_OFFLINE")]
+    HostOffline,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteRpcOutcomeState {
+    #[serde(rename = "needsReconciliation")]
+    NeedsReconciliation,
+
+    #[serde(rename = "notSent")]
+    NotSent,
+
+    Replied,
+}
+
+/// The host returns the original result on the authenticated RPC channel, reversing the
+/// request header and echoing its transmission ID. Offline and possibly sent are
+/// observations made by the calling executor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteSessionRpcReply {
+    pub header: FrameHeader,
+
+    pub kind: RemoteSessionRpcReplyKind,
+
+    pub outcome: OutcomeClass,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RemoteSessionRpcReplyKind {
+    #[serde(rename = "execution.rpcReply")]
+    ExecutionRpcReply,
+}
+
+/// Local evidence of one RPC. A new offline call finishes immediately. A possibly sent call
+/// retains its original identity for a receipt lookup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutcomeClass {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<ErrorCode>,
+
+    pub origin: RemoteRoundRef,
+
+    pub original_request_id: String,
+
+    pub parameter_digest: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_base64: Option<String>,
+
+    pub state: OutcomeState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutcomeState {
+    Replied,
 }

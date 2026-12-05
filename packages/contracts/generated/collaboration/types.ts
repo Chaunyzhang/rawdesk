@@ -781,6 +781,38 @@ export type DispatchParams<View extends "legacy" | "wire" = "legacy"> = {
     workspace:      WorkspaceRef;
 } & (View extends "legacy" ? { scope?: "business" } : {})
 
+/**
+ * Committed with the verified delivery on the owning company. The original delivery carries
+ * the mailbox and readable host artifacts.
+ */
+export type RemoteDeliveryLink = {
+    assignmentId: string;
+    deliveryId:   string;
+    remoteSource: RemoteDeliverySource;
+}
+
+export type RemoteDeliverySource = {
+    consumptionId:     string;
+    origin:            RemoteRoundRef;
+    originalRequestId: string;
+}
+
+/**
+ * Stable across reconnects. The role identifies the owning company, execution identifies
+ * the running instance, and tree and round identify this occurrence.
+ */
+export type RemoteRoundRef = {
+    execution: InstanceAddress;
+    round:     RoundRef;
+    tree:      TreeRef;
+}
+
+export type TreeRef = {
+    launchId:       string;
+    treeGeneration: number;
+    treeId:         string;
+}
+
 export type ReplyItemParams = ForwardItemParams | OpinionParams | AnswerItemParams | DecideItemParams;
 
 export type UpdateWakeParams = UpdateScheduleParams | UpdateSourceParams | UpdateLoopParams;

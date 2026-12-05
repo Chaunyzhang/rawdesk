@@ -551,10 +551,11 @@ export type AssignmentParticipant = {
  * recordId is the memory.graph starting record once its committed source has been collected.
  */
 export type DeliveryView<View extends "legacy" | "wire" = "legacy"> = {
-    artifacts: ArtifactVersion[];
-    delivery:  Delivery;
-    message?:  Message<View>;
-    recordId?: string;
+    artifacts:     ArtifactVersion[];
+    delivery:      Delivery;
+    message?:      Message<View>;
+    recordId?:     string;
+    remoteSource?: RemoteDeliverySource;
 }
 
 /**
@@ -629,6 +630,22 @@ export type Message<View extends "legacy" | "wire" = "legacy"> = {
  * corrected, or an action referenced by approval mail.
  */
 export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
+
+export type RemoteDeliverySource = {
+    consumptionId:     string;
+    origin:            RemoteRoundRef;
+    originalRequestId: string;
+}
+
+/**
+ * Stable across reconnects. The role identifies the owning company, execution identifies
+ * the running instance, and tree and round identify this occurrence.
+ */
+export type RemoteRoundRef = {
+    execution: InstanceAddress;
+    round:     RoundRef;
+    tree:      TreeRef;
+}
 
 export type TodoGraph<View extends "legacy" | "wire" = "legacy"> = {
     assignmentId: string;
@@ -784,3 +801,147 @@ export type SessionToken<View extends "legacy" | "wire" = "legacy"> = {
     tokenDigest:         string;
     tree:                TreeRef;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+
+export type WorkspaceListing = {
+    entries:  WorkspaceEntry[];
+    position: SnapshotPosition;
+}
+
+export type WorkspaceEntry = {
+    entryKind:    EntryKind;
+    identity:     FileIdentity;
+    location:     WorkspaceLocation;
+    matchedText?: string;
+}
+
+export type EntryKind = "file" | "directory";
+
+export type FileIdentity = {
+    fileId:   string;
+    volumeId: string;
+}
+
+/**
+ * A path under a registered root on exactly this holding instance. The holder resolves and
+ * authorizes the actual object.
+ */
+export type WorkspaceLocation = {
+    holder:       InstanceAddress;
+    relativePath: string;
+    rootId:       string;
+}
+
+export type FindWorkspaceParams = {
+    match: Match;
+    query: string;
+    under: WorkspaceLocation;
+}
+
+export type Match = "name" | "content";
+
+/**
+ * Read the current file at location, or the exact revision returned by a read, write or
+ * conflict.
+ */
+export type ReadWorkspaceParams = {
+    location?: WorkspaceLocation;
+    revision?: WorkspaceFileVersion;
+}
+
+/**
+ * A readable immutable revision on its holder. File and volume identifiers are lossless
+ * strings.
+ */
+export type WorkspaceFileVersion = {
+    digest:   string;
+    identity: FileIdentity;
+    location: WorkspaceLocation;
+    version:  number;
+}
+
+export type WorkspaceFileContents = {
+    bytesBase64: string;
+    revision:    WorkspaceFileVersion;
+}
+
+/**
+ * The command ID identifies the write. The holder verifies the opened parent and final name
+ * before creating or replacing. Replacement also checks the observed file identity and
+ * revision.
+ */
+export type WriteWorkspaceParams = {
+    base?:        WorkspaceFileVersion;
+    bytesBase64?: string;
+    location:     WorkspaceLocation;
+    parent:       FileIdentity;
+    upload?:      ChunkManifest;
+    writeMode:    WriteMode;
+}
+
+export type WriteMode = "create" | "replace";
+
+/**
+ * A conflict returns both durable readable versions. Unknown retains the original action
+ * for reconciliation.
+ */
+export type WorkspaceWriteReceipt = {
+    commandId: string;
+    current?:  WorkspaceFileVersion;
+    proposed?: WorkspaceFileVersion;
+    reason?:   string;
+    state:     WorkspaceWriteReceiptState;
+}
+
+export type WorkspaceWriteReceiptState = "written" | "conflict" | "unknown";
+
+export type WorkspaceDiff = {
+    commits?: CommitComparison;
+    files?:   FileComparison;
+    patch:    string;
+}
+
+export type CommitComparison = {
+    baseCommit: string;
+    headCommit: string;
+    repository: WorkspaceLocation;
+}
+
+export type FileComparison = {
+    after:  WorkspaceFileVersion;
+    before: WorkspaceFileVersion;
+}
+
+/**
+ * Explicit copy from the pinned source to destination. A Git commit carries its objects
+ * plus only the selected working changes. An omitted expectedTargetCommit permits creation
+ * of the destination ref only.
+ */
+export type TransferWorkspaceParams = {
+    destination:           WorkspaceLocation;
+    expectedTargetCommit?: string;
+    files:                 WorkspaceFileVersion[];
+    removedPaths?:         string[];
+    source:                WorkspaceRevision;
+    targetRef?:            string;
+}
+
+/**
+ * The holder pins a directory revision or a Git checkout revision and its exact commit.
+ */
+export type WorkspaceRevision = {
+    commit?:  string;
+    location: WorkspaceLocation;
+    version:  number;
+}
+
+export type WorkspaceCommitGraph = {
+    commits:    WorkspaceCommit[];
+    position:   SnapshotPosition;
+    repository: WorkspaceLocation;
+}
+
+export type WorkspaceCommit = {
+    commit:  string;
+    parents: string[];
+    refs:    string[];
+}

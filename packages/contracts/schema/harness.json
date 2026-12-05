@@ -469,6 +469,84 @@
         "intent": {"$ref": "#/definitions/ExecutionIntent"}
       },
       "required": ["kind", "header", "session", "target", "permit", "originalRequestId", "parameterDigest", "intent"]
+    },
+    "PlacedSpawnWorkerParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "presetRoleKey": {"$ref": "work.json#/definitions/SpawnWorkerParams/properties/presetRoleKey"},
+        "displayName": {"$ref": "work.json#/definitions/SpawnWorkerParams/properties/displayName"},
+        "deviceId": {"$ref": "base.json#/definitions/InstanceAddress/properties/deviceId"}, "instanceId": {"$ref": "base.json#/definitions/InstanceAddress/properties/instanceId"},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"}, "selection": {"$ref": "#/definitions/HarnessSelection"}
+      },
+      "required": ["presetRoleKey", "displayName", "deviceId", "instanceId"]
+    },
+    "PlacedStartOccupancyParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "occupancyGeneration": {"$ref": "#/definitions/StartOccupancyParams/properties/occupancyGeneration"}, "selection": {"$ref": "#/definitions/HarnessSelection"},
+        "deviceId": {"$ref": "base.json#/definitions/InstanceAddress/properties/deviceId"}, "instanceId": {"$ref": "base.json#/definitions/InstanceAddress/properties/instanceId"},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"}
+      },
+      "required": ["occupancyGeneration", "deviceId", "instanceId"]
+    },
+    "PlacedReplaceOccupancyParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "occupancyGeneration": {"$ref": "#/definitions/ReplaceOccupancyParams/properties/occupancyGeneration"},
+        "selection": {"$ref": "#/definitions/HarnessSelection"}, "mode": {"$ref": "#/definitions/ReplaceOccupancyParams/properties/mode"},
+        "deviceId": {"$ref": "base.json#/definitions/InstanceAddress/properties/deviceId"}, "instanceId": {"$ref": "base.json#/definitions/InstanceAddress/properties/instanceId"},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"}
+      },
+      "required": ["occupancyGeneration", "selection", "mode", "deviceId", "instanceId"]
+    },
+    "RemoteOpenRound": {
+      "description": "Negotiate execution.openRound on the authenticated control channel. An unconfirmed open is looked up by the original request and launch.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["execution.openRound"]}, "launch": {"$ref": "round.json#/definitions/RemoteLaunchPermit"},
+        "inputs": {"$ref": "driver.json#/definitions/OpenRoundV2/properties/inputs"}
+      },
+      "required": ["kind", "launch", "inputs"]
+    },
+    "RemoteSessionRpc": {
+      "description": "Only a live remote tree may send. The header identifies this transmission. MCP preserves the proxy's launchId:sequence command ID and hashes its original HTTP bytes. CLI preserves command.commandId and hashes canonicalJson(command). Only the original identity and digest are needed for a lost reply lookup.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["execution.rpc"]}, "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "origin": {"$ref": "round.json#/definitions/RemoteRoundRef"}, "originalRequestId": {"type": "string", "minLength": 1},
+        "parameterDigest": {"$ref": "round.json#/definitions/RemoteLaunchPermit/properties/parameterDigest"},
+        "via": {"enum": ["mcp", "cli"]}, "sequence": {"$ref": "tree.json#/definitions/McpRequest/properties/sequence"},
+        "bytesBase64": {"$ref": "tree.json#/definitions/McpRequest/properties/bytesBase64"}, "command": {"$ref": "base.json#/definitions/CommandEnvelope"}
+      },
+      "required": ["kind", "header", "origin", "originalRequestId", "parameterDigest", "via"],
+      "if": {"properties": {"via": {"const": "cli"}}}, "then": {"required": ["command"], "not": {"anyOf": [{"required": ["bytesBase64"]}, {"required": ["sequence"]}]}},
+      "else": {"required": ["bytesBase64", "sequence"], "not": {"required": ["command"]}}
+    },
+    "RemoteRpcOutcome": {
+      "description": "Local evidence of one RPC. A new offline call finishes immediately. A possibly sent call retains its original identity for a receipt lookup.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "origin": {"$ref": "round.json#/definitions/RemoteRoundRef"}, "originalRequestId": {"type": "string", "minLength": 1},
+        "parameterDigest": {"$ref": "round.json#/definitions/RemoteLaunchPermit/properties/parameterDigest"},
+        "state": {"enum": ["notSent", "needsReconciliation", "replied"]}, "code": {"$ref": "base.json#/definitions/ErrorCode"},
+        "replyBase64": {"type": "string"}
+      },
+      "required": ["origin", "originalRequestId", "parameterDigest", "state"],
+      "oneOf": [
+        {"properties": {"state": {"const": "notSent"}, "code": {"const": "HOST_OFFLINE"}}, "required": ["code"], "not": {"required": ["replyBase64"]}},
+        {"properties": {"state": {"const": "needsReconciliation"}, "code": {"const": "EFFECT_UNKNOWN"}}, "required": ["code"], "not": {"required": ["replyBase64"]}},
+        {"properties": {"state": {"const": "replied"}}, "required": ["replyBase64"], "not": {"required": ["code"]}}
+      ]
+    },
+    "RemoteSessionRpcReply": {
+      "description": "The host returns the original result on the authenticated RPC channel, reversing the request header and echoing its transmission ID. Offline and possibly sent are observations made by the calling executor.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["execution.rpcReply"]}, "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "outcome": {"$ref": "#/definitions/RemoteRpcOutcome"}
+      },
+      "required": ["kind", "header", "outcome"],
+      "allOf": [{"properties": {"outcome": {"properties": {"state": {"const": "replied"}}}}}]
     }
   }
 }

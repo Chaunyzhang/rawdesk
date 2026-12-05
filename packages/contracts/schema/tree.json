@@ -216,6 +216,38 @@
         "continued": {"$ref": "#/definitions/TreeOutput/properties/continued"}
       },
       "required": ["endpointId", "sequence", "sourceRef", "bytesBase64"]
+    },
+    "TreeOwnership": {
+      "description": "Registered at tree launch. Legacy local launches have no ownership record. Local MCP keeps its spool across an engine restart. Remote MCP requires a live route to the owning company.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "route": {"enum": ["local", "remote"]}, "company": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "execution": {"$ref": "base.json#/definitions/InstanceAddress"}, "tree": {"$ref": "round.json#/definitions/TreeRef"}
+      },
+      "required": ["route", "company", "execution", "tree"]
+    },
+    "RemoteStream": {"type": "string", "enum": ["rawOutput", "mcpRequest", "protocol", "usage"]},
+    "RemoteStreamSegment": {
+      "description": "Header for a sealed inclusive sequence interval. The authenticated data channel carries exactly byteLength bytes with this SHA-256, independently of control traffic.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["execution.segment"]}, "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "origin": {"$ref": "round.json#/definitions/RemoteRoundRef"}, "stream": {"$ref": "#/definitions/RemoteStream"},
+        "first": {"$ref": "#/definitions/SequenceGap/properties/first"}, "last": {"$ref": "#/definitions/SequenceGap/properties/last"},
+        "byteLength": {"$ref": "#/definitions/SequenceGap/properties/first"}, "digest": {"$ref": "round.json#/definitions/RemoteLaunchPermit/properties/parameterDigest"}
+      },
+      "required": ["kind", "header", "origin", "stream", "first", "last", "byteLength", "digest"]
+    },
+    "RemoteArchiveAck": {
+      "description": "Sent by the company after durable archive and domain commit. The same original tree and round can be acknowledged on a new authenticated connection. Only whole segments ending at or below every required reader's contiguous position can be reclaimed.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["execution.archiveAck"]}, "header": {"$ref": "round.json#/definitions/FrameHeader"},
+        "origin": {"$ref": "round.json#/definitions/RemoteRoundRef"}, "stream": {"$ref": "#/definitions/RemoteStream"},
+        "contiguousThrough": {"$ref": "#/definitions/StreamPosition/properties/contiguousThrough"},
+        "gaps": {"type": "array", "items": {"$ref": "#/definitions/SequenceGap"}}, "commitSequence": {"$ref": "#/definitions/SequenceGap/properties/first"}
+      },
+      "required": ["kind", "header", "origin", "stream", "contiguousThrough", "gaps", "commitSequence"]
     }
   }
 }

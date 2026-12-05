@@ -554,6 +554,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "remoteSource": {"$ref": "#/definitions/RemoteDeliverySource"},
         "delivery": {"$ref": "#/definitions/Delivery"},
         "message": {"$ref": "base.json#/definitions/Message"},
         "artifacts": {"type": "array", "items": {"$ref": "#/definitions/ArtifactVersion"}},
@@ -817,6 +818,147 @@
         }
       },
       "required": ["assignmentId", "edges"]
+    },
+    "WorkspaceLocation": {
+      "description": "A path under a registered root on exactly this holding instance. The holder resolves and authorizes the actual object.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "holder": {"$ref": "base.json#/definitions/InstanceAddress"},
+        "rootId": {"$ref": "base.json#/definitions/WorkspaceRef/properties/rootId"},
+        "relativePath": {"$ref": "base.json#/definitions/WorkspaceRef/properties/relativePath"}
+      },
+      "required": ["holder", "rootId", "relativePath"]
+    },
+    "FileIdentity": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "volumeId": {"$ref": "driver.json#/definitions/ResolvedWorkspace/properties/volumeId"},
+        "fileId": {"$ref": "driver.json#/definitions/ResolvedWorkspace/properties/fileId"}
+      },
+      "required": ["volumeId", "fileId"]
+    },
+    "WorkspaceFileVersion": {
+      "description": "A readable immutable revision on its holder. File and volume identifiers are lossless strings.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "location": {"$ref": "#/definitions/WorkspaceLocation"}, "identity": {"$ref": "#/definitions/FileIdentity"},
+        "version": {"$ref": "#/definitions/ArtifactVersionRef/properties/version"}, "digest": {"$ref": "#/definitions/ArtifactVersionRef/properties/digest"}
+      },
+      "required": ["location", "identity", "version", "digest"]
+    },
+    "WorkspaceEntry": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "location": {"$ref": "#/definitions/WorkspaceLocation"}, "identity": {"$ref": "#/definitions/FileIdentity"},
+        "entryKind": {"enum": ["file", "directory"]}, "matchedText": {"type": "string"}
+      },
+      "required": ["location", "identity", "entryKind"]
+    },
+    "WorkspaceListing": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"position": {"$ref": "base.json#/definitions/SnapshotPosition"}, "entries": {"type": "array", "items": {"$ref": "#/definitions/WorkspaceEntry"}}},
+      "required": ["position", "entries"]
+    },
+    "FindWorkspaceParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"under": {"$ref": "#/definitions/WorkspaceLocation"}, "query": {"type": "string", "minLength": 1}, "match": {"enum": ["name", "content"]}},
+      "required": ["under", "query", "match"]
+    },
+    "ReadWorkspaceParams": {
+      "description": "Read the current file at location, or the exact revision returned by a read, write or conflict.",
+      "type": "object", "additionalProperties": false,
+      "properties": {"location": {"$ref": "#/definitions/WorkspaceLocation"}, "revision": {"$ref": "#/definitions/WorkspaceFileVersion"}},
+      "oneOf": [{"required": ["location"]}, {"required": ["revision"]}]
+    },
+    "WorkspaceFileContents": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"revision": {"$ref": "#/definitions/WorkspaceFileVersion"}, "bytesBase64": {"type": "string"}},
+      "required": ["revision", "bytesBase64"]
+    },
+    "WriteWorkspaceParams": {
+      "description": "The command ID identifies the write. The holder verifies the opened parent and final name before creating or replacing. Replacement also checks the observed file identity and revision.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "location": {"$ref": "#/definitions/WorkspaceLocation"}, "parent": {"$ref": "#/definitions/FileIdentity"},
+        "writeMode": {"enum": ["create", "replace"]}, "base": {"$ref": "#/definitions/WorkspaceFileVersion"},
+        "bytesBase64": {"type": "string"}, "upload": {"$ref": "#/definitions/ChunkManifest"}
+      },
+      "required": ["location", "parent", "writeMode"],
+      "if": {"properties": {"writeMode": {"const": "replace"}}}, "then": {"required": ["base"]}, "else": {"not": {"required": ["base"]}},
+      "oneOf": [{"required": ["bytesBase64"]}, {"required": ["upload"]}]
+    },
+    "WorkspaceWriteReceipt": {
+      "description": "A conflict returns both durable readable versions. Unknown retains the original action for reconciliation.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "commandId": {"type": "string", "minLength": 1}, "state": {"enum": ["written", "conflict", "unknown"]},
+        "current": {"$ref": "#/definitions/WorkspaceFileVersion"}, "proposed": {"$ref": "#/definitions/WorkspaceFileVersion"},
+        "reason": {"type": "string", "minLength": 1}
+      },
+      "required": ["commandId", "state"],
+      "oneOf": [
+        {"properties": {"state": {"const": "written"}}, "required": ["current"], "not": {"required": ["proposed"]}},
+        {"properties": {"state": {"const": "conflict"}}, "required": ["current", "proposed"]},
+        {"properties": {"state": {"const": "unknown"}}, "required": ["reason"], "not": {"anyOf": [{"required": ["current"]}, {"required": ["proposed"]}]}}
+      ]
+    },
+    "FileComparison": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"before": {"$ref": "#/definitions/WorkspaceFileVersion"}, "after": {"$ref": "#/definitions/WorkspaceFileVersion"}},
+      "required": ["before", "after"]
+    },
+    "CommitComparison": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"repository": {"$ref": "#/definitions/WorkspaceLocation"}, "baseCommit": {"$ref": "#/definitions/Worktree/properties/baseCommit"}, "headCommit": {"$ref": "#/definitions/Worktree/properties/baseCommit"}},
+      "required": ["repository", "baseCommit", "headCommit"]
+    },
+    "WorkspaceDiff": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"files": {"$ref": "#/definitions/FileComparison"}, "commits": {"$ref": "#/definitions/CommitComparison"}, "patch": {"type": "string"}},
+      "required": ["patch"], "oneOf": [{"required": ["files"]}, {"required": ["commits"]}]
+    },
+    "WorkspaceRevision": {
+      "description": "The holder pins a directory revision or a Git checkout revision and its exact commit.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "location": {"$ref": "#/definitions/WorkspaceLocation"}, "version": {"$ref": "#/definitions/ArtifactVersionRef/properties/version"},
+        "commit": {"$ref": "#/definitions/Worktree/properties/baseCommit"}
+      },
+      "required": ["location", "version"]
+    },
+    "TransferWorkspaceParams": {
+      "description": "Explicit copy from the pinned source to destination. A Git commit carries its objects plus only the selected working changes. An omitted expectedTargetCommit permits creation of the destination ref only.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "source": {"$ref": "#/definitions/WorkspaceRevision"}, "destination": {"$ref": "#/definitions/WorkspaceLocation"},
+        "files": {"type": "array", "items": {"$ref": "#/definitions/WorkspaceFileVersion"}},
+        "removedPaths": {"type": "array", "uniqueItems": true, "items": {"$ref": "base.json#/definitions/WorkspaceRef/properties/relativePath"}},
+        "targetRef": {"type": "string", "minLength": 1}, "expectedTargetCommit": {"$ref": "#/definitions/Worktree/properties/baseCommit"}
+      },
+      "required": ["source", "destination", "files"],
+      "if": {"properties": {"source": {"required": ["commit"]}}}, "then": {"required": ["targetRef"]},
+      "else": {"not": {"anyOf": [{"required": ["targetRef"]}, {"required": ["expectedTargetCommit"]}, {"required": ["removedPaths"]}]}}
+    },
+    "WorkspaceCommit": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "commit": {"$ref": "#/definitions/Worktree/properties/baseCommit"}, "parents": {"type": "array", "items": {"$ref": "#/definitions/Worktree/properties/baseCommit"}},
+        "refs": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      },
+      "required": ["commit", "parents", "refs"]
+    },
+    "WorkspaceCommitGraph": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"position": {"$ref": "base.json#/definitions/SnapshotPosition"}, "repository": {"$ref": "#/definitions/WorkspaceLocation"}, "commits": {"type": "array", "items": {"$ref": "#/definitions/WorkspaceCommit"}}},
+      "required": ["position", "repository", "commits"]
+    },
+    "RemoteDeliverySource": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "origin": {"$ref": "round.json#/definitions/RemoteRoundRef"}, "originalRequestId": {"type": "string", "minLength": 1},
+        "consumptionId": {"$ref": "round.json#/definitions/RoundPermit/properties/consumptionId"}
+      },
+      "required": ["origin", "originalRequestId", "consumptionId"]
     }
   }
 }

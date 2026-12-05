@@ -920,6 +920,9 @@ pub struct DeliveryView {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_source: Option<RemoteDeliverySource>,
 }
 
 /// Content and provenance as registered by the holder, independently of the lifetime of the
@@ -1045,6 +1048,27 @@ pub enum MessageCauseKind {
     Correction,
 
     Message,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteDeliverySource {
+    pub consumption_id: String,
+
+    pub origin: RemoteRoundRef,
+
+    pub original_request_id: String,
+}
+
+/// Stable across reconnects. The role identifies the owning company, execution identifies
+/// the running instance, and tree and round identify this occurrence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteRoundRef {
+    pub execution: InstanceAddress,
+
+    pub round: RoundRef,
+
+    pub tree: TreeRef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1320,4 +1344,240 @@ pub struct SessionToken {
     pub token_digest: String,
 
     pub tree: TreeRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceListing {
+    pub entries: Vec<WorkspaceEntry>,
+
+    pub position: SnapshotPosition,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceEntry {
+    pub entry_kind: EntryKind,
+
+    pub identity: FileIdentity,
+
+    pub location: WorkspaceLocation,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    Directory,
+
+    File,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileIdentity {
+    pub file_id: String,
+
+    pub volume_id: String,
+}
+
+/// A path under a registered root on exactly this holding instance. The holder resolves and
+/// authorizes the actual object.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceLocation {
+    pub holder: InstanceAddress,
+
+    pub relative_path: String,
+
+    pub root_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FindWorkspaceParams {
+    #[serde(rename = "match")]
+    pub find_workspace_params_match: Match,
+
+    pub query: String,
+
+    pub under: WorkspaceLocation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Match {
+    Content,
+
+    Name,
+}
+
+/// Read the current file at location, or the exact revision returned by a read, write or
+/// conflict.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadWorkspaceParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<WorkspaceLocation>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<WorkspaceFileVersion>,
+}
+
+/// A readable immutable revision on its holder. File and volume identifiers are lossless
+/// strings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceFileVersion {
+    pub digest: String,
+
+    pub identity: FileIdentity,
+
+    pub location: WorkspaceLocation,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileContents {
+    pub bytes_base64: String,
+
+    pub revision: WorkspaceFileVersion,
+}
+
+/// The command ID identifies the write. The holder verifies the opened parent and final name
+/// before creating or replacing. Replacement also checks the observed file identity and
+/// revision.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WriteWorkspaceParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<WorkspaceFileVersion>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_base64: Option<String>,
+
+    pub location: WorkspaceLocation,
+
+    pub parent: FileIdentity,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upload: Option<ChunkManifest>,
+
+    pub write_mode: WriteMode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteMode {
+    Create,
+
+    Replace,
+}
+
+/// A conflict returns both durable readable versions. Unknown retains the original action
+/// for reconciliation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceWriteReceipt {
+    pub command_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current: Option<WorkspaceFileVersion>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposed: Option<WorkspaceFileVersion>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    pub state: WorkspaceWriteReceiptState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceWriteReceiptState {
+    Conflict,
+
+    Unknown,
+
+    Written,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceDiff {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commits: Option<CommitComparison>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<FileComparison>,
+
+    pub patch: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitComparison {
+    pub base_commit: String,
+
+    pub head_commit: String,
+
+    pub repository: WorkspaceLocation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileComparison {
+    pub after: WorkspaceFileVersion,
+
+    pub before: WorkspaceFileVersion,
+}
+
+/// Explicit copy from the pinned source to destination. A Git commit carries its objects
+/// plus only the selected working changes. An omitted expectedTargetCommit permits creation
+/// of the destination ref only.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferWorkspaceParams {
+    pub destination: WorkspaceLocation,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_target_commit: Option<String>,
+
+    pub files: Vec<WorkspaceFileVersion>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed_paths: Option<Vec<String>>,
+
+    pub source: WorkspaceRevision,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_ref: Option<String>,
+}
+
+/// The holder pins a directory revision or a Git checkout revision and its exact commit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceRevision {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+
+    pub location: WorkspaceLocation,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceCommitGraph {
+    pub commits: Vec<WorkspaceCommit>,
+
+    pub position: SnapshotPosition,
+
+    pub repository: WorkspaceLocation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceCommit {
+    pub commit: String,
+
+    pub parents: Vec<String>,
+
+    pub refs: Vec<String>,
 }
