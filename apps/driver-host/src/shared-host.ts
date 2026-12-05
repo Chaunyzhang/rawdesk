@@ -1,3 +1,4 @@
+import { runClaudeHost, type ClaudeBootstrap, type ClaudeChannel } from './claude-host.js';
 import { randomUUID } from 'node:crypto';
 import type { DriverHandshake } from '@rawdesk/contracts/driver';
 import type { EngineEndpointRegistration } from '@rawdesk/contracts/base';
@@ -10,16 +11,44 @@ export function serveSharedHost(hostLaunchId: string) {
   type Slot = { session: Promise<Session>; pending: Map<string, PromiseWithResolvers<unknown>> };
   const trees = new Map<string, Slot>();
   let hosts: HostedSessions | undefined;
+  let monitor: NodeJS.Timeout | undefined;
+  function observeHost() {
+    const rssBytes = process.memoryUsage.rss();
+    if (rssBytes <= 512 * 1024 ** 2 || !process.connected) return;
+    clearInterval(monitor);
+    process.send!({ hostLaunchId, rssBytes });
+  }
   const send = (treeId: string, message: object) => { if (process.connected) process.send!({ treeId, message }, undefined, undefined, () => {}); };
+  type Incoming = Parameters<Parameters<ClaudeChannel['messages']>[0]>[0];
+  const claude = new Map<string, { queued: Incoming[]; receive?: Parameters<ClaudeChannel['messages']>[0]; disconnected?: () => void }>();
   async function receive(treeId: string, message: VendorBoot & { method: string; id: string; result?: unknown;
     error?: string; frame: ExecutionFrame; registration: EngineEndpointRegistration; challenge: DriverHandshake | VendorBoot['challenge'] }) {
+    const existing = claude.get(treeId);
+    if (existing) {
+      if (existing.receive) existing.receive(message); else existing.queued.push(message);
+      return;
+    }
     let slot = trees.get(treeId);
-    if (message.method === 'open' || message.method === 'prepareResume') {
+    if (message.method === 'open' || message.method === 'prepareResume' || message.method === 'adoptLive') {
       const { driverId, execution } = message.config.account.registration;
       if (treeId !== message.open.tree.launchId || execution.instanceId !== process.env.RAWDESK_INSTANCE_ID ||
           execution.deviceId !== message.open.header.receiver.deviceId || message.open.header.receiver.instanceId !== execution.instanceId)
         throw Error('Wrong tree or execution instance');
       hosts ??= new HostedSessions(driverId, message.config.driverVersion, hostLaunchId);
+      if (driverId === 'claude') {
+        monitor ??= setInterval(observeHost, 1000).unref();
+        const channel: NonNullable<ReturnType<typeof claude.get>> = { queued: [] };
+        claude.set(treeId, channel);
+        function close() {
+          if (!claude.delete(treeId)) return;
+          if (process.connected) process.send!({ treeId, closed: true });
+        }
+        void runClaudeHost(message as unknown as ClaudeBootstrap, { connected: () => !!process.connected,
+          send(packet, done) { if (process.connected) process.send!({ treeId, message: packet }, undefined, undefined, done); },
+          messages(run) { channel.receive = run; for (const packet of channel.queued.splice(0)) run(packet); }, disconnected(run) { channel.disconnected = run; }, close,
+        }, hosts).catch(error => { if (message.method === 'adoptLive') send(treeId, { id: message.id, method: 'adopted', error: String(error) }); send(treeId, { method: 'unconfirmed', params: { reason: String(error), openFailed: true } }); close(); });
+        return;
+      }
       if (!slot) {
         const pending: Slot['pending'] = new Map();
         function call<T>(method: string, params?: unknown) {
@@ -89,6 +118,7 @@ export function serveSharedHost(hostLaunchId: string) {
       params: { reason: String(error), openFailed: packet.message.method === 'open' } }));
   });
   process.once('disconnect', () => {
+    for (const channel of claude.values()) channel.disconnected?.();
     for (const slot of trees.values()) {
       for (const p of slot.pending.values()) p.reject(Error('Supervisor disconnected'));
       void slot.session.then(session => session.close()).catch(() => {});

@@ -62,8 +62,8 @@ export class EngineLink {
   owns(store: CheckpointFile) { return this.store === store; }
 
   handshake(connection: EngineConnection, request: DriverHandshake): Promise<void>;
-  handshake(connection: EngineConnection, request: DriverHandshake, commandVersions: Record<string, number>, connected?: () => void): Promise<DriverCheckpoint>;
-  async handshake(connection: EngineConnection, request: DriverHandshake, commandVersions?: Record<string, number>, connected?: () => void): Promise<DriverCheckpoint | void> {
+  handshake(connection: EngineConnection, request: DriverHandshake, commandVersions: Record<string, number>, connected?: () => void, continueEngine?: boolean): Promise<DriverCheckpoint>;
+  async handshake(connection: EngineConnection, request: DriverHandshake, commandVersions?: Record<string, number>, connected?: () => void, continueEngine = false): Promise<DriverCheckpoint | void> {
     if (this.released) throw new Error('Host session was released');
     if (!validHandshake(request)) throw new Error('Invalid driver handshake');
     const previous = this.last;
@@ -73,10 +73,12 @@ export class EngineLink {
     }
     checkHeader(request.header, outbound(connection, request.header.requestId));
     const state = this.store.snapshot();
+    // A re-bound physical host may resume the authenticated original engine socket once.
+    const continuing = continueEngine && !previous && state.engine?.generation === connection.generation;
     if (registration.deviceId !== connection.peer.deviceId || registration.instanceId !== connection.peer.instanceId ||
         registration.engineLaunchId !== connection.engineLaunchId || !isDeepStrictEqual(request.tree, state.tree) ||
         (state.seat && !isDeepStrictEqual(state.seat.execution, connection.local)) ||
-        (state.engine?.engineLaunchId === connection.engineLaunchId && state.engine.generation >= connection.generation) ||
+        (state.engine?.engineLaunchId === connection.engineLaunchId && state.engine.generation >= connection.generation && !continuing) ||
         (this.last?.engineLaunchId === connection.engineLaunchId && this.last.generation >= connection.generation)) {
       throw new Error('Driver handshake does not match the registered engine or tree');
     }

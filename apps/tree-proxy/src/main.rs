@@ -614,7 +614,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     return;
                 }
-                let wait_for = if !owner.retiring {
+                let wait_for = if !owner.retiring && !launch.shared_host {
                     let Ok(exit) = owner.exit.try_clone() else {
                         return;
                     };
@@ -626,7 +626,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 drop(owner);
                 let _ = socket.write_all(b"ok");
                 drop(socket);
-                if let Some(exit) = wait_for {
+                if launch.shared_host {
+                    let _ = retire.send(Ok(()));
+                } else if let Some(exit) = wait_for {
                     let _ = retire.send(exited(&exit, -1).map(|_| ()));
                 }
             }

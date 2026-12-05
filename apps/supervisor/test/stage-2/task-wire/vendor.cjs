@@ -99,6 +99,12 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (codex) {
     const turn = { id: randomUUID(), status: 'inProgress', items: [] };
     response({ turn });
+    if (existsSync(join(process.env.CODEX_HOME, 'meter-recycle')) ||
+        body.self.roleId === 'leader' && existsSync(join(process.cwd(), 'meter-wait'))) {
+      const outputTokens = body.inputs.some(input => input.body === 'same-binding' || input.messageId === 'first') ? 3 : 7;
+      send({ method: 'thread/tokenUsage/updated', params: { threadId: thread, turnId: turn.id,
+        tokenUsage: { total: { totalTokens: 5 + outputTokens, inputTokens: 5, cachedInputTokens: 2, outputTokens } } } });
+    }
     if (body.inputs.some(input => input.body === 'sample-new-quota')) {
       require('node:fs').renameSync(join(process.env.CODEX_HOME, 'fixture-next-status'), join(process.env.CODEX_HOME, 'fixture-status'));
       send({ method: 'account/rateLimits/updated', params: { rateLimits: {} } });
@@ -123,6 +129,10 @@ createInterface({ input: process.stdin }).on('line', line => {
     if (body.inputs[0].prompt === 'one loop') {
       const fs = require('node:fs');
       const timer = setInterval(() => { if (fs.existsSync(join(process.cwd(), 'finish-loop'))) { clearInterval(timer); finish('completed'); } }, 10);
+    } else if (body.inputs[0].body === 'meter sample') {
+      for (let n = 0; n < 2; n++) send({ method: 'thread/tokenUsage/updated', params: { threadId: thread, turnId: turn.id,
+        tokenUsage: { total: { totalTokens: 8, inputTokens: 5, cachedInputTokens: 2, cacheWriteInputTokens: 1, outputTokens: 3 } } } });
+      finish('completed');
     } else if (body.inputs[0].body === 'same-binding') {
       const gate = join(process.env.CODEX_HOME, 'in-turn');
       require('node:fs').writeFileSync(gate, '');

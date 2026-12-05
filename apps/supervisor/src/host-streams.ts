@@ -146,8 +146,9 @@ export function hostStreams(deps: {
     watching = false;
   }
   let captured = false;
+  let disposed = false;
   function takeReaders() {
-    if ((socket && !socket.destroyed) || !current.handoff || !host.connected || hosts.get(launchId) !== current) return;
+    if (disposed || (socket && !socket.destroyed) || !current.handoff || !host.connected || hosts.get(launchId) !== current) return;
     if (!captured && !watching) {
       watching = true;
       watchFile(positionFile, { interval: 250, persistent: false }, archiveChanges);
@@ -168,10 +169,11 @@ export function hostStreams(deps: {
     }
   }
   socket?.once('close', takeReaders);
-  host.once('disconnect', () => {
+  const disconnected = () => {
     stopWatching();
     for (const peer of mcpReaders.values()) peer.destroy();
-  });
+  };
+  host.once('disconnect', disconnected);
 
   let finished: Promise<void> | undefined;
   async function finishTree() {
@@ -210,7 +212,13 @@ export function hostStreams(deps: {
     }
   }
   const finish = () => finished ??= finishTree().catch(error => { finished = undefined; throw error; });
-  return { finish, takeReaders, sealed(reply: { id: string; error?: string }) {
+  function unlisten() {
+    disposed = true;
+    host.off('disconnect', disconnected);
+    socket?.off('close', takeReaders);
+    disconnected();
+  }
+  return { finish, takeReaders, unlisten, sealed(reply: { id: string; error?: string }) {
     const pending = seals.get(reply.id);
     if (reply.error) pending?.reject(new Error(reply.error));
     else pending?.resolve();

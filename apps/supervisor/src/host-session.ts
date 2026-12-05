@@ -1,3 +1,4 @@
+import { transferLiveTree } from './host-recycle.js';
 import { ChildProcess } from 'node:child_process';
 import { type EventEmitter, once } from 'node:events';
 import { rmSync } from 'node:fs';
@@ -36,12 +37,15 @@ export interface Host {
   child: HostPeer; socket?: Socket; header: OpenRound['header']; seat: WorkerSeat;
   tree: OpenRound['tree']; registration: EngineEndpointRegistration; generation: number; verified: boolean;
   open: Pick<OpenRound, 'permit' | 'tree' | 'header'>; environment: NodeJS.ProcessEnv; credentialNames: Record<string, string>;
+  superseded?: () => void;
   start?: Promise<unknown>; closing?: boolean; finish?: () => Promise<unknown>;
   handoff?: { identity?: TreeIdentityReport; writer: WriterIdentity; challenge: DriverHandshake; proxy: ProxyWatermark;
     link: { local: InstanceAddress; peer: InstanceAddress; engineLaunchId: string; connectionGeneration: number } };
 }
 
 export type OriginalDispatch = {
+  legacySettings?: { settingsVersion: string; systemPrompt: string };
+  meterSource?: { tree: OpenRound['tree']; checkpoint: string };
   resume?: { vendorSessionId: string; generation: number };
   lines: AsyncIterator<string>; workspace: Awaited<ReturnType<typeof resolveWorkspace>>; config: object;
   enginePid: number; challenge: TreeChallenge; wrapperPath: string;
@@ -79,6 +83,9 @@ export function hostSessions(deps: {
     const dir = join(sockets, launchId);
     const bridgeSocket = join(dir, 'git.sock');
     const send = (message: object) => socket?.write(JSON.stringify(message) + '\n');
+    const done = Promise.withResolvers<void>();
+    previous?.superseded?.();
+    current.superseded = done.resolve;
     hosts.set(launchId, current);
     const handedOver = () => {
       const writer = writers.get(role.companyId);
@@ -97,6 +104,7 @@ export function hostSessions(deps: {
     let failedRelease: Promise<void> | undefined;
     const releaseOpen = () => failedRelease ??= releaseSeatTree({ ...current.seat, tree: current.tree }).catch(onError);
     const closed = () => {
+      done.resolve();
       disconnected();
       if (opening && !current.closing && hosts.get(launchId) === current) void releaseOpen();
       if (failedRelease) void failedRelease.then(() => socket?.end());
@@ -155,42 +163,56 @@ export function hostSessions(deps: {
     const streams = hostStreams({ current, hosts, instanceRoot, dir, local, send, currentCall, onError });
     const session: HostSession = {
       current, previous, original, versionRoot, dir, send, handedOver, reportLoss, releaseOpen,
-      opened() { opening = false; }, takeReaders: streams.takeReaders, finish: streams.finish,
+      opened() {
+        opening = false;
+        if (original) current.vendor?.onRecycle(transferLiveTree(current, original, {
+          directory: versionRoot, root: instanceRoot, sockets, local, writerCall, reportLoss,
+          writer: () => writers.get(role.companyId), owns: () => hosts.get(launchId) === current && !current.closing && !stopping(),
+        }));
+      }, takeReaders: streams.takeReaders, finish: streams.finish,
     };
     const forward = async (message: HostMessage) => {
       if (hosts.get(launchId) !== current || current.closing) return;
       await messages.get(message.method)?.(session, message);
     };
     host.on('message', forward);
+    function unlisten() {
+      streams.unlisten();
+      host.off('message', forward);
+      host.off('exit', closed);
+      host.off('disconnect', disconnected);
+      host.off('error', closed);
+    }
     if (!original || !socket) {
-      try { await attachDriver(local, current); } catch (error) { host.disconnect(); throw error; }
+      void done.promise.then(unlisten);
+      try { await attachDriver(local, current); } catch (error) { done.resolve(); host.disconnect(); throw error; }
       return;
     }
-    const { challenge, config, workspace, lines, wrapperPath } = original;
-    host.send({
-      method: 'open', open, ...(original.resume && { resume: original.resume }), challenge, registration, config, wrapperPath, credentialNames: current.credentialNames,
-      ...workspace, sockets: dir, checkpoint: join(instanceRoot, 'trees', launchId, 'driver.json')
-    });
-    for (; ;) {
-      const line = await lines.next();
-      if (line.done) break;
-      const reply = JSON.parse(line.value);
-      if (reply.method === 'sealed') {
-        streams.sealed(reply);
-      } else if (host.connected) host.send(reply);
-    }
-    if (current.verified && host.connected && hosts.get(launchId) === current) {
-      // The host can outlive this engine. Its original checkpoint and outstanding
-      // requests still need this IPC handler when the supervisor registers a writer.
-      if (!current.handoff) host.send({ method: 'disconnect' });
-      host.unref?.();
-      host.channel?.unref();
-      await once(host, 'exit');
-    }
-    host.off('message', forward);
-    host.off('exit', closed);
-    host.off('disconnect', disconnected);
-    host.off('error', closed);
+    try {
+      const { challenge, config, workspace, lines, wrapperPath } = original;
+      host.send({
+        method: 'open', open, challenge, registration, config, wrapperPath, credentialNames: current.credentialNames,
+        ...(original.meterSource && { meterSource: original.meterSource }),
+        ...(original.legacySettings && { legacySettings: original.legacySettings }), ...(original.resume && { resume: original.resume }),
+        ...workspace, sockets: dir, checkpoint: join(instanceRoot, 'trees', launchId, 'driver.json')
+      });
+      for (; ;) {
+        const line = await lines.next();
+        if (line.done) break;
+        const reply = JSON.parse(line.value);
+        if (reply.method === 'sealed') {
+          streams.sealed(reply);
+        } else if (host.connected) host.send(reply);
+      }
+      if (current.verified && host.connected && hosts.get(launchId) === current) {
+        // The host can outlive this engine. Its original checkpoint and outstanding
+        // requests still need this IPC handler when the supervisor registers a writer.
+        if (!current.handoff) host.send({ method: 'disconnect' });
+        host.unref?.();
+        host.channel?.unref();
+        await done.promise;
+      }
+    } finally { unlisten(); }
     if (host.connected && hosts.get(launchId)?.socket === socket) host.send({ method: 'disconnect' });
     host.unref?.();
     host.channel?.unref();

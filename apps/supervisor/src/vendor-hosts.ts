@@ -1,3 +1,4 @@
+import { SharedTreePeer } from './shared-tree-peer.js';
 import { execFile, fork, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -13,13 +14,14 @@ import type { HostPeer, OpenRound } from './host-session.js';
 import type { startTree } from './start-tree.js';
 
 export interface VendorConfig {
-  account?: RegisteredAccount; driverVersion: string; executable: string; configDir: string; sharedRoot?: string;
+  model?: string; officialDefaultModel?: boolean; account?: RegisteredAccount; driverVersion: string; executable: string; configDir: string; sharedRoot?: string;
 }
 
+export type TransferTree = (replacement: HostPeer, activate: () => Promise<void>) => Promise<void>;
 type RecordHost = (pid: number, versionRoot: string) => Promise<() => Promise<void>>;
-function sharedProcess(versionRoot: string, hostLaunchId: string, instanceId: string, recordHost?: RecordHost) {
+function sharedProcess(versionRoot: string, hostLaunchId: string, instanceId: string, overLimit: (rss: number) => void, recordHost?: RecordHost) {
   const child = fork(join(versionRoot, 'bin/driver-host.js'), ['--shared-host', hostLaunchId], {
-    detached: true, execArgv: [], env: { PATH: process.env.PATH, TMPDIR: tmpdir(), RAWDESK_INSTANCE_ID: instanceId },
+    cwd: versionRoot, detached: true, execArgv: [], env: { PATH: process.env.PATH, TMPDIR: tmpdir(), RAWDESK_INSTANCE_ID: instanceId },
     stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
   });
   const registered = recordHost?.(child.pid!, versionRoot).then(async forget => {
@@ -34,10 +36,14 @@ function sharedProcess(versionRoot: string, hostLaunchId: string, instanceId: st
     peer.emit('exit');
     if (!sessions.size && child.connected) child.disconnect();
   }
-  child.on('message', (packet: { treeId: string; closed?: boolean; message: object }) => {
+  child.on('message', (packet: { treeId: string; closed?: boolean; message: object; hostLaunchId?: string; rssBytes?: number }) => {
+    if (packet.hostLaunchId === hostLaunchId && packet.rssBytes && packet.rssBytes > 512 * 1024 ** 2) {
+      overLimit(packet.rssBytes); return;
+    }
     if (packet.closed) closed(packet.treeId);
     else sessions.get(packet.treeId)?.emit('message', packet.message);
   });
+  child.once('disconnect', () => { for (const peer of sessions.values()) peer.emit('disconnect'); });
   child.on('exit', () => { for (const key of sessions.keys()) closed(key); });
   child.on('error', () => { for (const key of sessions.keys()) closed(key); });
   class TreePeer extends EventEmitter implements HostPeer {
@@ -64,31 +70,94 @@ export function vendorHosts(instanceRoot: string, local: InstanceAddress, record
     if (!existing) holders.set(versionRoot, existing = holder(versionRoot).catch(error => { holders.delete(versionRoot); throw error; }));
     return existing;
   }
+  const transfers = new Map<string, () => void>();
+  const recoverable = new Map<string, Promise<{ sharedSessionRecovery?: boolean; sharedEngineContinuation?: boolean }>>();
+  function sharedCapabilities(directory: string) {
+    let probe = recoverable.get(directory);
+    if (!probe) {
+      probe = promisify(execFile)(process.execPath, [join(directory, 'bin/driver-host.js'), '--session-version', 'claude'],
+        { env: {}, timeout: 5000 }).then(({ stdout }) => JSON.parse(stdout)).catch(() => ({}));
+      recoverable.set(directory, probe);
+    }
+    return probe;
+  }
+  function startShared(directory: string, id: string, pool: HostPool) {
+    const shared = sharedProcess(directory, id, local.instanceId, rss => {
+      if (pool.draining.has(id)) return;
+      pool.draining.add(id);
+      console.warn('Driver host waiting for safe points', id, rss);
+      for (const schedule of transfers.values()) schedule();
+    }, recordHost);
+    children.set(id, shared);
+    shared.child.once('exit', () => { pool.draining.delete(id); if (children.get(id) === shared) children.delete(id); });
+    return shared;
+  }
   async function allocate(config: VendorConfig, versionRoot: string, open: Pick<OpenRound, 'tree' | 'permit'>, challenge: TreeChallenge, cancelled: () => boolean) {
     const account = config.account;
-    if (!account || !['codex', 'agy'].includes(account.registration.driverId)) return;
+    if (!account || !['claude', 'codex', 'agy'].includes(account.registration.driverId)) return;
     // An app-data-dir alone does not identify agy's shared initialization cache.
     if (account.registration.driverId === 'agy' && !config.sharedRoot) throw Error('Missing agy shared state root in the holder profile');
+    const capabilities = account.registration.driverId === 'claude' ? await sharedCapabilities(versionRoot) : undefined;
+    if (capabilities && !capabilities.sharedSessionRecovery) return;
     const agy = account.registration.driverId === 'agy' ? { officialRoot: config.configDir, sharedRoot: config.sharedRoot! } : undefined;
     const { pool, capacity } = await capacityFor(versionRoot);
-    const request = { tree: open.tree, account, compatibilityVersion: config.driverVersion, hostBuildRoot: versionRoot, executable: config.executable };
+    const request = { tree: open.tree, account, compatibilityVersion: config.driverVersion, hostBuildRoot: versionRoot, executable: config.executable,
+      sessionConfiguration: JSON.stringify({ model: config.model, officialDefaultModel: config.officialDefaultModel ?? false }) };
     let allocation = await pool.reserve(request);
     while (allocation.state === 'queued' && !cancelled()) { await delay(100); allocation = await pool.reserve(request); }
     if (cancelled()) { await pool.release(open.tree); throw Error('Vendor allocation closed'); }
     if (!allocation.hostLaunchId || allocation.state === 'released') throw Error('Vendor allocation closed');
-    const id = allocation.hostLaunchId;
-    let shared = children.get(id);
-    if (!shared?.child.connected) {
-      shared = sharedProcess(versionRoot, id, local.instanceId, recordHost);
-      children.set(id, shared);
-      const process = shared.child;
-      process.once('exit', () => { if (children.get(id)?.child === process) children.delete(id); });
-    }
-    const peer = shared.bind(open.tree.launchId);
+    let id = allocation.hostLaunchId;
+    const existing = children.get(id);
+    const shared = existing?.child.connected ? existing : startShared(versionRoot, id, pool);
+    const peer = new SharedTreePeer(shared.bind(open.tree.launchId));
+    peer.once('exit', () => transfers.delete(open.tree.launchId));
     try { await shared.registered; } catch (error) { await pool.release(open.tree); throw error; }
     let identity: TreeIdentityReport | undefined, idle: Resources | undefined;
     const proof = { binding: { request: challenge, expectedRound: open.permit.binding.round, proxyHeader: challenge.header } };
-    return { peer, hostLaunchId: id,
+    let moving: Promise<void> | undefined;
+    let transfer: TransferTree | undefined;
+    async function move(previous: string, migrate: TransferTree) {
+      const replacement = await pool.reserveMove(request, previous);
+      let target: HostPeer | undefined;
+      try {
+        const existing = children.get(replacement);
+        const next = existing?.child.connected ? existing : startShared(versionRoot, replacement, pool);
+        target = next.bind(open.tree.launchId);
+        await next.registered;
+        const carrier = target;
+        await migrate(carrier, async () => {
+          await pool.moveSession(request.tree, previous, replacement);
+          peer.move(carrier);
+          id = replacement;
+        });
+      } catch (error) {
+        if (id === previous) {
+          target?.kill?.('SIGTERM');
+          await pool.moveSession(request.tree, previous, replacement, true);
+        }
+        throw error;
+      }
+    }
+    function schedule() {
+      if (!capabilities?.sharedEngineContinuation || moving || !transfer || !pool.draining.has(id) || !peer.connected) return;
+      const previous = id, current = transfer;
+      moving = move(previous, current).catch(error => console.error('Original tree recycle', error)).finally(() => {
+        moving = undefined;
+        if (previous !== id || transfer !== current) schedule();
+      });
+    }
+    return { peer, get hostLaunchId() { return id; },
+      async beforeOpen() {
+        // A hot open replaces the round socket. Let a transfer already using it finish.
+        transfer = undefined;
+        await moving;
+      },
+      onRecycle(callback: TransferTree) {
+        transfer = callback;
+        transfers.set(open.tree.launchId, schedule);
+        schedule();
+      },
       async resume(next: Pick<OpenRound, 'permit'>, nextChallenge: TreeChallenge, stopped: () => boolean) {
         let entry = await pool.reserve(request, true);
         while (entry.state === 'queued' && !stopped()) { await delay(100); entry = await pool.reserve(request, true); }

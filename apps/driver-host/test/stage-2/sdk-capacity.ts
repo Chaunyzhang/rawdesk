@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
-import { open as openFile, readFile } from 'node:fs/promises';
+import { open as openFile, unlink } from 'node:fs/promises';
 import { release } from 'node:os';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { isDeepStrictEqual } from 'node:util';
+import { capacityGroups, type ExperimentBuild } from '@rawdesk/diagnostics/host-capacity';
+export { capacityGroups, readHostCapacity, type ExperimentBuild } from '@rawdesk/diagnostics/host-capacity';
 import type { VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { ProcessIdentity, TreeRef } from '@rawdesk/contracts/tree';
 import { controlClockMs, latencySummary } from '@rawdesk/diagnostics/control-timing';
 import { readProcessSamples, sameProcess } from '@rawdesk/process-platform/darwin/process-identity';
 import type { SessionCheckpoint } from '../../src/checkpoint.js';
 
-export const capacityGroups = [10, 50, 100] as const;
 const resultBytes = 1024 ** 2;
 const rssTargetBytes = 512 * 1024 ** 2;
 const rssSampleIntervalMs = 250;
@@ -60,16 +60,6 @@ export interface CapacitySession {
   // Send input on the successor; output evidence must come from the original round.
   continueOriginal(): Promise<{ live: LiveSession; output: VendorRoundRef }>;
 }
-export type ExperimentBuild = {
-  source: 'realSdk' | 'simulatedVendor';
-  driverId: string;
-  compatibilityVersion: string;
-  sdkVersion: string;
-  cliVersion: string;
-  authMode: string;
-  hostBuild: string;
-  sessionConfiguration: string;
-};
 export interface CapacityGroup {
   build: ExperimentBuild;
   versionRoot: string;
@@ -359,52 +349,10 @@ export async function writeSdkCapacity(path: string, report: CapacityReport | ((
     const result = typeof report === 'function' ? await report() : report;
     await file.writeFile(JSON.stringify(result, null, 2) + '\n');
     if (typeof report === 'function') return result;
-  } finally { await file.close(); }
-}
-
-function eligible(group: GroupResult) {
-  if (!Array.isArray(group.issues) || group.issues.length ||
-      typeof group.peakRssBytes !== 'number' || !(group.peakRssBytes > 0 && group.peakRssBytes <= rssTargetBytes) ||
-      !Array.isArray(group.load) || group.load.length !== group.sessions ||
-      !Array.isArray(group.continuity) || group.continuity.length !== group.sessions ||
-      !Array.isArray(group.planned) || group.planned.length !== 3) return false;
-
-  for (const kind of ['PreToolUse', 'canUseTool'] as const) {
-    const stats = group.distribution?.[kind];
-    if (!stats || !Number.isSafeInteger(stats.samples) || stats.samples <= 0 ||
-        stats.timeouts !== 0 || stats.unconfirmed !== 0 || stats.expired !== 0) return false;
-  }
-  return group.planned.filter(item => item?.request?.kind === 'PreToolUse' &&
-      item.outcome === 'answered' && item.markerCount === 1).length === 1 &&
-    group.planned.filter(item => item?.request?.kind === 'canUseTool' &&
-      item.outcome === 'answered' && item.markerCount === 1).length === 1 &&
-    group.planned.filter(item => item?.request?.kind === 'PreToolUse' &&
-      item.outcome === 'expired' && item.markerCount === 0).length === 1;
-}
-
-// Adapt the persisted evidence to Task-22's hostSessions(driverId, compatibilityVersion).
-// A partial matrix, another build or local fixture supplies no allocation value.
-export async function readHostCapacity(path: string, build: ExperimentBuild) {
-  const raw: string | undefined = await readFile(path, 'utf8').catch(error => {
-    if (error.code === 'ENOENT') return undefined;
+  } catch (error) {
+    await unlink(path);
     throw error;
-  });
-  if (raw === undefined) return undefined;
-  let report: CapacityReport;
-  try { report = JSON.parse(raw); }
-  catch (error) { if (error instanceof SyntaxError) return undefined; throw error; }
-  if (report?.schemaVersion !== 1 || build.source !== 'realSdk' || !isDeepStrictEqual(report.build, build) ||
-      report.os !== process.platform || report.osRelease !== release() || report.arch !== process.arch ||
-      !Array.isArray(report.groups)) return undefined;
-
-  const usable = new Map<number, boolean>();
-  for (const group of report.groups) {
-    if (!Number.isSafeInteger(group?.sessions) || group.sessions < 2) continue;
-    usable.set(group.sessions, (usable.get(group.sessions) ?? true) && eligible(group));
-  }
-  if (!capacityGroups.every(size => usable.has(size))) return undefined;
-  const sizes = [...usable].filter(([, passes]) => passes).map(([size]) => size);
-  return sizes.length ? Math.max(...sizes) : undefined;
+  } finally { await file.close(); }
 }
 
 if (import.meta.main) {

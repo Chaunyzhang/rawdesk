@@ -34,7 +34,7 @@ import { publicGroups, accountingVariants, accountingValidator } from './runtime
 import { forgetWaitTree, wake } from './execution/open-round.js';
 import type { IdleRound } from './execution/prepare-round.js';
 import { roundWriterActions } from './execution/reconnect-actions.js';
-import { assignmentSettings, budgetCommands } from './execution/round-config.js';
+import { assignmentSettings, budgetCommands, companyPricing } from './execution/round-config.js';
 import { type LiveControl, roundControls } from './execution/round-control.js';
 import { roundLinkMessages, roundPermitMessages, roundReportMessages } from './execution/round-messages.js';
 import { mailSchedule } from './execution/schedule.js';
@@ -118,7 +118,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
     artifacts: { registered }, sessions,
     settingsFor: assignmentSettings(options, company),
   });
-  const mutations = new Map<string, CommandHandler>(Object.entries({ ...assignments,
+  const mutations = new Map<string, CommandHandler>(Object.entries({ ...assignments, ...companyPricing(db, root, control.forCaller),
     ...companyMutations(db, mail, caller => !!control.forCaller(caller)) }));
   mutations.set('occupancy.interrupt', interruptHandler);
   const liveControls = new Map<string, LiveControl>();
@@ -147,7 +147,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
     })),
   };
   const actions = new Map(Object.entries({
-    ...runtimeActions({ options, company, actor, commit, mail, cut, bound, collection, state, schedule, recover }),
+    ...runtimeActions({ db, options, company, actor, commit, mail, cut, bound, collection, state, schedule, recover }),
     ...roundWriterActions({ observeAccount: probes.observe, db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule }),
     ...managedToolActions({ options, company, db, writer, commit, committed }),
   }));

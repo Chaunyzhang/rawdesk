@@ -107,5 +107,5 @@ export function restoredRound(tx: Pick<TransactionReader,'readRow'>, roleId: str
   const id = tx.readRow({ domain: 'occupancy.sessionBoundary', id: roleId })?.value.handoffId;
   if (typeof id !== 'string') return;
   const record = sessionTransfer(tx, id);
-  if (record?.phase === 'committed' && record.claim?.sessionId === sessionId) return record.restored && { ...record.restored, handoffId: record.handoffId, originalAttempt: record.target.round.attemptId };
+  if (record?.phase === 'committed' && record.claim?.sessionId === sessionId) return record.restored && { ...record.restored, handoffId: record.handoffId, originalAttempt: record.target.round.attemptId, carry: record.claim.destination === 'carry' };
 }

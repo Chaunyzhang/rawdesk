@@ -1,3 +1,5 @@
+import { channel } from 'node:diagnostics_channel';
+import { markCommand } from '@rawdesk/diagnostics/control-timing';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Socket } from 'node:net';
@@ -50,11 +52,19 @@ export function serveWriterCommands(commands: ReadonlyMap<string, CompanyCommand
   ownerFor: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined,
   lifetime: { close?(): void; state: WriterState; sockets: Set<Socket>; pending: ReadonlyMap<string, Promise<unknown>>;
     collection: { close(): Promise<void> }; committed: BroadcastChannel; db: DatabaseSync }, port?: MessagePort) {
+  const settings = channel('rawdesk.writer-settings');
+  if (settings.hasSubscribers) {
+    const pragma = (key: string) => lifetime.db.prepare('PRAGMA ' + key).get()?.[key];
+    settings.publish({ journalMode: pragma('journal_mode'), synchronous: pragma('synchronous'), fullfsync: pragma('fullfsync') });
+  }
   serveCompanyThread<{ command: WireCommandEnvelope; caller: AuthenticatedCaller }, unknown>(async ({ command, caller }) => {
     try {
       const handle = commands.get(command.method);
       if (!handle) throw localFailure('INVALID_ARGUMENT', command.commandId);
-      return await handle(command, caller, ownerFor(caller));
+      markCommand(command, 'startedMs');
+      const receipt = await handle(command, caller, ownerFor(caller));
+      if (typeof receipt === 'object' && receipt !== null && 'commitSequence' in receipt) markCommand(command, 'committedMs');
+      return receipt;
     } catch (error) { throw failure(error, command.commandId); }
   }, async () => {
     lifetime.state.closing = true;

@@ -63,4 +63,3 @@ export function currentBoundaryCredentials(tx: Pick<TransactionReader,'readRow'>
   }));
   return isDeepStrictEqual(recorded.held, authorized);
 }
-

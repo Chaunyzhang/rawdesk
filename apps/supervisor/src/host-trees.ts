@@ -11,7 +11,7 @@ import { localFailure } from '@rawdesk/device-transport/local';
 import { readProcessSamples } from '@rawdesk/process-platform/darwin/process-identity';
 import type { createWorktreeHolder } from '@rawdesk/system-integrations/git/worktree';
 import {
-  challengeTree, commitControlReceipt, controlReadings, interruptTree, sampleProcessMemory, stopTree,
+  challengeTree, commitControlReceipt, controlReadings, readPressureSample, interruptTree, sampleProcessMemory, stopTree,
 } from './control.js';
 import type { DispatchHandler } from './host-dispatch.js';
 import { RetainedHost } from './host-reconnect.js';
@@ -24,6 +24,7 @@ import type { startSupervisor } from './start.js';
 export function hostTrees(deps: {
   instanceRoot: string; versionRoot: string; local: InstanceAddress; sockets: string;
   hosts: Map<string, Host>; resolvingSeats: Set<WorkerSeat>; supervisor: Awaited<ReturnType<typeof startSupervisor>>;
+  markControl?: Parameters<typeof interruptTree>[2];
   worktrees: ReturnType<typeof createWorktreeHolder>; writers: Map<string, WriterIdentity>;
   transfers: Map<string, PromiseWithResolvers<WriterIdentity>>; writerCall: WriterCall;
 }) {
@@ -95,8 +96,8 @@ export function hostTrees(deps: {
     return positions;
   }
 
-  type TreeControl = { action: 'read' | 'interrupt' | 'stop'; tree: TreeRef; round: OpenRound['permit']['binding']['round']; requestId: string };
-  async function controlOriginalTree(request: TreeControl, engineLaunchId: string): Promise<LiveControlReadings | TreeControlEvidence | null> {
+  type TreeControl = { action: 'read' | 'interrupt' | 'stop' | 'pressure'; tree: TreeRef; round: OpenRound['permit']['binding']['round']; requestId: string };
+  async function controlOriginalTree(request: TreeControl, engineLaunchId: string): Promise<LiveControlReadings | TreeControlEvidence | Awaited<ReturnType<typeof readPressureSample>> | null> {
     const { action, tree, round, requestId } = request;
     const companyId = round.role.companyId;
     if (supervisor.endpointFor(companyId)?.engineLaunchId !== engineLaunchId ||
@@ -105,6 +106,12 @@ export function hostTrees(deps: {
     if (!host?.verified || !isDeepStrictEqual(host.tree, tree) || !isDeepStrictEqual(host.open.permit.binding.round, round)) {
       if (action === 'read') return null;
       throw localFailure('WRITE_CONFLICT');
+    }
+    if (action === 'pressure') {
+      const sample = await readPressureSample(join(sockets, tree.launchId), { kind: 'tree.challenge', tree, challenge: randomUUID(),
+        header: { ...host.header, requestId } });
+      if (!isDeepStrictEqual(sample.identity.activeRound, round)) throw localFailure('WRITE_CONFLICT');
+      return sample;
     }
     if (action === 'read') {
       const identity = await currentTreeIdentity(host, requestId);
@@ -118,13 +125,13 @@ export function hostTrees(deps: {
     const socket = join(sockets, tree.launchId, 'control.sock');
     if (action === 'stop') return stopTree(socket, { kind: 'tree.stop', header, tree, round });
     if (action !== 'interrupt') throw localFailure('INVALID_ARGUMENT');
-    const evidence = await interruptTree(socket, { kind: 'tree.interrupt', header, tree, round });
+    const evidence = await interruptTree(socket, { kind: 'tree.interrupt', header, tree, round }, deps.markControl);
     try {
       const { commitMs } = await commitControlReceipt(evidence.receipt, async receipt => {
         const writer = await (transfers.get(companyId)?.promise ?? writers.get(companyId));
         if (!writer) throw localFailure('HOST_OFFLINE');
         await writerCall(writer, 'treeControlReceipt', { ...evidence, receipt });
-      });
+      }, deps.markControl);
       return { ...evidence, receipt: { ...evidence.receipt, persisted: true }, commitMs };
     } catch {
       // The original OS response can still be returned if its company commit was not confirmed.

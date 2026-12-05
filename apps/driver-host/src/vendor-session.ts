@@ -23,7 +23,9 @@ import { HostedSessions, type SessionAuthority } from './sessions.js';
 import { vendorAdapter, NativeResumeRefused } from './vendor-adapter.js';
 
 export interface VendorBoot {
+  legacySettings?: { settingsVersion: string; systemPrompt: string };
   boundary?: { legacySettings?: { settingsVersion: string; systemPrompt: string }; checkpoint: string; target: import('@rawdesk/contracts/driver').VendorRoundRef; sessionId: string; generation: number };
+  meterSource?: { tree: TreeChallenge['tree']; checkpoint: string };
   resume?: { vendorSessionId: string; generation: number };
   open: Pick<HarnessOpen, 'tree' | 'header' | 'permit'>; challenge: TreeChallenge; registration: EngineEndpointRegistration; checkpoint: string; cwd: string;
   workspaceIdentity: ResolvedWorkspace; sockets: string;
@@ -46,6 +48,16 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   if (driver !== 'codex' && driver !== 'agy') throw Error('Unregistered vendor protocol');
   const installed = installedDriver(driver);
   const binding = initial.open.permit.binding;
+  if (driver === 'codex' && initial.resume && initial.meterSource && !store.snapshot().codexMeter) {
+    const source = JSON.parse(await readFile(initial.meterSource.checkpoint, 'utf8')) as import('./checkpoint.js').SessionCheckpoint;
+    const thread = initial.resume.vendorSessionId;
+    const meter = source.codexMeter;
+    if (isDeepStrictEqual(source.tree, initial.meterSource.tree) && isDeepStrictEqual(source.seat?.role, binding.round.role) &&
+        (!source.admission || source.admission.permit.binding.accountRef === binding.accountRef) &&
+        source.vendorSessionId === thread && source.vendorConnectionGeneration + 1 === initial.resume.generation && meter?.threadId === thread) {
+      await store.update(next => { next.codexMeter = meter; });
+    }
+  }
   const address: HostSession = { tree, driverLaunchId: hosts.driverLaunchId, vendorInstanceId: randomUUID() };
   let input: Socket | undefined, output: Socket | undefined;
   let closed = false, lostReported = false;
@@ -137,7 +149,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     await once(reader, 'connect');
     const lines = createInterface({ input: reader });
     adapter = vendorAdapter(driver as 'codex' | 'agy', {
-      generation: store.snapshot().vendorConnectionGeneration, ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt: config.systemPrompt,
+      generation: store.snapshot().vendorConnectionGeneration, meterCheckpoint: store.snapshot().codexMeter, ...(initial.resume && { resume: initial.resume }), session: address, cwd: boot.cwd, accountRef: binding.accountRef, url, systemPrompt: config.systemPrompt,
       ...(!config.officialDefaultModel && { model: config.model }), milestone: step => call('resource', { milestone: step }),
       write(message) {
         const bytes = Buffer.from(JSON.stringify(message) + '\n');
@@ -170,6 +182,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
           buffered = [];
           try {
             adapter!.observe(frame, { header: proxyHeader(sourceRef), observedAtMs: Date.now(), sequence: frame.sequence, sourceRef });
+            const meter = adapter!.meterCheckpoint();
+            if (meter) next.codexMeter = meter;
             for (const report of buffered) {
               if (driver === 'agy' && report.kind === 'driver.approvalPending') {
                 const child = childForTool(next, report.target.vendorSessionId, report.toolCallId);
@@ -203,8 +217,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   }
 
   function runtimeIdentity(observed: NonNullable<typeof runtime>) {
-    const { driverVersion: _adapterVersion, ...configuration } = initial.boundary?.legacySettings
-      ? { ...config, ...initial.boundary.legacySettings } : immutableConfig(config);
+    const legacy = initial.boundary?.legacySettings ?? initial.legacySettings;
+    const { driverVersion: _adapterVersion, ...configuration } = legacy ? { ...config, ...legacy } : immutableConfig(config);
     return { execution: binding.execution, driverId: driver, authMode: config.account.registration.authMode,
             accountRef: binding.accountRef, accountConfigVersion: binding.accountConfigVersion, platform: process.platform + '-' + process.arch,
             ...(installed.actualHostBuild && { actualHostBuild: installed.actualHostBuild }),
@@ -261,6 +275,9 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       if (!source.sealedCut || !isDeepStrictEqual(source.sealedCut.target, initial.boundary.target) ||
           !isDeepStrictEqual(source.sealedCut.positions, positions)) throw Error('Original handoff cut differs');
       if (!runtime) {
+        const meter = source.codexMeter;
+        if (meter && meter.threadId === initial.resume?.vendorSessionId)
+          await store.update(next => { next.codexMeter = meter; });
         try { await start(); }
         catch (error) {
           if (!(error instanceof NativeResumeRefused)) throw error;

@@ -41,6 +41,7 @@ type RequestRow = {
 const requestRef = (id: string, requestId: string) =>
   ({ domain: 'execution.providerRequest', id: JSON.stringify([id, requestId]) });
 const sessionRef = (id: string) => ({ domain: 'execution.hostSession', id });
+const pendingHostRef = (id: string) => ({ domain: 'execution.pendingProviderHost', id });
 const formItemId = (id: string) => JSON.stringify(['execution.formPending', id]);
 
 export function publicForm<T extends Form>(form: T): T {
@@ -64,22 +65,46 @@ export function rememberProviderHost(tx: WriteTransaction, id: string, launchId:
   if (!tx.readRow(ref)) put(tx, ref, { tree });
 }
 
+export function replaceProviderHost(tx: WriteTransaction, id: string, tree: D.TreeRef, driverLaunchId: string) {
+  const ref = sessionRef(id);
+  const original = tx.readRow(ref)?.value as D.HostSession | undefined;
+  if (original && !equal(original.tree, tree)) throw Error('Wrong replacement provider tree');
+  rememberProviderHost(tx, id, driverLaunchId, tree);
+  if (!original) {
+    // The first checkpointed report may still be in the outgoing host's queue.
+    put(tx, pendingHostRef(id), { tree, driverLaunchId });
+    return;
+  }
+  if (original.driverLaunchId === driverLaunchId) return;
+  rememberProviderHost(tx, id, original.driverLaunchId, tree);
+  put(tx, ref, { ...original, driverLaunchId });
+}
+
 // Checkpoint facts retain the host that witnessed them. This history is never
 // used to address a command or establish a currently writable connection.
+export function confirmedProviderHost(tx: TransactionReader, id: string, session: D.HostSession) {
+  return equal(tx.readRow(witnessRef(id, session.driverLaunchId))?.value.tree, session.tree);
+}
+
 export function witnessedProviderSession(tx: TransactionReader, id: string, session: D.HostSession) {
   const prior = tx.readRow(sessionRef(id))?.value as D.HostSession | undefined;
   if (!prior || !equal(prior.tree, session.tree) || prior.vendorInstanceId !== session.vendorInstanceId) return false;
   if (equal(prior, session) || equal(currentProviderSession(tx, id), session)) return true;
-  return equal(tx.readRow(witnessRef(id, session.driverLaunchId))?.value.tree, session.tree);
+  return confirmedProviderHost(tx, id, session);
 }
 
 export function observeProviderSession(tx: WriteTransaction, id: string, tree: D.TreeRef, session: D.HostSession) {
   if (!equal(session.tree, tree)) throw new Error('Wrong provider tree');
   const ref = sessionRef(id);
   const prior = tx.readRow(ref)?.value as D.HostSession | undefined;
-  if (prior && !witnessedProviderSession(tx, id, session))
-    throw new Error('Wrong provider session');
-  if (!prior) put(tx, ref, session);
+  if (prior) {
+    if (!witnessedProviderSession(tx, id, session)) throw new Error('Wrong provider session');
+    return;
+  }
+  const pending = tx.readRow(pendingHostRef(id))?.value;
+  if (pending && (!equal(pending.tree, tree) || !confirmedProviderHost(tx, id, session)))
+    throw new Error('Provider session does not match a handshaken host');
+  put(tx, ref, pending ? { ...session, driverLaunchId: pending.driverLaunchId } : session);
 }
 
 function sameForm(original: Form, observed: Form) {

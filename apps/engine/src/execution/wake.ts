@@ -45,7 +45,7 @@ export type MailIntent = {
   credentials: [string, number][];
   scope?: ExecutionScope;
   roleInput?: RoleInput;
-  resume?: { vendorSessionId: string; generation: number };
+  resume?: { vendorSessionId: string; generation: number; sourceTree?: TreeRef };
   launchProfile?: import('./account-config.js').LaunchProfile;
   occurrence?: WakeOccurrence;
 };
@@ -168,7 +168,7 @@ export type WakeRequest = {
   credentialRefs: readonly string[];
   credentialBusinessId?: string;
   roleInput?: RoleInput;
-  resume?: { vendorSessionId: string; generation: number };
+  resume?: { vendorSessionId: string; generation: number; sourceTree?: TreeRef };
   launchProfile?: import('./account-config.js').LaunchProfile;
   occurrence?: {
     id: string;

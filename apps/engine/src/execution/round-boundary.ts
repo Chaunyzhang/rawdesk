@@ -334,7 +334,8 @@ export function prepareBoundaryWake(...args: Parameters<typeof prepareMailWake>)
   if (record.claim!.sessionId !== tx.readRow(currentRef(round.role))?.value.sessionId) return prepareMailWake(...args);
   if (round.sessionId !== record.claim!.sessionId) return;
   const replacement = equal(request.replacesPrepared, record.restored!.session.tree) &&
-    request.resume?.vendorSessionId === record.restored!.vendorSessionId && request.resume.generation === record.restored!.generation + 1;
+    (record.claim!.destination === 'carry' ? !request.resume :
+      request.resume?.vendorSessionId === record.restored!.vendorSessionId && request.resume.generation === record.restored!.generation + 1);
   if (!replacement && !equal(request.tree, record.restored!.session.tree)) {
     // A reservation that never opened (including a released first attempt) is
     // not proof that the successor served. Its opened receipt survives reboot.
@@ -362,10 +363,12 @@ export function boundaryRoundVersion(db: DatabaseSync, tx: TransactionReader, ro
     const identity = tx.readRow({ domain: 'execution.send', id: round.attemptId })?.value.identity as
       import('@rawdesk/contracts/tree').TreeIdentityReport | undefined;
     if (identity?.agent && equal(identity.tree, opened.session.tree) && selected?.replacementTree && equal(opened.session.tree, selected.replacementTree) && equal(opened.target.round, round) &&
-        opened.target.vendorSessionId === connection.vendorSessionId && opened.target.vendorConnectionGeneration === connection.generation + 1 &&
+        (handoff.claim?.destination === 'carry'
+          ? opened.target.vendorSessionId !== connection.vendorSessionId && opened.target.vendorSessionId !== handoff.original.vendorSessionId && opened.target.vendorConnectionGeneration === 1
+          : opened.target.vendorSessionId === connection.vendorSessionId && opened.target.vendorConnectionGeneration === connection.generation + 1) &&
         equal(opened.runtime, connection.runtime))
       return { handoffId: handoff.handoffId, previous: handoff.original, round, connection: { ...connection,
-        session: opened.session, generation: opened.target.vendorConnectionGeneration, bootId: identity.bootId, agent: identity.agent }, sourceRef: opened.sourceRef,
+        session: opened.session, vendorSessionId: opened.target.vendorSessionId, generation: opened.target.vendorConnectionGeneration, bootId: identity.bootId, agent: identity.agent }, sourceRef: opened.sourceRef,
         ...(handoff.cut && { sourceWatermark: handoff.cut.sourceWatermark, positions: handoff.cut.positions }) };
     if (equal(opened.target.round, round) && opened.target.vendorSessionId === connection.vendorSessionId &&
         opened.target.vendorConnectionGeneration === connection.generation && equal(opened.session, connection.session) &&

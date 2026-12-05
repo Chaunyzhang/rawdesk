@@ -64,6 +64,13 @@ async function challenge(directory: string, request: TreeChallenge): Promise<Tre
 function runFixtureHost(root: string, launch: string) {
   const sessions = new HostedSessions('driver', claudeDriverVersion, launch);
   const contexts = new Map<string, HostContext>();
+  const challenges = new Map<string, PromiseWithResolvers<TreeIdentityReport>>();
+  async function guardianChallenge(name: string, challenge: TreeChallenge) {
+    const rpcId = randomUUID(), result = Promise.withResolvers<TreeIdentityReport>();
+    challenges.set(rpcId, result);
+    try { process.send!({ rpcId, name, challenge }); return await result.promise; }
+    finally { challenges.delete(rpcId); }
+  }
   async function run(command: HostCommand) {
     const { name } = command;
     const directory = join(root, name);
@@ -151,7 +158,7 @@ function runFixtureHost(root: string, launch: string) {
         consumePermit: async () => 'consumed', execution: () => undefined,
       }, generation === 1 ? undefined : {
         inventory: identity, header: header('recover'), processes: () => readProcessSnapshot(root),
-        challenge: request => challenge(directory, request), attach: verified => holder.reattach(verified, config, tracedPipe),
+        challenge: request => guardianChallenge(name, request), attach: verified => holder.reattach(verified, config, tracedPipe),
       });
       const connection: EngineConnection = {
         peer: device, local: device, engineLaunchId: 'engine', generation,
@@ -190,7 +197,13 @@ function runFixtureHost(root: string, launch: string) {
       [{ ...open.inputs[0], messageId: randomUUID(), body: JSON.stringify(work) }]);
   }
 
-  process.on('message', (command: HostCommand & { rpcId: string }) => {
+  process.on('message', (command: HostCommand & { rpcId: string; challengeReply?: TreeIdentityReport; challengeError?: string }) => {
+    const response = challenges.get(command.rpcId);
+    if (response) {
+      if (command.challengeReply) response.resolve(command.challengeReply);
+      else response.reject(Error(command.challengeError));
+      return;
+    }
     void run(command).then(value => process.send!({ rpcId: command.rpcId, value }),
       error => process.send!({ rpcId: command.rpcId, error: String(error.stack ?? error) }));
   });

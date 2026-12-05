@@ -1,3 +1,11 @@
+import { channel } from 'node:diagnostics_channel';
+
+const samples = channel('rawdesk.control-timing');
+export function markCommand(request: { commandId: string; method: string; params: object }, stage: string) {
+  if (!samples.hasSubscribers || !['occupancy.interrupt', 'conversation.send'].includes(request.method)) return;
+  const round = (request.params as { round?: { attemptId?: string } }).round;
+  samples.publish({ requestId: request.commandId, method: request.method, attemptId: round?.attemptId, stage, at: controlClockMs() });
+}
 // One host's monotonic clock, shared by its Node processes and worker threads.
 // These marks live in the experiment, never in a vendor frame or a company row.
 export const controlClockMs = () => Number(process.hrtime.bigint()) / 1e6;

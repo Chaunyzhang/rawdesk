@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { EngineEndpointRegistration } from '@rawdesk/contracts/base';
+import { canonicalJson, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { openRoundDigest, type OpenRound, type SendEvidence } from '@rawdesk/contracts/harness';
@@ -24,6 +24,9 @@ const validMailOpen = getValidator('#/definitions/OpenRound');
 // express their separate amounts. Each open still consumes its reservation.
 function sharedQueryConfig(config: HolderConfig) {
   const launch = { ...config };
+  // A later mail can spell the same JSON address in a different key order.
+  if (config.environment.RAWDESK_ROLE) launch.environment = { ...config.environment,
+    RAWDESK_ROLE: canonicalJson(JSON.parse(config.environment.RAWDESK_ROLE)) };
   if ('apiBudget' in launch) delete launch.apiBudget;
   return launch;
 }
@@ -191,7 +194,7 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
         if (previous?.kind === 'driver.roundOpenedV2' && previous.target.vendorSessionId === live.target.vendorSessionId &&
             previous.target.vendorConnectionGeneration === live.target.vendorConnectionGeneration) {
           const { settings: _previousSettings, ...running } = previous;
-          next.runningOpening = { ...running, openRequestId: frame.header.requestId, target: live.target,
+          next.runningOpening = { ...running, session: { ...running.session, driverLaunchId: next.host?.driverLaunchId ?? running.session.driverLaunchId }, openRequestId: frame.header.requestId, target: live.target,
             sourceRef: previous.sourceRef };
         }
         next.active = { live, openRequestId: frame.header.requestId, promptId,
@@ -211,19 +214,7 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
           if (!this.sdk) {
             this.initializing = true;
             try {
-              const sdk = startClaude(config, state.vendorSessionId, this.coldPipe(enter), {
-                hooks: this.permissions.hooks, record: frame => this.io(() => this.record(frame)), permission: call => this.permission(call),
-                answered: id => this.io(() => this.answered(id)), disconnected: () => this.disconnectVendor(),
-              });
-              this.launchEvidence = sdk.launchEvidence;
-              this.finished = sdk.finished.finally(() => this.vendorClosed());
-              void this.finished.catch(() => {});
-              if (this.ports.rawdeskMcpUrl) {
-                const url = await this.ports.rawdeskMcpUrl(frame);
-                current();
-                await sdk.publishRawdeskMcp(url);
-              }
-              this.sdk = sdk;
+              await this.initializeSdk(config, frame, enter, current);
             } finally { this.initializing = false; }
           }
           current();
@@ -238,6 +229,55 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
         }
       },
     };
+  }
+
+  private async initializeSdk(config: HolderConfig, frame: Frame, enter: () => void, current: () => void) {
+    const sdk = startClaude(config, this.store.snapshot().vendorSessionId, this.coldPipe(enter), {
+      hooks: this.permissions.hooks, record: frame => this.io(() => this.record(frame)), permission: call => this.permission(call),
+      answered: id => this.io(() => this.answered(id)), disconnected: () => this.disconnectVendor(),
+    });
+    this.launchEvidence = sdk.launchEvidence;
+    this.finished = sdk.finished.finally(() => this.vendorClosed());
+    void this.finished.catch(() => {});
+    if (this.ports.rawdeskMcpUrl) {
+      const url = await this.ports.rawdeskMcpUrl(frame);
+      current();
+      await sdk.publishRawdeskMcp(url);
+    }
+    this.sdk = sdk;
+    return sdk;
+  }
+
+  async prepareNative(frame: Frame) {
+    if (this.sdk || this.initializing || this.store.snapshot().admission) throw Error('Claude session already initialized');
+    this.initializing = true;
+    try {
+      const config = sharedQueryConfig(await this.ports.resolve(frame));
+      this.config = config;
+      const sdk = await this.initializeSdk(config, frame, () => {}, () => this.disconnected.signal.throwIfAborted());
+      const launch = sdk.launchEvidence();
+      if (launch) this.ports.opening?.(launch);
+      return sdk.nativeSetup?.();
+    } finally { this.initializing = false; }
+  }
+
+  async sealBoundary(target: D.VendorRoundRef, positions: D.StreamPosition[], through: number) {
+    if (!this.handoff) return false;
+    const cut = { target, positions };
+    const check = () => {
+      const state = this.store.snapshot();
+      return !this.initializing && !this.store.openInProgress && !state.active && !state.protocolRound &&
+        !state.partialLine && !state.forms?.length && !state.reports.length && !state.extraReports?.length &&
+        !Object.values(state.children ?? {}).some(child => !child.ended) && !Object.keys(state.childPermissions ?? {}).length &&
+        state.contiguousThrough === through && positions.some(p => p.consumer === 'driverHost' && p.stream === 'rawOutput' && p.contiguousThrough === through) &&
+        state.vendorSessionId === target.vendorSessionId && state.vendorConnectionGeneration === target.vendorConnectionGeneration &&
+        isDeepStrictEqual(state.admission?.permit.binding.round, target.round);
+    };
+    if (this.store.snapshot().sealedCut) return isDeepStrictEqual(this.store.snapshot().sealedCut, cut);
+    if (!check() || !await this.handoff.tryRelease(check)) return false;
+    this.engine.release();
+    await this.store.update(next => { next.sealedCut = cut; });
+    return true;
   }
 
   private coldPipe(beforeLaunch: () => void): TreeProcessPort {
@@ -277,7 +317,13 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
 
   // The supervisor has challenged the old tree and bound this host's data sockets.
   // Initialize on those descriptors. Reopening a live attempt never resends its prompt.
-  async reattach(verified: TreeIdentityReport, resolved: HolderConfig, pipe: AttachedPipe) {
+  recoveryConfiguration() {
+    if (!this.config) throw Error('Missing original SDK configuration');
+    const launch = this.launchEvidence?.();
+    return { config: this.config, ...(launch && { launch }) };
+  }
+
+  async reattach(verified: TreeIdentityReport, resolved: HolderConfig, pipe: AttachedPipe, launch?: ClaudeLaunchEvidence) {
     if (this.sdk || this.initializing) throw new Error('Session already attached');
     const config = sharedQueryConfig(resolved);
     const state = this.store.snapshot();
@@ -291,9 +337,11 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
     this.permissions.engineDetached();
     this.initializing = true;
     try {
+      if (launch) this.launchEvidence = () => launch;
       const attached = reattachSession(this.store, verified, config, { ...pipe,
         write: frame => this.writeInput(pipe, frame), hasUnreadOutput: () => this.hasPendingIo(pipe),
       }, { hooks: this.permissions.hooks,
+        opening: () => launch && this.ports.opening?.(launch),
         decide: this.ports.decide, modelUsageDifferences: this.ports.modelUsageDifferences, flush: () => this.engine.flush() });
       this.handoff = attached.handoff;
       const signal = attached.handoff.signal;

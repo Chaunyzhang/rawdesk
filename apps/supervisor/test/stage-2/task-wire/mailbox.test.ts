@@ -1,4 +1,4 @@
-import { execFileSync, fork } from 'node:child_process';
+import { execFile, execFileSync, fork } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
 import { cpSync, existsSync, mkdirSync, renameSync, symlinkSync, unlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -8,6 +8,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createRequire } from 'node:module';
 import type { FrameHeader } from '@rawdesk/contracts/driver';
+import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { proveWakeups, proveWaitRecovery } from './wakeups.js';
 import { macOSLayout } from '@rawdesk/contracts/base';
@@ -47,9 +48,9 @@ vi.mock('node:child_process', async original => {
   } };
 });
 
-it.each(['versions','versions-refused','versions-credentials','versions-settings','codex-child','agy-child','claude-child','placement','accounts','claude-account','agy-account','codex','agy','claude','wakeups','waiting-tool','agy-resume','agy-carry','agy-load','wait-exited','wait-resident','concurrent','clock-race'])('drives %s through a public H-39 mailbox and the real engine report writer', async scenario => {
-  const driver = (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['versions','versions-refused','versions-credentials','versions-settings','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
-    : ['agy-resume','agy-carry','agy-load','wait-exited','wait-resident'].includes(scenario) ? 'agy' : scenario;
+it.each(['claude-upgrade','pricing','versions','versions-refused','versions-credentials','versions-settings','codex-child','agy-child','claude-child','placement','accounts','claude-account','agy-account','codex','agy','claude','wakeups','waiting-tool','agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke','agy-load','wait-exited','wait-resident','concurrent','clock-race'])('drives %s through a public H-39 mailbox and the real engine report writer', async scenario => {
+  const driver = scenario === 'claude-upgrade' ? 'claude' : (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['pricing','versions','versions-refused','versions-credentials','versions-settings','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
+    : ['agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke','agy-load','wait-exited','wait-resident'].includes(scenario) ? 'agy' : scenario;
   const { claudeDriverVersion } = createRequire(resolve('apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
   const home = mkdtempSync(join(tmpdir(), 'rd-'));
   const root = macOSLayout.instanceRoot(home, 'wire-' + randomUUID().slice(0, 8));
@@ -62,7 +63,8 @@ it.each(['versions','versions-refused','versions-credentials','versions-settings
   const installed = (name: string, source: string) => writeFileSync(join(bin, name), '#!' + process.execPath + '\n' + readFileSync(source, 'utf8'), { mode: 0o700 });
   let servingVersion = root;
   const changedCredentials = scenario === 'versions-credentials', changedSettings = scenario === 'versions-settings';
-  const changeAfterCommit = changedCredentials || changedSettings;
+  const carrySettings = scenario === 'agy-carry-settings', carryRevoke = scenario === 'agy-carry-revoke';
+  const changeAfterCommit = changedCredentials || changedSettings || carrySettings || carryRevoke;
   const versionRoot = (n: number) => join(root, 'versions', 'v' + n + '-' + String(n).repeat(64));
   const registration = { ...local, engineLaunchId: launch };
   const stopping = () => false;
@@ -144,7 +146,7 @@ it.each(['versions','versions-refused','versions-credentials','versions-settings
   const serveHost = hostSessions({ ...services, messages } as any);
   const serve = hostDispatch({ ...services, releaseSeatTree: releaseTree, key, resolvingSeats, recordHost, serveHost, handlers: new Map(Object.entries({ ...dispatchControls(services as any), treeControl, holder,
       approval: (_notification: unknown, socket: Socket) => { socket.end(JSON.stringify({ value: null }) + '\n'); } })),
-    ...(['versions','versions-refused','versions-credentials','versions-settings','agy-child','agy-resume','agy-carry'].includes(scenario) && { verifyBuild(build: { buildId: string; artifactDigest: string }) {
+    ...(['claude-upgrade','versions','versions-refused','versions-credentials','versions-settings','agy-child','agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke'].includes(scenario) && { verifyBuild(build: { buildId: string; artifactDigest: string }) {
       const n = Number(build.buildId.slice(1));
       if (![1,2].includes(n) || build.artifactDigest !== String(n).repeat(64)) throw Error('Untrusted build');
       return Promise.resolve();
@@ -196,23 +198,41 @@ it.each(['versions','versions-refused','versions-credentials','versions-settings
     mkdirSync(cfg); mkdirSync(bin); mkdirSync(sockets, { recursive: true });
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(resolve('apps/driver-host/target/src/main.js')).href) + ');');
     installed('vendor', resolve(scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs' : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
-    if (scenario === 'versions') {
+    if (scenario === 'versions' || scenario === 'claude-upgrade') {
       const target = join(home, 'cargo-target');
-      execFileSync('cargo', ['build', '--locked', '--target-dir', target, '--manifest-path', 'apps/tree-proxy/Cargo.toml', '--bin', 'rawdesk-tree-proxy']);
-      cpSync(join(target, 'debug/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
+      if (scenario === 'versions') {
+        execFileSync('cargo', ['build', '--locked', '--target-dir', target, '--manifest-path', 'apps/tree-proxy/Cargo.toml', '--bin', 'rawdesk-tree-proxy']);
+        cpSync(join(target, 'debug/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
+      } else cpSync(resolve('apps/tree-proxy/target/release/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
       execFileSync('/usr/bin/xcrun', ['clang', '-dynamiclib', 'apps/supervisor/test/stage-2/task-wire/boot-probe.c', '-o', join(bin, 'boot-probe.dylib')]);
     } else installed('rawdesk-tree-proxy', resolve('apps/supervisor/test/stage-2/task-wire/proxy.cjs'));
     execFileSync('/usr/bin/xcrun', ['clang', '-std=c17','packages/process-platform/native/macos/process-identity.c','-lproc','-o',join(bin,'process-identity')]);
-    if (['versions','versions-refused','versions-credentials','versions-settings','agy-child','agy-resume','agy-carry'].includes(scenario)) {
+    if (['claude-upgrade','versions','versions-refused','versions-credentials','versions-settings','agy-child','agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke'].includes(scenario)) {
       for (const n of [1,2]) {
         const directory = versionRoot(n);
         mkdirSync(directory, { recursive: true });
         cpSync(bin, join(directory, 'bin'), { recursive: true });
         const program = join(directory, 'bin/vendor');
+        if (scenario === 'claude-upgrade') {
+          if (n === 2) {
+            const host = join(directory, 'bin/driver-host.js');
+            writeFileSync(host, "process.once('SIGWINCH', () => { process.memoryUsage.rss = () => 513 * 1024 ** 2; });\n" + readFileSync(host, 'utf8'));
+          }
+          const fixture = readFileSync(program, 'utf8')
+            .replace("const role = ", "if (process.argv.includes('--version')) { console.log('" + n + ".0'); process.exit(0); }\nconst role = ")
+            .replace("response = { commands: []", "response = { claude_code_version: '" + n + ".0', commands: []")
+            .replace("model: 'fixture-model', tools:", "claude_code_version: '" + n + ".0', model: 'fixture-model', tools:")
+            .replace("observe({ prompt: msg.uuid });", "observe({ prompt: msg.uuid, session: msg.session_id, resumed: process.argv.includes('--resume=' + msg.session_id), version: " + n + " });");
+          writeFileSync(program, fixture);
+        }
+        if (changedCredentials && n === 1) {
+          const host = join(directory, 'bin/driver-host.js');
+          writeFileSync(host, readFileSync(resolve('apps/supervisor/test/stage-2/task-wire/legacy-digest.cjs'), 'utf8') + '\n' + readFileSync(host, 'utf8'));
+        }
         if (scenario === 'versions-refused' && n === 2)
           writeFileSync(program, readFileSync(program, 'utf8').replace("if (method === 'thread/resume') thread",
             "if (method === 'thread/resume') return send({ id, error: { code: -32601, message: 'method not found' } });\n  if (method === 'thread/resume') thread"));
-        if (scenario === 'agy-resume' || scenario === 'agy-carry')
+        if (scenario === 'agy-resume' || scenario.startsWith('agy-carry'))
           writeFileSync(program, readFileSync(program, 'utf8').replace("'fake-agy'", "'1.5.22'"));
         if (scenario.startsWith('versions')) writeFileSync(program, readFileSync(program, 'utf8').replace('agy 1.5.22', 'codex ' + n + '.0').replace('fake-codex', n + '.0'));
         writeFileSync(join(directory, 'build-manifest.json'), JSON.stringify({ manifest: { build: { buildId: 'v' + n, artifactDigest: String(n).repeat(64) } } }));
@@ -224,7 +244,7 @@ it.each(['versions','versions-refused','versions-credentials','versions-settings
     writeFileSync(join(root, 'workspace-roots.json'), JSON.stringify([{ ...workspace, localPath: root }]));
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: { driverId: driver, executable: join(bin, 'vendor'),
       configDir: cfg, ...(driver === 'agy' && { sharedRoot: cfg }),
-      ...(scenario === 'agy-carry' && { contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 100, estimateMarginTokens: 100 } }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' || changeAfterCommit ? 1 : 0, estimateSource: 'local-test', windows: [], ...((scenario === 'wakeups' || changedCredentials) && { credentials: { business: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) } } }));
+      ...(scenario.startsWith('agy-carry') && { contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 100, estimateMarginTokens: 100 } }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' || changeAfterCommit ? 1 : 0, estimateSource: 'local-test', windows: [], ...((scenario === 'wakeups' || changedCredentials || carryRevoke) && { credentials: { business: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) } } }));
     server.listen(join(sockets, 'dispatch-' + launch + '.sock')); await once(server, 'listening');
     const clockModule = join(root, 'test-clock.cjs');
     if (scenario === 'wakeups') {
@@ -270,7 +290,7 @@ it.each(['versions','versions-refused','versions-credentials','versions-settings
     const { result: { company } } = await cmd('organization.create', local, { presetId: 'default', workspace });
     db = new DatabaseSync(macOSLayout.companyDatabase(root, company.companyId), { readOnly: true });
     const { result: { accountRef } } = await cmd('occupancy.registerAccount', company, { execution: local, driverId: driver,
-      configRef: 'official', authMode: 'subscription' });
+      configRef: 'official', authMode: scenario === 'pricing' ? 'apiKey' : 'subscription' });
     const scope = { scope: 'business', companyId: company.companyId, businessId: 'business' };
     privateCall = async (action, value) => {
       const writer = { company, engineLaunchId: launch, writerEpoch: 1, build: { buildId: 'test', artifactDigest: '1'.repeat(64) } };
@@ -300,6 +320,116 @@ it.each(['versions','versions-refused','versions-credentials','versions-settings
       expect(errors).toEqual([]);
       return;
     }
+    if (scenario === 'pricing') {
+      const role = { ...company, roleId: 'pm' };
+      await cmd('occupancy.bindAccount', role, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      const discovery = await listenLocal(endpoint, 'supervisor', async function* (frame) {
+        if (frame.kind === 'discover') yield registration;
+      });
+      async function cli(group: string, action: string, params: object) {
+        const { stdout } = await promisify(execFile)(process.execPath, [resolve('apps/cli/target/src/main.js'), group, action,
+          '--instance', local.instanceId, '--target', JSON.stringify(company), '--params', JSON.stringify(params)],
+          { env: { PATH: process.env.PATH, HOME: home, RAWDESK_INSTANCE_ROOT: root } });
+        return JSON.parse(stdout);
+      }
+      try {
+        const publish = (version: string, models: object[]) => cli('pricing', 'publish', { table: { version, vendor: driver,
+          currency: 'USD', sourceRef: 'fixture-prices', tokensPerUnit: 1000000, effectiveFromMs: 0, models } });
+        await publish('comparable', [
+          { model: 'a', rates: { input: 7000000, output: 1000000, cacheRead: 1000000, cacheCreation: 1000000 } },
+          { model: 'b', rates: { input: 1000000, output: 9000000, cacheRead: 1000000, cacheCreation: 1000000 } },
+        ]);
+        await cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role],
+          messageId: 'priced', conversationId: 'pricing', body: 'meter sample' });
+        const usage = await vi.waitFor(() => {
+          const row = db!.prepare("SELECT value_json FROM current_rows WHERE domain='budget.usage'").get();
+          expect(row).toBeTruthy();
+          return JSON.parse(String(row!.value_json));
+        }, { timeout: 15000 });
+        const { consumptionId, model } = usage.reading;
+        const read = () => cli('budget', 'read', { ...scope, accountRef, includeAccountLimits: true, consumptionId });
+        const before = await vi.waitFor(async () => {
+          const statement = await read();
+          expect(statement.consumption.postings.filter((p: any) => p.kind === 'used').map((p: any) => [p.scope.kind, p.amount]).sort())
+            .toEqual([['accountMoney', 33], ['business', 33], ['company', 33]]);
+          return statement;
+        }, { timeout: 15000 });
+        expect(before.consumption.usage).toContainEqual(expect.objectContaining({ amount: 33, pricedModel: 'b',
+          meterSequence: expect.any(Number), reading: expect.objectContaining({ tokens: { input: 3, cacheRead: 2, cacheCreation: 1, output: 3 } }) }));
+        const exact = [{ model, rates: { input: 2000000, output: 3000000, cacheRead: 1000000, cacheCreation: 1000000 } }];
+        await publish('exact', exact);
+        await publish('exact', exact);
+        const after = await read();
+        expect(after.consumption.postings.filter((p: any) => p.repricing).map((p: any) => [p.scope.kind, p.amount]).sort())
+          .toEqual([['accountMoney', -15], ['business', -15], ['company', -15]]);
+        expect(after.consumption.originalEstimate).toEqual(before.consumption.originalEstimate);
+        expect(after.consumption.priceTables.map((p: any) => p.version).sort()).toEqual(['comparable', 'exact']);
+      } finally { await discovery.close(); }
+      return;
+    }
+    if (scenario === 'claude-upgrade') {
+      const role = { ...company, roleId: 'pm' };
+      await cmd('occupancy.bindAccount', role, { scope, occupancyGeneration: 0,
+        selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      services.writers.set(company.companyId, { company, engineLaunchId: launch, writerEpoch: 1, build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
+      const prompts = () => readFileSync(join(cfg, 'pm.ndjson'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.prompt);
+      await cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role],
+        messageId: 'first', conversationId: 'upgrade', body: 'first turn' });
+      const first = await vi.waitFor(() => { expect(prompts()).toHaveLength(1); return prompts()[0]; }, { timeout: 10000 });
+      servingVersion = versionRoot(2);
+      symlinkSync(join(servingVersion, 'bin/vendor'), join(bin, 'candidate'));
+      renameSync(join(bin, 'candidate'), join(bin, 'vendor'));
+      await cmd('wakeups.setLoop', role, { scope, loopId: 'upgrade', prompt: 'second turn', active: true });
+      await vi.waitFor(async () => {
+        const status: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'occupancy.status', target: role, params: {} } as any);
+        expect(status.handoff?.state).toBe('blocked');
+      }, { timeout: 10000 });
+      writeFileSync(join(cfg, 'finish-' + first.prompt), '');
+      await vi.waitFor(() => expect(prompts()[1]).toMatchObject({ session: first.session, resumed: true, version: 2 }), { timeout: 20000 });
+      expect(prompts()[1].pid).not.toBe(first.pid);
+      expect(() => process.kill(first.pid, 0)).toThrow();
+      await cmd('wakeups.setLoop', role, { scope, loopId: 'upgrade', prompt: 'second turn', active: false });
+      const resumed = prompts()[1];
+      const live = [...hosts.values()].find(h => readCheckpoint(h).active?.promptId === resumed.prompt)!;
+      const attemptId = live.open.permit.binding.round.attemptId;
+      expect(db!.prepare("SELECT value_json->>'$.resume' AS resume FROM current_rows WHERE domain='execution.mailIntent' AND id=?")
+        .get(attemptId)).toMatchObject({ resume: null });
+      const before = readCheckpoint(live);
+      expect(before.vendorConnectionGeneration).toBeGreaterThanOrEqual(2);
+      const outgoing = live.child.pid!;
+      process.kill(outgoing, 'SIGWINCH');
+      await vi.waitFor(() => {
+        expect(live.child.pid).not.toBe(outgoing);
+        expect(() => process.kill(outgoing, 0)).toThrow();
+      }, { timeout: 12000 });
+      const replacementPid = live.child.pid;
+      const after = readCheckpoint(live);
+      expect(after).toMatchObject({ vendorSessionId: first.session, vendorConnectionGeneration: before.vendorConnectionGeneration,
+        host: { generation: before.host.generation + 1 }, active: { promptId: resumed.prompt } });
+      const terminalState = (attemptId: string) => db!.prepare(`SELECT r.value_json->>'$.fact.state' AS state
+        FROM current_rows a JOIN current_rows r ON r.domain='execution.report'
+        AND r.value_json->>'$.fact.target.round.attemptId'=a.id
+        AND r.value_json->>'$.fact.sourceRef'=a.value_json->>'$.terminalSourceId'
+        WHERE a.domain='occupancy.attempt' AND a.id=? AND r.value_json->>'$.fact.kind'='driver.terminal'`).get(attemptId)?.state;
+      writeFileSync(join(cfg, 'finish-' + resumed.prompt), '');
+      await vi.waitFor(() => expect(terminalState(attemptId)).toBe('completed'), { timeout: 5000 });
+      await vi.waitFor(async () => {
+        const page: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query', target: company, params: { roleId: 'pm' } } as any);
+        const data = page.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
+        expect(data.version.connection.runtime.actualExecutableVersion).toBe('2.0');
+        expect(data.terminalSourceId).toBeTruthy();
+      });
+      await cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role],
+        messageId: 'after-recycle', conversationId: 'upgrade', body: 'continue after recycle' });
+      await vi.waitFor(() => expect(prompts()[2]).toMatchObject({ pid: resumed.pid, proxy: resumed.proxy, session: first.session, version: 2 }), { timeout: 8000 });
+      const next = hosts.get(live.tree.launchId)!;
+      expect(next.child.pid).toBe(replacementPid);
+      expect(next.open.permit.binding.round.attemptId).not.toBe(attemptId);
+      expect(readCheckpoint(next).vendorConnectionGeneration).toBe(before.vendorConnectionGeneration);
+      writeFileSync(join(cfg, 'finish-' + prompts()[2].prompt), '');
+      await vi.waitFor(() => expect(terminalState(next.open.permit.binding.round.attemptId)).toBe('completed'), { timeout: 5000 });
+      return;
+    }
     if (scenario.startsWith('versions')) {
       const role = { ...company, roleId: 'pm' };
       const mail = (body: string) => cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role],
@@ -318,6 +448,7 @@ it.each(['versions','versions-refused','versions-credentials','versions-settings
         await privateCall('run', {});
         await grant(true, 0);
       }
+      if (changedCredentials) writeFileSync(join(cfg, 'meter-recycle'), '');
       writeFileSync(join(cfg, 'version-test'), '');
       await authorise('approvals.setRules', 'approvals.rules:' + company.companyId,
         { rules: [{ ruleId: 'publish', operation: 'item/commandExecution/requestApproval', parameters: { command: 'publish' } }] }, 0);
@@ -390,6 +521,12 @@ it.each(['versions','versions-refused','versions-credentials','versions-settings
       }, { timeout: 10000 });
       writeFileSync(join(root, 'finish-loop'), '');
       await vi.waitFor(() => expect(db!.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.terminalSourceId' IS NULL").get()?.n).toBe(0), { timeout: 8000 });
+      if (changedCredentials) {
+        const readings = db.prepare("SELECT value_json FROM current_rows WHERE domain='budget.usage'").all()
+          .map(row => JSON.parse(String(row.value_json)).reading);
+        expect(readings.map(r => r.tokens.output).sort()).toEqual([3, 4]);
+        expect(new Set(readings.map(r => r.consumptionId)).size).toBe(2);
+      }
       expect(db.prepare("SELECT value_json->>'$.restored.version.build.buildId' AS build FROM current_rows WHERE domain='occupancy.sessionHandoff'").all())
         .toContainEqual({ build: scenario === 'versions-refused' ? 'v1' : 'v2' });
       return;
@@ -540,8 +677,28 @@ it.each(['versions','versions-refused','versions-credentials','versions-settings
         condition: { kind: 'deadline', atMs: Date.now() + 120000 } });
       expect(registered.result.round).toEqual(round);
     };
-    if (['agy-resume','agy-carry','agy-load','wait-exited','wait-resident','concurrent','clock-race'].includes(scenario)) {
-      await proveWaitRecovery(scenario, { company, scope, workspace, root, hosts, db, cmd, accountRef, driver, async activity(roleId) {
+    if (['agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke','agy-load','wait-exited','wait-resident','concurrent','clock-race'].includes(scenario)) {
+      const grant = (granted: boolean, version: number) => authorise('privacy.setGrant',
+        ['privacy.grant', 'business', local.deviceId, local.instanceId, 'allowed'].join(':'),
+        { grant: { businessId: 'business', execution: local, credentialRef: 'allowed', granted } }, version);
+      const limit = (amount: number, version: number) => authorise('budget.setLimit', 'budget.limit:business:business',
+        { limit: { scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, limit: amount } }, version);
+      if (carryRevoke) {
+        const done = once(engine!, 'exit'); engine!.kill(); await done;
+        rmSync(join(sockets, macOSLayout.engineSocket(launch)), { force: true });
+        await startEngine([company]); await privateCall('run', {}); await grant(true, 0);
+      }
+      await proveWaitRecovery(scenario, { ...(carrySettings || carryRevoke ? {
+        holdBudget: () => limit(0, 0),
+        async changeBoundary(role: typeof company & { roleId: string }) {
+          if (carryRevoke) await grant(false, 1);
+          else {
+            const { version } = db!.prepare("SELECT version FROM current_rows WHERE domain='organization.role' AND id=?").get(role.roleId)!;
+            await cmd('organization.update', company, { subject: { kind: 'role', id: role.roleId }, changes: { responsibility: 'updated after frozen carry' } }, Number(version));
+          }
+          await limit(100, 1);
+        },
+      } : {}), company, scope, workspace, root, hosts, db, cmd, accountRef, driver, async activity(roleId) {
         const page: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query', target: company, params: { roleId } } as any);
         return page.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
       }, unblock: launchGate.resolve });
@@ -709,7 +866,7 @@ it.each(['versions','versions-refused','versions-credentials','versions-settings
     for (const host of hosts.values()) {
       const entry = await readLaunch(root, host.tree.launchId);
       if (entry?.proxy) {
-        if (scenario === 'versions') await releaseRegisteredTree(root, entry, host.seat, true);
+        if (scenario === 'versions' || scenario === 'claude-upgrade') await releaseRegisteredTree(root, entry, host.seat, true);
         else try { process.kill(entry.proxy.pid); } catch {}
       }
       host.child.kill?.('SIGTERM');
