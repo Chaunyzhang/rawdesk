@@ -300,6 +300,15 @@ impl Proxy {
         self.links.ack(peer, &self.tree, &self.output, ack)
     }
 
+    /// Fixed-role engine/archive sockets carry one ACK. The receipt follows
+    /// application of that cursor, independent of the request writer's FIN.
+    pub fn serve_ack(&self, peer: &Connection, mut socket: UnixStream) -> io::Result<()> {
+        let ack: StreamAck = read_line(&mut BufReader::new(&socket), 1 << 20)?
+            .ok_or_else(|| invalid("missing acknowledgement"))?;
+        self.acknowledge(peer, &ack)?;
+        send(&mut socket, &ack)
+    }
+
     pub fn serve_input(&self, peer: &Connection, socket: UnixStream) -> io::Result<()> {
         let mut r = BufReader::new(socket);
         let mut partial = Vec::new();
@@ -700,7 +709,25 @@ mod tests {
                 (Consumer::DriverHost, &host),
                 (Consumer::Archive, &archive),
             ] {
-                proxy.acknowledge(link, &ack(&tree, consumer, 1, sequence))?;
+                let request = ack(&tree, consumer, 1, sequence);
+                if matches!(request.position.consumer, Consumer::DriverHost) {
+                    proxy.acknowledge(link, &request)?;
+                } else {
+                    let (mut client, socket) = UnixStream::pair()?;
+                    client.set_read_timeout(timeout)?;
+                    send(&mut client, &request)?;
+                    // Keep the request writer open until the applied receipt arrives.
+                    let reader = proxy.clone();
+                    let owner = link.clone();
+                    let server = thread::spawn(move || reader.serve_ack(&owner, socket));
+                    let receipt: StreamAck =
+                        read_line(&mut BufReader::new(client), FRAGMENT_BYTES)?.unwrap();
+                    assert_eq!(
+                        serde_json::to_value(receipt)?,
+                        serde_json::to_value(request)?
+                    );
+                    server.join().unwrap()?;
+                }
             }
         }
         payloads.sort();

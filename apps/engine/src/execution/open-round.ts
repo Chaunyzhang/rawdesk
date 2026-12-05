@@ -6,6 +6,7 @@ import { createConnection, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
 import {
@@ -105,21 +106,44 @@ export async function wake(deps: {
     async function acknowledge(ack: StreamACK) {
       const consumer = createConnection(join(treeSockets, ack.position.consumer + '.sock'));
       sockets.add(consumer);
+      const done = new AbortController();
+      async function confirmed() {
+        const { positions } = await rawBoundary(false, done.signal);
+        return positions.some(p => p.consumer === ack.position.consumer && p.stream === ack.position.stream &&
+          p.contiguousThrough >= ack.position.contiguousThrough && !p.gaps.some(g => g.first <= ack.position.contiguousThrough));
+      }
       try {
-        await once(consumer, 'connect');
-        const closed = once(consumer, 'close');
-        consumer.resume(); // An ACK socket carries no payload back. Drain its FIN.
+        const receipt = async () => {
+          const lines = createInterface({ input: consumer });
+          const close = () => lines.close();
+          consumer.once('close', close);
+          try {
+            for await (const line of lines) {
+              if (!isDeepStrictEqual(JSON.parse(line), ack)) throw Error('Mismatched raw output ACK receipt');
+              return;
+            }
+          } finally { consumer.off('close', close); lines.close(); }
+          // Older proxies return an empty stream. Check what they applied.
+          if (!await confirmed()) throw Error('Proxy did not apply raw output ACK');
+        };
+        const legacy = async () => {
+          for (;;) {
+            await delay(5000, undefined, { signal: done.signal });
+            if (await confirmed()) return;
+          }
+        };
+        const applied = receipt();
         consumer.end(JSON.stringify(ack) + '\n');
-        await closed;
-      } finally { sockets.delete(consumer); consumer.destroy(); }
+        await Promise.race([applied, legacy()]);
+      } finally { done.abort(); sockets.delete(consumer); consumer.destroy(); }
     }
-    async function rawBoundary(sealTail: boolean) {
+    async function rawBoundary(sealTail: boolean, signal?: AbortSignal) {
       if (state.closing) throw new Error('Company writer closing');
-      const boundary = createConnection(join(treeSockets, 'seal.sock'));
+      const boundary = createConnection({ path: join(treeSockets, 'seal.sock'), signal });
       sockets.add(boundary);
       let data = '';
       try {
-        boundary.write(JSON.stringify({ tree: intent.tree, seal: sealTail,
+        boundary.end(JSON.stringify({ tree: intent.tree, seal: sealTail,
           header: { ...proxyHeader, requestId: randomUUID() } }) + '\n');
         for await (const chunk of boundary) data += chunk.toString();
       } finally { sockets.delete(boundary); boundary.destroy(); }
@@ -129,31 +153,40 @@ export async function wake(deps: {
       return snapshot;
     }
     async function archive(sealTail: boolean) {
-      const snapshot = await rawBoundary(sealTail);
-      const gap = Math.min(...snapshot.positions.filter(p => p.stream === 'rawOutput')
-        .flatMap(p => p.gaps.filter(g => g.last > through).map(g => g.first)));
-      async function* segments(): AsyncGenerator<SealedSegment> {
-        for (const { first, last } of snapshot.segments) {
-          if (last <= through) continue;
-          if (first !== through + 1 || last >= gap) throw new Error('Noncontiguous raw output');
-          yield { first, last, sourceFile: join(spool, first.toString(16).padStart(16, '0') + '.seg'),
-            ...archiveBinding(frame.permit.binding, intent.tree), stream: 'rawOutput' };
+      let snapshot = await rawBoundary(sealTail);
+      for (;;) {
+        const gap = Math.min(...snapshot.positions.filter(p => p.stream === 'rawOutput')
+          .flatMap(p => p.gaps.filter(g => g.last > through).map(g => g.first)));
+        async function* segments(): AsyncGenerator<SealedSegment> {
+          for (const { first, last } of snapshot.segments) {
+            if (last <= through) continue;
+            if (first !== through + 1 || last >= gap) throw new Error('Noncontiguous raw output');
+            yield { first, last, sourceFile: join(spool, first.toString(16).padStart(16, '0') + '.seg'),
+              ...archiveBinding(frame.permit.binding, intent.tree), stream: 'rawOutput' };
+          }
         }
+        if (!snapshot.segments.some(segment => segment.last > through)) {
+          if (Number.isFinite(gap)) throw new Error('Missing raw output at ' + gap);
+          break;
+        }
+        await archiveSealedSegments(join(root, 'archive'), segments(), {
+          header: () => ({ ...proxyHeader, requestId: randomUUID() }),
+          commit: archiveSegment,
+          async acknowledge(ack) {
+            // The engine now has its own durable company-side copy and range registration.
+            await Promise.all([
+              acknowledge(ack),
+              acknowledge({ ...ack, position: { ...ack.position, consumer: 'engine' } }),
+            ]);
+            through = ack.position.contiguousThrough;
+          },
+        });
+        if (Number.isFinite(gap)) throw new Error('Missing raw output at ' + gap);
+        if (sealTail || !watching) break; // Yield to the terminal's frozen boundary.
+        // A resumed pipe can seal more ranges during registration. Follow that
+        // backlog even when the vendor never writes another byte.
+        snapshot = await rawBoundary(false);
       }
-      if (!sealTail && !Number.isFinite(gap) && !snapshot.segments.some(segment => segment.last > through)) return;
-      await archiveSealedSegments(join(root, 'archive'), segments(), {
-        header: () => ({ ...proxyHeader, requestId: randomUUID() }),
-        commit: archiveSegment,
-        async acknowledge(ack) {
-          // The engine now has its own durable company-side copy and range registration.
-          await Promise.all([
-            acknowledge(ack),
-            acknowledge({ ...ack, position: { ...ack.position, consumer: 'engine' } }),
-          ]);
-          through = ack.position.contiguousThrough;
-        },
-      });
-      if (Number.isFinite(gap)) throw new Error('Missing raw output at ' + gap);
       if (sealTail && through > 0) {
         const { positions } = await rawBoundary(false);
         if (!['archive', 'engine'].every(consumer => positions.some(p => p.consumer === consumer &&
@@ -170,7 +203,10 @@ export async function wake(deps: {
       });
       // Terminal settlement joins the sealed archive. Ordinary control and
       // protocol reports can continue while a durable reader is behind.
-      void archiving.catch(() => { archiveFailed = true; socket.destroy(); });
+      void archiving.catch(error => {
+        if (!archiveFailed && !state.closing) console.error('Raw archive', intent.tree.launchId, 'after', through, error);
+        archiveFailed = true; socket.destroy();
+      });
       return archiving;
     }
     async function publishEndpoint() {

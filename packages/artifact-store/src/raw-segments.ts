@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
 import { link, mkdir, open, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -150,15 +149,30 @@ export async function archiveSealedSegments(root: string, segments: AsyncIterabl
   header(tree: TreeRef): FrameHeader;
   acknowledge(ack: StreamACK): Promise<void>;
 }) {
-  const worker = new Worker(new URL(import.meta.url), { workerData: { rawDeskArchiveRoot: root } });
+  let worker: Worker | undefined;
+  type Result = { segment: ArchivedSegment; error?: unknown };
+  let pending: ReturnType<typeof Promise.withResolvers<Result>> | undefined;
+  let failure: Error | undefined;
+  function failed(reason: Error) {
+    failure = reason;
+    pending?.reject(reason);
+  }
   try {
     for await (const input of segments) {
-      const result = once(worker, 'message');
+      if (!worker) {
+        worker = new Worker(new URL(import.meta.url), { workerData: { rawDeskArchiveRoot: root } });
+        worker.on('message', (reply: Result) => pending?.resolve(reply));
+        worker.on('error', failed);
+        worker.once('exit', code => failed(Error('Archive worker exited ' + code)));
+      }
+      if (failure) throw failure;
+      pending = Promise.withResolvers<Result>();
       worker.postMessage(input);
-      const [reply] = await result;
+      const reply = await pending.promise;
+      pending = undefined;
       if (reply.error) throw reply.error;
       const position = await ports.commit(reply.segment);
       await ports.acknowledge({ kind: 'tree.ack', tree: input.tree, header: ports.header(input.tree), position });
     }
-  } finally { await worker.terminate(); }
+  } finally { await worker?.terminate(); }
 }

@@ -90,8 +90,11 @@ impl Pipes {
                 });
                 let mut buf = vec![0; FRAGMENT_BYTES];
                 let mut continued = [false; 2];
+                let mut pending_tail = false;
                 while pipes.iter().any(|p| p.fd >= 0) {
-                    let ready = unsafe { libc::poll(pipes.as_mut_ptr(), 2, -1) };
+                    let ready = unsafe {
+                        libc::poll(pipes.as_mut_ptr(), 2, if pending_tail { 250 } else { -1 })
+                    };
                     if ready == -1 {
                         let err = io::Error::last_os_error();
                         if err.kind() == io::ErrorKind::Interrupted {
@@ -99,6 +102,12 @@ impl Pipes {
                         }
                         return Err(err);
                     }
+                    if ready == 0 {
+                        output.seal_resumed_tail()?;
+                        pending_tail = false;
+                        continue;
+                    }
+                    pending_tail = true;
                     for (i, p) in pipes.iter_mut().enumerate().filter(|(_, p)| p.revents != 0) {
                         let open = if i == 0 {
                             output.capture(

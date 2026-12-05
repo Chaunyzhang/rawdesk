@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { controlDurations, latencySummary } from '@rawdesk/diagnostics/control-timing';
-import { backupOverlap, performanceViolations, pressureGroups, vendorEvidence } from '../pressure-matrix.js';
+import { backupOverlap, matrixQuotaBytes, performanceViolations, pressureGroups, sampleDeadline, vendorEvidence } from '../pressure-matrix.js';
 
 it('keeps the control clocks, missing vendor evidence, tail latency and timeouts distinct', () => {
   const marks = { requestId: 'q', attemptId: 'a', enteredMs: 2, osReceiptMs: 7, commitQueuedMs: 9,
@@ -12,7 +12,8 @@ it('keeps the control clocks, missing vendor evidence, tail latency and timeouts
   expect(() => controlDurations('q', 'a', 3, marks)).toThrow();
   expect(latencySummary(Array.from({ length: 100 }, (_, i) => i + 1), 3)).toEqual({ samples: 100, p99Ms: 99, maxMs: 100, timeouts: 3 });
   expect(latencySummary([])).toMatchObject({ samples: 0, p99Ms: null, maxMs: null });
-  expect(pressureGroups.map(s => [s.trees, s.trees * s.hotPercent / 100])).toEqual([[50,5],[50,15],[100,10],[100,30],[300,30],[300,90]]);
+  expect(matrixQuotaBytes).toBe(32 * 1024 ** 2);
+  expect(pressureGroups.map(s => [s.trees, s.trees * s.hotPercent / 100])).toEqual([[50,5],[50,15]]);
 });
 
 it('counts interrupt sends inside and outside a short SQLite copy window', () => {
@@ -24,12 +25,12 @@ it('counts interrupt sends inside and outside a short SQLite copy window', () =>
   expect(backupOverlap(window, [])).toEqual({ inside: 0, outside: 0, overlapsBatch: false });
 });
 
-it('applies the four numeric limits only at 300 trees with 30% hot', () => {
+it('preserves the published limits for an explicitly selected larger benchmark', () => {
   const atLimit = { local: latencySummary([100]), commit: latencySummary([50]), ordinary: latencySummary([200]),
     processes: [{ maxStallMs: 50 }] };
   const overLimit = { local: latencySummary([101]), commit: latencySummary([51]), ordinary: latencySummary([201]),
     processes: [{ maxStallMs: 0 }, { maxStallMs: 51 }] };
-  for (const size of pressureGroups) {
+  for (const size of [...pressureGroups, { trees: 300, hotPercent: 30 }]) {
     expect(performanceViolations(size, atLimit)).toEqual([]);
     const failures = performanceViolations(size, overLimit);
     if (size.trees === 300 && size.hotPercent === 30) {
@@ -56,4 +57,13 @@ it.each([
   [[0], [0], 'vendor reply observed, original-round terminal observed'],
 ] as const)('reports vendor and terminal evidence independently (%j, %j)', (vendor, terminal, expected) => {
   expect(vendorEvidence(latencySummary(vendor), latencySummary(terminal))).toBe(expected);
+});
+
+
+it('keeps the archive deadline fixed while the host continues and drops completed readers', () => {
+  const marks = new Map<string, { high: number; at: number }>();
+  expect(sampleDeadline(marks, { archive: 10, engine: 10, driverHost: 20 }, 0, 240)).toBe(240);
+  expect(sampleDeadline(marks, { archive: 10, engine: 12, driverHost: 40 }, 200, 240)).toBe(240);
+  expect(sampleDeadline(marks, { archive: 10, driverHost: 60 }, 239, 240)).toBe(240);
+  expect(sampleDeadline(marks, { driverHost: 80 }, 240, 240)).toBe(480);
 });

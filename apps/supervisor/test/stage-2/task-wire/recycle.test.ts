@@ -10,10 +10,20 @@ import { reapFixtureProcesses } from './fixture-processes.js';
 import { expect, it } from 'vitest';
 
 const exec = promisify(execFile);
-it.each([
+const proofs = [
   ['recycle-proof.mjs', ''], ['guardian-reconnect-proof.mjs', ''], ['pressure-proof.mjs', ''], ['teardown-proof.mjs', ''],
   ['recycle-split-proof.mjs', ''], ['guardian-reconnect-proof.mjs', '--exit-with-retained-trees'], ['sampling-failure-proof.mjs', ''],
-])('verifies shared-host continuity through %s %s', async (proof, crash) => {
+  ['pressure-watchdog-proof.mjs', ''],
+] as const;
+it.each(proofs)('verifies shared-host continuity through %s %s', async (proof, crash) => {
+  await runProof(proof, crash, 120000);
+}, 135000);
+
+it('fills one hot tree to 1 GiB and archives its complete finite tail after resuming', async () => {
+  await runProof('replay-gib-proof.mjs', '', 480000);
+}, 495000);
+
+async function runProof(proof: string, crash: string, timeout: number) {
   const directory = await mkdtemp(join(tmpdir(), 'rd-recycle-'));
   const fixtures = resolve('apps/supervisor/test/stage-2/task-wire');
   try {
@@ -24,9 +34,10 @@ it.each([
     try {
       // Surviving descendants inherit a file, so they cannot hold the parent
       // in execFile's stdout/stderr pipes after the proof process exits.
+      const supervised = proof === 'pressure-watchdog-proof.mjs' || proof === 'replay-gib-proof.mjs';
       const child = spawn(process.execPath, ['--require', join(fixtures, 'kernel-fixture.cjs'), join(fixtures, proof), ...(crash ? [crash] : [])], {
         env: { PATH: process.env.PATH, TMPDIR: tmpdir(), RAWDESK_TEST_BOOT_PROBE: shim, RAWDESK_TEST_PRESSURE_PARENT: directory },
-        stdio: ['ignore', log.fd, log.fd], timeout: 120000, killSignal: 'SIGKILL',
+        stdio: ['ignore', log.fd, log.fd], timeout, killSignal: supervised ? 'SIGTERM' : 'SIGKILL',
       });
       const [code, signal] = await once(child, 'exit');
       const output = await readFile(logPath, 'utf8');
@@ -35,8 +46,14 @@ it.each([
     } finally { await log.close(); }
   } finally {
     // The proof can exit before running its own finally.
-    for (const name of (await readdir(directory)).filter(name => name.startsWith('rd-pressure-'))) {
-      const home = join(directory, name);
+    const entries = (path: string) => readdir(path).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+    const names = await entries(directory);
+    const homes = names.filter(name => name.startsWith('rd-pressure-')).map(name => join(directory, name));
+    for (const matrix of names.filter(name => name.startsWith('rd-matrix-'))) {
+      const root = join(directory, matrix);
+      for (const name of await entries(root)) if (name.startsWith('rd-pressure-')) homes.push(join(root, name));
+    }
+    for (const home of homes) {
       const instances = join(home, macOSLayout.instancesFromHome);
       const ids = await readdir(instances).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
       for (const instanceId of ids) {
@@ -47,4 +64,4 @@ it.each([
     }
     await rm(directory, { recursive: true, force: true });
   }
-}, 135000);
+}
