@@ -6,23 +6,30 @@ import { localFailure } from '@rawdesk/device-transport/local';
 // Only a committed opened report identifies the actual driver, account and versions.
 export function observedCapabilities(db: DatabaseSync, request: HarnessRequest<'occupancy.capabilities'>,
   canRead: (attemptId: string, sourceRef: string) => boolean) {
-  const openedQuery = db.prepare(`SELECT r.value_json->'$.fact' AS opened FROM current_rows c
-    JOIN current_rows r ON r.domain='execution.report' AND r.id>=? AND r.id<?
-    WHERE c.domain='occupancy.current' AND c.id=? AND r.value_json->>'$.fact.kind'='driver.roundOpenedV2'
-    AND r.value_json->>'$.fact.target.round.occupancyGeneration'=c.value_json->>'$.occupancyGeneration'
-    AND r.value_json->>'$.fact.target.round.sessionId'=c.value_json->>'$.sessionId'
-    AND r.value_json->>'$.fact.target.round.role.roleId'=c.id
-    AND r.value_json->>'$.fact.runtime.accountRef'=c.value_json->>'$.accountRef'
-    AND (? IS NULL OR r.value_json->>'$.fact.runtime.accountRef'=?)
-    ORDER BY r.commit_sequence DESC LIMIT 1`);
-  const seat = db.prepare("SELECT value_json->>'$.attemptId' AS id FROM current_rows WHERE domain='occupancy.current' AND id=?").get(request.target.roleId);
-  if (typeof seat?.id !== 'string') throw localFailure('NOT_FOUND', request.commandId);
-  const key = JSON.stringify([seat.id]);
-  const account = request.params.accountRef ?? null;
-  const from = key.slice(0, -1) + ',';
-  const found = openedQuery.get(from, key, request.target.roleId, account, account);
+  function findOpened(current: boolean) {
+    const attempt = current ? "a.id=c.value_json->>'$.attemptId'" : "a.value_json->>'$.binding.round.role.roleId'=c.id";
+    return db.prepare(`SELECT r.value_json->'$.fact' AS opened FROM current_rows c
+      CROSS JOIN current_rows a ON a.domain='occupancy.attempt' AND ${attempt}
+      CROSS JOIN current_rows r ON r.domain='execution.report'
+        AND r.id>='[' || json_quote(a.id) || ',' AND r.id<json_array(a.id)
+      WHERE c.domain='occupancy.current' AND c.id=?
+        AND a.value_json->>'$.binding.round.sessionId'=c.value_json->>'$.sessionId'
+        AND a.value_json->>'$.binding.round.occupancyGeneration'=c.value_json->>'$.occupancyGeneration'
+        AND a.value_json->>'$.binding.accountRef'=c.value_json->>'$.accountRef'
+        AND r.value_json->>'$.fact.kind'='driver.roundOpenedV2'
+        AND r.value_json->>'$.fact.target.round.role.roleId'=c.id
+        AND r.value_json->>'$.fact.target.round.sessionId'=c.value_json->>'$.sessionId'
+        AND r.value_json->>'$.fact.target.round.occupancyGeneration'=c.value_json->>'$.occupancyGeneration'
+        AND r.value_json->>'$.fact.runtime.accountRef'=c.value_json->>'$.accountRef'
+        AND (? IS NULL OR c.value_json->>'$.accountRef'=?)
+      ORDER BY r.commit_sequence DESC LIMIT 1`).get(request.target.roleId, request.params.accountRef ?? null, request.params.accountRef ?? null);
+  }
+  // A starting or released attempt may have no opened report of its own.
+  const found = findOpened(true) ?? findOpened(false);
   if (!found) throw localFailure('NOT_FOUND', request.commandId);
   const opened = JSON.parse(String(found.opened)) as RoundOpenedV2;
+  const key = JSON.stringify([opened.target.round.attemptId]);
+  const from = key.slice(0, -1) + ',';
   const visible = (sourceRef: string) => canRead(opened.target.round.attemptId, sourceRef);
   if (!visible(opened.sourceRef)) throw localFailure('NOT_FOUND', request.commandId);
   const unknown = { state: 'unknown' } as const;

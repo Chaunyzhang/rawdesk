@@ -265,6 +265,12 @@ export function recheckManagedApproval(tx: ApprovalReader, approvalId: string, l
   return current;
 }
 
+function recheckSessionRejection(tx: ApprovalReader, binding: ActionBinding, nowMs: number): ActionBinding | decisions.Invalidation {
+  if (nowMs >= binding.expiresAtMs) return decisions.expiredApproval;
+  if (decisions.rules(tx).version !== binding.ruleVersion) return { state: 'targetChanged', reason: '不可逆操作清单的版本已改变。' };
+  return bindingNow(tx, { binding, parameters: {}, coverage: [] }, binding.ruleVersion);
+}
+
 function closeCard(tx: TransactionReader, approval: Approval, invalid: decisions.Invalidation): DomainChanges {
   const reason = invalid.state === 'targetChanged' ? invalid.reason : undefined;
   return { rows: [...decisions.invalidate(tx, approval.approvalId, invalid),
@@ -340,14 +346,9 @@ export function executeApprovalOwnerChange(writer: TransactionPort, command: Own
     const { value } = decisions.approvalFor(tx, command.params.approvalId);
     if (value.state === 'pending') {
       const binding = decisions.actionFor(tx, value.actionId).binding as ActionBinding;
-      // A rejection cannot release an action. The ledger checks its pinned digest,
-      // version, deadline and rule version; the session must still own the original seat.
-      const resolve = typeof lookup === 'function' ? lookup : lookup.localRejection;
-      const localOnly = command.method === 'approvals.reject' && typeof lookup !== 'function';
-      const live = localOnly ? resolve(tx, value.actionId) : undefined;
-      const current = localOnly && !live
-        ? bindingNow(tx, { binding, parameters: {}, coverage: [] }, binding.ruleVersion)
-        : recheckManagedApproval(tx, value.approvalId, live ? () => live : resolve, owner.decidedAtMs);
+      const localSession = command.method === 'approvals.reject' && binding.request.kind === 'session' && typeof lookup !== 'function';
+      const current = localSession ? recheckSessionRejection(tx, binding, owner.decidedAtMs)
+        : recheckManagedApproval(tx, value.approvalId, typeof lookup === 'function' ? lookup : lookup.localRejection, owner.decidedAtMs);
       if ('state' in current) {
         invalidation = closeCard(tx, value, current);
         throw new decisions.ApprovalError('WRITE_CONFLICT', current.state);

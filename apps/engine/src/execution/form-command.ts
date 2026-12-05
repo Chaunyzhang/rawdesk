@@ -3,8 +3,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { BroadcastChannel } from 'node:worker_threads';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
-import { isLocalOwner } from '@rawdesk/command-runtime/session-caller';
-import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { isLocalOwner, sameInstance } from '@rawdesk/command-runtime/session-caller';
+import type { CompanyAddress, FailedReceipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { ExecutionFrame, SendEvidence } from '@rawdesk/contracts/harness';
 import { localFailure } from '@rawdesk/device-transport/local';
 import type { Commit } from '../runtime/writer-commands.js';
@@ -12,13 +12,17 @@ import type { Start } from '../runtime/writer-config.js';
 import { broker, BrokerNotConnected } from './broker.js';
 import { claimInboxForm, recordProviderReply } from './provider-requests.js';
 
-export function inboxFormReplies(options: Start, db: DatabaseSync, writer: TransactionPort, commit: Commit, committed: BroadcastChannel) {
+export function inboxFormReplies(options: Start, company: CompanyAddress, db: DatabaseSync, writer: TransactionPort, commit: Commit, committed: BroadcastChannel) {
   const kind = db.prepare("SELECT value_json->>'$.kind' AS kind FROM current_rows WHERE domain='owner-inbox.item' AND id=?");
   return function reply(command: WireCommandEnvelope, caller: AuthenticatedCaller, ordinary: CommandHandler) {
     const itemId = command.params.itemId;
     if (typeof itemId !== 'string' || kind.get(itemId)?.kind !== 'execution.formPending') return;
     return submit();
     async function submit() {
+      if (!sameInstance(command.target, company) || command.target.companyId !== company.companyId) {
+        return { commandId: command.commandId, status: 'failed', error: { code: 'INSTANCE_MISMATCH',
+          location: 'target', retry: 'correctInput', correlationId: command.commandId } } satisfies FailedReceipt;
+      }
       let frame: ExecutionFrame | undefined;
       const receipt = writer.commit(command, caller, tx => execute({ commit: (_cmd, _caller, run) => run(tx) }, command, caller, {
         ...ordinary,
@@ -32,6 +36,7 @@ export function inboxFormReplies(options: Start, db: DatabaseSync, writer: Trans
         },
       }));
       if ('error' in receipt || !frame) return receipt;
+      committed.postMessage(receipt.commitSequence);
       const issued = frame as ExecutionFrame;
       const evidence = await broker<SendEvidence>(options, { control: { launchId: issued.session.tree.launchId, message: { method: 'execute', frame: issued } } })
         .catch(error => ({ state: error instanceof BrokerNotConnected ? 'notSent' as const : 'possiblySent' as const, sourceRef: issued.header.requestId }));

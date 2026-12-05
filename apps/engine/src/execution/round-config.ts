@@ -57,7 +57,7 @@ export function assignmentSettings(options: Start, company: CompanyAddress): Par
       ? readExecutionScope(company.companyId, seat) : workScope(tx, {}, worker.parent);
     const parent = resolveAccountConfig(tx, worker.parent, scope, legacy);
     const config = parent.source === 'explicit'
-      ? sameInstance(parent.account.registration.execution, options.instance) && explicitProfile(root, parent.account, parent.binding.selection)
+      ? sameInstance(parent.account.registration.execution, options.instance) && explicitProfile(root, parent.account, parent.binding.selection, legacy)
       : parent.source === 'legacy' || parent.source === 'missing' ? legacy : undefined;
     if (!config || deviceId !== options.instance.deviceId)
       throw Object.assign(new Error('Missing local execution configuration'), { code: 'INVALID_ARGUMENT', location: 'execution', retry: 'correctInput' });

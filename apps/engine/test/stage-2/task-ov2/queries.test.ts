@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest';
+import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
 import { companyReaders, groups, readTools, cliWire } from '../../../src/runtime/readers.js';
 import { createSessionTools } from '../../../src/mcp/server.js';
 import { observedCapabilities } from '../../../src/execution/capabilities.js';
-import { company, editor, host } from '../task-4/fixture.js';
+import { business, company, editor, host, repo } from '../task-4/fixture.js';
 import { running } from '../task-11/fixture.js';
 import * as transport from '../../../src/execution/broker.js';
 import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
@@ -28,7 +29,24 @@ it('F-09 dispatches the MCP queries to the original role observation and executi
     if (method === 'occupancy.capacity') {
       expect(result).toEqual(capacity);
       expect(transport.broker).toHaveBeenCalledWith(expect.anything(), { occupancy: { method, target, params: {} } });
+      vi.mocked(transport.broker).mockRejectedValueOnce(new transport.BrokerNotConnected('offline'));
+      await expect(tools.call(command, token)).rejects.toMatchObject({ error: { code: 'HOST_OFFLINE', correlationId: 'q' } });
     } else expect(result).toMatchObject({ runtime: { accountRef: f.frame.permit.binding.accountRef }, runtimeSourceRef: 'raw/open',
       features: { open: { state: 'observedOnly' }, preExecutionApproval: { state: 'observedOnly', sourceRef: f.permission.sourceRef } }, subagents: { output: { state: 'unknown' } } });
   }
+});
+
+it('F-09 retains observed capabilities while a later round on the same seat is opening', () => {
+  const f = running();
+  f.finish(f.frame);
+  f.post(business('a'), 'next', repo, editor);
+  const next = f.open(editor, business('a'), repo);
+  expect(next.round.sessionId).toBe(f.round.sessionId);
+  expect(next.round.attemptId).not.toBe(f.round.attemptId);
+  const command = { protocolMajor: 1, method: 'occupancy.capabilities' as const, commandId: 'cap', target: editor, params: {} };
+  expect(observedCapabilities(f.db, command, () => true).report.runtimeSourceRef).toBe('raw/open');
+  f.write(tx => tx.apply(releaseUnsentAttempt(tx, next.round)));
+  expect(observedCapabilities(f.db, command, () => true).report.runtimeSourceRef).toBe('raw/open');
+  expect(() => observedCapabilities(f.db, { ...command, params: { accountRef: 'other' } }, () => true))
+    .toThrow(expect.objectContaining({ error: expect.objectContaining({ code: 'NOT_FOUND' }) }));
 });

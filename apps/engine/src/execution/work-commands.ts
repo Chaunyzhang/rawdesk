@@ -32,7 +32,7 @@ export function workCommands(deps: {
   liveControls: Map<string, LiveControl>; committed: BroadcastChannel; decisionsChanged(): void; schedule(attemptId?: string): void;
 }) {
   const { options, company, db, writer, commit, mutations, artifactStore, liveControls, committed, schedule } = deps;
-  const formReply = inboxFormReplies(options, db, writer, commit, committed);
+  const formReply = inboxFormReplies(options, company, db, writer, commit, committed);
   async function external(command: WireCommandEnvelope, caller: AuthenticatedCaller) {
     const role = command.target as RoleAddress;
     const releasing = command.method === 'workspaces.releaseWorktree';

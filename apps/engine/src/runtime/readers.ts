@@ -37,7 +37,7 @@ import type { ManagedToolSource } from '@rawdesk/system-integrations/git/managed
 import type { StopMeasurement } from '../execution/subagent-reports.js';
 import type { observedCapabilities } from '../execution/capabilities.js';
 import { observeTool, observationError } from '../execution/approval-commands.js';
-import { type ReadCompany, failure, broker, deliveryStore } from '../execution/broker.js';
+import { type ReadCompany, failure, broker, BrokerNotConnected, deliveryStore } from '../execution/broker.js';
 import { interventionAssembly } from '../execution/intervene.js';
 import { executionConfig } from '../execution/round-config.js';
 import { occupancyAssembly } from '../execution/wake.js';
@@ -92,7 +92,8 @@ function controlReaders(options: Start, control: ReturnType<typeof controls>, fi
       }
       yield report;
     } else {
-      const capacity = await broker(options, { occupancy: { method: request.method, target: request.target, params: request.params } });
+      const capacity = await broker(options, { occupancy: { method: request.method, target: request.target, params: request.params } })
+        .catch(error => { throw error instanceof BrokerNotConnected ? localFailure('HOST_OFFLINE', request.commandId) : failure(error, request.commandId); });
       if (!harnessValidator('#/definitions/CapacityStatus')(capacity)) throw localFailure('PROTOCOL_UNSUPPORTED', request.commandId);
       yield capacity;
     }
