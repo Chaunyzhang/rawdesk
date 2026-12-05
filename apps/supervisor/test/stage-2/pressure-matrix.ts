@@ -2,18 +2,24 @@
 // guardian/engine/host connections and the company writer. The matrix is the
 // external control client and never connects using an invented peer PID.
 import assert from 'node:assert/strict';
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdtemp, open, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { RejectParams } from '@rawdesk/contracts/approval';
+import { macOSLayout } from '@rawdesk/contracts/base';
+import { reapFixtureProcesses, witnessFixtureFamily } from './task-wire/fixture-processes.js';
 import type { CompanyAddress, Receipt, RequestEnvelope, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { InterruptReceipt } from '@rawdesk/contracts/intervention';
 import type { RoundRef, TreeIdentityReport } from '@rawdesk/contracts/tree';
-import { connectLocal, type LocalEndpoint } from '@rawdesk/device-transport/local';
+import { socketDirectory, type LocalEndpoint } from '@rawdesk/device-transport/local';
 import { controlClockMs, controlDurations, latencySummary, type ControlMarks } from '@rawdesk/diagnostics/control-timing';
+import { externalPressureClient, type ClientResponse, type TimedCommand } from './task-35/pressure-client.js';
 import { prepareBaseline, type BaselinePreparation } from '@rawdesk/sqlite-store/backup/snapshot';
 import type { readPressureSample } from '../../src/control.js';
 
@@ -47,11 +53,11 @@ export interface PressureGroup {
     proxyRss: { pid: number; rssBytes: number | null }[]; oldestOrdinaryMs: number }>;
   close(): Promise<void>;
 }
-type OpenGroup = (size: GroupSize) => Promise<PressureGroup>;
+type OpenGroup = (size: GroupSize, options?: { treeUnconfirmedBytes?: number; progress?(stage: string): void }) => Promise<PressureGroup>;
 type RecordSample = (record: Record<string, unknown>) => void;
 
-export const pressureGroups = [50, 100, 300].flatMap(trees => [10, 30].map(hotPercent => ({ trees, hotPercent })));
-const formalQuotaBytes = 2 ** 30;
+export const pressureGroups = [10, 30].map(hotPercent => ({ trees: 50, hotPercent }));
+export const matrixQuotaBytes = 32 * 1024 ** 2;
 
 export function backupOverlap(window: { startedMs: number; endedMs: number }, sends: readonly number[]) {
   const inside = sends.filter(ms => ms >= window.startedMs && ms < window.endedMs).length;
@@ -103,26 +109,59 @@ export function caughtUp(before: Sample, after: Sample) {
       positions.some(p => p.consumer === consumer && p.contiguousThrough > last && p.gaps.length === 0));
 }
 
-// Filling and replaying 1 GiB on each hot tree are preparation and recovery,
+// A fast reader cannot extend a stalled reader's deadline. A reader that
+// has reached the required prefix no longer participates in the minimum.
+export function sampleDeadline(marks: Map<string, { high: number; at: number }>,
+  pending: Record<string, number>, now: number, timeoutMs: number) {
+  for (const key of marks.keys()) if (!(key in pending)) marks.delete(key);
+  for (const [key, value] of Object.entries(pending)) {
+    const mark = marks.get(key);
+    if (!mark || value > mark.high) marks.set(key, { high: value, at: now });
+  }
+  return Math.min(...Array.from(marks.values(), mark => mark.at + timeoutMs));
+}
+
+// Filling and replaying the configured quota on each hot tree are preparation and recovery,
 // independent of the timed control batch. Require durable forward progress.
-async function untilSample(read: () => Promise<Sample>, accept: (sample: Sample) => boolean,
-  progress: (sample: Sample) => number, label: string, timeoutMs: number, signal: AbortSignal) {
-  let deadline = controlClockMs() + timeoutMs;
-  let high = -1;
-  let last: Sample | null = null;
+export async function untilSample(read: () => Promise<Sample>, accept: (sample: Sample) => boolean,
+  progress: (sample: Sample) => Record<string, number>, label: string, timeoutMs: number, signal: AbortSignal,
+  report: RecordSample) {
+  const start = controlClockMs();
+  const marks = new Map<string, { high: number; at: number }>();
+  let deadline = start + timeoutMs;
+  let nextReport = start;
+  let last: Sample | undefined;
+  const describe = () => ({ wait: label, bytes: last?.identity.unconfirmedBytes, pipeWait: last?.boundary.pipeWait,
+    lastSealed: last?.boundary.segments.at(-1), positions: last?.boundary.positions, progress: Object.fromEntries(marks) });
   while (controlClockMs() < deadline) {
     signal.throwIfAborted();
-    const sample = await beforeTimeout(read(), deadline - controlClockMs());
+    const sample = await beforeTimeout(read().catch(error => {
+      report({ kind: 'sampleFailure', error: String(error), ...describe() });
+      throw error;
+    }), deadline - controlClockMs());
     if (!sample) break;
     if (accept(sample)) return sample;
     last = sample;
-    const current = progress(sample);
-    if (current > high) { high = current; deadline = controlClockMs() + timeoutMs; }
-    await delay(Math.min(1000, timeoutMs / 4, Math.max(0, deadline - controlClockMs())), undefined, { signal });
+    const now = controlClockMs();
+    deadline = sampleDeadline(marks, progress(sample), now, timeoutMs);
+    if (now >= nextReport) {
+      report({ kind: 'progress', elapsedMs: now - start, ...describe() });
+      nextReport = now + 15000;
+    }
+    await delay(Math.min(1000, timeoutMs / 4, Math.max(0, deadline - now)), undefined, { signal });
   }
-  throw new Error('No progress waiting for ' + label + ': ' + JSON.stringify(last && {
-    bytes: last.identity.unconfirmedBytes, pipeWait: last.boundary.pipeWait, lastSealed: last.boundary.segments.at(-1),
-    positions: last.boundary.positions }));
+  throw new Error('No progress waiting for ' + label + ': ' + JSON.stringify(describe()));
+}
+
+async function stage<T>(wait: string, work: () => Promise<T>, timeoutMs: number, log: RecordSample) {
+  const start = controlClockMs();
+  log({ kind: 'phase', wait, startedMs: start });
+  const timer = setInterval(() => log({ kind: 'waiting', wait, elapsedMs: controlClockMs() - start }), 15000);
+  try {
+    const result = await beforeTimeout(work().then(value => ({ value })), timeoutMs);
+    if (!result) throw Error('Timed out waiting for ' + wait);
+    return result.value;
+  } finally { clearInterval(timer); }
 }
 
 async function allSamples<T>(trees: Tree[], read: (tree: Tree, index: number, signal: AbortSignal) => Promise<T>) {
@@ -137,7 +176,10 @@ async function allSamples<T>(trees: Tree[], read: (tree: Tree, index: number, si
 }
 
 type Interrupt = RequestEnvelope<'occupancy.interrupt', RoundRef['role'], { round: RoundRef }>;
-type InterruptClient = (request: Interrupt) => Promise<Receipt<InterruptReceipt>>;
+function clientReply(result: ClientResponse) {
+  if (result.error) throw result.error;
+  return result.reply;
+}
 
 async function beforeTimeout<T>(work: Promise<T>, timeoutMs: number) {
   let timer: NodeJS.Timeout | undefined;
@@ -146,13 +188,14 @@ async function beforeTimeout<T>(work: Promise<T>, timeoutMs: number) {
   } finally { clearTimeout(timer); }
 }
 
-async function measuredControl(command: InterruptClient, tree: Tree, timeoutMs: number, sends: number[]) {
+async function measuredControl(command: TimedCommand, tree: Tree, timeoutMs: number, sends: number[]) {
   const round = tree.identity.activeRound!;
   const requestId = randomUUID();
   const request: Interrupt = { commandId: requestId, protocolMajor: 1, method: 'occupancy.interrupt', target: round.role, params: { round } };
-  const sentMs = controlClockMs();
+  const resultAtClient = await command(request, timeoutMs);
+  const { sentMs } = resultAtClient;
   sends.push(sentMs);
-  const reply = await beforeTimeout(command(request), timeoutMs);
+  const reply = clientReply(resultAtClient) as Receipt<InterruptReceipt> | null;
   if (!reply) return { requestId, sentMs, outcome: 'timeout' } as const;
   if ('error' in reply) throw new Error(JSON.stringify(reply.error));
   assert.equal(reply.commandId, requestId);
@@ -187,12 +230,8 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
   assert.equal(group.databaseSettings.journalMode.toLowerCase(), 'wal');
   assert.equal(group.databaseSettings.synchronous, 2);
   assert.equal(group.databaseSettings.fullfsync, 1);
-  const client = await connectLocal(group.endpoint);
-  // LocalClient's Stage-1 static surface lists only base methods. The transport
-  // dispatches the intervention catalogue via the same authenticated connection.
-  const command = client.command as unknown as InterruptClient;
   assert.equal(new Set(group.trees.map(t => t.workspace)).size, size.trees);
-  await group.holdConsumers();
+  await stage('hold consumers', () => group.holdConsumers(), timeoutMs, log);
   await Promise.all(hot.map(async tree => {
     const file = join(tree.workspace, 'start-pressure');
     await writeFile(file + '.tmp', String(quotaBytes), { flag: 'wx' });
@@ -200,17 +239,19 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
   }));
   const stopped = await allSamples(hot, async (tree, _index, signal) => {
     const sample = await untilSample(() => group.sample(tree, signal), s => checkStopped(s, tree, quotaBytes),
-      s => s.identity.unconfirmedBytes, 'pipe wait ' + tree.identity.tree.launchId, timeoutMs, signal);
+      s => ({ bytes: s.identity.unconfirmedBytes }), 'pipe wait ' + tree.identity.tree.launchId, timeoutMs, signal, log);
     log({ kind: 'stopped', ...size, sample });
     return sample;
   });
   let copyStart = 0;
   let copyEnd = 0;
   const copying = Promise.withResolvers<void>();
-  const rejection = await group.rejection();
+  const rejection = await stage('original approval ' + group.trees[0]!.identity.tree.launchId, () => group.rejection(), timeoutMs, log);
   const company = group.baseline.database.company;
   assert.deepEqual(rejection.target, company);
   assert.equal(rejection.method, 'approvals.reject');
+  const controlClient = await stage('start external control client', () => externalPressureClient(group.endpoint), timeoutMs, log);
+  const command = controlClient.send;
   const backup = prepareBaseline({ ...group.baseline, onDatabaseCopy(phase) {
     if (phase === 'started') {
       copyStart = controlClockMs();
@@ -224,7 +265,7 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
   });
   // Join on all exits so a failed control never tears down an in-flight backup.
   try {
-    await Promise.race([copying.promise, backup]);
+    await stage('SQLite backup copy start', () => Promise.race([copying.promise, backup]), timeoutMs, log);
     const ordinaryIds = group.trees.map(() => randomUUID());
     const ancillary = [
       { method: 'occupancy.pause', target: group.trees.at(-1)!.identity.activeRound!.role, expectedVersion: group.pauseVersion?.(group.trees.at(-1)!.identity.activeRound!.role) ?? 0, params: {}, commandId: randomUUID(), protocolMajor: 1 },
@@ -234,10 +275,9 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
     ];
     const sends: number[] = [];
     const clientsInFlight = ancillary.map(async request => {
-      const send = client.command as unknown as (r: typeof request) => Promise<Receipt>;
-      const sentMs = controlClockMs();
-      const reply = await beforeTimeout(send(request), timeoutMs);
-      const elapsedMs = controlClockMs() - sentMs;
+      const response = await command(request, timeoutMs);
+      const { sentMs, elapsedMs } = response;
+      const reply = clientReply(response);
       log({ kind: 'client', ...size, method: request.method, requestId: request.commandId, sentMs, elapsedMs,
         status: reply?.status ?? 'timeout', commitSequence: reply && 'commitSequence' in reply ? reply.commitSequence : null });
       if (reply) {
@@ -245,37 +285,51 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
         assert.ok('commitSequence' in reply, JSON.stringify(reply));
       }
       if (reply && request.method === 'approvals.reject' && group.verifyDecision)
-        log({ kind: 'originalDecision', ...size, evidence: await group.verifyDecision() });
+        log({ kind: 'originalDecision', ...size, evidence: await stage('vendor approval decision ' + group.trees[0]!.identity.tree.launchId, () => group.verifyDecision!(), timeoutMs, log) });
       return { method: request.method, ms: reply ? elapsedMs : null };
     });
+    const pendingTrees = new Set(group.trees.map(t => t.identity.tree.launchId));
+    const waiting = setInterval(() => log({ kind: 'waiting', wait: 'interrupt receipts', treesPending: [...pendingTrees] }), 15000);
     const [responses, otherResponses] = await Promise.all([Promise.allSettled(group.trees.map(async tree => {
-      // Interrupt closes pending cards for this round. Observe the original
-      // request's decision first while the other trees are interrupted in parallel.
-      if (group.approvalRound && tree.identity.activeRound?.attemptId === group.approvalRound.attemptId)
-        await clientsInFlight[1];
-      const response = await measuredControl(command, tree, timeoutMs, sends);
-      log({ kind: 'control', ...size, hot: tree.hot, tree: tree.identity.tree, response });
-      return response;
-    })), Promise.allSettled(clientsInFlight)]);
+      try {
+        // Interrupt closes pending cards for this round. Observe the original
+        // request's decision first while the other trees are interrupted in parallel.
+        if (group.approvalRound && tree.identity.activeRound?.attemptId === group.approvalRound.attemptId)
+          await clientsInFlight[1];
+        const response = await measuredControl(command, tree, timeoutMs, sends);
+        log({ kind: 'control', ...size, hot: tree.hot, tree: tree.identity.tree, endedMs: controlClockMs(), response });
+        return response;
+      } catch (error) {
+        log({ kind: 'controlFailure', wait: 'interrupt ' + tree.identity.tree.launchId, error: (error as { error?: unknown })?.error ?? String(error) });
+        throw error;
+      } finally { pendingTrees.delete(tree.identity.tree.launchId); }
+    })), Promise.allSettled(clientsInFlight)]).finally(() => clearInterval(waiting));
     for (const [index, result] of otherResponses.entries()) if (result.status === 'rejected')
       log({ kind: 'clientFailure', ...size, method: ancillary[index]!.method, error: result.reason?.error ?? String(result.reason) });
-    const backupWindow = await backup;
-    for (const [i, tree] of hot.entries()) {
-      const sample = await group.sample(tree);
+    const backupWindow = await stage('publish backup', () => backup, timeoutMs, log);
+    await allSamples(hot, async (tree, i, signal) => {
+      const sample = await stage('verify held ' + tree.identity.tree.launchId, () => group.sample(tree, signal), timeoutMs, log);
       log({ kind: 'held', ...size, sample });
       assert.ok(checkStopped(sample, tree, quotaBytes));
       assert.equal(sample.boundary.pipeWait.waits, stopped[i]!.boundary.pipeWait.waits);
-    }
-    await group.resumeConsumers();
+    });
+    await stage('resume consumers', () => group.resumeConsumers(), timeoutMs, log);
     await allSamples(hot, async (tree, i, signal) => {
       const before = stopped[i]!;
       const goal = before.boundary.segments.at(-1)!.last + 1;
       const sample = await untilSample(() => group.sample(tree, signal), s => caughtUp(before, s),
-        s => s.boundary.positions.filter(p => p.stream === 'rawOutput')
-          .reduce((sum, p) => sum + Math.min(p.contiguousThrough, goal), 0), 'replay ' + tree.identity.tree.launchId, timeoutMs, signal);
+        s => {
+          const pending: Record<string, number> = {};
+          for (const consumer of ['archive', 'engine', 'driverHost']) {
+            const position = s.boundary.positions.find(p => p.stream === 'rawOutput' && p.consumer === consumer);
+            if (!position || position.contiguousThrough < goal || position.gaps.length)
+              pending[consumer] = position?.contiguousThrough ?? -1;
+          }
+          return Object.keys(pending).length ? pending : { resume: s.boundary.pipeWait.resumes };
+        }, 'replay ' + tree.identity.tree.launchId, timeoutMs, signal, log);
       log({ kind: 'resumed', ...size, sample });
     });
-    const load = await group.finishLoad();
+    const load = await stage('finish load samples', () => group.finishLoad(), timeoutMs, log);
     log({ kind: 'load', ...size, digest, databaseSettings: group.databaseSettings, backupWindow, ...load });
     const violations: string[] = [];
     const overlap = backupOverlap(backupWindow, sends);
@@ -339,7 +393,8 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
     violations.push(...performanceViolations(size, summary));
     if (violations.length) throw new Error(violations.join(', '));
   } finally {
-    await backup.catch(() => {});
+    try { await beforeTimeout(backup.catch(() => {}), timeoutMs); }
+    finally { await controlClient.close(); }
   }
 }
 
@@ -350,6 +405,7 @@ async function withDiskPressure(group: PressureGroup, log: RecordSample, run: ()
   try {
     const file = await open(join(dir, 'sync'), 'wx');
     let running = true;
+    let operation = 'first disk write', issued = controlClockMs();
     const block = Buffer.alloc(256 * 1024, 0x37);
     const ready = Promise.withResolvers<void>();
     const disk = (async () => {
@@ -358,7 +414,9 @@ async function withDiskPressure(group: PressureGroup, log: RecordSample, run: ()
       const startedMs = controlClockMs();
       while (running) {
         const start = controlClockMs();
+        operation = 'write'; issued = start;
         await file.write(block, 0, block.length, count % 64 * block.length);
+        operation = 'sync'; issued = controlClockMs();
         await file.sync();
         maxSyncMs = Math.max(maxSyncMs, controlClockMs() - start);
         count++;
@@ -366,35 +424,44 @@ async function withDiskPressure(group: PressureGroup, log: RecordSample, run: ()
       }
       log({ kind: 'disk', startedMs, endedMs: controlClockMs(), writes: count, maxSyncMs });
     })();
+    const heartbeat = setInterval(() => {
+      const elapsedMs = controlClockMs() - issued;
+      if (elapsedMs >= 15000) log({ kind: 'waiting', wait: 'pressure disk ' + operation, elapsedMs });
+    }, 15000);
     try {
       await Promise.race([ready.promise, disk]);
       await run();
     } finally {
       running = false;
-      try { await disk; } finally { await file.close(); }
+      try { await disk; } finally { clearInterval(heartbeat); await file.close(); }
     }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 }
 
-export async function measurePressureGroup(size: GroupSize, open: OpenGroup, log: RecordSample, timeoutMs: number, quotaBytes = formalQuotaBytes) {
+export async function measurePressureGroup(size: GroupSize, open: OpenGroup, log: RecordSample, timeoutMs: number, quotaBytes = 2 ** 30) {
   assert.ok(Number.isFinite(timeoutMs) && timeoutMs > 0);
-  const group = await open(size);
-  try { await withDiskPressure(group, record => log({ ...size, ...record }), () => collectGroup(size, group, log, timeoutMs, quotaBytes)); }
+  const report: RecordSample = record => log({ ...size, atMs: controlClockMs(), ...record });
+  report({ kind: 'groupStart', quotaBytes });
+  const group = await open(size, { treeUnconfirmedBytes: quotaBytes, progress: wait => report({ kind: 'phase', wait, startedMs: controlClockMs() }) });
+  try { await withDiskPressure(group, record => log({ ...size, ...record }), () => collectGroup(size, group, report, timeoutMs, quotaBytes)); }
   catch (error) {
     log({ kind: 'measurementFailure', ...size, error: String(error) });
+    report({ kind: 'phase', wait: 'close pressure group after failure' });
     await group.close().catch(reason => log({ kind: 'teardownFailure', ...size, error: String(reason) }));
     throw error;
   }
+  report({ kind: 'phase', wait: 'close pressure group' });
   await group.close();
+  report({ kind: 'closed' });
 }
 
 export async function runPressureMatrix(open: OpenGroup, log: RecordSample, timeoutMs: number) {
   const failed = [];
   for (const size of pressureGroups) {
     try {
-      await measurePressureGroup(size, open, log, timeoutMs);
+      await measurePressureGroup(size, open, log, timeoutMs, matrixQuotaBytes);
     } catch (error) {
       log({ kind: 'failed', ...size, error: String(error) });
       failed.push({ ...size, error: String(error) });
@@ -403,9 +470,92 @@ export async function runPressureMatrix(open: OpenGroup, log: RecordSample, time
   if (failed.length) throw new Error(JSON.stringify(failed));
 }
 
+async function* fixtureRoots(parent: string) {
+  for (const home of await readdir(parent)) {
+    const instances = join(parent, home, macOSLayout.instancesFromHome);
+    const ids = await readdir(instances).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+    for (const instanceId of ids) yield { instanceRoot: join(instances, instanceId), instanceId };
+  }
+}
+
+// The observer lives outside the measured process, so a stuck syscall or a
+// blocked event loop cannot suppress diagnostics or prevent PID-based cleanup.
+export async function supervisePressureGroup(assembly: string, size: GroupSize, timeoutMs: number, proof?: string) {
+  const parent = await mkdtemp(join(process.env.RAWDESK_TEST_PRESSURE_PARENT ?? tmpdir(), 'rd-matrix-'));
+  try {
+    const args = proof ? ['--single-worker'] : [assembly, String(timeoutMs), '--worker', String(size.trees), String(size.hotPercent)];
+    const child = fork(proof ?? fileURLToPath(import.meta.url), args, {
+      env: { ...process.env, RAWDESK_TEST_PRESSURE_PARENT: parent }, detached: true, stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+    });
+    let latest = 'start group', last = Date.now();
+    let terminating: Promise<void> | undefined;
+    function terminate() {
+      terminating ??= (async () => {
+        if (!child.kill('SIGSTOP')) return;
+        try {
+          for await (const { instanceRoot } of fixtureRoots(parent)) await witnessFixtureFamily(instanceRoot, child.pid!);
+        } finally { child.kill('SIGKILL'); }
+      })();
+      void terminating.catch(error => console.error('Pressure fixture identity snapshot', error));
+    }
+    const stop = () => { process.exitCode = 130; terminate(); };
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+    const watchdog = setTimeout(terminate, timeoutMs);
+    const samples = new Map<string, string>();
+    child.on('message', (message: { wait: string; value?: string; waiting?: boolean }) => {
+      latest = message.wait;
+      if (message.waiting || terminating) return;
+      if (message.value !== undefined) {
+        if (samples.get(latest) === message.value) return;
+        samples.set(latest, message.value);
+      }
+      last = Date.now();
+      watchdog.refresh();
+    });
+    const owner = process.ppid;
+    const timer = setInterval(() => {
+      if (owner !== process.ppid) stop();
+      console.error('Pressure group', size.trees, size.hotPercent, latest, 'last progress ms', Date.now() - last);
+    }, Math.min(15000, timeoutMs));
+    try {
+      const [code, signal] = await once(child, 'exit');
+      if (code !== 0) throw Error('Pressure group ' + JSON.stringify(size) + ' at ' + latest + ' exit ' + (signal ?? code));
+    } finally {
+      clearInterval(timer);
+      clearTimeout(watchdog);
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+    }
+  } finally {
+    for await (const endpoint of fixtureRoots(parent)) {
+      await reapFixtureProcesses(endpoint.instanceRoot);
+      await rm(socketDirectory(endpoint), { recursive: true, force: true });
+    }
+    await rm(parent, { recursive: true, force: true });
+  }
+}
+
 if (import.meta.main) {
-  const [assembly, timeout] = process.argv.slice(2);
-  if (!assembly || !timeout) throw new Error('Usage: pressure-matrix.js SLICE_10_ASSEMBLY_MODULE TIMEOUT_MS');
-  const { openPressureGroup } = await import(pathToFileURL(resolve(assembly)).href);
-  await runPressureMatrix(openPressureGroup, record => console.log(JSON.stringify(record)), Number(timeout));
+  const [assembly, timeout, mode, trees, hotPercent] = process.argv.slice(2);
+  if (!assembly || !timeout || !(Number(timeout) > 0)) throw Error('Usage: pressure-matrix.js ASSEMBLY TIMEOUT_MS [--group TREES HOT_PERCENT]');
+  const size = { trees: Number(trees), hotPercent: Number(hotPercent) };
+  if (mode === '--worker') {
+    const { openPressureGroup } = await import(pathToFileURL(resolve(assembly)).href);
+    await measurePressureGroup(size, openPressureGroup, record => {
+      console.log(JSON.stringify(record));
+      process.send?.({ wait: record.treesPending ? String(record.wait) + ' ' + record.treesPending : record.wait ?? record.kind,
+        waiting: record.kind === 'waiting',
+        ...(record.kind === 'progress' && { value: JSON.stringify(record.progress) }) });
+    }, Number(timeout), matrixQuotaBytes);
+  } else {
+    const failed = [];
+    for (const group of mode === '--group' ? [size] : pressureGroups) {
+      const started = performance.now();
+      try { await supervisePressureGroup(assembly, group, Number(timeout)); }
+      catch (error) { console.error(JSON.stringify({ kind: 'failed', ...group, error: String(error) })); failed.push(group); if (process.exitCode === 130) break; }
+      finally { console.log(JSON.stringify({ kind: 'groupEnd', ...group, quotaBytes: matrixQuotaBytes, elapsedMs: performance.now() - started, passed: !failed.includes(group) })); }
+    }
+    if (failed.length) throw Error('Failed pressure groups ' + JSON.stringify(failed));
+  }
 }

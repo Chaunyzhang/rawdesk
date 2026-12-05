@@ -14,16 +14,32 @@ async function produce(sessionId: string, signal: AbortSignal) {
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     await delay(100);
   }
-  // Exceed the shared 1 GiB quota even with OS buffering. Once ACKs resume
+  // Exceed the configured shared quota even with OS buffering. Once ACKs resume
   // both streams have a finite tail for the archive and host to drain.
   if (signal.aborted) return;
   const target = Number(await readFile('start-pressure', 'utf8')) || 2 ** 30;
   const padding = ' '.repeat(64 * 1024);
   for (let sent = 0; !signal.aborted && sent < target + 4 * 2 ** 20;) {
-    const row = JSON.stringify({ type: 'system', subtype: 'status', status: null, uuid: randomUUID(), session_id: sessionId }) + padding + '\n';
-    if (!process.stdout.write(row)) await once(process.stdout, 'drain', { signal });
-    if (!process.stderr.write('pressure stderr\n')) await once(process.stderr, 'drain', { signal });
-    sent += Buffer.byteLength(row);
+    // Write the same independently identified status records in pipe-sized
+    // bursts. Stdin and its original approval callback stay live on drain.
+    const rows: string[] = [];
+    while (rows.length < 16 && sent < target + 4 * 2 ** 20) {
+      const row = JSON.stringify({ type: 'system', subtype: 'status', status: null, uuid: randomUUID(), session_id: sessionId }) + padding + '\n';
+      rows.push(row);
+      sent += Buffer.byteLength(row);
+    }
+    if (!process.stdout.write(rows.join(''))) await once(process.stdout, 'drain', { signal });
+    if (!process.stderr.write('pressure stderr\n'.repeat(rows.length))) await once(process.stderr, 'drain', { signal });
+  }
+  if (!signal.aborted) {
+    const tail = randomUUID();
+    const last = JSON.stringify({ type: 'system', subtype: 'status', status: null, uuid: tail, session_id: sessionId });
+    const writeLine = (stream: NodeJS.WriteStream, line: string) => new Promise<void>((resolve, reject) =>
+      stream.write(line + '\n', error => error ? reject(error) : resolve()));
+    await Promise.all([writeLine(process.stdout, last), writeLine(process.stderr, 'pressure ended ' + tail)]);
+    await writeFile('pressure-ended.tmp', tail);
+    await link('pressure-ended.tmp', 'pressure-ended');
+    await unlink('pressure-ended.tmp');
   }
 }
 

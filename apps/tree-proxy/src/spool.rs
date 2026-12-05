@@ -680,6 +680,13 @@ impl RawOutput {
         self.live.lock().unwrap().spool.seal()
     }
 
+    pub(crate) fn seal_resumed_tail(&self) -> io::Result<()> {
+        if self.disk.budget.lock().unwrap().pipe.resumes > 0 {
+            self.seal()?;
+        }
+        Ok(())
+    }
+
     pub fn archive_snapshot(&self, seal: bool) -> io::Result<ArchiveSnapshot> {
         let mut live = self.live.lock().unwrap();
         let spool = &mut live.spool;

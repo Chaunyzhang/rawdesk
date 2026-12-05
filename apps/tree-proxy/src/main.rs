@@ -453,7 +453,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
             };
             if let Some(peer) = peer {
-                let _ = p.serve_input(&peer, socket);
+                let _ = p.serve_ack(&peer, socket);
             }
         });
     }
@@ -641,7 +641,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             (header, current.guardian.matches(pid))
         };
-        let snapshot = || -> io::Result<serde_json::Value> {
+        let snapshot = || -> io::Result<_> {
             let request = Boundary::receive(&socket, &expected, &launch.tree)?;
             if request.finish == Some(true) {
                 if !is_guardian {
@@ -653,12 +653,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     thread::park_timeout(std::time::Duration::from_millis(10));
                 }
             }
-            Ok(serde_json::to_value(
-                p.output.archive_snapshot(request.seal.unwrap_or(true))?,
-            )?)
+            p.output.archive_snapshot(request.seal.unwrap_or(true))
         };
-        if let Ok(value) = snapshot() {
-            let _ = serde_json::to_writer(&mut socket, &value);
+        if let Ok(bytes) = snapshot().and_then(|value| Ok(serde_json::to_vec(&value)?)) {
+            let _ = socket.write_all(&bytes);
         }
     });
     let p = proxy.clone();
