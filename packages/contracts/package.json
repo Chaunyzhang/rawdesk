@@ -210,6 +210,10 @@
       "types": "./target/generated/devices/types.d.ts",
       "default": "./target/generated/devices/types.js"
     },
+    "./devices/execution": {
+      "types": "./target/src/remote-execution.d.ts",
+      "default": "./target/src/remote-execution.js"
+    },
     "./devices/operations": {
       "types": "./target/src/device-operations.d.ts",
       "default": "./target/src/device-operations.js"

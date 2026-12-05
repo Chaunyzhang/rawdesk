@@ -77,3 +77,7 @@ mod harness_frames;
 #[cfg(test)]
 #[path = "../../../test/stage-3/task-1a/wire.rs"]
 mod peer_contracts;
+
+#[cfg(test)]
+#[path = "../../../test/stage-3/task-1b/wire.rs"]
+mod stage3_task_1b;

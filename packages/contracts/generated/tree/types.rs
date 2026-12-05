@@ -418,3 +418,115 @@ pub struct EndpointRecord {
 
     pub source_ref: String,
 }
+
+/// Registered at tree launch. Legacy local launches have no ownership record. Local MCP
+/// keeps its spool across an engine restart. Remote MCP requires a live route to the owning
+/// company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TreeOwnership {
+    pub company: CompanyAddress,
+
+    pub execution: InstanceAddress,
+
+    pub route: Route,
+
+    pub tree: TreeRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanyAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Route {
+    Local,
+
+    Remote,
+}
+
+/// Header for a sealed inclusive sequence interval. The authenticated data channel carries
+/// exactly byteLength bytes with this SHA-256, independently of control traffic.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteStreamSegment {
+    pub byte_length: i64,
+
+    pub digest: String,
+
+    pub first: i64,
+
+    pub header: FrameHeader,
+
+    pub kind: RemoteStreamSegmentKind,
+
+    pub last: i64,
+
+    pub origin: RemoteRoundRef,
+
+    pub stream: RemoteStream,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RemoteStreamSegmentKind {
+    #[serde(rename = "execution.segment")]
+    ExecutionSegment,
+}
+
+/// Stable across reconnects. The role identifies the owning company, execution identifies
+/// the running instance, and tree and round identify this occurrence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteRoundRef {
+    pub execution: InstanceAddress,
+
+    pub round: RoundRef,
+
+    pub tree: TreeRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoteStream {
+    #[serde(rename = "mcpRequest")]
+    McpRequest,
+
+    Protocol,
+
+    #[serde(rename = "rawOutput")]
+    RawOutput,
+
+    Usage,
+}
+
+/// Sent by the company after durable archive and domain commit. The same original tree and
+/// round can be acknowledged on a new authenticated connection. Only whole segments ending
+/// at or below every required reader's contiguous position can be reclaimed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteArchiveAck {
+    pub commit_sequence: i64,
+
+    pub contiguous_through: i64,
+
+    pub gaps: Vec<SequenceGap>,
+
+    pub header: FrameHeader,
+
+    pub kind: RemoteArchiveAckKind,
+
+    pub origin: RemoteRoundRef,
+
+    pub stream: RemoteStream,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum RemoteArchiveAckKind {
+    #[serde(rename = "execution.archiveAck")]
+    ExecutionArchiveAck,
+}

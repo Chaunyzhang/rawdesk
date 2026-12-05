@@ -213,7 +213,9 @@ export type DeviceObservation = {
     logins?:               LoginObservation[];
     observedAtMs?:         number;
     peer:                  PeerIdentity;
+    queuedLaunchIds?:      string[];
     reason?:               string;
+    reservedBytes?:        number;
     state:                 DeviceObservationState;
     trustVersion:          number;
 }
@@ -252,6 +254,7 @@ export type TargetAddress = {
 
 export type DeviceCapabilities = {
     address:           InstanceAddress;
+    commandVersions?:  { [key: string]: number };
     nativeVmEmbedding: boolean;
     observedAtMs:      number;
     reason?:           string;
@@ -593,19 +596,6 @@ export type RecipientReceipt = {
 export type Status = "pending" | "received" | "consumed";
 
 /**
- * Offsets and digests refer to the bound manifest. Only verified durable chunks count.
- * ready requires a verified, readable version on the receiver.
- */
-export type ChunkProgress = {
-    asset:       ScopedArtifactRef;
-    missing:     ChunkRef[];
-    readableAs?: ScopedArtifactRef;
-    ready:       boolean;
-    received:    ChunkRef[];
-    uploadId:    string;
-}
-
-/**
  * One binary payload of exactly chunk.length bytes follows this header on the authenticated
  * block channel.
  */
@@ -647,7 +637,9 @@ export type DataClass = {
     logins?:               LoginObservation[];
     observedAtMs?:         number;
     peer:                  PeerIdentity;
+    queuedLaunchIds?:      string[];
     reason?:               string;
+    reservedBytes?:        number;
     state:                 DeviceObservationState;
     trustVersion:          number;
 }
@@ -705,6 +697,111 @@ export type DataMail = {
 
 export type DeliveryChangedKind = "devices.deliveryChanged";
 
+/**
+ * The destination returns its own verified workspace revision only after receiving the
+ * selected content. Progress retains the original upload IDs and missing ranges.
+ */
+export type WorkspaceTransferReceipt = {
+    chunks:      ChunkProgress[];
+    commandId:   string;
+    destination: WorkspaceLocation;
+    reason?:     string;
+    received?:   WorkspaceRevision;
+    source:      WorkspaceRevision;
+    state:       WorkspaceTransferReceiptState;
+}
+
+/**
+ * Offsets and digests refer to the bound manifest. Only verified durable chunks count.
+ * ready requires a verified, readable version on the receiver.
+ */
+export type ChunkProgress = {
+    asset:       ScopedArtifactRef;
+    missing:     ChunkRef[];
+    readableAs?: ScopedArtifactRef;
+    ready:       boolean;
+    received:    ChunkRef[];
+    uploadId:    string;
+}
+
+/**
+ * A path under a registered root on exactly this holding instance. The holder resolves and
+ * authorizes the actual object.
+ */
+export type WorkspaceLocation = {
+    holder:       InstanceAddress;
+    relativePath: string;
+    rootId:       string;
+}
+
+/**
+ * The holder pins a directory revision or a Git checkout revision and its exact commit.
+ */
+export type WorkspaceRevision = {
+    commit?:  string;
+    location: WorkspaceLocation;
+    version:  number;
+}
+
+export type WorkspaceTransferReceiptState = "transferring" | "received" | "unknown";
+
+export type ListPortsParams = {
+}
+
+/**
+ * An empty list is an observation on the named connection. A device that could not be
+ * observed returns a command error.
+ */
+export type ListenerSnapshot = {
+    holder:       InstanceAddress;
+    listeners:    ListenerEndpoint[];
+    observedAtMs: number;
+    position:     SnapshotPosition;
+}
+
+/**
+ * The literal listening address and port are interpreted on the observed instance.
+ */
+export type ListenerEndpoint = {
+    address: string;
+    port:    number;
+}
+
+/**
+ * A tunnel is live for this client, target and connection only. Closing the session,
+ * revoking trust or losing the connection ends the tunnel.
+ */
+export type PortPreviewReceipt = {
+    binding:   OpenPortPreviewParams;
+    error?:    CommandError;
+    holder:    InstanceAddress;
+    state:     PortPreviewReceiptState;
+    tunnelId?: string;
+}
+
+/**
+ * Bind this client session to the observed target connection. The target resolves HTTP,
+ * WebSocket and redirect traffic within the tunnel.
+ */
+export type OpenPortPreviewParams = {
+    clientSessionId:      string;
+    connectionGeneration: number;
+    listener:             ListenerEndpoint;
+}
+
+export type CommandError = {
+    code:          ErrorCode;
+    correlationId: string;
+    location:      string;
+    retry:         Retry;
+}
+
+export type ErrorCode = "HOST_OFFLINE" | "ACCOUNT_LOGIN_REQUIRED" | "PROTOCOL_UNSUPPORTED" | "WRITE_CONFLICT" | "EFFECT_UNKNOWN" | "INSTANCE_MISMATCH" | "INVALID_ARGUMENT" | "ACCESS_DENIED" | "EXTERNAL_UNAVAILABLE" | "NOT_FOUND" | "PEER_IDENTITY_MISMATCH";
+
+export type Retry = "sameCommand" | "reconcileFirst" | "loginAgain" | "correctInput" | "none";
+
+export type PortPreviewReceiptState = "open" | "closed" | "failed";
+
 export type DeviceQueryTarget = import("../base/types.js").CompanyAddress | import("../base/types.js").InstanceAddress;
 
 export type PairParams = CompanyPairParams | DevicePairParams;
@@ -734,3 +831,11 @@ export type RegisterAssetResult = import("../work/types.js").ScopedArtifactRef |
 export type ReadAssetParams = import("../work/types.js").ReadPeerArtifactParams | import("../work/types.js").ReadArtifactParams;
 
 export type ReadAssetResult = import("../work/types.js").PeerArtifactChunk | import("../work/types.js").ArtifactChunk;
+
+export type SpawnPlacementParams = import("../harness/types.js").PlacedSpawnWorkerParams | import("../work/types.js").SpawnWorkerParams;
+
+export type StartPlacementParams = import("../harness/types.js").PlacedStartOccupancyParams | import("../harness/types.js").StartOccupancyParams;
+
+export type ReplacePlacementParams = import("../harness/types.js").PlacedReplaceOccupancyParams | import("../harness/types.js").ReplaceOccupancyParams;
+
+export type CompareWorkspaceParams = import("../work/types.js").FileComparison | import("../work/types.js").CommitComparison;
