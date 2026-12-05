@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isCreateCompanyRequest } from '@rawdesk/contracts/base';
 import type { CommandError, CompanyAddress, FailedReceipt, MessageAuthor, WorkspaceRef } from '@rawdesk/contracts/base';
 import type {
-  OrganizationChanges, OrganizationObject, OrganizationRelation, OrganizationRevision, OrganizationSubject, RevisionList, RoleSettings,
+  OrganizationObject, OrganizationRevision, OrganizationSubject, RevisionList, RoleSettings,
 } from '@rawdesk/contracts/organization';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { SessionToken } from '@rawdesk/contracts/work';
@@ -55,55 +55,40 @@ function changedFields(previous: OrganizationObject | undefined, state: Organiza
   return changes;
 }
 
-function workspaceLabel(workspace: WorkspaceRef | undefined) {
-  if (!workspace) return '未设置';
-  return `${workspace.rootId}/${workspace.relativePath}（设备 ${workspace.ownerDeviceId}）`;
-}
+const fieldLabels: Record<string, string> = {
+  displayName: '名称',
+  executionScope: '工作范围',
+  responsibility: '职责',
+  permissionTags: '权限标签',
+  relations: '组织关系',
+  office: '办公室',
+  defaultRoot: '默认工作目录',
+  roots: '工作目录',
+};
 
-function relationLabel(relation: OrganizationRelation) {
-  const { relationId, kind, from, to, responsibility } = relation;
-  return `${relationId}（${from.kind} ${from.id} → ${to.kind} ${to.id}，${kind}${responsibility === undefined ? '' : '，' + responsibility}）`;
-}
+function changeSummary(revisions: readonly OrganizationRevision[], prior: OrganizationObject | undefined) {
+  const { state, summary } = revisions[0]!;
+  if (!prior && state.subject.kind === 'company') {
+    const roles = revisions.filter(({ state }) => state.subject.kind === 'role');
+    const names = roles.flatMap(({ state }) => state.values.displayName ? [state.values.displayName] : []);
+    const businesses = revisions.filter(({ state }) => state.subject.kind === 'node').length;
+    return `公司建好了，包含 ${businesses} 个业务和 ${roles.length} 个岗位${names.length ? '（' + names.join('、') + '）' : ''}。`;
+  }
 
-function relationDiff(before: OrganizationRelation[] | undefined, after: OrganizationRelation[] = []) {
-  if (before === undefined && after.length === 0) return '未设置 → 无关系';
-  const oldEdges = new Map(before?.map(edge => [edge.relationId, edge]));
-  const newEdges = new Map(after.map(edge => [edge.relationId, edge]));
-  const changes = [];
-  for (const [id, edge] of oldEdges) {
-    const next = newEdges.get(id);
-    if (!next) changes.push('删除 ' + relationLabel(edge));
-    else if (!isDeepStrictEqual(edge, next)) changes.push(`修改 ${relationLabel(edge)} → ${relationLabel(next)}`);
+  const label = { company: '公司', node: '组织单元', role: '岗位' }[state.subject.kind];
+  const name = state.values.displayName;
+  const oldName = prior?.values.displayName;
+  const subject = name ? `${label}「${name}」` : label;
+  if (!prior) return `新增了${subject}。`;
+  if (state.archived !== prior.archived) return `${state.archived ? '撤回' : '恢复'}了${subject}。`;
+  const fields = [...new Set(summary.changedFields.map(field =>
+    field.startsWith('settings.') ? '设定' : fieldLabels[field] ?? '配置'))];
+  if (summary.restoredFrom !== undefined) return `将${subject}的${fields.join('、') || '配置'}恢复到了先前的版本。`;
+  if (oldName && name && oldName !== name) {
+    const otherFields = fields.filter(field => field !== '名称');
+    return `将${label}「${oldName}」改名为「${name}」${otherFields.length ? '，并更新了' + otherFields.join('、') : ''}。`;
   }
-  for (const [id, edge] of newEdges) {
-    if (!oldEdges.has(id)) changes.push('新增 ' + relationLabel(edge));
-  }
-  return changes.length ? changes.join('；') : '关系内容相同，更新了顺序或集合';
-}
-
-function valueLabel(value: unknown) {
-  if (value === undefined) return '未设置';
-  const text = JSON.stringify(value);
-  return text.length <= 160 ? text : text.slice(0, 160) + '…（完整内容见修订）';
-}
-
-function describeField(field: string, state: OrganizationObject, prior?: OrganizationObject) {
-  if (field === 'archived') return state.archived ? 'archived：在册 → 已撤回' : 'archived：已撤回 → 在册';
-  if (field === 'relations') return 'relations：' + relationDiff(prior?.values.relations, state.values.relations);
-  if (field === 'office' || field === 'defaultRoot') {
-    return `${field}：${workspaceLabel(prior?.values[field])} → ${workspaceLabel(state.values[field])}`;
-  }
-  if (field === 'roots') {
-    const list = (roots: OrganizationChanges['roots']) => roots === undefined ? '未设置' :
-      `首选 ${workspaceLabel(roots.preferredRoot)}，全部 ${roots.roots.map(({ kind, workspace }) => kind + ' ' + workspaceLabel(workspace)).join('、')}`;
-    return `roots：${list(prior?.values.roots)} → ${list(state.values.roots)}`;
-  }
-  if (field.startsWith('settings.')) {
-    const key = field.slice('settings.'.length) as keyof RoleSettings;
-    return `${field}：${valueLabel(prior?.settings?.[key])} → ${valueLabel(state.settings?.[key])}`;
-  }
-  const key = field as keyof OrganizationChanges;
-  return `${field}：${valueLabel(prior?.values[key])} → ${valueLabel(state.values[key])}`;
+  return fields.length ? `更新了${subject}的${fields.join('、')}。` : `保存了${subject}，内容未变。`;
 }
 
 function revisionRow(revision: OrganizationRevision): RowChange {
@@ -138,19 +123,14 @@ function recordChange(tx: WriteReader, request: { commandId: string }, caller: O
   // this edit, and leave the historical author's identity unclaimed.
   const baseline = prior && !readOrganizationRevision(tx, prior.subject, prior.version)
     ? describeRevision(prior, author, itemId, []) : undefined;
-  const body = [
-    `${author.kind === 'owner' ? '老板' : '岗位'} ${author.subjectId} 提交了组织变更。`,
-    ...revisions.map(({ summary, state }) => `${summary.subject.kind} ${summary.subject.id}，版本 ${summary.version}` +
-      (summary.restoredFrom === undefined ? '' : `（取自版本 ${summary.restoredFrom}）`) +
-      (summary.changedFields.length ? '。\n' + summary.changedFields.map(field => describeField(field, state, prior)).join('\n') : '。字段内容相同')),
-    ...(baseline ? [`版本 ${baseline.state.version} 是本次保存的旧记录快照，原作者未记录。`] : []),
-  ].join('\n');
+  const ownerChangedIt = caller.principal === 'owner';
+  const body = changeSummary(revisions, prior) + (ownerChangedIt ? '无需你处理。' : '请查看这项变更。');
   // File the notice in the existing owner inbox. Company and role ownership of
   // the change itself stays on the subject and its revision, independently of inbox routing.
   const businessId = states[0]!.values.executionScope?.businessId ?? organization?.value.businessId;
   if (typeof businessId !== 'string') return undefined;
   const item: InboxItem = { businessId, visibility: 'business', itemId, sourceId: itemId, kind: 'organization.changed',
-    sourceRole, conversationId: 'owner/' + sourceId, body, status: 'open' };
+    sourceRole, conversationId: 'owner/' + sourceId, body, status: ownerChangedIt ? 'resolved' : 'open' };
   return {
     summary: revisions[0]!.summary,
     changes: {

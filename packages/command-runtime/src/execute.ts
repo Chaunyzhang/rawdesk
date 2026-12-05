@@ -34,6 +34,8 @@ export interface CommandHandler<Result extends Record<string, unknown> = Record<
   versionedRow?(command: WireCommandEnvelope): RowRef;
   decide(tx: TransactionReader, command: WireCommandEnvelope, caller: AuthenticatedCaller):
     CommandDecision<Result> | FailedReceipt;
+  // Results can include information supplied by storage when the rows are applied.
+  projectResult?(tx: TransactionReader, result: Result, commitSequence: number): Result;
 }
 
 export function execute<Result extends Record<string, unknown>>(
@@ -48,8 +50,10 @@ export function execute<Result extends Record<string, unknown>>(
     const digest = requestDigest(command);
     const previous = tx.findReceipt(key);
     if (previous) {
-      return previous.requestDigest === digest ? previous.receipt as Receipt<Result> :
-        writeConflict(command.commandId, 'commandId');
+      if (previous.requestDigest !== digest) return writeConflict(command.commandId, 'commandId');
+      const receipt = previous.receipt as Receipt<Result>;
+      if (!('result' in receipt) || !handler.projectResult) return receipt;
+      return { ...receipt, result: handler.projectResult(tx, receipt.result, receipt.commitSequence) };
     }
     if (command.expectedVersion !== undefined) {
       const ref = handler.versionedRow?.(command);
@@ -67,7 +71,8 @@ export function execute<Result extends Record<string, unknown>>(
     }
     const receipt: Receipt<Result> = {
       commandId: command.commandId, commitSequence: tx.commitSequence, status: decision.status,
-      result: decision.result, ...(decision.actionId !== undefined && { actionId: decision.actionId }),
+      result: handler.projectResult?.(tx, decision.result, tx.commitSequence) ?? decision.result,
+      ...(decision.actionId !== undefined && { actionId: decision.actionId }),
     };
     tx.saveReceipt(key, { requestDigest: digest, receipt });
     return receipt;

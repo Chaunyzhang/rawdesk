@@ -65,12 +65,14 @@ it('upgrades a 010 company and keeps its business and two window ledgers writabl
   try {
     db = new DatabaseSync(path);
     const migrations = new URL('../../../../sqlite-store/migrations/', import.meta.url);
+    db.exec('BEGIN IMMEDIATE');
     for (const file of readdirSync(migrations).filter(file => Number(file.split('-')[0]) <= 10).sort()) {
       db.exec(readFileSync(new URL(file, migrations), 'utf8'));
     }
     expect(db.prepare('PRAGMA user_version').get()!.user_version).toBe(10);
     db.prepare('INSERT INTO company_state(singleton,device_id,instance_id,company_id) VALUES(1,?,?,?)')
       .run(company.deviceId, company.instanceId, company.companyId);
+    db.exec('COMMIT');
     const minimum = () => db!.prepare('SELECT minimum_engine_version FROM company_state').get()!.minimum_engine_version;
     const previousMinimum = minimum();
     const windows: LedgerScope[] = ['short', 'weekly'].map(windowId => ({ kind: 'accountWindow', scopeId: 'account', windowId }));
@@ -85,6 +87,9 @@ it('upgrades a 010 company and keeps its business and two window ledgers writabl
     db.close();
     db = undefined;
     db = openCompanyDatabase({ path, company });
+    // This fixture checks migration and ledger semantics across reopening the
+    // file. Per-command macOS hardware-cache flushes are outside that proof.
+    db.exec('PRAGMA fullfsync=OFF');
     expect(Number(db.prepare('PRAGMA user_version').get()!.user_version)).toBeGreaterThanOrEqual(11);
     expect(minimum()).toBe(previousMinimum);
     const writer = companyTransactions(db, company);

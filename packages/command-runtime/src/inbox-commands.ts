@@ -37,6 +37,30 @@ type Reference = Pick<Open['params'], 'causeKind' | 'causeId' | 'recordId'>;
 type ReadRows = Pick<TransactionReader, 'company' | 'readRow'>;
 type SessionCaller = AuthenticatedCaller & { session?: SessionToken<'wire'> };
 
+function inboxMetadata(tx: ReadRows, itemId: string) {
+  return tx.readRow({ domain: 'owner-inbox.time', id: itemId })?.value as
+    (Pick<InboxItem<'wire'>, 'createdAtMs' | 'updatedAtMs'> & { legacyResolved?: boolean }) | undefined;
+}
+
+function projectInboxItem(tx: ReadRows, item: InboxItem<'wire'>): InboxItem<'wire'> {
+  const { createdAtMs, updatedAtMs, legacyResolved } = inboxMetadata(tx, item.itemId) ?? {};
+  return {
+    ...item,
+    // Zero represents an unknown time and cannot replace a recorded one.
+    createdAtMs: createdAtMs || item.createdAtMs || 0,
+    ...(updatedAtMs !== undefined && { updatedAtMs }),
+    ...(legacyResolved && item.kind === 'organization.changed' && item.status === 'open' && { status: 'resolved' }),
+  };
+}
+
+const projectItemResult: NonNullable<CommandHandler<InboxItem<'wire'>>['projectResult']> = (tx, item, sequence) => {
+  if (sequence === tx.commitSequence) return projectInboxItem(tx, item);
+  if (item.createdAtMs !== undefined) return item;
+  // A previous engine can omit the timestamp from its receipt even though the
+  // installed migration recorded creation. Later updates belong to other receipts.
+  return { ...item, createdAtMs: inboxMetadata(tx, item.itemId)?.createdAtMs ?? 0 };
+};
+
 function fail(code: 'ACCESS_DENIED' | 'INVALID_ARGUMENT' | 'WRITE_CONFLICT', location: string): never {
   throw Object.assign(new Error(location), { code, location,
     retry: code === 'ACCESS_DENIED' ? 'none' : code === 'INVALID_ARGUMENT' ? 'correctInput' : 'reconcileFirst' });
@@ -271,9 +295,15 @@ export function inboxHandlers(services: InboxServices) {
     } };
   }
 
-  const ask = handler((tx, wire, caller, viewer) => open(tx, wire as Open, caller, viewer.author, services));
-  const respond = handler((tx, wire, caller, viewer) => reply(tx, wire as Reply, caller, viewer, services),
-    wire => inboxItemRef(String(wire.params.itemId)));
+  const ask = {
+    ...handler((tx, wire, caller, viewer) => open(tx, wire as Open, caller, viewer.author, services)),
+    projectResult: projectItemResult,
+  };
+  const respond = {
+    ...handler((tx, wire, caller, viewer) => reply(tx, wire as Reply, caller, viewer, services),
+      wire => inboxItemRef(String(wire.params.itemId))),
+    projectResult: projectItemResult,
+  };
   return {
     'inbox.ask': ask,
     'inbox.requestMaterial': ask,
@@ -287,7 +317,7 @@ export function inboxHandlers(services: InboxServices) {
   };
 }
 
-export const inboxReadDomains = ['owner-inbox.item', 'memory.original', 'notifications.settings'] as const;
+export const inboxReadDomains = ['owner-inbox.item', 'owner-inbox.time', 'memory.original', 'notifications.settings'] as const;
 
 // The chat and inbox use the same projection over the same committed item rows.
 export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], viewer: ConversationViewer, canRead: CanReadSource) {
@@ -302,7 +332,7 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], vi
     const { recordId, responses, ...rest } = item;
     const itemRecord = readableRecordId(recordId);
     return {
-      ...rest, ...(itemRecord !== undefined && { recordId: itemRecord }),
+      ...projectInboxItem(tx, rest), ...(itemRecord !== undefined && { recordId: itemRecord }),
       ...(responses && { responses: responses.flatMap(({ recordId, ...response }) => {
         if (!canRead(viewer, sourceRef(tx, response.mail.messageId)) || !canRead(viewer, sourceRef(tx, response.causeId))) return [];
         const visibleRecord = readableRecordId(recordId);

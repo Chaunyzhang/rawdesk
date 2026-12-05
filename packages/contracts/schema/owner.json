@@ -285,13 +285,35 @@
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
         "companyId": {"type": "string", "minLength": 1},
         "itemId": {"type": "string", "minLength": 1},
-        "kind": {"type": "string", "minLength": 1},
+        "kind": {
+          "description": "Kinds produced by RawDesk are listed in examples. Readers preserve other nonempty values for compatibility.",
+          "type": "string",
+          "minLength": 1,
+          "examples": [
+            "approval", "budget.alert", "decision", "execution.ACCOUNT_LOGIN_REQUIRED",
+            "execution.ACCOUNT_QUOTA_EXHAUSTED", "execution.VENDOR_ERROR", "execution.accountMissing",
+            "execution.formPending", "execution.invalidReport", "material", "organization.changed",
+            "question", "runtime.failed"
+          ]
+        },
         "visibility": {"type": "string", "enum": ["business", "company", "owner"]},
         "businessId": {"type": "string", "minLength": 1},
         "sourceRole": {"$ref": "base.json#/definitions/RoleAddress"},
         "conversationId": {"type": "string", "minLength": 1},
-        "sourceId": {"type": "string", "minLength": 1},
+        "sourceId": {
+          "description": "For organization.changed this is the activity event ID. Its data.revisions lists the changed subjects, their new and previous versions and the author. Use revisions.read for the full before and after states.",
+          "type": "string",
+          "minLength": 1
+        },
         "body": {"type": "string"},
+        "createdAtMs": {
+          "description": "Unix time in milliseconds at the engine write. Zero means the legacy item has no recorded creation time.",
+          "type": "integer", "minimum": 0, "maximum": 9007199254740991
+        },
+        "updatedAtMs": {
+          "description": "Unix time in milliseconds of the latest committed content or status change, when recorded.",
+          "type": "integer", "minimum": 0, "maximum": 9007199254740991
+        },
         "status": {"type": "string", "enum": ["open", "resolved"]}
       },
       "required": [
@@ -304,6 +326,8 @@
         "body",
         "status"
       ],
+      "$comment": "itemId is required, so the wire validator also requires createdAtMs. Generated types can still represent rows and older peers that predate timestamps.",
+      "dependencies": {"itemId": ["createdAtMs"]},
       "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
     },
     "ListInboxParams": {
