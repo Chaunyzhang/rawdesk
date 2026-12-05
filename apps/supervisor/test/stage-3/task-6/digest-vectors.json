@@ -1,0 +1,52 @@
+{
+  "entries": [
+    {
+      "path": "a",
+      "kind": "directory",
+      "mode": 493,
+      "hex": ""
+    },
+    {
+      "path": "a!",
+      "kind": "file",
+      "mode": 448,
+      "hex": "00ff"
+    },
+    {
+      "path": "a/build-manifest.json",
+      "kind": "file",
+      "mode": 420,
+      "hex": "6b656570"
+    },
+    {
+      "path": "a/é工具",
+      "kind": "file",
+      "mode": 384,
+      "hex": "72756e0a"
+    },
+    {
+      "path": "z",
+      "kind": "link",
+      "mode": 493,
+      "hex": "612f65cc81e5b7a5e585b7"
+    },
+    {
+      "path": "",
+      "kind": "file",
+      "mode": 384,
+      "hex": "31"
+    },
+    {
+      "path": "𐀀",
+      "kind": "file",
+      "mode": 384,
+      "hex": "32"
+    }
+  ],
+  "executablePaths": [
+    "a/é工具"
+  ],
+  "darwinV1": "bd5aba535e93853c7ef5aafbee1c8878a050fdc77225101e9523bde78bba547d",
+  "portableV2": "a7246ad9d99745a0562ddb88dbdda4dcd2d2c84309dc08864337943a19287067",
+  "portableV2WithoutLink": "668e17e0b9834925cd0d30aa354df8a8334439deb49fa318fed5ee62e1e085ed"
+}

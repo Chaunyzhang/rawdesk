@@ -59,6 +59,13 @@ export function buildTestFixtures() {
 
   if (process.platform !== 'darwin') return;
   const pkg = join(root, 'packages/system-integrations');
+  const updater = join(root, 'apps/supervisor/target/test/stage-3/task-6/updater');
+  execFileSync('/usr/bin/swift', ['build', '--build-tests', '-j', '2', '--disable-sandbox',
+    '--package-path', join(pkg, 'native/macos/updater'), '--scratch-path', join(updater, 'build'),
+    '--cache-path', join(updater, 'cache'), '--config-path', join(updater, 'config'),
+    '--security-path', join(updater, 'security'), '--manifest-cache', 'local'], {
+    cwd: root, stdio: 'inherit', env: { ...process.env, CLANG_MODULE_CACHE_PATH: join(updater, 'modules') },
+  });
   const source = join(pkg, 'native/macos/key-agent');
   const fixture = join(pkg, 'target/test/task-s1owner');
   const entry = 'Sources/RawDeskKeyAgent/main.swift';
