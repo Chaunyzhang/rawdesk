@@ -92,8 +92,21 @@ private func cliSummary(_ packet: Object, request: Object, issuer: Object) throw
     }
 }
 
+private func localDeviceId(root: String, instanceId: String) throws -> String {
+    let file = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("local-identity.json")
+    try check(rd_key_inside(root, file.path) != 0, "INSTANCE_MISMATCH")
+    let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { throw Failure("INSTANCE_MISMATCH") }
+    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { try? handle.close() }
+    guard let bytes = try? handle.readToEnd(), let record = try? object(bytes),
+          let local = record["instance"] as? Object, local["instanceId"] as? String == instanceId,
+          let deviceId = local["deviceId"] as? String, !deviceId.isEmpty else { throw Failure("INSTANCE_MISMATCH") }
+    return deviceId
+}
+
 func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instanceId: String, control: String,
-                        localDeviceId: (() throws -> String)? = nil,
+                        instanceRoot: String?,
                         presence: (String) throws -> Void, signature: (Data) throws -> Data) throws -> Data {
     let challenge = try object(data)
     guard let request = challenge["request"] as? Object else { throw Failure("INVALID_ARGUMENT") }
@@ -107,7 +120,8 @@ func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instan
     try check(!device || trust, "INVALID_ARGUMENT")
     if trust {
         try check(cliPacket != nil, "PROTOCOL_UNSUPPORTED")
-        if let localDeviceId { try check(issuer["deviceId"] as? String == (try localDeviceId()), "INSTANCE_MISMATCH") }
+        guard let instanceRoot else { throw Failure("INSTANCE_MISMATCH") }
+        try check(issuer["deviceId"] as? String == (try localDeviceId(root: instanceRoot, instanceId: instanceId)), "INSTANCE_MISMATCH")
     }
     let version = try integer(request["targetVersion"]), expiry = try integer(challenge["expiresAtMs"])
     var reason = "确认 \(operation)，目标 \(target)，版本 \(version)（实例 \(instanceId)）"
@@ -148,10 +162,7 @@ func ownerResponse(_ op: String, data: Data, digest shown: String?, vault: Vault
     let challenge = try packet.map { Data(try nonempty($0["challenge"]).utf8) } ?? data
     let key = try vault.requireKey(.control)
     return try confirmedChallenge(challenge, shown: shown, cliPacket: packet, instanceId: instance.id, control: controlID(pub),
-                                  localDeviceId: {
-                                      let file = instance.directory.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("device-id")
-                                      return try String(contentsOf: file, encoding: .utf8)
-                                  },
+                                  instanceRoot: instance.root,
                                   presence: { try confirm($0, instance: instance) },
                                   signature: { try sign($0, with: key) })
 }

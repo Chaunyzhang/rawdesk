@@ -29,6 +29,12 @@ function deny(code: 'ACCESS_DENIED' | 'PEER_IDENTITY_MISMATCH' | 'WRITE_CONFLICT
   throw Object.assign(new Error(location), { code, location });
 }
 
+function requireExecutorScope(subject: TrustSubject, company: CompanyAddress) {
+  const { peer } = subject;
+  if (peer.mode === 'executor' && checkPeerIdentity(peer, peer, company))
+    deny('PEER_IDENTITY_MISMATCH', 'devices.pairing.subject');
+}
+
 // Scoped to one company's active writer. The authenticated channel installs
 // its observed exchange and releases it on disconnect. Restart drops pending
 // exchanges; committed trust and its revocation stay in the company database.
@@ -38,18 +44,21 @@ export function companyPairings(company: CompanyAddress, now = Date.now) {
     observe(tx: PrivacyReader, exchange: PairingExchange) {
       if (!isDeepStrictEqual(tx.company, company) || !getValidator('#/definitions/TrustSubject')(exchange.subject))
         deny('PEER_IDENTITY_MISMATCH', 'devices.pairing.subject');
+      requireExecutorScope(exchange.subject, tx.company);
       const ref = trustRef(exchange.subject.peer.address);
       const current = readCompanyTrust(tx, exchange.subject.peer.address);
       const previous = exchanges.get(ref.id);
       const generation = exchange.subject.connectionGeneration;
-      if (generation <= (current?.connectionGeneration ?? -1) || generation < (previous?.subject.connectionGeneration ?? -1))
+      const at = now();
+      if (generation <= (current?.connectionGeneration ?? -1) || (previous && previous.expiresAtMs > at && generation < previous.subject.connectionGeneration))
         deny('WRITE_CONFLICT', 'devices.connectionGeneration');
       if (previous?.pairingId === exchange.pairingId) {
+        if (previous.expiresAtMs <= at) deny('ACCESS_DENIED', 'devices.pairing');
         if (!isDeepStrictEqual(previous.subject, exchange.subject)) deny('PEER_IDENTITY_MISMATCH', 'devices.pairing.subject');
         return;
       }
       exchanges.set(ref.id, { pairingId: exchange.pairingId, subject: structuredClone(exchange.subject),
-        trustVersion: current?.version ?? 0, expiresAtMs: now() + 60_000 });
+        trustVersion: current?.version ?? 0, expiresAtMs: at + 60_000 });
     },
     disconnect(peer: InstanceAddress, pairingId: string) {
       const { id } = trustRef(peer);
@@ -71,6 +80,7 @@ export function changeCompanyTrust(tx: PrivacyReader, subject: TrustSubject, pai
     deny('ACCESS_DENIED', 'owner.proof.target');
   if (decision.targetVersion !== version) deny('WRITE_CONFLICT', 'expectedVersion');
   if (paired) {
+    requireExecutorScope(subject, tx.company);
     if (current && subject.connectionGeneration <= current.connectionGeneration) deny('WRITE_CONFLICT', 'devices.connectionGeneration');
     const exchange = pairings.current(tx.company, subject.peer.address);
     if (!pairingId || !exchange || exchange.pairingId !== pairingId || exchange.trustVersion !== version ||

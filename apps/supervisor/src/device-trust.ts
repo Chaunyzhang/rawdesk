@@ -16,21 +16,24 @@ type Target = InstanceAddress & { companyId?: never };
 type Issue = RequestEnvelope<'owner.challenge', Target, DeviceChallengeRequest>;
 type Change = (RequestEnvelope<'devices.pair', Target, DevicePairParams> |
   RequestEnvelope<'devices.unpair', Target, DeviceUnpairParams>) & { expectedVersion: number };
-type Caller = Omit<LocalOwnerControl, 'principal'> & { principal: 'owner' | 'role' | 'device' };
+type Caller = { principal: 'owner' | 'role' | 'device'; subjectId: string; source: InstanceAddress };
 
 const valid = getValidator();
+const validAddress = getValidator('base.json#/definitions/InstanceAddress');
 const digest = (bytes: string) => createHash('sha256').update(bytes).digest('hex');
 
 function registration(root: string) {
   let record;
   try { record = JSON.parse(readFileSync(join(root, 'owner-control.json'), 'utf8')); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+  catch (error) { if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
   if (typeof record?.controlId !== 'string' || !/^[\x00-\x7f]{1,128}$/.test(record.controlId) || typeof record.publicKey !== 'string') return;
   const point = Buffer.from(record.publicKey, 'base64');
   if (point.length !== 65 || point[0] !== 4 || point.toString('base64') !== record.publicKey) return;
-  const publicKey = createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256',
-    x: point.subarray(1, 33).toString('base64url'), y: point.subarray(33).toString('base64url') } });
-  return { controlId: record.controlId as string, publicKey };
+  try {
+    const publicKey = createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256',
+      x: point.subarray(1, 33).toString('base64url'), y: point.subarray(33).toString('base64url') } });
+    return { controlId: record.controlId as string, publicKey };
+  } catch { return; }
 }
 
 function failure(code: ErrorCode, location: string, correlationId: string) {
@@ -51,6 +54,14 @@ export function openDeviceTrust(endpoint: LocalEndpoint, now = Date.now) {
   const codes = pairingCodes(now);
   const exchanges = new Map<string, { pairingId: string; expiresAtMs: number; subject: TrustSubject; trustVersion: number }>();
 
+  let registered: ReturnType<typeof registration>;
+  function localControl(caller: Pick<Caller, 'principal' | 'source'>): LocalOwnerControl | undefined {
+    log.requireOpen();
+    if (caller.principal !== 'owner' || !isDeepStrictEqual(caller.source, instance)) return;
+    registered ??= registration(endpoint.instanceRoot);
+    if (registered) return { principal: 'owner', address: { ...instance }, controlId: registered.controlId };
+  }
+
   function observe(accepted: ReturnType<typeof codes.exchange>) {
     log.requireOpen();
     const { subject } = accepted;
@@ -58,37 +69,42 @@ export function openDeviceTrust(endpoint: LocalEndpoint, now = Date.now) {
     const id = peerKey(subject.peer.address);
     const retained = log.peers.get(id);
     const previous = exchanges.get(id);
+    const at = now();
     if (subject.connectionGeneration <= (retained?.subject.connectionGeneration ?? -1) ||
-        subject.connectionGeneration < (previous?.subject.connectionGeneration ?? -1))
+        (previous && previous.expiresAtMs > at && subject.connectionGeneration < previous.subject.connectionGeneration))
       throw failure('WRITE_CONFLICT', 'devices.connectionGeneration', randomUUID());
     if (previous?.pairingId === accepted.pairingId) {
+      if (previous.expiresAtMs <= at) throw failure('ACCESS_DENIED', 'devices.pairing', randomUUID());
       if (!isDeepStrictEqual(previous.subject, subject)) throw failure('PEER_IDENTITY_MISMATCH', 'devices.pairing.subject', randomUUID());
       return;
     }
-    exchanges.set(id, { ...structuredClone(accepted), trustVersion: retained?.version ?? 0, expiresAtMs: now() + 60_000 });
+    exchanges.set(id, { ...structuredClone(accepted), trustVersion: retained?.version ?? 0, expiresAtMs: at + 60_000 });
   }
 
-  function command(control: Caller, wire: Issue | Change) {
+  function command(caller: Caller, wire: Issue | Change, presented?: LocalOwnerControl) {
     log.requireOpen();
-    const { commandId, method, target } = wire;
+    const { method, target } = wire;
+    const commandId = typeof wire.commandId === 'string' && wire.commandId ? wire.commandId : randomUUID();
     const at = now();
-    const approvedKey = registration(endpoint.instanceRoot);
-    const checked = control.principal === 'owner' && approvedKey?.controlId === control.controlId &&
-      isDeepStrictEqual(control.address, instance);
-    const peer = method === 'owner.challenge' ? undefined : wire.params?.subject?.peer?.address;
-    const targetRef = method === 'owner.challenge' ? wire.params?.targetId : peer && 'devices.trust:' + peerKey(peer);
+    const control = localControl(caller);
+    const checked = control && (!presented || isDeepStrictEqual(presented, control));
+    const candidate = method === 'owner.challenge' ? undefined : wire.params?.subject?.peer?.address;
+    const peer = candidate && validAddress(candidate) ? candidate : undefined;
+    const targetId = method === 'owner.challenge' ? wire.params?.targetId : undefined;
+    const targetRef = typeof targetId === 'string' && targetId ? targetId : peer ? 'devices.trust:' + peerKey(peer) : 'devices.trust';
     const audit = (version: number, decisionId?: string): OwnerAudit => ({
-      auditId: randomUUID(), commandId, identityKind: control.principal === 'role' ? 'role' : 'owner',
-      subjectId: control.controlId, operation: method, targetRef: targetRef || 'devices.trust', authorizationVersion: version,
-      result: decisionId ? 'applied' : 'denied', ...(checked && { controlId: control.controlId }), ...(decisionId && { decisionId }),
+      auditId: randomUUID(), commandId, identityKind: caller.principal === 'role' ? 'role' : 'owner',
+      subjectId: caller.subjectId, operation: typeof method === 'string' && method ? method : 'devices.trust',
+      targetRef, authorizationVersion: version, result: decisionId ? 'applied' : 'denied',
+      ...(checked && { controlId: control.controlId }), ...(decisionId && { decisionId }),
     });
     function deny(code: ErrorCode, location: string): never {
       // A paired device has no owner audit identity. Its TLS key is never a control.
-      if (control.principal !== 'device') log.append({ kind: 'denied', audit: audit(
+      if (caller.principal !== 'device') log.append({ kind: 'denied', audit: audit(
         peer ? log.peers.get(peerKey(peer))?.version ?? 0 : 0) });
       throw failure(code, location, commandId);
     }
-    if (!checked || !approvedKey) deny('ACCESS_DENIED', 'owner.control');
+    if (!checked || !registered) deny('ACCESS_DENIED', 'owner.control');
     if (!isDeepStrictEqual(target, instance)) deny('INSTANCE_MISMATCH', 'owner.instance');
     if (!valid(wire) || !['owner.challenge', 'devices.pair', 'devices.unpair'].includes(method)) deny('INVALID_ARGUMENT', 'devices.trust');
     const binding = { controlId: control.controlId, commandId, digest: digest(canonicalJson(wire)) };
@@ -109,7 +125,7 @@ export function openDeviceTrust(endpoint: LocalEndpoint, now = Date.now) {
       if (!isChallengeControl(control, target, challenge) || !isDeepStrictEqual(log.challenges.get(challenge.challengeId), challenge) ||
           challenge.expiresAtMs <= at || !isDeepStrictEqual(challenge.request, expected)) deny('ACCESS_DENIED', 'owner.challenge.binding');
       const bytes = Buffer.from(signature, 'base64');
-      if (bytes.toString('base64') !== signature || !verify('sha256', ownerChallengeBytes(challenge), approvedKey.publicKey, bytes))
+      if (bytes.toString('base64') !== signature || !verify('sha256', ownerChallengeBytes(challenge), registered.publicKey, bytes))
         deny('ACCESS_DENIED', 'owner.proof.signature');
       const id = peerKey(subject.peer.address);
       const retained = log.peers.get(id);
@@ -154,14 +170,13 @@ export function openDeviceTrust(endpoint: LocalEndpoint, now = Date.now) {
       const id = peerKey(peer);
       if (exchanges.get(id)?.pairingId === pairingId) exchanges.delete(id);
     },
-    localControl(caller: { principal: Caller['principal']; source: InstanceAddress }): LocalOwnerControl {
-      log.requireOpen();
-      const registered = registration(endpoint.instanceRoot);
-      if (caller.principal !== 'owner' || !registered || !isDeepStrictEqual(caller.source, instance)) throw failure('ACCESS_DENIED', 'owner.control', randomUUID());
-      return { principal: 'owner', controlId: registered.controlId, address: caller.source };
+    localControl,
+    async issue(control: LocalOwnerControl, wire: Issue) {
+      return command({ principal: control.principal, source: control.address, subjectId: control.controlId }, wire, control).result as DeviceOwnerChallenge;
     },
-    async issue(control: LocalOwnerControl, wire: Issue) { return command(control, wire).result as DeviceOwnerChallenge; },
-    async consume(control: LocalOwnerControl, wire: Change) { return command(control, wire).result as OwnerChangeReceipt; },
+    async consume(control: LocalOwnerControl, wire: Change) {
+      return command({ principal: control.principal, source: control.address, subjectId: control.controlId }, wire, control).result as OwnerChangeReceipt;
+    },
     read(peer: InstanceAddress) { log.requireOpen(); return structuredClone(log.peers.get(peerKey(peer))); },
     reconnect(subject: TrustSubject, company: CompanyAddress) {
       const record = trustedPeer(subject, company);

@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, ftruncateSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fsyncSync, ftruncateSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import type { TrustSubject } from '@rawdesk/contracts/devices';
@@ -17,11 +17,12 @@ export const peerKey = ({ deviceId, instanceId }: InstanceAddress) => JSON.strin
 // record commits the consumed challenge, trust change, receipt and audit. If a
 // process stops mid-write, only the unterminated tail is discarded on startup.
 export function deviceTrustLog(root: string, instance: InstanceAddress) {
-  const fd = openSync(join(root, 'device-trust.jsonl'), 'a+', 0o600);
+  const fd = openSync(join(root, 'device-trust.jsonl'), constants.O_RDWR | constants.O_CREAT, 0o600);
   const requests = new Map<string, { entry: AppliedEntry; sequence: number }>();
   const challenges = new Map<string, DeviceOwnerChallenge>();
   const peers = new Map<string, { subject: TrustSubject; version: number; paired: boolean; decisionId: string }>();
   let sequence = 0;
+  let offset = 0;
   let closed = false;
   function close() { if (!closed) { closed = true; closeSync(fd); } }
   function requireOpen() { if (closed) throw new Error('Device trust log closed'); }
@@ -34,13 +35,15 @@ export function deviceTrustLog(root: string, instance: InstanceAddress) {
       record.subject.connectionGeneration = entry.connectionGeneration;
       return;
     }
-    requests.set(entry.commandId, { entry, sequence });
     if (entry.kind === 'challenge') challenges.set(entry.challenge.challengeId, entry.challenge);
-    else {
+    else if (entry.kind === 'decision') {
       const { challengeId, targetVersion, decisionId } = entry.decision;
       challenges.delete(challengeId);
       peers.set(peerKey(entry.subject.peer.address), { subject: structuredClone(entry.subject), version: targetVersion + 1, paired: entry.paired, decisionId });
+    } else {
+      throw new Error('Unsupported device trust log entry: ' + String((entry as { kind?: unknown }).kind));
     }
+    requests.set(entry.commandId, { entry, sequence });
   }
   try {
     if (process.platform !== 'win32') {
@@ -49,6 +52,7 @@ export function deviceTrustLog(root: string, instance: InstanceAddress) {
     }
     const bytes = readFileSync(fd);
     const end = bytes.lastIndexOf(10) + 1;
+    offset = end;
     if (end < bytes.length) { ftruncateSync(fd, end); fsyncSync(fd); }
     for (const line of bytes.toString('utf8', 0, end).split('\n')) {
       if (!line) continue;
@@ -62,8 +66,15 @@ export function deviceTrustLog(root: string, instance: InstanceAddress) {
     append(entry: TrustEntry) {
       requireOpen();
       try {
-        writeFileSync(fd, JSON.stringify({ instance, entry }) + '\n');
+        const bytes = Buffer.from(JSON.stringify({ instance, entry }) + '\n');
+        let written = 0;
+        while (written < bytes.length) {
+          const count = writeSync(fd, bytes, written, bytes.length - written, offset + written);
+          if (!count) throw new Error('Device trust log write made no progress');
+          written += count;
+        }
         fsyncSync(fd);
+        offset += bytes.length;
         index(entry);
         return sequence;
       } catch (error) {
