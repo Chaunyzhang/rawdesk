@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -112,7 +113,7 @@ it('opens ungrouped delivery, inbox and revealed mail for a role in two groups',
             to: { kind: 'node', id }, responsibility: 'group duty ' + id }] } } });
       }
     });
-    const handlers = { ...f.assignments, ...companyMutations(f.db, mailHandlers('presets', company), () => true) };
+    const handlers = { ...f.assignments, ...companyMutations(f.db, mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), company), () => true) };
     const cmd = (method: keyof typeof handlers, id: string, params: Record<string, unknown>, target = company, caller: AuthenticatedCaller = owner, version?: number) =>
       execute(f.writer, { method, protocolMajor: 1, commandId: id, target, params, ...(version !== undefined && { expectedVersion: version }) },
         caller, handlers[method]);
