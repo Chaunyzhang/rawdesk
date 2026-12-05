@@ -10,7 +10,7 @@ import { device, header, setup } from '../task-7/fixtures.js';
 type Message = Record<string, unknown>;
 
 function replay(driver: 'codex' | 'agy', child?: string, hostPorts: {
-  resolveCredential?: (ref: string, frame: ExecutionFrame) => string | undefined;
+  resolveCredential?: (ref: string, frame: ExecutionFrame) => string | undefined | Promise<string | undefined>;
 } = {}) {
   const { tree, round, permit, open } = setup('editor', 'fixture');
   const session = { tree, vendorInstanceId: 'instance', driverLaunchId: 'host' };
@@ -64,7 +64,8 @@ function replay(driver: 'codex' | 'agy', child?: string, hostPorts: {
       receive({ jsonrpc: '2.0', id: initializing, result: { protocolVersion: 1, agentCapabilities: {} } });
       const promptSession = await opening;
       expect(promptSession).toMatchObject({ method: 'session/new' });
-      receive({ jsonrpc: '2.0', id: promptSession.id, result: { sessionId: target.vendorSessionId } });
+      receive({ jsonrpc: '2.0', id: promptSession.id, result: { sessionId: target.vendorSessionId,
+        ...(model !== undefined && { models: { currentModelId: model, availableModels: [] } }) } });
     }
     return boot;
   }
@@ -80,13 +81,7 @@ function replay(driver: 'codex' | 'agy', child?: string, hostPorts: {
   return { ready, submit, receive, execute, outgoing, reports, target };
 }
 
-it('F-05 resolves only a credential reference authorized for the live form reply', async () => {
-  const host = replay('codex', undefined, {
-    resolveCredential(ref, frame) {
-      if (ref === 'vault/test' && frame.target.round.role.roleId === 'editor' &&
-          frame.originalRequestId === JSON.stringify('form-1')) return 'fixture-value';
-    },
-  });
+async function secretForm(host: ReturnType<typeof replay>) {
   await host.ready();
   await host.submit();
   host.receive({ id: 'form-1', method: 'item/tool/requestUserInput', params: {
@@ -95,13 +90,55 @@ it('F-05 resolves only a credential reference authorized for the live form reply
   } });
   const form = host.reports.find(report => report.kind === 'driver.formPending')!;
   expect(form.fields).toEqual([{ kind: 'secret', fieldId: 'key', label: 'key' }]);
-  const answer = (credentialRef: string) => host.execute({ kind: 'formReply', answers: [{ fieldId: 'key', credentialRef }] }, form);
+  return (credentialRef: string) => host.execute({ kind: 'formReply', answers: [{ fieldId: 'key', credentialRef }] }, form);
+}
+
+it('F-05 resolves only an authorized credential reference asynchronously', async () => {
+  const host = replay('codex', undefined, {
+    async resolveCredential(ref, frame) {
+      if (ref === 'vault/test' && frame.target.round.role.roleId === 'editor' &&
+          frame.originalRequestId === JSON.stringify('form-1')) return 'fixture-value';
+    },
+  });
+  const answer = await secretForm(host);
   const written = host.outgoing.length;
   await expect(answer('vault/denied')).resolves.toMatchObject({ state: 'notSent' });
   expect(host.outgoing).toHaveLength(written);
   await expect(answer('vault/test')).resolves.toMatchObject({ state: 'possiblySent' });
   expect(host.outgoing.at(-1)).toEqual({ id: 'form-1', result: { answers: { key: { answers: ['fixture-value'] } } } });
   expect(JSON.stringify(host.reports)).not.toContain('fixture-value');
+});
+
+it.each(['serverRequest/resolved', 'turn/completed'])('F-05 leaves the pipe untouched when %s arrives during credential lookup', async method => {
+  const lookup = Promise.withResolvers<string>();
+  const started = Promise.withResolvers<void>();
+  const host = replay('codex', undefined, { resolveCredential() {
+    started.resolve();
+    return lookup.promise;
+  } });
+  const answer = await secretForm(host);
+  const written = host.outgoing.length;
+  const reply = answer('vault/test');
+  await started.promise;
+  host.receive({ method, params: { threadId: host.target.vendorSessionId, ...(method === 'serverRequest/resolved'
+    ? { requestId: 'form-1' } : { turn: { id: 'parent-turn', status: 'interrupted', items: [] } }) } });
+  lookup.resolve('fixture-value');
+  await expect(reply).resolves.toEqual({ state: 'notSent', sourceRef: 'formReply' });
+  await expect(answer('vault/test')).resolves.toEqual({ state: 'notSent', sourceRef: 'formReply' });
+  expect(host.outgoing).toHaveLength(written);
+});
+
+it('F-05 leaves a form reply retryable after a credential lookup fails before writing', async () => {
+  const host = replay('codex', undefined, { resolveCredential(ref) {
+    if (ref === 'vault/disconnected') throw Error('Credential channel closed');
+    return Promise.resolve('fixture-value');
+  } });
+  const answer = await secretForm(host);
+  const written = host.outgoing.length;
+  await expect(answer('vault/disconnected')).resolves.toEqual({ state: 'notSent', sourceRef: 'formReply' });
+  expect(host.outgoing).toHaveLength(written);
+  await expect(answer('vault/test')).resolves.toMatchObject({ state: 'possiblySent' });
+  expect(host.outgoing.at(-1)).toEqual({ id: 'form-1', result: { answers: { key: { answers: ['fixture-value'] } } } });
 });
 
 it('F-06 keeps the observed model on an ordinary Codex turn', async () => {
@@ -131,22 +168,24 @@ it('F-07 answers a child-thread request and records it against the known origina
   expect(host.reports.filter(report => report.kind === 'driver.activity')).toHaveLength(1);
 });
 
-it('F-14 keeps agy tool JSON and token readings when the model is absent', async () => {
+it.each([undefined, ''])('F-14 keeps title-only agy tools and token readings with model %j', async model => {
   const host = replay('agy');
-  expect((await host.ready()).model).toBeUndefined();
+  const opened = await host.ready(model);
   const id = await host.submit();
   const fixture = JSON.parse(readFileSync(new URL('../../../../../fixtures/provider-streams/agy/round.json', import.meta.url), 'utf8'));
+  delete fixture.tool.params.update.name;
   host.receive(fixture.tool);
   host.receive(fixture.completedTool);
   host.receive({ ...fixture.usage, id });
   const calls = host.reports.filter(report => report.kind === 'driver.activity' && report.activity.kind === 'toolCall');
   const results = host.reports.filter(report => report.kind === 'driver.toolResult');
   expect(calls).toMatchObject([{ target: host.target,
-    activity: { toolCallId: 'tool-command', toolName: 'run_command' }, body: JSON.stringify(fixture.tool.params.update) }]);
+    activity: { toolCallId: 'tool-command', toolName: './match.sh' }, body: JSON.stringify(fixture.tool.params.update) }]);
   expect(results).toMatchObject([{ target: host.target, activity: { kind: 'toolResult', toolCallId: 'tool-command' },
     body: JSON.stringify(fixture.completedTool.params.update) }]);
   expect(host.reports.find(report => report.kind === 'driver.terminal')).toMatchObject({ activityVersion: 1, state: 'completed',
     reading: { model: 'unknown', tokens: { input: 16165, output: 158, cacheRead: 11845, cacheCreation: 0 } } });
+  expect(opened.model).toBeUndefined();
   expect(host.reports.every(report => getValidator()(report))).toBe(true);
 });
 

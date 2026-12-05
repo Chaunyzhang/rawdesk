@@ -4,8 +4,8 @@ import type { HostSession, TerminalFailure, VendorRoundRef } from '@rawdesk/cont
 import type { AuthenticatedRoundLink, ExecutionFrame, LiveExecution, SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import { AgyConnection } from '@rawdesk/driver-agy/acp';
-import type { Observation } from '@rawdesk/driver-agy/events';
-import { CodexAppServer, CredentialUnavailable, initializeCodex, openCodexThread, type CodexStdio } from '@rawdesk/driver-codex/app-server';
+import { nonEmptyString, type Observation } from '@rawdesk/driver-agy/events';
+import { CodexAppServer, initializeCodex, openCodexThread, type CodexStdio } from '@rawdesk/driver-codex/app-server';
 import { fields, type Fields, type Evidence, type TurnBinding } from '@rawdesk/driver-codex/events';
 
 interface Ports {
@@ -14,7 +14,7 @@ interface Ports {
   resume?: { vendorSessionId: string; generation: number };
   session: HostSession; accountRef: string; cwd: string; systemPrompt: string; model?: string; url: string;
   live(frame: ExecutionFrame): { link: AuthenticatedRoundLink; execution: LiveExecution };
-  resolveCredential?(ref: string, frame: ExecutionFrame): string | undefined;
+  resolveCredential?(ref: string, frame: ExecutionFrame): string | undefined | Promise<string | undefined>;
   childSession?(id: string): VendorRoundRef | undefined;
   childTarget?(sessionId: string, callId: string): VendorRoundRef | undefined;
   write(message: Fields): Promise<void>; report(report: SessionObservation, modelActivity?: boolean): void;
@@ -102,7 +102,8 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         const retainChildEnvelope = child || event.subagentTool;
         if (retainChildEnvelope) p.report({ kind: 'driver.activity', target, header, sourceRef, activity: { kind: 'vendorEvent' }, body });
         if (tool && (startsTool || endsTool)) {
-          const detail = { toolCallId, ...(typeof update.name === 'string' && update.name && { toolName: update.name }),
+          const toolName = nonEmptyString(update.name) ? update.name : nonEmptyString(update.title) ? update.title : undefined;
+          const detail = { toolCallId, ...(toolName && { toolName }),
             ...(child && { taskId: sessionId }) };
           const toolRef = retainChildEnvelope ? sourceRef + '/tool' : sourceRef;
           if (startsTool) p.report({ kind: 'driver.activity', target, header, sourceRef: toolRef, body,
@@ -169,8 +170,9 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         await p.milestone({ phase: 'sessionReady', sourceRef: ready.evidence.sourceRef, vendorSessionId: sessionId });
         let model = ready.result.models && fields(ready.result.models).currentModelId;
         if (p.model && model !== p.model) { await request(agy.setModel(sessionId, p.model)); model = p.model; }
-        actualModel = typeof model === 'string' ? model : undefined;
-        return { sessionId, resumable: !!(agy.handshake?.resume || agy.handshake?.load), version: agy.handshake?.executableVersion, model, sourceRef: ready.evidence.sourceRef };
+        actualModel = nonEmptyString(model) ? model : undefined;
+        return { sessionId, resumable: !!(agy.handshake?.resume || agy.handshake?.load), version: agy.handshake?.executableVersion,
+          model: actualModel, sourceRef: ready.evidence.sourceRef };
       }
       await initializeCodex(io);
       const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), baseInstructions: p.systemPrompt,
@@ -180,11 +182,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         bindTurn(binding) { turn = binding; if (binding.target.vendorRoundId) turns.set(binding.target.vendorRoundId, binding); },
         lookupTurn: (_thread, id) => turns.get(id), activeTurn: () => turn, report: p.report,
         sessionEvent() { /* Captured in the verified raw stream even when no turn owns this frame. */ },
-        credential(ref, frame) {
-          const value = frame && p.resolveCredential?.(ref, frame);
-          if (value === undefined) throw new CredentialUnavailable();
-          return value;
-        },
+        credential: (ref, frame) => frame && p.resolveCredential?.(ref, frame),
       }, thread.threadId, p.resume ? 'resume' : 'start', p.meterCheckpoint,
       typeof thread.model === 'string' && thread.model ? thread.model : undefined);
       return { sessionId: thread.threadId, resumable: thread.persisted, version: typeof thread.cliVersion === 'string' ? thread.cliVersion : undefined,

@@ -62,12 +62,11 @@ export interface CodexHost {
   // Publish evidence at session scope when the vendor supplied no bound round.
   sessionEvent(frame: Fields, evidence: Evidence): void;
   report(observation: SessionObservation): void;
-  credential(ref: string, frame?: ExecutionFrame): string;
+  credential(ref: string, frame?: ExecutionFrame): string | undefined | Promise<string | undefined>;
 }
 
-export class CredentialUnavailable extends Error {}
-
-type Pending = { id: RpcId; method: string; params: Fields; report: ApprovalPending | FormPending; otherQuestions: Map<string, string>; sent?: boolean };
+type Pending = { id: RpcId; method: string; params: Fields; report: ApprovalPending | FormPending;
+  otherQuestions: Map<string, string>; sent?: boolean; closed?: boolean };
 const permissionMethods = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval']);
 
 function requestedFields(p: Fields, otherQuestions: Map<string, string>): RequestedField[] {
@@ -249,7 +248,13 @@ export class CodexAppServer implements TrustedExecutionPort {
     if (typeof turnId !== 'string' || p.threadId !== this.threadId) return [vendorEvent(frame, binding.target, evidence)];
     if (method === 'model/rerouted' && typeof p.toModel === 'string') this.host.bindTurn({ ...binding, model: p.toModel });
     const reports = turnObservations(method, p, binding, this.meter, this.host.session, evidence, frame);
-    if (method === 'turn/completed') this.interrupts.delete(turnId);
+    if (reports.some(report => report.kind === 'driver.terminal')) {
+      this.interrupts.delete(turnId);
+      // Retain the original binding for a later serverRequest/resolved notification.
+      for (const request of this.pending.values()) {
+        if (request.report.kind === 'driver.formPending' && request.report.target.vendorRoundId === turnId) request.closed = true;
+      }
+    }
     return reports;
   }
 
@@ -313,9 +318,13 @@ export class CodexAppServer implements TrustedExecutionPort {
   }
 
   private async reply(frame: ExecutionFrame, intent: Extract<ExecutionFrame['intent'], { kind: 'permissionReply' | 'formReply' }>): Promise<SendEvidence> {
-    const pending = this.pending.get(frame.originalRequestId);
+    const { originalRequestId } = frame;
+    const pending = this.pending.get(originalRequestId);
+    const notSent: SendEvidence = { state: 'notSent', sourceRef: frame.header.requestId };
+    if (intent.kind === 'formReply' && (!pending || pending.closed)) return notSent;
     if (!pending || pending.sent || !equal(pending.report.target, frame.target) ||
         pending.report.parameterDigest !== frame.parameterDigest) throw Error('Codex request no longer matches');
+    const stillPending = () => this.pending.get(originalRequestId) === pending && !pending.closed && !pending.sent;
     let result: Fields;
     if (intent.kind === 'permissionReply') {
       if (pending.report.kind !== 'driver.approvalPending' || pending.report.toolCallId !== intent.toolCallId) throw Error('Codex approval mismatch');
@@ -334,11 +343,9 @@ export class CodexAppServer implements TrustedExecutionPort {
         if (!field) throw Error('Unknown Codex field');
         let value: string | undefined;
         if (field.kind === 'secret' && a.credentialRef) {
-          try { value = this.host.credential(a.credentialRef, frame); }
-          catch (error) {
-            if (!(error instanceof CredentialUnavailable)) throw error;
-            return { state: 'notSent', sourceRef: frame.header.requestId };
-          }
+          try { value = await this.host.credential(a.credentialRef, frame); }
+          catch { return notSent; }
+          if (value === undefined || !stillPending()) return notSent;
         } else if (field.kind === 'choice' && field.options?.some(o => o.optionId === a.optionId)) value = a.optionId;
         else if (field.kind === 'text') value = a.text;
         if (value === undefined) throw Error('Invalid Codex answer');
@@ -349,6 +356,7 @@ export class CodexAppServer implements TrustedExecutionPort {
       }
       result = pending.method === 'item/tool/requestUserInput' ? { answers } : { action: 'accept', content, _meta: null };
     }
+    if (!stillPending()) return notSent;
     const previous = this.host.claim(frame);
     if (previous) return previous;
     pending.sent = true;
