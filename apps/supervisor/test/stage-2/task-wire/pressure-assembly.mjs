@@ -38,7 +38,7 @@ async function until(read, label) {
   do { const result = await read(); if (result) return result; await sleep(50); } while (Date.now() < deadline);
   throw Error('Timed out waiting for ' + label);
 }
-export async function openPressureGroup({ trees: size, hotPercent }, { recycleProbe = false, treeUnconfirmedBytes } = {}) {
+export async function openPressureGroup({ trees: size, hotPercent }, { recycleProbe = false, treeUnconfirmedBytes, beforeRegisterHost } = {}) {
   // A formal run uses the holder's real kernel counters and boot identity.
   execFileSync('/usr/sbin/sysctl', ['-n', 'kern.maxproc', 'kern.maxfiles', 'kern.num_files', 'kern.bootsessionuuid']);
   const home = mkdtempSync(join(process.env.RAWDESK_TEST_PRESSURE_PARENT ?? tmpdir(), 'rd-pressure-'));
@@ -59,7 +59,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
   let client;
   let engine, db, server, discovery, company, writer, database, stopTiming, startedMs;
   let draining = false, closing = false, hostToolsForClose;
-  const carriers = new Set();
+  const carriers = new Set(), dispatches = new Set();
   const lateOpened = Promise.withResolvers();
   const writerCall = async (writer, action, value) => (await cmd('runtime.writerControl', writer.company, { key, writer, action, value })).result;
   async function cmd(method, target, params, expectedVersion) {
@@ -90,13 +90,15 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     }
     rmSync(join(sockets, macOSLayout.engineSocket(launch)), { force: true });
   }
+  const readCard = approvalId => client.query({ commandId: randomUUID(), protocolMajor: 1, method: 'approvals.read',
+    target: company, params: { approvalId } });
   async function pendingRejection(expectedRound) {
     const action = db?.prepare("SELECT value_json FROM current_rows WHERE domain='approvals.action'").get();
     if (!action) return;
     const { binding, bindingDigest } = JSON.parse(action.value_json);
     if (expectedRound) assert.deepEqual(binding.originalAction.round, expectedRound);
     const approvalId = 'approval/' + binding.actionId;
-    const card = await client.query({ commandId: randomUUID(), protocolMajor: 1, method: 'approvals.read', target: company, params: { approvalId } });
+    const card = await readCard(approvalId);
     if (card.approval.state === 'pending') {
       const host = [...hosts.values()].find(h => h.open.permit.binding.round.attemptId === binding.originalAction.round.attemptId);
       if (!host) return;
@@ -108,41 +110,57 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     rmSync(join(root, 'hold-archive'), { force: true });
     draining = true;
     lateOpened.resolve();
-    const owned = [...hosts.values()];
     let timer;
-    const moves = Promise.all(owned.map(async host => {
+    const moves = Promise.all([...hosts.values()].map(async host => {
       await host.vendor?.beforeOpen();
       timer?.refresh();
     }));
-    try {
-      // A pending PreToolUse belongs to the old host. Resolve it on its live
-      // writer before waiting for the safe point, including on a failed run.
-      const drain = async () => {
-        if (owned.some(host => host.child.connected)) {
-          const request = await pendingRejection();
-          if (request) assert.equal((await client.command(request)).status, 'applied');
+    const engineLive = () => engine?.exitCode === null && !engine.signalCode;
+    async function drain() {
+      if (!engineLive()) return false;
+      if ([...hosts.values()].some(host => host.child.connected)) {
+        const request = await pendingRejection();
+        if (request) {
+          try { assert.equal((await client.command(request)).status, 'applied'); }
+          catch (error) {
+            if (error.error?.code !== 'WRITE_CONFLICT' || (await readCard(request.params.approvalId)).approval.state === 'pending') throw error;
+          }
         }
-        await moves;
-      };
-      await Promise.race([drain(), new Promise((_, reject) => {
+      }
+      await moves;
+      return true;
+    }
+    let drained = false;
+    try {
+      drained = await Promise.race([drain(), new Promise((_, reject) => {
         timer = setTimeout(() => reject(Error('Fixture handoffs stopped making progress before shutdown')), 30000);
       })]);
     } finally {
       clearTimeout(timer); timer = undefined;
       closing = true;
+      server?.close();
+      const owned = [...hosts.values()];
       for (const host of owned) host.closing = true;
       try {
-        await Promise.all(owned.map(host => hostToolsForClose?.forgetHost(host.child)));
-        for (const host of owned) host.child.kill?.();
-        await stopEngine();
+        await Promise.allSettled(owned.map(host => host.start));
+        if (engineLive()) await Promise.all(owned.map(host => hostToolsForClose?.forgetHost(host.child)));
       } finally {
-        for (const socket of connections) socket.destroy();
-        await reapFixtureProcesses(root);
-        await moves;
-        if (discovery) await discovery.close();
-        server?.close(); db?.close(); stopTiming?.();
-        rmSync(sockets, { recursive: true, force: true });
-        rmSync(home, { recursive: true, force: true });
+        for (const host of owned) host.child.kill?.();
+        // A timed-out transfer may be waiting on either carrier's IPC.
+        // Disconnect them before joining it so its rollback can use the live inventory.
+        if (!drained) for (const pid of carriers) {
+          try { process.kill(pid, 'SIGTERM'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
+        }
+        try { await stopEngine(); }
+        finally {
+          for (const socket of connections) socket.destroy();
+          await Promise.allSettled([moves, ...dispatches]);
+          await reapFixtureProcesses(root);
+          if (discovery) await discovery.close();
+          db?.close(); stopTiming?.();
+          rmSync(sockets, { recursive: true, force: true });
+          rmSync(home, { recursive: true, force: true });
+        }
       }
     }
   }
@@ -196,6 +214,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
     const dispatch = hostDispatch({ ...services, key,
       async recordHost(pid) {
         await recordFixtureProcess(root, pid);
+        await beforeRegisterHost?.(pid);
         if (closing) throw Error('Pressure fixture is closing');
         carriers.add(pid);
         return async () => { carriers.delete(pid); };
@@ -204,7 +223,12 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
       ...dispatchControls(services), treeControl, holder, approval: tools.approval,
     })) });
     const path = join(sockets, 'dispatch-' + launch + '.sock');
-    server = createServer(s => { s.on('error', () => {}); connections.add(s); s.once('close', () => connections.delete(s)); void dispatch(s, directory, launch).catch(e => s.destroy(e)); });
+    server = createServer(s => {
+      s.on('error', () => {});
+      connections.add(s); s.once('close', () => connections.delete(s));
+      const work = dispatch(s, directory, launch).catch(error => s.destroy(error));
+      dispatches.add(work); void work.then(() => dispatches.delete(work));
+    });
     server.listen(path); await once(server, 'listening');
     discovery = await listenLocal(endpoint, 'supervisor', async function* ({ kind }) { if (kind === 'discover') yield registration; });
     async function boot(initial) {
@@ -238,8 +262,8 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
       operation: 'Bash', parameters: { command: 'publish' } }] }, 0);
     assert.equal((await client.command(rule)).status, 'applied');
     const bound = new Map();
-    async function sample(host) {
-      const peer = createConnection(path);
+    async function sample(host, signal) {
+      const peer = createConnection({ path, signal });
       peer.write(JSON.stringify({ token: key, treeControl: { action: 'pressure', tree: host.tree, round: host.open.permit.binding.round, requestId: randomUUID() } }) + '\n');
       let buffer = '';
       for await (const chunk of peer) buffer += chunk.toString();
@@ -272,7 +296,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
       },
       updater: { async signBaseline(manifest) { const content = Buffer.from(canonicalOwnerJSON(manifest));
         return { manifest, proof: { manifestDigest: hash(content), publicKeyRef: 'sha256:' + hash(point), signature: sign('sha256', content, owner.privateKey).toString('base64') } }; } } };
-    return { trees, approvalRound: trees[0].identity.activeRound, endpoint, proxyExecutable,
+    return { trees, approvalRound: trees[0].identity.activeRound, endpoint, proxyExecutable, enginePid: engine.pid,
       peer(tree) { const host = bound.get(tree.identity.tree.launchId); return { pid: host.child.pid,
         checkpoint: json(join(root, 'trees', host.tree.launchId, 'driver.json')) }; },
       roundFailure(roleId) {
@@ -313,6 +337,12 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
         assert.ok(facts.some(f => f.kind === 'driver.accountState' && f.account.state === 'available' && f.session.driverLaunchId === host));
         const children = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.subagentReceipt' AND value_json->>'$.target.round.attemptId'=?")
           .all(round.attemptId).map(row => JSON.parse(row.value_json));
+        const terminal = db.prepare(`SELECT value_json->>'$.commitSequence' AS seq FROM current_rows WHERE domain='execution.report'
+          AND value_json->>'$.fact.target.round.attemptId'=? AND value_json->>'$.fact.kind'='driver.subagent'
+          AND value_json->>'$.fact.child.taskId'='child-before-recycle' AND value_json->>'$.fact.event'='terminal'
+          AND value_json->>'$.fact.terminal'='stopped'`).get(round.attemptId);
+        assert.ok(terminal && children.some(c => c.subagentId === originalChildId && c.session.driverLaunchId === host &&
+          c.commitSequence === terminal.seq), 'missing committed stopped receipt from the replacement for the original child');
         const migrated = children.filter(c => c.subagentId !== originalChildId);
         assert.equal(migrated.length, 2);
         assert.ok(migrated.every(c => c.subagentId && c.session.driverLaunchId === host));
@@ -360,7 +390,7 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
         }
         await until(() => [engine.pid, ...carriers].every(pid => existsSync(join(root, 'sampling-' + pid))), 'process samplers');
       },
-      sample: tree => sample(hosts.get(tree.identity.tree.launchId)),
+      sample: (tree, signal) => sample(hosts.get(tree.identity.tree.launchId), signal),
       async resumeConsumers() { rmSync(join(root, 'hold-archive'), { force: true }); },
       async controlMarks(id) { const value = marks.get(id); assert.ok(value, 'No original control marks for ' + id); return value; },
       async finishLoad() {
@@ -373,12 +403,20 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
           const pid = Number(file.slice('sampling-'.length));
           if (!pids.has(pid)) pids.set(pid, 'driverHost');
         }
-        for (const pid of pids.keys()) {
-          if (existsSync(join(root, 'timing-' + pid)) || (pid !== engine.pid && !carriers.has(pid))) continue;
-          try { process.kill(pid, 'SIGUSR2'); }
-          catch (error) { if (error.code !== 'ESRCH') throw error; }
-        }
-        for (const [pid, name] of pids) processes.push({ ...await until(() => existsSync(join(root, 'timing-' + pid)) && json(join(root, 'timing-' + pid)), 'timing'), process: name });
+        const signalled = new Set();
+        await until(() => {
+          for (const [pid, name] of pids) {
+            const file = join(root, 'timing-' + pid);
+            if (existsSync(file)) {
+              processes.push({ ...json(file), process: name });
+              pids.delete(pid);
+            } else if (!signalled.has(pid) && (pid === engine.pid || carriers.has(pid))) {
+              try { process.kill(pid, 'SIGUSR2'); signalled.add(pid); }
+              catch (error) { if (error.code !== 'ESRCH') throw error; }
+            }
+          }
+          return !pids.size;
+        }, 'process timing');
         const writes = new Map();
         for (const file of readdirSync(root).filter(f => f.startsWith('trace-'))) {
           for (const line of readFileSync(join(root, file), 'utf8').trim().split('\n').filter(Boolean)) {
@@ -395,5 +433,8 @@ export async function openPressureGroup({ trees: size, hotPercent }, { recyclePr
           return { pid: identity.proxy.pid, rssBytes: row?.rssBytes ?? null }; });
         return { ordinary, oldestOrdinaryMs: Math.max(0,...ordinary.map(row => row.startedMs - row.queuedMs)), processes, proxyRss };
       }, close };
-  } catch (error) { await close(); throw new Error('Pressure group setup failed: ' + JSON.stringify(error), { cause: error }); }
+  } catch (error) {
+    await close().catch(reason => console.error('Pressure group setup cleanup', reason));
+    throw error;
+  }
 }

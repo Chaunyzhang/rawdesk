@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdtemp, open, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, open, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -40,7 +40,7 @@ export interface PressureGroup {
   rejection(): Promise<RequestEnvelope<'approvals.reject', CompanyAddress, RejectParams>>;
   updateId: string; // An unpublished backup ticket for this disposable company.
   holdConsumers(): Promise<void>;
-  sample(tree: Tree): Promise<Sample>;
+  sample(tree: Tree, signal?: AbortSignal): Promise<Sample>;
   resumeConsumers(): Promise<void>;
   controlMarks(requestId: string): Promise<ControlMarks>;
   finishLoad(): Promise<{ ordinary: WriteSample[]; processes: ProcessSample[];
@@ -106,30 +106,34 @@ export function caughtUp(before: Sample, after: Sample) {
 // Filling and replaying 1 GiB on each hot tree are preparation and recovery,
 // independent of the timed control batch. Require durable forward progress.
 async function untilSample(read: () => Promise<Sample>, accept: (sample: Sample) => boolean,
-  progress: (sample: Sample) => number, label: string, timeoutMs: number) {
+  progress: (sample: Sample) => number, label: string, timeoutMs: number, signal: AbortSignal) {
   let deadline = controlClockMs() + timeoutMs;
   let high = -1;
   let last: Sample | null = null;
   while (controlClockMs() < deadline) {
+    signal.throwIfAborted();
     const sample = await beforeTimeout(read(), deadline - controlClockMs());
     if (!sample) break;
     if (accept(sample)) return sample;
     last = sample;
     const current = progress(sample);
     if (current > high) { high = current; deadline = controlClockMs() + timeoutMs; }
-    await delay(Math.min(1000, timeoutMs / 4, Math.max(0, deadline - controlClockMs())));
+    await delay(Math.min(1000, timeoutMs / 4, Math.max(0, deadline - controlClockMs())), undefined, { signal });
   }
   throw new Error('No progress waiting for ' + label + ': ' + JSON.stringify(last && {
     bytes: last.identity.unconfirmedBytes, pipeWait: last.boundary.pipeWait, lastSealed: last.boundary.segments.at(-1),
     positions: last.boundary.positions }));
 }
 
-async function allSamples<T>(requests: Promise<T>[]) {
-  const settled = await Promise.allSettled(requests);
-  return settled.map(item => {
-    if (item.status === 'rejected') throw item.reason;
-    return item.value;
-  });
+async function allSamples<T>(trees: Tree[], read: (tree: Tree, index: number, signal: AbortSignal) => Promise<T>) {
+  const controller = new AbortController();
+  const requests = trees.map((tree, i) => read(tree, i, controller.signal));
+  try { return await Promise.all(requests); }
+  catch (error) {
+    controller.abort();
+    await Promise.allSettled(requests);
+    throw error;
+  }
 }
 
 type Interrupt = RequestEnvelope<'occupancy.interrupt', RoundRef['role'], { round: RoundRef }>;
@@ -189,13 +193,17 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
   const command = client.command as unknown as InterruptClient;
   assert.equal(new Set(group.trees.map(t => t.workspace)).size, size.trees);
   await group.holdConsumers();
-  await Promise.all(hot.map(tree => writeFile(join(tree.workspace, 'start-pressure'), String(quotaBytes), { flag: 'wx' })));
-  const stopped = await allSamples(hot.map(async tree => {
-    const sample = await untilSample(() => group.sample(tree), s => checkStopped(s, tree, quotaBytes),
-      s => s.identity.unconfirmedBytes, 'pipe wait ' + tree.identity.tree.launchId, timeoutMs);
+  await Promise.all(hot.map(async tree => {
+    const file = join(tree.workspace, 'start-pressure');
+    await writeFile(file + '.tmp', String(quotaBytes), { flag: 'wx' });
+    await rename(file + '.tmp', file);
+  }));
+  const stopped = await allSamples(hot, async (tree, _index, signal) => {
+    const sample = await untilSample(() => group.sample(tree, signal), s => checkStopped(s, tree, quotaBytes),
+      s => s.identity.unconfirmedBytes, 'pipe wait ' + tree.identity.tree.launchId, timeoutMs, signal);
     log({ kind: 'stopped', ...size, sample });
     return sample;
-  }));
+  });
   let copyStart = 0;
   let copyEnd = 0;
   const copying = Promise.withResolvers<void>();
@@ -259,14 +267,14 @@ async function collectGroup(size: GroupSize, group: PressureGroup, log: RecordSa
       assert.equal(sample.boundary.pipeWait.waits, stopped[i]!.boundary.pipeWait.waits);
     }
     await group.resumeConsumers();
-    await allSamples(hot.map(async (tree, i) => {
+    await allSamples(hot, async (tree, i, signal) => {
       const before = stopped[i]!;
       const goal = before.boundary.segments.at(-1)!.last + 1;
-      const sample = await untilSample(() => group.sample(tree), s => caughtUp(before, s),
+      const sample = await untilSample(() => group.sample(tree, signal), s => caughtUp(before, s),
         s => s.boundary.positions.filter(p => p.stream === 'rawOutput')
-          .reduce((sum, p) => sum + Math.min(p.contiguousThrough, goal), 0), 'replay ' + tree.identity.tree.launchId, timeoutMs);
+          .reduce((sum, p) => sum + Math.min(p.contiguousThrough, goal), 0), 'replay ' + tree.identity.tree.launchId, timeoutMs, signal);
       log({ kind: 'resumed', ...size, sample });
-    }));
+    });
     const load = await group.finishLoad();
     log({ kind: 'load', ...size, digest, databaseSettings: group.databaseSettings, backupWindow, ...load });
     const violations: string[] = [];
@@ -374,8 +382,12 @@ export async function measurePressureGroup(size: GroupSize, open: OpenGroup, log
   assert.ok(Number.isFinite(timeoutMs) && timeoutMs > 0);
   const group = await open(size);
   try { await withDiskPressure(group, record => log({ ...size, ...record }), () => collectGroup(size, group, log, timeoutMs, quotaBytes)); }
-  catch (error) { log({ kind: 'measurementFailure', ...size, error: String(error) }); throw error; }
-  finally { await group.close(); }
+  catch (error) {
+    log({ kind: 'measurementFailure', ...size, error: String(error) });
+    await group.close().catch(reason => log({ kind: 'teardownFailure', ...size, error: String(reason) }));
+    throw error;
+  }
+  await group.close();
 }
 
 export async function runPressureMatrix(open: OpenGroup, log: RecordSample, timeoutMs: number) {

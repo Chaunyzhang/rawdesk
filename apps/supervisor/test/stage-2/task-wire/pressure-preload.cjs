@@ -39,7 +39,9 @@ if (isMainThread) {
   }
   function stop() {
     if (!finish) return;
-    fs.writeFileSync(join(root, 'timing-' + process.pid), JSON.stringify(finish()));
+    const file = join(root, 'timing-' + process.pid);
+    fs.writeFileSync(file + '.tmp', JSON.stringify(finish()));
+    fs.renameSync(file + '.tmp', file);
     finish = undefined;
   }
   process.on('SIGUSR2', () => fs.existsSync(join(root, 'sample-active')) ? start() : stop());

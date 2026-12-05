@@ -27,10 +27,14 @@ export async function reapFixtureProcesses(root: string) {
   // Include children spawned before the proxy's first verified tree challenge.
   const initial = await readProcessSnapshot(root);
   const owned = new Map(owners.map(p => [p.pid, p]));
-  for (const p of initial.values()) {
-    const parent = owned.get(p.parentPid);
-    if (parent && initial.has(parent.pid) && sameProcess(initial.get(parent.pid)!, parent)) owned.set(p.pid, p);
-  }
+  let size;
+  do {
+    size = owned.size;
+    for (const p of initial.values()) {
+      const parent = owned.get(p.parentPid);
+      if (parent && initial.has(parent.pid) && sameProcess(initial.get(parent.pid)!, parent)) owned.set(p.pid, p);
+    }
+  } while (owned.size !== size);
   const start = Date.now();
   for (;;) {
     const snapshot = await readProcessSnapshot(root);

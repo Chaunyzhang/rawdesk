@@ -4,7 +4,7 @@
 // workspaces. Stdin stays readable while the producer waits for pipe capacity.
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { access, appendFile, readFile, writeFile, unlink } from 'node:fs/promises';
+import { access, link, readFile, writeFile, unlink } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -62,7 +62,11 @@ if (import.meta.main) {
         process.stdout.write(JSON.stringify({ type: 'control_response', response: {
           subtype: 'success', request_id: message.request_id, response } }) + '\n');
       } else if (message.type === 'control_response' && message.response.request_id === 'pressure-card') {
-        await appendFile('pressure-decisions', JSON.stringify({ pid: process.pid, response: message.response }) + '\n');
+        // The original hook has exactly one answer. Publish its complete evidence
+        // at once and fail on a duplicate instead of replacing the first reply.
+        await writeFile('pressure-decisions.tmp', JSON.stringify({ pid: process.pid, response: message.response }) + '\n', { flag: 'wx' });
+        await link('pressure-decisions.tmp', 'pressure-decisions');
+        await unlink('pressure-decisions.tmp');
       } else if (message.type === 'user') {
         if (!producing || recycleRounds) await writeFile('vendor-inputs', message.uuid);
         if (recycleRounds) {

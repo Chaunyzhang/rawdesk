@@ -12,7 +12,7 @@ import { expect, it } from 'vitest';
 const exec = promisify(execFile);
 it.each([
   ['recycle-proof.mjs', ''], ['guardian-reconnect-proof.mjs', ''], ['pressure-proof.mjs', ''], ['teardown-proof.mjs', ''],
-  ['guardian-reconnect-proof.mjs', '--exit-with-retained-trees'],
+  ['recycle-split-proof.mjs', ''], ['guardian-reconnect-proof.mjs', '--exit-with-retained-trees'], ['sampling-failure-proof.mjs', ''],
 ])('verifies shared-host continuity through %s %s', async (proof, crash) => {
   const directory = await mkdtemp(join(tmpdir(), 'rd-recycle-'));
   const fixtures = resolve('apps/supervisor/test/stage-2/task-wire');
