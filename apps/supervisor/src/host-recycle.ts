@@ -33,7 +33,10 @@ export function transferLiveTree(current: Host, original: OriginalDispatch, port
       return verified;
     };
     await prove({ kind: 'tree.challenge', tree, header: { ...header, requestId: randomUUID() }, challenge: randomUUID() });
-    const cut = await hostRequest<{ generation: number; config: object; launch?: object; session: { tree: Host['tree'] } }>(current.child, 'releaseAtSafePoint', 'safePointReleased', {});
+    const cut = await hostRequest<{
+      generation: number; vendorConnectionGeneration?: number; vendorSessionId?: string;
+      config: object; launch?: object; session: { tree: Host['tree'] };
+    }>(current.child, 'releaseAtSafePoint', 'safePointReleased', {});
     try {
       if (!equal(cut.session.tree, tree)) throw Error('Safe point belongs to another tree');
       const proof = await prove({ kind: 'tree.challenge', tree, header: { ...header, requestId: randomUUID() }, challenge: randomUUID() });
@@ -49,7 +52,8 @@ export function transferLiveTree(current: Host, original: OriginalDispatch, port
         await hostRequest(next, 'adoptLive', 'adopted', { open, challenge: original.challenge, registration: current.registration,
           config: original.config, ...original.workspace, wrapperPath: original.wrapperPath, ...(original.resume && { resume: original.resume }),
           sockets: join(ports.sockets, tree.launchId), checkpoint: join(ports.root, 'trees', tree.launchId, 'driver.json'),
-          credentialNames: current.credentialNames, recovery: { header, generation, inventory, config: cut.config, launch: cut.launch, environment: current.environment } });
+          credentialNames: current.credentialNames, recovery: { header, generation, inventory, config: cut.config, launch: cut.launch,
+            vendorConnectionGeneration: cut.vendorConnectionGeneration, vendorSessionId: cut.vendorSessionId, environment: current.environment } });
       } finally { next.off('message', originalChallenge); }
       const writer = ports.writer();
       if (!writer) throw Error('Company writer unavailable after recycle');

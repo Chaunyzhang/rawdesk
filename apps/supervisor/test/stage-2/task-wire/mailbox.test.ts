@@ -198,10 +198,12 @@ it.each(['claude-upgrade','pricing','versions','versions-refused','versions-cred
     mkdirSync(cfg); mkdirSync(bin); mkdirSync(sockets, { recursive: true });
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(resolve('apps/driver-host/target/src/main.js')).href) + ');');
     installed('vendor', resolve(scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs' : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
-    if (scenario === 'versions') {
+    if (scenario === 'versions' || scenario === 'claude-upgrade') {
       const target = join(home, 'cargo-target');
-      execFileSync('cargo', ['build', '--locked', '--target-dir', target, '--manifest-path', 'apps/tree-proxy/Cargo.toml', '--bin', 'rawdesk-tree-proxy']);
-      cpSync(join(target, 'debug/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
+      if (scenario === 'versions') {
+        execFileSync('cargo', ['build', '--locked', '--target-dir', target, '--manifest-path', 'apps/tree-proxy/Cargo.toml', '--bin', 'rawdesk-tree-proxy']);
+        cpSync(join(target, 'debug/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
+      } else cpSync(resolve('apps/tree-proxy/target/release/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
       execFileSync('/usr/bin/xcrun', ['clang', '-dynamiclib', 'apps/supervisor/test/stage-2/task-wire/boot-probe.c', '-o', join(bin, 'boot-probe.dylib')]);
     } else installed('rawdesk-tree-proxy', resolve('apps/supervisor/test/stage-2/task-wire/proxy.cjs'));
     execFileSync('/usr/bin/xcrun', ['clang', '-std=c17','packages/process-platform/native/macos/process-identity.c','-lproc','-o',join(bin,'process-identity')]);
@@ -212,6 +214,10 @@ it.each(['claude-upgrade','pricing','versions','versions-refused','versions-cred
         cpSync(bin, join(directory, 'bin'), { recursive: true });
         const program = join(directory, 'bin/vendor');
         if (scenario === 'claude-upgrade') {
+          if (n === 2) {
+            const host = join(directory, 'bin/driver-host.js');
+            writeFileSync(host, "process.once('SIGWINCH', () => { process.memoryUsage.rss = () => 513 * 1024 ** 2; });\n" + readFileSync(host, 'utf8'));
+          }
           const fixture = readFileSync(program, 'utf8')
             .replace("const role = ", "if (process.argv.includes('--version')) { console.log('" + n + ".0'); process.exit(0); }\nconst role = ")
             .replace("response = { commands: []", "response = { claude_code_version: '" + n + ".0', commands: []")
@@ -365,6 +371,7 @@ it.each(['claude-upgrade','pricing','versions','versions-refused','versions-cred
       const role = { ...company, roleId: 'pm' };
       await cmd('occupancy.bindAccount', role, { scope, occupancyGeneration: 0,
         selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      services.writers.set(company.companyId, { company, engineLaunchId: launch, writerEpoch: 1, build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
       const prompts = () => readFileSync(join(cfg, 'pm.ndjson'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.prompt);
       await cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role],
         messageId: 'first', conversationId: 'upgrade', body: 'first turn' });
@@ -382,13 +389,45 @@ it.each(['claude-upgrade','pricing','versions','versions-refused','versions-cred
       expect(prompts()[1].pid).not.toBe(first.pid);
       expect(() => process.kill(first.pid, 0)).toThrow();
       await cmd('wakeups.setLoop', role, { scope, loopId: 'upgrade', prompt: 'second turn', active: false });
-      writeFileSync(join(cfg, 'finish-' + prompts()[1].prompt), '');
+      const resumed = prompts()[1];
+      const live = [...hosts.values()].find(h => readCheckpoint(h).active?.promptId === resumed.prompt)!;
+      const attemptId = live.open.permit.binding.round.attemptId;
+      expect(db!.prepare("SELECT value_json->>'$.resume' AS resume FROM current_rows WHERE domain='execution.mailIntent' AND id=?")
+        .get(attemptId)).toMatchObject({ resume: null });
+      const before = readCheckpoint(live);
+      expect(before.vendorConnectionGeneration).toBeGreaterThanOrEqual(2);
+      const outgoing = live.child.pid!;
+      process.kill(outgoing, 'SIGWINCH');
+      await vi.waitFor(() => {
+        expect(live.child.pid).not.toBe(outgoing);
+        expect(() => process.kill(outgoing, 0)).toThrow();
+      }, { timeout: 12000 });
+      const replacementPid = live.child.pid;
+      const after = readCheckpoint(live);
+      expect(after).toMatchObject({ vendorSessionId: first.session, vendorConnectionGeneration: before.vendorConnectionGeneration,
+        host: { generation: before.host.generation + 1 }, active: { promptId: resumed.prompt } });
+      const terminalState = (attemptId: string) => db!.prepare(`SELECT r.value_json->>'$.fact.state' AS state
+        FROM current_rows a JOIN current_rows r ON r.domain='execution.report'
+        AND r.value_json->>'$.fact.target.round.attemptId'=a.id
+        AND r.value_json->>'$.fact.sourceRef'=a.value_json->>'$.terminalSourceId'
+        WHERE a.domain='occupancy.attempt' AND a.id=? AND r.value_json->>'$.fact.kind'='driver.terminal'`).get(attemptId)?.state;
+      writeFileSync(join(cfg, 'finish-' + resumed.prompt), '');
+      await vi.waitFor(() => expect(terminalState(attemptId)).toBe('completed'), { timeout: 5000 });
       await vi.waitFor(async () => {
         const page: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query', target: company, params: { roleId: 'pm' } } as any);
         const data = page.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
         expect(data.version.connection.runtime.actualExecutableVersion).toBe('2.0');
         expect(data.terminalSourceId).toBeTruthy();
       });
+      await cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role],
+        messageId: 'after-recycle', conversationId: 'upgrade', body: 'continue after recycle' });
+      await vi.waitFor(() => expect(prompts()[2]).toMatchObject({ pid: resumed.pid, proxy: resumed.proxy, session: first.session, version: 2 }), { timeout: 8000 });
+      const next = hosts.get(live.tree.launchId)!;
+      expect(next.child.pid).toBe(replacementPid);
+      expect(next.open.permit.binding.round.attemptId).not.toBe(attemptId);
+      expect(readCheckpoint(next).vendorConnectionGeneration).toBe(before.vendorConnectionGeneration);
+      writeFileSync(join(cfg, 'finish-' + prompts()[2].prompt), '');
+      await vi.waitFor(() => expect(terminalState(next.open.permit.binding.round.attemptId)).toBe('completed'), { timeout: 5000 });
       return;
     }
     if (scenario.startsWith('versions')) {
@@ -827,7 +866,7 @@ it.each(['claude-upgrade','pricing','versions','versions-refused','versions-cred
     for (const host of hosts.values()) {
       const entry = await readLaunch(root, host.tree.launchId);
       if (entry?.proxy) {
-        if (scenario === 'versions') await releaseRegisteredTree(root, entry, host.seat, true);
+        if (scenario === 'versions' || scenario === 'claude-upgrade') await releaseRegisteredTree(root, entry, host.seat, true);
         else try { process.kill(entry.proxy.pid); } catch {}
       }
       host.child.kill?.('SIGTERM');

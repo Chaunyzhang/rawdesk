@@ -31,7 +31,11 @@ export interface ClaudeBootstrap {
   boundary?: { checkpoint: string; target: import('@rawdesk/contracts/driver').VendorRoundRef; sessionId: string; generation: number };
   positions?: import('@rawdesk/contracts/driver').StreamPosition[];
   resume?: { vendorSessionId: string; generation: number };
-  recovery?: { config?: import('./session.js').HolderConfig; launch?: ClaudeOpeningContext['launch']; generation: number; header: FrameHeader; inventory: import('./sessions.js').TreeRecovery['inventory']; environment: Record<string, string> };
+  recovery?: {
+    generation: number; header: FrameHeader; inventory: import('./sessions.js').TreeRecovery['inventory'];
+    vendorConnectionGeneration?: number; vendorSessionId?: string;
+    config?: import('./session.js').HolderConfig; launch?: ClaudeOpeningContext['launch']; environment: Record<string, string>;
+  };
   method: 'open' | 'prepareResume' | 'adoptLive'; open: HarnessOpen; challenge: TreeChallenge; registration: EngineEndpointRegistration;
   config: {
     accountRef: string; accountConfigVersion: string; executable: string; configDir: string; model: string;
@@ -178,7 +182,9 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
         async endInput() { await verified; if (!handedOff) await pipe?.detach(); } };
     },
   };
-  const checkpoint = await CheckpointFile.load(boot.checkpoint, open.tree, boot.boundary?.generation ?? boot.resume?.generation ?? 1, boot.resume?.vendorSessionId);
+  const checkpoint = await CheckpointFile.load(boot.checkpoint, open.tree,
+    boot.recovery?.vendorConnectionGeneration ?? boot.boundary?.generation ?? boot.resume?.generation ?? 1,
+    boot.recovery?.vendorSessionId ?? boot.resume?.vendorSessionId);
   const driverLaunchId = pool?.driverLaunchId ?? randomUUID();
   const installed = installedDriver('claude');
   const hosts = pool ?? new HostedSessions('claude', claudeDriverVersion, driverLaunchId);
@@ -209,7 +215,8 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       const environment = preparedEnvironment ?? await call<Record<string, string>>('credentials');
       if (initial.boundary) preparedEnvironment = environment;
       return {
-        ...boot.config, ...(initial.resume && { resumeSession: true }), cwd: boot.cwd, environment: { ...(process.env.PATH && { PATH: process.env.PATH }), ...environment }, workspaceIdentity: boot.workspaceIdentity,
+        ...boot.config, ...((initial.resume || initial.recovery?.config?.resumeSession) && { resumeSession: true }),
+        cwd: boot.cwd, environment: { ...(process.env.PATH && { PATH: process.env.PATH }), ...environment }, workspaceIdentity: boot.workspaceIdentity,
         tree: open.tree, driverVersion: claudeDriverVersion, grantVersion: boot.open.permit.binding.grantVersion
       };
     },
@@ -313,7 +320,8 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       void endpoint.releaseAtSafePoint().then(async state => {
         released = true;
         await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()));
-        send({ method: 'safePointReleased', id: message.id, result: { generation: state.host!.generation, session: endpoint.address, ...session.recoveryConfiguration() } });
+        send({ method: 'safePointReleased', id: message.id, result: { generation: state.host!.generation, session: endpoint.address,
+          vendorConnectionGeneration: state.vendorConnectionGeneration, vendorSessionId: state.vendorSessionId, ...session.recoveryConfiguration() } });
       }).catch(error => { transferring = false; send({ method: 'safePointReleased', id: message.id, error: String(error) }); });
       return;
     }

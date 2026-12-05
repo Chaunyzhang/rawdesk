@@ -23,7 +23,7 @@ import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { record } from '@rawdesk/owner-inbox/item';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { sameVendorRound } from './ingest.js';
-import { currentProviderSession } from './provider-requests.js';
+import { confirmedProviderHost, observeProviderSession, witnessedProviderSession } from './provider-requests.js';
 import { sessionResources } from './subagent-reports.js';
 import { attemptRef, intentRef, nextMailSelection, occurrenceSelection, put, type MailIntent, type WakeRequest } from './wake.js';
 
@@ -127,10 +127,9 @@ export function recordDriverAccountState(tx: WriteTransaction, link: Authenticat
   const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
   let original = vendorRound(tx, attemptId);
   const hostRef = { domain: 'execution.hostSession', id: attemptId };
-  let originalSession = tx.readRow(hostRef)?.value;
   // Claude emits system/init only once per hot session. Its first event on a later prompt
   // can be quota evidence, before either the input echo or model activity.
-  if (db && !originalSession && intent && attempt && equal(intent.round, report.target.round) &&
+  if (db && !tx.readRow(hostRef) && intent && attempt && equal(intent.round, report.target.round) &&
       equal(intent.tree, tree) && equal(tree, report.session.tree) && equal(attempt.binding.execution, link.peer) &&
       attempt.binding.accountRef === report.account.accountRef && tx.readRow({ domain: 'execution.send', id: attemptId })?.value.identity) {
     const previous = db.prepare(`SELECT v.value_json FROM current_rows h JOIN current_rows v ON v.id=h.id AND v.domain='execution.vendorRound'
@@ -139,12 +138,13 @@ export function recordDriverAccountState(tx: WriteTransaction, link: Authenticat
       .get(tree.launchId, intent.round.sessionId, report.target.vendorSessionId);
     const prior = previous && JSON.parse(String(previous.value_json)) as VendorRoundRef | undefined;
     const old = prior && tx.readRow(attemptRef(prior.round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
-    if (prior && old && equal(prior.round.role, role) && prior.round.occupancyGeneration === intent.round.occupancyGeneration &&
+    const priorHost = prior && tx.readRow({ ...hostRef, id: prior.round.attemptId })?.value;
+    if (prior && old && priorHost && equal(prior.round.role, role) && prior.round.occupancyGeneration === intent.round.occupancyGeneration &&
         prior.vendorConnectionGeneration === report.target.vendorConnectionGeneration && old.binding.accountRef === report.account.accountRef &&
         old.binding.accountConfigVersion === attempt.binding.accountConfigVersion &&
-        equal(tx.readRow({ ...hostRef, id: prior.round.attemptId })?.value, report.session)) {
-      put(tx, hostRef, report.session);
-      originalSession = report.session;
+        equal(priorHost.tree, tree) && priorHost.vendorInstanceId === report.session.vendorInstanceId &&
+        (witnessedProviderSession(tx, prior.round.attemptId, report.session) || confirmedProviderHost(tx, attemptId, report.session))) {
+      observeProviderSession(tx, attemptId, tree, report.session);
       if (!original) {
         original = report.target;
         put(tx, { domain: 'execution.vendorRound', id: attemptId }, original);
@@ -153,7 +153,7 @@ export function recordDriverAccountState(tx: WriteTransaction, link: Authenticat
   }
   if (!attempt || !intent || !original || !sameVendorRound(original, report.target) ||
       !equal(tree, intent.tree) || !equal(intent.tree, report.session.tree) ||
-      !(equal(originalSession, report.session) || equal(currentProviderSession(tx, attemptId), report.session)) ||
+      !witnessedProviderSession(tx, attemptId, report.session) ||
       !equal(attempt.binding.execution, link.peer) || attempt.binding.accountRef !== report.account.accountRef)
     throw new Error('Account report does not match the original round');
   if (report.account.state === 'cooldown' && report.account.retryAtMs !== undefined)
