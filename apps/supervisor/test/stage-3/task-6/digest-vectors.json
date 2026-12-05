@@ -47,5 +47,6 @@
     "a/é工具"
   ],
   "darwinV1": "bd5aba535e93853c7ef5aafbee1c8878a050fdc77225101e9523bde78bba547d",
-  "portableV2": "a7246ad9d99745a0562ddb88dbdda4dcd2d2c84309dc08864337943a19287067"
+  "portableV2": "a7246ad9d99745a0562ddb88dbdda4dcd2d2c84309dc08864337943a19287067",
+  "portableV2WithoutLink": "668e17e0b9834925cd0d30aa354df8a8334439deb49fa318fed5ee62e1e085ed"
 }

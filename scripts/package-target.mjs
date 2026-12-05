@@ -1,8 +1,8 @@
 // Run in RawDeskUpdater's verified checkout. No target executable runs on the Mac.
 import { createHash } from 'node:crypto';
-import { closeSync, copyFileSync, cpSync, chmodSync, createReadStream, lstatSync, mkdirSync, openSync,
+import { closeSync, copyFileSync, chmodSync, createReadStream, lstatSync, mkdirSync, openSync,
   readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { activeProjects, buildTypeScript, root, run } from './build.mjs';
 
@@ -51,24 +51,44 @@ function checkoutFile(path) {
   return file;
 }
 
-// A Windows logon user can unpack ordinary files without symlink privileges.
-// pnpm's hoisted layout keeps dependency lookup valid after materializing workspace links.
-function materializeLinks(directory) {
-  const visited = new Set();
-  function visit(file) {
-    const stat = lstatSync(file);
-    if (stat.isSymbolicLink()) {
-      const target = realpathSync(file);
-      if (!target.startsWith(directory + sep)) throw new Error('External package link: ' + file);
-      visit(target);
-      unlinkSync(file);
-      cpSync(target, file, { recursive: true });
-    } else if (stat.isDirectory() && !visited.has(file)) {
-      visited.add(file);
-      for (const name of readdirSync(file)) visit(join(file, name));
+// The hoisted install links libraries both at the root and under their consumers.
+// Keep app entry paths stable and move each library (including its private npm
+// dependencies) into the one root location used by every Node resolver.
+export function materializeLinks(directory) {
+  const scope = join(directory, 'node_modules/@rawdesk');
+  const workspaces = new Map();
+  for (const link of readdirSync(scope, { withFileTypes: true })) {
+    if (!link.isSymbolicLink()) throw new Error('Expected a workspace link: ' + link.name);
+    const source = realpathSync(join(scope, link.name));
+    const [group] = relative(directory, source).split(sep);
+    if (!['apps', 'packages'].includes(group) || !lstatSync(source).isDirectory()) {
+      throw new Error('Unexpected workspace location: ' + source);
+    }
+    workspaces.set(link.name, source);
+  }
+  // Walk ordinary directories only. Unexpected links are packaging errors.
+  const links = [];
+  function prune(parent) {
+    for (const entry of readdirSync(parent, { withFileTypes: true })) {
+      const path = join(parent, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === '.bin' && basename(parent) === 'node_modules') rmSync(path, { recursive: true });
+        else prune(path);
+      } else if (entry.isSymbolicLink()) {
+        if (basename(parent) !== '@rawdesk' || basename(dirname(parent)) !== 'node_modules' ||
+            realpathSync(path) !== workspaces.get(entry.name)) throw new Error('Unexpected runtime link: ' + path);
+        links.push(path);
+      }
     }
   }
-  visit(directory);
+  prune(directory);
+  for (const link of links) unlinkSync(link);
+  for (const [name, source] of workspaces) {
+    if (relative(directory, source).split(sep)[0] === 'packages') renameSync(source, join(scope, name));
+  }
+  if (readdirSync(directory, { recursive: true, withFileTypes: true }).some(entry => entry.isSymbolicLink())) {
+    throw new Error('Windows runtime still contains a symbolic link');
+  }
 }
 
 async function packageTarget(platform, arch, distribution) {
@@ -79,13 +99,13 @@ async function packageTarget(platform, arch, distribution) {
   const triple = (arch === 'x64' ? 'x86_64' : 'aarch64') +
     (platform === 'win32' ? '-pc-windows-msvc' : '-unknown-linux-gnu');
   buildTypeScript(activeProjects());
-  const { packagedNativePaths } = await import('../apps/supervisor/target/src/runtime/first-install.js');
+  const { packagedNativePaths, loadNativeInstallPort } = await import('../apps/supervisor/target/src/runtime/first-install.js');
   const { launcherPath, serviceTemplatePath } = packagedNativePaths(platform);
   const { platformLayout } = await import('@rawdesk/contracts/base');
   const node = platformLayout(platform).versionFiles.node.replaceAll('\\', '/');
   await stageTargetNode(target, distribution, join(version, node), join(root, 'target'));
   run('cargo', ['build', '--release', '--locked', '--target', triple, '--manifest-path', 'apps/tree-proxy/Cargo.toml']);
-  const { components } = await import('../apps/supervisor/target/src/runtime/native-install.js');
+  const { components } = await loadNativeInstallPort();
   const native = await components(target);
   if (native.target.platform !== platform || native.target.arch !== arch) throw new Error('Native components target mismatch');
   const proxy = 'rawdesk-tree-proxy' + (platform === 'win32' ? '.exe' : '');

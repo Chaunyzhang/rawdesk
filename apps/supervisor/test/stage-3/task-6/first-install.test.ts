@@ -1,7 +1,9 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { chmod, lchmod, lstat, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { expect, it } from 'vitest';
+import { once } from 'node:events';
+import { MessageChannel } from 'node:worker_threads';
+import { chmod, lchmod, lstat, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { expect, it, vi } from 'vitest';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import type { BuildManifest, BuildTarget, FirstInstallInput, NativeInstallPort, Platform, ServiceInstallInput } from '@rawdesk/contracts/update';
 import { artifactDigest } from '../../../src/runtime/artifact-digest.js';
@@ -9,8 +11,14 @@ import { enrollBuildKey, firstInstallerFor } from '../../../src/runtime/first-in
 import { installedBuildVerifier } from '../../../src/runtime/launcher.js';
 import { withRoot } from './fixture.js';
 
+// Exercise Windows cleanup semantics and normalization-sensitive directory listings on APFS.
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, readdir: vi.fn(fs.readdir), rm: vi.fn(fs.rm) };
+});
+
 const vectors: { entries: { path: string; kind: string; mode: number; hex: string }[];
-  executablePaths: string[]; darwinV1: string; portableV2: string } =
+  executablePaths: string[]; darwinV1: string; portableV2: string; portableV2WithoutLink: string } =
   JSON.parse(await readFile(new URL('./digest-vectors.json', import.meta.url), 'utf8'));
 
 it('rejects an unpinned offline Node distribution before packaging its bytes', async () => {
@@ -31,6 +39,7 @@ it('matches the Swift portable and historical Darwin byte streams, including the
       const dest = join(root, path);
       if (kind === 'directory') await mkdir(dest);
       else if (kind === 'link') {
+        if (process.platform === 'win32') continue;
         await symlink(Buffer.from(hex, 'hex'), dest);
         if (process.platform === 'darwin') await lchmod(dest, mode);
         continue;
@@ -38,11 +47,12 @@ it('matches the Swift portable and historical Darwin byte streams, including the
       await chmod(dest, mode);
     }
     await writeFile(join(root, 'build-manifest.json'), 'outside digest');
-    expect(await artifactDigest(root, {})).toBe(vectors.darwinV1);
+    if (process.platform !== 'win32') expect(await artifactDigest(root, {})).toBe(vectors.darwinV1);
+    const portableDigest = process.platform === 'win32' ? vectors.portableV2WithoutLink : vectors.portableV2;
     const format = { artifactDigestFormat: 'portable-v2' as const, executablePaths: vectors.executablePaths };
-    expect(await artifactDigest(root, format)).toBe(vectors.portableV2);
+    expect(await artifactDigest(root, format)).toBe(portableDigest);
     await chmod(join(root, 'a!'), 0o644);
-    expect(await artifactDigest(root, format)).toBe(vectors.portableV2);
+    expect(await artifactDigest(root, format)).toBe(portableDigest);
     const sameName = vectors.executablePaths[0]!.normalize('NFD');
     await expect(artifactDigest(root, { ...format, executablePaths: [...vectors.executablePaths, sameName] })).rejects.toThrow(/Duplicate normalized/);
     await expect(artifactDigest(root, { ...format, executablePaths: ['missing'] })).rejects.toThrow(/absent/);
@@ -131,13 +141,14 @@ async function candidate(root: string, platform: Platform) {
   return { installer: firstInstallerFor(target), input, native, key, otherKey, envelope, events, launcher };
 }
 
-it.each(['darwin', 'win32', 'linux'] as const)('installs a %s build from the anchored key in select/register/start order', async platform => {
+const platforms: Platform[] = process.platform === 'win32' ? ['win32', 'linux'] : ['darwin', 'win32', 'linux'];
+it.each(platforms)('installs a %s build from the anchored key in select/register/start order', async platform => {
   await withRoot(async root => {
     const { installer, input, native, events, launcher } = await candidate(root, platform);
     const { versionDirectory } = await installer.install(input, native);
     expect(events).toEqual(['select', 'register', 'start']);
     expect(dirname(versionDirectory)).toBe(join(input.instanceRoot, 'versions'));
-    expect((await lstat(join(versionDirectory, launcher))).mode & 0o777).toBe(0o555);
+    expect((await lstat(join(versionDirectory, launcher))).mode & 0o777).toBe(process.platform === 'win32' ? 0o444 : 0o555);
     expect((await lstat(input.buildPublicKeyPath)).mode & 0o222).toBe(0);
     const verifyInstalled = installedBuildVerifier(input.instanceRoot, async () => input.signed);
     expect(await verifyInstalled(input.signed.manifest.build)).toEqual(input.signed);
@@ -146,13 +157,52 @@ it.each(['darwin', 'win32', 'linux'] as const)('installs a %s build from the anc
 
 it('resumes registration against the verified version after the service manager declines the first call', async () => {
   await withRoot(async root => {
+    const { installer, input, native, events } = await candidate(root, 'win32');
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      if (basename(String(path)).startsWith('.first-install-')) {
+        for (const entry of await fs.readdir(path, { recursive: true, withFileTypes: true })) {
+          if (entry.isFile() && !((await lstat(join(entry.parentPath, entry.name))).mode & 0o200)) {
+            throw new Error('EPERM removing read-only staged file: ' + entry.name);
+          }
+        }
+      }
+      return fs.rm(path, options);
+    });
+    try {
+      await expect(installer.install(input, { ...native, async registerService() { throw new Error('registration declined'); } }))
+        .rejects.toThrow('registration declined');
+      expect(events).toEqual(['select']);
+      const { versionDirectory } = await installer.install(input, native);
+      expect(await readdir(dirname(versionDirectory))).toHaveLength(1);
+      expect(events).toEqual(['select', 'select', 'register', 'start']);
+    } finally { vi.mocked(rm).mockImplementation(fs.rm); }
+  });
+});
+
+it('rejects NFC and NFD names in the same payload before publishing or calling the service', async () => {
+  await withRoot(async root => {
     const { installer, input, native, events } = await candidate(root, 'linux');
-    await expect(installer.install(input, { ...native, async registerService() { throw new Error('registration declined'); } }))
-      .rejects.toThrow('registration declined');
-    expect(events).toEqual(['select']);
-    const { versionDirectory } = await installer.install(input, native);
-    expect(await readdir(dirname(versionDirectory))).toHaveLength(1);
-    expect(events).toEqual(['select', 'select', 'register', 'start']);
+    const dir = input.payloadDirectory;
+    const nfc = 'é', nfd = nfc.normalize('NFD');
+    await writeFile(join(dir, nfc), 'proof', { flag: 'wx' });
+    let aliased = false;
+    try { await writeFile(join(dir, nfd), 'proof', { flag: 'wx' }); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      aliased = true;
+    }
+    // NTFS and Linux can enumerate both real names. On normalization-insensitive
+    // APFS supply the two raw directory entries. Both spellings open the real file.
+    const names = (await readdir(dir, { encoding: 'buffer' })).filter(name => name.toString().normalize('NFC') !== nfc);
+    const contents = [...names, Buffer.from(nfc), Buffer.from(nfd)];
+    const list: (path: string, options: { encoding: 'buffer' }) => Promise<Buffer[]> = readdir;
+    if (aliased) vi.mocked(list).mockResolvedValueOnce(contents);
+    await expect(artifactDigest(dir, input.signed.manifest)).rejects.toThrow(/Duplicate normalized payload path/);
+    if (aliased) vi.mocked(list).mockResolvedValueOnce(contents);
+    await expect(installer.install(input, native)).rejects.toThrow(/Duplicate normalized payload path/);
+    expect(await readdir(join(input.instanceRoot, 'versions'))).toEqual([]);
+    expect(events).toEqual([]);
   });
 });
 
@@ -180,5 +230,48 @@ it('rejects a different target, signer, disk envelope or payload before publishi
     expect(await readdir(join(input.instanceRoot, 'versions'))).toEqual([]);
     expect(await readFile(input.buildPublicKeyPath)).toEqual(key.point);
     expect(events).toEqual([]);
+    await writeFile(join(input.payloadDirectory, launcher), 'test launcher');
+    await installer.install(input, native);
+    expect(events).toEqual(['select', 'register', 'start']);
+    expect(await readdir(join(input.instanceRoot, 'versions'))).toHaveLength(1);
+  });
+});
+
+it('reads signed installed manifests only for the control worker host platform and architecture', async () => {
+  const { serveRuntimeControl } = await import(new URL('../../../../engine/target/src/runtime/control-worker.js', import.meta.url).href);
+  await withRoot(async root => {
+    const { input, key, otherKey } = await candidate(root, 'win32');
+    const { instanceRoot } = input;
+    await writeFile(join(instanceRoot, 'local-identity.json'), JSON.stringify({
+      instance: input.instance.address, key: '31'.repeat(32),
+    }));
+    const { port1, port2 } = new MessageChannel();
+    const actual = process;
+    try {
+      serveRuntimeControl(port1, { instanceRoot, instanceId: input.instance.address.instanceId }, 'proof', actual.env.PATH);
+      for (const platform of ['darwin', 'win32', 'linux'] as const) {
+        const { executablePaths, artifactDigestFormat, ...base } = input.signed.manifest;
+        const manifest: BuildManifest = { ...base, platform, arch: 'x64',
+          ...(platform !== 'darwin' && { executablePaths: executablePaths!, artifactDigestFormat: artifactDigestFormat! }) };
+        const signed = key.sign(manifest);
+        const directory = join(instanceRoot, 'versions', base.build.buildId + '-' + base.build.artifactDigest);
+        await mkdir(directory, { recursive: true });
+        const file = join(directory, 'build-manifest.json');
+        await writeFile(file, JSON.stringify(signed));
+        async function read(host: Platform, arch: BuildTarget['arch']) {
+          vi.stubGlobal('process', Object.create(actual, { platform: { value: host }, arch: { value: arch } }));
+          try {
+            const reply = once(port2, 'message');
+            port2.postMessage({ id: 1, action: 'manifest', value: { directory } });
+            return (await reply)[0];
+          } finally { vi.unstubAllGlobals(); }
+        }
+        expect((await read(platform, 'x64')).result).toEqual(signed);
+        expect((await read(platform, 'arm64')).error.message).toMatch(/target differs/);
+        expect((await read(platform === 'linux' ? 'win32' : 'linux', 'x64')).error.message).toMatch(/target differs/);
+        await writeFile(file, JSON.stringify({ ...signed, proof: { ...signed.proof, signature: otherKey.sign(manifest).proof.signature } }));
+        expect((await read(platform, 'x64')).error.message).toMatch(/Invalid build signature/);
+      }
+    } finally { port1.close(); port2.close(); }
   });
 });

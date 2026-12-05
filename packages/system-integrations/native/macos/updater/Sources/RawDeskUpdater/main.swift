@@ -302,15 +302,23 @@ func runtimeBuildId(_ ref: Object) throws -> String {
     try string(ref, "buildId") + "-" + string(ref, "artifactDigest")
 }
 
+func publishedEnvelope(_ directory: URL) throws -> Object {
+    let file = directory.appendingPathComponent(manifestFile)
+    try require(try kind(directory) == .typeDirectory && resolvedPath(directory) == directory.path &&
+                kind(file) == .typeRegular, "Invalid published build directory or manifest")
+    return try parse(Data(contentsOf: file))
+}
+
 func publish(_ version: URL, in versions: URL, envelope: Object, installation: Installation, fingerprint: String,
              target: PackageTarget? = nil) throws {
     let verified = try verifyArtifact(version, envelope, installation: installation, fingerprint: fingerprint, target: target)
     let ref = try object(verified["build"])
     let destination = versions.appendingPathComponent(try runtimeBuildId(ref))
     if let target, fm.fileExists(atPath: destination.path) {
-        let stored = try parse(Data(contentsOf: destination.appendingPathComponent(manifestFile)))
+        let stored = try publishedEnvelope(destination)
         let prior = try verifyArtifact(destination, stored, installation: installation, fingerprint: fingerprint, target: target)
         try require(try same(verified, prior), "Conflicting published target package")
+        try seal(destination)
         return
     }
     try canonical(envelope).write(to: version.appendingPathComponent(manifestFile), options: .withoutOverwriting)
@@ -350,16 +358,49 @@ func discardBuildDirectory(_ directory: URL) throws {
 // offline input checked against the digest pinned in that same checkout.
 struct PackageTarget {
     let platform, arch, nodeDistribution: String
+    let company: String?
 
     init(_ args: ArraySlice<String>) throws {
-        let values = Array(args)
-        try require(values.count == 3, "Expected PLATFORM ARCH NODE_DISTRIBUTION")
+        try require(args.count == 3 || args.count == 4, "Expected [COMPANY] PLATFORM ARCH NODE_DISTRIBUTION")
+        company = args.count == 4 ? args.first : nil
+        let values = Array(args.suffix(3))
         platform = values[0]
         arch = values[1]
         nodeDistribution = values[2]
         try require(["win32", "linux"].contains(platform) && ["x64", "arm64"].contains(arch) &&
                     nodeDistribution.hasPrefix("/"), "Invalid target build inputs")
     }
+}
+
+func firstInstallCompatibility(target: PackageTarget?, instanceRoot: URL, hasVersions: Bool) throws -> [String] {
+    if let target {
+        try require(target.company == nil, "Company build requires its update ticket")
+        return ["test:compat", "--fixtures"]
+    }
+    try require(!hasVersions, "First install already has a version")
+    return ["test:compat", "--instance-root", instanceRoot.path, "--first-install"]
+}
+
+func checkFirstSource(_ manifest: Object, repository: String, commit: String, tree: String, directory: URL) throws {
+    let ref = try object(manifest["build"])
+    try require(try manifest["update"] == nil && string(manifest, "sourceRepository") == repository &&
+                string(manifest, "sourceCommit") == commit && string(manifest, "sourceTree") == tree &&
+                string(ref, "buildId") == commit && runtimeBuildId(ref) == directory.lastPathComponent,
+                "Conflicting first version")
+}
+
+func firstTargetPackage(in candidates: [URL], target: PackageTarget, installation: Installation, fingerprint: String) throws -> Object? {
+    for directory in candidates {
+        let stored = try publishedEnvelope(directory)
+        guard let manifest = stored["manifest"] as? Object, manifest["update"] == nil,
+              manifest["sourceCommit"] as? String == installation.commit else { continue }
+        let verified = try verifyArtifact(directory, stored, installation: installation, fingerprint: fingerprint, target: target)
+        try checkFirstSource(verified, repository: installation.repository, commit: installation.commit,
+                             tree: installation.tree, directory: directory)
+        try seal(directory)
+        return ["directory": directory.path, "signed": stored]
+    }
+    return nil
 }
 
 func build(instance: Instance, program: ProgramIdentity, installation: Installation, ticket: Object?, baseline: Object?,
@@ -390,7 +431,7 @@ func build(instance: Instance, program: ProgramIdentity, installation: Installat
         audit["ticket"] = ticket
         let candidates = target == nil ? history : try instance.builds(in: versions)
         for old in candidates {
-            guard let stored = try? parse(Data(contentsOf: old.appendingPathComponent(manifestFile))),
+            guard let stored = try? publishedEnvelope(old),
                   let manifest = stored["manifest"] as? Object, let prior = manifest["update"] as? Object,
                   prior["updateId"] as? String == updateID else { continue }
             _ = try verifyArtifact(old, stored, installation: installation, fingerprint: program.fingerprint, target: target)
@@ -398,6 +439,7 @@ func build(instance: Instance, program: ProgramIdentity, installation: Installat
                         string(manifest, "sourceRepository") == repository && string(manifest, "sourceCommit") == confirmed &&
                         string(object(manifest["build"]), "buildId") == confirmed,
                         "Conflicting candidate for update")
+            if target != nil { try seal(old) }
             return target == nil ? stored : ["directory": old.path, "signed": stored]
         }
         let number = try integer(pr, "number", minimum: 1)
@@ -406,9 +448,12 @@ func build(instance: Instance, program: ProgramIdentity, installation: Installat
         _ = try checkedDatabaseDigest(snapshot, manifest: confirmedBaseline)
         compat += ["--database-copy", snapshot.appendingPathComponent("company.sqlite").path]
     } else {
-        guard history.isEmpty else { throw Failure("First install already has a version") }
         commit = installation.commit
-        compat.append("--first-install")
+        compat = try firstInstallCompatibility(target: target, instanceRoot: instance.root, hasVersions: !history.isEmpty)
+        if let target, let package = try firstTargetPackage(in: instance.builds(in: versions), target: target,
+                                                            installation: installation, fingerprint: program.fingerprint) {
+            return package
+        }
     }
     try require(try tools.run("node", ["-p", "process.versions.node.split('.')[0]"], at: checkout, capture: true) == "24",
                 "Node 24 is required")
@@ -501,10 +546,8 @@ func firstInstall(instance: Instance, program: ProgramIdentity, installation: In
         envelope = try parse(Data(contentsOf: builds[0].appendingPathComponent(manifestFile)))
         try seal(builds[0]) // An interrupted publish may have renamed but not yet sealed it.
         let first = try verifyArtifact(builds[0], envelope, installation: installation, fingerprint: program.fingerprint)
-        try require(try first["update"] == nil && string(first, "sourceRepository") == installation.repository &&
-                    string(first, "sourceCommit") == installation.commit && string(first, "sourceTree") == installation.tree &&
-                    string(object(first["build"]), "buildId") == installation.commit &&
-                    runtimeBuildId(object(first["build"])) == builds[0].lastPathComponent, "Conflicting first version")
+        try checkFirstSource(first, repository: installation.repository, commit: installation.commit,
+                             tree: installation.tree, directory: builds[0])
         try discardBuildDirectory(instance.staged)
     }
     let selected = try "versions/" + runtimeBuildId(object(object(envelope["manifest"])["build"]))
@@ -523,12 +566,12 @@ func firstInstall(instance: Instance, program: ProgramIdentity, installation: In
 
 func execute(_ args: [String]) throws -> Object {
     guard args.count >= 2 else {
-        throw Failure("RawDeskUpdater first-install INSTANCE owner/repo SHA | sign-baseline/build-candidate INSTANCE COMPANY | package-target INSTANCE COMPANY PLATFORM ARCH NODE_DISTRIBUTION | build-key-fingerprint INSTANCE")
+        throw Failure("RawDeskUpdater first-install INSTANCE owner/repo SHA | sign-baseline/build-candidate INSTANCE COMPANY | package-target INSTANCE [COMPANY] PLATFORM ARCH NODE_DISTRIBUTION | build-key-fingerprint INSTANCE")
     }
     let command = args[0], instance = try Instance(args[1])
     let first = command == "first-install" && args.count == 4
     let fingerprint = command == "build-key-fingerprint" && args.count == 2
-    let target = command == "package-target" ? try PackageTarget(args.dropFirst(3)) : nil
+    let target = command == "package-target" ? try PackageTarget(args.dropFirst(2)) : nil
     try require(first || fingerprint || target != nil || (["sign-baseline", "build-candidate"].contains(command) && args.count == 3), "Invalid updater invocation")
     let program = try ProgramIdentity()
     let installation = try program.registration(in: instance)
@@ -546,6 +589,10 @@ func execute(_ args: [String]) throws -> Object {
     defer { close(lock) }
     try require(flock(lock, LOCK_EX) == 0, "Acquire instance update lock")
     if first { return try firstInstall(instance: instance, program: program, installation: installation) }
+    if let target, target.company == nil {
+        return try build(instance: instance, program: program, installation: installation, ticket: nil,
+                         baseline: nil, snapshot: nil, target: target)
+    }
     let input = try parse(FileHandle.standardInput.readDataToEndOfFile())
     let company = args[2]
     let request = command == "sign-baseline" ? input : try object(input["ticket"])

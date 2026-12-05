@@ -130,6 +130,7 @@ async function discardStaging(directory: string) {
     await chmod(path, 0o700);
     for (const child of await readdir(path, { withFileTypes: true })) {
       if (child.isDirectory()) await unseal(join(path, child.name));
+      else if (child.isFile()) await chmod(join(path, child.name), 0o600);
     }
   }
   await unseal(directory);
@@ -190,6 +191,12 @@ export function firstInstallerFor(host: { platform: string; arch: string }): Fir
 
 export const firstInstall = firstInstallerFor(process);
 
+// Task-4 exports the four NativeInstallPort operations from the supervisor adapter.
+// Both entry points bind that same adapter from their trusted build.
+export async function loadNativeInstallPort(): Promise<NativeInstallPort> {
+  return import(new URL('./native-install.js', import.meta.url).href);
+}
+
 // Run from the trusted bootstrap, with its native adapter. Package code is never
 // loaded to verify itself. stdin for install carries the instance and systemUserId.
 if (import.meta.main) {
@@ -199,7 +206,7 @@ if (import.meta.main) {
     console.log(await enrollBuildKey(instanceRoot, await readFile(source), fingerprint));
   } else if (command === 'install') {
     const payload = await realpath(source);
-    const native: NativeInstallPort = await import(new URL('./native-install.js', import.meta.url).href);
+    const native = await loadNativeInstallPort();
     const { instance, systemUserId } = await json(process.stdin) as Pick<FirstInstallInput, 'instance' | 'systemUserId'>;
     const signed = await readEnvelope(payload);
     const { platform, arch } = signed.manifest;

@@ -16,7 +16,7 @@ import {
 } from '@rawdesk/command-runtime/update-ports';
 import type { CommandError, CompanyAddress } from '@rawdesk/contracts/base';
 import type {
-  BuildRef, ProxyWatermark, SignedBuild, UpdateStatus, UpdateTicket, WriterIdentity,
+  BuildRef, ProxyWatermark, SignedPlatformBuild, UpdateStatus, UpdateTicket, WriterIdentity,
 } from '@rawdesk/contracts/update';
 import { getValidator as updateValidator } from '@rawdesk/contracts/update/validate';
 import { engineAt, localFailure, readLocalIdentity, type LocalEndpoint } from '@rawdesk/device-transport/local';
@@ -71,10 +71,12 @@ export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, 
     if ('error' in reply) throw { error: reply.error };
     return reply.result;
   }
-  function manifestAt(directory: string): SignedBuild {
-    const signed: SignedBuild = JSON.parse(readFileSync(join(directory, buildManifestFile), 'utf8'));
-    if (!validSignedBuild(signed) || basename(directory) !== runtimeBuildId(signed.manifest.build))
+  function manifestAt(directory: string): SignedPlatformBuild {
+    const signed: SignedPlatformBuild = JSON.parse(readFileSync(join(directory, buildManifestFile), 'utf8'));
+    if (!validSignedPlatformBuild(signed) || basename(directory) !== runtimeBuildId(signed.manifest.build))
       throw new Error('Installed manifest differs from its version directory');
+    if (signed.manifest.platform !== process.platform || signed.manifest.arch !== process.arch)
+      throw new Error('Installed manifest target differs from this host');
     const point = readFileSync(join(endpoint.instanceRoot, buildPublicKeyFile));
     const bytes = Buffer.from(canonicalOwnerJSON(signed.manifest));
     const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex');
@@ -254,4 +256,5 @@ export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, 
     void handle(message).then(result => port.postMessage({ id, result }), error => port.postMessage({ id, error }));
   });
 }
+const validSignedPlatformBuild = updateValidator('#/definitions/SignedPlatformBuild');
 const validSignedBuild = updateValidator('#/definitions/SignedBuild');

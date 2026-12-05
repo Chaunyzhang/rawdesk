@@ -8,6 +8,7 @@ export async function withRoot(run: (root: string) => Promise<void>) {
     await chmod(path, 0o700);
     for (const item of await readdir(path, { withFileTypes: true })) {
       if (item.isDirectory()) await writable(join(path, item.name));
+      else if (item.isFile()) await chmod(join(path, item.name), 0o600);
     }
   }
   try { await run(root); } finally {
