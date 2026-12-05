@@ -62,10 +62,11 @@ export interface CodexHost {
   // Publish evidence at session scope when the vendor supplied no bound round.
   sessionEvent(frame: Fields, evidence: Evidence): void;
   report(observation: SessionObservation): void;
-  credential(ref: string): string;
+  credential(ref: string, frame?: ExecutionFrame): string | undefined | Promise<string | undefined>;
 }
 
-type Pending = { id: RpcId; method: string; params: Fields; report: ApprovalPending | FormPending; otherQuestions: Map<string, string>; sent?: boolean };
+type Pending = { id: RpcId; method: string; params: Fields; report: ApprovalPending | FormPending;
+  otherQuestions: Map<string, string>; sent?: boolean; closed?: boolean };
 const permissionMethods = new Set(['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval']);
 
 function requestedFields(p: Fields, otherQuestions: Map<string, string>): RequestedField[] {
@@ -119,13 +120,16 @@ export class CodexAppServer implements TrustedExecutionPort {
   private readonly awaitingBinding: { frame: Fields; evidence: Evidence }[] = [];
   account?: AccountSnapshot;
   constructor(private readonly io: CodexStdio, private readonly host: CodexHost,
-    readonly threadId: string, origin: 'start' | 'resume', checkpoint?: MeterCheckpoint) {
+    readonly threadId: string, origin: 'start' | 'resume', checkpoint?: MeterCheckpoint, private threadModel?: string) {
     if (checkpoint && checkpoint.threadId !== threadId) throw Error('Codex checkpoint thread mismatch');
     this.meter = new CodexMeter(checkpoint ?? { threadId }, origin === 'start');
   }
 
   async setModel(model: string) {
-    return this.io.request('thread/settings/update', { threadId: this.threadId, model });
+    const reply = await this.io.request('thread/settings/update', { threadId: this.threadId, model });
+    const observed = reply.result.model;
+    this.threadModel = typeof observed === 'string' && observed ? observed : undefined;
+    return reply;
   }
   async reloadMcp() { return this.io.request('config/mcpServer/reload', {}); }
 
@@ -146,7 +150,12 @@ export class CodexAppServer implements TrustedExecutionPort {
         sourceRef: snapshot.sourceRef, windows: windowReadings(snapshot) } };
   }
 
-  private unsupported(frame: Fields, evidence: Evidence, binding?: TurnBinding): SessionObservation[] {
+  // The dedicated host connection has no separate controller for child threads.
+  rejectForeignRequest(frame: Fields, evidence: Evidence, parent?: VendorRoundRef): SessionObservation[] {
+    return this.unsupported(frame, evidence, parent, true);
+  }
+
+  private unsupported(frame: Fields, evidence: Evidence, target?: VendorRoundRef, foreignThread = false): SessionObservation[] {
     // Secret questions expose only their IDs, including when no round can own them.
     if (frame.method === 'item/tool/requestUserInput' && frame.params && typeof frame.params === 'object' && !Array.isArray(frame.params)) {
       const p = fields(frame.params);
@@ -154,10 +163,12 @@ export class CodexAppServer implements TrustedExecutionPort {
         frame = { ...frame, params: { ...p, questions: p.questions.map(q => q?.isSecret ? { id: q.id, isSecret: true } : q) } };
       }
     }
-    const observations = binding ? [vendorEvent(frame, binding.target, evidence)] : [];
-    if (!binding) this.host.sessionEvent(frame, evidence);
+    const observations = target ? [vendorEvent(frame, target, evidence)] : [];
+    if (!target) this.host.sessionEvent(frame, evidence);
     if (typeof frame.id === 'number' || typeof frame.id === 'string') {
-      if (frame.method === 'mcpServer/elicitation/request') {
+      if (foreignThread) {
+        this.io.finishRequest(frame.id, { error: { code: -32601, message: 'Codex request is unsupported on this child thread: ' + frame.method } });
+      } else if (frame.method === 'mcpServer/elicitation/request') {
         this.io.finishRequest(frame.id, { result: { action: 'cancel', content: null, _meta: null } });
       } else if (frame.method === 'item/tool/call') {
         this.io.finishRequest(frame.id, { result: { success: false, contentItems: [{ type: 'inputText', text: 'Unsupported Codex tool call' }] } });
@@ -216,13 +227,13 @@ export class CodexAppServer implements TrustedExecutionPort {
         try {
           questions = method === 'item/tool/requestUserInput' ? requestedFields(p, otherQuestions) : elicitedFields(p);
         } catch {
-          return this.unsupported(frame, evidence, binding);
+          return this.unsupported(frame, evidence, binding.target);
         }
-        if (!questions) return this.unsupported(frame, evidence, binding);
+        if (!questions) return this.unsupported(frame, evidence, binding.target);
         report = { kind: 'driver.formPending', ...base, session: this.host.session, fields: questions };
       } else if (permissionMethods.has(method)) {
         report = { kind: 'driver.approvalPending', ...base, toolCallId: string(p.itemId), toolName: method, input: p };
-      } else return this.unsupported(frame, evidence, binding);
+      } else return this.unsupported(frame, evidence, binding.target);
       const prior = this.pending.get(vendorRequestId);
       if (prior) {
         if (prior.report.parameterDigest !== parameterDigest) throw Error('Codex reused a live request id');
@@ -237,7 +248,13 @@ export class CodexAppServer implements TrustedExecutionPort {
     if (typeof turnId !== 'string' || p.threadId !== this.threadId) return [vendorEvent(frame, binding.target, evidence)];
     if (method === 'model/rerouted' && typeof p.toModel === 'string') this.host.bindTurn({ ...binding, model: p.toModel });
     const reports = turnObservations(method, p, binding, this.meter, this.host.session, evidence, frame);
-    if (method === 'turn/completed') this.interrupts.delete(turnId);
+    if (reports.some(report => report.kind === 'driver.terminal')) {
+      this.interrupts.delete(turnId);
+      // Retain the original binding for a later serverRequest/resolved notification.
+      for (const request of this.pending.values()) {
+        if (request.report.kind === 'driver.formPending' && request.report.target.vendorRoundId === turnId) request.closed = true;
+      }
+    }
     return reports;
   }
 
@@ -281,7 +298,8 @@ export class CodexAppServer implements TrustedExecutionPort {
       try {
         const { result, evidence } = await this.io.request('turn/start', { threadId, input }, requestId);
         const opened = { ...target, vendorRoundId: string(fields(result.turn).id) };
-        this.host.bindTurn({ target: opened, consumptionId: frame.permit.consumptionId });
+        this.host.bindTurn({ target: opened, consumptionId: frame.permit.consumptionId,
+          ...(this.threadModel && { model: this.threadModel }) });
         this.host.report({ kind: 'driver.cancelReady', target: opened, evidenceRef: evidence.sourceRef, header: evidence.header });
         return { state: 'vendorAccepted', sourceRef: evidence.sourceRef };
       } finally {
@@ -299,10 +317,14 @@ export class CodexAppServer implements TrustedExecutionPort {
     return { state: 'vendorAccepted', sourceRef: evidence.sourceRef };
   }
 
-  private async reply(frame: ExecutionFrame, intent: Extract<ExecutionFrame['intent'], { kind: 'permissionReply' | 'formReply' }>) {
-    const pending = this.pending.get(frame.originalRequestId);
+  private async reply(frame: ExecutionFrame, intent: Extract<ExecutionFrame['intent'], { kind: 'permissionReply' | 'formReply' }>): Promise<SendEvidence> {
+    const { originalRequestId } = frame;
+    const pending = this.pending.get(originalRequestId);
+    const notSent: SendEvidence = { state: 'notSent', sourceRef: frame.header.requestId };
+    if (intent.kind === 'formReply' && (!pending || pending.closed)) return notSent;
     if (!pending || pending.sent || !equal(pending.report.target, frame.target) ||
         pending.report.parameterDigest !== frame.parameterDigest) throw Error('Codex request no longer matches');
+    const stillPending = () => this.pending.get(originalRequestId) === pending && !pending.closed && !pending.sent;
     let result: Fields;
     if (intent.kind === 'permissionReply') {
       if (pending.report.kind !== 'driver.approvalPending' || pending.report.toolCallId !== intent.toolCallId) throw Error('Codex approval mismatch');
@@ -319,9 +341,13 @@ export class CodexAppServer implements TrustedExecutionPort {
       for (const a of intent.answers) {
         const field = form.fields.find(f => f.fieldId === a.fieldId);
         if (!field) throw Error('Unknown Codex field');
-        const value = field.kind === 'secret' && a.credentialRef ? this.host.credential(a.credentialRef)
-          : field.kind === 'choice' && field.options?.some(o => o.optionId === a.optionId) ? a.optionId
-          : field.kind === 'text' ? a.text : undefined;
+        let value: string | undefined;
+        if (field.kind === 'secret' && a.credentialRef) {
+          try { value = await this.host.credential(a.credentialRef, frame); }
+          catch { return notSent; }
+          if (value === undefined || !stillPending()) return notSent;
+        } else if (field.kind === 'choice' && field.options?.some(o => o.optionId === a.optionId)) value = a.optionId;
+        else if (field.kind === 'text') value = a.text;
         if (value === undefined) throw Error('Invalid Codex answer');
         if (pending.method === 'item/tool/requestUserInput') {
           const questionId = pending.otherQuestions.get(a.fieldId) ?? a.fieldId;
@@ -330,6 +356,7 @@ export class CodexAppServer implements TrustedExecutionPort {
       }
       result = pending.method === 'item/tool/requestUserInput' ? { answers } : { action: 'accept', content, _meta: null };
     }
+    if (!stillPending()) return notSent;
     const previous = this.host.claim(frame);
     if (previous) return previous;
     pending.sent = true;

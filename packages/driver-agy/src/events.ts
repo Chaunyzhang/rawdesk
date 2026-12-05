@@ -139,7 +139,7 @@ export type Observation =
   | { kind: 'missingTerminal'; target: VendorRoundRef; requestId: RpcId; reason: string }
   | { kind: 'driver.cancelReady'; target: VendorRoundRef; evidenceRef: string }
   | { kind: 'permission'; request: PendingApproval }
-  | { kind: 'update'; sessionId: string; target?: VendorRoundRef; update: Fields; sourceRef: string }
+  | { kind: 'update'; sessionId: string; target?: VendorRoundRef; update: Fields; sourceRef: string; subagentTool?: true }
   | { kind: 'contextUsage'; sessionId: string; update: Fields; sourceRef: string }
   | { kind: 'history'; sessionId: string; sourceRef: string }
   | { kind: 'control'; method: string; frame: Fields; sourceRef: string }

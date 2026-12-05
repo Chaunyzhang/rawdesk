@@ -23,8 +23,9 @@ export const claudePreToolCoverage: CoverageObservation[] = [
   { ...observation, outcome: 'passedThrough', scope: '直连实验宿主的裸回调抛错和非法答复均产生标记。' },
   { ...slice5Observation, outcome: 'passedThrough', scope: '清单外的 Bash touch 在原岗执行并写出标记。' },
   { ...slice5Observation, outcome: 'intercepted', scope: '三次受管 gh 合并均在原 Bash 执行前开卡。驳回原因逐字返回，待批时 head 改变使原卡失效，批准的原调用进入包装程序。' },
-  { ...observation, hostVersion: 'RawDesk driver-host / Rust tree-proxy', outcome: 'unconfirmed',
-    scope: '经树代理的故障标记待验。强杀后换宿主接回待答 PreToolUse 未实测。SDK 找不到 callback_id 时可能放行，来自源码推断。' },
+  { ...observation, hostVersion: 'RawDesk Task-25 driver-host / Rust tree-proxy', outcome: 'intercepted',
+    testedAtMs: Date.parse('2026-12-03'),
+    scope: '强杀旧宿主后，新宿主经树代理重新 initialize，CLI 发出 control_cancel_request，以 is_error 收束，工具不执行。原请求按原号记为未确认，重调需要重新审批。计划回收时旧宿主保留待答回调，原请求按原号续答。' },
 ];
 
 export interface ClaudeToolAction {
