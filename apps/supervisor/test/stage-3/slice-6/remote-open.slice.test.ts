@@ -4,11 +4,11 @@ import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
+import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { duplexPair } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isDeepStrictEqual as equal } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import { type PeerIdentity } from '@rawdesk/contracts/devices';
 import { createLanNode } from '@rawdesk/device-transport/lan';
@@ -18,6 +18,9 @@ import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import type { RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import { readInventory } from '../../../src/inventory.js';
 import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
+import * as peerHost from '../../../src/peer-host.js';
+import { SharedTreePeer } from '../../../src/shared-tree-peer.js';
+import { HostPool } from '../../../src/host-pool.js';
 import { peerRoundRoute } from '../../../src/peer-round-route.js';
 import type { PeerLaunch, PeerOpenContext } from '../../../src/peer-executor.js';
 
@@ -46,11 +49,15 @@ vi.mock('node:child_process', async original => {
   } };
 });
 
+const memory = vi.hoisted(() => ({ available: 1024 ** 3 }));
+vi.mock('node:os', async original => ({ ...await original<typeof import('node:os')>(), freemem: () => memory.available }));
 type Node = ReturnType<typeof createLanNode>;
 function route(node: Node): ReturnType<Parameters<typeof peerRoundRoute>[2]> {
   return { live: node.live, request: (peer, gen, kind, wire, signal) => node.request(peer, kind, wire, undefined, signal, gen) };
 }
-it.runIf(process.platform === 'darwin')('opens an official driver on the executor, confirms the original process and delivers only that session’s grants', async () => {
+it.runIf(process.platform === 'darwin').each(['codex', 'claude-js', 'claude-native'])('opens %s on its original executor tree', async scenario => {
+  const claude = scenario.startsWith('claude');
+  const driverId = claude ? 'claude' : 'codex';
   const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
   const { companyForPeer } = await import(pathToFileURL(join(checkout, 'apps/engine/test/stage-3/task-17/company.ts')).href);
   const root = mkdtempSync(join(tmpdir(), 'rd-p-')), hostRoot = join(root, 'company-device','instances','instance'), execRoot = join(root, 'executor-device','instances','blue');
@@ -69,14 +76,43 @@ it.runIf(process.platform === 'darwin')('opens an official driver on the executo
   const launches: PeerLaunch[] = [];
   let left!: Node, right!: Node, fixture: ReturnType<typeof companyForPeer>;
   const hostRoute = peerRoundRoute(hostEndpoint, hostRoot, () => route(left)), execRoute = peerRoundRoute(endpoint, execRoot, () => route(right));
+  const recoveryProbes: string[] = [];
   const server = createServer(socket => {
     const line = createInterface({ input: socket });
-    line.once('line', value => { line.close(); void dispatch(JSON.parse(value), socket, 'host-process'); });
+    line.once('line', value => { line.close();
+      const envelope = JSON.parse(value);
+      const request = envelope.peerExecution ?? envelope;
+      if (request.probe?.recovery) recoveryProbes.push(request.probe.session.round.attemptId);
+      void dispatch(request, socket, 'host-process'); });
   });
   const pending: { link: { connectionGeneration: number }; frame: RemoteOpenRound; context: PeerOpenContext }[] = [];
-  const holder = execRoute.options({ address: execution, mode: 'executor', kind: 'test' });
   let completed = Promise.withResolvers<void>();
-  let revokeBeforeInput = false;
+  let revokeBeforeInput = false, cancellingQueue = false, controlAcks = 0;
+  const queued = Promise.withResolvers<string>();
+  const reserve = HostPool.prototype.reserve;
+  const pool = vi.spyOn(HostPool.prototype, 'reserve').mockImplementation(async function (this: HostPool, ...args) {
+    const allocation = await reserve.apply(this, args);
+    if (allocation.state === 'queued') queued.resolve(allocation.tree.launchId);
+    return allocation;
+  });
+  const closing = new Set<SharedTreePeer>();
+  const kill = SharedTreePeer.prototype.kill;
+  const retire = vi.spyOn(SharedTreePeer.prototype, 'kill').mockImplementation(function (this: SharedTreePeer) {
+    if (this.connected) {
+      closing.add(this);
+      this.once('exit', () => closing.delete(this));
+    }
+    return kill.call(this);
+  });
+  const actualHost = peerHost.officialPeerHost;
+  const watchHost = vi.spyOn(peerHost, 'officialPeerHost').mockImplementation((...args) => {
+    const host = actualHost(...args);
+    return { ...host, async retire(launch) {
+      await host.retire(launch);
+      expect.soft(closing.size).toBe(0);
+    } };
+  });
+  const holder = execRoute.options({ address: execution, mode: 'executor', kind: 'test' });
   const refused = Promise.withResolvers<void>();
   void refused.promise.catch(() => {});
   let callbackError: unknown;
@@ -89,6 +125,15 @@ it.runIf(process.platform === 'darwin')('opens an official driver on the executo
         if (revokeBeforeInput) fixture.grant(false);
       }
       const result = await fixture.callback(value.peer, value.launch, value.method, value.params);
+      if ((value.method === 'consume' && result === 'consumed') || (value.method === 'failed' && !value.params.uncertain)) {
+        expect.soft(fixture.row('owner-inbox.item', fixture.invalidReportItemId(round.attemptId))?.status).toBe('resolved');
+      }
+      if (value.params?.kind === 'driver.roundOpenedV2' || value.params?.kind === 'driver.roundOpened')
+        expect.soft(fixture.liveControls.has(round.role.roleId)).toBe(false);
+      if (value.params?.kind === 'driver.controlResponse') {
+        expect(result.kind).toBe('driver.reportAck');
+        controlAcks++;
+      }
       if (value.method === 'report' && value.params.kind === 'driver.consumed') completed.resolve();
       if (value.method === 'credentials' && result.environment.SOURCE_ALLOWED) {
         expect(fixture.audits(round.attemptId)).toContain('effectUnknown');
@@ -99,6 +144,7 @@ it.runIf(process.platform === 'darwin')('opens an official driver on the executo
         expect(fixture.audits(round.attemptId)).not.toContain('effectUnknown');
       }
       if (value.method === 'failed') {
+        if (cancellingQueue && !value.params.uncertain) return result;
         if (revokeBeforeInput && value.params.uncertain === false) refused.resolve();
         else completed.reject(Error('Driver reported failed admission'));
       }
@@ -106,7 +152,7 @@ it.runIf(process.platform === 'darwin')('opens an official driver on the executo
     } catch (error) { callbackError = error; completed.reject(error); refused.reject(error); throw error; }
   }, local, () => ({ engineLaunchId: 'host-process' }));
   async function call(method: string, params: object) {
-    const socket = createConnection(localIpcPath(hostSockets, 'test-dispatch.sock'));
+    const socket = createConnection(localIpcPath(hostSockets, 'dispatch-host-process.sock'));
     try {
       await once(socket, 'connect');
       const lines = createInterface({ input: socket });
@@ -117,19 +163,30 @@ it.runIf(process.platform === 'darwin')('opens an official driver on the executo
       return result.value;
     } finally { socket.destroy(); }
   }
+  async function expectExited(inventory: Awaited<ReturnType<typeof readInventory>>) {
+    const remaining = await readProcessSnapshot(execRoot);
+    for (const entry of inventory) {
+      for (const original of [entry.proxy, entry.agent]) {
+        const current = original && remaining.get(original.pid);
+        expect(current && sameProcess(current, original!)).toBeFalsy();
+      }
+    }
+  }
   try {
     const source = join(checkout, 'apps/supervisor/test/stage-2/task-wire');
     symlinkSync(join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy'), join(bin,'rawdesk-tree-proxy'));
     execFileSync('xcrun', ['clang','-std=c17',join(checkout,'packages/process-platform/native/macos/process-identity.c'),'-lproc','-o',join(bin,'process-identity')]);
     execFileSync('xcrun', ['clang','-dynamiclib',join(source,'boot-probe.c'),'-o',join(bin,'boot-probe.dylib')]);
     writeFileSync(join(bin,'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout,'apps/driver-host/target/src/main.js')).href) + ');');
-    writeFileSync(join(bin,'vendor'), '#!' + process.execPath + '\n' + readFileSync(join(source,'vendor.cjs'), 'utf8'), { mode: 0o700 });
+    const executable = join(bin, scenario === 'claude-js' ? 'cli.js' : 'vendor');
+    writeFileSync(executable, '#!' + process.execPath + '\n' + readFileSync(join(source, claude ? 'claude-account.cjs' : 'vendor.cjs'), 'utf8'), { mode: 0o700 });
+    const driverVersion = claude ? createRequire(join(checkout,'apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk').claudeDriverVersion : 'observed-1';
     writeFileSync(join(execRoot,'workspace-roots.json'), JSON.stringify([{ ownerDeviceId: execution.deviceId, rootId: 'builds', localPath: cwd }]));
-    writeFileSync(join(execRoot,'execution.json'), JSON.stringify({ accounts: { official: { executable: join(bin,'vendor'), configDir: accountRoot,
-      driverId: 'codex', driverVersion: 'observed-1', authMode: 'subscription', estimatedMicros: 5, windows: [],
+    writeFileSync(join(execRoot,'execution.json'), JSON.stringify({ accounts: { official: { executable, configDir: accountRoot,
+      driverId, driverVersion, authMode: 'subscription', estimatedMicros: 5, windows: [],
       credentials: { a: { sample: 'SOURCE_ALLOWED' } }, resources: { a: [{ credentialRef: 'missing-browser', resourceKind: 'browserIdentity' }] } } } }));
     process.env[secretKey] = 'fixture-allowed';
-    await Promise.all([once(guardian.listen(localIpcPath(sockets, 's.sock')),'listening'), once(server.listen(localIpcPath(hostSockets,'test-dispatch.sock')),'listening')]);
+    await Promise.all([once(guardian.listen(localIpcPath(sockets, 's.sock')),'listening'), once(server.listen(localIpcPath(hostSockets,'dispatch-host-process.sock')),'listening')]);
     right = createLanNode(executor, b, trust(owner, holder.remote!));
     left = createLanNode(owner, a, trust(executor, hostRoute.options({ address: local, mode: 'company', kind: 'test' }).remote!), () => {
       const [client, server] = duplexPair(); right.acceptStream(server); return client;
@@ -138,6 +195,8 @@ it.runIf(process.platform === 'darwin')('opens an official driver on the executo
     fixture = companyForPeer(hostRoot, executor, 2, {
       connect: (company: object, execution: object, accountRef: string, model: string, account: object) => call('connect', { company, execution, accountRef, model, account }),
       async open(link: { connectionGeneration: number }, frame: RemoteOpenRound, context: PeerOpenContext) {
+        if (recoveryProbes.length && launches.length === 1)
+          expect(fixture.row('occupancy.accountStatus', fixture.account)?.state).toBe('available');
         pending.push({ link, frame, context });
         launches.push(frame.launch);
         const receipt = await call('open', { link, frame, context });
@@ -146,8 +205,8 @@ it.runIf(process.platform === 'darwin')('opens an official driver on the executo
         throw Error('Dropped acknowledgement after durable registration');
       },
       lookup: (link: object, original: PeerLaunch) => call('lookup', { link, original }),
-    });
-    for (const allowed of [true,false]) {
+    }, driverId);
+    for (const allowed of (claude ? [true] : [true,false])) {
       completed = Promise.withResolvers<void>();
       void completed.promise.catch(() => {});
       if (!allowed) fixture.grant(false);
@@ -159,17 +218,37 @@ it.runIf(process.platform === 'darwin')('opens an official driver on the executo
       expect(callbackError).toBeUndefined();
       expect(fixture.row('budget.permitUse', launch.permit.permitId)).toMatchObject({ attemptId: launch.permit.binding.round.attemptId });
       expect(fixture.row('execution.send', launch.permit.binding.round.attemptId).identity.tree).toEqual(launch.tree);
+      if (claude) {
+        expect(controlAcks).toBeGreaterThan(0);
+        const prompts = readFileSync(join(accountRoot,'prompts'),'utf8').trim().split('\n').map(line => JSON.parse(line));
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0].pid).toBe(fixture.row('execution.send', launch.permit.binding.round.attemptId).identity.agent.pid);
+        await fixture.probes.pending(launch.permit.binding.round.role.roleId);
+        const inventory = await readInventory(execRoot);
+        expect(inventory).toHaveLength(1);
+        const seat = { ...launch.permit.binding.round, execution, trees: [launch.tree] };
+        expect(await call('release', { company, execution, seat })).toEqual({ released: seat });
+        expect(await holder.metrics!()).toMatchObject({ activeSessions: 0, reservedBytes: 0, queuedLaunchIds: [] });
+        await expectExited(inventory);
+        return;
+      }
       const inputs = readFileSync(join(cwd, 'vendor-inputs'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
       expect(inputs).toHaveLength(allowed ? 1 : 2);
       expect(inputs.at(-1).grants).toEqual([allowed,false]);
       if (allowed) {
         const session = fixture.row('execution.vendorRound', launch.permit.binding.round.attemptId);
         const account = pending.at(-1)!.context.account;
-        const observed = await call('accountProbe', { company, execution, probe: { account, tree: launch.tree, session, liveProbe: true } });
-        expect(observed).toMatchObject({ session: { accountRef: account.accountRef, accountVersion: account.version,
-          tree: launch.tree, vendorSessionId: session.vendorSessionId } });
+        await fixture.probes.pending(session.round.role.roleId);
+        expect(fixture.row('execution.accountAnchor', account.accountRef)).toMatchObject({ registration: account.registration });
         expect(await holder.metrics!({ ...company, companyId: 'other' })).toMatchObject({ logins: [] });
         expect(await holder.metrics!(company)).toMatchObject({ logins: [{ accountRef: account.accountRef, driverId: 'codex', state: 'loggedIn' }] });
+        writeFileSync(join(accountRoot,'fixture-login'), '');
+        fixture.probes.observe(session);
+        await fixture.probes.pending(session.round.role.roleId);
+        expect(fixture.row('occupancy.accountStatus', fixture.account)).toMatchObject({ state: 'loginRequired' });
+        rmSync(join(accountRoot,'fixture-login'));
+      } else {
+        expect(recoveryProbes).toContain(launches[0]!.permit.binding.round.attemptId);
       }
       expect(inputs.at(-1).pid).toBe(fixture.row('execution.send', launch.permit.binding.round.attemptId).identity.agent.pid);
       expect(await call('lookup', { link: pending.at(-1)!.link, original: launch })).toEqual({ launch, state: 'accepted' });
@@ -178,6 +257,19 @@ it.runIf(process.platform === 'darwin')('opens an official driver on the executo
       expect(settings).toContain('missing-browser');
       expect(settings).toContain('尚无浏览实例运行时');
     }
+    memory.available = 0;
+    cancellingQueue = true;
+    await fixture.wake();
+    const waiting = launches.at(-1)!;
+    expect(await queued.promise).toBe(waiting.tree.launchId);
+    expect(await holder.metrics!()).toMatchObject({ activeSessions: 2, queuedLaunchIds: [waiting.tree.launchId] });
+    expect(fixture.row('budget.permitUse',waiting.permit.permitId)).toBeUndefined();
+    const seat = { ...waiting.permit.binding.round, execution, trees: [waiting.tree] };
+    await call('release', { company, execution, seat });
+    expect(fixture.row('budget.reservation',waiting.permit.intentId).state).toBe('released');
+    expect(await holder.metrics!()).toMatchObject({ activeSessions: 2, queuedLaunchIds: [], reservedBytes: 0 });
+    memory.available = 1024 ** 3;
+    cancellingQueue = false;
     fixture.grant(true);
     revokeBeforeInput = true;
     await fixture.wake();
@@ -208,23 +300,24 @@ it.runIf(process.platform === 'darwin')('opens an official driver on the executo
       expect(await call('release', { company, execution, seat })).toEqual({ released: seat });
     }
     expect(await holder.metrics!()).toMatchObject({ activeSessions: 0, reservedBytes: 0, queuedLaunchIds: [] });
-    const remaining = await readProcessSnapshot(execRoot);
-    for (const entry of inventory) {
-      for (const original of [entry.proxy, entry.agent]) {
-        const current = original && remaining.get(original.pid);
-        expect(current && sameProcess(current, original!)).toBeFalsy();
-      }
-    }
+    await expectExited(inventory);
     for (const path of [hostRoot, join(execRoot,'peer-launches'), join(execRoot,'tree-inventory')]) {
       for (const file of readdirSync(path, { withFileTypes: true }).filter(f => f.isFile()))
         expect(readFileSync(join(path,file.name)).includes(Buffer.from('fixture-allowed'))).toBe(false);
     }
+    await expect(call('open', { link, frame: null, context: {} })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+    await expect(call('accountProbe', { company, execution, probe: {} })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+    await expect(call('connect', { company, execution, account: {} })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
     expect(readdirSync(execRoot).some(name => /compan|sqlite/.test(name))).toBe(false);
     expect(launches[0]!.tree.launchId).not.toBe(launches[1]!.tree.launchId);
   } finally {
+    memory.available = 1024 ** 3;
+    pool.mockRestore();
     for (const launch of launches) {
       await call('release', { company, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
     }
+    retire.mockRestore();
+    watchHost.mockRestore();
     if (originalSecret === undefined) delete process.env[secretKey]; else process.env[secretKey] = originalSecret;
     await left?.close(); await right?.close();
     execRoute.close(); hostRoute.close();

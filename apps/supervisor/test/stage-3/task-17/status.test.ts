@@ -18,8 +18,9 @@ it('publishes memory, occupied sessions, reserved bytes, queue and observed logi
     allowedCompanies: [company], fingerprint: b.fingerprint };
   const sample = { availableMemoryBytes: 8192, activeSessions: 1, reservedBytes: 512, queuedLaunchIds: ['waiting'],
     logins: [{ driverId: 'codex', state: 'unknown', observedAtMs: 1, reason: 'noEvidence' }] };
+  let samples = 0;
   const handlers = { operations: { 'pairing.probe': { kind: 'query' as const, version: 1 } },
-    async *deliver() { yield sample; } };
+    async *deliver() { samples++; yield sample; } };
   const remote = createLanNode(peer,b,trust(owner,handlers));
   const ports = trust(peer,handlers);
   const root = await mkdtemp(join(tmpdir(),'rd-probe-'));
@@ -51,6 +52,19 @@ it('publishes memory, occupied sessions, reserved bytes, queue and observed logi
     const snapshot = await service.engine({ ...base, method: 'devices.status', params: { peer: peer.address } }) as { devices: DeviceObservation[] };
     expect(snapshot.devices[0]).toMatchObject({ ...sample, state: 'online', connectionGeneration: 2 });
     expect(snapshot.devices[0]).not.toHaveProperty('commandVersions');
+
+    const originalProbe = client.probe.bind(client);
+    client.probe = async (...args) => {
+      const binding = await originalProbe(...args);
+      await client.connect('wss://127.0.0.1', peer);
+      return binding;
+    };
+    const stale = service.local('query', { ...base, commandId: randomUUID(), method: 'pairing.probe', params: { peer } },
+      address, new AbortController().signal);
+    try {
+      await expect.soft(stale.next()).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+      expect(samples).toBe(1);
+    } finally { await stale.return(undefined); }
   } finally {
     await service?.close(); await remote.close(); await rm(root, { recursive: true, force: true });
   }

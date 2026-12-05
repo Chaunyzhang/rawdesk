@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { CompanyAddress, InstanceAddress, InstanceConfiguration } from '@rawdesk/contracts/base';
 import { sameCompany, sameInstance } from '@rawdesk/contracts/devices';
+import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
+import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
+import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
+import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
 import type { AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/execution';
 import type { LanPorts } from '@rawdesk/device-transport/lan';
 import { localFailure, socketDirectory, type LocalEndpoint } from '@rawdesk/device-transport/local';
@@ -12,6 +16,12 @@ import type { DispatchHandler } from './host-dispatch.js';
 
 type Pairing = Awaited<ReturnType<typeof startPairing>>;
 type Writer = (company: CompanyAddress, engineLaunchId: string, value: object) => Promise<unknown>;
+const validLaunch = roundValidator('#/definitions/RemoteLaunchPermit') as (value: unknown) => value is PeerLaunch;
+const validTree = roundValidator('#/definitions/TreeRef');
+const validRole = baseValidator('#/definitions/RoleAddress');
+const validAccount = harnessValidator('#/definitions/RegisteredAccount');
+const validSession = driverValidator('#/definitions/VendorRoundRef');
+
 const executorOps: LanPorts['operations'] = {
   'execution.describe': { kind: 'query', version: 1 }, 'execution.openRound': { kind: 'command', version: 1 },
   'execution.lookup': { kind: 'query', version: 1 }, 'execution.release': { kind: 'command', version: 1 },
@@ -35,11 +45,14 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
       const live = route.live(hello.source.address);
       if (!live || !equal(live.peer, hello.source) || live.connectionGeneration !== hello.connectionGeneration) throw localFailure('HOST_OFFLINE');
       const p = wire.params as Record<string, any>;
+      if (!p || typeof p !== 'object' || Array.isArray(p)) throw localFailure('INVALID_ARGUMENT');
       if (!host || !executor) {
         const { launch, method, params } = p;
         if (wire.method !== 'execution.roundCallback' || !writer || live.peer.mode !== 'executor') throw localFailure('ACCESS_DENIED');
         const company = wire.target as CompanyAddress;
-        if (!launch || !sameCompany(launch.permit.binding.round.role, company) || !sameInstance(company, local) ||
+        if (!validLaunch(launch) || typeof method !== 'string' || !params || typeof params !== 'object' ||
+            (method === 'failed' && typeof params.uncertain !== 'boolean')) throw localFailure('INVALID_ARGUMENT');
+        if (!sameCompany(launch.permit.binding.round.role, company) || !sameInstance(company, local) ||
             !sameInstance(launch.permit.binding.execution, live.peer.address)) throw localFailure('ACCESS_DENIED');
         const peer = { company, execution: live.peer.address, subject: { peer: live.peer, connectionGeneration: live.connectionGeneration },
           trustVersion: live.trustVersion, connectionGeneration: live.connectionGeneration, engineLaunchId: launch.header.engineLaunchId };
@@ -48,20 +61,27 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
       }
       if (hello.source.mode !== 'company' || !hello.source.companyId) throw localFailure('ACCESS_DENIED');
       const company = { ...hello.source.address, companyId: hello.source.companyId };
+      if (typeof p.engineLaunchId !== 'string' || !p.engineLaunchId) throw localFailure('INVALID_ARGUMENT');
       const link: AuthenticatedExecutionLink = { company, execution: local, engineLaunchId: p.engineLaunchId,
         connectionGeneration: live.connectionGeneration, commandVersions: Object.fromEntries(Object.entries(operations).map(([key, op]) => [key, op.version])) };
       switch (wire.method) {
         case 'execution.describe': yield await host.describe(p.account, p.model); return;
-        case 'execution.lookup': yield await executor.lookup(link, p.original); return;
-        case 'execution.release': yield await executor.release(link, p.seat, host.retire); return;
+        case 'execution.lookup':
+          if (!validLaunch(p.original)) throw localFailure('INVALID_ARGUMENT');
+          yield await executor.lookup(link, p.original); return;
+        case 'execution.release':
+          if (!validRole(p.seat?.role) || !Number.isSafeInteger(p.seat.occupancyGeneration) ||
+              !Array.isArray(p.seat.trees) || !p.seat.trees.every((tree: unknown) => validTree(tree))) throw localFailure('INVALID_ARGUMENT');
+          yield await executor.release(link, p.seat, host.retire); return;
         case 'execution.accountProbe':
-          if (!p.probe || !await executor.ownsProbe(company, p.probe.tree, p.probe.session.round, p.probe.account)) throw localFailure('ACCESS_DENIED');
+          if (!validTree(p.probe?.tree) || !validSession(p.probe.session) || !validAccount(p.probe.account))
+            throw localFailure('INVALID_ARGUMENT');
+          if (!await executor.ownsProbe(company, p.probe.tree, p.probe.session.round, p.probe.account)) throw localFailure('ACCESS_DENIED');
           yield await host.probe(p.probe, company, signal); return;
         case 'execution.openRound': {
-          const launch: PeerLaunch = p.frame.launch;
           yield await executor.open(link, p.frame, p.context, live.signal, (method, params) =>
             route.request(live.peer, live.connectionGeneration, 'command', { protocolMajor: 1, commandId: randomUUID(),
-              method: 'execution.roundCallback', target: company, params: { launch, method, params } }, live.signal));
+              method: 'execution.roundCallback', target: company, params: { launch: p.frame.launch, method, params } }, live.signal));
           return;
         }
         default: throw localFailure('PROTOCOL_UNSUPPORTED');

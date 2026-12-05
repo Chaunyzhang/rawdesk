@@ -70,6 +70,7 @@ export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun,
     const problem = checkRemoteOpenRound(link, undefined, frame);
     if (problem) throw localFailure(problem);
     const { launch } = frame, { permit, tree, header } = launch;
+    if (!context || typeof context !== 'object') throw localFailure('INVALID_ARGUMENT');
     const { account, challenge } = context;
     if (!sameInstance(local, link.execution) || !validAccount(account) || account.accountRef !== permit.binding.accountRef ||
         String(account.version) !== permit.binding.accountConfigVersion || !equal(account.registration.execution, local) ||

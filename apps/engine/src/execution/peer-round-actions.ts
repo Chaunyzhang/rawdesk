@@ -9,7 +9,7 @@ import { rejectRound } from '@rawdesk/command-runtime/admit-round';
 import { roundDeliveryRef, returnUnsentDelivery } from '@rawdesk/conversations/delivery';
 import { confirmTree, consumeOpenPermit, markUnconfirmed } from './dispatch.js';
 import { budgetFor } from './round-config.js';
-import { harnessHandshakeAck, hostCommandVersions } from './ingest.js';
+import { harnessHandshakeAck, hostCommandVersions, resolveInvalidReport } from './ingest.js';
 import { authenticated, launchRef, type Launch, type PeerLink, type PeerOpenContext } from './peer-placement.js';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { grantRef as resourceGrant } from '@rawdesk/privacy/grant';
@@ -17,6 +17,10 @@ import { injectPeerGrants } from './peer-grants.js';
 import { scopedCredentialValue } from './boundary-credentials.js';
 import { replaceProviderHost } from './provider-requests.js';
 import { intentRef, put, requeueUnsentMail, type MailIntent } from './wake.js';
+
+const validDriverFrame = getValidator() as (value: unknown) => value is {
+  kind: string; target?: { round: { attemptId: string } }; attemptId?: string;
+};
 
 export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: PeerLink, launch: Launch,
   method: string, params: any) {
@@ -49,6 +53,7 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
         const change = returnUnsentDelivery(tx, messageId, round);
         if (change) tx.apply(change);
       }
+      resolveInvalidReport(tx, id, '执行机已确认拒绝原启动，预留已释放。');
       put(tx, { domain: 'execution.peerReceipt', id }, { state: 'rejected', requestId: header.requestId });
     }
     return true;
@@ -133,11 +138,16 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
       return row?.version === version && row.value.granted === true;
     })) return 'notSent';
     const result = consumeOpenPermit(tx, budgetFor(undefined, db), permit);
-    if (result === 'consumed') put(tx, { domain: 'execution.peerReceipt', id }, { state: 'accepted', requestId: header.requestId });
+    if (result === 'consumed') {
+      resolveInvalidReport(tx, id, '执行机原尝试已消费开轮凭证。');
+      put(tx, { domain: 'execution.peerReceipt', id }, { state: 'accepted', requestId: header.requestId });
+    }
     return result;
   }
   if (method === 'report') {
-    if ((params.target?.round.attemptId ?? params.attemptId) !== id || !getValidator()(params)) return invalid();
+    if (!validDriverFrame(params)) return invalid();
+    // Control responses have only a vendor request ID. The outer launch binds the attempt for ingestControlResponse.
+    if (params.kind !== 'driver.controlResponse' && (params.target?.round?.attemptId ?? params.attemptId) !== id) return invalid();
     return { forward: true as const, link, tree, attemptId: id, report: params };
   }
   return invalid();

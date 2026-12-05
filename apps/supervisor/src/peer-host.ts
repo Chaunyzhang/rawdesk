@@ -11,6 +11,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import type { DeviceObservation } from '@rawdesk/contracts/devices';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
+import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
 import { installManagedTools } from '@rawdesk/system-integrations/git/managed-tools';
 import { holderLaunchMessages } from './host-messages.js';
@@ -21,6 +22,8 @@ import { vendorHosts, type VendorConfig } from './vendor-hosts.js';
 import { resolveWorkspace } from './start-tree.js';
 import { probeHostAccount } from './account-probe.js';
 import type { PeerLaunch, PeerRun } from './peer-executor.js';
+
+const validAccount = getValidator('#/definitions/RegisteredAccount');
 
 interface Profile extends VendorConfig {
   driverId: string; authMode?: string; accountRef?: string; accountConfigVersion?: string; estimatedMicros: number;
@@ -34,6 +37,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
   const messages = holderLaunchMessages({ local, instanceRoot: root, stopping: () => false });
   const logins = new Map<string, { company: CompanyAddress; login: NonNullable<DeviceObservation['logins']>[number] }>();
   async function profile(account: RegisteredAccount, model?: string) {
+    if (!validAccount(account)) throw localFailure('INVALID_ARGUMENT');
     const { configRef, driverId, authMode, execution } = account.registration;
     if (!equal(execution, local)) throw localFailure('INSTANCE_MISMATCH');
     const config = await readRecord<Profile & { accounts?: Record<string,Profile> }>(join(root, 'execution.json'));
@@ -56,7 +60,11 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     if (entry) await releaseRegisteredTree(versionRoot, entry, permit.binding.round, !!host);
     if (host) {
       await host.vendor?.release();
-      host.child.kill?.('SIGTERM');
+      if (host.child.connected && host.child.kill) {
+        const exited = once(host.child, 'exit', { signal: AbortSignal.timeout(5000) });
+        host.child.kill('SIGTERM');
+        await exited;
+      }
       hosts.delete(tree.launchId);
     } else {
       const { pool } = await allocate.capacityFor(versionRoot);
@@ -124,7 +132,15 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         case 'unconfirmed': case 'invalidDriverReport': closed(); return;
         case 'resource': await messages.resource({ current }, message); return;
         case 'launch': {
-          if (!grants || message.params.command !== config.executable || message.params.cwd !== resolved.cwd) throw localFailure('ACCESS_DENIED');
+          if (!grants || message.params.cwd !== resolved.cwd) throw localFailure('ACCESS_DENIED');
+          const { command, args } = message.params;
+          if (command !== config.executable) {
+            // The Claude SDK invokes Node for script entries. Pin its interpreter before the proxy spawns it.
+            if (account.registration.driverId !== 'claude' || config.executable.startsWith('-') || !/\.(?:[cm]?js|jsx|tsx?)$/.test(config.executable) ||
+                (command !== 'node' && command !== process.execPath) || !Array.isArray(args) || args[0] !== config.executable)
+              throw localFailure('ACCESS_DENIED');
+            message.params.command = process.execPath;
+          }
           const delivered = Object.keys(grants.environment);
           const supplied = message.params.env as Record<string, string>;
           if (!supplied || delivered.some(key => supplied[key] !== grants!.environment[key])) throw localFailure('ACCESS_DENIED');

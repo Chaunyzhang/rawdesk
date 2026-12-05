@@ -17,6 +17,8 @@ import { mailHandlers } from '../../../src/server.js';
 import { interventionMailHandler } from '../../../src/execution/intervene.js';
 import { assignmentSettings } from '../../../src/execution/round-config.js';
 import { put } from '../../../src/execution/wake.js';
+import { companyAccountProbes } from '../../../src/execution/account-probes.js';
+import { invalidReportItemId } from '../../../src/execution/ingest.js';
 import { drivePeerRound } from '../../../src/execution/prepare-round.js';
 import { prepareBoundaryWake } from '../../../src/execution/round-boundary.js';
 import { roundWriterActions } from '../../../src/execution/reconnect-actions.js';
@@ -26,14 +28,14 @@ import { createSessionTools } from '../../../src/mcp/server.js';
 import type { PeerExecutionPort, Launch, PeerLink } from '../../../src/execution/peer-placement.js';
 import { business, company, editor, fixture, host, owner, studio } from '../../stage-2/task-4/fixture.js';
 
-export function companyForPeer(root: string, executor: PeerIdentity, generation: number, peer: PeerExecutionPort) {
+export function companyForPeer(root: string, executor: PeerIdentity, generation: number, peer: PeerExecutionPort, driverId = 'codex') {
   const execution = executor.address;
   const path = join(root, 'company.sqlite'), seed = fixture();
   try { seed.db.prepare('VACUUM INTO ?').run(path); } finally { seed.db.close(); }
   const db = openCompanyDatabase({ path, company }), writer = companyTransactions(db, company);
   const commit = companyCommit(writer, company, owner);
-  const options = { instance: host, endpoint: { instanceRoot: root }, launch: 'host-process', buildId: 'engine-build' } as Start;
-  const registration = { execution, driverId: 'codex', authMode: 'subscription' as const, configRef: 'official' };
+  const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'host-process', buildId: 'engine-build' } as Start;
+  const registration = { execution, driverId, authMode: 'subscription' as const, configRef: 'official' };
   const account = commit('register', tx => {
     const result = registerAccount(tx, registration);
     tx.apply(result.changes);
@@ -55,10 +57,11 @@ export function companyForPeer(root: string, executor: PeerIdentity, generation:
   const state = { active: true, closing: false, relinquished: false }, liveControls = new Map();
   const schedule = () => {};
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
-  const actions = roundWriterActions({ db, root, commit, identity: { company, writerEpoch: 1, engineLaunchId: options.launch,
+  const probes = companyAccountProbes(options, company, db, commit, state, committed);
+  const actions = roundWriterActions({ observeAccount: probes.observe, db, root, commit, identity: { company, writerEpoch: 1, engineLaunchId: options.launch,
     build: { buildId: 'engine-build', artifactDigest: 'a'.repeat(64) } }, liveControls, controlForRound, sessions: companySessions(db),
     tools: createSessionTools(groups, new Map()), committed, schedule });
-  return { close() { state.closing = true; committed.close(); db.close(); }, grant, company, account,
+  return { close() { state.closing = true; committed.close(); db.close(); }, grant, company, account, probes, liveControls, invalidReportItemId,
     audits(id: string) {
       return db.prepare("SELECT json_extract(value_json,'$.result') AS result FROM current_rows WHERE domain='privacy.injectionAudit' AND json_extract(value_json,'$.attemptId')=?").all(id).map(row => row.result);
     },
@@ -72,7 +75,7 @@ export function companyForPeer(root: string, executor: PeerIdentity, generation:
     async wake() {
       const workspace = { ownerDeviceId: execution.deviceId, rootId: 'builds', relativePath: '.' };
       const spawn = execute(writer, { commandId: randomUUID(), protocolMajor: 1, method: 'organization.spawnWorker',
-        target: editor, params: { ...execution, workspace, selection: { accountRef: account, driverId: 'codex', model: 'remote-model' },
+        target: editor, params: { ...execution, workspace, selection: { accountRef: account, driverId, model: driverId === 'claude' ? 'fixture-model' : 'remote-model' },
           displayName: 'Fixture worker', presetRoleKey: 'editor' } }, owner, assignments['organization.spawnWorker']);
       if ('error' in spawn) throw Error(spawn.error.location);
       const role = spawn.result.role as RoleAddress;
@@ -80,7 +83,7 @@ export function companyForPeer(root: string, executor: PeerIdentity, generation:
         params: { ...business('a'), conversationId: 'desk/' + role.roleId, messageId: randomUUID(), body: 'one input',
           recipients: [role], workspace: studio } }, owner, mail);
       if ('error' in sent) throw Error(sent.error.location);
-      await drivePeerRound({ db, company, commit, options, state: { active: true, closing: false, relinquished: false }, peer,
+      await drivePeerRound({ db, company, commit, options, state: { active: true, closing: false, relinquished: false }, peer, probes,
         prepareWake: prepareBoundaryWake }, role);
     }
   };

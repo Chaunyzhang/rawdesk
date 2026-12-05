@@ -16,7 +16,7 @@ import { readAccountBinding, readRegisteredAccount } from '@rawdesk/occupancy/ac
 import type { Occupant } from '@rawdesk/occupancy/attempt';
 import { authenticated, currentPlacement, launchRef, placementTrustError, remoteProfile,
   type Launch, type PeerExecutionPort, type PeerLink, type PeerRoute } from './peer-placement.js';
-import { invalidReportItemId } from './ingest.js';
+import { resolveInvalidReport } from './ingest.js';
 import { takeOpen, markUnconfirmed } from './dispatch.js';
 import { intentRef, requeueUnsentMail } from './wake.js';
 import { boundaryServed } from './round-boundary.js';
@@ -361,10 +361,7 @@ async function remoteReceipt(deps: PeerWake, link: PeerRoute | PeerLink, origina
       const current = tx.readRow({ domain: 'occupancy.current', id: original.permit.binding.round.role.roleId })?.value;
       if (reservation.state === 'reserved' && current?.attemptId === id && attempt.state === 'needsReconciliation') put(tx, attemptRef(id), { ...attempt, state: 'starting' });
     }
-    const noticeRef = { domain: 'owner-inbox.item', id: invalidReportItemId(id) };
-    const notice = tx.readRow(noticeRef)?.value;
-    if (notice?.status === 'open') put(tx, noticeRef, { ...notice, status: 'resolved',
-      body: outcome.state === 'accepted' ? '执行机已确认收到原启动号。' : '执行机已确认拒绝原启动，预留已释放。' });
+    resolveInvalidReport(tx, id, outcome.state === 'accepted' ? '执行机已确认收到原启动号。' : '执行机已确认拒绝原启动，预留已释放。');
     if (outcome.state === 'accepted' && !tx.readRow({ domain: 'budget.permitUse', id: original.permit.permitId })) {
       const { company, execution, engineLaunchId, connectionGeneration, subject, trustVersion, accountRef } = link;
       const bound = { company, execution, engineLaunchId, connectionGeneration, subject, trustVersion, accountRef };

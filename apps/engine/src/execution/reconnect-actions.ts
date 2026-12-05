@@ -49,8 +49,8 @@ export function roundWriterActions(deps: {
     committed.postMessage(result);
     if (report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.accountState') deps.observeAccount?.(report.target);
     const round = report.target?.round;
-    if (round && (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2')) liveControls.set(round.role.roleId, controlForRound(round, tree, link));
-    const controls = round && liveControls.get(round.role.roleId);
+    if (!remote && round && (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2')) liveControls.set(round.role.roleId, controlForRound(round, tree, link));
+    const controls = !remote && round && liveControls.get(round.role.roleId);
     if (controls && controls.attemptId === round.attemptId) {
       if (report.kind === 'driver.terminal') liveControls.delete(round.role.roleId);
       else if (report.kind === 'driver.approvalPending') controls.permissions?.();

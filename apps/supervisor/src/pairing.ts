@@ -305,7 +305,7 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
         if (!record?.paired || !equal(record.peer, p.peer)) throw localFailure('ACCESS_DENIED');
         // Called on wake or a host/network hint. Only fresh authenticated traffic updates the observation.
         const binding = await node.probe(record.peer);
-        const metrics = await node.client(record.peer).query({ ...wire, target: record.peer.address, params: {} }, signal);
+        const metrics = await node.request(record.peer, 'query', { ...wire, target: record.peer.address, params: {} }, undefined, signal, binding.connectionGeneration);
         const sample = metrics as Pick<DeviceObservation, 'availableMemoryBytes' | 'activeSessions' | 'reservedBytes' | 'queuedLaunchIds' | 'logins'>;
         if (!sample || !Number.isSafeInteger(sample.availableMemoryBytes) ||
             Object.keys(sample).some(key => !['availableMemoryBytes', 'activeSessions', 'reservedBytes', 'queuedLaunchIds', 'logins'].includes(key)) ||
