@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import { roundControls } from '../../../src/execution/round-control.js';
 import { roundWriterActions } from '../../../src/execution/reconnect-actions.js';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -62,7 +63,7 @@ it.each(['revoked', 'pendingHandoff', 'disconnect', 'restart'])('closes the orig
       outgoing: { execution, sessionId: original.sessionId, attemptId: id, trees: [tree] } }));
   });
   if (scenario === 'restart') {
-    const root = mkdtempSync('/tmp/rd-restart20-'), path = join(root, 'company.sqlite');
+    const root = mkdtempSync(join(tmpdir(), 'rd-restart20-')), path = join(root, 'company.sqlite');
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));
     db.prepare('VACUUM INTO ?').run(path);
     db.close();
@@ -105,8 +106,8 @@ it.each(['revoked', 'pendingHandoff', 'disconnect', 'restart'])('closes the orig
   expect(row('execution.reconciliation', JSON.stringify([id, permit.intentId, null]))?.externalEffect).toEqual(paired
     ? { state: 'unknown', sourceRef: JSON.stringify(['execution.invalidReport', id]) } : { state: 'unknown' });
   {
-    const options = { launch: 'new-writer', instance: host, endpoint: { instanceRoot: '/tmp', instanceId: host.instanceId },
-      presets: '/tmp', previous: [], build: { buildId: 'build', artifactDigest: 'a'.repeat(64) }, buildId: 'build' };
+    const options = { launch: 'new-writer', instance: host, endpoint: { instanceRoot: tmpdir(), instanceId: host.instanceId },
+      presets: tmpdir(), previous: [], build: { buildId: 'build', artifactDigest: 'a'.repeat(64) }, buildId: 'build' };
     const create = roundControls({ ...deps, options, state: { active: true, closing: false, relinquished: false } });
     const control = create(original, tree, { local: host, peer: execution, engineLaunchId: 'new-writer', connectionGeneration: 1 },
       { execution } as NonNullable<Parameters<typeof create>[3]>);

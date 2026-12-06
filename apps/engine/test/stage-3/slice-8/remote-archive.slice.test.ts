@@ -1,4 +1,5 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, watchFile, unwatchFile, writeFileSync } from 'node:fs';
@@ -27,9 +28,9 @@ const net = require('node:net'), { createInterface } = require('node:readline');
 let input, output;
 process.on('message', m => {
   if (m.open) {
-    const { dir, header, tree } = m;
-    input = net.createConnection(dir + '/input-ack.sock');
-    output = net.createConnection(dir + '/output.sock');
+    const { inputPath, outputPath, header, tree } = m;
+    input = net.createConnection(inputPath);
+    output = net.createConnection(outputPath);
     output.write(JSON.stringify({ kind:'tree.challenge', tree, header, challenge:'subscribe' }) + '\\n');
     createInterface({ input: output }).on('line', line => {
       const frame = JSON.parse(line);
@@ -42,12 +43,12 @@ process.on('message', m => {
 });
 `;
 
-it.runIf(process.platform === 'darwin')('retains a disconnected original across a gap, failed commit and held chunk while its control socket responds', async () => {
+it('retains a disconnected original across a gap, failed commit and held chunk while its control socket responds', async () => {
   const supervisor = (module: string) => import(new URL('../../../../supervisor/' + module + '.ts', import.meta.url).href);
   const [{ peerRoundRoute }, { peerStreams }, { inventoryKey, publishRecord }, { originalRound }, { identity, trust }] =
     await Promise.all(['src/peer-round-route', 'src/peer-streams', 'src/inventory', 'test/stage-3/task-17/fixture',
       'test/stage-3/task-17/lan-fixture'].map(supervisor));
-  const root = mkdtempSync('/tmp/rd-s3-20-');
+  const root = mkdtempSync(join(tmpdir(), 'rd-s3-20-'));
   const companyRoot = join(root, 'company'), executorRoot = join(root, 'executor');
   mkdirSync(companyRoot); mkdirSync(executorRoot);
   const { frame: { launch }, link } = originalRound();
@@ -100,9 +101,11 @@ it.runIf(process.platform === 'darwin')('retains a disconnected original across 
   }, header.sender, () => ({ engineLaunchId: link.engineLaunchId }));
   try {
     const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
-    const identityProgram = join(root, 'process-identity'), dylib = join(root, 'boot.dylib');
-    execFileSync('xcrun', ['clang', '-std=c17', join(checkout, 'packages/process-platform/native/macos/process-identity.c'), '-lproc', '-o', identityProgram]);
-    execFileSync('xcrun', ['clang', '-dynamiclib', join(checkout, 'apps/supervisor/test/stage-2/task-wire/boot-probe.c'), '-o', dylib]);
+    const { installApprovalPrograms, proxyName } = await supervisor('test/stage-3/slice-7/approval-programs');
+    const bin = join(executorRoot, 'bin');
+    mkdirSync(bin);
+    installApprovalPrograms(checkout, bin);
+    const identityProgram = join(bin, 'process-identity');
     const configFile = join(executorRoot, 'execution.json');
     writeFileSync(configFile, JSON.stringify({ treeUnconfirmedBytes: 1024 }));
     await once(guardian.listen(localIpcPath(sockets, 's.sock')), 'listening', { signal });
@@ -111,16 +114,17 @@ it.runIf(process.platform === 'darwin')('retains a disconnected original across 
     const observe = () => { if (existsSync(readyFile)) ready.resolve(); };
     watchFile(readyFile, { interval: 10 }, observe);
     try {
-      proxy = spawn(join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy'), [], { stdio: ['ignore', 'ignore', 'inherit'], env: {
-        DYLD_INSERT_LIBRARIES: dylib, RAWDESK_TREE_LAUNCH: JSON.stringify({ local: execution, header, tree, round, sockets: dir, spool,
+      proxy = spawn(join(bin, proxyName), [], { stdio: ['ignore', 'ignore', 'inherit'], env: {
+        SystemRoot: process.env.SystemRoot,
+        ...(process.platform === 'darwin' && { DYLD_INSERT_LIBRARIES: join(bin, 'boot-probe.dylib') }), RAWDESK_TREE_LAUNCH: JSON.stringify({ local: execution, header, tree, round, sockets: dir, spool,
           ownership: { route: 'remote', execution, company, tree }, supervisorPid: process.pid, hostPid: driver.pid, sharedHost: true,
           configFile, identityProgram, command: process.execPath, args: ['-e',
             "require('node:fs').writeFileSync('agent.pid', String(process.pid)); require('node:readline').createInterface({input:process.stdin}).on('line', s => {if (/^[123]$/.test(s)) console.log(s)})"],
-          cwd: executorRoot, env: {} }) } });
+          cwd: executorRoot, env: { SystemRoot: process.env.SystemRoot } }) } });
       await Promise.race([ready.promise, once(proxy, 'exit', { signal }).then(() => { throw Error('proxy exited before ready'); })]);
     } finally { unwatchFile(readyFile, observe); }
     const connected = once(driver, 'message', { signal });
-    driver.send({ open: true, dir, tree, header });
+    driver.send({ open: true, inputPath: localIpcPath(dir, 'input-ack.sock'), outputPath: localIpcPath(dir, 'output.sock'), tree, header });
     await connected;
     const hostOps = hostRoute.options({ address: header.sender, mode: 'company', kind: 'test' }).remote!;
     const workerOps = workerRoute.options({ address: execution, mode: 'executor', kind: 'test' }).remote!;
@@ -237,7 +241,9 @@ it.runIf(process.platform === 'darwin')('retains a disconnected original across 
       if (released !== 'ok') {
         const pidFile = join(executorRoot, 'agent.pid');
         if (existsSync(pidFile)) {
-          try { process.kill(-Number(readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch {}
+          const pid = Number(readFileSync(pidFile, 'utf8'));
+          try { process.kill(process.platform === 'win32' ? pid : -pid, 'SIGKILL'); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
         }
         proxy.kill('SIGKILL');
       }
@@ -247,7 +253,7 @@ it.runIf(process.platform === 'darwin')('retains a disconnected original across 
     if (driver?.pid && driver.exitCode === null && !driver.signalCode) {
       const exit = once(driver, 'exit'); driver.kill(); await exit;
     }
-    await left?.close(); await right?.close(); workerRoute.close(); hostRoute.close();
+    await left?.close(); await right?.close(); await workerRoute.close(); await hostRoute.close();
     await new Promise<void>(resolve => guardian.close(() => resolve()));
     db.close(); rmSync(sockets, { recursive: true, force: true }); rmSync(root, { recursive: true, force: true });
   }

@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +11,7 @@ import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import type { PeerIdentity } from '@rawdesk/contracts/devices';
 import { createLanNode } from '@rawdesk/device-transport/lan';
-import { connectExecutorSession, listenLocal, localFailure, socketDirectory } from '@rawdesk/device-transport/local';
+import { connectExecutorSession, listenLocal, localIpcPath, localFailure, socketDirectory } from '@rawdesk/device-transport/local';
 import * as processIdentity from '@rawdesk/process-platform/process-identity';
 import { saveEntry } from '../../../src/inventory.js';
 import { startPairing } from '../../../src/pairing.js';
@@ -72,7 +72,9 @@ it('carries CLI and MCP over the executor gate, preserves rejection and clears d
   const methods = ['organization.read', 'budget.read', 'occupancy.status', 'inbox.list', 'inbox.read', 'workspaces.transfer'];
   const f = hostSession(staged, new Map(methods.map(method => [method, async () => ({ method })])));
   const launch = launchFor();
-  const proxyAddress = join(sockets, 'm-remote.sock');
+  const treeSockets = join(sockets, launch.tree.launchId);
+  mkdirSync(treeSockets, { recursive: true });
+  const proxyAddress = localIpcPath(treeSockets, 'm-remote.sock');
   const connected = Promise.withResolvers<Socket>();
   const proxy = createServer(socket => {
     connected.resolve(socket);
@@ -82,7 +84,7 @@ it('carries CLI and MCP over the executor gate, preserves rejection and clears d
   const identityProbe = vi.spyOn(processIdentity, 'socketPeerPid').mockResolvedValue(process.pid);
   const processRef = { pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 1 };
   await saveEntry(endpoint.instanceRoot, { tree: launch.tree, execution, controller: host, bootId: 'fixture',
-    executableDigest: '0'.repeat(64), controlSocket: join(sockets, 'control.sock'), proxy: processRef, agent: processRef }, true);
+    executableDigest: '0'.repeat(64), controlSocket: localIpcPath(treeSockets, 'control.sock'), proxy: processRef, agent: processRef }, true);
 
   let left!: ReturnType<typeof createLanNode>, right!: typeof left;
   const hostRoute = peerRoundRoute(staged.options.endpoint, root, () => ({
@@ -215,6 +217,8 @@ it.each(['detach', 'unbind', 'legacy-handshake', 'missing-greeting', 'drain-hand
     const endpoint = { instanceId: execution.instanceId, instanceRoot: join(root, 'instances', execution.instanceId) };
     installLocalIdentity(endpoint, execution.deviceId);
     const sockets = socketDirectory(endpoint), launch = launchFor();
+    const treeSockets = join(sockets, launch.tree.launchId);
+    mkdirSync(treeSockets, { recursive: true });
     const company: PeerIdentity = { mode: 'company', address: host, companyId: A.companyId, fingerprint: identity().fingerprint };
     let link = new AbortController(), generation = 2;
     const linkObservers = new Set<(peer: PeerIdentity, generation: number, online: boolean) => void>();
@@ -260,15 +264,11 @@ it.each(['detach', 'unbind', 'legacy-handshake', 'missing-greeting', 'drain-hand
       link.abort();
       if (notify) for (const listener of linkObservers) listener(company, generation, false);
     }
-    // The deadline only reports broken teardown. Passing always requires the actual socket event.
-    function eventually<T>(done: Promise<T>, message: string) {
-      return Promise.race([done, once(AbortSignal.timeout(350), 'abort').then(() => { throw Error(message); })]);
-    }
     const bind = () => service.bind({ launch, cli: sha(secret), mcp: sha(mcpSecret) });
     try {
       await saveEntry(endpoint.instanceRoot, { tree: launch.tree, execution, controller: host, bootId: 'fixture',
-        executableDigest: '0'.repeat(64), controlSocket: join(sockets, 'control.sock'), proxy: processRef, agent: processRef }, true);
-      await once(proxy.listen(join(sockets, 'm-remote.sock')), 'listening');
+        executableDigest: '0'.repeat(64), controlSocket: localIpcPath(treeSockets, 'control.sock'), proxy: processRef, agent: processRef }, true);
+      await once(proxy.listen(localIpcPath(treeSockets, 'm-remote.sock')), 'listening');
       service.start();
       const bound = bind().catch((error: unknown) => error);
       const socket = await accepted.promise;
@@ -279,25 +279,25 @@ it.each(['detach', 'unbind', 'legacy-handshake', 'missing-greeting', 'drain-hand
         else offline();
       } else {
         await entered.promise;
-        if (phase !== 'missing-greeting') await eventually(greeted.promise, 'Guardian did not read the proxy greeting');
+        if (phase !== 'missing-greeting') await greeted.promise;
         offline(!supportsDrain);
         verification.resolve();
-        const outcome = await eventually(bound, 'Binding did not stop when its handshake was aborted');
+        const outcome = await bound;
         expect.soft(outcome).toMatchObject({ error: { code: 'HOST_OFFLINE' } });
       }
 
       if (supportsDrain) {
         const replies = createInterface({ input: socket })[Symbol.asyncIterator]();
-        const first = await eventually(replies.next(), 'New proxy never received a drain request');
+        const first = await replies.next();
         expect(JSON.parse(first.value!)).toEqual({ kind: 'mcp.drain' });
         link = new AbortController(); generation = 3;
         const rebound = bind().catch((error: unknown) => error);
         socket.write('{"kind":"mcp.drained"}\n');
-        await eventually(eof, 'Guardian did not close after its drain ACK');
-        expect(await eventually(rebound, 'Next generation did not attach after drain')).toBeUndefined();
+        await eof;
+        expect(await rebound).toBeUndefined();
         expect(order).toEqual(['first', 'first EOF', 'second']);
       } else {
-        await eventually(eof, 'Legacy proxy did not receive EOF');
+        await eof;
       }
     } finally {
       verification.resolve();

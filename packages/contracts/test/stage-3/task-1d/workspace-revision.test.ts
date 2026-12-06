@@ -1,3 +1,8 @@
+import { Ajv } from 'ajv';
+import workSchema from '@rawdesk/contracts/schema/work.json' with { type: 'json' };
+import driverSchema from '@rawdesk/contracts/schema/driver.json' with { type: 'json' };
+import baseSchema from '@rawdesk/contracts/schema/base.json' with { type: 'json' };
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { checkWorkspaceCommand, operations, type OperationTypes } from '@rawdesk/contracts/devices';
 import { getValidator } from '@rawdesk/contracts/devices/validate';
@@ -46,5 +51,20 @@ it('rejects malformed revisions instead of accepting them as absent', () => {
   for (const revision of [null, { version: 1 }, { location }, { location, version: 0 }, { ...gitRevision, commit: 'HEAD' }]) {
     expect(validateListing({ ...listing, revision })).toBe(false);
     expect(validateGraph({ ...graph, revision })).toBe(false);
+  }
+});
+
+it('preserves the result shapes accepted by strict pre-revision readers', () => {
+  // Freeze the result definitions from ebc87d0. Their nested types are shared.
+  const legacy = JSON.parse(readFileSync(new URL('./legacy-results.json', import.meta.url), 'utf8'));
+  const schemas = [{ $id: driverSchema.$id, definitions: driverSchema.definitions }, { $id: baseSchema.$id, definitions: baseSchema.definitions }, { $id: workSchema.$id, definitions: { ...workSchema.definitions, ...legacy } }];
+  const ajv = new Ajv({ schemas, strict: false });
+  for (const [name, result, revision] of [
+    ['WorkspaceListing', listing, directoryRevision], ['WorkspaceCommitGraph', graph, gitRevision],
+  ] as const) {
+    const oldReader = ajv.getSchema(workSchema.$id + '#/definitions/' + name)!;
+    expect(oldReader(result)).toBe(true);
+    expect(oldReader({ ...result, revision })).toBe(false);
+    expect(oldReader.errors).toContainEqual(expect.objectContaining({ keyword: 'additionalProperties', params: { additionalProperty: 'revision' } }));
   }
 });

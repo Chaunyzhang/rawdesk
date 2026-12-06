@@ -20,7 +20,8 @@ import { setup } from '../task-7/fixtures.js';
 const exec = promisify(execFile);
 const repo = new URL('../../../../../', import.meta.url);
 
-it.each([2, 3])('recovers %i SDK sessions with serialized simulated vendor input', async size => {
+// Stage-2 shipped on macOS. These two live groups compile the libproc sampler and use Unix-domain sockets.
+it.runIf(process.platform === 'darwin').each([2, 3])('recovers %i SDK sessions with serialized simulated vendor input', async size => {
   const root = await mkdtemp(join(tmpdir(), 's34-'));
   const cleanups: (() => Promise<void>)[] = [];
   try {

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { canonicalJson, type CommandError, type ErrorCode, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { ChunkTransferRef, PeerHello } from '@rawdesk/contracts/devices';
-import type { ChunkManifest } from '@rawdesk/contracts/work';
+import type { ChunkManifest, WorkspaceRevision } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
 
 export const routeOperations = {
@@ -14,6 +14,13 @@ export const routeOperations = {
   'workspaces.copyFinish': { kind: 'command', version: 1 },
   'workspaces.copyApply': { kind: 'command', version: 1 },
 } as const;
+
+// A v1 workspace read handler understands revisions in listing and graph results.
+export function workspaceReadForPeer<T extends { revision?: WorkspaceRevision }>(result: T, hello?: PeerHello) {
+  if (!hello || hello.commandVersions?.['workspaces.routeRead'] === routeOperations['workspaces.routeRead'].version) return result;
+  const { revision, ...legacy } = result;
+  return legacy;
+}
 
 const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 export const hash = (value: unknown) => digest(canonicalJson(value));

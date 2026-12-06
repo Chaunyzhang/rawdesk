@@ -1,41 +1,46 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
 
-export function installApprovalPrograms(checkout: string, bin: string) {
-  const windows = process.platform === 'win32';
-  const proxy = windows ? 'rawdesk-tree-proxy.exe' : 'rawdesk-tree-proxy';
-  copyFileSync(join(checkout, 'apps/tree-proxy/target/release', proxy), join(bin, proxy));
-  if (process.platform === 'linux') return;
-  const sources = windows ? [fileURLToPath(new URL('./vendor-launcher.rs', import.meta.url))] : [
-    join(checkout, 'packages/process-platform/native/macos/process-identity.c'),
-    join(checkout, 'apps/supervisor/test/stage-2/task-wire/boot-probe.c'),
-  ];
-  const hash = createHash('sha256').update(JSON.stringify([process.platform, process.arch, process.execPath]));
-  for (const file of sources) hash.update(readFileSync(file));
-  const dir = join(checkout, 'apps/supervisor/target/test/stage-3/slice-7', hash.digest('hex'));
+const fixtures = {
+  'process-identity': ['packages/process-platform/native/macos/process-identity.c', '-std=c17', '-O2', '-lproc'],
+  'boot-probe.dylib': ['apps/supervisor/test/stage-2/task-wire/boot-probe.c', '-dynamiclib'],
+  'rawdesk-file-publish': ['packages/system-integrations/native/macos/files/publish.c', '-Wall', '-Wextra', '-Werror'],
+  'vendor.exe': ['apps/supervisor/test/stage-3/slice-7/vendor-launcher.rs'],
+} as const;
+
+export function cachedProgram(checkout: string, name: keyof typeof fixtures) {
+  const [path, ...flags] = fixtures[name];
+  const source = join(checkout, path);
+  const hash = createHash('sha256').update(JSON.stringify([name, flags, process.platform, process.arch, process.execPath]))
+    .update(readFileSync(source)).digest('hex');
+  const dir = join(checkout, 'apps/supervisor/target/test/native-fixtures', hash);
+  const output = join(dir, name);
+  if (existsSync(output)) return output;
   mkdirSync(dir, { recursive: true });
-  // Vitest can start both Slice files at once. The OS releases the lock on worker exit.
   const lock = new DatabaseSync(join(dir, 'build.lock'), { timeout: 30_000 });
   try {
     lock.exec('BEGIN IMMEDIATE');
-    for (const source of sources) {
-      const identity = basename(source) === 'process-identity.c';
-      const name = windows ? 'vendor.exe' : identity ? 'process-identity' : 'boot-probe.dylib';
-      const output = join(dir, name);
-      if (!existsSync(output)) {
-        const tmp = output + (windows ? '.part.exe' : '.part');
-        try {
-          if (windows) execFileSync('rustc', [source, '-o', tmp], { env: { ...process.env, RAWDESK_FIXTURE_NODE: process.execPath } });
-          else execFileSync('xcrun', ['clang', ...(identity ? ['-std=c17', source, '-lproc'] : ['-dynamiclib', source]), '-o', tmp]);
-          renameSync(tmp, output);
-        } finally { rmSync(tmp, { force: true }); }
-      }
-      copyFileSync(output, join(bin, name));
+    if (!existsSync(output)) {
+      const tmp = join(dir, 'building-' + name);
+      try {
+        if (name === 'vendor.exe') execFileSync('rustc', [source, '-o', tmp], { env: { ...process.env, RAWDESK_FIXTURE_NODE: process.execPath } });
+        else execFileSync('xcrun', ['clang', source, ...flags, '-o', tmp]);
+        renameSync(tmp, output);
+      } finally { rmSync(tmp, { force: true }); }
     }
     lock.exec('COMMIT');
   } finally { lock.close(); }
+  return output;
+}
+
+export const proxyName = process.platform === 'win32' ? 'rawdesk-tree-proxy.exe' : 'rawdesk-tree-proxy';
+
+export function installApprovalPrograms(checkout: string, bin: string) {
+  copyFileSync(join(checkout, 'apps/tree-proxy/target/release', proxyName), join(bin, proxyName));
+  const names = process.platform === 'win32' ? ['vendor.exe'] as const :
+    process.platform === 'darwin' ? ['process-identity', 'boot-probe.dylib'] as const : [];
+  for (const name of names) copyFileSync(cachedProgram(checkout, name), join(bin, name));
 }
