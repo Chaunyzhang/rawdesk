@@ -11,9 +11,9 @@ import { parseArgs } from 'node:util';
 import type { RequestEnvelope, TargetAddress } from '@rawdesk/contracts/base';
 import { operations as roundOps } from '@rawdesk/contracts/round/operations';
 import { operations as ownerOps } from '@rawdesk/contracts/owner/operations';
-import { connectExecutorSession, connectLocal, connectSupervisor, readLocalIdentity, localInstanceRoot, localFailure, localSocket, managedIoEndpoint } from '@rawdesk/device-transport/local';
+import { connectExecutorSession, connectLocal, connectSupervisor, localInstanceRoot, localFailure, localSocket, managedIoEndpoint } from '@rawdesk/device-transport/local';
 import { pairingCommand, runPairingCli } from './pairing.js';
-import { catalog, runToolCli, sessionExecutionMode, sessionTarget } from './tool.js';
+import { catalog, cliInstanceAddress, managedToolEnvironment, runToolCli, sessionExecutionMode, sessionTarget } from './tool.js';
 import { presentOwner } from './owner-output.js';
 import { runMailCli } from './mail.js';
 
@@ -33,9 +33,7 @@ async function managedTool(path: string, tool: string, args: string[]) {
     for await (const line of lines) {
       const reply = JSON.parse(line);
       if (reply.kind === 'unlisted') {
-        const env = { ...process.env };
-        if (reply.path === undefined) delete env.PATH;
-        else env.PATH = reply.path;
+        const env = managedToolEnvironment(process.env, reply.path);
         socket.destroy();
         const child = spawn(reply.executable, args, { stdio: 'inherit', env });
         // The cleanup below touches stdin, which the child is still using.
@@ -148,7 +146,7 @@ if (wrapper) {
   const target = JSON.parse(values.target);
   const instanceRoot = process.env.RAWDESK_INSTANCE_ROOT ?? localInstanceRoot(homedir(), values.instance);
   const deviceRead = ['devices.status', 'devices.capabilities'].includes(method);
-  const local = deviceRead && readLocalIdentity({instanceId:values.instance,instanceRoot}).instance;
+  const local = deviceRead && cliInstanceAddress({ instanceId: values.instance, instanceRoot }, commandId);
   const instanceRead = local && (target.companyId === undefined || target.instanceId !== local.instanceId || target.deviceId !== local.deviceId);
   const client = instanceRead ? await connectSupervisor({ instanceId: values.instance, instanceRoot })
     : await openInstance(values.instance, instanceRoot);

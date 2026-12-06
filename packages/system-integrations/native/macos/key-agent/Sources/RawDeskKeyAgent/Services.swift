@@ -175,6 +175,9 @@ private func listen(_ vault: Vault, registration: Registration, owner: Bool) thr
     let role = owner ? desktopID : updaterID
     let rule = "identifier \"\(role)\" and certificate leaf = H\"\(fingerprint(registration.cert))\""
     let legacyDesktop = owner ? try requirement(rule) : nil
+    // The updater assigns this stable identifier to the instance's signed Node runtime.
+    let nodeID = "com.rawdesk.component." + digest(Data("runtime/bin/node".utf8))
+    let runtime = owner ? try requirement("identifier \"\(nodeID)\" and certificate leaf = H\"\(fingerprint(registration.cert))\"") : nil
     if !owner {
         try check(xpc_connection_set_peer_code_signing_requirement(listener, rule) == 0, "Cannot install \(role) signing requirement")
     }
@@ -185,17 +188,18 @@ private func listen(_ vault: Vault, registration: Registration, owner: Bool) thr
             guard xpc_get_type(message) == XPC_TYPE_DICTIONARY, let reply = xpc_dictionary_create_reply(message) else { return }
             let required = xpc_dictionary_get_uint64(message, "version")
             let cli = owner && required == cliOwnerVersion
-            let negotiated = cli ? cliOwnerVersion : version
+            let device = owner && required == UInt64(RD_KEY_DEVICE_VERSION)
+            let negotiated = device ? UInt64(RD_KEY_DEVICE_VERSION) : (cli ? cliOwnerVersion : version)
             xpc_dictionary_set_uint64(reply, "version", negotiated)
             xpc_dictionary_set_uint64(reply, "requiredVersion", required)
             do {
                 try check(required == negotiated, "PROTOCOL_UNSUPPORTED")
                 // Only the signed desktop may use v1's shorter prompt. Check the
                 // sender of this message, never a PID or caller-supplied mode.
-                if let legacyDesktop, !cli {
+                if let expected = device ? runtime : legacyDesktop, !cli {
                     var sender: SecCode?
                     guard SecCodeCreateWithXPCMessage(message, [], &sender) == errSecSuccess, let sender,
-                          SecCodeCheckValidity(sender, [], legacyDesktop) == errSecSuccess else { throw Failure("ACCESS_DENIED") }
+                          SecCodeCheckValidity(sender, [], expected) == errSecSuccess else { throw Failure("ACCESS_DENIED") }
                 }
                 guard let id = xpc_dictionary_get_string(message, "instance"), String(cString: id) == vault.instance.id else { throw Failure("INSTANCE_MISMATCH") }
                 guard let operation = xpc_dictionary_get_string(message, "operation") else { throw Failure("INVALID_ARGUMENT") }
@@ -211,7 +215,17 @@ private func listen(_ vault: Vault, registration: Registration, owner: Bool) thr
                     if !owner && op == "manifest" { try check(length <= Int(RD_KEY_MANIFEST_MAX), "INVALID_ARGUMENT") }
                     let data = buffer.map { Data(bytes: $0, count: length) } ?? Data()
                     let result: Data
-                    if owner {
+                    if device {
+                        let instance = vault.instance
+                        try check(op == "open-device" || op == "enroll-device", "INVALID_ARGUMENT")
+                        let id = try localDeviceId(root: instance.root, instanceId: instance.id)
+                        try check(data == Data(id.utf8), "INSTANCE_MISMATCH")
+                        if op == "enroll-device" {
+                            try confirm("为 RawDesk 实例 \(instance.id) 首次登记局域网设备身份 \(id)", instance: instance)
+                        }
+                        // Only the location is returned. The signed runtime reads its separate TLS item.
+                        result = Data(instance.keychain.utf8)
+                    } else if owner {
                         let digest = xpc_dictionary_get_string(message, "digest").map { String(cString: $0) }
                         result = try ownerResponse(op, data: data, digest: digest, vault: vault, hash: registration.hash, cli: cli)
                     } else if op == "manifest" {

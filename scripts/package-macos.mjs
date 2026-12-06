@@ -25,6 +25,7 @@ const copy = (source, destination) => {
 function stageNativePrograms(instanceId, instanceRoot) {
   mkdirSync(bin, { recursive: true });
   run('pnpm', ['--filter', '@rawdesk/system-integrations', 'run', 'build:owner-cli', join(bin, 'rawdesk-owner')]);
+  buildMacDeviceAddon(join(bin, 'rawdesk_owner.node'));
   copy(process.execPath, join(version, files.node));
   const cargoTarget = resolve(root, process.env.CARGO_TARGET_DIR || 'apps/tree-proxy/target');
   copy(join(cargoTarget, 'release/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
@@ -53,6 +54,16 @@ function stageNativePrograms(instanceId, instanceRoot) {
   if (!withDesktop) return;
   const addon = buildOwnerProof(owner, join(root, 'target/electron-headers'));
   copy(addon, join(desktop, 'Contents/Resources/native/owner-proof.node'));
+}
+
+export function buildMacDeviceAddon(destination) {
+  const native = join(root, 'packages/system-integrations/native/macos');
+  const ipc = join(native, 'key-agent/Sources/KeyAgentIPC');
+  const headers = resolve(dirname(process.execPath), '../include/node');
+  run('/usr/bin/xcrun', ['clang', '-O2', '-fobjc-arc', '-fblocks', '-bundle', '-undefined', 'dynamic_lookup',
+    '-I', headers, '-I', join(ipc, 'include'), join(native, 'device/identity.mm'),
+    join(ipc, 'paths.c'), join(ipc, 'client.c'), '-lc++', '-framework', 'Foundation', '-framework', 'Security',
+    '-framework', 'CoreFoundation', '-o', destination]);
 }
 
 export function buildOwnerProof(ownerDirectory, headers) {

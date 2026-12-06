@@ -10,6 +10,7 @@ extern "C" {
 typedef enum { RD_KEY_OWNER = 1, RD_KEY_BUILD = 2 } rd_key_service;
 #define RD_KEY_OWNER_VERSION 1
 #define RD_KEY_OWNER_CLI_VERSION 2
+#define RD_KEY_DEVICE_VERSION 3
 #define RD_KEY_BUILD_VERSION 1
 #define RD_KEY_MANIFEST_MAX (1024 * 1024)
 

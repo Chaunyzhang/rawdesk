@@ -1,16 +1,32 @@
 import { createRequire } from 'node:module';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { InstanceConfiguration } from '@rawdesk/contracts/base';
 import { createSystemKeys, locate, type NativeKeys } from './key-agent.js';
 import { controlPoint, type Registration } from './registration.js';
 
 export type OwnerReply = { registration: Registration } | { signature: string } | { error: string };
-export function systemKeys() {
+export function nativeOwnerAddonPath(moduleUrl = import.meta.url) {
+  const pkg = fileURLToPath(new URL('../../../', moduleUrl));
+  const scope = dirname(pkg);
+  // Windows hoists workspace packages to node_modules/@rawdesk. Unix keeps packages/.
+  const version = basename(scope) === '@rawdesk' ? resolve(scope, '../..') : dirname(scope);
+  const installed = join(version, 'bin/rawdesk_owner.node');
+  if (!existsSync(installed) && existsSync(join(pkg, 'native/owner/binding.gyp'))) {
+    return join(pkg, 'native/owner/build/Release/rawdesk_owner.node');
+  }
+  return installed;
+}
+
+export function loadNativeOwnerAddon<T>(path = nativeOwnerAddonPath()): T {
+  try { return createRequire(import.meta.url)(path) as T; }
+  catch { throw new Error('OWNER_KEY_UNAVAILABLE'); }
+}
+
+export function systemKeys(path?: string) {
   if (process.platform !== 'win32' && process.platform !== 'linux') throw new Error('PROTOCOL_UNSUPPORTED');
-  try {
-    const native = createRequire(import.meta.url)('../../../native/owner/build/Release/rawdesk_owner.node') as NativeKeys;
-    return createSystemKeys(native);
-  } catch { throw new Error('OWNER_KEY_UNAVAILABLE'); }
+  return createSystemKeys(loadNativeOwnerAddon<NativeKeys>(path));
 }
 
 const errors = new Set(['OWNER_KEY_LOCKED', 'OWNER_KEY_UNAVAILABLE', 'OWNER_AUTH_UNAVAILABLE', 'OWNER_CANCELLED',

@@ -1,7 +1,7 @@
 // Run in RawDeskUpdater's verified checkout. No target executable runs on the Mac.
 import { createHash } from 'node:crypto';
-import { closeSync, copyFileSync, chmodSync, createReadStream, lstatSync, mkdirSync, openSync,
-  readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync,
+  readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { activeProjects, buildTypeScript, root, run } from './build.mjs';
@@ -49,6 +49,66 @@ function checkoutFile(path) {
     throw new Error('Expected a native build component in the approved checkout');
   }
   return file;
+}
+
+export function stageOwnerAddon({ platform, arch }, source, directory) {
+  const bytes = readFileSync(source);
+  let machine, expected;
+  if (platform === 'win32' && bytes.length >= 64 && bytes.toString('ascii', 0, 2) === 'MZ') {
+    const pe = bytes.readUInt32LE(60);
+    if (pe >= 64 && pe + 26 <= bytes.length && bytes.readUInt32LE(pe) === 0x4550 &&
+        bytes.readUInt16LE(pe + 24) === 0x20b && (bytes.readUInt16LE(pe + 22) & 0x2000)) {
+      machine = bytes.readUInt16LE(pe + 4);
+      expected = { x64: 0x8664, arm64: 0xaa64 }[arch];
+    }
+  } else if (platform === 'linux' && bytes.length >= 64 && bytes.readUInt32BE(0) === 0x7f454c46 &&
+             bytes[4] === 2 && bytes[5] === 1 && bytes.readUInt16LE(16) === 3) {
+    machine = bytes.readUInt16LE(18);
+    expected = { x64: 62, arm64: 183 }[arch];
+  }
+  if (expected === undefined || machine !== expected || !bytes.includes('napi_register_module_v1')) {
+    throw new Error('Invalid rawdesk_owner.node for ' + platform + '-' + arch);
+  }
+  mkdirSync(join(directory, 'bin'), { recursive: true });
+  writeFileSync(join(directory, 'bin/rawdesk_owner.node'), bytes, { flag: 'wx', mode: 0o755 });
+}
+
+function targetOwnerAddon(target, triple) {
+  const native = join(root, 'packages/system-integrations/native/owner');
+  const prebuilt = join(native, 'prebuilds', target.platform + '-' + target.arch, 'rawdesk_owner.node');
+  const scratch = join(root, 'target/native-owner', triple);
+  const output = join(scratch, 'rawdesk_owner.node');
+  mkdirSync(scratch, { recursive: true });
+  // RawDeskUpdater runs in the approved commit's fresh checkout. A prebuild is
+  // part of that tree, just like binding.cc. Otherwise compile those sources here.
+  if (existsSync(prebuilt)) {
+    const fd = openSync(output, 'wx');
+    try {
+      execFileSync('git', ['cat-file', 'blob', 'HEAD:' + relative(root, prebuilt)], { cwd: root, stdio: ['ignore', fd, 'inherit'] });
+    } finally { closeSync(fd); }
+    return output;
+  }
+  run(process.execPath, [join(native, 'embed-review.cjs'), join(scratch, 'review-source.h')]);
+  const headers = resolve(dirname(process.execPath), '../include/node');
+  const binding = join(native, 'binding.cc');
+  if (target.platform === 'win32') {
+    // The configured MSVC toolchain supplies its SDK and target Node 24 import library.
+    run('clang-cl', ['--target=' + triple, '/nologo', '/LD', '/MD', '/EHsc', '/std:c++20', '/utf-8',
+      '/DBUILDING_NODE_EXTENSION', '/DUSING_V8_SHARED=1', '/DNAPI_VERSION=9',
+      '/DUNICODE', '/D_UNICODE', '/DNOMINMAX', '/DWIN32_LEAN_AND_MEAN',
+      '/I' + headers, '/I' + scratch, binding, join(native, 'windows.cc'), '/link', '/OUT:' + output,
+      'node.lib', 'Advapi32.lib', 'Crypt32.lib', 'User32.lib', 'WindowsApp.lib'], scratch);
+  } else {
+    const prefix = (target.arch === 'x64' ? 'x86_64' : 'aarch64') + '-linux-gnu-';
+    const flags = name => {
+      const response = join(scratch, name + '.rsp');
+      writeFileSync(response, execFileSync(prefix + 'pkg-config', ['--' + name, 'libsecret-1', 'polkit-gobject-1']));
+      return '@' + response;
+    };
+    run(prefix + 'g++', ['-std=c++20', '-O2', '-shared', '-fPIC', '-DNAPI_VERSION=9', '-I', headers, '-I', scratch,
+      flags('cflags'), binding, join(native, 'linux.cc'), flags('libs'), '-o', output], scratch);
+  }
+  return output;
 }
 
 // The hoisted install links libraries both at the root and under their consumers.
@@ -104,6 +164,7 @@ async function packageTarget(platform, arch, distribution) {
   const { platformLayout } = await import('@rawdesk/contracts/base');
   const node = platformLayout(platform).versionFiles.node.replaceAll('\\', '/');
   await stageTargetNode(target, distribution, join(version, node), join(root, 'target'));
+  stageOwnerAddon(target, targetOwnerAddon(target, triple), version);
   run('cargo', ['build', '--release', '--locked', '--target', triple, '--manifest-path', 'apps/tree-proxy/Cargo.toml']);
   const { components } = await loadNativeInstallPort();
   const native = await components(target);
