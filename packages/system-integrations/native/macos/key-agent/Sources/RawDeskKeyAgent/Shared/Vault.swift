@@ -66,7 +66,7 @@ package struct Vault {
         let attrs: [CFString: Any] = [kSecUseKeychain: chain, kSecUseDataProtectionKeychain: false,
             kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom, kSecAttrKeySizeInBits: 256,
             kSecAttrIsExtractable: false, kSecAttrIsPermanent: true, kSecAttrApplicationTag: tag(use),
-            kSecAttrAccess: try signingAccess(requirement("identifier \"\(agentID)\"")),
+            kSecAttrAccess: try itemAccess(requirement("identifier \"\(agentID)\""), right: CSSM_ACL_AUTHORIZATION_TAG(CSSM_ACL_AUTHORIZATION_SIGN)),
             kSecPrivateKeyAttrs: [kSecAttrCanSign: true, kSecAttrCanDecrypt: false, kSecAttrCanDerive: false, kSecAttrCanUnwrap: false]]
         var pub: SecKey?, priv: SecKey?
         try checked(SecKeyGeneratePair(attrs as CFDictionary, &pub, &priv), "Create \(use.rawValue) key")
@@ -116,9 +116,10 @@ package struct Vault {
     }
     package func clear() throws {
         var items = [SecKeychainItem]()
-        for name in ["installation", "cdhash", "control"] {
+        for name in ["installation", "cdhash", "control", "device-tls"] {
             if let item = try find(recordQuery(name)) { items.append(item as! SecKeychainItem) }
         }
+        if let secret = try deviceItem() { items.append(secret) }
         if let cert = try certificate() { items.append(unsafeBitCast(cert, to: SecKeychainItem.self)) }
         for use in Use.allCases {
             for kind in [true, false] {
@@ -126,5 +127,63 @@ package struct Vault {
             }
         }
         for item in items { try checked(SecKeychainItemDelete(item), "Delete selected instance item") }
+    }
+}
+
+extension Vault: DeviceTLSStorage {
+    // Keep the original service/account so an existing key can never be mistaken for an empty slot.
+    private var deviceQuery: [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: instance.label + ".owner.device-tls"]
+    }
+    package func deviceItem() throws -> SecKeychainItem? {
+        try find(deviceQuery).map { $0 as! SecKeychainItem }
+    }
+    package func deviceRecord() throws -> Data? {
+        var status: SecKeychainStatus = 0
+        try checked(SecKeychainGetStatus(chain, &status), "Read device keychain status")
+        try check(status & UInt32(kSecUnlockStateStatus) != 0, "OWNER_KEY_LOCKED")
+        return try record("device-tls")
+    }
+    package func deviceCopy() throws -> Data? {
+        let fd = open(instance.directory.appendingPathComponent("device-key.sha256").path,
+                      O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        if fd < 0 && errno == ENOENT { return nil }
+        guard fd >= 0 else { throw Failure("OWNER_KEY_UNAVAILABLE") }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? handle.close() }
+        var st = stat()
+        try check(fstat(fd, &st) == 0 && st.st_mode & S_IFMT == S_IFREG && st.st_size == 64, "OWNER_KEY_UNAVAILABLE")
+        return try handle.readToEnd() ?? Data()
+    }
+    package func deviceSecret(for deviceID: String) throws -> Data? {
+        var query = deviceQuery
+        query[kSecMatchSearchList] = [chain]
+        query[kSecUseDataProtectionKeychain] = false
+        query[kSecUseAuthenticationUI] = kSecUseAuthenticationUIFail
+        query[kSecReturnAttributes] = true
+        query[kSecReturnData] = true
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &value)
+        if status == errSecItemNotFound {
+            try check(try deviceItem() == nil, "OWNER_KEY_UNAVAILABLE")
+            return nil
+        }
+        if status == errSecInteractionNotAllowed || status == errSecAuthFailed { throw Failure("OWNER_KEY_LOCKED") }
+        try checked(status, "Read device TLS key")
+        guard let row = value as? [CFString: Any], row[kSecAttrAccount] as? String == deviceID,
+              let bytes = row[kSecValueData] as? Data else { throw Failure("OWNER_KEY_UNAVAILABLE") }
+        return bytes
+    }
+    package func addDeviceSecret(_ bytes: Data, for deviceID: String) throws {
+        var entry = deviceQuery
+        entry[kSecUseKeychain] = chain
+        entry[kSecUseDataProtectionKeychain] = false
+        entry[kSecAttrAccount] = deviceID
+        entry[kSecAttrAccess] = try itemAccess(requirement("identifier \"\(agentID)\""), right: CSSM_ACL_AUTHORIZATION_TAG(CSSM_ACL_AUTHORIZATION_DECRYPT))
+        entry[kSecValueData] = bytes
+        try checked(SecItemAdd(entry as CFDictionary, nil), "Create unique device TLS key")
+    }
+    package func addDeviceRecord(_ fingerprint: Data) throws {
+        try store(fingerprint, as: "device-tls")
     }
 }

@@ -92,7 +92,7 @@ private func cliSummary(_ packet: Object, request: Object, issuer: Object) throw
     }
 }
 
-private func localDeviceId(root: String, instanceId: String) throws -> String {
+func localDeviceId(root: String, instanceId: String) throws -> String {
     let file = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("local-identity.json")
     try check(rd_key_inside(root, file.path) != 0, "INSTANCE_MISMATCH")
     let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
@@ -175,6 +175,9 @@ private func listen(_ vault: Vault, registration: Registration, owner: Bool) thr
     let role = owner ? desktopID : updaterID
     let rule = "identifier \"\(role)\" and certificate leaf = H\"\(fingerprint(registration.cert))\""
     let legacyDesktop = owner ? try requirement(rule) : nil
+    // The updater assigns this stable identifier to the instance's signed Node runtime.
+    let nodeID = "com.rawdesk.component." + digest(Data("runtime/bin/node".utf8))
+    let runtime = owner ? try requirement("identifier \"\(nodeID)\" and certificate leaf = H\"\(fingerprint(registration.cert))\"") : nil
     if !owner {
         try check(xpc_connection_set_peer_code_signing_requirement(listener, rule) == 0, "Cannot install \(role) signing requirement")
     }
@@ -185,17 +188,18 @@ private func listen(_ vault: Vault, registration: Registration, owner: Bool) thr
             guard xpc_get_type(message) == XPC_TYPE_DICTIONARY, let reply = xpc_dictionary_create_reply(message) else { return }
             let required = xpc_dictionary_get_uint64(message, "version")
             let cli = owner && required == cliOwnerVersion
-            let negotiated = cli ? cliOwnerVersion : version
+            let device = owner && required == UInt64(RD_KEY_DEVICE_VERSION)
+            let negotiated = device ? UInt64(RD_KEY_DEVICE_VERSION) : (cli ? cliOwnerVersion : version)
             xpc_dictionary_set_uint64(reply, "version", negotiated)
             xpc_dictionary_set_uint64(reply, "requiredVersion", required)
             do {
                 try check(required == negotiated, "PROTOCOL_UNSUPPORTED")
                 // Only the signed desktop may use v1's shorter prompt. Check the
                 // sender of this message, never a PID or caller-supplied mode.
-                if let legacyDesktop, !cli {
+                if let expected = device ? runtime : legacyDesktop, !cli {
                     var sender: SecCode?
                     guard SecCodeCreateWithXPCMessage(message, [], &sender) == errSecSuccess, let sender,
-                          SecCodeCheckValidity(sender, [], legacyDesktop) == errSecSuccess else { throw Failure("ACCESS_DENIED") }
+                          SecCodeCheckValidity(sender, [], expected) == errSecSuccess else { throw Failure("ACCESS_DENIED") }
                 }
                 guard let id = xpc_dictionary_get_string(message, "instance"), String(cString: id) == vault.instance.id else { throw Failure("INSTANCE_MISMATCH") }
                 guard let operation = xpc_dictionary_get_string(message, "operation") else { throw Failure("INVALID_ARGUMENT") }
@@ -211,7 +215,13 @@ private func listen(_ vault: Vault, registration: Registration, owner: Bool) thr
                     if !owner && op == "manifest" { try check(length <= Int(RD_KEY_MANIFEST_MAX), "INVALID_ARGUMENT") }
                     let data = buffer.map { Data(bytes: $0, count: length) } ?? Data()
                     let result: Data
-                    if owner {
+                    if device {
+                        let instance = vault.instance
+                        result = try withInstallationLock(instance, nonblocking: true) { _ in
+                            try deviceTLSResponse(operation: op, request: data,
+                                localDevice: localDeviceId(root: instance.root, instanceId: instance.id), storage: vault)
+                        }
+                    } else if owner {
                         let digest = xpc_dictionary_get_string(message, "digest").map { String(cString: $0) }
                         result = try ownerResponse(op, data: data, digest: digest, vault: vault, hash: registration.hash, cli: cli)
                     } else if op == "manifest" {
@@ -227,7 +237,7 @@ private func listen(_ vault: Vault, registration: Registration, owner: Bool) thr
                 xpc_dictionary_set_bool(reply, "ok", false)
                 let detail = (error as? Failure)?.description
                 let ownerErrors = ["ACCESS_DENIED", "INVALID_ARGUMENT", "INSTANCE_MISMATCH", "PROTOCOL_UNSUPPORTED", "OWNER_KEY_UNAVAILABLE",
-                                   "OWNER_AUTH_UNAVAILABLE", "OWNER_CANCELLED", "OWNER_DIGEST_MISMATCH", "OWNER_CHALLENGE_EXPIRED"]
+                                   "OWNER_KEY_LOCKED", "OWNER_AUTH_UNAVAILABLE", "OWNER_CANCELLED", "OWNER_DIGEST_MISMATCH", "OWNER_CHALLENGE_EXPIRED"]
                 let reason = owner ? detail.flatMap { ownerErrors.contains($0) ? $0 : nil } ?? "OWNER_KEY_UNAVAILABLE" :
                     detail ?? "SIGNING_UNAVAILABLE"
                 xpc_dictionary_set_string(reply, "error", reason)

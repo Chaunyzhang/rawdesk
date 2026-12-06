@@ -8,6 +8,8 @@ func initialize(_ vault: Vault, hash: String, updater: URL) throws {
     let instance = vault.instance
     try check(try checkProgram(code(at: instance.fixed), id: agentID) == hash, "Fixed agent does not match")
     try check(try vault.record("installation") == nil && vault.record("cdhash") == nil, "Installation already exists")
+    try check(try vault.deviceItem() == nil && vault.deviceRecord() == nil && vault.deviceCopy() == nil,
+              "Existing device TLS registration. Select reinstall explicitly.")
     for use in Use.allCases {
         try check(try vault.key(use) == nil && vault.key(use, privateKey: false) == nil, "Incomplete prior enrollment")
     }
@@ -43,6 +45,11 @@ func continuity(_ vault: Vault, hash: String, output: URL) throws {
     if let control = reg.keys[.control] {
         guard let originalPoint = try vault.record("control") else { throw Failure("Missing control registration") }
         try proveMaintenanceControl(control, originalPoint: originalPoint, instance: instance)
+    }
+    if try vault.deviceItem() != nil {
+        let id = try localDeviceId(root: instance.root, instanceId: instance.id)
+        _ = try deviceTLSResponse(operation: "device-key", request: Data(id.utf8), localDevice: id,
+                                  storage: vault, allowEnrollment: false)
     }
     let signer = try CodeSigner(vault, cert: reg.cert)
     try signer.signMaintenanceClients(from: runningCode(), hash: hash, instance: instance, output: output)

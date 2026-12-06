@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { createPrivateKey, createPublicKey, verify } from 'node:crypto';
+import { verify } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,9 +7,10 @@ import { canonicalJson, type InstanceConfiguration } from '@rawdesk/contracts/ba
 import { ownerChallengeBytes } from '@rawdesk/contracts/owner';
 import type { OwnerControlPort } from '../darwin/owner-port.js';
 import { checkExpiry, inspectChallenge, sha256, type Challenge, type ConfirmationPacket } from './challenge.js';
-import { systemKeys, type OwnerReply } from './helper.js';
+import type { OwnerReply } from './helper.js';
 import { locate } from './key-agent.js';
 import { controlPoint, publishControlRegistration, registeredControl } from './registration.js';
+export { bindDeviceIdentity, installedDeviceIdentity } from './device-identity.js';
 
 type Invoke = (executable: string, args: string[], input: string, timeout?: number) => Promise<OwnerReply>;
 const runHelper: Invoke = (executable, args, input, timeout) => new Promise((resolve, reject) => {
@@ -83,21 +84,6 @@ export function bindOwnerClient(instance: InstanceConfiguration, root: string,
         try { return await confirm(challenge, details, binding); }
         catch (error) { if (error instanceof Error && error.message === 'OWNER_CANCELLED') return 'cancelled'; throw error; }
       } };
-    },
-  };
-}
-
-// Only the local pairing/TLS transport receives this port and in-memory key.
-export function bindDeviceIdentity(instance: InstanceConfiguration, root: string, os = systemKeys()) {
-  const location = locate(instance, root);
-  return {
-    open(provision = false) {
-      const der = os.device(location, provision);
-      try {
-        const key = createPrivateKey({ key: der, type: 'pkcs8', format: 'der' });
-        const publicKey = createPublicKey(key).export({ type: 'spki', format: 'der' });
-        return { key, publicKey, fingerprint: sha256(publicKey) };
-      } finally { der.fill(0); }
     },
   };
 }

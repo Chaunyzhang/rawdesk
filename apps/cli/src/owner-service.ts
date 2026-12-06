@@ -1,15 +1,37 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fsyncSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { canonicalJson } from '@rawdesk/contracts/base';
+import { isDeepStrictEqual } from 'node:util';
+import { canonicalJson, type InstanceConfiguration } from '@rawdesk/contracts/base';
+import { getValidator } from '@rawdesk/contracts/base/validate';
 import type { DeviceOwnerChallenge, OwnerChallenge } from '@rawdesk/contracts/owner';
-import type { LocalEndpoint } from '@rawdesk/device-transport/local';
+import { localFailure, type LocalEndpoint } from '@rawdesk/device-transport/local';
+import { syncDirectory } from '@rawdesk/process-platform/files';
+import { bindOwnerClient } from '@rawdesk/system-integrations/native-owner/service';
+import { cliInstanceAddress } from './tool.js';
 
 const executable = fileURLToPath(new URL('../../../../bin/rawdesk-owner', import.meta.url));
 type Registration = { controlId: string; publicKey: string };
 type Reply = { registration?: Registration; signature?: string; error?: string; version?: number; requiredVersion?: number };
+
+function nativeClient(endpoint: LocalEndpoint) {
+  const address = cliInstanceAddress(endpoint);
+  let config: InstanceConfiguration;
+  try {
+    config = JSON.parse(readFileSync(join(endpoint.instanceRoot, 'instance-config.json'), 'utf8'));
+  } catch (error) {
+    if (error instanceof SyntaxError) throw localFailure('INSTANCE_MISMATCH');
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    config = { address, kind: address.instanceId === 'prod' ? 'production' : 'test', mode: 'company' };
+  }
+  if (!getValidator('#/definitions/InstanceConfiguration')(config) || !isDeepStrictEqual(config.address, address) ||
+      (process.env.RAWDESK_INSTANCE_MODE !== undefined && process.env.RAWDESK_INSTANCE_MODE !== config.mode)) {
+    throw localFailure('INSTANCE_MISMATCH');
+  }
+  return bindOwnerClient(config, endpoint.instanceRoot);
+}
 
 async function invoke(endpoint: LocalEndpoint, operation: string, input = ''): Promise<Reply> {
   const reply = await new Promise<Reply>((resolve, reject) => {
@@ -30,6 +52,10 @@ async function invoke(endpoint: LocalEndpoint, operation: string, input = ''): P
 }
 
 export async function ensureOwnerRegistration(endpoint: LocalEndpoint): Promise<void> {
+  if (process.platform === 'win32' || process.platform === 'linux') {
+    await nativeClient(endpoint).ensureRegistration();
+    return;
+  }
   const path = join(endpoint.instanceRoot, 'owner-control.json');
   if (existsSync(path)) return;
   const { registration } = await invoke(endpoint, 'enroll');
@@ -43,13 +69,13 @@ export async function ensureOwnerRegistration(endpoint: LocalEndpoint): Promise<
     } finally { closeSync(fd); }
     renameSync(staged, path);
   } finally { rmSync(staged, { force: true }); }
-  const directory = openSync(endpoint.instanceRoot, 'r');
-  try { fsyncSync(directory); } finally { closeSync(directory); }
+  await syncDirectory(endpoint.instanceRoot);
 }
 
 export async function signOwnerChallenge<T extends OwnerChallenge | DeviceOwnerChallenge>(
   endpoint: LocalEndpoint, challenge: T, details: string, binding?: string,
 ) {
+  if (process.platform === 'win32' || process.platform === 'linux') return nativeClient(endpoint).confirm(challenge, details, binding);
   const { signature } = await invoke(endpoint, 'confirm', JSON.stringify({ challenge: canonicalJson(challenge), details, binding }));
   if (!signature) throw new Error('OWNER_KEY_UNAVAILABLE');
   return { challenge, signature };

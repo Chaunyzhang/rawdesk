@@ -1,9 +1,10 @@
 import { createHash, createPublicKey, randomUUID, verify, type KeyObject } from 'node:crypto';
-import { constants } from 'node:fs';
-import { chmod, copyFile, lchmod, link, lstat, mkdir, mkdtemp, readFile, readdir, readlink,
+import * as fs from 'node:fs';
+import { chmod, copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, readlink,
   realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { json } from 'node:stream/consumers';
+import { promisify } from 'node:util';
 import { canonicalJson, platformLayout } from '@rawdesk/contracts/base';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import type { BuildManifest, BuildTarget, FirstInstallInput, FirstInstallPort, NativeInstallPort, SignedPlatformBuild } from '@rawdesk/contracts/update';
@@ -15,6 +16,14 @@ const anchorFile = 'build-public-key.x963';
 const validEnvelope = getValidator('#/definitions/SignedPlatformBuild');
 const validInstance = baseValidator('#/definitions/InstanceConfiguration');
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+
+// Node 24 exposes the callback only on hosts with O_SYMLINK. The promise
+// version exists on every host and rejects when that flag is unavailable.
+export async function restoreLinkMode(path: string, original: number, hostFs: { lchmod?: typeof fs.lchmod } = fs) {
+  if (typeof hostFs.lchmod === 'function' && ((await lstat(path)).mode & 0o111) !== (original & 0o111)) {
+    await promisify(hostFs.lchmod)(path, original & 0o777);
+  }
+}
 
 export function packagedNativePaths(platform: BuildTarget['platform']) {
   return {
@@ -95,15 +104,14 @@ async function copyPayload(source: string, staged: string, signed: SignedPlatfor
       const from = join(source, name), to = join(staged, name);
       const stat = await lstat(from);
       if (stat.isSymbolicLink()) {
-        const dest = await readlink(from, { encoding: 'buffer' });
-        await symlink(dest, to);
-        if (!portable && ((await lstat(to)).mode & 0o111) !== (stat.mode & 0o111)) await lchmod(to, stat.mode & 0o777);
+        await symlink(await readlink(from, { encoding: 'buffer' }), to);
+        if (!portable) await restoreLinkMode(to, stat.mode);
       } else if (stat.isDirectory()) {
         await mkdir(to, { mode: 0o700 });
         await copy(name);
         await chmod(to, portable ? 0o555 : 0o444 | (stat.mode & 0o111));
       } else if (stat.isFile()) {
-        await copyFile(from, to, constants.COPYFILE_EXCL);
+        await copyFile(from, to, fs.constants.COPYFILE_EXCL);
         const bits = portable ? (executable.has(normalized) ? 0o111 : 0) : stat.mode & 0o111;
         await chmod(to, 0o444 | bits);
       } else { throw new Error('Unsupported version payload entry: ' + name); }
@@ -114,11 +122,13 @@ async function copyPayload(source: string, staged: string, signed: SignedPlatfor
   await chmod(join(staged, envelopeFile), 0o444);
 }
 
-async function verifyPayload(directory: string, manifest: BuildManifest) {
+async function verifyPayload(directory: string, manifest: BuildManifest, requireOwnerAddon: boolean) {
   if (!(await lstat(directory)).isDirectory() || await artifactDigest(directory, manifest) !== manifest.build.artifactDigest) {
     throw new Error('Version payload digest mismatch');
   }
-  for (const relative of Object.values(packagedNativePaths(manifest.platform))) {
+  const required = Object.values(packagedNativePaths(manifest.platform));
+  if (requireOwnerAddon) required.push('bin/rawdesk_owner.node');
+  for (const relative of required) {
     const file = join(directory, relative);
     if (!(await lstat(file)).isFile() || await realpath(file) !== file) throw new Error('Invalid native component: ' + relative);
   }
@@ -157,12 +167,13 @@ export function firstInstallerFor(host: { platform: string; arch: string }): Fir
     await mkdir(versions, { recursive: true, mode: 0o700 });
     if (await realpath(versions) !== versions || payload === versions) throw new Error('Invalid versions directory');
     const build = signed.manifest.build;
+    const requireOwnerAddon = input.instance.kind === 'production' && target.platform !== 'darwin';
     const versionDirectory = join(root, platformLayout(target.platform).versionDirectory(build.buildId, build.artifactDigest).replaceAll('\\', '/'));
     const staged = await mkdtemp(join(versions, '.first-install-'));
     let moved = false;
     try {
       await copyPayload(payload, staged, signed);
-      await verifyPayload(staged, signed.manifest);
+      await verifyPayload(staged, signed.manifest, requireOwnerAddon);
       try {
         await rename(staged, versionDirectory);
         moved = true;
@@ -174,7 +185,7 @@ export function firstInstallerFor(host: { platform: string; arch: string }): Fir
         const prior = await readEnvelope(versionDirectory);
         verifyEnvelope(prior, key, fingerprint, target);
         if (canonicalJson(prior.manifest) !== canonicalJson(signed.manifest)) throw new Error('Conflicting installed version');
-        await verifyPayload(versionDirectory, signed.manifest);
+        await verifyPayload(versionDirectory, signed.manifest, requireOwnerAddon);
       }
       await chmod(versionDirectory, 0o555);
     } finally { if (!moved) await discardStaging(staged); }

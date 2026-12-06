@@ -47,6 +47,23 @@ export type ConnectSessionCli = (instanceId: string, secret: string) => Promise<
   call(command: WireCommandEnvelope): Promise<unknown>;
 }>;
 
+export function cliInstanceAddress(endpoint: LocalEndpoint, commandId?: string) {
+  try { return readLocalIdentity(endpoint).instance; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw localFailure('HOST_OFFLINE', commandId);
+    throw error;
+  }
+}
+
+export function managedToolEnvironment(environment: NodeJS.ProcessEnv, path: string | undefined, platform = process.platform) {
+  const env = { ...environment };
+  for (const name of Object.keys(env)) {
+    if (name === 'PATH' || (platform === 'win32' && name.toUpperCase() === 'PATH')) delete env[name];
+  }
+  if (path !== undefined) env.PATH = path;
+  return env;
+}
+
 function jsonObject(text: string | undefined, field: string, id: string) {
   if (text !== undefined) {
     try {
@@ -81,7 +98,7 @@ export function sessionExecutionMode(endpoint: LocalEndpoint) {
     throw reason;
   }
   const config = jsonObject(text, 'instance-config.json', '');
-  const { instance } = readLocalIdentity(endpoint);
+  const instance = cliInstanceAddress(endpoint);
   if (config.address?.deviceId !== instance.deviceId || config.address?.instanceId !== instance.instanceId ||
       (config.mode !== 'executor' && config.mode !== 'company')) throw localFailure('INSTANCE_MISMATCH');
   return config.mode as 'executor' | 'company';

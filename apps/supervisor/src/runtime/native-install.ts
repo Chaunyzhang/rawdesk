@@ -9,6 +9,7 @@ import { installLocalIdentity } from '../start.js';
 import { platformLayout } from '@rawdesk/contracts/base';
 import type { NativeInstallPort, ServiceInstallInput } from '@rawdesk/contracts/update';
 import { syncDirectory } from '@rawdesk/process-platform/files';
+import { installedDeviceIdentity } from '@rawdesk/system-integrations/native-owner/service';
 export { selectVersion } from './launcher.js';
 const execute = promisify(execFile);
 
@@ -66,6 +67,7 @@ export const registerService: NativeInstallPort['registerService'] = async input
     if (!stdout.trim().endsWith(',"' + input.systemUserId + '"')) throw new Error('Wrong Windows logon user');
   }
   installLocalIdentity({ instanceRoot: input.instanceRoot, instanceId: id }, input.instance.address.deviceId);
+  installedDeviceIdentity(input.instance, input.instanceRoot, dirname(dirname(input.launcherPath)));
 
   // Keep the fixed launcher across candidate changes. The fully written file
   // is published once; a retry after service-registration failure reuses it.

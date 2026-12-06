@@ -71,7 +71,7 @@ package struct Instance: Codable {
         try check([40, 64].contains(commit.utf8.count) && validHex(commit, count: commit.utf8.count) &&
                   validHex(tree, count: commit.utf8.count) && validHex(bootstrapDigest, count: 64), "Invalid source or bootstrap digest")
         let local = ["bin/RawDeskKeyAgent", "bootstrap/bin/RawDeskUpdater", "updater-installation.json",
-                     "key-agent.cdhash", "build-public-key.x963", "owner-control.json"]
+                     "key-agent.cdhash", "build-public-key.x963", "owner-control.json", "device-key.sha256"]
         for path in local {
             try check(rd_key_inside(root, directory.appendingPathComponent(path).path) != 0, "INSTANCE_MISMATCH")
         }

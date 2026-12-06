@@ -47,6 +47,12 @@ importers:
       '@rawdesk/device-transport':
         specifier: workspace:*
         version: link:../../packages/device-transport
+      '@rawdesk/process-platform':
+        specifier: workspace:*
+        version: link:../../packages/process-platform
+      '@rawdesk/system-integrations':
+        specifier: workspace:*
+        version: link:../../packages/system-integrations
 
   apps/driver-host:
     dependencies:

@@ -83,7 +83,7 @@ print_resume_command() {
 }
 check_fresh_files() {
     local part
-    for part in bin/RawDeskKeyAgent updater-installation.json key-agent.cdhash build-public-key.x963 owner-control.json bootstrap/bin/RawDeskUpdater; do
+    for part in bin/RawDeskKeyAgent updater-installation.json key-agent.cdhash build-public-key.x963 owner-control.json device-key.sha256 bootstrap/bin/RawDeskUpdater; do
         if present "$root/$part"; then
             echo "Existing installation ($part). Select resume, maintain or reinstall explicitly." >&2
             print_resume_command
