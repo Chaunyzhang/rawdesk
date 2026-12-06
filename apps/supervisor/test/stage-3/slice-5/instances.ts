@@ -1,0 +1,190 @@
+import { execFile, spawn } from 'node:child_process';
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { once } from 'node:events';
+import { constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync,
+  rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { devNull, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { canonicalJson, platformLayout, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { ownerChallengeBytes, type OwnerChallenge, type DeviceOwnerChallenge } from '@rawdesk/contracts/owner';
+import { connectLocal, connectSupervisor, socketDirectory } from '@rawdesk/device-transport/local';
+import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { expect, vi } from 'vitest';
+import { artifactDigest } from '../../../src/runtime/artifact-digest.js';
+import { versionDirectory, selectDirectory } from '../../../src/runtime/launcher.js';
+import { installLocalIdentity } from '../../../src/start.js';
+
+export const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
+const run = promisify(execFile);
+const layout = platformLayout();
+const cli = createRequire(join(repo, 'apps/cli/package.json'));
+const { runOwnerCli } = cli('./target/src/owner.js');
+const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+
+function keyPair() {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const { x, y } = publicKey.export({ format: 'jwk' });
+  return { privateKey, point: Buffer.concat([Buffer.of(4), Buffer.from(x!, 'base64url'), Buffer.from(y!, 'base64url')]) };
+}
+
+function installation(root: string, id: string, mode: 'company' | 'executor') {
+  const home = join(root, id), instanceRoot = layout.instanceRoot(home, id), endpoint = { instanceRoot, instanceId: id };
+  const address = installLocalIdentity(endpoint), company = { ...address, companyId: id };
+  const workspace = join(home, 'docs'), control = keyPair(), device = keyPair();
+  mkdirSync(workspace);
+  writeFileSync(join(instanceRoot, 'test-device-key.pem'), device.privateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 });
+  writeFileSync(join(instanceRoot, 'instance-config.json'), JSON.stringify({ address, mode, kind: 'test' }));
+  writeFileSync(join(instanceRoot, 'workspace-roots.json'), JSON.stringify([{ rootId: 'docs', ownerDeviceId: address.deviceId, localPath: workspace }]));
+  writeFileSync(join(instanceRoot, 'owner-control.json'), JSON.stringify({ controlId: 'control-' + hash(control.point), publicKey: control.point.toString('base64') }));
+  const database = layout.companyDatabase(instanceRoot, id);
+  if (mode === 'company') {
+    mkdirSync(dirname(database), { recursive: true });
+    openCompanyDatabase({ company, path: database }).close();
+  }
+  const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, 'AppData', 'Local'),
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, PATHEXT: process.env.PATHEXT, TEMP: tmpdir(), TMP: tmpdir(),
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull, RAWDESK_NOFILE: '65536', RAWDESK_HANDLE_CAPACITY: '65536',
+    RAWDESK_INSTANCE_MODE: mode, RAWDESK_INSTANCE_ROOT: instanceRoot };
+  return { id, endpoint, company, address, mode, workspace, database, env, control };
+}
+export type Site = ReturnType<typeof installation>;
+
+async function build(local: Site) {
+  const { instanceRoot } = local.endpoint, stage = join(instanceRoot, 'staging');
+  const node = join(stage, layout.versionFiles.node), bin = join(stage, 'bin');
+  mkdirSync(dirname(node), { recursive: true });
+  mkdirSync(bin);
+  copyFileSync(process.execPath, node, constants.COPYFILE_FICLONE);
+  const entry = pathToFileURL(join(repo, 'apps/engine/target/src/main.js')).href;
+  writeFileSync(join(bin, 'engine.js'), `import { isMainThread } from 'node:worker_threads';
+import { writeFileSync } from 'node:fs';
+if (isMainThread) writeFileSync(${JSON.stringify(join(instanceRoot, 'proof-engine.pid'))}, String(process.pid));
+await import(${JSON.stringify(entry)});`);
+  const executable = process.platform === 'darwin' ? 'process-identity' :
+    process.platform === 'win32' ? 'rawdesk-tree-proxy.exe' : 'rawdesk-tree-proxy';
+  if (process.platform === 'darwin') {
+    await run('xcrun', ['clang', '-std=c17', '-O2', join(repo, 'packages/process-platform/native/macos/process-identity.c'),
+      '-lproc', '-o', join(bin, executable)]);
+  } else {
+    copyFileSync(join(repo, 'apps/tree-proxy/target/release', executable), join(bin, executable));
+  }
+  cpSync(join(repo, 'presets'), join(stage, 'presets'), { recursive: true });
+  const format = { artifactDigestFormat: 'portable-v2' as const,
+    executablePaths: [layout.versionFiles.node.replaceAll('\\', '/'), 'bin/' + executable] };
+  const identity = { buildId: 'slice-proof', artifactDigest: await artifactDigest(stage, format) };
+  const manifest = { build: identity, engineVersion: 1, platform: process.platform, arch: process.arch, ...format,
+    sourceRepository: 'fixture/rawdesk', sourceCommit: 'a'.repeat(40), sourceTree: 'b'.repeat(40) };
+  const signer = keyPair(), bytes = Buffer.from(canonicalJson(manifest));
+  writeFileSync(join(instanceRoot, 'build-public-key.x963'), signer.point);
+  writeFileSync(join(stage, 'build-manifest.json'), JSON.stringify({ manifest, proof: { manifestDigest: hash(bytes),
+    publicKeyRef: 'sha256:' + hash(signer.point), signature: sign('sha256', bytes, signer.privateKey).toString('base64') } }));
+  const destination = join(instanceRoot, versionDirectory(identity));
+  mkdirSync(dirname(destination), { recursive: true });
+  renameSync(stage, destination);
+  await selectDirectory(instanceRoot, identity);
+  return destination;
+}
+
+export function wire(target: InstanceAddress, method: string, params: Record<string, unknown> = {}, commandId: string = randomUUID()): WireCommandEnvelope {
+  return { protocolMajor: 1, target, method, commandId, params };
+}
+
+async function start(site: Site, allowed: Site, cleanup: Array<() => Promise<void>>, timeout: Promise<never>) {
+  const { instanceRoot } = site.endpoint;
+  writeFileSync(join(instanceRoot, 'pairing.json'), JSON.stringify({ host: '127.0.0.1', port: 0, loopback: true,
+    ...(site.mode === 'company' ? { companyId: site.id } : { allowedCompanies: [allowed.company] }) }));
+  const cwd = site.mode === 'company' ? await build(site) : instanceRoot;
+  if (site.mode === 'executor' && process.platform === 'darwin') {
+    mkdirSync(join(cwd, 'bin'), { recursive: true });
+    await run('xcrun', ['clang', join(repo, 'packages/system-integrations/native/macos/files/publish.c'),
+      '-o', join(cwd, 'bin/rawdesk-file-publish')]);
+  }
+  const directory = socketDirectory(site.endpoint);
+  const entry = pathToFileURL(join(repo, 'apps/supervisor/target/src/main.js')).href;
+  const wrapper = join(instanceRoot, 'guardian.mjs');
+  // IPC permits orderly SIGTERM handling on Windows too. The Mac sandbox masks the boot UUID.
+  writeFileSync(wrapper, `import child from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+if (process.platform === 'darwin') {
+  const run = child.execFileSync;
+  child.execFileSync = (file, args, ...rest) => file === '/usr/sbin/sysctl' && args?.join(' ') === '-n kern.bootsessionuuid'
+    ? 'fixture-boot' : run(file, args, ...rest);
+  syncBuiltinESMExports();
+}
+process.once('message', () => { process.disconnect(); process.emit('SIGTERM'); });
+await import(${JSON.stringify(entry)});`);
+  const child = spawn(process.execPath, [wrapper, '--instance=' + site.id], {
+    cwd, env: site.env, detached: process.platform !== 'win32', stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+  const done = once(child, 'close'), stderr: string[] = [];
+  child.stderr?.on('data', part => stderr.push(String(part)));
+  let closing: Promise<void> | undefined;
+  function close() {
+    return closing ??= (async () => {
+      const force = setTimeout(() => child.kill('SIGKILL'), 2000).unref();
+      try {
+        if (child.connected) child.send('stop');
+        await done;
+        const pidFile = join(instanceRoot, 'proof-engine.pid');
+        for (const pid of [child.pid!, ...(existsSync(pidFile) ? [Number(readFileSync(pidFile, 'utf8'))] : [])])
+          expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+        if (process.platform !== 'win32') expect(() => process.kill(-child.pid!, 0)).toThrow(/ESRCH/);
+      } finally { clearTimeout(force); rmSync(directory, { recursive: true, force: true }); }
+    })();
+  }
+  cleanup.push(close);
+  const exited = done.then(() => { throw Error(site.id + ' exited\n' + stderr.join('')); });
+  void exited.catch(() => {});
+  try {
+    const client = await Promise.race([vi.waitFor(() => connectSupervisor(site.endpoint), { timeout: 5500 }), exited, timeout]);
+    if (site.mode === 'company') await Promise.race([connectLocal(site.endpoint), exited, timeout]);
+    return { ...site, call: client.query as (w: WireCommandEnvelope) => Promise<any>, close };
+  } catch (error) { throw new Error(site.id + ' startup: ' + JSON.stringify(error) + '\n' + stderr.join(''), { cause: error }); }
+}
+export type Guardian = Awaited<ReturnType<typeof start>>;
+
+export async function pair(a: Guardian, b: Guardian, via?: string) {
+  const { port, self: peer } = await b.call(wire(b.address, 'pairing.info'));
+  const address = via ?? 'wss://127.0.0.1:' + port;
+  const { code } = await b.call(wire(b.address, 'pairing.offer'));
+  const exchange = await a.call(wire(a.address, 'pairing.exchange', { address, peer, code, generation: 1 }));
+  const { pending } = await b.call(wire(b.address, 'pairing.info'));
+  async function approve(local: Guardian, exchange: unknown) {
+    return runOwnerCli(['owner', 'pair', '--instance', local.id, ...(local.mode === 'company' ? ['--company', local.id] : []),
+      '--params', JSON.stringify(exchange), '--expected-version', '0'], (id: string) => expect(id).toBe(local.id), {
+      connectLocal: () => connectLocal(local.endpoint), connectSupervisor: () => connectSupervisor(local.endpoint),
+      ensureOwnerRegistration: async () => {}, signOwnerChallenge: async (_: unknown, challenge: OwnerChallenge | DeviceOwnerChallenge) =>
+        ({ challenge, signature: sign('sha256', ownerChallengeBytes(challenge), local.control.privateKey).toString('base64') }),
+    });
+  }
+  await approve(a, exchange);
+  await approve(b, pending.find((item: typeof exchange) => item.pairingId === exchange.pairingId));
+  const connect = (generation: number) => a.call(wire(a.address, 'pairing.connect', { address, peer, generation }));
+  await connect(2);
+  return connect;
+}
+
+export async function withInstances(mode: Site['mode'], proof: (a: Guardian, b: Guardian) => Promise<void>,
+  prepare?: (a: Site, b: Site) => void) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'rd-sl35-')));
+  const cleanup: Array<() => Promise<void>> = [];
+  const expired = Promise.withResolvers<never>();
+  void expired.promise.catch(() => {});
+  const deadline = setTimeout(() => expired.reject(Error('Dual-instance proof timed out')), 21_000).unref();
+  try {
+    const a = installation(root, 'studio', 'company'), b = installation(root, 'press', mode);
+    prepare?.(a, b);
+    const host = await start(a, b, cleanup, expired.promise);
+    const other = await start(b, a, cleanup, expired.promise);
+    await Promise.race([proof(host, other), expired.promise]);
+  } finally {
+    clearTimeout(deadline);
+    try {
+      const closed = await Promise.allSettled(cleanup.map(close => close()));
+      for (const result of closed) if (result.status === 'rejected') throw result.reason;
+    }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  }
+}
