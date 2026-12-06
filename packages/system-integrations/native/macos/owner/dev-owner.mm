@@ -4,7 +4,7 @@
 DevOwner devOwner(NSString *instance, NSString *root) {
     char canonical[PATH_MAX];
     if (![instance hasPrefix:@"dev-"] || ![instance isEqual:@RD_DEV_INSTANCE] ||
-        rd_key_root(instance.UTF8String, root.fileSystemRepresentation, canonical)) return {};
+        rd_key_root(instance.UTF8String, root.UTF8String, canonical)) return {};
     NSData *bytes = [[NSData alloc] initWithBase64EncodedString:@RD_DEV_ROOT_B64 options:0];
     NSString *expected = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
     if (![@(canonical) isEqual:expected]) return {};

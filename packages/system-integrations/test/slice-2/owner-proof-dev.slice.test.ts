@@ -29,10 +29,13 @@ it.runIf(process.platform === 'darwin')('loads the development addon only for it
     expect(run(id, root, enroll)).toBe('HOST_OFFLINE');
     expect(run(id, root, 'addon.confirmAndSign({ request: { operationDigest: "abc" } }, "abc", "{}", undefined)'))
       .toBe('HOST_OFFLINE');
+    expect(run(id, root, 'addon.confirmAndSign({ request: { operationDigest: "abc" } }, "abc", "{}", "approval binding", "extra")'))
+      .toBe('INVALID_ARGUMENT');
     expect(run(id, root, enroll, '--instance=prod')).toBe('INSTANCE_MISMATCH');
     expect(run(id, root, 'addon.confirmAndSign({ request: { operationDigest: "abc" } }, "wrong", "{}")'))
       .toBe('OWNER_DIGEST_MISMATCH');
     expect(run(id, temp, enroll)).toBe('INSTANCE_MISMATCH');
+    expect(run(id, '', enroll)).toBe('INSTANCE_MISMATCH');
     const prod = join(userInfo().homedir, 'Library/Application Support/RawDesk/instances/prod');
     expect(run(id, prod, enroll)).toBe('INSTANCE_MISMATCH');
     expect(run('prod', root, enroll)).toBe('INSTANCE_MISMATCH');

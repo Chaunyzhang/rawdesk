@@ -256,7 +256,7 @@ napi_value start(napi_env env, napi_callback_info info) {
         job->enroll = mode != nullptr;
         if (!job->enroll) {
 #ifdef RAWDESK_DEVELOPMENT_OWNER
-            if (argc < 3) throw Failure{"INVALID_ARGUMENT"};
+            if (argc != 3 && argc != 4) throw Failure{"INVALID_ARGUMENT"};
             job->details = nativeString(env, args[2]);
             if (argc == 4) {
                 napi_valuetype type;
@@ -284,7 +284,7 @@ napi_value start(napi_env env, napi_callback_info info) {
 NAPI_MODULE_INIT() {
 #ifdef RAWDESK_DEVELOPMENT_OWNER
     try {
-        developmentOwner();
+        @autoreleasepool { developmentOwner(); }
     } catch (const Failure &error) {
         napi_throw_error(env, error.reason, error.reason);
         return nullptr;
