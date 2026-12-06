@@ -9,7 +9,7 @@ import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/val
 import { getValidator as treeValidator } from '@rawdesk/contracts/tree/validate';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { inventoryKey, publishRecord, readRecord } from './inventory.js';
+import { readInventory, inventoryKey, publishRecord, readRecord } from './inventory.js';
 
 export type PeerLaunch = RemoteOpenRound['launch'];
 export interface PeerOpenContext {
@@ -129,7 +129,16 @@ export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun,
     try { await pending; } finally { if (admitting.get(id) === pending) admitting.delete(id); }
     return outcome(link, launch, false);
   }
-  return { open, lookup: outcome,
+  async function admitted(company: CompanyAddress, id: string) {
+    const saved = await readRecord<Registration>(file(id));
+    if (saved && matches(saved.launch, company) && ['opened', 'spending'].includes(saved.phase)) return saved.launch;
+  }
+  return { open, lookup: outcome, admitted,
+    async originals(company: CompanyAddress) {
+      const entries = await readInventory(root);
+      const launches = await Promise.all(entries.map(entry => admitted(company, entry.tree.launchId)));
+      return launches.filter((item): item is PeerLaunch => !!item);
+    },
     async ownsProbe(company: CompanyAddress, tree: PeerLaunch['tree'], round: PeerLaunch['permit']['binding']['round'], account: RegisteredAccount) {
       const original = await readRecord<Registration>(file(tree.launchId));
       return !!original && matches(original.launch, company) && equal(tree, original.launch.tree) &&

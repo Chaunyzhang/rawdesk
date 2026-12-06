@@ -1,3 +1,9 @@
+import { reconcileReservation } from '@rawdesk/budget/settle';
+import { revokeSessionTokens, sameInstance } from '@rawdesk/command-runtime/session-caller';
+import { closeOccupant } from '@rawdesk/occupancy/close-worker';
+import { placementRef } from '@rawdesk/occupancy/attempt';
+import { peerId } from '@rawdesk/devices/routes';
+import { readCompanyTrust } from '@rawdesk/privacy/device-trust';
 import { scopedCredentialValue } from './boundary-credentials.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -515,6 +521,13 @@ function requestFinding(db: DatabaseSync, tx: TransactionReader, params: Harness
       return { state: 'notApplied', sourceRef };
     }
     if (attempt.state === 'needsReconciliation' || attempt.state === 'terminated') return { state: 'unknown', ...(notice && { sourceRef: noticeId }) };
+    if (!sameInstance(attempt.binding.execution, tx.company)) {
+      const execution = attempt.binding.execution;
+      const trust = readCompanyTrust(tx, execution);
+      const observation = tx.readRow({ domain: 'devices.observation', id: peerId(execution) })?.value;
+      if (!trust?.paired || (observation?.state === 'offline' && observation.connectionGeneration === trust.connectionGeneration &&
+          observation.trustVersion === trust.version)) return { state: 'unknown' };
+    }
     return { state: 'pending' };
   }
   if (tx.readRow(interruptCommandRef(round.role, originalRequestId))?.value.attemptId === round.attemptId) {
@@ -564,7 +577,7 @@ export function abandonedRequest(tx: TransactionReader, round: D.RoundRef, reque
 }
 
 const validReconcile = getValidator();
-export const reconcileAction = (db: DatabaseSync): CommandHandler<Reconciliation> => ({ decide(tx, wire, caller) {
+export const reconcileAction = (db: DatabaseSync, settle = reconcileReservation): CommandHandler<Reconciliation> => ({ decide(tx, wire, caller) {
   const request = wire as HarnessRequest<'actions.reconcile'>;
   const failed = (code: 'INVALID_ARGUMENT' | 'ACCESS_DENIED' | 'INSTANCE_MISMATCH' | 'WRITE_CONFLICT', location: string) =>
     ({ commandId: wire.commandId, status: 'failed', error: { code, location, correlationId: wire.commandId,
@@ -591,8 +604,25 @@ export const reconcileAction = (db: DatabaseSync): CommandHandler<Reconciliation
   if (abandoned) return { status: 'applied', changes: {}, result: abandoned };
   if (finding.state !== 'unknown') return failed('WRITE_CONFLICT', 'reconciliation.state');
   const decision: Reconciliation = { ...result, state: 'abandoned', sourceRef: sourceRef ?? wire.commandId };
+  const events: NonNullable<DomainChanges['events']>[number][] = [];
   const rows: Change[] = [{ ref: key, expectedVersion: 0, next: { version: 1, value: { decision, externalEffect: finding } as Record<string, unknown> } }];
   if (!actionId && originalRequestId === intent.intentId) {
+    if (!sameInstance(attempt.binding.execution, tx.company)) {
+      const current = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
+      if (current?.attemptId === round.attemptId && current.sessionId === round.sessionId &&
+          current.occupancyGeneration === round.occupancyGeneration && tx.readRow(placementRef(round.role))?.value.state !== 'pendingHandoff') {
+        rows.push(...closeOccupant(tx, round.role, round.occupancyGeneration).rows);
+        const tokens = db.prepare(`SELECT id FROM current_rows WHERE domain='session.token' AND
+          value_json->>'$.role.roleId'=? AND value_json->>'$.occupancyGeneration'=? AND value_json->>'$.revoked'=0`)
+          .all(round.role.roleId, round.occupancyGeneration);
+        rows.push(...revokeSessionTokens(tx, tokens.map(token => String(token.id))).rows ?? []);
+      }
+      const reservation = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value.permit as D.RoundPermit<'wire'> | undefined;
+      if (!reservation || !equal(reservation.binding.round, round)) return failed('WRITE_CONFLICT', 'budget.reservation');
+      const changes = settle(tx, reservation.consumptionId, decision.sourceRef!).changes;
+      rows.push(...changes.rows);
+      events.push(...changes.events);
+    }
     rows.push(...closeProviderRequests(db, tx, round.attemptId, Date.now()));
     rows.push({ ref, expectedVersion: row.version, next: { version: row.version + 1, value: { ...attempt, state: 'terminated' } } });
     const markerRef = mailWakeupRef(round.role);
@@ -610,6 +640,6 @@ export const reconcileAction = (db: DatabaseSync): CommandHandler<Reconciliation
     const ref = requestRef(round.attemptId, originalRequestId);
     if (tx.readRow(ref)?.value.form) rows.push(...resolvedForm(tx, ref.id));
   }
-  return { status: 'applied', result: decision, changes: { rows, events: [{ eventId: key.id, kind: key.domain, target: round.role,
+  return { status: 'applied', result: decision, changes: { rows, events: [...events, { eventId: key.id, kind: key.domain, target: round.role,
     commandId: wire.commandId, causeId: originalRequestId, data: { ...decision, externalEffect: finding, subjectId: caller.subjectId } }] } };
 } });

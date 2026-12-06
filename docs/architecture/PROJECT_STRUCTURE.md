@@ -48,7 +48,7 @@ packages/
   diagnostics/            本地结构化日志、指标、诊断包
 plugins/
   memory-retriever/         可选语义检索器，仅通过受限宿主接口请求嵌入、读取候选集和提交派生行
-  local-model-advisor/      CEO 可调用的顾问工具，经宿主代理访问本机推理服务
+  local-model-advisor/      RAW 可调用的顾问工具，经宿主代理访问本机推理服务
 presets/                  默认组织、提示词和 Skill 的可替换数据包
 fixtures/
   provider-streams/       已脱敏的版本化三家报文

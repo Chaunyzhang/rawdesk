@@ -18,12 +18,21 @@ export interface LocalEndpoint { instanceId: string; instanceRoot: string }
 export interface LocalIdentity { instance: InstanceAddress; key: string }
 export interface LocalClient {
   readonly instance: InstanceAddress;
-  command<M extends MethodOfKind<'command'>>(request: CommandEnvelope<M>): Promise<Receipt<OperationTypes[M]['result']>>;
+  command<M extends MethodOfKind<'command'>>(request: CommandEnvelope<M>, signal?: AbortSignal): Promise<Receipt<OperationTypes[M]['result']>>;
   query<M extends MethodOfKind<'query'>>(request: CommandEnvelope<M>): Promise<OperationTypes[M]['result']>;
   subscribe<M extends MethodOfKind<'subscription'>>(request: CommandEnvelope<M>): AsyncIterable<OperationTypes[M]['result']>;
 }
 
 export type ConnectLocal = (endpoint: LocalEndpoint) => Promise<LocalClient>;
+
+export function isWorkspaceTool(method: string) {
+  return ['workspaces.list', 'workspaces.find', 'workspaces.read', 'workspaces.write',
+    'workspaces.diff', 'workspaces.transfer'].includes(method);
+}
+
+export function isWorkspaceOperation(method: string) {
+  return isWorkspaceTool(method) || method === 'workspaces.gitGraph';
+}
 
 export function localFailure(code: ErrorCode, id?: unknown): { error: CommandError } {
   const correlationId = typeof id === 'string' && id.length > 0 ? id : randomUUID();
@@ -184,7 +193,8 @@ export async function listenLocal(endpoint: LocalEndpoint, service: string, hand
       }
       if (service !== 'supervisor') {
         const request = frame.request as WireCommandEnvelope | undefined;
-        if (request?.target?.instanceId !== instanceId || request.target.deviceId !== deviceId) {
+        if (!request?.target || (!isWorkspaceOperation(request.method) &&
+          (request.target.instanceId !== instanceId || request.target.deviceId !== deviceId))) {
           throw localFailure('INSTANCE_MISMATCH', request?.commandId);
         }
         if (request.protocolMajor !== 1) throw localFailure('PROTOCOL_UNSUPPORTED', request.commandId);
@@ -248,6 +258,7 @@ function clientFor(endpoint: LocalEndpoint, identity: LocalIdentity, fixedServic
       const service = selected ?? await discover(endpoint, identity, signal, request.target.companyId);
       const connection = await open(endpoint, identity, service, signal);
       socket = connection.socket;
+      signal?.throwIfAborted();
       sent = true;
       await connection.wire.send({ kind, request });
       for (;;) {
@@ -257,7 +268,10 @@ function clientFor(endpoint: LocalEndpoint, identity: LocalIdentity, fixedServic
         if (kind !== 'subscription') return;
       }
     } catch (reason) {
-      if (signal?.aborted) return;
+      if (signal?.aborted) {
+        if (sent && kind === 'command') throw localFailure('EFFECT_UNKNOWN', request.commandId);
+        return;
+      }
       const problem = failure(reason, 'HOST_OFFLINE', request.commandId);
       if (sent && kind === 'command' && problem.error.code === 'HOST_OFFLINE') {
         throw localFailure('EFFECT_UNKNOWN', request.commandId);
@@ -265,28 +279,28 @@ function clientFor(endpoint: LocalEndpoint, identity: LocalIdentity, fixedServic
       throw problem;
     } finally { socket?.destroy(); }
   }
-  async function single(kind: string, request: WireCommandEnvelope, selected?: string) {
-    for await (const value of exchange(kind, request, undefined, selected)) return value;
+  async function single(kind: string, request: WireCommandEnvelope, selected?: string, signal?: AbortSignal) {
+    for await (const value of exchange(kind, request, signal, selected)) return value;
     throw localFailure('HOST_OFFLINE', request.commandId);
   }
   return {
     instance: identity.instance,
-    async command(request: WireCommandEnvelope) {
+    async command(request: WireCommandEnvelope, signal?: AbortSignal) {
       try {
         const mail = !fixedService && (request.method === 'conversation.send' ||
           (request.method === 'session.command' && (request.params.command as WireCommandEnvelope)?.method === 'conversation.send'));
-        const discoverWriter = () => discover(endpoint, identity, undefined, request.target.companyId, true);
+        const discoverWriter = () => discover(endpoint, identity, signal, request.target.companyId, true);
         let selected = mail ? await discoverWriter() : fixedService;
         for (;;) {
           try {
-            const receipt = await single('command', request, selected);
+            const receipt = await single('command', request, selected, signal);
             if (receipt.status === 'failed') throw { error: receipt.error };
             return receipt;
           } catch (reason) {
             const { error } = failure(reason, 'HOST_OFFLINE', request.commandId);
             const writerConflict = error.code === 'WRITE_CONFLICT' && error.location === 'runtime.writer';
             const disconnected = error.location === 'local' && (error.code === 'HOST_OFFLINE' || error.code === 'EFFECT_UNKNOWN');
-            if (!mail || (!writerConflict && !disconnected)) throw reason;
+            if (signal?.aborted || !mail || (!writerConflict && !disconnected)) throw reason;
             // Discovery may have raced the transfer. Only a different writer may
             // reconcile this exact envelope, including an ACK lost with the old socket.
             const next = await discoverWriter();

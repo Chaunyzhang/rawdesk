@@ -11,7 +11,7 @@ use rawdesk_tree_proxy::{
     control::{Binding, Connection, Identity, Proxy},
     spool::mcp::Endpoint,
     tree::{
-        Consumer, FrameHeader, McpReply, ProcessIdentity, RoundRef, Route, StreamAck,
+        Consumer, FrameHeader, McpReply, ProcessIdentity, RemoteStream, RoundRef, Route, StreamAck,
         TreeOwnership, TreeRef,
     },
 };
@@ -58,6 +58,7 @@ struct Boundary {
     round: Option<RoundRef>,
     seal: Option<bool>,
     retire: Option<bool>,
+    host_ack: Option<rawdesk_tree_proxy::tree::RemoteArchiveAck>,
     finish: Option<bool>,
     host_pid: Option<i32>,
     host_generation: Option<i64>,
@@ -281,13 +282,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .current_dir(&launch.cwd)
         .env_clear()
         .envs(&launch.env);
-    let proxy = Proxy::start(
+    let proxy = Proxy::start_owned(
         launch.local.clone(),
         launch.tree.clone(),
         &launch.config_file,
         &launch.spool,
         &launch.sockets,
         &mut cli,
+        remote.then(|| rawdesk_tree_proxy::tree::RemoteRoundRef {
+            execution: launch.header.receiver.clone(),
+            tree: launch.tree.clone(),
+            round: launch.round.clone(),
+        }),
     )?;
     proxy.set_active_round(Some(launch.round))?;
     let processes: Vec<ProcessIdentity> = {
@@ -520,16 +526,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 || old.engine_launch_id != next.engine_launch_id
             {
                 if running(&owners.guardian.exit) && !owners.guardian.matches(pid)
-                    || next.connection_generation <= old.connection_generation
+                    || (next.connection_generation <= old.connection_generation
+                        && !(remote
+                            && next.connection_generation == old.connection_generation
+                            && next.engine_launch_id != old.engine_launch_id))
                 {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
+                let mcp_generation = owners.mcp_generation;
                 *owners = Controller::new(
                     &p,
                     Peer::new(pid)?,
                     engine_pid.map(Peer::new).transpose()?,
                     next,
                 )?;
+                if remote {
+                    owners.mcp_generation = owners.mcp_generation.max(mcp_generation);
+                }
             }
             let driver = driver.lock().unwrap();
             Ok(if running(&driver.exit) { driver.pid } else { 0 })
@@ -643,6 +656,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let snapshot = || -> io::Result<_> {
             let request = Boundary::receive(&socket, &expected, &launch.tree)?;
+            if let Some(ack) = request.host_ack {
+                let owner = seal_guardian.read().unwrap();
+                if !is_guardian
+                    || !owner.guardian.matches(pid)
+                    || serde_json::to_value(&ack.header)? != serde_json::to_value(&request.header)?
+                    || owner.header.connection_generation != expected.connection_generation
+                    || owner.header.engine_launch_id != expected.engine_launch_id
+                {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                match ack.stream {
+                    RemoteStream::RawOutput => p.output.confirm_remote(&ack)?,
+                    RemoteStream::McpRequest => endpoint.confirm_remote(&ack)?,
+                    _ => return Err(io::ErrorKind::InvalidInput.into()),
+                }
+            }
             if request.finish == Some(true) {
                 if !is_guardian {
                     return Err(io::ErrorKind::PermissionDenied.into());

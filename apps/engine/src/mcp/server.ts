@@ -5,7 +5,7 @@ import type { SessionToken } from '@rawdesk/contracts/work';
 import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
 import { sameInstance, sessionCaller, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import { sessionOperations, type SessionCallPort } from '@rawdesk/command-runtime/work-ports';
-import { localFailure } from '@rawdesk/device-transport/local';
+import { isWorkspaceTool, localFailure } from '@rawdesk/device-transport/local';
 import { authenticateSession, checkProxyRequest } from './identity.js';
 
 interface Operation {
@@ -113,7 +113,8 @@ export function createSessionTools(groups: readonly SessionOperationGroup[], han
       }
       validate(entry.branch, command, command.commandId);
       const { target } = command;
-      if (!sameInstance(target, session.role)) throw localFailure('INSTANCE_MISMATCH', command.commandId);
+      if (!isWorkspaceTool(command.method) && !sameInstance(target, session.role))
+        throw localFailure('INSTANCE_MISMATCH', command.commandId);
       if (target.companyId !== undefined && target.companyId !== session.role.companyId) {
         throw localFailure('ACCESS_DENIED', command.commandId);
       }

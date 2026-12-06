@@ -24,6 +24,10 @@
       "types": "./target/src/git/worktree.d.ts",
       "default": "./target/src/git/worktree.js"
     },
+    "./git/transfer": {
+      "types": "./target/src/git/transfer.d.ts",
+      "default": "./target/src/git/transfer.js"
+    },
     "./git/managed-tools": {
       "types": "./target/src/git/managed-tools.d.ts",
       "default": "./target/src/git/managed-tools.js"

@@ -24,13 +24,15 @@ type ReconnectBinding = {
   proxyHeader: FrameHeader;
 };
 
-export async function registerTreeController(versionRoot: string, entry: InventoryEntry, header: FrameHeader) {
-  const socket = createConnection(siblingEndpoint(entry.controlSocket, 'register.sock'));
+export async function registerTreeController(versionRoot: string, entry: InventoryEntry, header: FrameHeader, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const socket = createConnection({ path: siblingEndpoint(entry.controlSocket, 'register.sock'), signal });
   try {
     socket.on('error', () => socket.destroy());
     await once(socket, 'connect');
     if (await socketPeerPid(versionRoot, socket) !== entry.proxy?.pid) throw new Error('Wrong registration endpoint');
     if (socket.destroyed || socket.readableEnded) throw socket.errored ?? new Error('Proxy disconnected during identity check');
+    signal?.throwIfAborted();
     socket.end(JSON.stringify({ tree: entry.tree, header }) + '\n');
     let reply = '';
     for await (const chunk of socket) reply += chunk.toString();
