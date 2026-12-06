@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { InstanceAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
@@ -74,8 +74,7 @@ it('pins a Git checkout through restart, compares exact commits and copies only 
       removedPaths: ['remove.txt'], destination: root(b) };
     const pack = join(temp, 'pack'), overlay = join(temp, 'overlay');
     const file = join(temp, 'draft');
-    const bytes = await source.prepare(params, pack, signal);
-    writeFileSync(file, bytes[0]!);
+    await source.prepare(params, pack, signal, (_index, bytes) => writeFileSync(file, bytes));
     const received = await target.applyGit(params, [{ path: 'draft.txt', content: file }], pack, overlay, () => {}, signal);
     expect(received).toMatchObject({ commit: second, location: root(b) });
     expect(git(right.contents, 'rev-parse', 'HEAD')).toBe(second);
@@ -93,6 +92,40 @@ it('pins a Git checkout through restart, compares exact commits and copies only 
     await target.applyGit(alternate, [{ path: 'draft.txt', content: file }], pack, overlay, () => {}, signal);
     expect(git(join(right.contents, 'alternate'), 'rev-parse', 'HEAD', alternate.targetRef).split('\n')).toEqual([second, second]);
   } finally { source.close(); target.close(); rmSync(temp, { recursive: true, force: true }); }
+});
+
+it('uses local-clone objects and reads a full patch larger than one MiB', async () => {
+  const temp = realpathSync.native(mkdtempSync(join(tmpdir(), 'rawdesk-workspace-s3-13-')));
+  const sourceRoot = holder(temp, a), cloneRoot = holder(temp, b);
+  const clone = cloneRoot.create();
+  try {
+    git(sourceRoot.contents, 'init', '--initial-branch=main', '--template=');
+    git(sourceRoot.contents, 'config', 'user.email', 'fixture@example.invalid');
+    git(sourceRoot.contents, 'config', 'user.name', 'Fixture');
+    writeFileSync(join(sourceRoot.contents, 'draft.txt'), 'first\n');
+    git(sourceRoot.contents, 'add', '.');
+    git(sourceRoot.contents, 'commit', '-m', 'first');
+    const first = git(sourceRoot.contents, 'rev-parse', 'HEAD');
+    const body = 'long line\n'.repeat(105_000) + 'last line\n';
+    writeFileSync(join(sourceRoot.contents, 'draft.txt'), body);
+    git(sourceRoot.contents, 'commit', '-am', 'second');
+    const second = git(sourceRoot.contents, 'rev-parse', 'HEAD');
+    git(temp, 'clone', '--local', sourceRoot.contents, cloneRoot.contents);
+    const object = join(cloneRoot.contents, '.git', 'objects', second.slice(0, 2), second.slice(2));
+    expect(statSync(object).nlink).toBeGreaterThan(1);
+    const listed = await clone.list(root(b));
+    expect(listed.revision?.commit).toBe(second);
+    expect((await clone.graph(root(b))).commits).toContainEqual({ commit: second, parents: [first], refs: expect.arrayContaining(['refs/heads/main']) });
+    const difference = await clone.diff({ repository: root(b), baseCommit: first, headCommit: second });
+    expect(difference.patch.length).toBeGreaterThan(1_048_576);
+    expect(difference.patch.endsWith('+last line\n')).toBe(true);
+    const pack = join(temp, 'pack');
+    await clone.prepare({ source: listed.revision!, destination: root(a), files: [], targetRef: 'refs/heads/copy' },
+      pack, new AbortController().signal);
+    expect(readFileSync(pack).subarray(0, 4).toString('ascii')).toBe('PACK');
+    linkSync(object, join(cloneRoot.instanceRoot, 'protected-object'));
+    await expect(clone.list(root(b))).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  } finally { clone.close(); rmSync(temp, { recursive: true, force: true }); }
 });
 
 it('rechecks protected source and destination aliases even with a valid historical file revision', async () => {

@@ -255,6 +255,43 @@ export function createPathGuard(instanceRoot: string, extra: readonly string[] =
       }, root);
     }
   }
+  // Git clones legitimately share immutable objects across repositories. Walk
+  // the metadata without following links and check shared objects against the
+  // protected directories by inode, without reading any protected contents.
+  function checkGitStorage(path: string, sharedObjects = false) {
+    const leaves = new Set<string>();
+    inspect(path, root => {
+      if (!root.info.isDirectory() || root.path !== path) denied();
+      const pending = [path], links: Links = new Map();
+      while (pending.length) {
+        const dir = pending.pop()!;
+        const before = lstatSync(dir, { bigint: true });
+        if (!before.isDirectory() || realpathSync.native(dir) !== dir || protectedIds.has(zoneId(before))) denied();
+        for (const name of readdirSync(dir)) {
+          const child = join(dir, name), info = lstatSync(child, { bigint: true });
+          checkName(child);
+          if (protectedIds.has(zoneId(info)) || (!info.isFile() && !info.isDirectory())) denied();
+          if (info.isDirectory()) pending.push(child);
+          else if (info.nlink > 1n) {
+            if (sharedObjects) leaves.add(zoneId(info));
+            else publicLinks(path, info, links);
+          }
+        }
+        const after = lstatSync(dir, { bigint: true });
+        if (key(before) !== key(after) || before.ctimeNs !== after.ctimeNs) conflict();
+      }
+    });
+    if (!leaves.size) return;
+    const pending = zones.map(zone => canonicalPrefix(zone)), seen = new Set<string>();
+    while (pending.length) {
+      const path = pending.pop()!, info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if (!info) continue;
+      if (leaves.has(zoneId(info))) denied();
+      if (!info.isDirectory() || seen.has(key(info))) continue;
+      seen.add(key(info));
+      for (const name of readdirSync(path)) pending.push(join(path, name));
+    }
+  }
   function checkIdentity(info: BigIntStats) {
     refresh();
     if (protectedIds.has(zoneId(info))) denied();
@@ -269,7 +306,7 @@ export function createPathGuard(instanceRoot: string, extra: readonly string[] =
       for (const known of protectedIds) if (known.startsWith(prefix)) denied();
     }
   }
-  return { open, inspect, bytes, entry, candidate, checkRemoval, checkIdentity, checkStored };
+  return { open, inspect, bytes, entry, candidate, checkRemoval, checkGitStorage, checkIdentity, checkStored };
 }
 
 export type PathGuard = ReturnType<typeof createPathGuard>;

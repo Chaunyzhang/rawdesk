@@ -81,8 +81,14 @@ export function workspaceCommands(options: Start, company: CompanyAddress, write
       const receipt = { commandId: wire.commandId, status, commitSequence: tx.commitSequence, result } satisfies Receipt;
       if (wire.method === 'workspaces.write') {
         if (result.commandId !== wire.commandId) throw localFailure('WRITE_CONFLICT', wire.commandId);
-        tx.apply(recordFileReceipt(tx, { source: company, sourceGeneration: caller.sourceGeneration }, occurrence,
-          wire.params.location as WorkspaceLocation, { ...result, commandId: occurrence } as WorkspaceWriteReceipt));
+        try {
+          tx.apply(recordFileReceipt(tx, { source: company, sourceGeneration: caller.sourceGeneration }, occurrence,
+            wire.params.location as WorkspaceLocation, { ...result, commandId: occurrence } as WorkspaceWriteReceipt));
+        } catch (error) {
+          const code = (error as { code?: string }).code;
+          if (code === 'INVALID_ARGUMENT' || code === 'WRITE_CONFLICT') throw localFailure(code, wire.commandId);
+          throw error;
+        }
       }
       tx.apply({ rows: [{ ref, expectedVersion: prior.version, next: { version: prior.version + 1, value: { receipt } } }] });
       return receipt;

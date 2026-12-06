@@ -1,24 +1,21 @@
-import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync } from 'node:fs';
-import { open, readFile } from 'node:fs/promises';
+import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
 import { devNull } from 'node:os';
 import { basename, dirname, join, posix, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
-import { promisify } from 'node:util';
 import { canonicalJson, type InstanceAddress } from '@rawdesk/contracts/base';
 import type { CommitComparison, FileComparison, ListWorkspaceParams, TransferWorkspaceParams,
   WorkspaceCommit, WorkspaceDiff, WorkspaceLocation, WorkspaceRevision } from '@rawdesk/contracts/work';
 import { createWorkspaceFiles, type WorkspaceFilesOptions } from '../files/conditional.js';
 import { directoryEntry } from '../files/directory-entry.js';
+import { editPatch } from '../files/diff.js';
 import { gitDirectories } from '../files/git-guard.js';
 import { conflict, createPathGuard, denied, missing, within, type OpenObject } from '../files/guard.js';
 import { resolveGit } from './resolve.js';
+import { workspaceGit, type Repository } from './transfer-command.js';
 
-const exec = promisify(execFile);
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
-type Repository = { cwd: string; env: NodeJS.ProcessEnv; verify(): void };
 type Entry = { mode: string; oid: string; path: string };
 export type WorkspacePart = { path: string; content: string };
 
@@ -54,38 +51,6 @@ function checkDistinctPaths(paths: string[]) {
   })) invalid();
 }
 
-function editPatch(before: Buffer, after: Buffer, comparison: FileComparison) {
-  if (before.equals(after)) return '';
-  const label = (side: string, path: string) => JSON.stringify(side + '/' + path);
-  const names = '--- ' + label('a', comparison.before.location.relativePath) +
-    '\n+++ ' + label('b', comparison.after.location.relativePath) + '\n';
-  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  const decode = (bytes: Buffer) => {
-    if (bytes.includes(0)) return;
-    try { return text.decode(bytes); } catch { return undefined; }
-  };
-  const old = decode(before), next = decode(after);
-  if (old === undefined || next === undefined) return names + 'Binary files differ\n';
-  const lines = (value: string) => value.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-  const a = lines(old), b = lines(next);
-  let first = 0, tail = 0;
-  while (first < Math.min(a.length, b.length) && a[first] === b[first]) first++;
-  while (tail < Math.min(a.length, b.length) - first && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
-  const emit = (side: string, row: string) => side + row + (row.endsWith('\n') ? '' : '\n\\ No newline at end of file\n');
-  const removed = a.slice(first, a.length - tail), added = b.slice(first, b.length - tail);
-  const range = (count: number) => count ? (first + 1) + ',' + count : first + ',0';
-  return names + '@@ -' + range(removed.length) + ' +' + range(added.length) + ' @@\n' +
-    removed.map(row => emit('-', row)).join('') + added.map(row => emit('+', row)).join('');
-}
-
-function gitExit(child: ChildProcess): Promise<number | null> {
-  return new Promise((resolve, reject) => {
-    let failure: Error | undefined;
-    child.once('error', error => { failure = error; });
-    child.once('close', status => { if (failure) reject(failure); else resolve(status); });
-  });
-}
-
 export function createWorkspaceTransfer(options: WorkspaceFilesOptions, gitPath = resolveGit) {
   const { instanceRoot, holder, platform } = options;
   const files = createWorkspaceFiles(options);
@@ -102,41 +67,9 @@ export function createWorkspaceTransfer(options: WorkspaceFilesOptions, gitPath 
     return { location, version: Number(row.lastInsertRowid), ...(commit && { commit }) };
   };
   const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
-  const env = { ...baseEnv, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull,
+  const env = { ...baseEnv, LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull,
     GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' };
-  let executable: string | undefined;
-
-  async function git(repo: Repository, args: string[], signal?: AbortSignal, input?: Buffer | string) {
-    repo.verify();
-    executable ??= await gitPath();
-    const next = exec(executable, ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + devNull, ...args], {
-      env: repo.env, cwd: repo.cwd, signal, windowsHide: true, encoding: 'buffer',
-    });
-    if (input !== undefined) {
-      const stdin = next.child.stdin!;
-      stdin.on('error', () => {}); // Git's exit status reports a failed input stream.
-      stdin.end(input);
-    }
-    const { stdout } = await next;
-    repo.verify();
-    return stdout;
-  }
-
-  async function gitStreams(repo: Repository, args: string[], stdio: SpawnOptions['stdio'], signal: AbortSignal, input?: string) {
-    repo.verify();
-    executable ??= await gitPath();
-    const child = spawn(executable, args, { cwd: repo.cwd, env: repo.env, windowsHide: true, stdio, signal });
-    const done = gitExit(child);
-    if (input !== undefined) {
-      child.stdin!.on('error', () => {});
-      child.stdin!.end(input);
-    }
-    const status = await done;
-    if (status !== 0) conflict();
-    repo.verify();
-  }
-
-  const text = async (...args: Parameters<typeof git>) => (await git(...args)).toString('utf8').trimEnd();
+  const { run: git, streams: gitStreams, text, updateRef } = workspaceGit(gitPath);
   function hasGit(path: string) {
     return existsSync(join(path, '.git')) || (existsSync(join(path, 'HEAD')) && existsSync(join(path, 'objects')));
   }
@@ -149,8 +82,9 @@ export function createWorkspaceTransfer(options: WorkspaceFilesOptions, gitPath 
       for (const path of new Set([gitDir, commonDir])) handles.push(guard.open(path));
       // Git follows these paths internally. Validate the object and reference stores
       // before using native Git and refuse indirections to another object store.
-      for (const path of [join(commonDir, 'objects'), join(commonDir, 'refs'), join(gitDir, 'refs'), join(commonDir, 'worktrees')]) {
-        if (existsSync(path)) guard.checkRemoval(path);
+      const objects = join(commonDir, 'objects');
+      for (const path of new Set([objects, join(commonDir, 'refs'), join(gitDir, 'refs'), join(commonDir, 'worktrees')])) {
+        if (lstatSync(path, { throwIfNoEntry: false })) guard.checkGitStorage(path, path === objects);
       }
       for (const path of [join(commonDir, 'objects', 'info', 'alternates'), join(commonDir, 'objects', 'info', 'http-alternates')]) {
         if (lstatSync(path, { throwIfNoEntry: false })) denied();
@@ -218,13 +152,19 @@ export function createWorkspaceTransfer(options: WorkspaceFilesOptions, gitPath 
   }
 
   async function verifyPaths(root: WorkspaceLocation, entries: Entry[], repo: Repository, signal?: AbortSignal) {
+    const paths = new Set<string>(), links = new Set<string>();
     for (const entry of entries) {
-      await authorize(locationUnder(root, entry.path));
-      if (entry.mode === '120000') {
+      if (!paths.has(entry.path)) {
+        await authorize(locationUnder(root, entry.path));
+        paths.add(entry.path);
+      }
+      const link = entry.path + '\0' + entry.oid;
+      if (entry.mode === '120000' && !links.has(link)) {
         const target = (await git(repo, ['cat-file', 'blob', entry.oid], signal)).toString('utf8');
         await files.withObject({ ...root, relativePath: '.' }, async registered => {
           guard.candidate(resolve(registered.path, root.relativePath, dirname(entry.path), target), registered.path);
         });
+        links.add(link);
       }
     }
   }
@@ -298,7 +238,8 @@ export function createWorkspaceTransfer(options: WorkspaceFilesOptions, gitPath 
     return { paths, removed };
   }
 
-  async function prepare(params: TransferWorkspaceParams, pack: string | undefined, signal: AbortSignal) {
+  async function prepare(params: TransferWorkspaceParams, pack: string | undefined, signal: AbortSignal,
+    saveFile?: (index: number, bytes: Buffer) => Promise<void> | void) {
     const { source, files: versions } = params;
     const { paths, removed } = selection(params);
     return files.withObject(source.location, async obj => {
@@ -319,7 +260,11 @@ export function createWorkspaceTransfer(options: WorkspaceFilesOptions, gitPath 
           } finally { await fd.close(); }
         }
       });
-      return Promise.all(versions.map(async version => Buffer.from((await files.read({ revision: version })).bytesBase64, 'base64')));
+      if (saveFile) for (const [i, revision] of versions.entries()) {
+        signal.throwIfAborted();
+        const { bytesBase64 } = await files.read({ revision });
+        await saveFile(i, Buffer.from(bytesBase64, 'base64'));
+      }
     });
   }
 
@@ -341,35 +286,42 @@ export function createWorkspaceTransfer(options: WorkspaceFilesOptions, gitPath 
     return files.withObject(destination, async obj => pin(destination, obj));
   }
 
-  async function updateRef(repo: Repository, ref: string, oid: string, expected: string, detach: boolean,
-    apply: () => Promise<void>, signal: AbortSignal) {
-    repo.verify();
-    const child = spawn(executable!, ['-c', 'core.hooksPath=' + devNull, 'update-ref', '--stdin'], {
-      cwd: repo.cwd, env: repo.env, signal, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
-    });
-    const done = gitExit(child);
-    void done.catch(() => {});
-    child.stdin.on('error', () => {});
-    const replies = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-    async function reply(line: string) {
-      const next = await replies.next();
-      if (next.done || next.value !== line + ': ok') conflict();
+  async function importPack(repo: Repository, path: string, signal: AbortSignal) {
+    const fd = await open(path, 'r');
+    try { await gitStreams(repo, ['index-pack', '--stdin', '--strict'], [fd.fd, 'ignore', 'ignore'], signal); }
+    finally { await fd.close(); }
+  }
+
+  async function prepareCheckout(repo: Repository, oid: string, destination: WorkspaceLocation, parts: WorkspacePart[],
+    removed: string[], signal: AbortSignal) {
+    await commit(repo, oid, signal);
+    const entries = await tree(repo, oid, signal);
+    const tracked = new Map(entries.map(entry => [entry.path, entry]));
+    await git(repo, ['read-tree', oid], signal);
+    const changes = [];
+    for (const { path, content } of parts) {
+      const blob = await text(repo, ['hash-object', '-w', '--stdin'], signal, await readFile(content));
+      const mode = tracked.get(path)?.mode === '100755' ? '100755' : '100644';
+      changes.push(mode + ' ' + blob + '\t' + path + '\0');
     }
-    try {
-      const update = (name: string) => 'option no-deref\nupdate ' + name + ' ' + oid + ' ' + expected + '\n';
-      child.stdin.write('start\n' + update(ref) + (detach ? update('HEAD') : '') + 'prepare\n');
-      await reply('start');
-      await reply('prepare');
-      await apply();
-      repo.verify();
-      signal.throwIfAborted();
-      child.stdin.end('commit\n');
-      await reply('commit');
-      if (await done !== 0) conflict();
-    } finally {
-      child.stdin.destroy();
-      await done;
+    for (const path of removed) {
+      if (!tracked.has(path)) invalid();
+      changes.push('0 ' + zero(oid) + '\t' + path + '\0');
     }
+    if (changes.length) await git(repo, ['update-index', '-z', '--index-info'], signal, changes.join(''));
+    const desired = await text(repo, ['write-tree'], signal);
+    const desiredEntries = await tree(repo, desired, signal);
+    checkDistinctPaths(desiredEntries.map(entry => entry.path));
+    await verifyPaths(destination, [...entries, ...desiredEntries], repo, signal);
+    return { entries, desired, desiredEntries };
+  }
+
+  function refusedCheckout(error: unknown) {
+    const { code, stderr } = (error ?? {}) as { code?: number; stderr?: string };
+    if (typeof code !== 'number') return false;
+    // These errors occur while Git checks the index and worktree, before it
+    // starts updating files. I/O failures during checkout remain indeterminate.
+    return /not uptodate\. Cannot merge|would be overwritten by merge|Unable to create .*index\.lock.*File exists/.test(stderr ?? '');
   }
 
   async function applyGit(params: TransferWorkspaceParams, parts: WorkspacePart[], pack: string, index: string,
@@ -379,74 +331,84 @@ export function createWorkspaceTransfer(options: WorkspaceFilesOptions, gitPath 
     if (!ref?.startsWith('refs/') || /[\r\n\0 ]/.test(ref)) invalid();
     const branchRef = ref.startsWith('refs/heads/');
     const { removed } = selection(params);
-    await files.withObject({ ...destination, relativePath: '.' }, async root => {
-      await git({ cwd: root.path, env, verify: root.verify }, ['check-ref-format', ref], signal).catch(error => {
+    await authorize(destination);
+    for (const path of [...parts.map(part => part.path), ...removed]) await authorize(locationUnder(destination, path));
+
+    const scratch = await mkdtemp(join(dirname(index), 'git-'));
+    try {
+      const base = { cwd: scratch, env, verify: () => signal.throwIfAborted() };
+      await git(base, ['check-ref-format', ref], signal).catch(error => {
         if (error.code === 1) invalid();
         throw error;
       });
-    });
-    await authorize(destination);
-    for (const path of [...parts.map(part => part.path), ...removed]) await authorize(locationUnder(destination, path));
-    if (!expected) await ensureDirectory(destination, permit);
-    return files.withObject(destination, async obj => {
-      if (!obj.info.isDirectory()) denied();
-      const initializing = !hasGit(obj.path);
-      if (initializing) {
-        if (expected || readdirSync(obj.path).length) conflict();
-        permit();
-        await git({ cwd: obj.path, env, verify: obj.verify }, ['init', '--template=', '--initial-branch=' + (branchRef ? ref.slice(11) : 'rawdesk'),
-          '--object-format=' + (oid.length === 64 ? 'sha256' : 'sha1')], signal);
-      }
-      return repository(obj, async repo => {
-        const branch = await text(repo, ['symbolic-ref', '-q', '--no-recurse', 'HEAD'], signal).catch(() => '');
-        if (!repo.env.GIT_WORK_TREE || (branchRef ? branch !== ref : branch !== '' && !initializing)) conflict();
-        const pointsTo = await text(repo, ['symbolic-ref', '-q', ref], signal).catch(error => {
-          if (error.code === 1 || error.code === 128) return '';
-          throw error;
-        });
-        if (pointsTo) conflict();
-        if (branchRef) {
-          const worktrees = await text(repo, ['worktree', 'list', '--porcelain', '-z'], signal);
-          if (worktrees.split('\0\0').filter(entry => entry.split('\0').includes('branch ' + ref)).length !== 1) conflict();
-        } else if (!initializing && (!expected || await commit(repo, 'HEAD', signal) !== expected)) conflict();
-        const prior = await text(repo, ['rev-parse', '--verify', '--quiet', ref], signal).catch(error => {
-          if (error.code === 1) return '';
-          throw error;
-        });
-        if (prior !== (expected ?? '')) conflict();
-        const received = await open(pack, 'r');
-        try { await gitStreams(repo, ['index-pack', '--stdin', '--strict'], [received.fd, 'ignore', 'ignore'], signal); }
-        finally { await received.close(); }
-        await commit(repo, oid, signal);
-        const gitTree = await tree(repo, oid, signal);
-        await verifyPaths(destination, gitTree, repo, signal);
-        if (expected) await verifyPaths(destination, await tree(repo, expected, signal), repo, signal);
-        const byPath = new Map(gitTree.map(entry => [entry.path, entry]));
-        const overlay = { ...repo, env: { ...repo.env, GIT_INDEX_FILE: index } };
-        await git(overlay, ['read-tree', oid], signal);
-        const entries = [];
-        for (const { path, content } of parts) {
-          const blob = await text(repo, ['hash-object', '-w', '--stdin'], signal, await readFile(content));
-          const mode = byPath.get(path)?.mode === '100755' ? '100755' : '100644';
-          entries.push(mode + ' ' + blob + '\t' + path + '\0');
-        }
-        for (const path of removed) {
-          if (!byPath.has(path)) conflict();
-          entries.push('0 ' + zero(oid) + '\t' + path + '\0');
-        }
-        if (entries.length) await git(overlay, ['update-index', '-z', '--index-info'], signal, entries.join(''));
-        const desired = await text(overlay, ['write-tree'], signal);
-        checkDistinctPaths(await tree(repo, desired, signal).then(entries => entries.map(entry => entry.path)));
-        await updateRef(repo, ref, oid, expected ?? zero(oid), !branchRef, async () => {
-          await verifyPaths(destination, gitTree, repo, signal);
-          for (const path of [...parts.map(part => part.path), ...removed]) await authorize(locationUnder(destination, path));
+      const init = ['init', '--template=', '--initial-branch=' + (branchRef ? ref.slice(11) : 'rawdesk'),
+        '--object-format=' + (oid.length === 64 ? 'sha256' : 'sha1')];
+      await git(base, init, signal);
+      const stage = { ...base, env: { ...env, GIT_DIR: join(scratch, '.git'), GIT_WORK_TREE: scratch } };
+      await importPack(stage, pack, signal);
+      const { entries, desired, desiredEntries } = await prepareCheckout(stage, oid, destination, parts, removed, signal);
+      const update = ['read-tree', '-m', '-u', '--no-recurse-submodules', ...(expected ? [expected] : []), desired];
+      // Verify the object set and the checkout shape before claiming an effect.
+      const prepared = join(scratch, 'verified.pack');
+      const output = await open(prepared, 'wx');
+      try { await gitStreams(stage, ['pack-objects', '--stdout', '--revs'], ['pipe', output.fd, 'ignore'], signal, oid + '\n' + desired + '\n'); }
+      finally { await output.close(); }
+
+      if (!expected) await ensureDirectory(destination, permit);
+      return await files.withObject(destination, async obj => {
+        if (!obj.info.isDirectory()) denied();
+        const initializing = !hasGit(obj.path);
+        if (initializing) {
+          if (expected || readdirSync(obj.path).length) conflict();
+          // All input-only validation finished in the private Git repository.
           permit();
-          await git(repo, ['read-tree', '-m', '-u', '--no-recurse-submodules', ...(expected ? [expected] : []), desired], signal);
-          await git(repo, ['read-tree', oid], signal);
-        }, signal);
-        return pin(destination, obj, oid);
+          await git({ cwd: obj.path, env, verify: obj.verify }, init, signal);
+        }
+        return repository(obj, async repo => {
+          const branch = await text(repo, ['symbolic-ref', '-q', '--no-recurse', 'HEAD'], signal).catch(error => {
+            if (error.code === 1) return '';
+            throw error;
+          });
+          if (!repo.env.GIT_WORK_TREE || (branchRef ? branch !== ref : branch !== '' && !initializing)) conflict();
+          const pointsTo = await text(repo, ['symbolic-ref', '-q', ref], signal).catch(error => {
+            if (error.code === 1 || error.code === 128) return '';
+            throw error;
+          });
+          if (pointsTo) conflict();
+          if (branchRef) {
+            const worktrees = await text(repo, ['worktree', 'list', '--porcelain', '-z'], signal);
+            if (worktrees.split('\0\0').filter(entry => entry.split('\0').includes('branch ' + ref)).length !== 1) conflict();
+          } else if (!initializing && (!expected || await commit(repo, 'HEAD', signal) !== expected)) conflict();
+          const prior = await text(repo, ['rev-parse', '--verify', '--quiet', ref], signal).catch(error => {
+            if (error.code === 1) return '';
+            throw error;
+          });
+          if (prior !== (expected ?? '')) conflict();
+          if (expected) await verifyPaths(destination, await tree(repo, expected, signal), repo, signal);
+          const preview = { ...repo, env: { ...repo.env, GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(join(scratch, '.git', 'objects')) } };
+          await updateRef(preview, ref, oid, expected ?? zero(oid), !branchRef, async () => {
+            await verifyPaths(destination, [...entries, ...desiredEntries], stage, signal);
+            for (const path of removed) await authorize(locationUnder(destination, path));
+            await git(preview, [update[0]!, '-n', ...update.slice(1)], signal).catch(error => {
+              if (typeof error.code === 'number') conflict();
+              throw error;
+            });
+            await importPack(repo, prepared, signal);
+            permit();
+            await git(repo, update, signal).catch(error => {
+              if (!initializing && refusedCheckout(error)) {
+                throw Object.assign(new Error('Git checkout changed before writing'), {
+                  code: 'WRITE_CONFLICT', location: 'workspace', retry: 'reconcileFirst', unpublished: true,
+                });
+              }
+              throw error;
+            });
+            await git(repo, ['read-tree', oid], signal);
+          }, signal);
+          return pin(destination, obj, oid);
+        });
       });
-    });
+    } finally { await rm(scratch, { recursive: true, force: true }); }
   }
 
   return { files, list, graph, diff, selection, prepare, applyFiles, applyGit, authorize,
