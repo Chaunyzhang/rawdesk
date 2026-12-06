@@ -174,9 +174,10 @@ it('carries CLI and MCP over the executor gate, preserves rejection and clears d
     const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
     const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     try {
-      await expect(cliTool.runToolCli(async () => ({ instance: execution, remote: true,
+      await expect(cliTool.runToolCli(async () => ({ instance: execution,
         call: (command: WireCommandEnvelope) => call(secret, command) }), ['inbox', 'list', '--instance', endpoint.instanceId,
-        '--target', JSON.stringify(A), '--command-id', 'parsed-cli'], cliEnv)).resolves.toEqual({ method: 'inbox.list' });
+        '--target', JSON.stringify(A), '--command-id', 'parsed-cli'], cliEnv,
+        cliTool.sessionExecutionMode(endpoint) === 'executor')).resolves.toEqual({ method: 'inbox.list' });
     } finally { stdout.mockRestore(); stderr.mockRestore(); }
 
     const inFlight = call(secret, command('lost-after-send')).catch(reason => reason);

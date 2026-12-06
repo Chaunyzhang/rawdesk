@@ -21,17 +21,16 @@ const { 'conversation.send': _send, ...baseMethods } = base;
 const { 'occupancy.interruptStatus': _status, 'conversation.deliveryStatus': _deliveryStatus, ...interventionMethods } = intervention;
 export { accountingVariants } from '@rawdesk/command-runtime/pricing-ports';
 export { getValidator as accountingValidator } from '@rawdesk/contracts/accounting/validate';
-const { 'assignments.deliver': _deliver, 'assignments.dispatch': _dispatch, 'assignments.read': _read, 'occupancy.close': _close, 'organization.spawnWorker': _spawn, ...workMethods } = work;
+const { 'artifacts.read': _assetRead, 'artifacts.register': _assetRegister, 'assignments.deliver': _deliver, 'assignments.dispatch': _dispatch, 'assignments.read': _read, 'occupancy.close': _close, 'organization.spawnWorker': _spawn, ...workMethods } = work;
 const { 'conversation.send': _variantSend, 'assignments.deliver': _variantDeliver, ...variants } = collaborationVariants;
 export const publicGroups = [
   { operations: {
     'devices.status': devices['devices.status'],
     'devices.capabilities': devices['devices.capabilities'],
     'devices.attachVm': devices['devices.attachVm'],
-    'workspaces.list': devices['workspaces.list'], 'workspaces.find': devices['workspaces.find'],
-    'workspaces.read': devices['workspaces.read'], 'workspaces.write': devices['workspaces.write'],
-    'workspaces.diff': devices['workspaces.diff'], 'workspaces.transfer': devices['workspaces.transfer'],
     'devices.cancelMail': devices['devices.cancelMail'],
+    'artifacts.read': devices['artifacts.read'],
+    'artifacts.register': devices['artifacts.register'],
     'conversation.send': devices['conversation.send'],
     'conversation.deliveryStatus': devices['conversation.deliveryStatus'],
     'assignments.dispatch': devices['assignments.dispatch'],
@@ -39,6 +38,13 @@ export const publicGroups = [
     'assignments.read': devices['assignments.read'],
     'devices.pair': devices['devices.pair'],
     'devices.unpair': devices['devices.unpair'],
+    'workspaces.list': devices['workspaces.list'],
+    'workspaces.find': devices['workspaces.find'],
+    'workspaces.read': devices['workspaces.read'],
+    'workspaces.write': devices['workspaces.write'],
+    'workspaces.diff': devices['workspaces.diff'],
+    'workspaces.transfer': devices['workspaces.transfer'],
+    'workspaces.gitGraph': devices['workspaces.gitGraph'],
     'organization.spawnWorker': devices['organization.spawnWorker'],
     'occupancy.start': devices['occupancy.start'],
     'occupancy.replace': devices['occupancy.replace']

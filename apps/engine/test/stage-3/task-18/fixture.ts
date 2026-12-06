@@ -8,7 +8,7 @@ import { readCompanyTrust, reconnectCompanyPeer, requireCompanyPeer, trustRef } 
 import type { LanPorts } from '@rawdesk/device-transport/lan';
 import { put } from '../../../src/execution/wake.js';
 import { createSessionTools } from '../../../src/mcp/server.js';
-import { peerRpcWriter, registerPeerSession, revokePeerSession, sessionWorkspaceAuthority } from '../../../src/mcp/peer-rpc.js';
+import { peerRpcWriter, registerPeerSession, revokePeerSession } from '../../../src/mcp/peer-rpc.js';
 import { companySessions, groups } from '../../../src/runtime/readers.js';
 import { A, editor, proofCompany } from '../task-9/fixture.js';
 import type { Launch } from '../../../src/execution/peer-placement.js';
@@ -68,7 +68,7 @@ export function hostSession(store: ReturnType<typeof proofCompany>, handlers: Pa
   });
   const lifecycle = state();
   const actions = peerRpcWriter({ commit, state: lifecycle, sessions: companySessions(db),
-    tools: createSessionTools(groups, handlers, sessionWorkspaceAuthority(commit)) });
+    tools: createSessionTools(groups, handlers) });
   return { ...actions, lifecycle, original,
     attemptState: (state: string) => commit('test.attemptState', tx => put(tx, { domain: 'occupancy.attempt', id: round.attemptId }, { state, binding: original.permit.binding })),
     revoke: () => commit('test.revoke', tx => revokePeerSession(tx, { tree: original.tree, round, execution })),

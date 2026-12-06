@@ -21,8 +21,9 @@ export function replyHeader(request: FrameHeader): FrameHeader {
 
 type Exchange = (request: TreeChallenge | TreeInterrupt | TreeStop) => Promise<unknown>;
 
-async function withControlConnection<T>(controlSocket: string, run: (exchange: Exchange) => Promise<T>) {
-  const socket = createConnection(localSocket(controlSocket));
+async function withControlConnection<T>(controlSocket: string, run: (exchange: Exchange) => Promise<T>, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const socket = createConnection({ path: localSocket(controlSocket), signal });
   const lines = createInterface({ input: socket });
   const replies = lines[Symbol.asyncIterator]();
   try {
@@ -49,8 +50,8 @@ async function readIdentity(exchange: Exchange, request: TreeChallenge) {
   return identity;
 }
 
-export function challengeTree(controlSocket: string, request: TreeChallenge): Promise<TreeIdentityReport> {
-  return withControlConnection(controlSocket, exchange => readIdentity(exchange, request));
+export function challengeTree(controlSocket: string, request: TreeChallenge, signal?: AbortSignal): Promise<TreeIdentityReport> {
+  return withControlConnection(controlSocket, exchange => readIdentity(exchange, request), signal);
 }
 
 export function stopTree(controlSocket: string, request: TreeStop) {

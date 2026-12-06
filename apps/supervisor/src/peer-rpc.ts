@@ -24,7 +24,7 @@ import { operations as round } from '@rawdesk/contracts/round/operations';
 import { operations as owner } from '@rawdesk/contracts/owner/operations';
 import type { MCPRequest } from '@rawdesk/contracts/tree';
 import { getValidator as treeValidator } from '@rawdesk/contracts/tree/validate';
-import { executorSessionMethod, localFailure, sessionWorkspaceMethods, siblingEndpoint } from '@rawdesk/device-transport/local';
+import { executorSessionMethod, isWorkspaceTool, localFailure, siblingEndpoint } from '@rawdesk/device-transport/local';
 import { LanPeerFailure } from '@rawdesk/device-transport/lan';
 import { bootId, readProcessSnapshot, socketPeerPid } from '@rawdesk/process-platform/process-identity';
 import { inventoryKey, publishRecord, readInventory, readLaunch, readRecord } from './inventory.js';
@@ -406,7 +406,7 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
       const { origin } = session.saved;
       const company = companyOf(origin);
       const target = command.target;
-      if (!sessionWorkspaceMethods.has(command.method) &&
+      if (!isWorkspaceTool(command.method) &&
           (!sameInstance(target, company) || (target.companyId !== undefined && target.companyId !== company.companyId)))
         throw localFailure('INSTANCE_MISMATCH', id);
       if (!session.attachment || !sameInstance(origin.execution, local)) throw rpcError('HOST_OFFLINE', id);

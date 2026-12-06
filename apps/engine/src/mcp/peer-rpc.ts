@@ -61,7 +61,7 @@ export function workspaceAuthority(tx: Pick<TransactionReader, 'company' | 'read
   if (command.method === 'workspaces.transfer') verify((command.params.destination as { holder: InstanceAddress }).holder);
 }
 
-export function sessionWorkspaceAuthority(commit: Commit): SessionTargetCheck {
+function sessionWorkspaceAuthority(commit: Commit): SessionTargetCheck {
   return (command, session) => commit('execution.sessionWorkspaceTarget', tx => {
     if (session.role.companyId !== tx.company.companyId || !sameInstance(session.role, tx.company))
       throw localFailure('ACCESS_DENIED', command.commandId);
@@ -89,6 +89,7 @@ export function peerRpcWriter({ commit, state, tools, sessions }: {
   commit: Commit; state: WriterState; tools: ReturnType<typeof createSessionTools>; sessions: ReturnType<typeof createSessionIdentity>;
 }) {
   const available = () => state.active && !state.relinquished && !state.closing;
+  const verifyWorkspace = sessionWorkspaceAuthority(commit);
   function binding(tx: TransactionReader, link: PeerLink, claimed: RemoteRoundRef) {
     if (!authenticated(tx, link.execution, link)) throw localFailure('ACCESS_DENIED');
     const launch = tx.readRow(launchRef(claimed.round.attemptId))?.value as Launch | undefined;
@@ -148,10 +149,10 @@ export function peerRpcWriter({ commit, state, tools, sessions }: {
     try {
       let replyBase64: string;
       if (frame.via === 'mcp') {
-        replyBase64 = await sessionHttpReply(tools, { commandId: id, bytesBase64: frame.bytesBase64! }, path =>
-          path === begun.session.tokenDigest ? sessions.authenticate(path, link.execution) : undefined);
+        replyBase64 = await sessionHttpReply(tools, { commandId: id, bytesBase64: frame.bytesBase64! },
+          path => path === begun.session.tokenDigest ? sessions.authenticate(path, link.execution) : undefined, verifyWorkspace);
       } else {
-        const result = await tools.call(frame.command!, begun.session).then(value => ({ ok: true, value }),
+        const result = await tools.call(frame.command!, begun.session, verifyWorkspace).then(value => ({ ok: true, value }),
           (reason: { error?: unknown }) => ({ ok: false, error: validError(reason?.error) ? reason.error : localFailure('EFFECT_UNKNOWN', id).error }));
         replyBase64 = Buffer.from(JSON.stringify(result)).toString('base64');
       }

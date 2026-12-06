@@ -115,11 +115,12 @@ if (wrapper) {
   const { runOwnerCli } = await import('./owner.js');
   process.exitCode = await presentOwner(() => runOwnerCli(process.argv.slice(2), checkInstance), process.argv.includes('--json'));
 } else if (scoped) {
+  const executor = typeof requestedId === 'string' && sessionExecutionMode(scopedEndpoint(requestedId)) === 'executor';
   await runToolCli(async (instanceId, secret) => {
     const endpoint = scopedEndpoint(instanceId);
-    if (sessionExecutionMode(endpoint) === 'executor') {
+    if (executor) {
       const client = await connectExecutorSession(endpoint);
-      return { instance: client.instance, remote: true, call: command => client.call(secret, command) };
+      return { instance: client.instance, call: command => client.call(secret, command) };
     }
     const client = await openInstance(instanceId, endpoint.instanceRoot);
     return { instance: client.instance, async call(command) {
@@ -129,7 +130,7 @@ if (wrapper) {
       return send({ protocolMajor: 1, commandId: command.commandId, target: sessionTarget(command, process.env.RAWDESK_ROLE),
         method: 'session.' + kind, params: { secret, command } });
     } };
-  });
+  }, process.argv.slice(2), process.env, executor);
 } else if (pairingCommand(runtimeArgs.positionals[0], runtimeArgs.positionals[1])) {
   await runPairingCli(process.argv.slice(2));
 } else if (runtimeMethod) {

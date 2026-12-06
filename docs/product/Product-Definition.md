@@ -19,9 +19,9 @@ Audience: External — 完全免费的项目，面向会用 AI 做事的人；�
 
 以企业定制项目为例：
 
-1. 老板接单，和客户建立信任，把需求交给 CEO。
+1. 老板接单，和客户建立信任，把需求交给 RAW。
 2. Agent 拆解需求，实时向老板说明开工还缺哪些材料，每一样都说清楚是什么、为什么要。
-3. 老板向客户要材料，交给 CEO。
+3. 老板向客户要材料，交给 RAW。
 4. Agent 认为材料足够后自己开工，按需求做到达标为止，中途不需要老板。是否达标由 Agent 判断，通常是上级 Agent。
 5. 老板把成果交付给客户。
 
@@ -57,7 +57,7 @@ Not Applicable — 不做开放市场定价和获客决策。已知事实：老�
 
 | 能力 | Classification | Horizon | Architecture-Shaping |
 |---|---|---|---|
-| 组织：自带一套组织预设（默认 公司/CEO → 业务/Leader → 部门/PM → Worker），岗位和职责可自由规定；分层让每个 AI 的上下文干净 | Core | Current | Yes |
+| 组织：自带一套组织预设（默认 公司/RAW → 业务/Leader → 部门/PM → Worker），岗位和职责可自由规定；分层让每个 AI 的上下文干净 | Core | Current | Yes |
 | 自己运转：定时醒来、不停自我循环、Hook 触发 | Core | Current | Yes |
 | 协作：引擎底子扎实，支持 Agent 之间多种多样的交互（如圆桌会议、群聊、派活、打回返工、循环，只是例子，同一套底层） | Core | Current | Yes |
 | 掌控：每个 Agent 的工作全程透明，可进入任意 Agent 聊天界面随时打断与纠偏 | Core | Current | Yes |
@@ -66,17 +66,17 @@ Not Applicable — 不做开放市场定价和获客决策。已知事实：老�
 | 唤醒：通用定时唤醒与外部事件唤醒（如 GitHub issue、webhook 等） | Core | Current | Yes |
 | 本能：岗位 Skill、岗位记忆、SOP 持续沉淀 | Core | Near | Yes |
 | 永动：Agent 自主行动、全程透明、老板随时纠偏，纠偏沉淀为训练数据反哺进化 | Core | Future | Yes |
-| 多机协作：局域网里几台电脑上的 Agent 互相协作、跨机读写文件夹（Current，Atom-40）；一个 CEO 入口调度多台电脑和服务器上的全部 Agent（服务器和跨地区为 Future） | Core | Current（局域网）/ Future | Yes |
+| 多机协作：局域网里几台电脑上的 Agent 互相协作、跨机读写文件夹（Current，Atom-40）；一个 RAW 入口调度多台电脑和服务器上的全部 Agent（服务器和跨地区为 Future） | Core | Current（局域网）/ Future | Yes |
 | 浏览器：内置 AI-Native Agent 浏览器（含拟人操作），支持数据分析、SEO、流量分析与网上运营 | Core | Current | Yes |
 | AI 写代码：Vibe Coding、GitHub 工作流 | Supporting | Current | Yes |
 | 插件（高开放度扩展：支持新 Agent、岗位层级预设、底层工具，以及界面功能页面与卡片） | Supporting | Near | Yes |
-| 聊天入口：老板通过聊天界面和 CEO 说话 | Core | Current | Yes |
+| 聊天入口：老板通过聊天界面和 RAW 说话 | Core | Current | Yes |
 | 手机端 App：出门在外经用户自己的服务器直连电脑掌控公司（暂不做网页端） | Expansion | Future | Yes |
 | 云端：用户自己的服务器 24 小时运行；多地区 Agent 经用户自己的服务器串联 | Expansion | Future | Yes |
 
 ## 8. Ideal Product State
 
-**三年后的一天：老板只通过 CEO 一个入口，给自己所有机器上的所有 Agent 下指令。** 例如家里 5 台电脑上有 500 个 Agent，另有服务器上 24 小时运行的 Personal Agent，全部由 CEO 统一调度。这支队伍什么都能做：电商、视频、软件开发。
+**三年后的一天：老板只通过 RAW 一个入口，给自己所有机器上的所有 Agent 下指令。** 例如家里 5 台电脑上有 500 个 Agent，另有服务器上 24 小时运行的 Personal Agent，全部由 RAW 统一调度。这支队伍什么都能做：电商、视频、软件开发。
 
 能力的量级参照（老板原话举例）：
 - 一套系统能承接一个 100 万的企业定制化项目；
@@ -93,9 +93,9 @@ Not Applicable — 不做开放市场定价和获客决策。已知事实：老�
 2. **独立完成一个 50 万的企业订单**：订单可能是实体行业的，也可能是软件定制、系统定制、AI 嵌入工具定制等。
 3. **自己迭代 RawDesk**：对 GitHub 上的 issue 做出准确判断，并据此准确地改进平台本身。
 
-**Primary Actors**：老板；CEO 及其下属的 Claude Code、Codex、agy 三家 Agent。
+**Primary Actors**：老板；RAW 及其下属的 Claude Code、Codex、agy 三家 Agent。
 
-**Core Journey**：老板在聊天界面把事情交给 CEO → Agent 之间用各种方式协作（派活、讨论、打回返工）→ 缺材料时向老板要 → Agent 自己做到达标 → 老板对外交付；不可逆的操作等老板批准。
+**Core Journey**：老板在聊天界面把事情交给 RAW → Agent 之间用各种方式协作（派活、讨论、打回返工）→ 缺材料时向老板要 → Agent 自己做到达标 → 老板对外交付；不可逆的操作等老板批准。
 
 **Must-Have Capabilities**：Requirement-1 到 Requirement-9。Requirement-1 里的本地模型与 LoRA 放到首版发布以后，见第 14 节。
 
@@ -132,7 +132,7 @@ Product Priority: Must Together
 Architecture-Shaping: Yes
 
 Requirement-3 岗位预设
-Requirement: 自带一套岗位预设（默认 CEO → Leader → PM → Worker）；岗位和职责可自由规定；每个岗位可以挂 Skill 和系统提示词。
+Requirement: 自带一套岗位预设（默认 RAW → Leader → PM → Worker）；岗位和职责可自由规定；每个岗位可以挂 Skill 和系统提示词。最上面的 RAW 岗位自带一份模板，照贾维斯定位的几样（贴身管家口吻、站在老板身边、也管私事）做成老板可开关的提示词段落和 Skill（Atom-126）。
 Product Rationale: 想让 Agent 按某种方式做事，靠 Skill 和系统提示词，不靠平台规定。
 Related Outcome / Rule: Outcome 1–3；Rule 1
 Horizon: Current
@@ -140,7 +140,7 @@ Product Priority: Must Together
 Architecture-Shaping: Yes
 
 Requirement-4 聊天入口
-Requirement: 老板在聊天界面和 CEO 说话；Agent 能通过它向老板要材料、汇报结果。暂不做原生语音输入，但必须原生支持拖拽文件、预览图片/视频/PDF 等多模态成果，以及直接渲染动画演示、HTML 等交互式小组件。界面新写，可参考现有 RawDesk 的风格和实现方式。
+Requirement: 老板在聊天界面和 RAW 说话；Agent 能通过它向老板要材料、汇报结果。暂不做原生语音输入，但必须原生支持拖拽文件、预览图片/视频/PDF 等多模态成果，以及直接渲染动画演示、HTML 等交互式小组件。界面新写，可参考现有 RawDesk 的风格和实现方式。
 Product Rationale: 老板只出现在两头：交代事情和补材料。
 Related Outcome / Rule: Core Product Loop
 Horizon: Current
@@ -203,7 +203,7 @@ Horizon: Future
 Architecture-Shaping: Yes
 
 Requirement-13 多机统一调度
-Requirement: 一个 CEO 入口调度多台电脑和服务器上的全部 Agent；某台机器离线时它的工作暂停且本机数据暂不可查；在线机器间 Agent 可像操作本机目录一样浏览、读取、写入另一台机器的文件夹。一台机器可以只作为执行机贡献 Agent 的运行能力，不承担公司的存储和计算；执行机可以是局域网低配电脑或用户自己的云服务器；局域网低配电脑首版要有，调度在施工前几个 Stage 实现，云服务器执行机放到首版发布以后（Atom-125）。
+Requirement: 一个 RAW 入口调度多台电脑和服务器上的全部 Agent；某台机器离线时它的工作暂停且本机数据暂不可查；在线机器间 Agent 可像操作本机目录一样浏览、读取、写入另一台机器的文件夹。一台机器可以只作为执行机贡献 Agent 的运行能力，不承担公司的存储和计算；执行机可以是局域网低配电脑或用户自己的云服务器；局域网低配电脑首版要有，调度在施工前几个 Stage 实现，云服务器执行机放到首版发布以后（Atom-125）。
 Horizon: Future
 Architecture-Shaping: Yes
 
@@ -229,11 +229,11 @@ Architecture-Shaping: Yes
 
 - 引擎必须能连续运行数年、持续迭代、支持插件，并为将来的云端能力留位置。
 - 顶层对象模型以「公司」为独立实体。当前阶段默认「一台电脑就是一家公司」，老板经营多家公司时就用多台电脑，配对设备间支持跨公司协作（Atom-94、Atom-102）。公司编号和设备编号分开生成，核心对象同时带「公司 + 设备」归属，数据和协议不把一家公司绑死在一台设备上；后期打开单机多公司、按「平等联邦 → 可选总入口」演进到多设备多公司管理时，不改已有数据和地址，本机与跨公司共用统一寻址（Atom-44、Atom-103）。业务按逻辑聚合多个独立文件夹（业务文件夹 + 各部门独立文件夹），平台不做程序化目录隔离，想让 Agent 别读什么用提示词告诉它（Atom-54）。
-- 将来要从一台电脑扩到多台电脑加服务器，由一个 CEO 入口统一调度（Requirement-13、14）。每台机器各自持有本机数据（离线则暂不可查，不做跨机离线同步复制，Atom-24），但在线机器间的 Agent 需要能像操作本机目录一样跨机读写另一台机器的文件夹（Atom-49），因此文件夹/工作区引用必须自带机器归属抽象。
+- 将来要从一台电脑扩到多台电脑加服务器，由一个 RAW 入口统一调度（Requirement-13、14）。每台机器各自持有本机数据（离线则暂不可查，不做跨机离线同步复制，Atom-24），但在线机器间的 Agent 需要能像操作本机目录一样跨机读写另一台机器的文件夹（Atom-49），因此文件夹/工作区引用必须自带机器归属抽象。
 - 将来会有手机端 App 通过用户自己的服务器直连电脑（暂不做网页端，Requirement-15、Atom-48），引擎的所有控制、聊天、打断与审批能力必须通过独立、可远程接入的契约暴露，不绑死在桌面界面内部。
 - 将来插件不仅要能提供新的 Agent 对接、岗位层级预设和工具，还要支持在界面上添加自己的功能页面与卡片（Requirement-10、Atom-72），因此前后端都必须预留高开放度扩展点，「三家 Agent」「默认四级岗位」都不能是唯一选项。
 - 任意运行中的 Agent 都必须支持老板进入其聊天界面随时打断与纠偏（Atom-26、Atom-41），且不做终端接管。
-- 老板的每一次纠偏都是未来「永动自我进化」的核心训练数据（Atom-42、Atom-43）；用纠偏数据模拟老板的思考过程与说话语气先落在 CEO 岗位上，放到首版发布以后做，其他岗位以后再拓展，数据量足够后可跨业务复用（Atom-46）。底座从第一阶段就必须把「Agent 行动轨迹」与「老板纠偏」作为可追溯、可配对的长期资产保留，而不是当成普通聊天流水丢弃。
+- 老板的每一次纠偏都是未来「永动自我进化」的核心训练数据（Atom-42、Atom-43）；用纠偏数据模拟老板的思考过程与说话语气先落在 RAW 岗位上，放到首版发布以后做，其他岗位以后再拓展，数据量足够后可跨业务复用（Atom-46）。底座从第一阶段就必须把「Agent 行动轨迹」与「老板纠偏」作为可追溯、可配对的长期资产保留，而不是当成普通聊天流水丢弃。
 - 资产分层必须从底层区分「可脱敏导出的蓝图（岗位结构、职责、SOP、Skill）」与「私密运行资产（业务记忆、客户资料、凭据）」，确保数据、单岗位信息、脱敏公司模板全部可导出（Atom-47）。
 - 模型接入以本机订阅账号 + 官方 SDK / ACP 为主路径（Atom-2），且必须支持同厂商多订阅账号池隔离与绑定（Atom-86），同时在统一适配层下原生支持本地开源模型 + 挂载多版本自训 LoRA 权重（Atom-85）；预算刹车支持按不同账号设限并在平台派送层做系统级硬拦截（Atom-3、Atom-65）。
 - 平台原生「感官与手」执行原语包含：内置 AI-Native Agent 浏览器（含拟人操作、每 Worker 独立实例、Cookie 可复用与外部导入，Atom-50、Atom-75）、原生桌面操控 Computer Use（Atom-87）、文件系统与 Git Worktree（Atom-77）、以及定时/自循环/外部事件 Hook 三种唤醒（Atom-51）。
@@ -253,7 +253,7 @@ Architecture-Shaping: Yes
 
 不阻塞交接，可以在架构阶段需要时再定：
 - 宣传片尾「基于 Stably AI 的 Orca 构建」怎么处理（新仓库已定：沿用原名、旧仓库归档、MIT）。
-- 本地 3B～7B 模仿老板的小模型和 CEO 岗位怎么配合（Atom-114），架构阶段再定。
+- 本地 3B～7B 模仿老板的小模型和 RAW 岗位怎么配合（Atom-114），架构阶段再定。
 
 ## 14. Handoff to Architecture
 
@@ -292,7 +292,7 @@ Relevant Product Atoms:
 Explicitly Not Current:
 - 服务器 24 小时运行、经云端多地区串联（Requirement-14）；局域网多机协作已改为 Current（Atom-40）
 - 云服务器执行机（Atom-125 的云服务器部分），首版发布以后做（2026-12-03 老板定）
-- 本地模型与 LoRA，包括 CEO 的本地顾问和岗位换用本地模型（Atom-85、114，以及 Atom-46 的模拟老板），首版发布以后做（2026-12-03 老板定）；纠偏数据从第一阶段起照常留存
+- 本地模型与 LoRA，包括 RAW 的本地顾问和岗位换用本地模型（Atom-85、114，以及 Atom-46 的模拟老板），首版发布以后做（2026-12-03 老板定）；纠偏数据从第一阶段起照常留存
 - 手机端 App（Requirement-15，Future）；网页端暂不做
 - 原生语音输入（Atom-79，暂不做）
 - 旧版 RawDesk 数据迁移（Atom-78，独立不迁）

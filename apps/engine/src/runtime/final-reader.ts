@@ -1,3 +1,5 @@
+import { peerArtifactAccess, assignmentAttachments } from '../execution/peer-artifacts.js';
+import type { ScopedArtifactRef } from '@rawdesk/contracts/work';
 import { MessageChannel, type MessagePort } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -48,6 +50,7 @@ import { type Start, companyFile } from './writer-config.js';
 
 type SourceContext = ReturnType<FinalEvidence['mail']>;
 type FinalQuery =
+  | { kind: 'peerArtifact'; asset: ScopedArtifactRef; caller: AuthenticatedCaller }
   | ({ kind: 'public' } & PublicRead)
   | { kind: 'snapshot'; query: CompanyRead } | { kind: 'position' } | { kind: 'changes'; after: number } | { kind: 'resolve'; change: FinalChange }
   | { kind: 'capabilities'; request: HarnessRequest<'occupancy.capabilities'>; caller: AuthenticatedCaller; trustedOwner: boolean }
@@ -232,6 +235,7 @@ export function serveFinalReader(options: CompanyDatabase) {
     db.exec('BEGIN');
     try {
       switch (query.kind) {
+        case 'peerArtifact': return peerArtifactAccess(db, company, query.asset, query.caller);
         case 'recovery': {
           const { request, caller } = query;
           try {
@@ -340,7 +344,7 @@ export function serveFinalReader(options: CompanyDatabase) {
         case 'assignment': {
           try {
             const page = snapshot();
-            const { id, original, received } = peerAssignment(db, conversationViewer(company, query.caller, query.trustedOwner), query.request, company);
+            const { id, original, received } = peerAssignment(db, conversationViewer(company, query.caller, query.trustedOwner), query.request, company, query.caller);
             if (received) return received;
             append(page, byKey.get('assignments.assignment', id));
             const assignment = page.rows[0]?.row.value as Assignment | undefined;
@@ -369,7 +373,7 @@ export function serveFinalReader(options: CompanyDatabase) {
             const grants = access(query.caller, query.trustedOwner);
             const local = { ...query.request, params: { assignmentId: id } } as WorkRequest<'assignments.read'>;
             const view = workViews(page, source => workRecordId(db, source, grants))['assignments.read'](local);
-            return original ? { ...view, remoteOriginal: original } : view;
+            return original ? { ...view, remoteOriginal: original, ...assignmentAttachments(db, company, query.caller, original) } : view;
           } catch (error) { throw failure(error, query.request.commandId); }
         }
       }

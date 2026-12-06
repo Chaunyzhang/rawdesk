@@ -1,5 +1,9 @@
-import { executorSessionRpc } from './peer-rpc.js';
+import { segmentArchiver } from '@rawdesk/artifact-store/raw-segments';
+import { join } from 'node:path';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
+import type { TreeChallenge } from '@rawdesk/contracts/tree';
+import { peerStreams, receiveSegment } from './peer-streams.js';
+import { executorSessionRpc } from './peer-rpc.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { CompanyAddress, InstanceAddress, InstanceConfiguration } from '@rawdesk/contracts/base';
@@ -17,14 +21,16 @@ import type { startPairing, PairOptions } from './pairing.js';
 import type { DispatchHandler } from './host-dispatch.js';
 
 type Pairing = Awaited<ReturnType<typeof startPairing>>;
-type Writer = (company: CompanyAddress, engineLaunchId: string, value: object) => Promise<unknown>;
+type Writer = (company: CompanyAddress, engineLaunchId: string, value: object, signal: AbortSignal) => Promise<unknown>;
 const validLaunch = roundValidator('#/definitions/RemoteLaunchPermit') as (value: unknown) => value is PeerLaunch;
-const validTree = roundValidator('#/definitions/TreeRef');
+const validTree = roundValidator('#/definitions/TreeRef') as (value: unknown) => value is PeerLaunch['tree'];
 const validRole = baseValidator('#/definitions/RoleAddress');
 const validAccount = harnessValidator('#/definitions/RegisteredAccount');
 const validSession = driverValidator('#/definitions/VendorRoundRef');
 
 const executorOps: LanPorts['operations'] = {
+  'execution.resumeStreams': { kind: 'command', version: 1 },
+  'execution.control': { kind: 'command', version: 1 },
   'execution.describe': { kind: 'query', version: 1 }, 'execution.openRound': { kind: 'command', version: 1 },
   'execution.lookup': { kind: 'query', version: 1 }, 'execution.release': { kind: 'command', version: 1 },
   'execution.accountProbe': { kind: 'query', version: 1 }
@@ -34,15 +40,53 @@ const peerRpcOperations = {
   'execution.rpcLookup': { kind: 'query', version: 1 },
   'execution.rpcLink': { kind: 'query', version: 1 },
 } satisfies LanPorts['operations'];
-const companyOps: LanPorts['operations'] = { 'execution.roundCallback': { kind: 'command', version: 1 }, ...peerRpcOperations };
 type RpcWriter = {
   current(company: CompanyAddress): string | undefined;
   call(company: CompanyAddress, engineLaunchId: string, action: PeerRpcAction, value?: object): Promise<unknown>;
 };
-export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pairing: () => Pick<Pairing, 'live' | 'request'> & Partial<Pick<Pairing, 'onLink'>>) {
+const companyOps: LanPorts['operations'] = { 'execution.segment': { kind: 'chunk', version: 1 }, 'execution.roundCallback': { kind: 'command', version: 1 }, ...peerRpcOperations };
+export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pairing: () => Pick<Pairing, 'live' | 'request'> & Partial<Pick<Pairing, 'onLink' | 'chunk'>>) {
   let writer: Writer | undefined;
   let rpcWriter: RpcWriter | undefined;
   let rpc: ReturnType<typeof executorSessionRpc> | undefined;
+  let activeWriter: ((id: string) => { engineLaunchId: string } | undefined) | undefined;
+  const archiveRoot = join(endpoint.instanceRoot, 'archive');
+  let archiver = segmentArchiver(archiveRoot);
+  const shutdown = new AbortController();
+  type Subject = Parameters<NonNullable<PairOptions['chunksReady']>>[0];
+  const executors = new Map<string, Subject>();
+  const observed = new WeakSet<AbortSignal>();
+  function observeLink(live: NonNullable<ReturnType<Pairing['live']>>, local: InstanceAddress) {
+    if (live.peer.mode !== 'executor' || observed.has(live.signal)) return;
+    observed.add(live.signal);
+    live.signal.addEventListener('abort', () => {
+      for (const company of live.peer.allowedCompanies ?? []) {
+        if (!sameInstance(company, local)) continue;
+        const engine = activeWriter?.(company.companyId)?.engineLaunchId;
+        if (engine) void writer?.(company, engine, { method: 'peerDisconnected', peer: { engineLaunchId: engine,
+          execution: live.peer.address, connectionGeneration: live.connectionGeneration } }, shutdown.signal).catch(() => {});
+      }
+    }, { once: true });
+  }
+  type RemoteAttempt = { execution: InstanceAddress; connectionGeneration: number };
+  async function writerReady(identity: WriterIdentity, list: (writer: WriterIdentity) => Promise<unknown>) {
+    if (!writer) return;
+    const { company, engineLaunchId } = identity;
+    const { remoteAttempts: pending = [] } = await list(identity) as { remoteAttempts?: RemoteAttempt[] };
+    if (!pending.length && !executors.size) return;
+    const route = pairing();
+    for (const attempt of pending) {
+      const live = route.live(attempt.execution);
+      if (live) observeLink(live, company);
+      else await writer(company, engineLaunchId, { method: 'peerDisconnected', peer: { engineLaunchId, ...attempt } }, shutdown.signal);
+    }
+    await Promise.allSettled([...executors.values()].map(async subject => {
+      const live = route.live(subject.peer.address);
+      if (!live || !live.commandVersions['execution.resumeStreams'] || !live.peer.allowedCompanies?.some(allowed => sameCompany(allowed, company))) return;
+      await route.request(live.peer, live.connectionGeneration, 'command', { protocolMajor: 1, commandId: randomUUID(),
+        method: 'execution.resumeStreams', target: live.peer.address, params: { engineLaunchId } }, AbortSignal.any([live.signal, shutdown.signal, AbortSignal.timeout(30_000)]));
+    }));
+  }
   let runtime: ReturnType<typeof officialPeerHost> | undefined;
   function options(config: InstanceConfiguration): PairOptions {
     const { address: local, mode } = config;
@@ -54,10 +98,80 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
     runtime = host;
     const executor = host && peerExecutor(endpoint.instanceRoot, local, host.run, host);
     const operations = host ? executorOps : companyOps;
-    return { ...(host && executor && { async metrics(company?: CompanyAddress) {
+    const channels = new Map<string, { subject: Subject; signal: AbortSignal }>();
+    const started = new Map<string, { channel: AbortSignal; stop: AbortController; engine: string; finished: Promise<void>; retry: boolean }>();
+    function callback(subject: Subject, launch: PeerLaunch, signal: AbortSignal, method: string, params: unknown) {
+      const company = { ...subject.peer.address, companyId: subject.peer.companyId! };
+      return pairing().request(subject.peer, subject.connectionGeneration, 'command', { protocolMajor: 1, commandId: randomUUID(),
+        method: 'execution.roundCallback', target: company, params: { launch, method, params } }, signal);
+    }
+    async function startStreams(launch: PeerLaunch, recovering: boolean, engine?: string) {
+      const company = { ...launch.header.sender, companyId: launch.permit.binding.round.role.companyId };
+      const channel = channels.get(JSON.stringify([company.deviceId, company.instanceId, company.companyId]));
+      if (!channel || !host) return;
+      const { subject, signal } = channel;
+      const route = pairing(), live = route.live(company);
+      if (!route.chunk || !live?.commandVersions['execution.segment'] || signal.aborted || live.connectionGeneration !== subject.connectionGeneration) return;
+      const id = launch.tree.launchId;
+      const prior = started.get(id);
+      if (prior?.channel === signal && (!engine || engine === prior.engine) && !prior.retry) return;
+      prior?.stop.abort();
+      const done = Promise.withResolvers<void>();
+      const readers = { retry: false, finished: done.promise, channel: signal, stop: new AbortController(), engine: engine ?? launch.header.engineLaunchId };
+      started.set(id, readers);
+      const data = AbortSignal.any([signal, live.signal, readers.stop.signal]);
+      const report = (method: string, params: unknown) => callback(subject, launch, data, method, params);
+      let archiving = false;
+      try {
+        await prior?.finished;
+        data.throwIfAborted();
+        const resumed = recovering ? await report('resume', {}) as { request: TreeChallenge; active: boolean } : undefined;
+        const request = resumed?.request;
+        const h = request?.header ?? launch.header;
+        data.throwIfAborted();
+        if (engine && h.engineLaunchId !== engine) throw localFailure('HOST_OFFLINE');
+        const link = { company, execution: local, engineLaunchId: h.engineLaunchId, connectionGeneration: subject.connectionGeneration,
+          commandVersions: { ...live.commandVersions, 'execution.archiveAck': live.commandVersions['execution.segment'] } };
+        readers.engine = h.engineLaunchId;
+        const archive = (offline = false) => {
+          data.throwIfAborted();
+          archiving = true;
+          host.archive(id, peerStreams(endpoint.instanceRoot, join(socketDirectory(endpoint), id), launch, link, data,
+            (segment, bytes, stop) => route.chunk!(live.peer, subject.connectionGeneration, { protocolMajor: 1,
+              commandId: segment.header.requestId, method: segment.kind, target: company, params: { segment } }, bytes, stop), offline));
+        };
+        if (request) {
+          try { readers.retry = await host.resume(launch, link, request, resumed!.active, report, data, archive) === false; }
+          catch (error) {
+            data.throwIfAborted();
+            await report('recoveryUnknown', {});
+            throw error;
+          }
+        } else archive();
+      } catch (error) {
+        readers.retry = true;
+        if (!archiving) { readers.stop.abort(); if (started.get(id) === readers) started.delete(id); }
+        throw error;
+      } finally { done.resolve(); }
+    }
+    return { chunksReady(subject, closed) {
+      if (!host || !executor) {
+        const key = JSON.stringify(subject.peer.address);
+        executors.set(key, subject);
+        const live = pairing().live(subject.peer.address);
+        if (live) observeLink(live, local);
+        closed.addEventListener('abort', () => { if (executors.get(key) === subject) executors.delete(key); }, { once: true });
+        return;
+      }
+      if (subject.peer.mode !== 'company' || !subject.peer.companyId) return;
+      const company = { ...subject.peer.address, companyId: subject.peer.companyId };
+      const signal = AbortSignal.any([shutdown.signal, closed]);
+      channels.set(JSON.stringify([company.deviceId, company.instanceId, company.companyId]), { subject, signal });
+      void executor.originals(company).then(list => Promise.allSettled(list.map(launch => startStreams(launch, true)))).catch(() => {});
+    }, ...(host && executor && { async metrics(company?: CompanyAddress) {
       const sample = await host.metrics(company);
       return { ...sample, queuedLaunchIds: [...new Set([...sample.queuedLaunchIds, ...executor.pending()])] };
-    } }), ...(rpc && { sessionRpc: rpc.local }), remote: { operations, async *deliver(_kind, wire, hello, signal) {
+    } }), ...(rpc && { sessionRpc: rpc.local }), remote: { operations, async *deliver(_kind, wire, hello, signal, bytes) {
       const route = pairing();
       const live = route.live(hello.source.address);
       if (!live || !equal(live.peer, hello.source) || live.connectionGeneration !== hello.connectionGeneration) throw localFailure('HOST_OFFLINE');
@@ -89,15 +203,28 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
           return;
         }
         const { launch, method, params } = p;
-        if (wire.method !== 'execution.roundCallback' || !writer || live.peer.mode !== 'executor') throw localFailure('ACCESS_DENIED');
+        if (!writer || live.peer.mode !== 'executor') throw localFailure('ACCESS_DENIED');
         const company = wire.target as CompanyAddress;
-        if (!validLaunch(launch) || typeof method !== 'string' || !params || typeof params !== 'object' ||
+        if (!sameInstance(company, local)) throw localFailure('ACCESS_DENIED');
+        const engineLaunchId = activeWriter?.(company.companyId)?.engineLaunchId;
+        if (!engineLaunchId) throw localFailure('HOST_OFFLINE');
+        const peer = { company, execution: live.peer.address, engineLaunchId, subject: { peer: live.peer, connectionGeneration: live.connectionGeneration },
+          trustVersion: live.trustVersion, connectionGeneration: live.connectionGeneration, commandVersions: route.chunk ? live.commandVersions : {} };
+        const commit = (value: object) => writer!(company, engineLaunchId, value, signal);
+        if (wire.method === 'execution.segment' && bytes) {
+          const segment = p.segment;
+          if (!segment || wire.commandId !== segment.header?.requestId) throw localFailure('INVALID_ARGUMENT');
+          if (archiver.failed) archiver = segmentArchiver(archiveRoot);
+          yield await receiveSegment(endpoint.instanceRoot, { ...peer, commandVersions: { 'execution.segment': 1 } }, segment, bytes,
+            archived => commit({ method: 'archiveSegment', peer, params: { segment, archived } }), signal, archiver);
+          return;
+        }
+        if (wire.method !== 'execution.roundCallback' || !validLaunch(launch) || typeof method !== 'string' || !params || typeof params !== 'object' ||
+            !['credentials', 'confirm', 'consume', 'report', 'failed', 'issuedIntervention', 'resume', 'reconnectCheckpoint', 'reconnectReport', 'retainedReport', 'recoveryUnknown'].includes(method) ||
             (method === 'failed' && typeof params.uncertain !== 'boolean')) throw localFailure('INVALID_ARGUMENT');
-        if (!sameCompany(launch.permit.binding.round.role, company) || !sameInstance(company, local) ||
-            !sameInstance(launch.permit.binding.execution, live.peer.address)) throw localFailure('ACCESS_DENIED');
-        const peer = { company, execution: live.peer.address, subject: { peer: live.peer, connectionGeneration: live.connectionGeneration },
-          trustVersion: live.trustVersion, connectionGeneration: live.connectionGeneration, engineLaunchId: launch.header.engineLaunchId };
-        yield await writer(company, launch.header.engineLaunchId, { launch, peer, method, params });
+        if (!sameCompany(launch.permit.binding.round.role, company) || !sameInstance(launch.permit.binding.execution, live.peer.address))
+          throw localFailure('ACCESS_DENIED');
+        yield await commit({ launch, peer, method, params });
         return;
       }
       if (hello.source.mode !== 'company' || !hello.source.companyId) throw localFailure('ACCESS_DENIED');
@@ -106,6 +233,15 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
       const link: AuthenticatedExecutionLink = { company, execution: local, engineLaunchId: p.engineLaunchId,
         connectionGeneration: live.connectionGeneration, commandVersions: Object.fromEntries(Object.entries(operations).map(([key, op]) => [key, op.version])) };
       switch (wire.method) {
+        case 'execution.resumeStreams':
+          void Promise.allSettled((await executor.originals(company)).map(launch => startStreams(launch, true, p.engineLaunchId)));
+          yield {}; return;
+        case 'execution.control': {
+          if (!validTree(p.tree)) throw localFailure('INVALID_ARGUMENT');
+          const original = await executor.admitted(company, p.tree.launchId);
+          if (!original) throw localFailure('ACCESS_DENIED');
+          yield await host.control(original, link, p, signal); return;
+        }
         case 'execution.describe': yield await host.describe(p.account, p.model); return;
         case 'execution.lookup':
           if (!validLaunch(p.original)) throw localFailure('INVALID_ARGUMENT');
@@ -113,16 +249,22 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
         case 'execution.release':
           if (!validRole(p.seat?.role) || !Number.isSafeInteger(p.seat.occupancyGeneration) ||
               !Array.isArray(p.seat.trees) || !p.seat.trees.every((tree: unknown) => validTree(tree))) throw localFailure('INVALID_ARGUMENT');
-          yield await executor.release(link, p.seat, host.retire); return;
+          yield await executor.release(link, p.seat, async launch => {
+            await host.retire(launch);
+            started.get(launch.tree.launchId)?.stop.abort();
+            started.delete(launch.tree.launchId);
+          }); return;
         case 'execution.accountProbe':
           if (!validTree(p.probe?.tree) || !validSession(p.probe.session) || !validAccount(p.probe.account))
             throw localFailure('INVALID_ARGUMENT');
           if (!await executor.ownsProbe(company, p.probe.tree, p.probe.session.round, p.probe.account)) throw localFailure('ACCESS_DENIED');
           yield await host.probe(p.probe, company, signal); return;
         case 'execution.openRound': {
-          yield await executor.open(link, p.frame, p.context, live.signal, (method, params) =>
-            route.request(live.peer, live.connectionGeneration, 'command', { protocolMajor: 1, commandId: randomUUID(),
-              method: 'execution.roundCallback', target: company, params: { launch: p.frame.launch, method, params } }, live.signal));
+          yield await executor.open(link, p.frame, p.context, live.signal, async (method, params) => {
+            const result = await callback({ peer: live.peer, connectionGeneration: live.connectionGeneration }, p.frame.launch, live.signal, method, params);
+            if (method === 'consume' && result === 'consumed') void startStreams(p.frame.launch, false).catch(() => {});
+            return result;
+          });
           return;
         }
         default: throw localFailure('PROTOCOL_UNSUPPORTED');
@@ -130,7 +272,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
     } } };
   }
   function companyDispatch(bind: Writer, local: InstanceAddress, endpointFor: (id: string) => { engineLaunchId: string } | undefined): DispatchHandler {
-    writer = bind;
+    writer = bind; activeWriter = endpointFor;
     return async (p, socket, engineLaunchId) => {
       const stop = new AbortController();
       socket.once('close', () => stop.abort());
@@ -142,11 +284,12 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
         const route = pairing(), live = route.live(execution);
         if (!live || live.peer.mode !== 'executor' || (p.link && (p.link.connectionGeneration !== live.connectionGeneration ||
             p.link.trustVersion !== live.trustVersion || p.link.engineLaunchId !== engineLaunchId))) throw localFailure('HOST_OFFLINE');
-        const methods = { connect: 'execution.describe', open: 'execution.openRound', lookup: 'execution.lookup',
+        observeLink(live, local);
+        const methods = { control: 'execution.control', connect: 'execution.describe', open: 'execution.openRound', lookup: 'execution.lookup',
           release: 'execution.release', accountProbe: 'execution.accountProbe' };
         if (!Object.hasOwn(methods, p.method)) throw localFailure('PROTOCOL_UNSUPPORTED');
         const method = methods[p.method as keyof typeof methods];
-        const args = p.method === 'connect' ? { account: p.account, model: p.model } : p.method === 'open' ? { frame: p.frame, context: p.context } :
+        const args = p.method === 'control' ? { tree: p.tree, round: p.round, action: p.action, requestId: p.requestId, frame: p.frame } : p.method === 'connect' ? { account: p.account, model: p.model } : p.method === 'open' ? { frame: p.frame, context: p.context } :
           p.method === 'lookup' ? { original: p.original } : p.method === 'release' ? { seat: p.seat } : { probe: p.probe };
         const result = p.method === 'connect' && (!p.account || !live.commandVersions['execution.describe']) ? {} : await route.request(live.peer, live.connectionGeneration,
           executorOps[method]!.kind === 'query' ? 'query' : 'command', { protocolMajor: 1, commandId: randomUUID(), target: execution, method,
@@ -158,9 +301,17 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
       } catch (error) { if (!socket.destroyed) socket.end(JSON.stringify({ error: (error as any)?.error ?? localFailure('EFFECT_UNKNOWN').error }) + '\n'); }
     };
   }
-  return { options, companyDispatch, rpcWriter(bind: RpcWriter) { rpcWriter = bind; },
+  function reconnect(local: { reattach(writer: WriterIdentity): Promise<void>; reconnectHosts(): Promise<void> },
+    writers: ReadonlyMap<string, WriterIdentity>, list: (writer: WriterIdentity) => Promise<unknown> = async () => ({})) {
+    return { async reattach(writer: WriterIdentity) {
+      await Promise.all([local.reattach(writer), writerReady(writer, list)]);
+    }, async reconnectHosts() {
+      await Promise.all([local.reconnectHosts(), ...[...writers.values()].map(w => writerReady(w, list))]);
+    } };
+  }
+  return { options, companyDispatch, reconnect, rpcWriter(bind: RpcWriter) { rpcWriter = bind; },
     start() { if (rpc && pairing().onLink) rpc.start(); },
-    close() { rpc?.close(); runtime?.detach(); } };
+    close() { shutdown.abort(); rpc?.close(); runtime?.detach(); return archiver.close(); } };
 }
 
 export type PeerRpcAction = 'peerRpc' | 'peerRpcLookup' | 'peerRpcLink';

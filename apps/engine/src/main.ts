@@ -1,4 +1,5 @@
-import { peerRpcWriter, sessionWorkspaceAuthority } from './mcp/peer-rpc.js';
+import { artifactLeaseCommits, artifactTransport, companyArtifacts } from './execution/peer-artifacts.js';
+import { peerRpcWriter } from './mcp/peer-rpc.js';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
@@ -49,6 +50,7 @@ import { roundLinkMessages, roundPermitMessages, roundReportMessages } from './e
 import { mailSchedule } from './execution/schedule.js';
 import { prepareBoundaryWake } from './execution/round-boundary.js';
 import { workCommands } from './execution/work-commands.js';
+import { workspaceCommands } from './execution/peer-workspaces.js';
 import { callCli, createSessionTools } from './mcp/server.js';
 import { serveRuntimeControl } from './runtime/control-worker.js';
 import { startCollection } from './runtime/final-collection.js';
@@ -105,7 +107,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const collection = startCollection(finalReaders, options, company, db, bound.transactions);
   if (state.active && !previous) collection.register(identity);
   if (state.active) collection.start();
-  const writer = peerMailCommits(collection.writer, (): void => peerMail.notify());
+  const writer = peerMailCommits(artifactLeaseCommits(collection.writer, options, company, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
   const control = controls(options, workerData.enrollment);
   const committed = new BroadcastChannel(options.launch + '/' + company.companyId);
   const mail = mailHandlers(options.presets, company);
@@ -116,8 +118,11 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const commit = companyCommit(writer, company, actor);
   const reader = finalReaders.companyReader(options, company.companyId);
   const devices = deviceWriter(options, company, writer, commit, reader.read, committed);
+  const mailTransport = peerMailTransport(options, company);
+  const peerArtifacts = companyArtifacts(options, company, db, writer, state, artifactTransport(options, company, mailTransport.control),
+    sequence => committed.postMessage(sequence));
   const peerMail = peerMailWriter({ db, company, sourceGeneration: actor.sourceGeneration, commit, state,
-    mailbox: companyPeerMail(db, company, writer, commit), transport: peerMailTransport(options, company),
+    mailbox: companyPeerMail(db, company, writer, commit), transport: mailTransport, manifest: peerArtifacts.manifest, artifacts: peerArtifacts,
     publish: sequence => committed.postMessage(sequence), wake: () => setImmediate(schedule) });
   const sessions = companySessions(db);
   const artifactStore = deliveryStore(options, company.companyId, reader.read);
@@ -141,15 +146,15 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const decisionsChanged = notifyDecisions(options, company, liveControls);
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
   const work = workCommands({
-    options, company, db, writer, commit, mutations, artifactStore, liveControls, committed, decisionsChanged, schedule,
+    options, company, db, writer, commit, mutations, artifactStore, peerArtifacts, liveControls, committed, decisionsChanged, schedule,
   });
-  const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed))]);
+  const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed)),
+    ...workspaceCommands(options, company, writer, work.pending)]);
   writeHandlers.set('devices.attachVm', devices.attach);
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, company, db, writer, committed, decisionsChanged }));
-  const verifyWorkspace = sessionWorkspaceAuthority(commit);
-  const cliTools = createSessionTools(groups, writeHandlers, verifyWorkspace);
+  const cliTools = createSessionTools(groups, writeHandlers);
   const readContext = sessionReadContext(company, reader.read);
-  const tools = createSessionTools(groups, new Map([...readTools(companyReaders(options, control, finalReaders), readContext), ...writeHandlers]), verifyWorkspace);
+  const tools = createSessionTools(groups, new Map([...readTools(companyReaders(options, control, finalReaders), readContext), ...writeHandlers]));
   const wakeDeps = { peer,
     options, company, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule,
     probes, prepareWake: prepareBoundaryWake,
@@ -162,7 +167,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const actions = new Map(Object.entries({
     ...peerRpcWriter({ commit, state, tools, sessions }),
     deviceTrust: peerMail.trust(devices.trust),
-    peerMail: peerMail.incoming,
+    peerMail: peerMail.incoming, peerArtifact: peerArtifacts.incoming,
     ...runtimeActions({ db, options, company, actor, commit, mail, cut, bound, collection, state, schedule, recover }),
     ...roundWriterActions({ observeAccount: probes.observe, db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule }),
     ...managedToolActions({ options, company, db, writer, commit, committed }),

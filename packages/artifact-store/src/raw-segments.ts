@@ -141,6 +141,48 @@ export function registerSegment(tx: WriteTransaction, segment: ArchivedSegment):
   return position;
 }
 
+// Each caller owns the worker for its reader or supervisor lifetime. Compression
+// and publication complete on the worker before the writer records the range.
+export function segmentArchiver(root: string) {
+  let worker: Worker | undefined, failure: Error | undefined;
+  let pending: ReturnType<typeof Promise.withResolvers<ArchivedSegment>> | undefined;
+  let closed = false, queue = Promise.resolve();
+  function fail(reason: Error) {
+    failure ??= reason;
+    pending?.reject(failure);
+  }
+  async function compress(input: SealedSegment) {
+    if (failure) throw failure;
+    if (!worker) {
+      worker = new Worker(new URL(import.meta.url), { workerData: { rawDeskArchiveRoot: root } });
+      worker.on('message', (reply: { segment: ArchivedSegment; error?: unknown }) => {
+        if (reply.error) pending?.reject(reply.error); else pending?.resolve(reply.segment);
+      });
+      worker.once('error', fail);
+      worker.once('exit', code => fail(Error('Archive worker exited ' + code)));
+    }
+    pending = Promise.withResolvers<ArchivedSegment>();
+    try {
+      worker.postMessage(input);
+      return await pending.promise;
+    } finally { pending = undefined; }
+  }
+  return {
+    get failed() { return !!failure; },
+    store(input: SealedSegment) {
+      if (closed) return Promise.reject<ArchivedSegment>(Error('Archive reader closed'));
+      const result = queue.then(() => compress(input));
+      queue = result.then(() => {}, () => {});
+      return result;
+    },
+    async close() {
+      closed = true;
+      await queue;
+      await worker?.terminate();
+    },
+  };
+}
+
 // The reader supplies sealed files on the company host (transferred unchanged
 // for a remote tree). Only the writer's committed position goes back to the proxy.
 export async function archiveSealedSegments(root: string, segments: AsyncIterable<SealedSegment>, ports: {
@@ -148,30 +190,11 @@ export async function archiveSealedSegments(root: string, segments: AsyncIterabl
   header(tree: TreeRef): FrameHeader;
   acknowledge(ack: StreamACK): Promise<void>;
 }) {
-  let worker: Worker | undefined;
-  type Result = { segment: ArchivedSegment; error?: unknown };
-  let pending: ReturnType<typeof Promise.withResolvers<Result>> | undefined;
-  let failure: Error | undefined;
-  function failed(reason: Error) {
-    failure ??= reason;
-    pending?.reject(failure);
-  }
+  const worker = segmentArchiver(root);
   try {
     for await (const input of segments) {
-      if (!worker) {
-        worker = new Worker(new URL(import.meta.url), { workerData: { rawDeskArchiveRoot: root } });
-        worker.on('message', (reply: Result) => pending?.resolve(reply));
-        worker.on('error', failed);
-        worker.once('exit', code => failed(Error('Archive worker exited ' + code)));
-      }
-      if (failure) throw failure;
-      pending = Promise.withResolvers<Result>();
-      worker.postMessage(input);
-      const reply = await pending.promise;
-      pending = undefined;
-      if (reply.error) throw reply.error;
-      const position = await ports.commit(reply.segment);
+      const position = await ports.commit(await worker.store(input));
       await ports.acknowledge({ kind: 'tree.ack', tree: input.tree, header: ports.header(input.tree), position });
     }
-  } finally { await worker?.terminate(); }
+  } finally { await worker.close(); }
 }

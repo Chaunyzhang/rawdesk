@@ -18,6 +18,7 @@ export interface LanPorts {
   exchange(code: string, subject: TrustSubject): Maybe<Exchange>;
   observe(exchange: Exchange): Maybe<void>;
   disconnect(address: InstanceAddress, pairingId: string): Maybe<void>;
+  chunksReady?(subject: TrustSubject, signal: AbortSignal): void;
   changed(subject: TrustSubject, binding: Binding, online: boolean): void;
   operations: Record<string, { kind: Kind; version: number }>;
   deliver(kind: Kind, request: WireCommandEnvelope, peer: PeerHello, signal: AbortSignal, bytes?: Buffer): AsyncIterable<unknown>;
@@ -199,6 +200,7 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
     pair[h.channel] = channel;
     links.set(key, pair);
     const subject = { peer: h.source, connectionGeneration: h.connectionGeneration };
+    if (h.channel === 'chunks') ports.chunksReady?.(subject, socket.signal);
     let heartbeat: NodeJS.Timeout | undefined;
     if (h.channel === 'control') {
       for (const [pending, peer] of held) if (equal(peer, h.source)) pending.close();

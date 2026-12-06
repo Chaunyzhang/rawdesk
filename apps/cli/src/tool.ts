@@ -14,7 +14,7 @@ import { operations as organization } from '@rawdesk/contracts/organization/oper
 import { operations as harness } from '@rawdesk/contracts/harness';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { localFailure, readLocalIdentity, sessionWorkspaceMethods,
+import { isWorkspaceTool, localFailure, readLocalIdentity,
   type LocalEndpoint } from '@rawdesk/device-transport/local';
 
 export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ...intervention, ...original, ...approval,
@@ -22,10 +22,15 @@ export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ..
   'devices.status': devices['devices.status'],
   'devices.capabilities': devices['devices.capabilities'],
   'devices.attachVm': devices['devices.attachVm'],
+  'workspaces.list': devices['workspaces.list'],
+  'workspaces.find': devices['workspaces.find'],
+  'workspaces.read': devices['workspaces.read'],
+  'workspaces.write': devices['workspaces.write'],
+  'workspaces.diff': devices['workspaces.diff'],
+  'workspaces.transfer': devices['workspaces.transfer'],
   'devices.cancelMail': devices['devices.cancelMail'],
-  'workspaces.list': devices['workspaces.list'], 'workspaces.find': devices['workspaces.find'],
-  'workspaces.read': devices['workspaces.read'], 'workspaces.write': devices['workspaces.write'],
-  'workspaces.diff': devices['workspaces.diff'], 'workspaces.transfer': devices['workspaces.transfer'],
+  'artifacts.read': devices['artifacts.read'],
+  'artifacts.register': devices['artifacts.register'],
   'occupancy.registerAccount': harness['occupancy.registerAccount'],
   'occupancy.bindAccount': harness['occupancy.bindAccount'], 'actions.reconcile': harness['actions.reconcile'],
     'occupancy.capacity': harness['occupancy.capacity'],
@@ -40,7 +45,6 @@ export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ..
 export type ConnectSessionCli = (instanceId: string, secret: string) => Promise<{
   instance: InstanceAddress;
   call(command: WireCommandEnvelope): Promise<unknown>;
-  remote?: boolean;
 }>;
 
 function jsonObject(text: string | undefined, field: string, id: string) {
@@ -55,11 +59,15 @@ function jsonObject(text: string | undefined, field: string, id: string) {
 }
 
 export function sessionTarget(command: WireCommandEnvelope, role: string | undefined) {
-  const workspace = sessionWorkspaceMethods.has(command.method);
-  if (!workspace && (!['organization.read', 'occupancy.capacity', 'devices.status', 'devices.capabilities'].includes(command.method)
-    || command.target.companyId !== undefined)) return command.target;
+  if (isWorkspaceTool(command.method)) {
+    const { deviceId, instanceId, companyId } = jsonObject(role, 'RAWDESK_ROLE', command.commandId);
+    if (typeof deviceId !== 'string' || typeof instanceId !== 'string' || typeof companyId !== 'string')
+      throw localFailure('INSTANCE_MISMATCH', command.commandId);
+    return { deviceId, instanceId, companyId };
+  }
+  if (!['organization.read', 'occupancy.capacity', 'devices.status', 'devices.capabilities'].includes(command.method) || command.target.companyId !== undefined) return command.target;
   const seat = jsonObject(role, 'RAWDESK_ROLE', command.commandId);
-  if ((!workspace && (seat.deviceId !== command.target.deviceId || seat.instanceId !== command.target.instanceId)) ||
+  if (seat.deviceId !== command.target.deviceId || seat.instanceId !== command.target.instanceId ||
       typeof seat.companyId !== 'string' || typeof seat.deviceId !== 'string' || typeof seat.instanceId !== 'string')
     throw localFailure('INSTANCE_MISMATCH', command.commandId);
   return { deviceId: seat.deviceId, instanceId: seat.instanceId, companyId: seat.companyId };
@@ -80,7 +88,8 @@ export function sessionExecutionMode(endpoint: LocalEndpoint) {
 }
 
 // The session transport authenticates the destination before presenting the environment token.
-export async function runToolCli(connect: ConnectSessionCli, argv = process.argv.slice(2), env = process.env) {
+export async function runToolCli(connect: ConnectSessionCli, argv = process.argv.slice(2), env = process.env,
+  executor = false) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     instance: { type: 'string' }, target: { type: 'string' }, params: { type: 'string' },
     'command-id': { type: 'string' }, 'expected-version': { type: 'string' },
@@ -96,11 +105,12 @@ export async function runToolCli(connect: ConnectSessionCli, argv = process.argv
   if (!values.instance) throw localFailure('INSTANCE_MISMATCH', id);
   const target = jsonObject(values.target, 'target', id);
   const params = jsonObject(values.params ?? '{}', 'params', id);
+  const localTarget = !executor && !isWorkspaceTool(method);
+  if (localTarget && values.instance !== target.instanceId) throw localFailure('INSTANCE_MISMATCH', id);
   const expected = values['expected-version'];
   const client = await connect(values.instance, secret);
   if (client.instance.instanceId !== values.instance ||
-      (!client.remote && !sessionWorkspaceMethods.has(method) &&
-       (target.instanceId !== values.instance || target.deviceId !== client.instance.deviceId))) {
+      (localTarget && target.deviceId !== client.instance.deviceId)) {
     throw localFailure('INSTANCE_MISMATCH', id);
   }
   process.stderr.write(`RawDesk · ${values.instance}\n`);
