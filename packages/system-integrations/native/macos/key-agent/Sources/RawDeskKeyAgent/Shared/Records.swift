@@ -102,10 +102,24 @@ package struct Registration {
         if keys[.control] != nil { _ = try vault.publicPoint(.control, registered: controlRecord) }
         return try vault.publicPoint(.build, registered: buildPoint)
     }
+    package func partitionItems() throws -> [(name: String, item: SecKeychainItem)] {
+        var items = [(String, SecKeychainItem)]()
+        for use in Use.allCases {
+            if let key = keys[use] {
+                try SigningPolicy(key: key).validate()
+                items.append((use.rawValue, unsafeBitCast(key, to: SecKeychainItem.self)))
+            }
+        }
+        if let item = try vault.deviceItem() {
+            items.append(("device-tls", item))
+        } else {
+            try check(try vault.deviceRecord() == nil && vault.deviceCopy() == nil, "OWNER_KEY_UNAVAILABLE")
+        }
+        return items
+    }
     package func checkPartitions(_ allowed: String) throws {
-        for key in keys.values {
-            try SigningPolicy(key: key).validate()
-            try check(try Partition(key).identifiers == ["cdhash:" + allowed], "Stored partition mismatch")
+        for (_, item) in try partitionItems() {
+            try check(try Partition(item: item).identifiers == ["cdhash:" + allowed], "Stored partition mismatch")
         }
     }
     package func checkPublished(_ instance: Instance) throws {

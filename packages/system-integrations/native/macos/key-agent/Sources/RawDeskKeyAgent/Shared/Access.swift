@@ -23,7 +23,7 @@ package func checkNonextractable(_ key: SecKey) throws {
     try check(stored.pointee.KeyHeader.KeyAttr & UInt32(CSSM_KEYATTR_EXTRACTABLE) == 0, "Stored private key is extractable")
 }
 
-private func withSigningRule<T>(_ req: SecRequirement, _ body: (inout SigningRule) throws -> T) throws -> T {
+private func withAccessRule<T>(_ req: SecRequirement, right: CSSM_ACL_AUTHORIZATION_TAG, _ body: (inout SigningRule) throws -> T) throws -> T {
     let fields = [Data(repeating: 0, count: 20), Data((agentID + "\0").utf8), try requirementData(req)] as [NSData]
     var nodes = [CSSM_LIST_ELEMENT](repeating: CSSM_LIST_ELEMENT(), count: 5)
     return try withExtendedLifetime(fields) {
@@ -45,8 +45,8 @@ private func withSigningRule<T>(_ req: SecRequirement, _ body: (inout SigningRul
             var rule = SigningRule()
             rule.owner.TypedSubject = subject
             rule.entry.EntryPublicInfo.TypedSubject = subject
-            var sign = CSSM_ACL_AUTHORIZATION_TAG(CSSM_ACL_AUTHORIZATION_SIGN)
-            return try withUnsafeMutablePointer(to: &sign) { tag in
+            var authorization = right
+            return try withUnsafeMutablePointer(to: &authorization) { tag in
                 rule.entry.EntryPublicInfo.Authorization = .init(NumberOfAuthTags: 1, AuthTags: tag)
                 return try body(&rule)
             }
@@ -54,10 +54,10 @@ private func withSigningRule<T>(_ req: SecRequirement, _ body: (inout SigningRul
     }
 }
 
-func signingAccess(_ req: SecRequirement) throws -> SecAccess {
-    try withSigningRule(req) { rule in
+func itemAccess(_ req: SecRequirement, right: CSSM_ACL_AUTHORIZATION_TAG) throws -> SecAccess {
+    try withAccessRule(req, right: right) { rule in
         var result: SecAccess?
-        try checked(SecAccessCreateFromOwnerAndACL(&rule.owner, 1, &rule.entry, &result), "Create key-agent signing ACL")
+        try checked(SecAccessCreateFromOwnerAndACL(&rule.owner, 1, &rule.entry, &result), "Create key-agent item ACL")
         return result!
     }
 }
@@ -129,8 +129,11 @@ package struct Partition {
     package let identifiers: [String]
 
     package init(_ key: SecKey) throws {
+        try self.init(item: unsafeBitCast(key, to: SecKeychainItem.self))
+    }
+    package init(item: SecKeychainItem) throws {
         var access: SecAccess?
-        try checked(SecKeychainItemCopyAccess(unsafeBitCast(key, to: SecKeychainItem.self), &access), "Read stored key access")
+        try checked(SecKeychainItemCopyAccess(item, &access), "Read stored key access")
         guard let entries = SecAccessCopyMatchingACLList(access!, kSecACLAuthorizationPartitionID) as? [SecACL], entries.count == 1
         else { throw Failure("Missing partition ACL") }
         self.access = access!
@@ -150,15 +153,15 @@ package struct Partition {
               let ids = list["Partitions"] as? [String], !ids.isEmpty else { throw Failure("Invalid partition list") }
         identifiers = ids
     }
-    package func replace(with ids: [String], on key: SecKey, password: UnsafeRawBufferPointer) throws {
+    package func replace(with ids: [String], on item: SecKeychainItem, password: UnsafeRawBufferPointer) throws {
         typealias SetAccess = @convention(c) (SecKeychainItem, SecAccess, UInt32, UnsafeRawPointer?) -> OSStatus
         guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SecKeychainItemSetAccessWithPassword")
         else { throw Failure("SecKeychainItemSetAccessWithPassword unavailable") }
         let xml = try PropertyListSerialization.data(fromPropertyList: ["Partitions": ids], format: .xml, options: 0)
         try checked(SecACLSetContents(entry, apps, hex(xml) as CFString, prompt), "Prepare partition change")
         let setAccess = unsafeBitCast(sym, to: SetAccess.self)
-        try checked(setAccess(unsafeBitCast(key, to: SecKeychainItem.self), access, UInt32(password.count), password.baseAddress), "Change stored partition")
-        try check(try Set(Partition(key).identifiers) == Set(ids), "Stored partition mismatch")
+        try checked(setAccess(item, access, UInt32(password.count), password.baseAddress), "Change stored partition")
+        try check(try Set(Partition(item: item).identifiers) == Set(ids), "Stored partition mismatch")
     }
 }
 package extension SigningPolicy {

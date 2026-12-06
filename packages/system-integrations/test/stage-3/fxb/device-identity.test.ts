@@ -1,5 +1,5 @@
 import { createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -7,6 +7,10 @@ import type { InstanceConfiguration } from '@rawdesk/contracts/base';
 import { bindDeviceIdentity, installedDeviceIdentity } from '../../../src/native-owner/device-identity.js';
 import * as helper from '../../../src/native-owner/helper.js';
 
+vi.mock('node:fs', async original => {
+  const fs = await original<typeof import('node:fs')>();
+  return { ...fs, openSync: vi.fn(fs.openSync) };
+});
 vi.mock('../../../src/native-owner/helper.js', async original => ({
   ...await original<typeof helper>(), loadNativeOwnerAddon: vi.fn(), systemKeys: vi.fn(),
 }));
@@ -30,12 +34,16 @@ it.each(['darwin', 'win32', 'linux'] as const)('%s provisions once and reopens t
     return provision(issue ? generate() : undefined);
   });
   vi.mocked(helper.systemKeys).mockReturnValue({ device, enroll: vi.fn(), confirm: vi.fn() });
-  vi.mocked(helper.loadNativeOwnerAddon).mockReturnValue({ device(path: string, id: string, address: string, candidate: Buffer) {
+  let holderFingerprintRegistered = false;
+  vi.mocked(helper.loadNativeOwnerAddon).mockReturnValue({ device(path: string, id: string, address: string) {
     expect([path, id, address]).toEqual([root, 'prod', 'machine']);
-    return provision(candidate.length ? candidate : undefined);
+    const bytes = provision(holderFingerprintRegistered ? undefined : generate());
+    holderFingerprintRegistered = true;
+    return bytes;
   } });
   try {
     Object.defineProperty(process, 'platform', { value: platform });
+    vi.mocked(openSync).mockClear();
     const pairing = bindDeviceIdentity(instance, root);
     expect(provision).not.toHaveBeenCalled();
     if (platform !== 'darwin') {
@@ -43,7 +51,8 @@ it.each(['darwin', 'win32', 'linux'] as const)('%s provisions once and reopens t
       installedDeviceIdentity(instance, root, dir);
       expect(helper.systemKeys).toHaveBeenCalledWith(join(dir, 'bin/rawdesk_owner.node'));
     }
-    const first = pairing.open(platform === 'darwin');
+    const first = pairing.open();
+    expect(vi.mocked(openSync).mock.calls.some(([file]) => file === root)).toBe(platform !== 'win32' && !!constants.O_DIRECTORY);
     const publicKey = createPublicKey({ key: first.publicKey, format: 'der', type: 'spki' });
     const challenge = Buffer.from('pairing proof');
     expect(verify('sha256', challenge, publicKey, sign('sha256', challenge, first.key))).toBe(true);
@@ -55,7 +64,7 @@ it.each(['darwin', 'win32', 'linux'] as const)('%s provisions once and reopens t
 
     for (const damaged of [Buffer.from('invalid key'), generate(), undefined]) {
       stored = damaged;
-      const open = platform === 'darwin' ? () => pairing.open(true) : () => installedDeviceIdentity(instance, root, dir);
+      const open = platform === 'darwin' ? () => pairing.open() : () => installedDeviceIdentity(instance, root, dir);
       expect(open).toThrow('OWNER_KEY_UNAVAILABLE');
       expect(provision.mock.calls.at(-1)).toEqual([undefined]);
       expect(stored).toBe(damaged);

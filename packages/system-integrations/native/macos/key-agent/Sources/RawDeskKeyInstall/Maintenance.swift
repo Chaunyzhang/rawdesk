@@ -68,20 +68,19 @@ func maintain(_ instance: Instance, vault: Vault, candidate: URL, template: URL)
     let next = staging.appendingPathComponent("RawDeskKeyAgent")
     try writeFile(Data(contentsOf: candidate), to: next, replace: false, mode: 0o755)
     try check(try checkProgram(code(at: next), id: agentID) == newHash, "Candidate changed")
-    for key in original.keys.values {
-        try SigningPolicy(key: key).validate()
-        let ids = try Partition(key).identifiers
+    let items = try original.partitionItems()
+    for (_, item) in items {
+        let ids = try Partition(item: item).identifiers
         try check(ids.contains(old) && ids.allSatisfy { $0.hasPrefix("cdhash:") && validHex(String($0.dropFirst(7)), count: 40) },
                   "Partition does not contain the registered agent")
     }
     try withPassword(interactiveOnly: instance.id == "prod") { password in
-        for use in Use.allCases {
-            guard let key = original.keys[use] else { continue }
-            maintenanceStage("authorize \(use.rawValue) partition")
-            let acl = try Partition(key)
+        for (name, item) in items {
+            maintenanceStage("authorize \(name) partition")
+            let acl = try Partition(item: item)
             let authorized = acl.identifiers.contains(new) ? acl.identifiers : acl.identifiers + [new]
-            try acl.replace(with: authorized, on: key, password: password)
-            print("Authorized \(use.rawValue) \(try Partition(key).identifiers)")
+            try acl.replace(with: authorized, on: item, password: password)
+            print("Authorized \(name) \(try Partition(item: item).identifiers)")
             fflush(stdout)
         }
         maintenanceStage("verify candidate with original keys")
@@ -107,12 +106,11 @@ func maintain(_ instance: Instance, vault: Vault, candidate: URL, template: URL)
             _ = try run(client, ["version"])
         }
         // A failed or interrupted handshake leaves the old authorization in place.
-        for use in Use.allCases {
-            guard let key = original.keys[use] else { continue }
-            maintenanceStage("retire old \(use.rawValue) partition")
-            let acl = try Partition(key)
-            if acl.identifiers != [new] { try acl.replace(with: [new], on: key, password: password) }
-            print("Retired previous \(use.rawValue) partition \(try Partition(key).identifiers)")
+        for (name, item) in items {
+            maintenanceStage("retire old \(name) partition")
+            let acl = try Partition(item: item)
+            if acl.identifiers != [new] { try acl.replace(with: [new], on: item, password: password) }
+            print("Retired previous \(name) partition \(try Partition(item: item).identifiers)")
             fflush(stdout)
         }
     }

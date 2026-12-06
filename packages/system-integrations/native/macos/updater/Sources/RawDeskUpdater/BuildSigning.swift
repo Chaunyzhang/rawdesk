@@ -384,13 +384,15 @@ struct SigningItem {
 
 // A bundle and its main Mach-O share a signature. Sign that executable once,
 // through the bundle, after its helpers and libraries have their final signatures.
-func signingPlan(_ version: URL) throws -> [SigningItem] {
+func signingPlan(_ version: URL, requireDeviceAddon: Bool = true) throws -> [SigningItem] {
     let root = URL(fileURLWithPath: try resolvedPath(version), isDirectory: true)
     let app = root.appendingPathComponent("RawDesk.app")
     // Builds from the open-source checkout carry no desktop. A present desktop is checked in full.
     let withDesktop = (try? kind(app)) != nil
+    let addon = "bin/rawdesk_owner.node"
+    let deviceFiles = requireDeviceAddon || fm.fileExists(atPath: root.appendingPathComponent(addon).path) ? [addon] : []
     for name in ["bin/RawDeskUpdater", "runtime/bin/node", "bin/rawdesk-tree-proxy", "bin/rawdesk-launcher",
-                 "bin/process-identity"] + (withDesktop ? ["RawDesk.app/Contents/Resources/native/owner-proof.node"] : []) {
+                 "bin/process-identity"] + deviceFiles + (withDesktop ? ["RawDesk.app/Contents/Resources/native/owner-proof.node"] : []) {
         let file = root.appendingPathComponent(name)
         try require(try resolvedPath(file) == file.path && kind(file) == .typeRegular && machO(file) &&
                     (file.pathExtension == "node" || fm.isExecutableFile(atPath: file.path)), "Missing native component \(name)")
@@ -456,7 +458,7 @@ func verifyArtifact(_ directory: URL, _ envelope: Object, installation: Installa
                     (manifest["artifactDigestFormat"] == nil || manifest["artifactDigestFormat"] as? String == "darwin-v1"),
                     "Invalid Mac artifact format")
         try require(try string(build, "artifactDigest") == artifactDigest(directory), "Version payload digest mismatch")
-        for item in try signingPlan(directory) { try item.verify(in: directory, fingerprint: fingerprint) }
+        for item in try signingPlan(directory, requireDeviceAddon: false) { try item.verify(in: directory, fingerprint: fingerprint) }
     }
     return manifest
 }

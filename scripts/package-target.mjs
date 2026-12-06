@@ -1,6 +1,6 @@
 // Run in RawDeskUpdater's verified checkout. No target executable runs on the Mac.
 import { createHash } from 'node:crypto';
-import { closeSync, copyFileSync, chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync,
+import { closeSync, copyFileSync, chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync,
   readFileSync, readdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -73,6 +73,20 @@ export function stageOwnerAddon({ platform, arch }, source, directory) {
   writeFileSync(join(directory, 'bin/rawdesk_owner.node'), bytes, { flag: 'wx', mode: 0o755 });
 }
 
+// Publish only the blob from the approved commit. A failed retry leaves the last complete file intact.
+export function copyOwnerPrebuild(checkout, prebuilt, output) {
+  const temp = mkdtempSync(join(dirname(output), '.prebuild-'));
+  const staged = join(temp, 'rawdesk_owner.node');
+  try {
+    const fd = openSync(staged, 'wx');
+    try {
+      const name = relative(checkout, prebuilt).split(sep).join('/');
+      execFileSync('git', ['cat-file', 'blob', 'HEAD:' + name], { cwd: checkout, stdio: ['ignore', fd, 'pipe'] });
+    } finally { closeSync(fd); }
+    renameSync(staged, output);
+  } finally { rmSync(temp, { recursive: true, force: true }); }
+}
+
 function targetOwnerAddon(target, triple) {
   const native = join(root, 'packages/system-integrations/native/owner');
   const prebuilt = join(native, 'prebuilds', target.platform + '-' + target.arch, 'rawdesk_owner.node');
@@ -82,10 +96,7 @@ function targetOwnerAddon(target, triple) {
   // RawDeskUpdater runs in the approved commit's fresh checkout. A prebuild is
   // part of that tree, just like binding.cc. Otherwise compile those sources here.
   if (existsSync(prebuilt)) {
-    const fd = openSync(output, 'wx');
-    try {
-      execFileSync('git', ['cat-file', 'blob', 'HEAD:' + relative(root, prebuilt)], { cwd: root, stdio: ['ignore', fd, 'inherit'] });
-    } finally { closeSync(fd); }
+    copyOwnerPrebuild(root, prebuilt, output);
     return output;
   }
   run(process.execPath, [join(native, 'embed-review.cjs'), join(scratch, 'review-source.h')]);

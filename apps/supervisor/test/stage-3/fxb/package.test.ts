@@ -1,7 +1,7 @@
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import type { BuildManifest, FirstInstallInput, NativeInstallPort } from '@rawdesk/contracts/update';
@@ -97,5 +97,23 @@ it('requires the signed addon before selecting a native production installation'
     const { versionDirectory } = await installer.install(verified, native);
     expect(await readFile(join(versionDirectory, addon))).toEqual(binary);
     expect(native.startService).toHaveBeenCalledOnce();
+  });
+});
+
+it('publishes a committed prebuild twice and discards failed extractions', async () => {
+  const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const { copyOwnerPrebuild } = await import(new URL('../../../../../scripts/package-target.mjs', import.meta.url).href);
+  const source = join(repo, 'packages/system-integrations/native/owner/binding.cc');
+  await withRoot(async dir => {
+    const output = join(dir, 'rawdesk_owner.node'), expected = await readFile(source);
+    expect(() => copyOwnerPrebuild(repo, join(repo, 'missing-prebuild'), output)).toThrow();
+    expect(await readdir(dir)).toEqual([]);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      copyOwnerPrebuild(repo, source, output);
+      expect(await readFile(output)).toEqual(expected);
+    }
+    expect(() => copyOwnerPrebuild(repo, join(repo, 'missing-prebuild'), output)).toThrow();
+    expect(await readFile(output)).toEqual(expected);
+    expect(await readdir(dir)).toEqual(['rawdesk_owner.node']);
   });
 });

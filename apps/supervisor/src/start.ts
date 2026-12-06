@@ -89,7 +89,7 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   const preview = portPreviewHost(instance, listenerReader());
   const basePairing = typeof pairingOptions === 'function' ? pairingOptions(config) : pairingOptions;
   const identity = basePairing?.identity ?? (config.kind === 'production'
-    ? { open: () => bindDeviceIdentity(config, endpoint.instanceRoot).open(process.platform === 'darwin') } : undefined);
+    ? { open: () => bindDeviceIdentity(config, endpoint.instanceRoot).open() } : undefined);
   const pairing = await startPairing(endpoint, config, {
     ...basePairing, ...(identity && { identity }), remote: combinePreviewOperations(basePairing?.remote, preview.remote),
   }, preview);

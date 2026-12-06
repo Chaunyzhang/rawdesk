@@ -57,7 +57,7 @@ func confirmClear(_ instance: Instance) throws {
     let context = LAContext(), done = DispatchSemaphore(value: 0)
     context.touchIDAuthenticationAllowableReuseDuration = 0
     var authorized = false
-    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "清除并重新登记 RawDesk 实例 \(instance.id) 的持钥程序和三把钥匙") { ok, _ in
+    context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "清除并重新登记 RawDesk 实例 \(instance.id) 的持钥程序及其密钥") { ok, _ in
         authorized = ok
         done.signal()
     }
@@ -67,11 +67,11 @@ func confirmClear(_ instance: Instance) throws {
 }
 func freshInstallation(_ i: Instance, vault: Vault) throws {
     try check(try !exists(i.fixed) && vault.record("installation") == nil && vault.record("cdhash") == nil &&
-              vault.certificate() == nil, "Existing installation. Select resume, maintain or reinstall explicitly.")
+              vault.deviceItem() == nil && vault.deviceRecord() == nil && vault.certificate() == nil, "Existing installation. Select resume, maintain or reinstall explicitly.")
     for use in Use.allCases {
         try check(try vault.key(use) == nil && vault.key(use, privateKey: false) == nil, "Existing instance key. Select reinstall explicitly.")
     }
-    for name in ["bootstrap/bin/RawDeskUpdater", "updater-installation.json", "key-agent.cdhash", "build-public-key.x963", "owner-control.json"] {
+    for name in ["bootstrap/bin/RawDeskUpdater", "updater-installation.json", "key-agent.cdhash", "build-public-key.x963", "owner-control.json", "device-key.sha256"] {
         try check(!exists(i.directory.appendingPathComponent(name)), "Existing instance file \(name). Select reinstall explicitly.")
     }
 }
@@ -166,7 +166,7 @@ func main() throws {
                 try confirmClear(i)
                 try unload(i)
                 try vault.clear()
-                for url in [i.fixed, i.bootstrap, i.plist] + ["updater-installation.json", "key-agent.cdhash", "build-public-key.x963", "owner-control.json"].map(i.directory.appendingPathComponent) {
+                for url in [i.fixed, i.bootstrap, i.plist] + ["updater-installation.json", "key-agent.cdhash", "build-public-key.x963", "owner-control.json", "device-key.sha256"].map(i.directory.appendingPathComponent) {
                     if exists(url) { try fm.removeItem(at: url) }
                 }
             }

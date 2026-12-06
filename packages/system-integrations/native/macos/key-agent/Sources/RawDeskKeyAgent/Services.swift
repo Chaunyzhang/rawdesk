@@ -92,7 +92,7 @@ private func cliSummary(_ packet: Object, request: Object, issuer: Object) throw
     }
 }
 
-private func localDeviceId(root: String, instanceId: String) throws -> String {
+func localDeviceId(root: String, instanceId: String) throws -> String {
     let file = URL(fileURLWithPath: root, isDirectory: true).appendingPathComponent("local-identity.json")
     try check(rd_key_inside(root, file.path) != 0, "INSTANCE_MISMATCH")
     let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
@@ -217,14 +217,10 @@ private func listen(_ vault: Vault, registration: Registration, owner: Bool) thr
                     let result: Data
                     if device {
                         let instance = vault.instance
-                        try check(op == "open-device" || op == "enroll-device", "INVALID_ARGUMENT")
-                        let id = try localDeviceId(root: instance.root, instanceId: instance.id)
-                        try check(data == Data(id.utf8), "INSTANCE_MISMATCH")
-                        if op == "enroll-device" {
-                            try confirm("为 RawDesk 实例 \(instance.id) 首次登记局域网设备身份 \(id)", instance: instance)
+                        result = try withInstallationLock(instance, nonblocking: true) { _ in
+                            try deviceTLSResponse(operation: op, request: data,
+                                localDevice: localDeviceId(root: instance.root, instanceId: instance.id), storage: vault)
                         }
-                        // Only the location is returned. The signed runtime reads its separate TLS item.
-                        result = Data(instance.keychain.utf8)
                     } else if owner {
                         let digest = xpc_dictionary_get_string(message, "digest").map { String(cString: $0) }
                         result = try ownerResponse(op, data: data, digest: digest, vault: vault, hash: registration.hash, cli: cli)
@@ -241,7 +237,7 @@ private func listen(_ vault: Vault, registration: Registration, owner: Bool) thr
                 xpc_dictionary_set_bool(reply, "ok", false)
                 let detail = (error as? Failure)?.description
                 let ownerErrors = ["ACCESS_DENIED", "INVALID_ARGUMENT", "INSTANCE_MISMATCH", "PROTOCOL_UNSUPPORTED", "OWNER_KEY_UNAVAILABLE",
-                                   "OWNER_AUTH_UNAVAILABLE", "OWNER_CANCELLED", "OWNER_DIGEST_MISMATCH", "OWNER_CHALLENGE_EXPIRED"]
+                                   "OWNER_KEY_LOCKED", "OWNER_AUTH_UNAVAILABLE", "OWNER_CANCELLED", "OWNER_DIGEST_MISMATCH", "OWNER_CHALLENGE_EXPIRED"]
                 let reason = owner ? detail.flatMap { ownerErrors.contains($0) ? $0 : nil } ?? "OWNER_KEY_UNAVAILABLE" :
                     detail ?? "SIGNING_UNAVAILABLE"
                 xpc_dictionary_set_string(reply, "error", reason)

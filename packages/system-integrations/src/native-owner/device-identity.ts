@@ -1,5 +1,5 @@
-import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID } from 'node:crypto';
-import { closeSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createPrivateKey, createPublicKey, randomUUID } from 'node:crypto';
+import { closeSync, constants, fsyncSync, linkSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { InstanceConfiguration } from '@rawdesk/contracts/base';
 import { sha256 } from './challenge.js';
@@ -8,17 +8,13 @@ import { locate } from './key-agent.js';
 
 type SystemKeys = ReturnType<typeof systemKeys>;
 type DeviceStore = Pick<SystemKeys, 'device'> & Partial<Omit<SystemKeys, 'device'>>;
-type MacAddon = { device(root: string, instanceId: string, deviceId: string, candidate: Buffer): Buffer };
-const supportsDirectorySync = process.platform !== 'win32';
+type MacAddon = { device(root: string, instanceId: string, deviceId: string): Buffer };
 
 function deviceStore(platform: NodeJS.Platform, addon?: string): DeviceStore {
   if (platform !== 'darwin') return systemKeys(addon);
   const native = loadNativeOwnerAddon<MacAddon>(addon);
-  return { device({ root, instance }, provision) {
-    const candidate = provision ? generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey
-      .export({ type: 'pkcs8', format: 'der' }) : Buffer.alloc(0);
-    try { return native.device(root, instance.address.instanceId, instance.address.deviceId, candidate); }
-    finally { candidate.fill(0); }
+  return { device({ root, instance }) {
+    return native.device(root, instance.address.instanceId, instance.address.deviceId);
   } };
 }
 
@@ -42,8 +38,8 @@ function publishFingerprint(path: string, fingerprint: string) {
     try { linkSync(tmp, path); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     if (registeredFingerprint(path) !== fingerprint) throw new Error('OWNER_KEY_UNAVAILABLE');
-    if (supportsDirectorySync) {
-      const fd = openSync(dirname(path), 'r');
+    if (process.platform !== 'win32' && constants.O_DIRECTORY) {
+      const fd = openSync(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY);
       try { fsyncSync(fd); } finally { closeSync(fd); }
     }
   } finally { unlinkSync(tmp); }

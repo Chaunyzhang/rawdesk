@@ -8,7 +8,8 @@ import { controlPoint, type Registration } from './registration.js';
 
 export type OwnerReply = { registration: Registration } | { signature: string } | { error: string };
 export function nativeOwnerAddonPath(moduleUrl = import.meta.url) {
-  const pkg = fileURLToPath(new URL('../../../', moduleUrl));
+  const moduleRoot = resolve(fileURLToPath(new URL('../..', moduleUrl)));
+  const pkg = basename(moduleRoot) === 'target' ? dirname(moduleRoot) : moduleRoot;
   const scope = dirname(pkg);
   // Windows hoists workspace packages to node_modules/@rawdesk. Unix keeps packages/.
   const version = basename(scope) === '@rawdesk' ? resolve(scope, '../..') : dirname(scope);
