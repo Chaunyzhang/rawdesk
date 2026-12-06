@@ -173,6 +173,7 @@ export function createPathGuard(instanceRoot: string, extra: readonly string[] =
     catch (error) {
       if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '') && selected !== dirname(selected)) {
         candidate(dirname(selected), root);
+        if (missing(error) && lstatSync(selected, { throwIfNoEntry: false })?.isSymbolicLink()) denied();
       }
       throw error;
     }

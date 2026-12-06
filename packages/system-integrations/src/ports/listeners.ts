@@ -24,7 +24,7 @@ export function parseMacListeners(stdout: string): ListenerEndpoint[] {
 interface ListenerPorts {
   platform?: NodeJS.Platform;
   macTable?(signal: AbortSignal): Promise<string>;
-  nativeTable?(): Promise<ListenerEndpoint[]>;
+  nativeTable?(signal: AbortSignal): Promise<ListenerEndpoint[]>;
   now?(): number;
 }
 
@@ -35,7 +35,7 @@ export function listenerReader({ platform = process.platform, nativeTable = list
     signal: AbortSignal): Promise<ListenerSnapshot> => {
     try {
       signal.throwIfAborted();
-      const rows = platform === 'darwin' ? parseMacListeners(await macTable(signal)) : await nativeTable();
+      const rows = platform === 'darwin' ? parseMacListeners(await macTable(signal)) : await nativeTable(signal);
       signal.throwIfAborted();
       const unique = new Map<string, ListenerEndpoint>();
       for (const row of rows) {

@@ -149,34 +149,41 @@ export class AgyConnection implements TrustedExecutionPort {
   }
 
   observe(output: TreeOutput): Observation[] {
+    return Array.from(this.observeEach(output));
+  }
+
+  // Let the host act on one ACP message before the next message mutates its live requests.
+  *observeEach(output: TreeOutput): Generator<Observation> {
     if (!equal(output.tree, this.host.session.tree)) throw new Error('Wrong ACP output tree');
-    if (this.closed || output.sequence <= this.sequence) return [];
-    if (output.sequence !== this.sequence + 1) return this.disconnect('Gap in ACP pipe sequences');
+    if (this.closed || output.sequence <= this.sequence) return;
+    if (output.sequence !== this.sequence + 1) {
+      yield* this.disconnect('Gap in ACP pipe sequences');
+      return;
+    }
     this.sequence = output.sequence;
     const bytes = Buffer.from(output.bytesBase64, 'base64');
     const source = JSON.stringify([this.host.session.vendorInstanceId, this.host.vendorConnectionGeneration, this.sequence]);
-    if (output.stream === 'stderr') return [{ kind: 'diagnostic', text: bytes.toString(), sourceRef: source }];
-    const buf = Buffer.concat([this.partial, bytes]);
-    const observations: Observation[] = [];
-    let start = 0;
-    try {
-      while (start < buf.length && !this.closed) {
-        const newline = buf.indexOf(10, start);
-        if (newline < 0 && output.continued) break;
-        const end = newline < 0 ? buf.length : newline;
-        const line = buf.toString('utf8', start, end).trim();
-        if (line) {
-          const sourceRef = source + '/' + start;
-          if (!line.startsWith('{')) observations.push({ kind: 'diagnostic', text: line, sourceRef });
-          else observations.push(...this.receive(JSON.parse(line), sourceRef));
-        }
-        start = end + 1;
-      }
-      this.partial = buf.subarray(start);
-    } catch (error) {
-      observations.push(...this.disconnect(String(error)));
+    if (output.stream === 'stderr') {
+      yield { kind: 'diagnostic', text: bytes.toString(), sourceRef: source };
+      return;
     }
-    return observations;
+    const buf = Buffer.concat([this.partial, bytes]);
+    let start = 0;
+    while (start < buf.length && !this.closed) {
+      const newline = buf.indexOf(10, start);
+      if (newline < 0 && output.continued) break;
+      const end = newline < 0 ? buf.length : newline;
+      const line = buf.toString('utf8', start, end).trim();
+      const sourceRef = source + '/' + start;
+      start = end + 1;
+      if (!line) continue;
+      if (!line.startsWith('{')) yield { kind: 'diagnostic', text: line, sourceRef };
+      else {
+        try { yield* this.receive(JSON.parse(line), sourceRef); }
+        catch (error) { yield* this.disconnect(String(error)); }
+      }
+    }
+    this.partial = buf.subarray(start);
   }
 
   private receive(frame: Fields, sourceRef: string): Observation[] {

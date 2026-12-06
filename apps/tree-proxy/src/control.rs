@@ -603,7 +603,11 @@ mod tests {
 
     #[test]
     fn interrupt_while_pipe_is_waiting_and_replay_from_original_position() -> io::Result<()> {
-        let dir = std::env::temp_dir().join(format!("pressure-{}", std::process::id()));
+        #[cfg(unix)]
+        let name = format!("pressure-{}", std::process::id());
+        #[cfg(windows)]
+        let name = format!("rd-S-pressure-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
         fs::create_dir(&dir)?;
         struct Cleanup(std::path::PathBuf);
         impl Drop for Cleanup {
@@ -620,10 +624,25 @@ mod tests {
             tree_generation: 1,
         };
         // Each stream writes a two-byte line, exactly one quota-sized record.
-        let mut cli = Command::new("/bin/sh");
-        cli.arg("-c")
-            .arg("printf 'a\\n'; printf 'b\\n' >&2; read -r reply; printf '%s' \"$reply\" > reply")
-            .current_dir(&dir);
+        #[cfg(unix)]
+        let mut cli = {
+            let mut cmd = Command::new("/bin/sh");
+            cmd.arg("-c").arg(
+                r#"printf 'a\n'; printf 'b\n' >&2; read -r reply; printf '%s' "$reply" > reply"#,
+            );
+            cmd
+        };
+        #[cfg(windows)]
+        let mut cli = {
+            let mut cmd = Command::new("node.exe");
+            cmd.arg("-e").arg(r#"const fs = require('node:fs');
+                fs.writeSync(1, 'a\n'); fs.writeSync(2, 'b\n');
+                require('node:readline').createInterface({ input: process.stdin }).once('line', line => {
+                  fs.writeFileSync('reply', line); process.exit(0);
+                });"#);
+            cmd
+        };
+        cli.current_dir(&dir);
         let proxy = Proxy::launch(
             address("device-B", "instance-B"),
             tree.clone(),
@@ -674,11 +693,13 @@ mod tests {
             },
         };
         let mut control = LocalStream::connect(dir.join("control.sock"))?;
+        #[cfg(unix)]
         let timeout = Some(std::time::Duration::from_secs(10));
+        #[cfg(unix)]
         control.set_read_timeout(timeout)?;
         let server = proxy.serve_control(
             engine.clone(),
-            proxy.endpoints.control.accept()?.0,
+            proxy.endpoints.control.incoming().next().unwrap()?,
             Arc::new(identity),
         );
         let mut replies = BufReader::new(control.try_clone()?);
@@ -715,8 +736,9 @@ mod tests {
         assert!(snapshot.gaps.is_empty());
         assert_eq!(snapshot.positions[1].gaps[0].first, 1);
         let mut output = LocalStream::connect(dir.join("output.sock"))?;
+        #[cfg(unix)]
         output.set_read_timeout(timeout)?;
-        let peer = proxy.endpoints.output.accept()?.0;
+        let peer = proxy.endpoints.output.incoming().next().unwrap()?;
         let reader = proxy.clone();
         let output_host = host.clone();
         let pump = thread::spawn(move || reader.serve_output(&output_host, peer));
@@ -742,7 +764,9 @@ mod tests {
                 if matches!(request.position.consumer, Consumer::DriverHost) {
                     proxy.acknowledge(link, &request)?;
                 } else {
-                    let (mut client, socket) = LocalStream::pair()?;
+                    let mut client = LocalStream::connect(dir.join("input-ack.sock"))?;
+                    let socket = proxy.endpoints.input_ack.incoming().next().unwrap()?;
+                    #[cfg(unix)]
                     client.set_read_timeout(timeout)?;
                     send(&mut client, &request)?;
                     // Keep the request writer open until the applied receipt arrives.
@@ -782,10 +806,15 @@ mod tests {
             serde_json::json!({"identity":report,"receipt":receipt,"before":before,"after":after})
         );
         // The two captured EOFs and the reply file precede this single child's exit.
-        let mut status = 0;
-        let pid = proxy.pipes.pid() as i32;
-        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
-        assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+        #[cfg(unix)]
+        {
+            let mut status = 0;
+            let pid = proxy.pipes.pid() as i32;
+            assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
+            assert!(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0);
+        }
+        #[cfg(windows)]
+        proxy.pipes.reap_group()?;
         drop(replies);
         drop(control);
         server.join().unwrap()

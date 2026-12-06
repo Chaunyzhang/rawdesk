@@ -345,11 +345,13 @@ export function createWorkspaceFiles(options: WorkspaceFilesOptions) {
         return journal.finish(key, { state: 'conflict', commandId, current: actual, proposed: intent.proposed });
       } catch (error) { journal.discardUnpublished(key); throw error; }
     }
-    if (!intent.current) {
-      intent.publishedCreate = true;
-      journal.updateIntent(key, intent);
-    }
-    return reconcile(key, commandId, intent, t);
+    try {
+      if (!intent.current) {
+        intent.publishedCreate = true;
+        journal.updateIntent(key, intent);
+      }
+      return await reconcile(key, commandId, intent, t);
+    } catch { return unknown(commandId); }
   }
 
   async function inputBytes(params: WriteWorkspaceParams) {
