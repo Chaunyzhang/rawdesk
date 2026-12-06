@@ -804,11 +804,14 @@ export type SessionToken<View extends "legacy" | "wire" = "legacy"> = {
 
 /**
  * directory identifies the opened list target or find root, including an empty directory.
+ * When present, revision pins that directory's location and identity on its holder and
+ * includes the verified commit for a Git checkout.
  */
 export type WorkspaceListing = {
     directory: FileIdentity;
     entries:   WorkspaceEntry[];
     position:  SnapshotPosition;
+    revision?: WorkspaceRevision;
 }
 
 export type FileIdentity = {
@@ -833,6 +836,19 @@ export type WorkspaceLocation = {
     holder:       InstanceAddress;
     relativePath: string;
     rootId:       string;
+}
+
+/**
+ * The holder pins the location and directory identity, records the exact verified commit
+ * for a Git checkout, and assigns a holder-local, monotonically increasing version of at
+ * least 1. The holder persists issued revisions and their pinned identities across
+ * restarts. A revision records what the holder pinned at issuance. The directory contents
+ * can change afterward.
+ */
+export type WorkspaceRevision = {
+    commit?:  string;
+    location: WorkspaceLocation;
+    version:  number;
 }
 
 export type ListWorkspaceParams = {
@@ -929,9 +945,11 @@ export type FileComparison = {
 }
 
 /**
- * Explicit copy from the pinned source to destination. A Git commit carries its objects
- * plus only the selected working changes. An omitted expectedTargetCommit permits creation
- * of the destination ref only.
+ * Explicit copy from the pinned source to destination. The source holder validates source
+ * against its persisted issuance record. Replaying the same commandId with the same
+ * parameters refers to the original transfer without starting a second copy. A Git commit
+ * carries its objects plus only the selected working changes. An omitted
+ * expectedTargetCommit permits creation of the destination ref only.
  */
 export type TransferWorkspaceParams = {
     destination:           WorkspaceLocation;
@@ -943,18 +961,14 @@ export type TransferWorkspaceParams = {
 }
 
 /**
- * The holder pins a directory revision or a Git checkout revision and its exact commit.
+ * When present, revision pins the repository checkout on its holder and includes its exact
+ * verified commit.
  */
-export type WorkspaceRevision = {
-    commit?:  string;
-    location: WorkspaceLocation;
-    version:  number;
-}
-
 export type WorkspaceCommitGraph = {
     commits:    WorkspaceCommit[];
     position:   SnapshotPosition;
     repository: WorkspaceLocation;
+    revision?:  WorkspaceRevision;
 }
 
 export type WorkspaceCommit = {

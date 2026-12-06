@@ -1347,6 +1347,8 @@ pub struct SessionToken {
 }
 
 /// directory identifies the opened list target or find root, including an empty directory.
+/// When present, revision pins that directory's location and identity on its holder and
+/// includes the verified commit for a Git checkout.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceListing {
     pub directory: FileIdentity,
@@ -1354,6 +1356,9 @@ pub struct WorkspaceListing {
     pub entries: Vec<WorkspaceEntry>,
 
     pub position: SnapshotPosition,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<WorkspaceRevision>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1395,6 +1400,21 @@ pub struct WorkspaceLocation {
     pub relative_path: String,
 
     pub root_id: String,
+}
+
+/// The holder pins the location and directory identity, records the exact verified commit
+/// for a Git checkout, and assigns a holder-local, monotonically increasing version of at
+/// least 1. The holder persists issued revisions and their pinned identities across
+/// restarts. A revision records what the holder pinned at issuance. The directory contents
+/// can change afterward.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceRevision {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+
+    pub location: WorkspaceLocation,
+
+    pub version: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1554,9 +1574,11 @@ pub struct FileComparison {
     pub before: WorkspaceFileVersion,
 }
 
-/// Explicit copy from the pinned source to destination. A Git commit carries its objects
-/// plus only the selected working changes. An omitted expectedTargetCommit permits creation
-/// of the destination ref only.
+/// Explicit copy from the pinned source to destination. The source holder validates source
+/// against its persisted issuance record. Replaying the same commandId with the same
+/// parameters refers to the original transfer without starting a second copy. A Git commit
+/// carries its objects plus only the selected working changes. An omitted
+/// expectedTargetCommit permits creation of the destination ref only.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferWorkspaceParams {
@@ -1576,17 +1598,8 @@ pub struct TransferWorkspaceParams {
     pub target_ref: Option<String>,
 }
 
-/// The holder pins a directory revision or a Git checkout revision and its exact commit.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WorkspaceRevision {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub commit: Option<String>,
-
-    pub location: WorkspaceLocation,
-
-    pub version: i64,
-}
-
+/// When present, revision pins the repository checkout on its holder and includes its exact
+/// verified commit.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceCommitGraph {
     pub commits: Vec<WorkspaceCommit>,
@@ -1594,6 +1607,9 @@ pub struct WorkspaceCommitGraph {
     pub position: SnapshotPosition,
 
     pub repository: WorkspaceLocation,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<WorkspaceRevision>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
