@@ -15,9 +15,9 @@ export const routeOperations = {
   'workspaces.copyApply': { kind: 'command', version: 1 },
 } as const;
 
-// A v1 workspace read handler understands revisions in listing and graph results.
+// A v1 or newer workspace read handler understands revisions in listing and graph results.
 export function workspaceReadForPeer<T extends { revision?: WorkspaceRevision }>(result: T, hello?: PeerHello) {
-  if (!hello || hello.commandVersions?.['workspaces.routeRead'] === routeOperations['workspaces.routeRead'].version) return result;
+  if (!hello || (hello.commandVersions?.['workspaces.routeRead'] ?? 0) >= routeOperations['workspaces.routeRead'].version) return result;
   const { revision, ...legacy } = result;
   return legacy;
 }

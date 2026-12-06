@@ -21,7 +21,7 @@ test('creates a company in a cold writer and reads it from a cold reader', async
     socketDir = socketDirectory(endpoint);
     engine = fork(new URL('../../../target/src/main.js', import.meta.url), ['--instance=' + instance.instanceId], {
       cwd: endpoint.instanceRoot,
-      env: { PATH: process.env.PATH, HOME: directory },
+      env: { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: directory, USERPROFILE: directory, PATH: process.env.PATH, HOME: directory },
       execArgv: [],
       stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     });

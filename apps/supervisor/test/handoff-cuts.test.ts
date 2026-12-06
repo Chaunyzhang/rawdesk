@@ -1,11 +1,12 @@
-import { mkdir, mkdtemp, readFile, rm, symlink } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { Activation, ExecutionState, SignedBuild, UpdateTicket, WriterIdentity } from '@rawdesk/contracts/update';
+import type { Activation, BuildTarget, ExecutionState, SignedBuild, UpdateTicket, WriterIdentity } from '@rawdesk/contracts/update';
+import { nativeProgram } from '@rawdesk/process-platform/process-identity';
 import { RuntimeSupervisor } from '../src/runtime/rollback.js';
-import { selectedDirectory, versionDirectory } from '../src/runtime/launcher.js';
+import { selectDirectory, selectedDirectory, versionDirectory } from '../src/runtime/launcher.js';
 import { readJournal, type Cut, type RuntimePorts } from '../src/runtime/select.js';
 
 const instance = { deviceId: 'mac', instanceId: 'sample' };
@@ -32,13 +33,20 @@ async function setup(interrupt?: Cut, loseReply = false) {
   const root = join(temp, instance.instanceId);
   const database = join(root, 'companies/company-inc/company.sqlite');
   await mkdir(dirname(database), { recursive: true });
-  for (const build of [old, candidate]) await mkdir(join(root, versionDirectory(build)), { recursive: true });
-  await symlink(versionDirectory(old), join(root, 'current'));
   const db = new DatabaseSync(database);
   cleanup.push(async () => {
     try { db.close(); }
     finally { await rm(temp, { recursive: true, force: true }); }
   });
+  for (const build of [old, candidate]) {
+    const version = join(root, versionDirectory(build));
+    await mkdir(version, { recursive: true });
+    if (process.platform === 'win32') {
+      await mkdir(join(version, 'bin'));
+      await copyFile(nativeProgram(), nativeProgram(version));
+    }
+  }
+  await selectDirectory(root, old);
   db.exec('CREATE TABLE execution (snapshot TEXT); CREATE TABLE mail (message TEXT); CREATE TABLE prepared (launch TEXT PRIMARY KEY)');
   db.prepare('INSERT INTO execution VALUES (?)').run(JSON.stringify({ writer: previousWriter, updateId }));
   const read = (): ExecutionState => JSON.parse(String(db.prepare('SELECT snapshot FROM execution').get()!.snapshot));
@@ -57,6 +65,7 @@ async function setup(interrupt?: Cut, loseReply = false) {
     return { updateId: target.updateId, previousWriter: target.writer, nextBuild: target.build, nextEngineLaunchId: target.engineLaunchId };
   });
   let cut: Cut | undefined = interrupt;
+  const target = { platform: process.platform, arch: process.arch } as BuildTarget;
   const ports: RuntimePorts = {
     activation: {
       async handoff(request) {
@@ -87,7 +96,7 @@ async function setup(interrupt?: Cut, loseReply = false) {
     },
     async verify(build): Promise<SignedBuild> {
       return { manifest: { build, sourceRepository: 'example/rawdesk', sourceTree: '4'.repeat(40),
-        sourceCommit: ticket.mergeReceipt.resultCommit, platform: 'darwin', arch: 'arm64', engineVersion: 1,
+        sourceCommit: ticket.mergeReceipt.resultCommit, ...target, engineVersion: 1,
         ...(build.buildId === candidate.buildId && { update: { updateId, firstBaselineDigest: '5'.repeat(64) } }) },
         proof: { manifestDigest: '6'.repeat(64), publicKeyRef: 'fixture', signature: 'fixture' } };
     },

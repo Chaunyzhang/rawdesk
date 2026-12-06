@@ -27,7 +27,9 @@ function waitingVendor(dir: string, scenario: string) {
       if (message.kind === 'finish') state = 'finished';
       process.send({ kind: message.kind, id: batch, state });
     });
-  `, scenario], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env: { HOME: dir, TMPDIR: dir, PATH: dirname(process.execPath) } });
+  `, scenario], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    env: { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: dir, USERPROFILE: dir,
+      HOME: dir, TMPDIR: dir, PATH: dirname(process.execPath) } });
   const closed = once(child, 'exit');
   return {
     receive: () => Promise.race([once(child, 'message').then(([message]) => message),

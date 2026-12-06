@@ -11,11 +11,11 @@ let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'rawdesk-dwire-gh-')); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-// A gh that fails the way the real one does: a message on standard error and a nonzero exit.
+// The real observation invokes "gh pr view". Use Node as the executable and its
+// first argument ("pr") as the fixture script on every platform.
 function gh(stderr: string, exitCode: number) {
-  const file = join(dir, 'gh');
-  writeFileSync(file, `#!/bin/sh\necho '${stderr}' >&2\nexit ${exitCode}\n`, { mode: 0o755 });
-  return { git: '/usr/bin/git', gh: file };
+  writeFileSync(join(dir, 'pr'), `console.error(${JSON.stringify(stderr)}); process.exitCode = ${exitCode};`);
+  return { git: 'git', gh: process.execPath };
 }
 
 // Starting the gh subprocess can exceed the default timeout during the full suite.
@@ -23,8 +23,10 @@ it.each([
   ['gh is not signed in', 'You are not logged into any GitHub hosts. To log in, run: gh auth login', 4],
   ['GitHub is unreachable', 'error connecting to api.github.com', 1],
 ])('reports EXTERNAL_UNAVAILABLE when %s', async (_, stderr, exitCode) => {
-  const failure = await observeManagedTool(gh(stderr, exitCode), merge(dir), { PATH: '/usr/bin:/bin' }).catch((error: unknown) => error);
+  const env = { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: dir };
+  const failure = await observeManagedTool(gh(stderr, exitCode), merge(dir), env).catch((error: unknown) => error);
   expect(failure).toBeInstanceOf(ExternalUnavailable);
+  expect(failure).toMatchObject({ cause: { code: exitCode, stderr: expect.stringContaining(stderr) } });
   expect(approvalCheckFailure(failure, 'c-1')).toMatchObject({ code: 'EXTERNAL_UNAVAILABLE', retry: 'sameCommand', correlationId: 'c-1' });
 }, 30_000);
 

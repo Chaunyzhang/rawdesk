@@ -7,7 +7,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { macOSLayout, type CreateCompanyRequest, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { platformLayout, type CreateCompanyRequest, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator as base } from '@rawdesk/contracts/base/validate';
 import { getValidator as owner } from '@rawdesk/contracts/owner/validate';
 import { getValidator as round } from '@rawdesk/contracts/round/validate';
@@ -29,7 +29,7 @@ it('rejects foreign ownership without writes and accepts company and legacy busi
     commandId: 'create', target: instance, params: { presetId: 'default', workspace } };
   const company = companyAddressFor(create, caller);
   const role = { ...company, roleId: 'ceo' };
-  const path = macOSLayout.companyDatabase(root, company.companyId);
+  const path = platformLayout().companyDatabase(root, company.companyId);
   const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
   mkdirSync(dirname(path), { recursive: true });
   const db = openCompanyDatabase({ path, company });
@@ -46,7 +46,8 @@ it('rejects foreign ownership without writes and accepts company and legacy busi
     writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
     const launch = randomUUID();
     const child = fork(new URL('../../../target/src/main.js', import.meta.url), ['--instance=' + instance.instanceId], {
-      cwd: root, execArgv: [], env: { PATH: process.env.PATH, TMPDIR: tmpdir() }, stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      cwd: root, execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      env: { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: root, PATH: process.env.PATH, TMPDIR: tmpdir() },
     });
     const exited = once(child, 'exit');
     try {

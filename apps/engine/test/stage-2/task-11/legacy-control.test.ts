@@ -1,8 +1,9 @@
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { socketDirectory } from '@rawdesk/device-transport/local';
 import { expect, it } from 'vitest';
 import { dispatchIntervention, mailNotSent, mailUnconfirmed, takeInterventionMail } from '../../../src/execution/intervene.js';
 import { editor, host, repo } from '../task-4/fixture.js';
@@ -12,9 +13,14 @@ it('accepts the legacy host’s notSent response before SDK entry and returns th
   const f = running();
   f.post(scope, 'unwritten', repo, editor);
   const dir = await mkdtemp(join(tmpdir(), 'rd-11h-'));
+  const ipc = socketDirectory({ instanceId: basename(dir), instanceRoot: dir });
   try {
+    const sockets = join(ipc, 'host');
+    await mkdir(sockets);
     const child = fork(new URL('../../../../driver-host/target/src/main.js', import.meta.url), [], {
-      stdio: ['ignore', 'ignore', 'inherit', 'ipc'], execArgv: [], env: { HOME: dir, TMPDIR: dir, PATH: dirname(process.execPath) },
+      stdio: ['ignore', 'ignore', 'inherit', 'ipc'], execArgv: [],
+      env: { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: dir, USERPROFILE: dir,
+        HOME: dir, TMPDIR: dir, PATH: dirname(process.execPath) },
     });
     const ended = once(child, 'exit');
     const next = () => Promise.race([once(child, 'message').then(([message]) => message),
@@ -23,7 +29,7 @@ it('accepts the legacy host’s notSent response before SDK entry and returns th
       const connected = next();
       child.send({ method: 'open', open: f.frame, registration: { ...host, engineLaunchId: 'engine' },
         challenge: { header: header('hello'), challenge: 'hello', tree: f.frame.tree, kind: 'tree.challenge' },
-        sockets: dir, checkpoint: join(dir, 'checkpoint'), cwd: dir, wrapperPath: dir });
+        sockets, checkpoint: join(dir, 'checkpoint'), cwd: dir, wrapperPath: dir });
       expect(await connected).toMatchObject({ method: 'report', params: { kind: 'driver.checkpoint' } });
       // A replacement host has not finished its handshake. Its real control handler decides
       // whether it entered the SDK. The engine keeps the batch bound until that reply arrives.
@@ -42,5 +48,8 @@ it('accepts the legacy host’s notSent response before SDK entry and returns th
       if (child.exitCode === null && child.signalCode === null) child.kill();
       await ended;
     }
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  } finally {
+    await rm(ipc, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
+  }
 }, 30_000);

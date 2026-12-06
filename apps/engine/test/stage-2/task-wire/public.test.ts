@@ -7,7 +7,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { issueSessionToken } from '@rawdesk/command-runtime/session-caller';
-import { macOSLayout, type CreateCompanyRequest, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { platformLayout, type CreateCompanyRequest, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { companyAddressFor } from '@rawdesk/organization/preset';
@@ -29,7 +29,7 @@ it('uses authenticated role tools and the public engine for group mail, revision
   const role = (roleId: string) => ({ ...company, roleId });
   const author = (subjectId: string) => ({ ...company, kind: 'role', subjectId });
   const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
-  const file = macOSLayout.companyDatabase(root, company.companyId);
+  const file = platformLayout().companyDatabase(root, company.companyId);
   mkdirSync(dirname(file), { recursive: true });
   const db = openCompanyDatabase({ path: file, company });
   try {
@@ -89,7 +89,8 @@ it('uses authenticated role tools and the public engine for group mail, revision
     writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
     const launch = randomUUID();
     const child = fork(new URL('../../../target/src/main.js', import.meta.url), ['--instance=' + instance.instanceId], {
-      cwd: root, execArgv: [], env: { PATH: process.env.PATH, TMPDIR: tmpdir() }, stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      cwd: root, execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      env: { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: root, PATH: process.env.PATH, TMPDIR: tmpdir() },
     });
     const exited = once(child, 'exit');
     try {

@@ -15,7 +15,7 @@ it('resolves the registered root on its holder and rejects a symlink leaving tha
     const entry = await stat(localPath, { bigint: true });
     const result = await resolveWorkspace(instance, holder, workspace);
     expect(result.workspaceIdentity).toEqual({ workspace, volumeId: String(entry.dev), fileId: String(entry.ino) });
-    await symlink(instance, join(localPath, 'link'));
+    await symlink(instance, join(localPath, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
     await expect(resolveWorkspace(instance, holder, { ...workspace, relativePath: 'link' })).rejects.toThrow('outside');
   } finally { await rm(instance, { recursive: true, force: true }); }
 });
