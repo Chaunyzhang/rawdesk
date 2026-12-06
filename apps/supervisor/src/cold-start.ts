@@ -48,7 +48,7 @@ export async function withAccountConfiguration<T>(local: LocalInventory, account
     await bindSubscription(local, registration.driverId, source);
   }
   const key = inventoryKey([local.execution.deviceId, registration.driverId, ...source]);
-  return withInventoryLock(join(root, 'account-configuration', key), change);
+  return withInventoryLock(join(root, 'account-configuration', key), change, local.versionRoot);
 }
 
 export function subscriptionDirectory(instanceRoot: string, execution: InstanceAddress, driverId: string) {
@@ -63,7 +63,7 @@ export async function bindSubscription(local: LocalInventory, driverId: string, 
     const selected = await readRecord<typeof source>(file);
     if (!selected) await publishRecord(file, source);
     else if (!isDeepStrictEqual(selected, source)) throw new Error('This device already has an ' + driverId + ' subscription source');
-  });
+  }, local.versionRoot);
 }
 
 export type ColdMilestone =
@@ -159,7 +159,7 @@ export class ColdStarts {
       await publishRecord(holderFile, { execution, tree });
       await publishRecord(launchFile, reserved);
       return { kind: 'start', launch: reserved } as const;
-    });
+    }, this.local.versionRoot);
   }
 
   private async ended(launch: ColdLaunch) {
@@ -209,7 +209,7 @@ export class ColdStarts {
       if (!updated) return;
       await publishRecord(this.launchFile(launch.execution, launch.tree.launchId), updated);
       await unlink(holderFile);
-    });
+    }, this.local.versionRoot);
   }
 
   private async recordEarlyExit(launch: ColdLaunch, entry: InventoryEntry, header: FrameHeader) {
@@ -280,6 +280,6 @@ export class ColdStarts {
       await publishRecord(this.launchFile(current.execution, launchId), updated);
       if (updated.phase === 'ready') await unlink(holderFile);
       return updated;
-    });
+    }, this.local.versionRoot);
   }
 }

@@ -1,3 +1,6 @@
+import { createHash, generateKeyPairSync, sign, verify } from 'node:crypto';
+import { bindOwnerClient } from '@rawdesk/system-integrations/native-owner/service';
+import type { DeviceOwnerChallenge, OwnerChallenge } from '@rawdesk/contracts/owner';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -74,3 +77,48 @@ it.runIf(process.platform === 'darwin')('refuses missing, damaged, mismatched an
   symlinkSync(outside, file);
   rejected();
 }));
+
+// Windows and Linux use this review path inside the owner helper. The Swift
+// executable and its local-identity file checks above are specific to macOS.
+it('reviews company and executor pairing bytes before native owner confirmation', async () => {
+  const { inspectChallenge } = await import(new URL('../../../../../packages/system-integrations/target/src/native-owner/challenge.js', import.meta.url).href);
+  const own = { instanceId: 'local', deviceId: 'host' };
+  const company = { ...own, companyId: 'studio' };
+  const temp = mkdtempSync(join(tmpdir(), 'rd-native-trust-'));
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const { x, y } = publicKey.export({ format: 'jwk' });
+  const point = Buffer.concat([Buffer.of(4), Buffer.from(x!, 'base64url'), Buffer.from(y!, 'base64url')]);
+  const controlId = 'control-' + createHash('sha256').update(point).digest('hex');
+  try {
+    for (const mode of ['company', 'executor'] as const) {
+      const config = { address: own, kind: 'test' as const, mode };
+      const root = join(temp, mode, own.instanceId);
+      mkdirSync(root, { recursive: true });
+      writeFileSync(join(root, 'owner-control.json'), JSON.stringify({ controlId, publicKey: point.toString('base64') }));
+      const peer: TrustSubject['peer'] = mode === 'company'
+        ? { address, mode: 'executor', fingerprint: '1'.repeat(64), allowedCompanies: [company] }
+        : { address, mode: 'company', fingerprint: '2'.repeat(64), companyId: 'press' };
+      const subject = { peer, connectionGeneration: 4 };
+      const operation = mode === 'company'
+        ? { method: 'devices.pair' as const, target: company, expectedVersion: 1, params: { subject, pairingId: 'exchange' } }
+        : { method: 'devices.unpair' as const, target: own, expectedVersion: 1, params: { subject } };
+      const common = { controlId, challengeId: 'nonce', expiresAtMs: Number.MAX_SAFE_INTEGER, request: trustChallengeRequest(operation) };
+      const challenge: OwnerChallenge | DeviceOwnerChallenge = mode === 'company'
+        ? { company, ...common } : { kind: 'device', device: own, ...common };
+      const packet = { challenge: canonicalJson(challenge), details: canonicalJson(operation) };
+      const { bytes, prompt } = inspectChallenge(config, controlId, packet);
+      expect(bytes).toEqual(Buffer.from(packet.challenge));
+      const client = bindOwnerClient(config, root, { invoke: async (_file, args, input) => {
+        expect(args.slice(1)).toEqual([realpathSync.native(root), canonicalJson(config), 'confirm']);
+        expect(JSON.parse(input)).toEqual(packet);
+        return { signature: sign('sha256', bytes, privateKey).toString('base64') };
+      } });
+      const signed = await client.confirm(challenge, packet.details);
+      expect(verify('sha256', bytes, publicKey, Buffer.from(signed.signature, 'base64'))).toBe(true);
+      for (const field of [operation.method, address.deviceId, address.instanceId, peer.fingerprint, peer.mode,
+        mode === 'company' ? 'studio' : 'press', '连接代次 4']) expect(prompt).toContain(field);
+      expect(() => inspectChallenge(config, controlId, { ...packet, details: packet.details.replace(peer.fingerprint, '0'.repeat(64)) })).toThrow('OWNER_DIGEST_MISMATCH');
+      expect(() => inspectChallenge({ ...config, address }, controlId, packet)).toThrow('INSTANCE_MISMATCH');
+    }
+  } finally { rmSync(temp, { recursive: true, force: true }); }
+});

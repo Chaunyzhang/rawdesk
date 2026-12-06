@@ -10,7 +10,8 @@ import { claudeDriverVersion } from '@rawdesk/driver-claude/sdk';
 import { expect, it } from 'vitest';
 import { device, header, setup } from '../task-7/fixtures.js';
 
-it.each([true, false])('runs a mail round through the host entry and SDK with capability negotiation %s', async modern => {
+// Stage-2 shipped on macOS. The SDK fixture binds filesystem socket paths for input and output.
+it.runIf(process.platform === 'darwin').each([true, false])('runs a mail round through the host entry and SDK with capability negotiation %s', async modern => {
   const dir = await mkdtemp(join(tmpdir(), 'wire-sdk-'));
   const sockets = new Set<Socket>();
   const servers: Server[] = [];

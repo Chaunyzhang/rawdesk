@@ -44,6 +44,10 @@ fn readers_keep_the_open_directory_and_the_receipt_identity_across_reconnect() {
     let listing = round_trip::<work::WorkspaceListing>(&samples["listing"]);
     let read = round_trip::<work::WorkspaceFileContents>(&samples["readFile"]);
     assert!(listing.entries.is_empty());
+    let revision = listing.revision.unwrap();
+    assert_eq!(revision.version, 3);
+    assert_eq!(revision.location.holder.instance_id, "exec-blue");
+    assert_eq!(revision.commit.unwrap(), "a".repeat(40));
     assert_eq!(listing.directory.file_id, "991");
     assert_eq!(read.parent.file_id, listing.directory.file_id);
     assert_ne!(read.revision.identity.file_id, read.parent.file_id);

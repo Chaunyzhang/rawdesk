@@ -243,7 +243,7 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
         await publishRecord(file, journal);
       }
       return { ...address, state: 'released' as const, sourceRef: journal.sealed, exited: true as const };
-    });
+    }, versionRoot);
   }
   async function restore(request: RestoreRequest) {
     const { directory, file } = paths(request);
@@ -324,7 +324,7 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
         await publishRecord(file, journal);
       }
       return { ...address, state: 'restored' as const, connection, positions: h.positions };
-    });
+    }, versionRoot);
   }
   return { probe, observe, release, restore };
 }

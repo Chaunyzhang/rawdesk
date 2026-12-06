@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { InstanceAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
@@ -101,7 +101,7 @@ it('uses local-clone objects with unreadable protected descendants and reads a f
   const unreadable = join(cloneRoot.instanceRoot, 'unreadable');
   try {
     mkdirSync(unreadable);
-    chmodSync(unreadable, 0o000);
+    if (process.platform !== 'win32') chmodSync(unreadable, 0o000);
     git(sourceRoot.contents, 'init', '--initial-branch=main', '--template=');
     git(sourceRoot.contents, 'config', 'user.email', 'fixture@example.invalid');
     git(sourceRoot.contents, 'config', 'user.name', 'Fixture');
@@ -126,13 +126,19 @@ it('uses local-clone objects with unreadable protected descendants and reads a f
     await clone.prepare({ source: listed.revision!, destination: root(a), files: [], targetRef: 'refs/heads/copy' },
       pack, new AbortController().signal);
     expect(readFileSync(pack).subarray(0, 4).toString('ascii')).toBe('PACK');
-    const protectedObject = join(cloneRoot.instanceRoot, 'protected-object');
-    writeFileSync(protectedObject, 'private fixture');
-    rmSync(object);
-    symlinkSync(protectedObject, object, 'file');
+    const alias = join(cloneRoot.contents, '.git', 'objects', 'protected-dir');
+    symlinkSync(cloneRoot.instanceRoot, alias, process.platform === 'win32' ? 'junction' : 'dir');
     await expect(clone.list(root(b))).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+    if (process.platform !== 'win32') {
+      rmSync(alias);
+      const protectedObject = join(cloneRoot.instanceRoot, 'protected-object');
+      writeFileSync(protectedObject, 'private fixture');
+      rmSync(object);
+      symlinkSync(protectedObject, object, 'file');
+      await expect(clone.list(root(b))).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+    }
   } finally {
-    chmodSync(unreadable, 0o700);
+    if (process.platform !== 'win32') chmodSync(unreadable, 0o700);
     clone.close();
     rmSync(temp, { recursive: true, force: true });
   }
@@ -151,12 +157,14 @@ it('rechecks protected source and destination aliases even with a valid historic
     const { revision } = await source.list(root(a));
     const params = { source: revision!, files: [file], destination: root(b) };
     rmSync(path);
-    symlinkSync(mark, path, 'file');
+    if (process.platform === 'win32') linkSync(mark, path);
+    else symlinkSync(mark, path, 'file');
     const signal = new AbortController().signal;
     await expect(source.prepare(params, undefined, signal)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
     const page = await source.files.find({ under: root(a), query: 'private evidence', match: 'content' });
     expect(page.entries).toEqual([]);
-    symlinkSync(mark, join(right.contents, 'chapter.txt'), 'file');
+    if (process.platform === 'win32') linkSync(mark, join(right.contents, 'chapter.txt'));
+    else symlinkSync(mark, join(right.contents, 'chapter.txt'), 'file');
     await expect(target.applyFiles(root(b), [{ path: 'chapter.txt', content: mark }], 'copy', () => {}))
       .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
     expect(readFileSync(mark, 'utf8')).toBe('private evidence');

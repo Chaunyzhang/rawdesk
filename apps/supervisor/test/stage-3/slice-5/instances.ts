@@ -1,3 +1,4 @@
+import { cachedProgram, proxyName } from '../slice-7/approval-programs.js';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
@@ -32,7 +33,7 @@ function keyPair() {
   return { privateKey, point: Buffer.concat([Buffer.of(4), Buffer.from(x!, 'base64url'), Buffer.from(y!, 'base64url')]) };
 }
 
-function installation(root: string, id: string, mode: 'company' | 'executor') {
+export function installation(root: string, id: string, mode: 'company' | 'executor') {
   const home = join(root, id), instanceRoot = layout.instanceRoot(home, id), endpoint = { instanceRoot, instanceId: id };
   const address = installLocalIdentity(endpoint), company = { ...address, companyId: id };
   const workspace = join(home, 'docs'), control = keyPair(), device = keyPair();
@@ -66,8 +67,7 @@ async function build(local: Site) {
   const executable = process.platform === 'darwin' ? 'process-identity' :
     process.platform === 'win32' ? 'rawdesk-tree-proxy.exe' : 'rawdesk-tree-proxy';
   if (process.platform === 'darwin') {
-    await run('xcrun', ['clang', '-std=c17', '-O2', join(repo, 'packages/process-platform/native/macos/process-identity.c'),
-      '-lproc', '-o', join(bin, executable)]);
+    copyFileSync(cachedProgram(repo, 'process-identity'), join(bin, executable));
   } else {
     copyFileSync(join(repo, 'apps/tree-proxy/target/release', executable), join(bin, executable));
   }
@@ -92,15 +92,16 @@ export function wire(target: InstanceAddress, method: string, params: Record<str
   return { protocolMajor: 1, target, method, commandId, params };
 }
 
-async function start(site: Site, allowed: Site, resources: AsyncDisposableStack, cleanup: Array<() => Promise<void>>, timeout: Promise<never>) {
+export async function start(site: Site, allowed: Site, resources: AsyncDisposableStack, cleanup: Array<() => Promise<void>>, timeout: Promise<never>) {
   const { instanceRoot } = site.endpoint;
   writeFileSync(join(instanceRoot, 'pairing.json'), JSON.stringify({ host: '127.0.0.1', port: 0, loopback: true,
     ...(site.mode === 'company' ? { companyId: site.id } : { allowedCompanies: [allowed.company] }) }));
   const cwd = site.mode === 'company' ? await build(site) : instanceRoot;
-  if (site.mode === 'executor' && process.platform === 'darwin') {
-    mkdirSync(join(cwd, 'bin'), { recursive: true });
-    await run('xcrun', ['clang', join(repo, 'packages/system-integrations/native/macos/files/publish.c'),
-      '-o', join(cwd, 'bin/rawdesk-file-publish')]);
+  if (site.mode === 'executor') {
+    const bin = join(cwd, 'bin');
+    mkdirSync(bin, { recursive: true });
+    if (process.platform === 'darwin') copyFileSync(cachedProgram(repo, 'rawdesk-file-publish'), join(bin, 'rawdesk-file-publish'));
+    else copyFileSync(join(repo, 'apps/tree-proxy/target/release', proxyName), join(bin, proxyName));
   }
   const directory = socketDirectory(site.endpoint);
   const entry = pathToFileURL(join(repo, 'apps/supervisor/target/src/main.js')).href;
@@ -156,7 +157,7 @@ await import(${JSON.stringify(entry)});`);
       });
       return JSON.parse((await task).stdout);
     }
-    return { ...site, call: client.query as (w: WireCommandEnvelope) => Promise<any>, cli, close };
+    return { ...site, pid: child.pid!, versionRoot: cwd, client, call: client.query as (w: WireCommandEnvelope) => Promise<any>, cli, close };
   } catch (error) { throw new Error(site.id + ' startup: ' + JSON.stringify(error) + '\n' + stderr.join(''), { cause: error }); }
 }
 export type Guardian = Awaited<ReturnType<typeof start>>;

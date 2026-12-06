@@ -103,7 +103,7 @@ export async function withInventoryLock<T>(directory: string, run: () => Promise
     // flock follows the open file description inherited from this process.
     const fd = await open(path, 'a', 0o600);
     try {
-      const lock = spawn(nativeProgram(), ['--lock-fd'], { stdio: [fd.fd, 'ignore', 'ignore'] });
+      const lock = spawn(nativeProgram(versionRoot), ['--lock-fd'], { stdio: [fd.fd, 'ignore', 'ignore'] });
       const [status] = await once(lock, 'close');
       if (status !== 0) throw new Error('Could not lock device inventory');
       return await run();

@@ -17,7 +17,8 @@ import { workCommands } from '../../../src/execution/work-commands.js';
 import { companyCommit, serveWriterCommands, type CompanyCommand } from '../../../src/runtime/writer-commands.js';
 import { ceo, company, fixture, global, host, office, owner } from '../task-4/fixture.js';
 
-it('commits a live interrupt and its returning supervisor receipt through the same company writer', async () => {
+// Stage-2 shipped on macOS. The writer fixture listens on a Unix-domain dispatch socket.
+it.runIf(process.platform === 'darwin')('commits a live interrupt and its returning supervisor receipt through the same company writer', async () => {
   const root = mkdtempSync(join(tmpdir(), 'brake-'));
   const endpoint = { instanceId: basename(root), instanceRoot: root };
   const options = { endpoint, launch: 'link', instance: host, previous: [], presets: '', buildId: 'b',
