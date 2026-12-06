@@ -1,4 +1,5 @@
-import { executorSessionRpc, peerRpcOperations, type PeerRpcAction } from './peer-rpc.js';
+import { executorSessionRpc } from './peer-rpc.js';
+import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { CompanyAddress, InstanceAddress, InstanceConfiguration } from '@rawdesk/contracts/base';
@@ -28,6 +29,11 @@ const executorOps: LanPorts['operations'] = {
   'execution.lookup': { kind: 'query', version: 1 }, 'execution.release': { kind: 'command', version: 1 },
   'execution.accountProbe': { kind: 'query', version: 1 }
 };
+const peerRpcOperations = {
+  'execution.rpc': { kind: 'command', version: 1 },
+  'execution.rpcLookup': { kind: 'query', version: 1 },
+  'execution.rpcLink': { kind: 'query', version: 1 },
+} satisfies LanPorts['operations'];
 const companyOps: LanPorts['operations'] = { 'execution.roundCallback': { kind: 'command', version: 1 }, ...peerRpcOperations };
 type RpcWriter = {
   current(company: CompanyAddress): string | undefined;
@@ -155,4 +161,24 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
   return { options, companyDispatch, rpcWriter(bind: RpcWriter) { rpcWriter = bind; },
     start() { if (rpc && pairing().onLink) rpc.start(); },
     close() { rpc?.close(); runtime?.detach(); } };
+}
+
+export type PeerRpcAction = 'peerRpc' | 'peerRpcLookup' | 'peerRpcLink';
+
+export function activePeerRpcWriter(writers: ReadonlyMap<string, WriterIdentity>, transfers: ReadonlyMap<string, unknown>,
+  endpointFor: (companyId: string) => { engineLaunchId: string } | undefined,
+  writerCall: (writer: WriterIdentity, action: PeerRpcAction, value?: unknown) => Promise<unknown>) {
+  function active({ companyId }: CompanyAddress) {
+    if (transfers.has(companyId)) return;
+    const writer = writers.get(companyId);
+    if (writer && endpointFor(companyId)?.engineLaunchId === writer.engineLaunchId) return writer;
+  }
+  return {
+    current(company: CompanyAddress) { return active(company)?.engineLaunchId; },
+    call(company: CompanyAddress, launch: string, action: PeerRpcAction, value?: object) {
+      const writer = active(company);
+      if (!writer || writer.engineLaunchId !== launch) throw localFailure('HOST_OFFLINE');
+      return writerCall(writer, action, value);
+    },
+  };
 }

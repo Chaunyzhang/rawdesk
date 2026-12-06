@@ -5,7 +5,7 @@ import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { duplexPair } from 'node:stream';
-import { setImmediate as checkpoint } from 'node:timers/promises';
+import { setImmediate as nextEvent } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
@@ -13,13 +13,14 @@ import type { PeerIdentity } from '@rawdesk/contracts/devices';
 import { createLanNode } from '@rawdesk/device-transport/lan';
 import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
-import { releaseRegisteredTree } from '../../src/release-tree.js';
-import { inventoryKey, publishRecord, saveEntry, type InventoryEntry } from '../../src/inventory.js';
-import { challengeTree } from '../../src/control.js';
-import { peerRoundRoute } from '../../src/peer-round-route.js';
-import { executorSessionRpc } from '../../src/peer-rpc.js';
-import { installLocalIdentity, startSupervisor } from '../../src/start.js';
-import { identity, trust } from '../stage-3/task-17/lan-fixture.js';
+import { releaseRegisteredTree } from '../../../src/release-tree.js';
+import { inventoryKey, publishRecord, saveEntry, type InventoryEntry } from '../../../src/inventory.js';
+import { challengeTree } from '../../../src/control.js';
+import { peerRoundRoute } from '../../../src/peer-round-route.js';
+import { officialPeerHost } from '../../../src/peer-host.js';
+import { executorSessionRpc } from '../../../src/peer-rpc.js';
+import { installLocalIdentity, startSupervisor } from '../../../src/start.js';
+import { identity, trust } from '../task-17/lan-fixture.js';
 
 vi.mock('node:child_process', async original => {
   const actual = await original<typeof import('node:child_process')>();
@@ -34,7 +35,7 @@ vi.mock('node:child_process', async original => {
 });
 
 it.runIf(process.platform === 'darwin')('keeps a real remote tree, loses one reply, rejects two offline calls and recovers the original receipt', async () => {
-  const repo = fileURLToPath(new URL('../../../../', import.meta.url));
+  const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
   const { A, B, editor, execution, host, hostSession, launchFor, pairPorts, proofCompany, secret, sha } = await import(
     pathToFileURL(join(repo, 'apps/engine/test/stage-3/task-18/fixture.ts')).href);
   const { letters } = await import(pathToFileURL(join(repo, 'apps/engine/test/stage-3/task-18/letters.ts')).href);
@@ -146,7 +147,7 @@ it.runIf(process.platform === 'darwin')('keeps a real remote tree, loses one rep
     while (!existsSync(ready)) {
       if (child.exitCode !== null || child.signalCode !== null) throw Error('Native proxy failed: ' + diagnostic);
       readyDeadline.throwIfAborted();
-      await checkpoint();
+      await nextEvent();
     }
     const identityReport = await challengeTree(controlSocket, {
       kind: 'tree.challenge', header: launch.header, tree: launch.tree, challenge: 'rpc-fixture',
@@ -201,11 +202,29 @@ it.runIf(process.platform === 'darwin')('keeps a real remote tree, loses one rep
     expect(bMail.bodies().filter((row: { body: string }) => row.body === '完成交货')).toHaveLength(1);
     expect(bMail.bodies().filter((row: { body: string }) => row.body === '发给对端')).toHaveLength(1);
 
-    guardian.close(); await supervisor.close();
-    const second = await serveGuardian();
-    guardian = second.installed; supervisor = second.guardian;
+    writeFileSync(join(executorRoot, 'owner-control.json'), '{}'); // Neither enroll nor sign with a real helper.
+    await expect.soft(run(process.execPath, [join(repo, 'apps/cli/target/src/main.js'), 'owner', 'pair', '--params',
+      JSON.stringify({ subject: { peer: heldBy, connectionGeneration: 3 }, pairingId: 'fixture' }), '--expected-version', '0'], {
+      env: { PATH: process.env.PATH, HOME: root, RAWDESK_INSTANCE: execution.instanceId, RAWDESK_INSTANCE_ROOT: executorRoot,
+        RAWDESK_SESSION_TOKEN: secret }, timeout: 4_000,
+    })).rejects.toMatchObject({ stderr: expect.stringContaining('ACCESS_DENIED') });
+
+    guardian.close();
     launchId = 'writer-after-disconnect';
     await right.connect('wss://host.invalid', heldBy, 3);
+    const checkpoint = join(executorRoot, 'trees', launch.tree.launchId);
+    mkdirSync(checkpoint, { recursive: true });
+    writeFileSync(join(checkpoint, 'driver.json'), JSON.stringify({ admission: { permit: launch.permit,
+      requestId: launch.header.requestId, digest: launch.parameterDigest } }));
+    // Let Task-17's real inspect register first while the old guardian still owns
+    // the same local listener. RPC recovery must reuse that exact writer and generation.
+    const existingHost = officialPeerHost(executorRoot, execution, executorRoot, socketDirectory(endpoint));
+    try {
+      expect(await existingHost.inspect(launch, { company: A, execution, engineLaunchId: launchId, connectionGeneration: 3 })).toBe(true);
+    } finally { existingHost.detach(); }
+    await supervisor.close();
+    const second = await serveGuardian();
+    guardian = second.installed; supervisor = second.guardian;
     const lookupTimeout = AbortSignal.timeout(4_000);
     const lookupReceipt = await Promise.race([lookedUp.promise, once(lookupTimeout, 'abort').then(() => {
       throw Error('Reconnection did not query the original request: ' + operations.join(', '));

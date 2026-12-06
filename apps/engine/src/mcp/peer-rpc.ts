@@ -125,6 +125,8 @@ export function peerRpcWriter({ commit, state, tools, sessions }: {
       const tokens = tx.readRow(bindingRef(round.attemptId))?.value as TokenDigests | undefined;
       const token = tokens?.[frame.via];
       const seat = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
+      const attempt = tx.readRow({ domain: 'occupancy.attempt', id: round.attemptId })?.value;
+      if (attempt?.state === 'released' || attempt?.state === 'terminated') throw localFailure('ACCESS_DENIED', id);
       if (!token || (frame.via === 'cli' && token !== frame.tokenDigest) || seat?.attemptId !== round.attemptId ||
           seat.sessionId !== round.sessionId || seat.occupancyGeneration !== round.occupancyGeneration)
         throw localFailure('ACCESS_DENIED', id);
@@ -143,18 +145,23 @@ export function peerRpcWriter({ commit, state, tools, sessions }: {
       return { identity, session };
     });
     if (begun.prior) return reply(frame, { state: 'replied', replyBase64: begun.prior.replyBase64 });
-    let replyBase64: string;
-    if (frame.via === 'mcp') {
-      replyBase64 = await sessionHttpReply(tools, { commandId: id, bytesBase64: frame.bytesBase64! }, path =>
-        path === begun.session.tokenDigest ? sessions.authenticate(path, link.execution) : undefined);
-    } else {
-      const result = await tools.call(frame.command!, begun.session).then(value => ({ ok: true, value }),
-        (reason: { error?: unknown }) => ({ ok: false, error: validError(reason?.error) ? reason.error : localFailure('EFFECT_UNKNOWN', id).error }));
-      replyBase64 = Buffer.from(JSON.stringify(result)).toString('base64');
+    try {
+      let replyBase64: string;
+      if (frame.via === 'mcp') {
+        replyBase64 = await sessionHttpReply(tools, { commandId: id, bytesBase64: frame.bytesBase64! }, path =>
+          path === begun.session.tokenDigest ? sessions.authenticate(path, link.execution) : undefined);
+      } else {
+        const result = await tools.call(frame.command!, begun.session).then(value => ({ ok: true, value }),
+          (reason: { error?: unknown }) => ({ ok: false, error: validError(reason?.error) ? reason.error : localFailure('EFFECT_UNKNOWN', id).error }));
+        replyBase64 = Buffer.from(JSON.stringify(result)).toString('base64');
+      }
+      ready();
+      commit('execution.completeRemoteRpc', tx => put(tx, key, { ...begun.identity, state: 'replied', replyBase64 }));
+      return reply(frame, { state: 'replied', replyBase64 });
+    } catch {
+      // Admission is durable at this point, even if execution or confirmation failed.
+      throw localFailure('EFFECT_UNKNOWN', id);
     }
-    ready();
-    commit('execution.completeRemoteRpc', tx => put(tx, key, { ...begun.identity, state: 'replied', replyBase64 }));
-    return reply(frame, { state: 'replied', replyBase64 });
   }
   return { peerRpc, peerRpcLookup, peerRpcLink() { ready(); return { ready: true }; } };
 }

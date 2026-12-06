@@ -128,15 +128,19 @@ function channel(socket: Socket) {
   const lines = input[Symbol.asyncIterator]();
   // A peer can cancel after its reader has closed but before our last write completes.
   socket.on('error', () => input.close());
+  async function readFrame() {
+    const line = await lines.next();
+    if (line.done) throw localFailure('HOST_OFFLINE');
+    return JSON.parse(line.value);
+  }
   return {
+    readFrame,
     send(value: unknown) {
       return new Promise<void>((resolve, reject) =>
         socket.write(JSON.stringify(value) + '\n', error => error ? reject(error) : resolve()));
     },
     async read() {
-      const line = await lines.next();
-      if (line.done) throw localFailure('HOST_OFFLINE');
-      const frame = JSON.parse(line.value);
+      const frame = await readFrame();
       if (frame.error) throw { error: frame.error };
       return frame;
     },
@@ -357,21 +361,23 @@ export async function connectExecutorSession(endpoint: LocalEndpoint) {
   return { instance: identity.instance, async call(secret: string, command: WireCommandEnvelope) {
     let socket: Socket | undefined;
     let sent = false;
+    let reply;
     try {
       const connection = await open(endpoint, identity, 'supervisor', AbortSignal.timeout(30_000));
       socket = connection.socket;
       sent = true;
       await connection.wire.send({ kind: 'executorSession', request: { protocolMajor: 1, method: executorSessionMethod,
         commandId: command.commandId, target: identity.instance, params: { secret, command } } });
-      const reply = await connection.wire.read();
-      if (reply.error) throw { error: reply.error };
-      return reply.value;
+      reply = await connection.wire.readFrame();
+      if (reply === null || typeof reply !== 'object' || Array.isArray(reply)) throw localFailure('EFFECT_UNKNOWN');
     } catch (error) {
-      if (error && typeof error === 'object' && 'error' in error) throw error;
+      if (!sent && error && typeof error === 'object' && 'error' in error) throw error;
       const problem = localFailure(sent ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', command.commandId);
       if (sent) problem.error.retry = 'reconcileFirst';
       throw problem;
     } finally { socket?.destroy(); }
+    if (reply.error) throw { error: reply.error };
+    return reply.value;
   } };
 }
 

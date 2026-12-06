@@ -1,4 +1,3 @@
-import { activePeerRpcWriter } from './peer-rpc.js';
 import { randomBytes } from 'node:crypto';
 import { existsSync, realpathSync, unwatchFile, watchFile } from 'node:fs';
 import { homedir } from 'node:os';
@@ -19,7 +18,7 @@ import { companyEngines } from './runtime/company-engines.js';
 import { startEngineControl } from './runtime/engine-control.js';
 import type { RuntimeSupervisor } from './runtime/rollback.js';
 import { resolveWorkspace } from './start-tree.js';
-import { peerRoundRoute } from './peer-round-route.js';
+import { activePeerRpcWriter, peerRoundRoute } from './peer-round-route.js';
 import type { startPairing } from './pairing.js';
 import { runInstanceMode } from './pairing.js';
 import { deviceDispatch } from './pairing-dispatch.js';

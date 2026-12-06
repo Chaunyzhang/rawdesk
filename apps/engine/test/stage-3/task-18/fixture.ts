@@ -69,7 +69,9 @@ export function hostSession(store: ReturnType<typeof proofCompany>, handlers: Pa
   const lifecycle = state();
   const actions = peerRpcWriter({ commit, state: lifecycle, sessions: companySessions(db),
     tools: createSessionTools(groups, handlers, sessionWorkspaceAuthority(commit)) });
-  return { ...actions, lifecycle, original, revoke: () => commit('test.revoke', tx => revokePeerSession(tx, { tree: original.tree, round, execution })),
+  return { ...actions, lifecycle, original,
+    attemptState: (state: string) => commit('test.attemptState', tx => put(tx, { domain: 'occupancy.attempt', id: round.attemptId }, { state, binding: original.permit.binding })),
+    revoke: () => commit('test.revoke', tx => revokePeerSession(tx, { tree: original.tree, round, execution })),
     receipts: () => db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.remoteRpc' ORDER BY id").all()
       .map(row => JSON.parse(String(row.value_json))),
   };

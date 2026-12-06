@@ -182,10 +182,15 @@ impl RequestBody {
 
 type Answer = mpsc::Sender<Vec<u8>>;
 
+enum RemoteMessage {
+    Request(McpRequest),
+    Drained,
+}
+
 struct RemotePeer {
     binding: Binding,
     socket: LocalStream,
-    requests: mpsc::Sender<McpRequest>,
+    requests: Option<mpsc::Sender<RemoteMessage>>,
     pending: BTreeMap<i64, Answer>,
 }
 
@@ -201,21 +206,22 @@ struct Remote {
     state: Mutex<RemoteState>,
 }
 
-fn unavailable(id: &str, unknown: bool) -> Vec<u8> {
+fn unavailable(id: &str, unknown: bool, close: bool) -> Vec<u8> {
     let (code, retry) = if unknown {
         ("EFFECT_UNKNOWN", "reconcileFirst")
     } else {
         ("HOST_OFFLINE", "none")
     };
     let body = serde_json::json!({"error": {"code": code, "retry": retry, "location": "execution.rpc", "correlationId": id}}).to_string();
-    format!("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", body.len(), body).into_bytes()
+    let connection = if close { "Connection: close\r\n" } else { "" };
+    format!("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n{connection}Content-Length: {}\r\n\r\n{}", body.len(), body).into_bytes()
 }
 
 impl Remote {
     fn disconnect(&self, peer: RemotePeer) {
         let _ = peer.socket.shutdown(Shutdown::Both);
         for (seq, answer) in peer.pending {
-            let _ = answer.send(unavailable(&command_id(&self.tree, seq), true));
+            let _ = answer.send(unavailable(&command_id(&self.tree, seq), true, false));
         }
     }
 }
@@ -300,7 +306,7 @@ impl Endpoint {
                         state.sequence += 1;
                         command_id(&remote.tree, state.sequence)
                     };
-                    input.get_mut().write_all(&unavailable(&id, false))?;
+                    input.get_mut().write_all(&unavailable(&id, false, true))?;
                     return Ok(());
                 }
                 Err(err) => {
@@ -347,7 +353,7 @@ impl Endpoint {
         state.sequence += 1;
         let sequence = state.sequence;
         let id = command_id(&remote.tree, sequence);
-        if let Some(peer) = state.peer.as_mut() {
+        if let Some(peer) = state.peer.as_mut().filter(|peer| peer.requests.is_some()) {
             let frame = McpRequest {
                 header: FrameHeader {
                     sender: address(&self.local),
@@ -363,12 +369,18 @@ impl Endpoint {
                 bytes_base64: STANDARD.encode(body),
                 kind: McpRequestKind::TreeMcpRequest,
             };
-            if peer.requests.send(frame).is_ok() {
+            if peer
+                .requests
+                .as_ref()
+                .unwrap()
+                .send(RemoteMessage::Request(frame))
+                .is_ok()
+            {
                 peer.pending.insert(sequence, answer);
                 return;
             }
         }
-        let _ = answer.send(unavailable(&id, false));
+        let _ = answer.send(unavailable(&id, false, false));
     }
 
     // Only the authenticated guardian can attach. No queue survives the link
@@ -380,14 +392,14 @@ impl Endpoint {
             .ok_or_else(|| invalid("Not a remote MCP endpoint"))?;
         let generation = binding.connection_generation;
         let greeting = serde_json::json!({
-            "generation": generation, "engineLaunchId": binding.engine_launch_id,
+            "generation": generation, "engineLaunchId": binding.engine_launch_id, "drain": true,
         });
         let mut writer = socket.try_clone()?;
-        let (requests, rx) = mpsc::channel::<McpRequest>();
+        let (requests, rx) = mpsc::channel::<RemoteMessage>();
         let peer = RemotePeer {
             binding,
             socket: socket.try_clone()?,
-            requests,
+            requests: Some(requests),
             pending: BTreeMap::new(),
         };
         {
@@ -408,10 +420,14 @@ impl Endpoint {
                 let _ = writer.shutdown(Shutdown::Both);
                 return;
             }
-            for request in rx {
-                if serde_json::to_writer(&mut writer, &request).is_err()
-                    || writeln!(writer).is_err()
-                {
+            for message in rx {
+                let written = match message {
+                    RemoteMessage::Request(request) => serde_json::to_writer(&mut writer, &request)
+                        .map_err(io::Error::other)
+                        .and_then(|()| writeln!(writer)),
+                    RemoteMessage::Drained => writeln!(writer, "{}", r#"{"kind":"mcp.drained"}"#),
+                };
+                if written.is_err() {
                     let _ = writer.shutdown(Shutdown::Both);
                     break;
                 }
@@ -419,13 +435,24 @@ impl Endpoint {
         });
         let received = (|| -> io::Result<()> {
             for line in BufReader::new(socket).lines() {
-                let reply: McpReply = serde_json::from_str(&line?)?;
+                let line = line?;
                 let mut state = remote.state.lock().unwrap();
                 let peer = state
                     .peer
                     .as_mut()
                     .filter(|peer| peer.binding.connection_generation == generation)
                     .ok_or_else(|| invalid("WRITE_CONFLICT"))?;
+                if line == r#"{"kind":"mcp.drain"}"# {
+                    // Under the admission lock, close intake and place the
+                    // marker behind every request already queued to this peer.
+                    if let Some(requests) = peer.requests.take() {
+                        requests
+                            .send(RemoteMessage::Drained)
+                            .map_err(io::Error::other)?;
+                    }
+                    continue;
+                }
+                let reply: McpReply = serde_json::from_str(&line)?;
                 reply
                     .header
                     .check_inbound(&AuthenticatedRoundLink {
@@ -787,11 +814,16 @@ fn read_http(
     if transfer && length.is_some() {
         return Err(invalid("ambiguous HTTP body framing"));
     }
-    if endpoint
-        .remote
-        .as_ref()
-        .is_some_and(|remote| remote.state.lock().unwrap().peer.is_none())
-    {
+    if endpoint.remote.as_ref().is_some_and(|remote| {
+        remote
+            .state
+            .lock()
+            .unwrap()
+            .peer
+            .as_ref()
+            .and_then(|peer| peer.requests.as_ref())
+            .is_none()
+    }) {
         return Err(io::ErrorKind::NotConnected.into());
     }
     let mut upload = endpoint.begin_upload()?;
@@ -904,10 +936,12 @@ mod tests {
             "POST {} HTTP/1.1\r\nHost: {}\r\nContent-Length: 9999999999\r\n\r\n",
             endpoint.path, endpoint.host
         )?;
-        assert!(finish((offline, offline_worker))?.contains("\"code\":\"HOST_OFFLINE\""));
+        let early = finish((offline, offline_worker))?;
+        assert!(early.contains("\"code\":\"HOST_OFFLINE\""));
         let path = root.0.join("rpc.sock");
         let listener = LocalListener::bind(&path)?;
         let guardian = LocalStream::connect(&path)?;
+        let mut guardian_out = guardian.try_clone()?;
         let peer = listener.incoming().next().unwrap()?;
         let service = endpoint.clone();
         let serving =
@@ -937,6 +971,21 @@ mod tests {
                 .len(),
             2
         );
+        writeln!(
+            guardian_out,
+            "{}",
+            serde_json::json!({ "kind": "mcp.drain" })
+        )?;
+        let drained = lines
+            .next()
+            .ok_or_else(|| invalid("Guardian drain closed before the queued-request boundary"))??;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&drained)?["kind"],
+            "mcp.drained"
+        );
+        assert!(finish(request()?)?.contains("\"code\":\"HOST_OFFLINE\""));
+        assert!(early.contains("Connection: close\r\n"));
+        drop(guardian_out);
         drop(lines);
         serving.join().unwrap()?;
         assert!(finish(first)?.contains("\"code\":\"EFFECT_UNKNOWN\""));

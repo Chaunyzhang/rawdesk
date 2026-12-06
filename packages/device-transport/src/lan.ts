@@ -42,6 +42,11 @@ function timed(socket: PairSocket, signal: AbortSignal) {
   return () => signal.removeEventListener('abort', close);
 }
 
+// Keep a peer's explicit rejection distinct from local disconnect and trust errors.
+export class LanPeerFailure {
+  constructor(readonly error: unknown) {}
+}
+
 // Requests share one authenticated control link. Bulk writes have a separate TLS connection and pump.
 function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: LanPorts, binding: Binding) {
   const subject = { peer: hello.source, connectionGeneration: hello.connectionGeneration };
@@ -55,6 +60,7 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
     const stop = new AbortController();
     serving.set(id, stop);
     const signal = AbortSignal.any([stop.signal, socket.signal, ...(kind === 'subscription' ? [] : [AbortSignal.timeout(30_000)])]);
+    let producedValue = false;
     try {
       await requireTrust();
       if (!validEnvelope(wire)) throw localFailure('INVALID_ARGUMENT');
@@ -65,6 +71,7 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
         throw localFailure('PROTOCOL_UNSUPPORTED');
       signal.throwIfAborted();
       for await (const value of ports.deliver(kind, wire, hello, signal, bytes)) {
+        producedValue = true;
         signal.throwIfAborted();
         await requireTrust();
         signal.throwIfAborted();
@@ -75,7 +82,7 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
     } catch (e) {
       if (!socket.signal.aborted) {
         const problem = (e as any)?.error ?? localFailure(kind === 'command' ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire?.commandId).error;
-        await socket.send({ type: 'failure', id, problem });
+        await socket.send({ type: 'failure', id, problem, ...(producedValue && { afterValue: true }) });
       }
     } finally { serving.delete(id); }
   }
@@ -98,6 +105,7 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
   return {
     socket, hello, binding, async *call(kind: Kind, wire: WireCommandEnvelope, signal: AbortSignal, bytes?: Buffer, onSending?: () => void) {
       let sendingStarted = false;
+      const trackEvidence = kind === 'command' && onSending !== undefined;
       const interruptedCall = () => localFailure(kind === 'command' && (!onSending || sendingStarted) ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire.commandId);
       if (signal.aborted) throw interruptedCall();
       await requireTrust();
@@ -118,21 +126,30 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
       const abort = () => { interrupted.resolve(); wake.resolve(); };
       signal.addEventListener('abort', abort);
       try {
-        if (signal.aborted) throw interruptedCall();
+        if (signal.aborted || (trackEvidence && socket.signal.aborted)) throw interruptedCall();
         onSending?.();
         sendingStarted = true;
         const sending = socket.send({ type: 'call', id, kind, wire, version }, bytes);
         // A reset can reject the write after cancellation has already released this call.
         await Promise.race([sending.catch(() => { throw interruptedCall(); }), interrupted.promise]);
+        let receivedValue = false;
         while (true) {
-          if (signal.aborted) throw interruptedCall();
+          if (signal.aborted && !(trackEvidence && !receivedValue && queue[0]?.type === 'failure')) throw interruptedCall();
           if (!queue.length) { await wake.promise; wake = Promise.withResolvers<void>(); continue; }
           const f = queue.shift()!;
-          if (f.type === 'failure') throw { error: f.problem };
+          if (f.type === 'failure') {
+            if (trackEvidence) {
+              if (receivedValue || f.afterValue) throw interruptedCall();
+              throw new LanPeerFailure(f.problem);
+            }
+            throw { error: f.problem };
+          }
           if (f.type === 'lost') throw interruptedCall();
-          await requireTrust();
+          try { await requireTrust(); }
+          catch (error) { if (trackEvidence) throw interruptedCall(); throw error; }
           if (signal.aborted) throw interruptedCall();
           if (f.type === 'end') return;
+          receivedValue = true;
           yield f.value;
         }
       } finally {

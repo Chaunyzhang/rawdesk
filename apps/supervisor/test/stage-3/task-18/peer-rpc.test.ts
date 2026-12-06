@@ -97,6 +97,10 @@ it('looks up one admitted command across link and writer changes and refuses una
     expect(JSON.parse(Buffer.from(ownerRead.outcome.replyBase64!, 'base64').toString())).toMatchObject({
       ok: false, error: { code: 'ACCESS_DENIED' },
     });
+    for (const state of ['released', 'terminated']) {
+      f.attemptState(state);
+      await expect(call(frameFor(link(), query(state)))).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+    }
     f.revoke();
     expect(await call(lookup, 'query')).toMatchObject({ outcome: { state: 'replied' } });
     await expect(call(frameFor(link(), query('retired-token')))).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });

@@ -107,8 +107,11 @@ const runtimeMethod = Object.entries(updateOps).find(([, op]) => op.cli.join(' '
 if (wrapper) {
   process.exitCode = await managedTool(process.argv[3]!, process.argv[4]!, process.argv.slice(5));
 } else if (ownerCommand) {
-  if (scoped && typeof requestedId === 'string' && sessionExecutionMode(scopedEndpoint(requestedId)) === 'executor')
-    throw localFailure('ACCESS_DENIED');
+  const ownerInstance = typeof requestedId === 'string' ? requestedId : process.env.RAWDESK_INSTANCE_ID ?? process.env.RAWDESK_INSTANCE;
+  if (scoped && ownerInstance) {
+    checkInstance(ownerInstance);
+    if (sessionExecutionMode(scopedEndpoint(ownerInstance)) === 'executor') throw localFailure('ACCESS_DENIED');
+  }
   const { runOwnerCli } = await import('./owner.js');
   process.exitCode = await presentOwner(() => runOwnerCli(process.argv.slice(2), checkInstance), process.argv.includes('--json'));
 } else if (scoped) {

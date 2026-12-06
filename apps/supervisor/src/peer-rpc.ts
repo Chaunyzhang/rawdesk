@@ -20,37 +20,33 @@ import { operations as organization } from '@rawdesk/contracts/organization/oper
 import { operations as approval } from '@rawdesk/contracts/approval/operations';
 import { operations as accounting } from '@rawdesk/contracts/accounting/operations';
 import { operations as harness } from '@rawdesk/contracts/harness';
-import type { WriterIdentity } from '@rawdesk/contracts/update';
+import { operations as round } from '@rawdesk/contracts/round/operations';
+import { operations as owner } from '@rawdesk/contracts/owner/operations';
 import type { MCPRequest } from '@rawdesk/contracts/tree';
 import { getValidator as treeValidator } from '@rawdesk/contracts/tree/validate';
 import { executorSessionMethod, localFailure, sessionWorkspaceMethods, siblingEndpoint } from '@rawdesk/device-transport/local';
-import type { LanPorts } from '@rawdesk/device-transport/lan';
+import { LanPeerFailure } from '@rawdesk/device-transport/lan';
 import { bootId, readProcessSnapshot, socketPeerPid } from '@rawdesk/process-platform/process-identity';
 import { inventoryKey, publishRecord, readInventory, readLaunch, readRecord } from './inventory.js';
 import type { PeerLaunch } from './peer-executor.js';
 import { reconnectTree, registerTreeController } from './reconnect.js';
 import type { startPairing } from './pairing.js';
-
 type Route = Pick<Awaited<ReturnType<typeof startPairing>>, 'live' | 'request' | 'onLink'>;
 type Live = NonNullable<ReturnType<Route['live']>>;
 type ReceiptIdentity = Pick<RemoteSessionRPC, 'origin' | 'originalRequestId' | 'parameterDigest'>;
 type SavedBinding = { origin: RemoteRoundRef; cli: string; mcp: string };
-type Attachment = { socket: Socket; stop: AbortController; generation: number; handled: Set<Promise<void>> };
-type Session = { saved: SavedBinding; attachment?: Attachment };
+type Attachment = { stop: AbortController; generation: number; closed: Promise<void>; drain?: () => void };
+type Session = { saved: SavedBinding; attachment?: Attachment; draining?: Promise<void> };
 type Payload = Pick<RemoteSessionRPC, 'command' | 'tokenDigest' | 'sequence' | 'bytesBase64' | 'via'>;
-
-export const peerRpcOperations = {
-  'execution.rpc': { kind: 'command', version: 1 },
-  'execution.rpcLookup': { kind: 'query', version: 1 },
-  'execution.rpcLink': { kind: 'query', version: 1 },
-} satisfies LanPorts['operations'];
-const operations: Readonly<Record<string, { callers: readonly string[] }>> = {
-  ...base, ...work, ...collaboration, ...intervention, ...original, ...organization, ...approval, ...accounting, ...harness, ...domains,
+const operations: Readonly<Record<string, { kind: string; callers: readonly string[] }>> = {
+  ...base, ...work, ...collaboration, ...intervention, ...original, ...organization, ...approval, ...accounting, ...harness,
+  ...round, ...owner, ...domains,
 };
+const refused = new Set(['ACCESS_DENIED', 'WRITE_CONFLICT', 'INVALID_ARGUMENT', 'INSTANCE_MISMATCH',
+  'PEER_IDENTITY_MISMATCH', 'PROTOCOL_UNSUPPORTED', 'NOT_FOUND']);
 const validCommand = baseValidator('#/definitions/CommandEnvelope') as (value: unknown) => value is WireCommandEnvelope;
 const validError = baseValidator('#/definitions/CommandError') as (value: unknown) => value is CommandError;
 const validMcp = treeValidator('#/definitions/McpRequest') as (value: unknown) => value is MCPRequest;
-
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 const companyOf = (origin: RemoteRoundRef): CompanyAddress => {
   const { deviceId, instanceId, companyId } = origin.round.role;
@@ -72,11 +68,9 @@ function httpError(error: CommandError) {
   const status = error.code === 'HOST_OFFLINE' || error.code === 'EFFECT_UNKNOWN' ? '503 Service Unavailable' : '403 Forbidden';
   return Buffer.from(`HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`).toString('base64');
 }
-
 function wire(company: CompanyAddress, frame: RemoteSessionRPC | RemoteSessionRPCLookup): WireCommandEnvelope {
   return { protocolMajor: 1, target: company, method: frame.kind, commandId: frame.originalRequestId, params: { frame } };
 }
-
 async function currentLink(route: Route, live: Live, company: CompanyAddress, execution: InstanceAddress, signal: AbortSignal) {
   if (!samePeerCompany(live.peer, company)) throw localFailure('PEER_IDENTITY_MISMATCH');
   const info = await route.request(live.peer, live.connectionGeneration, 'query', {
@@ -91,7 +85,6 @@ function requestHeader(link: AuthenticatedExecutionLink) {
     receiver: { deviceId: link.company.deviceId, instanceId: link.company.instanceId },
     engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration, requestId: randomUUID() };
 }
-
 async function records<T extends object>(directory: string): Promise<T[]> {
   let names: string[];
   try { names = await readdir(directory); }
@@ -102,7 +95,6 @@ async function records<T extends object>(directory: string): Promise<T[]> {
   return (await Promise.all(names.filter(name => name.endsWith('.json')).map(name => readRecord<T>(join(directory, name)))))
     .filter(value => value !== undefined);
 }
-
 export function executorSessionRpc(root: string, local: InstanceAddress, versionRoot: string, pairing: () => Route) {
   const lifetime = new AbortController();
   const sessions = new Map<string, Session>();
@@ -116,30 +108,28 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
   const launchFile = (launchId: string) => join(root, 'peer-launches', inventoryKey([launchId]) + '.json');
   const pendingFile = (id: ReceiptIdentity) => join(pendingDir, inventoryKey([id.origin.tree.launchId, id.originalRequestId]) + '.json');
   let unsubscribe: (() => void) | undefined;
-
   function listenBinding(saved: SavedBinding) {
     const session: Session = { saved };
     sessions.set(saved.origin.tree.launchId, session);
     cli.set(saved.cli, session);
     return session;
   }
-
   function detach(session: Session) {
     const attached = session.attachment;
     if (!attached) return;
     delete session.attachment;
     attached.stop.abort();
-    // Let the request handlers distinguish unsent from possibly sent before
-    // closing the proxy connection. The proxy also drains on guardian death.
-    void Promise.allSettled(attached.handled).finally(() => attached.socket.end());
+    if (attached.drain) {
+      session.draining = attached.closed;
+      attached.drain();
+    }
   }
-
   async function forget(file: string) {
     try { await unlink(file); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
 
-  async function dispatch(identity: ReceiptIdentity, payload: Payload, signal: AbortSignal) {
+  async function dispatch<T>(identity: ReceiptIdentity, payload: Payload, signal: AbortSignal, decode: (base64: string) => T) {
     const id = identity.originalRequestId, company = companyOf(identity.origin);
     const route = pairing(), live = route.live(company);
     if (!live || live.signal.aborted || signal.aborted) throw rpcError('HOST_OFFLINE', id);
@@ -165,10 +155,17 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
       const problem = checkRemoteRpcReply(link, frame, raw);
       if (problem) throw rpcError('EFFECT_UNKNOWN', id);
       const { outcome } = raw as import('@rawdesk/contracts/devices/execution').RemoteSessionRPCReply;
+      const response = decode(outcome.replyBase64!);
       await forget(file);
-      return outcome.replyBase64!;
+      return response;
     } catch (reason) {
-      if (sent) throw rpcError('EFFECT_UNKNOWN', id);
+      if (sent) {
+        if (reason instanceof LanPeerFailure && validError(reason.error) && refused.has(reason.error.code)) {
+          await forget(file);
+          throw { error: reason.error };
+        }
+        throw rpcError('EFFECT_UNKNOWN', id);
+      }
       if (claimed) await forget(file);
       const error = (reason as { error?: unknown })?.error;
       if (callSignal.aborted || !route.live(company) || (validError(error) && error.code === 'HOST_OFFLINE'))
@@ -201,7 +198,7 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
       // hashing the transport payload. Headers and body retain their bytes.
       const forwarded = Buffer.concat([Buffer.from(`${path[1]} /${saved.mcp} ${path[3]}`), bytes.subarray(end)]);
       response = await dispatch({ origin, originalRequestId: request.commandId, parameterDigest: digest(forwarded) },
-        { via: 'mcp', sequence: request.sequence, bytesBase64: forwarded.toString('base64') }, signal);
+        { via: 'mcp', sequence: request.sequence, bytesBase64: forwarded.toString('base64') }, signal, bytes => bytes);
     } catch (reason) {
       const error = (reason as { error?: unknown })?.error;
       response = httpError(validError(error) ? error : rpcError('EFFECT_UNKNOWN', request.commandId).error);
@@ -218,19 +215,24 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
     if (live.signal.aborted || lifetime.signal.aborted) throw localFailure('HOST_OFFLINE');
     if (session.attachment?.generation === live.connectionGeneration) return;
     detach(session);
+    if (session.draining) await session.draining;
+    if (live.signal.aborted || lifetime.signal.aborted) throw localFailure('HOST_OFFLINE');
+    if (session.attachment?.generation === live.connectionGeneration) return;
     const stop = new AbortController();
     const socket = createConnection(siblingEndpoint(entry.controlSocket, 'm-remote.sock'));
-    const attached: Attachment = { socket, stop, generation: live.connectionGeneration, handled: new Set() };
+    const closed = Promise.withResolvers<void>();
+    const attached: Attachment = { stop, generation: live.connectionGeneration, closed: closed.promise };
     session.attachment = attached;
     socket.on('error', () => socket.destroy());
     socket.once('close', () => {
+      closed.resolve();
       stop.abort();
       if (session.attachment === attached) delete session.attachment;
     });
     const signal = AbortSignal.any([live.signal, stop.signal, lifetime.signal]);
-    const closed = () => socket.destroy();
-    lifetime.signal.addEventListener('abort', closed, { once: true });
-    socket.once('close', () => lifetime.signal.removeEventListener('abort', closed));
+    const stopSocket = () => socket.destroy();
+    lifetime.signal.addEventListener('abort', stopSocket, { once: true });
+    socket.once('close', () => lifetime.signal.removeEventListener('abort', stopSocket));
     try {
       await once(socket, 'connect', { signal });
       const lines = createInterface({ input: socket, crlfDelay: Infinity });
@@ -239,16 +241,25 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
       if (await socketPeerPid(versionRoot, socket) !== entry.proxy.pid) throw localFailure('ACCESS_DENIED');
       const first = await greeting;
       if (first.done) throw localFailure('HOST_OFFLINE');
-      const { generation, engineLaunchId } = JSON.parse(first.value);
+      const { generation, engineLaunchId, drain } = JSON.parse(first.value);
       if (!Number.isSafeInteger(generation) || generation < 1 || typeof engineLaunchId !== 'string' || !engineLaunchId)
         throw localFailure('INVALID_ARGUMENT');
-      signal.throwIfAborted();
+      if (drain === true) attached.drain = () => { socket.write('{"kind":"mcp.drain"}\n'); };
+      if (signal.aborted) attached.drain?.();
+      const handled = new Set<Promise<void>>();
       void (async () => {
         for await (const line of { [Symbol.asyncIterator]: () => frames }) {
-          const task = handleProxy(JSON.parse(line), session, generation, engineLaunchId, signal).then(answer =>
+          const frame = JSON.parse(line);
+          if (frame.kind === 'mcp.drained' && stop.signal.aborted && attached.drain) {
+            // The proxy stopped admitting HTTP before emitting this FIFO marker.
+            await Promise.allSettled(handled);
+            socket.end();
+            return;
+          }
+          const task = handleProxy(frame, session, generation, engineLaunchId, signal).then(answer =>
             new Promise<void>((resolve, reject) => socket.write(JSON.stringify(answer) + '\n', error => error ? reject(error) : resolve())));
-          attached.handled.add(task);
-          void task.catch(() => socket.destroy()).finally(() => attached.handled.delete(task));
+          handled.add(task);
+          void task.catch(() => socket.destroy()).finally(() => handled.delete(task));
         }
       })().catch(() => socket.destroy());
     } catch (reason) { socket.destroy(); throw reason; }
@@ -258,6 +269,8 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
     const route = pairing();
     await restored;
     if (live.signal.aborted || lifetime.signal.aborted) return;
+    const signal = AbortSignal.any([live.signal, lifetime.signal]);
+    const link = await currentLink(route, live, company, local, signal);
     const entries = await readInventory(root);
     const bindings = await records<SavedBinding>(bindingsDir);
     let snapshot: Promise<[string, Awaited<ReturnType<typeof readProcessSnapshot>>]> | undefined;
@@ -273,7 +286,7 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
       const current = sessions.get(launchId);
       if (current?.attachment?.generation === live.connectionGeneration) return;
       const [boot, processes] = await (snapshot ??= Promise.all([bootId(versionRoot), readProcessSnapshot(versionRoot)]));
-      const header = { ...launch.header, connectionGeneration: live.connectionGeneration, requestId: randomUUID() };
+      const header = { ...launch.header, engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration, requestId: randomUUID() };
       await reconnectTree(entry, { bootId: boot, processes, execution: local },
         { request: { kind: 'tree.challenge', header, tree: launch.tree, challenge: randomUUID() },
           expectedRound: launch.permit.binding.round, proxyHeader: header },
@@ -285,9 +298,6 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
     const pending = await records<ReceiptIdentity>(pendingDir);
     const requests = pending.filter(item => sameCompany(companyOf(item.origin), company) &&
       (sending.get(pendingFile(item))?.generation ?? 0) < live.connectionGeneration);
-    if (!requests.length) return;
-    const signal = AbortSignal.any([live.signal, lifetime.signal]);
-    const link = await currentLink(route, live, company, local, signal);
     await Promise.allSettled(requests.map(async identity => {
       const file = pendingFile(identity);
       await sending.get(file)?.done;
@@ -297,7 +307,6 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
       if (!checkRemoteRpcReply(link, frame, raw)) await forget(pendingFile(identity));
     }));
   }
-
   function start() {
     const route = pairing();
     function online(peer: PeerIdentity, generation: number, connected: boolean) {
@@ -327,7 +336,6 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
       }
     }).catch(() => {});
   }
-
   return {
     start,
     close() { unsubscribe?.(); lifetime.abort(); },
@@ -357,7 +365,8 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
           !validCommand(command) || command.commandId !== request.commandId || typeof secret !== 'string' || !secret)
         throw localFailure('INVALID_ARGUMENT', request?.commandId);
       const id = command.commandId;
-      if (!Object.hasOwn(operations, command.method) || !operations[command.method]!.callers.includes('role'))
+      const operation = Object.hasOwn(operations, command.method) && operations[command.method];
+      if (!operation || (operation.kind !== 'command' && operation.kind !== 'query') || !operation.callers.includes('role'))
         throw localFailure('ACCESS_DENIED', id);
       const tokenDigest = digest(secret);
       await restored;
@@ -374,33 +383,17 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
           (!sameInstance(target, company) || (target.companyId !== undefined && target.companyId !== company.companyId)))
         throw localFailure('INSTANCE_MISMATCH', id);
       if (!session.attachment || !sameInstance(origin.execution, local)) throw rpcError('HOST_OFFLINE', id);
-      const encoded = await dispatch({ origin, originalRequestId: id, parameterDigest: digest(canonicalJson(command)) },
-        { via: 'cli', command, tokenDigest }, signal);
-      const response = JSON.parse(Buffer.from(encoded, 'base64').toString());
-      if (response?.ok === true) return response.value;
-      if (response?.ok === false && validError(response.error)) throw { error: response.error };
-      throw rpcError('EFFECT_UNKNOWN', id);
-    },
-  };
-}
-
-
-export type PeerRpcAction = 'peerRpc' | 'peerRpcLookup' | 'peerRpcLink';
-
-export function activePeerRpcWriter(writers: ReadonlyMap<string, WriterIdentity>, transfers: ReadonlyMap<string, unknown>,
-  endpointFor: (companyId: string) => { engineLaunchId: string } | undefined,
-  writerCall: (writer: WriterIdentity, action: PeerRpcAction, value?: unknown) => Promise<unknown>) {
-  function active({ companyId }: CompanyAddress) {
-    if (transfers.has(companyId)) return;
-    const writer = writers.get(companyId);
-    if (writer && endpointFor(companyId)?.engineLaunchId === writer.engineLaunchId) return writer;
-  }
-  return {
-    current(company: CompanyAddress) { return active(company)?.engineLaunchId; },
-    call(company: CompanyAddress, launch: string, action: PeerRpcAction, value?: object) {
-      const writer = active(company);
-      if (!writer || writer.engineLaunchId !== launch) throw localFailure('HOST_OFFLINE');
-      return writerCall(writer, action, value);
+      const response = await dispatch({ origin, originalRequestId: id, parameterDigest: digest(canonicalJson(command)) },
+        { via: 'cli', command, tokenDigest }, signal, encoded => {
+          let decoded;
+          try { decoded = JSON.parse(Buffer.from(encoded, 'base64').toString()); }
+          catch { throw rpcError('EFFECT_UNKNOWN', id); }
+          if (decoded?.ok === true) return { value: decoded.value };
+          if (decoded?.ok === false && validError(decoded.error)) return { error: decoded.error };
+          throw rpcError('EFFECT_UNKNOWN', id);
+        });
+      if ('error' in response) throw { error: response.error };
+      return response.value;
     },
   };
 }

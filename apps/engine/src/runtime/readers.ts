@@ -265,6 +265,7 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       const identity = createSessionIdentity(d => snapshot.rows.find(r => r.ref.id === d)?.row.value as SessionToken | undefined, () => []);
       const tools = createSessionTools(groups, readTools(readers, ctx), async (command, session) => {
         const { deviceId, instanceId, companyId } = session.role;
+        if (companyId !== wire.target.companyId) throw localFailure('ACCESS_DENIED', command.commandId);
         const address = { deviceId, instanceId, companyId };
         const { rows } = await company.read({ domains: ['devices.trust'] });
         workspaceAuthority({ company: address, readRow: ref =>
