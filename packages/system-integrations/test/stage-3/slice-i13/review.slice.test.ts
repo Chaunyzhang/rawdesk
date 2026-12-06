@@ -38,15 +38,75 @@ const expected = [
   '系统通知从关改为开，声音从关改为开',
 ].join('\n');
 
+// Both native programs receive these exact bytes directly, bypassing client-side schema checks.
+function reviewCases() {
+  const envelope = JSON.parse(challenge);
+  const batch = (changes: unknown[], extraParams = {}) => {
+    const text = canonicalJson({ method: 'owner.applySettings', target, params: { changes, ...extraParams } });
+    return { details: text, challenge: canonicalJson({ ...envelope, request: settingsChallengeRequest(target, text, hash(text)) }) };
+  };
+  function single(scope: object, targetId: string, limit: unknown = null) {
+    const method = 'budget.setLimit', details = canonicalJson({ method, target, expectedVersion: 3, params: { limit: { scope, limit } } });
+    return { details, challenge: canonicalJson({ company: target, controlId: 'owner', challengeId: 'n', expiresAtMs: Number.MAX_SAFE_INTEGER,
+      request: { operation: method, targetVersion: 3, targetId, operationDigest: hash(details) } }) };
+  }
+  const companyScope = { ...scope, kind: 'company', scopeId: 'studio' };
+  const window = { kind: 'accountWindow', scopeId: '甲', windowId: '每周' };
+  const one = single(companyScope, 'budget.limit:company:studio');
+  const title = '公司「studio」的预算设置（实例「test」，版本 3）\n';
+  const edit = { method: 'notifications.configure', expectedVersion: 0, before: { enabled: false, sound: false },
+    params: { enabled: true, sound: true } };
+  const rule = { ruleId: '条件', operation: 'git.merge', parameters: { '2': 'b', '10': 'a', prefix: '' } };
+  const reviewRule = { method: 'approvals.setRules', expectedVersion: 1, before: { rules: [] }, params: { rules: [rule] } };
+  const grantEdit = (from: object, to: object = grant) => ({ method: 'privacy.setGrant', expectedVersion: 1,
+    before: { grant: from }, params: { grant: to } });
+  const devGrant = { ...grant, execution: { ...grant.execution, instanceId: 'dev-84a3c0eb-4d55-4ae3-bd9c-ca060927e855' } };
+  const accepted = [
+    { ...one, prompt: title + '公司预算上限改为不限' },
+    { ...single(scope, 'budget.limit:business:销售', 'unlimited'), prompt: title + '业务「销售」预算上限改为不限' },
+    { ...single(window, 'budget.limit:accountWindow:甲:每周'), prompt: title + 'Agent「甲」的「每周」额度上限改为不限' },
+    { ...batch([reviewRule]), prompt: '保存公司「studio」的设置\n需要本人批准的操作从「无」改为「合并代码，10为a，2为b，prefix为空文本」' },
+    { ...batch([grantEdit({ ...devGrant, granted: false }, { ...devGrant, resourceKind: 'credential' })]),
+      prompt: '保存公司「studio」的设置\n业务「销售」在设备「笔记本」的实例「开发实例」使用凭据「报价」从不允许改为允许' },
+  ];
+  const invalid = [
+    single(companyScope, 'budget.limit:company:别家'), single({ ...companyScope, scopeId: '别家' }, 'budget.limit:company:别家'),
+    single(window, 'budget.limit:accountWindow:甲:每天'), single({ ...scope, kind: 'accountMoney' }, 'budget.limit:accountMoney:销售'),
+    single({ ...scope, kind: 'accountCredits' }, 'budget.limit:accountCredits:销售'),
+    { ...one, challenge: canonicalJson({ ...JSON.parse(one.challenge), kind: 'settings' }) },
+    { ...one, challenge: canonicalJson({ ...JSON.parse(one.challenge), extra: true }) },
+    batch([edit], { extra: 1 }), batch([{ ...edit, extra: 1 }]), batch([{ ...edit, expectedVersion: undefined }]),
+    batch([{ ...edit, expectedVersion: true }]), batch([{ ...edit, expectedVersion: 1.5 }]),
+    batch([{ ...edit, before: { enabled: 'false', sound: 0 } }]), batch([{ ...edit, params: { ...edit.params, extra: true } }]),
+    batch([{ ...params.changes[0], before: { limit: { scope: window, limit: 8000 } } }]),
+    batch([{ ...params.changes[0], params: { limit: { scope: { ...scope, currency: 'EUR' }, limit: 0 } } }]),
+    batch([{ ...params.changes[0], before: { limit: { scope, limit: 0, extra: true } } }]),
+    batch([{ ...params.changes[0], params: { limit: { scope: { ...scope, kind: 'accountCredits' }, limit: 0, creditsEnabled: 'false' } },
+      before: { limit: { scope: { ...scope, kind: 'accountCredits' }, limit: 0 } } }]),
+    ...[{ businessId: '别处' }, { execution: { ...grant.execution, deviceId: '别机' } },
+      { execution: { ...grant.execution, instanceId: '别处' } }, { credentialRef: '别的凭据' }, { resourceKind: 'browserIdentity' },
+      { granted: 'false' }, { resourceKind: '未知' }, { extra: true }].map(patch => batch([grantEdit({ ...grant, ...patch })])),
+    batch([grantEdit({ ...grant, credentialRef: '' }, { ...grant, credentialRef: '' })]),
+    batch([{ ...reviewRule, params: { rules: [{ ...rule, extra: true }] } }]),
+  ];
+  return { accepted, invalid };
+}
+
 it('reviews every signed setting in the native Windows/Linux embedded program', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rd-i13-embed-'));
   try {
     const header = join(dir, 'review.h');
     execFileSync(process.execPath, [fileURLToPath(new URL('../../../native/owner/embed-review.cjs', import.meta.url)), header]);
     const source = readFileSync(header, 'utf8').split('R"RAWOWNER(')[1]!.split(')RAWOWNER"')[0]!;
+    const swift = join(dir, 'EmbeddedSettingsReview.swift');
+    execFileSync(process.execPath, [fileURLToPath(new URL('../../../native/owner/embed-review.cjs', import.meta.url)), '--swift', swift]);
+    expect(readFileSync(swift, 'utf8')).toBe(readFileSync(new URL('../../../native/macos/key-agent/Sources/RawDeskKeyAgent/EmbeddedSettingsReview.swift', import.meta.url), 'utf8').replace(/\r\n/g, '\n'));
     const review = runInNewContext(source);
     expect(review(canonicalJson(config), 'owner', challenge, details, hash(details), '', hash('')).prompt).toBe(expected);
     expect(inspectChallenge(config, 'owner', { challenge, details }).prompt).toBe(expected);
+    const { accepted, invalid } = reviewCases();
+    for (const c of accepted) expect(review(canonicalJson(config), 'owner', c.challenge, c.details, hash(c.details), '', hash('')).prompt).toBe(c.prompt);
+    for (const c of invalid) expect(() => review(canonicalJson(config), 'owner', c.challenge, c.details, hash(c.details), '', hash('')), c.details).toThrow();
     const edited = details.replace('2500000', '3500000');
     expect(() => review(canonicalJson(config), 'owner', challenge, edited, hash(edited), '', hash(''))).toThrow('OWNER_DIGEST_MISMATCH');
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -60,6 +120,16 @@ it.runIf(process.platform === 'darwin')('reviews the same bytes in the macOS sig
   expect(review({ shown: hash(details) })).toEqual(accepted);
   expect(review({ shown: hash(details), presenceError: 'OWNER_CANCELLED' })).toMatchObject({ signed: false, error: 'OWNER_CANCELLED' });
   expect(review({ packet: { details: details.replace('2500000', '3500000') } })).toMatchObject({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
+  const vectors = reviewCases();
+  for (const c of vectors.accepted) {
+    expect(review({ challenge: c.challenge, packet: { details: c.details } })).toEqual({
+      signed: true, bytes: Buffer.from(c.challenge).toString('base64'), prompt: c.prompt });
+  }
+  for (const c of vectors.invalid) {
+    const refused = review({ challenge: c.challenge, packet: { details: c.details } });
+    expect(refused, c.details).toMatchObject({ signed: false, error: expect.any(String) });
+    expect(refused).not.toHaveProperty('prompt');
+  }
   const { kind, ...legacy } = JSON.parse(challenge);
   expect(review({ challenge: canonicalJson(legacy), shown: hash(details) })).toMatchObject({ signed: false });
 });
@@ -89,7 +159,30 @@ it.runIf(process.platform === 'darwin')('enrolls a desktop credential and signs 
     const original: OwnerChallenge = { ...JSON.parse(challenge), controlId: enrollment.controlId };
     const proof = await client.confirm(original, details);
     expect(verify('sha256', ownerChallengeBytes(original), registered.publicKey, Buffer.from(proof.signature, 'base64'))).toBe(true);
-    const enrollmentPrompt = '登记当前 RawDesk 桌面，允许它直接修改预算。凭据授权和不可逆操作仍需本人确认。';
+    const enrollmentPrompt = '为实例「test」登记预算凭据\n持有它的程序可以直接修改这个实例的预算。凭据授权和不可逆操作仍需本人确认。';
     expect(readFileSync(review, 'utf8')).toBe([enrollmentPrompt, enrollmentPrompt, expected, ''].join('\n'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+it.runIf(process.platform === 'darwin')('rejects macOS native enrollment and signing cancellations and omits unknown protocol versions', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rd-i13-mac-reply-'));
+  try {
+    const mac = fileURLToPath(new URL('../../../native/macos/', import.meta.url));
+    const addon = join(dir, 'owner-proof.node');
+    execFileSync('xcrun', ['clang++', '-std=c++17', '-bundle', '-undefined', 'dynamic_lookup', '-fobjc-arc',
+      '-I' + join(dirname(process.execPath), '../include/node'), '-I' + join(mac, 'key-agent/Sources/KeyAgentIPC/include'),
+      join(mac, 'owner/owner-proof.mm'), fileURLToPath(new URL('owner-reply.mm', import.meta.url)), '-framework', 'Foundation', '-o', addon]);
+    const results = execFileSync(process.execPath, ['-e', `(async () => {
+      const owner = require(process.argv[1]);
+      for (const call of [() => owner.enrollControl(), () => owner.enrollControl('b'.repeat(64)),
+        () => owner.confirmAndSign({}, 'digest'), () => owner.enrollControl('a'.repeat(64))]) {
+        try { console.log(await call()); } catch (error) {
+          console.log(JSON.stringify({ code: error.code, message: error.message, version: error.version, requiredVersion: error.requiredVersion }));
+        }
+      }
+    })()`, '--', addon, '--instance=test', '--instance-root=' + dir], { encoding: 'utf8' });
+    const cancelled = { code: 'OWNER_CANCELLED', message: 'OWNER_CANCELLED' };
+    expect(results.trim().split('\n').map(line => JSON.parse(line))).toEqual([cancelled, cancelled, cancelled,
+      { code: 'PROTOCOL_UNSUPPORTED', message: 'PROTOCOL_UNSUPPORTED' }]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

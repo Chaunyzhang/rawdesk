@@ -76,7 +76,7 @@ v8::Local<v8::String> jsText(v8::Isolate *isolate, const std::string &text) {
                                     static_cast<int>(text.size())).ToLocal(&result), "INVALID_ARGUMENT");
     return result;
 }
-Review review(const std::array<std::string, 7> &fields) {
+template<size_t N> Review review(const char *source, const std::array<std::string, N> &fields) {
     // Only public, immutable strings enter this fresh context. Its code was
     // embedded at build time. The caller cannot supply a caption or verifier.
     auto *isolate = v8::Isolate::GetCurrent();
@@ -86,9 +86,9 @@ Review review(const std::array<std::string, 7> &fields) {
     v8::Context::Scope entered(context);
     v8::Local<v8::Script> script;
     v8::Local<v8::Value> fn, result;
-    require(v8::Script::Compile(context, jsText(isolate, reviewSource)).ToLocal(&script) &&
+    require(v8::Script::Compile(context, jsText(isolate, source)).ToLocal(&script) &&
             script->Run(context).ToLocal(&fn) && fn->IsFunction(), unavailable);
-    std::array<v8::Local<v8::Value>, 7> args;
+    std::array<v8::Local<v8::Value>, N> args;
     for (size_t i = 0; i < fields.size(); ++i) args[i] = jsText(isolate, fields[i]);
     if (!fn.As<v8::Function>()->Call(context, v8::Undefined(isolate), args.size(), args.data()).ToLocal(&result)) {
         std::string reason = "INVALID_ARGUMENT";
@@ -143,7 +143,7 @@ template<Use use> napi_value invoke(napi_env env, napi_callback_info call) {
         if constexpr (use == Use::Confirm) {
             const auto control = text(env, args[2]), challenge = text(env, args[3]);
             const auto details = text(env, args[4]), binding = text(env, args[5]);
-            const auto approved = review({config, control, challenge, details, hash(details), binding, hash(binding)});
+            const auto approved = review<7>(reviewSource, {config, control, challenge, details, hash(details), binding, hash(binding)});
             fresh(approved.expiry);
             verifyPresence(approved.prompt);
             fresh(approved.expiry);
@@ -159,7 +159,7 @@ template<Use use> napi_value invoke(napi_env env, napi_callback_info call) {
             if constexpr (use == Use::EnrollDesktop) {
                 desktop = text(env, args[3]);
                 require(desktop.size() == 64 && desktop.find_first_not_of("0123456789abcdef") == std::string::npos, "INVALID_ARGUMENT");
-                verifyPresence("登记当前 RawDesk 桌面，允许它直接修改预算。凭据授权和不可逆操作仍需本人确认。");
+                verifyPresence(review<1>(enrollmentSource, {config}).prompt);
             }
             if constexpr (use == Use::Enroll) verifyPresence("为此 RawDesk 实例登记本人控制端\n" + config);
             auto candidate = provision ? generateKey() : KeyBytes{};

@@ -1,68 +1,150 @@
-import type { BudgetLimitEdit, IrreversibleRule, SettingsChange } from '@rawdesk/contracts/owner';
+import { canonicalJson } from '@rawdesk/contracts/base';
+import { sameSettingsTarget, type BudgetLimitEdit, type IrreversibleRule, type ScopeGrant, type SettingsChange } from '@rawdesk/contracts/owner';
 
-export function settingsName(value: string) {
+export function settingsName(value: unknown): string {
+  if (!(typeof value === 'string' && value.length > 0)) throw new Error('INVALID_ARGUMENT');
   return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g, ' ')
-    .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi, '所选项目');
+    .replace(/\b(dev-)?[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi, (_, dev) => dev ? '开发实例' : '所选项目');
 }
 
-export function budgetSubject(scope: BudgetLimitEdit['scope']) {
-  switch (scope.kind) {
-    case 'company': return '公司预算';
-    case 'business': return '业务「' + settingsName(scope.scopeId) + '」预算';
-    case 'accountWindow': return 'Agent「' + settingsName(scope.scopeId) + '」的「' + settingsName(scope.windowId!) + '」额度';
-    case 'accountMoney': return 'Agent「' + settingsName(scope.scopeId) + '」的金额预算';
-    case 'accountCredits': return 'Agent「' + settingsName(scope.scopeId) + '」的点数预算';
-    default: throw new Error('INVALID_ARGUMENT');
+export function desktopEnrollmentPrompt(instance: string) {
+  const label = settingsName(instance);
+  const subject = instance.startsWith('dev-') && label !== '开发实例' ? '开发实例' : '实例';
+  return '为' + subject + '「' + label + '」登记预算凭据\n持有它的程序可以直接修改这个实例的预算。凭据授权和不可逆操作仍需本人确认。';
+}
+
+// This function and its two contract helpers are embedded in both native signers.
+// Only strings cross the boundary. Each signer hashes the actual details itself.
+export function settingsReview(raw: string, details: string, detailsHash: string): string {
+  function check(ok: unknown, code = 'INVALID_ARGUMENT'): asserts ok {
+    if (!ok) throw new Error(code);
   }
-}
-
-// Embedded with reviewOperation in the native service. Everything shown comes from the reviewed bytes.
-export function settingsReview(changes: SettingsChange[], companyId: string): string {
+  function fields(value: unknown, required: string[], optional: string[] = []) {
+    check(value && typeof value === 'object' && !Array.isArray(value));
+    check(required.every(key => Object.hasOwn(value, key)) &&
+      Object.keys(value).every(key => required.includes(key) || optional.includes(key)));
+  }
   const name = settingsName;
+  function version(value: unknown) { check(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0); }
+  function on(value: unknown) { check(typeof value === 'boolean'); return value ? '开' : '关'; }
   function describe(value: unknown): string {
     if (Array.isArray(value)) return value.map(describe).join('、') || '空列表';
-    if (value !== null && typeof value === 'object')
-      return Object.entries(value).map(([key, val]) => name(key) + '为' + describe(val)).join('，') || '无条件';
+    if (value !== null && typeof value === 'object') {
+      const entries = Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+      return entries.map(([key, val]) => (key ? name(key) : '空文本') + '为' + describe(val)).join('，') || '无条件';
+    }
     if (typeof value === 'boolean') return value ? '是' : '否';
-    return value === null ? '空值' : name(String(value));
+    if (value === null) return '空值';
+    return value === '' ? '空文本' : name(String(value));
   }
-  function rules(list: IrreversibleRule[]): string {
-    return list.map(rule => [
-      rule.operation === 'git.merge' ? '合并代码' : name(rule.operation),
-      rule.repository && '仓库 ' + name(rule.repository), rule.targetBranch && '分支 ' + name(rule.targetBranch),
-      rule.parameters && describe(rule.parameters),
-    ].filter(Boolean).join('，')).join('；') || '无';
+  function rules(list: IrreversibleRule[]) {
+    check(Array.isArray(list));
+    return list.map(rule => {
+      fields(rule, ['ruleId', 'operation'], ['repository', 'targetBranch', 'parameters']);
+      name(rule.ruleId);
+      const parts = [rule.operation === 'git.merge' ? '合并代码' : name(rule.operation)];
+      if ('repository' in rule) parts.push('仓库 ' + name(rule.repository));
+      if ('targetBranch' in rule) parts.push('分支 ' + name(rule.targetBranch));
+      if ('parameters' in rule) {
+        check(rule.parameters && typeof rule.parameters === 'object' && !Array.isArray(rule.parameters));
+        parts.push(describe(rule.parameters));
+      }
+      return parts.join('，');
+    }).join('；') || '无';
   }
-  function amount({ scope, limit }: BudgetLimitEdit) {
-    if (limit === null || limit === 'unlimited') return '不限';
-    if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('INVALID_ARGUMENT');
-    const places = scope.kind === 'accountWindow' ? 2 : 6;
-    const digits = String(limit).padStart(places + 1, '0');
+  function grantState(grant: ScopeGrant) {
+    fields(grant, ['businessId', 'execution', 'credentialRef', 'granted'], ['resourceKind']);
+    fields(grant.execution, ['deviceId', 'instanceId']);
+    name(grant.businessId); name(grant.execution.deviceId); name(grant.execution.instanceId); name(grant.credentialRef);
+    check(!('resourceKind' in grant) || grant.resourceKind === 'credential' || grant.resourceKind === 'browserIdentity');
+    check(typeof grant.granted === 'boolean');
+    return grant.granted ? '允许' : '不允许';
+  }
+  function budget(edit: BudgetLimitEdit, previous: boolean) {
+    fields(edit, ['scope', 'limit'], ['creditsEnabled']);
+    const { scope, limit } = edit;
+    const window = scope?.kind === 'accountWindow';
+    fields(scope, ['kind', 'scopeId', window ? 'windowId' : 'currency']);
+    const id = name(scope.scopeId), unit = window ? '%' : ' ' + name(scope.currency);
+    let subject: string;
+    switch (scope.kind) {
+      case 'company': check(scope.scopeId === issuer.companyId); subject = '公司预算'; break;
+      case 'business': subject = '业务「' + id + '」预算'; break;
+      case 'accountWindow': subject = 'Agent「' + id + '」的「' + name(scope.windowId) + '」额度'; break;
+      case 'accountMoney': subject = 'Agent「' + id + '」的金额预算'; break;
+      case 'accountCredits': subject = 'Agent「' + id + '」的点数预算'; break;
+      default: throw new Error('INVALID_ARGUMENT');
+    }
+    if ('creditsEnabled' in edit) { check(scope.kind === 'accountCredits'); on(edit.creditsEnabled); }
+    if (limit === null || limit === 'unlimited') {
+      check(previous || scope.kind === 'company' || scope.kind === 'business' || window);
+      return { subject, amount: '不限' };
+    }
+    version(limit);
+    check(!window || limit <= 10000);
+    const places = window ? 2 : 6, digits = String(limit).padStart(places + 1, '0');
     const fraction = digits.slice(-places).replace(/0+$/, '');
-    return digits.slice(0, -places) + (fraction ? '.' + fraction : '') + (places === 2 ? '%' : ' ' + name(scope.currency!));
+    return { subject, amount: digits.slice(0, -places) + (fraction ? '.' + fraction : '') + unit };
   }
-  const on = (value: boolean | undefined) => value ? '开' : '关';
-  const lines = changes.map(({ method, before, params }) => {
-    switch (method) {
+  function line(item: SettingsChange): string {
+    fields(item, ['method', 'expectedVersion', 'before', 'params']);
+    version(item.expectedVersion);
+    const { before, params } = item;
+    switch (item.method) {
       case 'budget.setLimit': {
-        const from = before.limit!, to = params.limit!, { scope } = to;
-        return budgetSubject(scope) + '上限从' + amount(from) + '改为' + amount(to) +
-          (scope.kind === 'accountCredits' ? '，允许使用点数从' + on(from.creditsEnabled) + '改为' + on(to.creditsEnabled) : '');
+        fields(before, ['limit']); fields(params, ['limit']);
+        const from = budget(before.limit!, true), to = budget(params.limit!, false);
+        check(sameSettingsTarget(item, issuer.companyId));
+        return to.subject + '上限从' + from.amount + '改为' + to.amount + (params.limit!.scope.kind === 'accountCredits' ?
+          '，允许使用点数从' + on(before.limit!.creditsEnabled ?? false) + '改为' + on(params.limit!.creditsEnabled ?? false) : '');
       }
       case 'approvals.setRules':
+        fields(before, ['rules']); fields(params, ['rules']);
         return '需要本人批准的操作从「' + rules(before.rules!) + '」改为「' + rules(params.rules!) + '」';
       case 'privacy.setGrant': {
-        const grant = params.grant!, state = (value: boolean) => value ? '允许' : '不允许';
+        fields(before, ['grant']); fields(params, ['grant']);
+        const grant = params.grant!, from = grantState(before.grant!), to = grantState(grant);
+        check(sameSettingsTarget(item, issuer.companyId));
         return '业务「' + name(grant.businessId) + '」在设备「' + name(grant.execution.deviceId) + '」的实例「' +
           name(grant.execution.instanceId) + '」使用' + (grant.resourceKind === 'browserIdentity' ? '浏览身份' : '凭据') +
-          '「' + name(grant.credentialRef) + '」从' + state(before.grant!.granted) + '改为' + state(grant.granted);
+          '「' + name(grant.credentialRef) + '」从' + from + '改为' + to;
       }
       case 'notifications.configure':
+        fields(before, ['enabled', 'sound']); fields(params, ['enabled', 'sound']);
         return '系统通知从' + on(before.enabled) + '改为' + on(params.enabled) + '，声音从' + on(before.sound) + '改为' + on(params.sound);
       default: throw new Error('INVALID_ARGUMENT');
     }
-  });
-  if (!lines.length) throw new Error('INVALID_ARGUMENT');
-  const company = name(companyId);
-  return [company === '所选项目' ? '保存所选公司的设置' : '保存公司「' + company + '」的设置', ...lines].join('\n');
+  }
+
+  const challenge = JSON.parse(raw), change = JSON.parse(details);
+  const { request, company: issuer } = challenge;
+  const batch = request?.operation === 'owner.applySettings';
+  fields(challenge, ['challengeId', 'controlId', 'company', 'request', 'expiresAtMs', ...(batch ? ['kind'] : [])]);
+  fields(request, ['operation', 'operationDigest', 'targetId', 'targetVersion', ...(batch ? ['settingsBytes'] : [])]);
+  fields(issuer, ['deviceId', 'instanceId', 'companyId']);
+  name(challenge.challengeId); name(challenge.controlId); name(issuer.deviceId);
+  const company = name(issuer.companyId), instance = name(issuer.instanceId);
+  version(challenge.expiresAtMs); version(request.targetVersion);
+  fields(change, ['method', 'target', 'params', ...(batch ? [] : ['expectedVersion'])]);
+  check(canonicalJson(challenge) === raw && canonicalJson(change) === details &&
+    request.operationDigest === detailsHash && change.method === request.operation &&
+    canonicalJson(change.target) === canonicalJson(issuer), 'OWNER_DIGEST_MISMATCH');
+  if (batch) {
+    check(challenge.kind === 'settings' && request.settingsBytes === details && request.targetVersion === 0 &&
+      request.targetId === 'owner.settings:' + issuer.companyId, 'OWNER_DIGEST_MISMATCH');
+    fields(change.params, ['changes']);
+    check(Array.isArray(change.params.changes) && change.params.changes.length);
+    const title = company === '所选项目' ? '保存所选公司的设置' : '保存公司「' + company + '」的设置';
+    return [title, ...change.params.changes.map(line)].join('\n');
+  }
+  check(request.operation === 'budget.setLimit');
+  check(change.expectedVersion === request.targetVersion, 'OWNER_DIGEST_MISMATCH');
+  fields(change.params, ['limit']);
+  const edit = change.params.limit;
+  const { subject, amount } = budget(edit, false);
+  const { kind, scopeId, windowId } = edit.scope;
+  check(request.targetId === ['budget.limit', kind, scopeId, ...(windowId ? [windowId] : [])].join(':'), 'OWNER_DIGEST_MISMATCH');
+  const title = '公司「' + company + '」的预算设置（实例「' + instance + '」，版本 ' + request.targetVersion + '）';
+  return title + '\n' + subject + '上限改为' + amount +
+    (kind === 'accountCredits' ? '\n允许动用 credits：' + (edit.creditsEnabled ? '开启' : '关闭') : '');
 }

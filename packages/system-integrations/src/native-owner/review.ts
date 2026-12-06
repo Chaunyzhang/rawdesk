@@ -1,7 +1,7 @@
 import type { InstanceConfiguration } from '@rawdesk/contracts/base';
 import type { DeviceOwnerChallenge, OwnerChallenge } from '@rawdesk/contracts/owner';
 
-import { budgetSubject, settingsReview } from './settings-review.js';
+import { settingsReview } from './settings-review.js';
 
 // Also compiled into the native signer. It runs there with only these strings,
 // inside a fresh JS context with no Node bindings or caller-defined functions.
@@ -25,20 +25,18 @@ export function reviewOperation(config: string, controlId: string, raw: string, 
       (!company && (challenge.kind !== 'device' || !pair)) ||
       challenge.controlId !== controlId || target.deviceId !== instance.address.deviceId ||
       target.instanceId !== instance.address.instanceId) reject('INSTANCE_MISMATCH');
+  if (company && operation !== 'owner.applySettings' && challenge.kind !== undefined) reject('INVALID_ARGUMENT');
+  if (operation === 'owner.applySettings' || operation === 'budget.setLimit') {
+    return { expiry: challenge.expiresAtMs, prompt: settingsReview(raw, details, detailsHash) };
+  }
   if (!Number.isSafeInteger(challenge.expiresAtMs)) reject('INVALID_ARGUMENT');
   const change = JSON.parse(details);
-  const batch = operation === 'owner.applySettings';
   if (operationDigest !== detailsHash || change.method !== operation ||
-      (batch ? change.expectedVersion !== undefined || targetVersion !== 0 : change.expectedVersion !== targetVersion) ||
+      change.expectedVersion !== targetVersion ||
       !isAddress(change.target, company) || change.target.deviceId !== target.deviceId ||
       change.target.instanceId !== target.instanceId || (company && change.target.companyId !== challenge.company.companyId))
     reject('OWNER_DIGEST_MISMATCH');
   const params = change.params;
-  if (batch) {
-    if (!company || challenge.kind !== 'settings' || targetId !== 'owner.settings:' + challenge.company.companyId ||
-        challenge.request.settingsBytes !== details || !Array.isArray(params.changes)) reject('OWNER_DIGEST_MISMATCH');
-    return { expiry: challenge.expiresAtMs, prompt: settingsReview(params.changes, change.target.companyId) };
-  }
   let effect: string;
   if (pair) {
     const { peer, connectionGeneration } = params.subject;
@@ -64,16 +62,6 @@ export function reviewOperation(config: string, controlId: string, raw: string, 
       reject('OWNER_DIGEST_MISMATCH');
     effect = JSON.stringify(action.operation) + '\n' + JSON.stringify(action.target);
     if (operation === 'approvals.reject') effect += '\n驳回原因 ' + JSON.stringify(params.reason);
-  } else if (operation === 'budget.setLimit') {
-    const { limit, scope, creditsEnabled } = params.limit;
-    if (limit === null || limit === 'unlimited') return { expiry: challenge.expiresAtMs, prompt: budgetSubject(scope) + '上限改为不限' };
-    if (!Number.isSafeInteger(limit) || limit < 0) reject('INVALID_ARGUMENT');
-    const places = scope.kind === 'accountWindow' ? 2 : 6;
-    const digits = String(limit).padStart(places + 1, '0');
-    const fraction = digits.slice(-places).replace(/0+$/, '');
-    const amount = digits.slice(0, -places) + (fraction ? '.' + fraction : '');
-    effect = '上限 ' + amount + (places === 2 ? '%' : ' ' + scope.currency) + '\n' + JSON.stringify(scope);
-    if (scope.kind === 'accountCredits') effect += '\n允许动用 credits ' + (creditsEnabled ? '开启' : '关闭');
   } else if (operation === 'privacy.setGrant' || operation === 'approvals.setRules') {
     effect = JSON.stringify(params);
   } else { return reject('INVALID_ARGUMENT'); }

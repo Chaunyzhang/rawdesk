@@ -5,7 +5,7 @@
     "include_dirs": ["<(INTERMEDIATE_DIR)"],
     "actions": [{
       "action_name": "embed_owner_review",
-      "inputs": ["embed-review.cjs", "../../target/src/native-owner/review.js", "../../target/src/native-owner/settings-review.js"],
+      "inputs": ["embed-review.cjs", "../../../contracts/target/src/base.js", "../../../contracts/target/src/owner.js", "../../target/src/native-owner/review.js", "../../target/src/native-owner/settings-review.js"],
       "outputs": ["<(INTERMEDIATE_DIR)/review-source.h"],
       "action": ["node", "embed-review.cjs", "<@(_outputs)"]
     }],

@@ -62,10 +62,10 @@ def install_clients(f):
     return updater, other
 
 
-def challenge(f, control, *, target='proof-target', lifetime=60, **patch):
-    shown = hashlib.sha256(f'budget.setLimit/{target}/7'.encode()).hexdigest()
+def challenge(f, control, *, target='proof-target', lifetime=60, operation='approvals.setRules', **patch):
+    shown = hashlib.sha256(f'{operation}/{target}/7'.encode()).hexdigest()
     doc = {'company': {'instanceId': f.id, 'companyId': 'proof', 'deviceId': 'local'}, 'controlId': control['controlId'],
-           'request': {'operation': 'budget.setLimit', 'targetId': target, 'targetVersion': 7, 'operationDigest': shown},
+           'request': {'operation': operation, 'targetId': target, 'targetVersion': 7, 'operationDigest': shown},
            'expiresAtMs': int((time.time() + lifetime) * 1000), 'challengeId': secrets.token_hex(16), 'extra': ['future', 1]}
     doc.update(patch)
     return doc, shown
@@ -161,7 +161,7 @@ def independent_queues(f, control):
             while not prompt.exists():
                 assert time.monotonic() < until and pending.poll() is None, 'Owner prompt did not arrive'
                 time.sleep(0.02)
-            assert prompt.read_text() == f'确认 budget.setLimit，目标 proof-target，版本 7（实例 {f.id}）'
+            assert prompt.read_text() == f'确认 approvals.setRules，目标 proof-target，版本 7（实例 {f.id}）'
             manifest = b'\x00\xfeunknown schema'
             signature_bytes = run(*f.client_args(f.bootstrap, 'build', 'manifest'), data=manifest, timeout=10).stdout
             verify(f.root, (f.root / 'build-public-key.x963').read_bytes(), manifest, signature_bytes)
@@ -318,7 +318,7 @@ def exec_owner(f, control, requirement):
     point = base64.b64decode(control['publicKey'], validate=True)
 
     def text(target):
-        return f'确认 budget.setLimit，目标 {target}，版本 7（实例 {f.id}）'
+        return f'确认 approvals.setRules，目标 {target}，版本 7（实例 {f.id}）'
 
     def wait_prompt(target, proc):
         until = time.monotonic() + 10
@@ -724,7 +724,8 @@ def cli_owner(f):
         prompt.unlink()
         point = base64.b64decode(control['publicKey'], validate=True)
         assert control['controlId'] == 'control-' + hashlib.sha256(point).hexdigest()
-        doc, _ = challenge(f, control, target='budget.limit:company:proof')
+        doc, _ = challenge(f, control, target='budget.limit:company:proof', operation='budget.setLimit')
+        del doc['extra']  # Settings review accepts only the signed contract fields.
         scope = {'kind': 'company', 'scopeId': 'proof', 'currency': 'USD'}
         details = message({'method': 'budget.setLimit', 'target': doc['company'], 'expectedVersion': 7,
                            'params': {'limit': {'scope': scope, 'limit': 1250000}}})
@@ -734,7 +735,7 @@ def cli_owner(f):
         sig = base64.b64decode(call('confirm', packet=packet)['signature'], validate=True)
         verify(f.root, point, challenge_bytes, sig)
         text = prompt.read_text()
-        assert all(field in text for field in [f.id, 'budget.setLimit', 'budget.limit:company:proof', '1.25 USD'])
+        assert all(field in text for field in [f.id, '公司「proof」', '公司预算上限改为1.25 USD', '版本 7'])
         prompt.unlink()
         changed = details.replace(b'1250000', b'1250001')
         assert changed != details
@@ -761,7 +762,7 @@ def exercise(k, f, password):
     doc, args = sign_challenge(f, control)
     deny(*args, data=message(dict(doc, expiresAtMs=1)), reason='OWNER_CHALLENGE_EXPIRED')
     deny(*args, data=message(dict(doc, controlId='wrong')), reason='OWNER_KEY_UNAVAILABLE')
-    deny(*args, data=message(dict(doc, company={'instanceId': 'another-instance'})), reason='INSTANCE_MISMATCH')
+    deny(*args, data=message(dict(doc, company={**doc['company'], 'instanceId': 'another-instance'})), reason='INSTANCE_MISMATCH')
     deny(*args[:-1], '0' * 64, data=message(doc), reason='OWNER_DIGEST_MISMATCH')
     for p in [f.desktop, other]:
         run(*f.client_args(p, 'owner', 'version', version=2))
@@ -1016,12 +1017,12 @@ def system_presence(k):
     point = base64.b64decode(control['publicKey'], validate=True)
     assert len(point) == 65 and point[0] == 4 and control['controlId'] == 'control-' + hashlib.sha256(point).hexdigest()
     print('PASS 2/5 控制端号与登记公钥匹配', flush=True)
-    for step, target in [(3, 'proof-budget-1'), (4, 'proof-budget-2')]:
-        print(f'{step}/5 请确认 budget.setLimit，目标 {target}，版本 7。', flush=True)
+    for step, target in [(3, 'proof-rules-1'), (4, 'proof-rules-2')]:
+        print(f'{step}/5 请确认 approvals.setRules，目标 {target}，版本 7。', flush=True)
         sign_challenge(f, control, target=target, timeout=180)
         print(f'PASS {step}/5 {target} 的完整挑战已用登记公钥验签', flush=True)
-    print('5/5 目标 proof-budget-cancel，请在系统框点取消。', flush=True)
-    doc, shown = challenge(f, control, target='proof-budget-cancel', lifetime=180)
+    print('5/5 目标 proof-rules-cancel，请在系统框点取消。', flush=True)
+    doc, shown = challenge(f, control, target='proof-rules-cancel', lifetime=180)
     result = deny(*f.client_args(f.desktop, 'owner', 'confirm', shown=shown), data=message(doc), reason='OWNER_CANCELLED', timeout=180)
     assert not result.stdout, 'Cancelled system operation returned signature bytes'
     print('PASS 5/5 OWNER_CANCELLED，返回 0 字节签名', flush=True)

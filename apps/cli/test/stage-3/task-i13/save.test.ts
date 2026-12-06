@@ -13,6 +13,7 @@ import { runOwnerCli } from '../../../src/owner.js';
 const fromEngine = createRequire(new URL('../../../../engine/package.json', import.meta.url));
 const { executeSettings } = fromEngine('@rawdesk/command-runtime/owner-settings');
 const { issueOwnerChallenge } = fromEngine('@rawdesk/command-runtime/owner-authorize');
+const { executeAccountingLimit } = fromEngine('@rawdesk/command-runtime/pricing-ports');
 const { createBudgetPort } = fromEngine('@rawdesk/command-runtime/admit-round');
 const { openCompanyDatabase } = fromEngine('@rawdesk/sqlite-store/company-db');
 const { companyTransactions } = fromEngine('@rawdesk/sqlite-store/writer');
@@ -26,7 +27,7 @@ const changes: SettingsChange[] = [
   { method: 'notifications.configure', expectedVersion: 0, before: { enabled: false, sound: false }, params: { enabled: true, sound: false } },
 ];
 
-it('confirms each protected CLI save once, including a budget-only save, and submits notification-only changes directly', async () => {
+async function withOwnerCli(test: (run: (args: string[]) => ReturnType<typeof runOwnerCli>, methods: string[], reviews: string[]) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), 'rd-i13-cli-'));
   const root = join(dir, 'test');
   const db = openCompanyDatabase({ path: ':memory:', company });
@@ -48,6 +49,7 @@ it('confirms each protected CLI save once, including a budget-only save, and sub
       command: async (command: WireCommandEnvelope) => {
       methods.push(command.method);
       if (command.method === 'owner.challenge') return issueOwnerChallenge(writer, command, owner, registered);
+      if (command.method === 'budget.setLimit') return executeAccountingLimit(writer, command, owner, registered, budget, () => ({ companyCurrency: 'USD' }));
       if (command.method !== 'owner.applySettings') throw Error(command.method);
       return executeSettings(writer, command, owner, registered, budget, () => ({ companyCurrency: 'USD' }));
     } };
@@ -57,14 +59,13 @@ it('confirms each protected CLI save once, including a budget-only save, and sub
       expect(args[3]).toBe('confirm');
       const packet = JSON.parse(input);
       const challenge: OwnerChallenge = JSON.parse(packet.challenge);
-      expect(challenge.request.settingsBytes).toBe(packet.details);
+      if (challenge.kind === 'settings') expect(challenge.request.settingsBytes).toBe(packet.details);
       expect(createHash('sha256').update(packet.details).digest('hex')).toBe(challenge.request.operationDigest);
       reviews.push(packet.details);
       return { signature: sign('sha256', ownerChallengeBytes(challenge), keys.privateKey).toString('base64') };
     } });
     await native.ensureRegistration();
-    const invoke = (items: typeof changes, id: string) => runOwnerCli(['owner', 'apply-settings', '--instance', 'test', '--company', company.companyId,
-      '--command-id', id, '--params', JSON.stringify({ changes: items })], () => {}, {
+    const run = (args: string[]) => runOwnerCli(['owner', ...args, '--instance', 'test', '--company', company.companyId], () => {}, {
       connectLocal: async () => client, connectSupervisor: async () => { throw Error('Unexpected device command'); },
       ensureOwnerRegistration: async () => { await native.ensureRegistration(); },
       signOwnerChallenge: async (_endpoint, challenge, details) => {
@@ -73,6 +74,13 @@ it('confirms each protected CLI save once, including a budget-only save, and sub
         return proof;
       },
     });
+    await test(run, methods, reviews);
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+}
+
+it('confirms each protected CLI save once, including a budget-only save, and submits notification-only changes directly', async () => {
+  await withOwnerCli(async (run, methods, reviews) => {
+    const invoke = (items: typeof changes, id: string) => run(['apply-settings', '--command-id', id, '--params', JSON.stringify({ changes: items })]);
     expect(await invoke(changes, 'one')).toMatchObject({ result: { versions: [1, 1, 1] } });
     expect(await invoke([{ ...changes[2]!, expectedVersion: 1, before: { enabled: true, sound: false },
       params: { enabled: false, sound: false } }], 'two')).toMatchObject({ result: { versions: [2] } });
@@ -84,5 +92,17 @@ it('confirms each protected CLI save once, including a budget-only save, and sub
       params: { limit: { scope, limit: null } } }], 'clear')).toMatchObject({ result: { versions: [2] } });
     expect(methods.slice(3)).toEqual(['owner.challenge', 'owner.applySettings']);
     expect(reviews).toHaveLength(2);
-  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+it('clears a single company budget through owner set-limit with a signed null limit', async () => {
+  await withOwnerCli(async (run, methods, reviews) => {
+    const set = (limit: number | null, version: number) => run(['set-limit', '--expected-version', String(version),
+      '--params', JSON.stringify({ limit: { scope, limit } })]);
+    expect(await set(1000000, 0)).toMatchObject({ result: { version: 1 } });
+    expect(await set(null, 1)).toMatchObject({ result: { version: 2 } });
+    expect(methods).toEqual(['owner.challenge', 'budget.setLimit', 'owner.challenge', 'budget.setLimit']);
+    expect(JSON.parse(reviews[1]!)).toEqual({ method: 'budget.setLimit', target: company, expectedVersion: 1,
+      params: { limit: { scope, limit: null } } });
+  });
 });

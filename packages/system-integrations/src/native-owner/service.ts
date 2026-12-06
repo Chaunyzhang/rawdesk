@@ -92,8 +92,7 @@ export function bindOwnerClient(instance: InstanceConfiguration, root: string,
     forOperation(details: string, binding?: string): OwnerControlPort {
       return { async confirmAndSign(challenge, displayedDigest) {
         if (displayedDigest !== sha256(details)) throw new Error('OWNER_DIGEST_MISMATCH');
-        try { return await confirm(challenge, details, binding); }
-        catch (error) { if (error instanceof Error && error.message === 'OWNER_CANCELLED') return 'cancelled'; throw error; }
+        return confirm(challenge, details, binding);
       } };
     },
   };

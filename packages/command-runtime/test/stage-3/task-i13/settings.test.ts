@@ -159,3 +159,25 @@ it('matches the fixed UTF-8 signing vector and rejects a one-byte setting change
   const edited = { ...challenge, request: { ...request, settingsBytes: bytes.replace('"expectedVersion":0', '"expectedVersion":1') } };
   expect(verify('sha256', ownerChallengeBytes(edited), key, signature)).toBe(false);
 });
+
+it('rejects different budget and grant targets before issuing a challenge', () => {
+  const wrongScope = { ...scope, scopeId: 'elsewhere' };
+  const edits = [
+    { ...limitEdit, before: { limit: { scope: wrongScope, limit: null } } },
+    { ...grantEdit, before: { grant: { ...grant, resourceKind: 'browserIdentity' as const } } },
+  ];
+  for (const [i, edit] of edits.entries()) {
+    const command = batch(notice, edit);
+    expect(issueOwnerChallenge(writer, { ...command, commandId: 'issue-' + i, method: 'owner.challenge',
+      params: challengeRequest(command, 'owner.settings:studio') }, caller, control)).toMatchObject({
+      error: { code: 'INVALID_ARGUMENT', location: 'params.changes[1]' } });
+  }
+  expect(rows('owner.challenge')).toEqual([]);
+});
+
+it('accepts both spellings of the default credential kind on the same grant row', () => {
+  const first = signed(batch({ ...grantEdit, params: { grant: { ...grant, resourceKind: 'credential' } } }));
+  expect(submit(first)).toMatchObject({ result: { versions: [1] } });
+  expect(rows('privacy.grant')[0]).toMatchObject({ credentialRef: grant.credentialRef, granted: true });
+  expect(rows('privacy.grant')[0]).not.toHaveProperty('resourceKind');
+});

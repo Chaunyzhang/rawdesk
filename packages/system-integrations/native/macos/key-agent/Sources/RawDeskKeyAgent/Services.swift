@@ -54,7 +54,7 @@ private func trustSummary(_ method: String, _ params: Object, _ request: Object)
             "角色 " + role, "获准公司 " + companies, "连接代次 " + String(try integer(subject["connectionGeneration"]))].joined(separator: "\n")
 }
 
-private func cliSummary(_ packet: Object, request: Object, issuer: Object) throws -> (text: String, includesTarget: Bool) {
+private func cliSummary(_ packet: Object, request: Object, issuer: Object) throws -> String {
     let bytes = Data(try nonempty(packet["details"]).utf8)
     try check(digest(bytes) == request["operationDigest"] as? String, "OWNER_DIGEST_MISMATCH")
     let details = try object(bytes)
@@ -64,7 +64,7 @@ private func cliSummary(_ packet: Object, request: Object, issuer: Object) throw
     try check(try integer(details["expectedVersion"]) == integer(request["targetVersion"]), "OWNER_DIGEST_MISMATCH")
     switch method {
     case "devices.pair", "devices.unpair":
-        return (try trustSummary(method, params, request), false)
+        return try trustSummary(method, params, request)
     case "approvals.approve", "approvals.reject":
         let raw = Data(try nonempty(packet["binding"]).utf8)
         try check(digest(raw) == params["bindingDigest"] as? String, "OWNER_DIGEST_MISMATCH")
@@ -73,22 +73,9 @@ private func cliSummary(_ packet: Object, request: Object, issuer: Object) throw
               let boundTarget = binding["target"] as? Object else { throw Failure("OWNER_DIGEST_MISMATCH") }
         var lines = [try nonempty(binding["operation"]), try displayJSON(boundTarget)]
         if method == "approvals.reject" { lines.append("驳回原因 " + (try nonempty(params["reason"]))) }
-        return (lines.joined(separator: "\n"), false)
-    case "budget.setLimit":
-        guard let limit = params["limit"] as? Object, let scope = limit["scope"] as? Object else { throw Failure("INVALID_ARGUMENT") }
-        if unlimitedBudget(limit) { return (try budgetSubject(scope) + "上限改为不限", true) }
-        let amount = NSDecimalNumber(value: try integer(limit["limit"]))
-        let percent = scope["kind"] as? String == "accountWindow"
-        let unit = percent ? "%" : try nonempty(scope["currency"])
-        var summary = "上限 " + amount.dividing(by: percent ? 100 : 1_000_000).stringValue + " " + unit + "\n" + (try displayJSON(scope))
-        if scope["kind"] as? String == "accountCredits" {
-            let enabled = limit["creditsEnabled"] ?? false
-            guard let flag = enabled as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { throw Failure("INVALID_ARGUMENT") }
-            summary = (flag.boolValue ? "允许动用 credits：开启" : "允许动用 credits：关闭") + "\n" + summary
-        }
-        return (summary, false)
+        return lines.joined(separator: "\n")
     case "privacy.setGrant", "approvals.setRules":
-        return (try displayJSON(params), false)
+        return try displayJSON(params)
     default: throw Failure("INVALID_ARGUMENT")
     }
 }
@@ -128,19 +115,21 @@ func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instan
     }
     let version = try integer(request["targetVersion"]), expiry = try integer(challenge["expiresAtMs"])
     var reason = "确认 \(operation)，目标 \(target)，版本 \(version)（实例 \(instanceId)）"
-    if settings {
-        let bytes = try nonempty(request["settingsBytes"])
-        if let cliPacket { try check(cliPacket["details"] as? String == bytes, "OWNER_DIGEST_MISMATCH") }
-        else { try check(shown == request["operationDigest"] as? String, "OWNER_DIGEST_MISMATCH") }
-        reason = try reviewSettings(bytes, request: request, issuer: issuer)
+    if settings || operation == "budget.setLimit" {
+        let details: String
+        if let cliPacket {
+            details = try nonempty(cliPacket["details"])
+        } else {
+            // Single-budget v1 challenges carry only a hash. They cannot show or verify the scope and amount.
+            guard settings else { throw Failure("PROTOCOL_UNSUPPORTED") }
+            try check(shown == request["operationDigest"] as? String, "OWNER_DIGEST_MISMATCH")
+            details = try nonempty(request["settingsBytes"])
+        }
+        reason = try settingsPrompt(data, details: details)
     } else if let cliPacket {
-        let summary = try cliSummary(cliPacket, request: request, issuer: issuer)
-        if summary.includesTarget { reason = summary.text }
-        else { reason += "\n" + summary.text + "\n" + (try displayJSON(issuer)) }
+        reason += "\n" + (try cliSummary(cliPacket, request: request, issuer: issuer)) + "\n" + (try displayJSON(issuer))
     } else {
         try check(shown != nil && validHex(shown!, count: 64) && request["operationDigest"] as? String == shown, "OWNER_DIGEST_MISMATCH")
-        // Only the details-bearing protocol can display the signed amount and switch.
-        if operation == "budget.setLimit" && target.hasPrefix("budget.limit:accountCredits:") { throw Failure("PROTOCOL_UNSUPPORTED") }
     }
     func fresh() throws { try check(Date().timeIntervalSince1970 * 1000 < Double(expiry), "OWNER_CHALLENGE_EXPIRED") }
     try fresh()
@@ -159,8 +148,7 @@ func enrollOwner(_ data: Data, instanceId: String, cli: Bool, presence: (String)
         reason = "为 RawDesk 实例 \(instanceId) 登记本人控制端"
     } else {
         guard validHex(desktop, count: 64), !cli || instanceId.hasPrefix("dev-") else { throw Failure("INVALID_ARGUMENT") }
-        reason = cli ? "为开发实例「\(instanceId)」登记预算凭据。持有它的程序可以直接修改这个实例的预算。" :
-            "登记当前 RawDesk 桌面，允许它直接修改预算。凭据授权和不可逆操作仍需本人确认。"
+        reason = try desktopEnrollmentPrompt(instanceId)
     }
     try presence(reason)
     let pub = try registeredPoint(), id = controlID(pub)

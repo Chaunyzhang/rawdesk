@@ -5,11 +5,11 @@ import type {
 } from '@rawdesk/contracts/base';
 import type { CompanyPairParams, CompanyUnpairParams } from '@rawdesk/contracts/devices';
 import { canonicalJson } from '@rawdesk/contracts/base';
-import { desktopEnrollmentBytes, ownerOperationBytes, settingsChallengeRequest, type DesktopBudgetAuth } from '@rawdesk/contracts/owner';
+import { desktopEnrollmentBytes, ownerOperationBytes, sameSettingsTarget, settingsChallengeRequest, type DesktopBudgetAuth } from '@rawdesk/contracts/owner';
 import { getValidator as ownerSchema } from '@rawdesk/contracts/owner/validate';
 import { getValidator as deviceSchema } from '@rawdesk/contracts/devices/validate';
 import type {
-  ChallengeRequest, ListGrantsParams, LocalOwnerControl, OwnerAudit, OwnerChallenge, OwnerChangeReceipt, OwnerDecision, SettingDecision, SetResourceGrantParams, SignedProof,
+  ChallengeRequest, ListGrantsParams, LocalOwnerControl, OwnerAudit, OwnerChallenge, OwnerChangeReceipt, OwnerDecision, SettingDecision, SettingsChange, SetResourceGrantParams, SignedProof,
 } from '@rawdesk/contracts/owner';
 import { changeCompanyTrust, trustRef, type companyPairings } from '@rawdesk/privacy/device-trust';
 import { resolveGrantItems } from '@rawdesk/owner-inbox/item';
@@ -161,7 +161,8 @@ export function issueOwnerChallenge(
         let details;
         try { details = JSON.parse(settingsBytes); } catch { throw new OwnerDenial('INVALID_ARGUMENT', 'owner.challenge.settings'); }
         if (Array.isArray(details?.params?.changes)) {
-          const index = details.params.changes.findIndex((item: unknown) => !ownerSchema('#/definitions/SettingsChange')(item));
+          const index = details.params.changes.findIndex((item: unknown) => !ownerSchema('#/definitions/SettingsChange')(item) ||
+            !sameSettingsTarget(item as SettingsChange, tx.company.companyId));
           if (index >= 0) throw new OwnerDenial('INVALID_ARGUMENT', 'params.changes[' + index + ']');
         }
         if (!details || details.method !== operation || !isDeepStrictEqual(details.target, tx.company) ||

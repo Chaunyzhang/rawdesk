@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { CompanyAddress, RequestEnvelope } from '@rawdesk/contracts/base';
 import type { ApplySettingsParams, SettingsChange, SettingsReceipt } from '@rawdesk/contracts/owner';
+import { sameSettingsTarget } from '@rawdesk/contracts/owner';
 import { getValidator } from '@rawdesk/contracts/owner/validate';
 import type { NotificationSettings } from '@rawdesk/contracts/collaboration';
 import { rules, rulesTargetId, setRules } from '@rawdesk/approvals/decision';
@@ -46,7 +47,8 @@ function applyItem(tx: TransactionReader, command: Save, item: SettingsChange, d
     case 'privacy.setGrant': {
       const grant = params.grant!;
       const row = tx.readRow(grantRef(grant));
-      checkPrevious(item, row?.version ?? 0, { grant: { ...grant, granted: row?.value.granted === true } });
+      // Target equality was checked before the write, including the default resource kind.
+      checkPrevious(item, row?.version ?? 0, { grant: { ...item.before.grant!, granted: row?.value.granted === true } });
       return { version: expectedVersion + 1, changes: grantChanges(tx, grant, decision(grantTargetId(grant))) };
     }
     case 'notifications.configure': {
@@ -74,7 +76,7 @@ export function executeSettings(writer: TransactionPort, command: Save, caller: 
     const view: TransactionReader = { ...tx, readRow: ref => staged.get(JSON.stringify([ref.domain, ref.id])) ?? tx.readRow(ref) };
     for (const [index, item] of changes.entries()) {
       const location = 'params.changes[' + index + ']';
-      if (!getValidator('#/definitions/SettingsChange')(item)) throw new OwnerDenial('INVALID_ARGUMENT', location);
+      if (!getValidator('#/definitions/SettingsChange')(item) || !sameSettingsTarget(item, tx.company.companyId)) throw new OwnerDenial('INVALID_ARGUMENT', location);
       try {
         const result = applyItem(view, command, item, decisionId, budget, units);
         const edit: DomainChanges = result.changes;

@@ -112,7 +112,7 @@ it.each(['win32', 'linux'] as const)('%s signs only the confirmed original bytes
     await expect(client.confirm(challenge, details)).rejects.toThrow('OWNER_KEY_LOCKED');
     f.vault.locked = false;
     f.vault.verdict = platform === 'win32' ? 6 : 'dismissed';
-    await expect(client.forOperation(details).confirmAndSign(challenge, challenge.request.operationDigest)).resolves.toBe('cancelled');
+    await expect(client.forOperation(details).confirmAndSign(challenge, challenge.request.operationDigest)).rejects.toThrow('OWNER_CANCELLED');
 
     f.vault.verdict = platform === 'win32' ? 0 : 'authorized';
     await expect(other.client.confirm(challenge, details)).rejects.toThrow('INSTANCE_MISMATCH');
@@ -285,6 +285,6 @@ it.each(settings)('signs $operation for $target and shows its effect', async ({ 
     const { client, record } = await f.enroll(local, f.root);
     const request = companyRequest(record.controlId, operation, target, params);
     expect((await client.confirm(request.challenge, request.details)).challenge).toEqual(request.challenge);
-    for (const part of [operation, ...shown]) expect(f.vault.prompts.at(-1)).toContain(part);
+    for (const part of [operation === 'budget.setLimit' ? '公司「studio」的预算设置' : operation, ...shown]) expect(f.vault.prompts.at(-1)).toContain(part);
   } finally { f.close(); }
 });
