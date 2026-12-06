@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./validation": {
+      "types": "./target/src/validation.d.ts",
+      "default": "./target/src/validation.js"
+    },
     "./base": {
       "types": "./target/src/base.d.ts",
       "default": "./target/src/base.js"
