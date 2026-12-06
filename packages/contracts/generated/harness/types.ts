@@ -42,31 +42,6 @@ export type ScopeKind = "company" | "business";
 
 export type CloseOccupancyResultState = "starting" | "active" | "closed" | "pendingHandoff";
 
-export type RegisteredAccount = {
-    accountRef:   string;
-    registration: AccountRegistration;
-    version:      number;
-}
-
-/**
- * Reference to the official configuration on its device. Identity evidence may link a
- * verified account, while aliases without evidence remain separate.
- */
-export type AccountRegistration = {
-    authMode:             AuthMode;
-    configRef:            string;
-    driverId:             string;
-    execution:            InstanceAddress;
-    identityEvidenceRef?: string;
-}
-
-export type AuthMode = "subscription" | "apiKey";
-
-export type InstanceAddress = {
-    deviceId:   string;
-    instanceId: string;
-}
-
 export type StartOccupancyParams = {
     deviceId?:           string;
     occupancyGeneration: number;
@@ -351,6 +326,11 @@ export type FrameHeader = {
     receiver:             InstanceAddress;
     requestId:            string;
     sender:               InstanceAddress;
+}
+
+export type InstanceAddress = {
+    deviceId:   string;
+    instanceId: string;
 }
 
 export type ActiveTreeKind = "tree.identity";
@@ -769,3 +749,67 @@ export type OutcomeClass = {
 }
 
 export type OutcomeState = "replied" | "notReceived";
+
+export type AgentScanTime = {
+    scannedAtMs: number;
+}
+
+export type LocalAgentList = {
+    agents:      LocalAgent[];
+    registered:  RegisteredAccount[];
+    scannedAtMs: number;
+}
+
+export type LocalAgent = {
+    authenticated?: boolean;
+    configDir:      string;
+    driverVersion?: string;
+    executable:     string;
+    name:           string;
+    reason?:        string;
+    registration:   AccountRegistration;
+    state:          LocalAgentState;
+    version?:       string;
+}
+
+/**
+ * Reference to the official configuration on its device. Identity evidence may link a
+ * verified account, while aliases without evidence remain separate.
+ */
+export type AccountRegistration = {
+    authMode:             AuthMode;
+    configRef:            string;
+    driverId:             string;
+    execution:            InstanceAddress;
+    identityEvidenceRef?: string;
+}
+
+export type AuthMode = "subscription" | "apiKey";
+
+export type LocalAgentState = "available" | "loginRequired" | "exhausted" | "unknown" | "unavailable";
+
+export type RegisteredAccount = {
+    accountRef:   string;
+    registration: AccountRegistration;
+    version:      number;
+}
+
+export type AgentBindingsParams = {
+    scope?: ExecutionScope;
+}
+
+export type AgentBindings = {
+    roles: RoleAgentBinding[];
+}
+
+export type RoleAgentBinding = {
+    bindingVersion:      number;
+    displayName:         string;
+    occupancyGeneration: number;
+    role:                RoleAddress;
+    scope:               ExecutionScope;
+    selection?:          HarnessSelection;
+    source:              Source;
+}
+
+export type Source = "missing" | "legacy" | "explicit" | "unavailable" | "suspectedIdentityChange";

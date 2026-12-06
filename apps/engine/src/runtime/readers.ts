@@ -1,3 +1,4 @@
+import { agentReaders } from '../execution/agent-commands.js';
 import { measureChildStop } from '../execution/host-control.js';
 import type { PeerRoute } from '../execution/peer-placement.js';
 import { readPeerArtifact, type peerArtifactAccess } from '../execution/peer-artifacts.js';
@@ -257,7 +258,7 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
   };
   const readers: Record<string, Reader> = {
     ...occupancyAssembly.readers, ...controlReaders(options, control, finalReader), ...workReaders(options, control, finalReader),
-    ...workspaceReaders(options),
+    ...workspaceReaders(options), ...agentReaders(options),
     async *'approvals.read'(wire, ctx) {
       const request = wire as WorkRequest<'approvals.read'>;
       ctx.company(request.target.companyId);
