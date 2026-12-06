@@ -52,7 +52,11 @@ function unusable(error: unknown) {
 }
 
 // Resolve once during instance startup, before prepending this instance's wrapper directory.
+export function resolveGit(searchPath = process.env.PATH ?? '', search: ToolSearch = {}) {
+  return executable('git', searchPath, search);
+}
+
 export async function resolveGitTools(searchPath = process.env.PATH ?? '', search: ToolSearch = {}): Promise<GitTools> {
-  const [git, gh] = await Promise.all([executable('git', searchPath, search), executable('gh', searchPath, search)]);
+  const [git, gh] = await Promise.all([resolveGit(searchPath, search), executable('gh', searchPath, search)]);
   return Object.freeze({ git, gh });
 }

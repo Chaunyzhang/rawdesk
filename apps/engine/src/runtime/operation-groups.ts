@@ -36,6 +36,13 @@ export const publicGroups = [
     'assignments.read': devices['assignments.read'],
     'devices.pair': devices['devices.pair'],
     'devices.unpair': devices['devices.unpair'],
+    'workspaces.list': devices['workspaces.list'],
+    'workspaces.find': devices['workspaces.find'],
+    'workspaces.read': devices['workspaces.read'],
+    'workspaces.write': devices['workspaces.write'],
+    'workspaces.diff': devices['workspaces.diff'],
+    'workspaces.transfer': devices['workspaces.transfer'],
+    'workspaces.gitGraph': devices['workspaces.gitGraph'],
     'organization.spawnWorker': devices['organization.spawnWorker'],
     'occupancy.start': devices['occupancy.start'],
     'occupancy.replace': devices['occupancy.replace']
