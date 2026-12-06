@@ -172,12 +172,24 @@ export type OrganizationStructure = {
  */
 export type OrganizationObject = {
     archived:         boolean;
+    avatar?:          RoleAvatarRef;
     settings?:        RoleSettings;
     settingsVersion?: number;
     subject:          OrganizationSubject;
     values:           OrganizationChanges;
     version:          number;
 }
+
+/**
+ * Immutable reference interpreted within the addressed company.
+ */
+export type RoleAvatarRef = {
+    byteLength: number;
+    digest:     string;
+    mediaType:  MediaType;
+}
+
+export type MediaType = "image/png" | "image/jpeg" | "image/webp";
 
 /**
  * Desired settings. The occupancy records their observed application independently.

@@ -62,7 +62,7 @@ it('binds a restore to the observed version and keeps the selected Skill version
   expect(validate({ ...cmd, expectedVersion: 2, params: { ...params, settings: { skills } } })).toBe(false);
   expect(Object.keys(organization).sort()).toEqual([
     'extensions.installSkill', 'extensions.shareSkill', 'extensions.updateSkill', 'organization.archive',
-    'organization.reviseSettings', 'organization.update', 'revisions.list', 'revisions.read',
+    'organization.readAvatar', 'organization.reviseSettings', 'organization.update', 'revisions.list', 'revisions.read',
   ]);
 });
 

@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./conversation-groups": {
+      "types": "./target/src/conversation-groups.d.ts",
+      "default": "./target/src/conversation-groups.js"
+    },
     "./original-links": {
       "types": "./target/src/original-links.d.ts",
       "default": "./target/src/original-links.js"

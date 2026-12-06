@@ -301,7 +301,8 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
     },
     'occupancy.status': view, 'conversation.read': view, 'conversation.deliveryStatus': view, 'activity.query': view,
     'inbox.list': view, 'inbox.read': view, 'notifications.status': view,
-    'revisions.read': view, 'revisions.list': view,
+    'revisions.read': view, 'revisions.list': view, 'organization.readAvatar': view,
+    'conversation.list': view, 'conversation.members': view,
     async *'wakeups.status'(wire, ctx) {
       const { target, params } = wire as CollaborationRequest<'wakeups.status'>;
       const page = await ctx.company(target.companyId).read({ domains: wakeReadDomains });

@@ -341,6 +341,9 @@ pub struct OrganizationObject {
     pub archived: bool,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<RoleAvatarRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<RoleSettings>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -351,6 +354,29 @@ pub struct OrganizationObject {
     pub values: OrganizationChanges,
 
     pub version: i64,
+}
+
+/// Immutable reference interpreted within the addressed company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAvatarRef {
+    pub byte_length: i32,
+
+    pub digest: String,
+
+    pub media_type: MediaType,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum MediaType {
+    #[serde(rename = "image/jpeg")]
+    ImageJpeg,
+
+    #[serde(rename = "image/png")]
+    ImagePng,
+
+    #[serde(rename = "image/webp")]
+    ImageWebp,
 }
 
 /// Desired settings. The occupancy records their observed application independently.

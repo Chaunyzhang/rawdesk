@@ -1,4 +1,5 @@
 import type { BlindReplyView, MessageAuthor } from '@rawdesk/contracts/base';
+import type { MembershipSnapshot } from '@rawdesk/contracts/collaboration';
 import { memberKey, sameCompany } from './members.js';
 
 export interface ConversationViewer {
@@ -16,4 +17,12 @@ export function canReadBlindReply(viewer: ConversationViewer, reply: Pick<BlindR
   if (viewer.author.kind === 'owner') return isTrustedOwner(viewer);
   const key = memberKey(viewer.author);
   return key === memberKey(reply.author) || key === memberKey(reply.collector);
+}
+
+export function canReadGroup(viewer: ConversationViewer, membership: MembershipSnapshot) {
+  if (viewer.author.kind === 'owner') return isTrustedOwner(viewer);
+  if (membership.kind === 'group') return true;
+  const key = memberKey(viewer.author);
+  return (membership.collector && memberKey(membership.collector) === key) ||
+    membership.members.some(member => memberKey(member) === key);
 }

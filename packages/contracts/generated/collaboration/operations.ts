@@ -343,6 +343,42 @@ export const operations = {
       "status"
     ],
     "mcp": "notifications_status"
+  },
+  "conversation.list": {
+    "description": "List the explicit group and blind conversations visible to the caller.",
+    "kind": "query",
+    "owner": "conversations",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/ListConversationsParams",
+    "result": "#/definitions/ConversationList",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "conversation",
+      "list"
+    ],
+    "mcp": "conversation_list"
+  },
+  "conversation.members": {
+    "description": "Read the current members and version of a visible group.",
+    "kind": "query",
+    "owner": "conversations",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/ConversationMembersParams",
+    "result": "#/definitions/MembershipSnapshot",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "conversation",
+      "members"
+    ],
+    "mcp": "conversation_members"
   }
 } as const;
 
@@ -441,5 +477,15 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
     target: import("../base/types.js").CompanyAddress;
     params: Record<string, never>;
     result: import("./types.js").NotificationStatus;
+  };
+  "conversation.list": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").ListConversationsParams;
+    result: import("./types.js").ConversationList;
+  };
+  "conversation.members": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").ConversationMembersParams;
+    result: import("./types.js").MembershipSnapshot;
   };
 }
