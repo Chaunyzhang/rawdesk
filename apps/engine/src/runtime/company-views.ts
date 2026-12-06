@@ -11,6 +11,8 @@ import { localFailure } from '@rawdesk/device-transport/local';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
 import { canReadMailSource as canReadEvidence, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
+import { activitySnapshot, activityUpdates, readRoleActivity, type ActivityRead } from '@rawdesk/search-views/role-activity';
+import { remoteActivity } from '../execution/remote-evidence.js';
 
 export function conversationViewer(company: CompanyAddress, caller: AuthenticatedCaller, trustedOwner: boolean) {
   return { author: { ...company, kind: caller.principal, subjectId: caller.subjectId }, trustedOwner };
@@ -20,6 +22,21 @@ export { canReadEvidence };
 
 export interface PublicRead {
   request: WireCommandEnvelope; caller: AuthenticatedCaller; trustedOwner: boolean; after?: number;
+}
+
+export function readCompanyActivity(db: DatabaseSync, company: CompanyAddress, query: PublicRead,
+  options: Pick<ActivityRead, 'connectionGeneration' | 'readVersion' | 'readHandoff'>) {
+  const { request, caller, trustedOwner, after } = query;
+  const { roleId, cursor } = request.params;
+  const viewer = conversationViewer(company, caller, trustedOwner);
+  const role = typeof roleId === 'string' ? roleId : undefined;
+  const snapshot = readRoleActivity(db, viewer, {
+    ...options, ...remoteActivity(db, company, viewer, role),
+    scope: { company, ...(role !== undefined && { roleId: role }) }, snapshotId: request.commandId,
+    ...(typeof cursor === 'string' && { cursor }), ...(after !== undefined && { afterSequence: after }),
+  });
+  return request.method === 'activity.query' ? activitySnapshot(snapshot) :
+    { position: snapshot.position, events: activityUpdates(snapshot, after ?? 0) };
 }
 
 // Called inside one company read transaction so both views refer to the same item version.

@@ -1,0 +1,143 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual as equal } from 'node:util';
+import { approvalIdFor } from '@rawdesk/approvals/decision';
+import type { StoredReservation } from '@rawdesk/budget/reserve';
+import type { ActionResult, Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
+import type { ActivityEvent, CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
+import { checkPeerIdentity, sameCompany, type DeviceObservation, type PeerMailRecord } from '@rawdesk/contracts/devices';
+import type { Reconciliation } from '@rawdesk/contracts/harness';
+import type { BudgetPosting, RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
+import type { RemoteArchiveACK } from '@rawdesk/contracts/tree';
+import type { Delivery, ScopedArtifactRef } from '@rawdesk/contracts/work';
+import { peerId } from '@rawdesk/devices/routes';
+import { readCompanyTrust } from '@rawdesk/privacy/device-trust';
+import type { InjectionAudit } from '@rawdesk/privacy/injection';
+import type { ActivityRead } from '@rawdesk/search-views/role-activity';
+import { peerDeliveryStatus } from './peer-mail-read.js';
+import type { Launch } from './peer-placement.js';
+import type { MailIntent } from './wake.js';
+
+type Reader = Parameters<NonNullable<ActivityRead['readRoleEvidence']>>[2];
+type Viewer = Parameters<typeof peerDeliveryStatus>[1];
+type DeliveryLink = { deliveryId: string; assignmentId: string; remoteSource: {
+  originalRequestId: string; consumptionId: string; origin: RemoteArchiveACK['origin'];
+} };
+type DeliveryReceipt = { attachments: ScopedArtifactRef[]; received?: { asset: ScopedArtifactRef; byteLength: number } |
+  { commit: string; ref: string } };
+type StoredApproval = Approval & { decisionId?: string; consumptionId?: string };
+
+// Called by the original activity reader in its read transaction.
+export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer: Viewer, roleId?: string) {
+  const trusted = viewer.author.kind === 'owner' && viewer.trustedOwner;
+  const byKey = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
+  const byRound = (domain: string, path: string, id: string) => db.prepare(
+    `SELECT id, value_json FROM current_rows WHERE domain=? AND value_json ->> '${path}'=? ORDER BY commit_sequence,id`
+  ).all(domain, id);
+  const read = <T>(domain: string, id: string): T | undefined => {
+    const row = byKey.get(domain, id);
+    return row && JSON.parse(String(row.value_json)) as T;
+  };
+  const tx = { company, readRow({ domain, id }: { domain: string; id: string }) {
+    const row = byKey.get(domain, id);
+    return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
+  } };
+
+  function readRoleEvidence(role: RoleAddress, round: RoundRef, reader: Reader) {
+    const id = round.attemptId;
+    const launch = read<Launch>('execution.remoteLaunch', id);
+    if (!launch || !equal(role, round.role) || !equal(round, launch.permit.binding.round)) return;
+    const attempt = read<RoundAttempt<'wire'>>('occupancy.attempt', id);
+    const intent = read<MailIntent>('execution.mailIntent', id);
+    if (!attempt || !intent || !equal(round, attempt.binding.round) || !equal(round, intent.round) ||
+        !reader.canReadId(intent.causeId) || intent.messageIds.some(messageId => !reader.mailIsVisible(messageId))) return;
+    const { execution, businessId, accountRef } = launch.permit.binding;
+    const { consumptionId } = launch.permit;
+    const trust = readCompanyTrust(tx, execution);
+    const observation = read<DeviceObservation>('devices.observation', peerId(execution));
+    const current = trust?.paired && observation && trust.version === observation.trustVersion &&
+      trust.connectionGeneration === observation.connectionGeneration &&
+      !checkPeerIdentity(trust.peer, observation.peer, company) ? observation : undefined;
+    const connected = current && { state: current.state, reason: current.reason, connectionGeneration: current.connectionGeneration,
+      observedAtMs: current.observedAtMs, ...(trusted && { queuedLaunchIds: current.queuedLaunchIds,
+        activeSessions: current.activeSessions, availableMemoryBytes: current.availableMemoryBytes, reservedBytes: current.reservedBytes }) };
+
+    const archives = byRound('artifacts.remoteArchive', '$.origin.round.attemptId', id).flatMap(row => {
+      const { origin, stream, contiguousThrough, gaps, commitSequence } = JSON.parse(String(row.value_json)) as RemoteArchiveACK;
+      if (!equal(origin, { round, execution, tree: launch.tree })) return [];
+      return [{ stream, contiguousThrough, gaps, commitSequence }];
+    });
+    const deliveries = byRound('assignments.remoteDelivery', '$.remoteSource.origin.round.attemptId', id).flatMap(row => {
+      const { deliveryId, assignmentId, remoteSource } = JSON.parse(String(row.value_json)) as DeliveryLink;
+      const delivery = read<Delivery>('assignments.delivery', deliveryId);
+      const receipt = read<DeliveryReceipt>('artifacts.deliveryReceipt', deliveryId);
+      if (!delivery || !receipt || !equal(remoteSource.origin, { round, execution, tree: launch.tree }) ||
+          remoteSource.consumptionId !== consumptionId || !reader.canReadId(assignmentId) ||
+          !reader.canReadId(deliveryId) || !reader.mailIsVisible(delivery.mail.messageId)) return [];
+      const proof = receipt.received;
+      return [{ deliveryId, assignmentId, originalRequestId: remoteSource.originalRequestId, mail: delivery.mail,
+        ...(receipt.attachments.length && { attachments: receipt.attachments }),
+        ...(proof && { received: 'asset' in proof ? { asset: proof.asset, byteLength: proof.byteLength } :
+          { commit: proof.commit, ref: proof.ref } }) }];
+    });
+
+    const audits = byRound('privacy.injectionAudit', '$.attemptId', id).map(row => {
+      const audit = JSON.parse(String(row.value_json)) as InjectionAudit;
+      return { result: audit.result, ...(trusted && { auditId: audit.auditId, authorizationVersion: audit.authorizationVersion,
+        decisionId: audit.decisionId, resourceKind: audit.scope.resourceKind ?? 'credential', credentialRef: audit.scope.credentialRef }) };
+    });
+    const approvals = byRound('approvals.action', '$.binding.originalAction.round.attemptId', id).flatMap(row => {
+      const action = JSON.parse(String(row.value_json)) as ManagedAction;
+      const binding = action.binding;
+      const { actionId } = binding;
+      if (!reader.canReadAction(actionId) || !reader.canReadSourceRef(id, binding.originalAction.sourceId)) return [];
+      const approval = read<StoredApproval>('approvals.approval', approvalIdFor(actionId));
+      const result = read<ActionResult>('approvals.result', actionId);
+      const decision = approval?.decisionId ? read<ApprovalDecision>('approvals.decision', approval.decisionId) : undefined;
+      const originalRequestId = binding.request.kind === 'vendor' ? binding.request.vendorRequestId : binding.request.requestId;
+      return [{ actionId, originalRequestId, approvalState: approval?.state, effect: result?.state,
+        ...(trusted && { decisionId: decision?.decisionId, consumptionId: approval?.consumptionId,
+          ruleVersion: binding.ruleVersion }) }];
+    });
+    const postings = byRound('budget.posting', '$.consumptionId', consumptionId).map(row => {
+      const { scope, kind, amount, basis } = JSON.parse(String(row.value_json)) as BudgetPosting;
+      return { scope, kind, amount, basis: basis.kind };
+    });
+    const reservation = read<StoredReservation>('budget.reservation', launch.permit.intentId);
+    const reconciliation = read<{ decision: Reconciliation; externalEffect: Pick<Reconciliation, 'state'> }>(
+      'execution.reconciliation', JSON.stringify([id, intent.intentId, null]));
+
+    return { commandId: intent.commandId, round, company, execution, tree: launch.tree,
+      launchRequestId: launch.header.requestId, launchConnectionGeneration: launch.header.connectionGeneration,
+      connection: connected ?? { state: 'unknown', reason: trust?.paired === false ? 'trustRevoked' : 'connectionNotObserved' },
+      roundState: attempt.state, inputState: attempt.inputState, mailIds: intent.messageIds,
+      ...(reconciliation && { reconciliation: { state: reconciliation.decision.state, effect: reconciliation.externalEffect.state } }),
+      billing: { consumptionId, businessId, accountRef, state: reservation?.state,
+        currency: reservation?.currency, netMicros: reservation?.netMicros, postings }, archives,
+      segmentRelease: 'unknown', audits, approvals, deliveries };
+  }
+
+  function projectEvent(event: ActivityEvent, reader: Reader, firstPage: boolean) {
+    if (event.kind === 'devices.deliveryChanged') {
+      const mail = event.data.mail as PeerMailRecord | undefined;
+      if (!mail?.source || !mail.target) return event;
+      // Match the original authenticated source as well as its command id.
+      const lookup = { source: mail.source, sourceGeneration: mail.sourceGeneration, commandId: mail.commandId };
+      const roleIds = roleId === undefined ? reader.roleIds() : [roleId];
+      for (const id of roleIds) {
+        const visible = peerDeliveryStatus(db, viewer, { ...company, roleId: id }, lookup, reader.mailIsVisible);
+        const evidence = visible.peerDeliveries?.filter(entry => sameCompany(entry.mail.target, mail.target));
+        if (evidence?.length) return firstPage ? { ...event, data: { ...event.data, peerDeliveries: evidence } } : event;
+      }
+      return;
+    }
+    if (firstPage && event.kind === 'round.dispatch' && typeof event.data.attemptId === 'string' && 'roleId' in event.target) {
+      const intent = read<MailIntent>('execution.mailIntent', event.data.attemptId);
+      if (intent && intent.commandId === event.commandId) {
+        const evidence = readRoleEvidence(event.target as RoleAddress, intent.round, reader);
+        if (evidence) return { ...event, data: { ...event.data, remoteExecution: evidence } };
+      }
+    }
+    return event;
+  }
+  return { readRoleEvidence, projectEvent };
+}
