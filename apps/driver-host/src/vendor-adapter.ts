@@ -33,6 +33,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
   let codex: CodexAppServer | undefined;
   let actualModel: string | undefined;
   const speech = new Map<string, string[]>();
+  let paragraph: { target: VendorRoundRef; segmentId: string; messageId?: string; chunks: string[] } | undefined;
   let turn: TurnBinding | undefined;
   let partial = Buffer.alloc(0);
   const turns = new Map<string, TurnBinding>();
@@ -107,15 +108,24 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
   }
   function acpObservation(event: Observation, e: Evidence) {
     const { header } = e;
+    function finishParagraph(target: VendorRoundRef) {
+      if (!paragraph || !equal(paragraph.target, target)) return;
+      report({ kind: 'driver.activity', target, header, sourceRef: paragraph.segmentId + '/speech',
+        activity: { kind: 'speech' }, body: paragraph.chunks.join('') });
+      paragraph = undefined;
+    }
     switch (event.kind) {
       case 'response': complete(event.id, event.frame, e); break;
+      case 'driver.accepted':
       case 'driver.cancelReady': report({ ...event, header }); break;
-      case 'permission': report({ ...event.request, header }); break;
+      case 'permission': finishParagraph(event.request.target); report({ ...event.request, header }); break;
       case 'update': {
         const { target, sessionId, update, sourceRef } = event;
         if (!target) break;
         const { sessionUpdate, toolCallId } = update;
         const child = sessionId !== target.vendorSessionId;
+        const content = sessionUpdate === 'agent_message_chunk' ? fields(update.content) : undefined;
+        if (!child && content?.type !== 'text') finishParagraph(target);
         const body = JSON.stringify(child ? { sessionId, update } : update);
         const startsTool = sessionUpdate === 'tool_call';
         const tool = (startsTool || sessionUpdate === 'tool_call_update') && typeof toolCallId === 'string' && toolCallId.length > 0;
@@ -136,21 +146,30 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
           break;
         }
         if (retainChildEnvelope) break;
-        const content = sessionUpdate === 'agent_message_chunk' ? fields(update.content) : undefined;
         const text = content?.type === 'text' && typeof content.text === 'string' ? content.text : undefined;
         if (text !== undefined) {
+          if (!text) break;
           const id = target.round.attemptId;
           const chunks = speech.get(id) ?? [];
           chunks.push(text);
           speech.set(id, chunks);
+          const messageId = nonEmptyString(update.messageId) ? update.messageId : undefined;
+          if (messageId && paragraph?.messageId !== messageId) finishParagraph(target);
+          paragraph ??= { target, segmentId: sourceRef, ...(messageId && { messageId }), chunks: [] };
+          paragraph.chunks.push(text);
+          report({ kind: 'driver.speechDraft', target, header, segmentId: paragraph.segmentId,
+            delta: text, sequence: e.sequence, observedAtMs: e.observedAtMs });
+          break;
         }
         report({ kind: 'driver.activity', target, header, sourceRef,
-          body: text ?? body, activity: { kind: text === undefined ? 'vendorEvent' : 'speech' } },
+          body, activity: { kind: 'vendorEvent' } },
           ['agent_message_chunk', 'agent_thought_chunk', 'plan', 'tool_call_update'].includes(String(sessionUpdate)));
         break;
       }
       case 'terminal': {
         if (event.outcome === 'outcome_unknown') throw Error('Unconfirmed ACP prompt outcome: ' + event.sourceRef);
+        if (event.outcome === 'protocol_completed' && event.reason !== 'cancelled') finishParagraph(event.target);
+        else if (paragraph && equal(paragraph.target, event.target)) paragraph = undefined;
         const chunks = speech.get(event.target.round.attemptId);
         speech.delete(event.target.round.attemptId);
         let error: TerminalFailure | undefined;

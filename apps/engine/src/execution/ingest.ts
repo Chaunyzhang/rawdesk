@@ -40,7 +40,7 @@ export const driverHandshakeAck: D.DriverHandshakeACK = { kind: 'driver.handshak
 // Register this advertisement with the typed session/control path.
 export const harnessHandshakeAck: D.DriverHandshakeACK = { kind: 'driver.handshakeAck', reportVersions: {
   ...driverHandshakeAck.reportVersions, 'driver.roundOpenedV2': 1, 'driver.formPending': 1, 'driver.subagent': 1,
-  'driver.commandCapabilities': 1, 'driver.accountState': 1, 'driver.meterReading': 1,
+  'driver.commandCapabilities': 1, 'driver.accountState': 1, 'driver.meterReading': 1, 'driver.speechDraft': 1,
 } };
 
 // The command versions belong to the connection that supplied the checkpoint.

@@ -312,6 +312,9 @@ export class CodexAppServer implements TrustedExecutionPort {
         const opened = { ...target, vendorRoundId: string(fields(result.turn).id) };
         this.host.bindTurn({ target: opened, consumptionId: frame.permit.consumptionId,
           ...(this.threadModel && { model: this.threadModel }) });
+        const [first, ...rest] = intent.inputs.flatMap(i => 'messageId' in i ? [i.messageId] : []);
+        if (first) this.host.report({ kind: 'driver.accepted', target: opened, header: evidence.header,
+          evidenceRef: evidence.sourceRef, vendorRequestId: requestId, messageIds: [first, ...rest] });
         this.host.report({ kind: 'driver.cancelReady', target: opened, evidenceRef: evidence.sourceRef, header: evidence.header });
         return { state: 'vendorAccepted', sourceRef: evidence.sourceRef };
       } finally {

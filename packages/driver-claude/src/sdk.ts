@@ -148,7 +148,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     // boundary with the new settings and resume the original session.
     model: config.model, systemPrompt: { type: 'preset', preset: 'claude_code', append: config.systemPrompt },
     tools: { type: 'preset', preset: 'claude_code' }, mcpServers: {}, strictMcpConfig: true, settingSources: [],
-    settings: { autoMemoryEnabled: false },
+    settings: { autoMemoryEnabled: false }, includePartialMessages: true,
     ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
     extraArgs: { 'system-prompt-snapshot': 'off', 'replay-user-messages': null },
     canUseTool: (tool, args, ctx) => callbacks.permission({
@@ -165,7 +165,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
       // The SDK may put the full system prompt in argv. Keep only the actual
       // setting switches from this spawn and refer to the prompt by digest.
       const args = options.args.flatMap((arg, index) => {
-        if (['--strict-mcp-config', '--replay-user-messages'].includes(arg)) return [arg];
+        if (['--strict-mcp-config', '--replay-user-messages', '--include-partial-messages'].includes(arg)) return [arg];
         if (arg.startsWith('--setting-sources=') || arg.startsWith('--max-budget-usd=')) return [arg];
         if (['--setting-sources', '--system-prompt-snapshot', '--max-budget-usd', '--settings'].includes(arg))
           return [arg, options.args[index + 1] ?? ''];

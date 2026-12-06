@@ -18,7 +18,7 @@ import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import { operations as approvalOps } from '@rawdesk/contracts/approval/operations';
 import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
 import {
-  type ActivitySnapshot, type CommandEnvelope, type CompanyAddress, type ConversationSnapshot,
+  type ActivitySnapshot, type CommandEnvelope, type CompanyAddress, type ConversationSnapshot, type ConversationUpdate,
   type WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
@@ -214,10 +214,10 @@ export function cliWire(wire: unknown): boolean {
 }
 
 export function companyReaders(options: Start, control: ReturnType<typeof controls>, { finalReader }: FinalReaders): Record<string, Reader> {
-  const projection = (request: WireCommandEnvelope, ctx: ReadContext, after?: number) => {
+  const projection = (request: WireCommandEnvelope, ctx: ReadContext, after?: number, afterRoundSequence?: number) => {
     ctx.company(request.target.companyId!);
     return finalReader(options, request.target.companyId!).request({ kind: 'public', request, ...(after !== undefined && { after }),
-      caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
+      ...(afterRoundSequence !== undefined && { afterRoundSequence }), caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
   };
   const view: Reader = async function* (wire, ctx) { yield await projection(wire, ctx); };
   const subscribe: Reader = async function* (wire, context) {
@@ -225,18 +225,29 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
     const company = context.company(target.companyId);
     const channel = new BroadcastChannel(options.launch + '/' + target.companyId);
     let committed = new AbortController();
-    channel.onmessage = () => { committed.abort(); committed = new AbortController(); };
+    const rounds = wire.method === 'conversation.subscribe' && wire.params.includeRoundActivity === true;
+    let lastDraft: string | undefined;
+    channel.onmessage = ({ data }) => {
+      if ((data?.kind === 'speechDraft' || data?.kind === 'roundChanged') && (!rounds || data.roleId !== wire.target.roleId)) return;
+      committed.abort(); committed = new AbortController();
+    };
     let after = params.afterSequence;
+    let afterRoundSequence = after;
     try {
       while (!context.signal.aborted) {
         const wake = AbortSignal.any([context.signal, company.changed, committed.signal]);
-        const page = await projection(wire, context, after) as ConversationSnapshot<'wire'> | ActivitySnapshot;
+        const page = await projection(wire, context, after, rounds ? afterRoundSequence : undefined) as (ConversationSnapshot<'wire'> & Partial<ConversationUpdate<'wire'>>) | ActivitySnapshot;
         after = Math.max(after, page.position.watermark);
         if ('events' in page) yield* page.events;
         else {
-          const { position, ...changes } = page;
-          if (changes.messages.length || changes.deliveries.length || changes.blindReplies?.length || changes.itemIds?.length)
-            yield { ...changes, commitSequence: position.watermark };
+          const { position, speechDraft, ...changes } = page;
+          for (const change of changes.roundChanges ?? []) afterRoundSequence = Math.max(afterRoundSequence, change.commitSequence);
+          const revision = speechDraft ? JSON.stringify([speechDraft.roundId, speechDraft.sequence]) : '';
+          const draftChanged = rounds && lastDraft !== revision;
+          lastDraft = revision;
+          if (changes.messages.length || changes.deliveries.length || changes.blindReplies?.length || changes.itemIds?.length ||
+              changes.roundChanges?.length || draftChanged)
+            yield { ...changes, ...(draftChanged && (speechDraft ? { speechDraft } : { draftCleared: true })), commitSequence: position.watermark };
         }
         if (!wake.aborted) await once(wake, 'abort');
       }

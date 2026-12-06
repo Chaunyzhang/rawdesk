@@ -48,7 +48,7 @@ import type { IdleRound } from './execution/prepare-round.js';
 import { roundWriterActions } from './execution/reconnect-actions.js';
 import { assignmentSettings, budgetCommands, companyPricing } from './execution/round-config.js';
 import { type LiveControl, roundControls } from './execution/round-control.js';
-import { roundLinkMessages, roundPermitMessages, roundReportMessages } from './execution/round-messages.js';
+import { roundLinkMessages, roundPermitMessages, liveRoundReportMessages } from './execution/round-messages.js';
 import { mailSchedule } from './execution/schedule.js';
 import { prepareBoundaryWake } from './execution/round-boundary.js';
 import { workCommands } from './execution/work-commands.js';
@@ -167,7 +167,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
     messages: new Map(Object.entries({
       ...roundLinkMessages,
       ...roundPermitMessages,
-      ...roundReportMessages,
+      ...liveRoundReportMessages(collection.drafts),
     })),
   };
   const actions = new Map(Object.entries({
@@ -175,7 +175,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
     deviceTrust: peerMail.trust(devices.trust),
     peerMail: peerMail.incoming, peerArtifact: peerArtifacts.incoming,
     ...runtimeActions({ db, options, company, actor, commit, mail, cut, bound, collection, state, schedule, recover }),
-    ...roundWriterActions({ observeAccount: probes.observe, db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule }),
+    ...roundWriterActions({ drafts: collection.drafts, observeAccount: probes.observe, db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule }),
     ...managedToolActions({ options, company, db, writer, commit, committed }),
   }));
   const commands = new Map<string, CompanyCommand>([

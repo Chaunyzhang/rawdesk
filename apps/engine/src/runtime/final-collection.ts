@@ -17,6 +17,7 @@ import { attemptRef, put } from '../execution/wake.js';
 import { consumeFinal, applyFinalCollection, type FinalChange, type FinalEntry } from '../memory/consume-final.js';
 import type { FinalReaders } from './final-reader.js';
 import { type Start, configurationBytes } from './writer-config.js';
+import { collectRoundNotice, type DraftSink, type RoundNotice } from './round-updates.js';
 
 function indexMail(tx: WriteTransaction, mail: Message<'wire'>) {
   const key = { domain: 'execution.mailCommand', id: mail.commandId };
@@ -28,17 +29,35 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
   const reader = finalReader(options, company.companyId);
   const publications = new BroadcastChannel(options.launch + '/published');
   const stopped = new AbortController();
+  const drafts: DraftSink = input => reader.request({ kind: 'speechDraft', input });
   let changed = new AbortController();
+  // Capture all rows in the transaction, including secondary sources made by
+  // the event index and the final collection worker. Notify after SQLite commits.
+  const observed: TransactionPort = { commit(command, caller, run) {
+    const roundNotices = new Map<string, RoundNotice>();
+    const result = transactions.commit(command, caller, tx => run({ ...tx, apply(changes) {
+      tx.apply(changes);
+      for (const row of changes.rows ?? []) collectRoundNotice(roundNotices, row);
+    } }));
+    if (roundNotices.size && !('error' in result)) {
+      void reader.request({ kind: 'roundCommitted', notice: { changes: [...roundNotices.values()],
+        commitSequence: result.commitSequence, committedAtMs: Date.now() } }).catch(error => {
+        if (!stopped.signal.aborted) console.error('Round notification', error);
+      });
+    }
+    return result;
+  } };
   const writer: TransactionPort = { commit(command, caller, run) {
     let sourceChanged = false;
     let published = false;
-    const result = transactions.commit(command, caller, tx => run({ ...tx, apply(changes) {
+    const result = observed.commit(command, caller, tx => run({ ...tx, apply(changes) {
       tx.apply(changes);
       if (changes.events?.length) {
         sourceChanged = true;
         for (const event of changes.events) collectControlEvent(db, tx, event, caller, Date.now());
       }
-      for (const { ref, next } of changes.rows ?? []) {
+      for (const row of changes.rows ?? []) {
+        const { ref, next } = row;
         if (ref.domain === 'runtime.build' || (ref.domain === 'approvals.result' &&
             next.value.state === 'confirmed' && typeof next.value.resultCommit === 'string')) published = true;
         if (ref.domain === 'occupancy.current' && next.value.sessionId) {
@@ -102,7 +121,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
   function start() {
     if (finished) return;
     const upgrade = internal('execution.indexMailCommands');
-    transactions.commit(upgrade, owner, tx => {
+    observed.commit(upgrade, owner, tx => {
       indexRoundControls(db, tx, owner);
       const marker = { domain: 'execution.mailIndex', id: 'byCommand' };
       if (!tx.readRow(marker)) {
@@ -121,7 +140,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
       async write(batch) {
         const cmd = internal('memory.collectFinal');
         let position!: CollectionPosition;
-        transactions.commit(cmd, owner, tx => {
+        observed.commit(cmd, owner, tx => {
           position = applyFinalCollection(tx, batch);
           return { status: 'applied', commandId: cmd.commandId, result: {}, commitSequence: tx.commitSequence };
         });
@@ -130,7 +149,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
     }, stopped.signal);
     void finished.catch(error => console.error('Final collection', company.companyId, error));
   }
-  return { writer, start, register: (writer: WriterIdentity) => publications.postMessage({ writer }), stop: () => stopped.abort(), async close() {
+  return { writer, drafts, start, register: (writer: WriterIdentity) => publications.postMessage({ writer }), stop: () => stopped.abort(), async close() {
     stopped.abort();
     try { await finished; } finally { publications.close(); await closeFinalReaders(); }
   } };

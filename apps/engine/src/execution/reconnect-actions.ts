@@ -17,6 +17,7 @@ import type { createSessionIdentity } from '../mcp/identity.js';
 import { createSessionServer, type createSessionTools } from '../mcp/server.js';
 import { resumeCheckpoint } from '../runtime/handoff.js';
 import type { WriterAction, Commit } from '../runtime/writer-commands.js';
+import type { DraftSink } from '../runtime/round-updates.js';
 import { checkIssuedPermission, closeAttemptApprovals, closePeerApprovals } from './peer-approval.js';
 import { reportWithApprovals } from './approval-commands.js';
 import { beginRoundReconnect, confirmRoundReconnect, markUnconfirmed, requireReconnectedReport } from './dispatch.js';
@@ -76,6 +77,7 @@ function abandonedReport(tx: WriteTransaction, budget: ReturnType<typeof budgetF
 }
 
 export function roundWriterActions(deps: {
+  drafts?: DraftSink;
   db: DatabaseSync; commit: Commit; identity: WriterIdentity; root: string; liveControls: Map<string, LiveControl>;
   controlForRound: ReturnType<typeof roundControls>; tools: ReturnType<typeof createSessionTools>;
   observeAccount?(session: import('@rawdesk/contracts/driver').VendorRoundRef): void;
@@ -96,6 +98,10 @@ export function roundWriterActions(deps: {
   }
   function report(value: any, reconnect: boolean) {
     const { report, tree, link } = value;
+    if (report.kind === 'driver.speechDraft') {
+      if (!deps.drafts) throw new InvalidDriverReport('Draft reader unavailable');
+      return deps.drafts({ report, tree, link, attemptId: value.attemptId, reconnect });
+    }
     if (report.kind === 'driver.commandCapabilities') {
       const checkpoint = checkpoints.get(tree.launchId);
       if (!checkpoint) throw new InvalidDriverReport('No checkpoint on this connection');
@@ -140,6 +146,13 @@ export function roundWriterActions(deps: {
   return {
     peerRound(value) {
       if (value.peer.engineLaunchId !== identity.engineLaunchId) throw Error('Company writer replaced');
+      if (['report', 'reconnectReport'].includes(value.method) && value.params?.kind === 'driver.speechDraft') {
+        if (!deps.drafts) throw new InvalidDriverReport('Draft reader unavailable');
+        const { peer, launch, params } = value;
+        return deps.drafts({ report: params, tree: launch.tree, attemptId: launch.permit.binding.round.attemptId,
+          link: { local: launch.header.sender, peer: peer.execution, engineLaunchId: peer.engineLaunchId, connectionGeneration: peer.connectionGeneration },
+          reconnect: value.method === 'reconnectReport', launch, peer });
+      }
       if (value.method === 'peerDisconnected') {
         for (const [role, control] of liveControls) {
           const remote = control.remote;

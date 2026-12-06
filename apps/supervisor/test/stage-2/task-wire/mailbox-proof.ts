@@ -13,7 +13,7 @@ import type { InboxItem } from '@rawdesk/contracts/owner';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { proveWakeups, proveWaitRecovery } from './wakeups.js';
-import { macOSLayout } from '@rawdesk/contracts/base';
+import { macOSLayout, type CompanyAddress, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
 import { engineAt, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
 import { expect, vi } from 'vitest';
 import { canonicalOwnerJSON, challengeRequest } from '../../../../../packages/command-runtime/src/owner-authorize.js';
@@ -122,7 +122,13 @@ vi.mock('node:child_process', async original => {
 
 export const mailboxTitle = 'drives %s through a public H-39 mailbox and the real engine report writer';
 
-export async function proveMailbox(scenario: string) {
+type MailboxExercise = {
+  driver: 'claude' | 'codex' | 'agy'; program: string;
+  run(f: { client: ReturnType<typeof engineAt>; company: CompanyAddress; role: RoleAddress; workspace: WorkspaceRef;
+    scope: { scope: string; companyId: string; businessId: string }; root: string; db: DatabaseSync }): Promise<void>;
+};
+export async function proveMailbox(scenario: string) { return runMailbox(scenario); }
+export async function runMailbox(scenario: string, exercise?: MailboxExercise) {
   const versions = scenario.startsWith('versions');
   const secretForm = scenario === 'codex-form' || scenario === 'codex-form-revoked';
   async function wait<T>(label: string, work: Promise<T>): Promise<T> {
@@ -134,7 +140,7 @@ export async function proveMailbox(scenario: string) {
       })]);
     } finally { clearTimeout(timer); }
   }
-  const driver = secretForm ? 'codex' : scenario === 'claude-upgrade' ? 'claude' : (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['pricing','versions','versions-refused','versions-credentials','versions-settings','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
+  const driver = exercise ? exercise.driver : secretForm ? 'codex' : scenario === 'claude-upgrade' ? 'claude' : (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['pricing','versions','versions-refused','versions-credentials','versions-settings','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
     : ['agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke','agy-load','wait-exited','wait-resident'].includes(scenario) ? 'agy' : scenario;
   const { claudeDriverVersion } = createRequire(join(checkout, 'apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
   const home = mkdtempSync(join(tmpdir(), 'rd-'));
@@ -296,9 +302,9 @@ export async function proveMailbox(scenario: string) {
       publicKey: Buffer.concat([Buffer.from([4]), Buffer.from(x!, 'base64url'), Buffer.from(y!, 'base64url')]).toString('base64') }));
     mkdirSync(cfg); mkdirSync(bin); mkdirSync(sockets, { recursive: true });
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
-    installed('vendor', join(checkout, scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs' : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
+    installed('vendor', exercise?.program ?? join(checkout, scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs' : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
     const nativeProxy = join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy');
-    if (secretForm || scenario === 'versions' || scenario === 'claude-upgrade') {
+    if (exercise || secretForm || scenario === 'versions' || scenario === 'claude-upgrade') {
       cpSync(nativeProxy, join(bin, 'rawdesk-tree-proxy'));
       copyFileSync(cachedProgram(checkout, 'boot-probe.dylib'), join(bin, 'boot-probe.dylib'));
     } else {
@@ -424,6 +430,14 @@ export async function proveMailbox(scenario: string) {
       const receipt = await client.command({ ...command, params: { ...params, proof } } as any).catch(commandFailure(method));
       expect(receipt).toMatchObject({ status: 'applied' });
     };
+    if (exercise) {
+      const role = { ...company, roleId: 'pm' };
+      await cmd('occupancy.bindAccount', role, { scope, occupancyGeneration: 0,
+        selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      await exercise.run({ client, company, role, workspace, scope, root, db });
+      expect(errors).toEqual([]);
+      return;
+    }
     if (secretForm) {
       const role = { ...company, roleId: 'pm' };
       await stopEngine();

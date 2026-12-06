@@ -5,6 +5,8 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalJson, readExecutionScope, type ErrorCode, type ExecutionScope, type InstanceAddress } from './base.js';
 import type { ActionBinding, ApprovalConsumption, ApprovalDecision } from '../generated/approval/types.js';
 import { getValidator } from '../generated/harness/validate.js';
+import { getValidator as driverValidator } from '../generated/driver/validate.js';
+import type { SpeechDraftReport } from '../generated/round/types.js';
 import type * as D from '../generated/driver/types.js';
 import type * as H from '../generated/harness/types.js';
 import type { AttemptLookup, CommandLookup } from '../generated/intervention/types.js';
@@ -43,7 +45,16 @@ export type InputBatch = [HarnessInput, ...HarnessInput[]];
 export type OpenRoundV2 = Omit<D.OpenRoundV2<'wire'>, 'inputs'> & { inputs: InputBatch };
 export type OpenRound = D.OpenRound<'wire'> | OpenRoundV2;
 export type OpenedReport = D.RoundOpened | D.RoundOpenedV2;
-export type HarnessReport = OpenedReport | D.CommandCapabilities | D.SubagentReport | D.AccountReport | D.UsageReport | D.FormPending;
+export type HarnessReport = OpenedReport | D.CommandCapabilities | D.SubagentReport | D.AccountReport | D.UsageReport | D.FormPending | SpeechDraftReport;
+
+const draftValidator = driverValidator('round.json#/definitions/SpeechDraftReport');
+export function prepareSpeechDrafts() {
+  // The contract catalog compiles lazily. Compile on stream setup, before the first token.
+  void draftValidator.schemaEnv;
+}
+export function isSpeechDraft(report: unknown): report is SpeechDraftReport {
+  return draftValidator(report) === true;
+}
 
 export type FormAnswer = { fieldId: string } & (
   | { text: string; optionId?: never; credentialRef?: never }

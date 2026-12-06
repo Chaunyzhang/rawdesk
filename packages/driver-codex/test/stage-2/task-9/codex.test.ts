@@ -237,7 +237,7 @@ it('binds the original submitted batch and enables interrupt only after receivin
   await expect(driver.execute(cancel)).rejects.toThrow('turn id pending');
   const occurrence = { kind: 'occurrence', occurrenceId: 'o', prompt: 'prompt', reason: 'reason',
     scope: { scope: 'business', companyId: 'c', businessId: 'b' } } as const;
-  const colleague = { ...mail, sender: { ...mail.sender, kind: 'role' as const, subjectId: 'peer' } };
+  const colleague = { ...mail, messageId: 'colleague-mail', sender: { ...mail.sender, kind: 'role' as const, subjectId: 'peer' } };
   const submit = frame(t, { kind: 'submit', inputs: [mail, occurrence, colleague] });
   grant(submit);
   vi.mocked(io.request).mockResolvedValue({ result: { turn: { id: 'actual' } }, evidence });
@@ -247,7 +247,8 @@ it('binds the original submitted batch and enables interrupt only after receivin
     input: [{ type: 'text', text: JSON.stringify({ self: role, inputs: [{ ...mail, priority: '老板，优先' }, occurrence, colleague] }),
       text_elements: [] }] }, header.requestId);
   expect(host.bindTurn).toHaveBeenCalledWith({ consumptionId: 'usage', target: { ...t, vendorRoundId: 'actual' } });
-  expect(reports[0]).toMatchObject({ kind: 'driver.cancelReady', target: { ...t, vendorRoundId: 'actual' } });
+  expect(reports).toMatchObject([{ kind: 'driver.accepted', target: { ...t, vendorRoundId: 'actual' },
+    messageIds: [mail.messageId, colleague.messageId] }, { kind: 'driver.cancelReady', target: { ...t, vendorRoundId: 'actual' } }]);
 });
 
 it('attributes the version marker to the observed successful read of the selected skill', () => {
@@ -284,7 +285,8 @@ it('binds same-read notifications in wire order, including a failed terminal bef
     for (const report of driver.observe(f, { ...evidence, sourceRef: 'stdout:' + i })) host.report(report);
   }
   await opening;
-  expect(reports).toMatchObject([{ kind: 'driver.cancelReady' }, { kind: 'driver.activity', sourceRef: 'stdout:0' },
+  expect(reports).toMatchObject([{ kind: 'driver.accepted', messageIds: [mail.messageId] }, { kind: 'driver.cancelReady' },
+    { kind: 'driver.activity', sourceRef: 'stdout:0' },
     { kind: 'driver.activity', body: JSON.stringify(form) }, { kind: 'driver.formPending', vendorRequestId: '7' },
     { kind: 'driver.activity', body: JSON.stringify(resolved) },
     { kind: 'driver.terminal', state: 'failed', sourceRef: 'stdout:3', error: { code: 'ACCOUNT_QUOTA_EXHAUSTED' } }]);

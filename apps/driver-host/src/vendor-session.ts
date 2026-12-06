@@ -1,3 +1,4 @@
+import { prepareSpeechDrafts } from '@rawdesk/contracts/harness';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { localIpcPath } from '@rawdesk/device-transport/local';
 import { installedDriver } from './installed-runtime.js';
@@ -67,6 +68,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   let closed = false, lostReported = false;
   let adapter: ReturnType<typeof vendorAdapter> | undefined;
   let runtime: Awaited<ReturnType<ReturnType<typeof vendorAdapter>['initialize']>> | undefined;
+  prepareSpeechDrafts();
   const engine = new EngineLink(store, hosts.driverLaunchId, async () => boot.registration, () => !!input && !input.destroyed, engineDetached);
   let issued: Reply['issued'], negotiated: Reply['open'];
   const connect = (header: FrameHeader, delivery: string): EngineConnection => ({
@@ -124,16 +126,15 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     if (opening && 'target' in report && opening.attemptId === report.target.round.attemptId) {
       const { target, header } = report;
       const { vendorRequestId, messageIds } = opening;
-      const executing = report.kind === 'driver.toolResult' || report.kind === 'driver.approvalPending' || report.kind === 'driver.formPending' ||
+      const executing = report.kind === 'driver.speechDraft' || report.kind === 'driver.toolResult' || report.kind === 'driver.approvalPending' || report.kind === 'driver.formPending' ||
         (report.kind === 'driver.activity' && (modelActivity || ['speech', 'command', 'fileChange', 'subagent', 'toolCall'].includes(report.activity.kind)));
-      if (report.kind === 'driver.cancelReady') {
-        batch.push({ kind: 'driver.accepted', target, header, vendorRequestId, messageIds, evidenceRef: report.evidenceRef });
-      } else if (executing && !opening.consumed) {
-        batch.push({ kind: 'driver.consumed', target, header, vendorRequestId, messageIds, evidenceRef: report.sourceRef });
+      if (executing && !opening.consumed) {
+        batch.push({ kind: 'driver.consumed', target, header, vendorRequestId, messageIds,
+          evidenceRef: report.kind === 'driver.speechDraft' ? header.requestId : report.sourceRef });
         opening.consumed = true;
       }
     }
-    persist([...batch, report]);
+    persist(report.kind === 'driver.speechDraft' ? [report, ...batch] : [...batch, report]);
     if (!sampling && (report.kind === 'driver.cancelReady' || report.kind === 'driver.terminal')) {
       sampling = sample('hot').then(() => {
         if (driver === 'agy' && firstResponse) {
@@ -206,10 +207,11 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         const frame: TreeOutput = JSON.parse(line);
         if (!isDeepStrictEqual(frame.header, replyHeader(frame.header.requestId))) throw Error('Output from another proxy connection');
         const sourceRef = JSON.stringify([tree.launchId, 'rawOutput', frame.sequence]);
+        const observedAtMs = Date.now();
         await store.record(frame, next => {
           buffered = [];
           try {
-            adapter!.observe(frame, { header: replyHeader(sourceRef), observedAtMs: Date.now(), sequence: frame.sequence, sourceRef });
+            adapter!.observe(frame, { header: replyHeader(sourceRef), observedAtMs, sequence: frame.sequence, sourceRef });
             const meter = adapter!.meterCheckpoint();
             if (meter) next.codexMeter = meter;
             for (const report of buffered) {
@@ -232,7 +234,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
               }
             }
           } finally { buffered = undefined; }
-        });
+        }, () => engine.flush());
         await write({ kind: 'tree.ack', tree, header: proxyHeader(randomUUID()), position: { stream: 'rawOutput',
           consumer: 'driverHost', contiguousThrough: store.snapshot().contiguousThrough, gaps: [] } });
         engine.flush();

@@ -7,7 +7,8 @@ import { recordPreToolUse } from './pre-tool.js';
 
 type WithoutHeader<T> = T extends unknown ? Omit<T, 'header'> : never;
 export type RoundReport = WithoutHeader<D.RoundOpened | D.RoundOpenedV2 | D.VendorAccepted | D.InputConsumed |
-  D.CancelReady | D.RoundActivity | D.ToolProgress | D.ToolResult | D.DriverUsage | D.RoundTerminal | D.ApprovalPending | D.VendorReply | D.ControlResponse>;
+  D.CancelReady | D.RoundActivity | D.ToolProgress | D.ToolResult | D.DriverUsage | D.RoundTerminal | D.ApprovalPending | D.VendorReply | D.ControlResponse |
+  import('@rawdesk/contracts/round').SpeechDraftReport>;
 
 // result.modelUsage is cumulative for a Claude query, across all its turns.
 export interface ModelUsageSnapshot {
@@ -142,6 +143,15 @@ export function assistantUsage(round: ClaudeRound, msg: Extract<SDKMessage, { ty
   return [];
 }
 
+export function claudeReceivedPrompt(msg: SDKMessage, promptId: string): boolean {
+  if (msg.type !== 'user' || msg.uuid !== promptId || msg.parent_tool_use_id != null) return false;
+  // On the CLI pipe the replay can be the original user envelope. Its input UUID
+  // was allocated by this host before submit. Tool results have their own UUID.
+  return ('isReplay' in msg && msg.isReplay) || (msg.message?.role === 'user' &&
+    (typeof msg.message.content === 'string' || (Array.isArray(msg.message.content) &&
+      msg.message.content.length > 0 && msg.message.content.every(block => block.type === 'text'))));
+}
+
 export function claudeInputEcho(msg: SDKMessage, promptId: string): boolean {
   if (msg.type !== 'assistant' && msg.type !== 'result') return false;
   if (msg.user_message_uuid !== promptId && !msg.user_message_uuids?.includes(promptId)) return false;
@@ -182,7 +192,7 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
   }
   const [firstMail, ...otherMail] = round.messageIds;
   const wasRegistered = round.accepted || round.consumed;
-  if (msg.type === 'user' && msg.uuid === round.promptId && 'isReplay' in msg && msg.isReplay && !round.accepted) {
+  if (claudeReceivedPrompt(msg, round.promptId) && !round.accepted && !round.consumed) {
     round.accepted = true;
     if (firstMail !== undefined) reports.push({ kind: 'driver.accepted', target, evidenceRef: sourceRef,
       vendorRequestId: round.promptId, messageIds: [firstMail, ...otherMail] });
@@ -194,6 +204,11 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
   }
   if (!wasRegistered && (round.accepted || round.consumed) && msg.type !== 'result') {
     reports.push({ kind: 'driver.cancelReady', target, evidenceRef: sourceRef });
+  }
+  if (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'content_block_delta' &&
+      msg.event.delta.type === 'text_delta' && msg.event.delta.text) {
+    reports.push({ kind: 'driver.speechDraft', target, segmentId: String(msg.event.index),
+      delta: msg.event.delta.text, sequence, observedAtMs });
   }
   reports.push(...observeActivity(msg, sequence, target, owners));
   if (msg.type === 'assistant') {

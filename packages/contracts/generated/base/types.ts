@@ -326,11 +326,24 @@ export type RecipientReceiptStatus = "pending" | "received" | "consumed";
 export type ReadConversationParams = {
     conversationId?: string;
     cursor?:         string;
+    /**
+     * Include the current speech draft in the role's owner conversation.
+     */
+    includeRoundActivity?: boolean;
 }
 
 export type SubscribeConversationParams = {
     afterSequence:   number;
     conversationId?: string;
+    /**
+     * Follow changes to the role's rounds as well as mail. A draft is a replaceable snapshot
+     * independent of the commit watermark.
+     */
+    includeRoundActivity?: boolean;
+    /**
+     * Include observed Unix millisecond timestamps for live latency measurements.
+     */
+    includeTiming?: boolean;
 }
 
 export type ConversationSnapshot<View extends "legacy" | "wire" = "legacy"> = {
@@ -339,6 +352,7 @@ export type ConversationSnapshot<View extends "legacy" | "wire" = "legacy"> = {
     itemIds?:      string[];
     messages:      Message<View>[];
     position:      SnapshotPosition;
+    speechDraft?:  SpeechDraft;
 }
 
 /**
@@ -431,12 +445,40 @@ export type SnapshotPosition = {
     watermark:            number;
 }
 
+export type SpeechDraft = {
+    roundId:  string;
+    sequence: number;
+    text:     string;
+}
+
 export type ConversationUpdate<View extends "legacy" | "wire" = "legacy"> = {
     blindReplies?:  BlindReplyView[];
     commitSequence: number;
     deliveries:     RecipientReceipt[];
-    itemIds?:       string[];
-    messages:       Message<View>[];
+    /**
+     * Remove the previously displayed draft, including when resuming a subscription.
+     */
+    draftCleared?: boolean;
+    itemIds?:      string[];
+    messages:      Message<View>[];
+    roundChanges?: RoundChange[];
+    speechDraft?:  SpeechDraft;
+    timing?:       Timing;
+}
+
+export type RoundChange = {
+    attemptId:      string;
+    commitSequence: number;
+    roundId:        string;
+    state:          State;
+}
+
+export type State = "starting" | "inRound" | "waitingOwner" | "waitingCondition" | "idle" | "released" | "paused" | "terminated" | "needsReconciliation";
+
+export type Timing = {
+    commitSequence?: number;
+    committedAtMs?:  number;
+    firstDeltaAtMs?: number;
 }
 
 export type QueryActivityParams = {

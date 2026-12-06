@@ -295,7 +295,7 @@ function boundedSnapshot(snapshot: RoundActivitySnapshot, max: number, start: nu
   return result;
 }
 
-function canReadRound(db: DatabaseSync, caller: AuthenticatedCaller, target: RoleAddress) {
+export function canReadRound(db: DatabaseSync, caller: AuthenticatedCaller, target: RoleAddress) {
   if (caller.principal === 'owner') return true;
   const session = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
   if (!session || session.role.roleId !== caller.subjectId || session.role.companyId !== target.companyId ||
@@ -418,8 +418,11 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     // The collected copy follows the immutable driver/source row. Keep its wire details and original order.
     if (group.items.has(recordId)) continue;
     group.sequence = Math.max(group.sequence, Number(r.commit_sequence));
+    const activity = detail(source);
+    if (activity.kind === 'speech' && (source.kind === 'action' || source.kind === 'reply' || source.kind === 'message'))
+      activity.speechSource = source.kind;
     group.items.set(recordId, { round: source.round, holder: source.holder, sourceId: source.sourceId, recordId,
-      commitSequence: Number(source.sourceSequence ?? (r.domain === 'memory.original' ? sourceSequence(source) : undefined) ?? r.commit_sequence), activity: detail(source), body: source.body });
+      commitSequence: Number(source.sourceSequence ?? (r.domain === 'memory.original' ? sourceSequence(source) : undefined) ?? r.commit_sequence), activity, body: source.body });
   }
   const changed = [];
   for (const { view, sequence, detailed, legacyTool, items } of rounds.values()) {

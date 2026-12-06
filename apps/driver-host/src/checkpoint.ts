@@ -22,7 +22,7 @@ export interface SeatBinding {
 
 export type ExtraReport = Exclude<HarnessReport, RoundOpened | { kind: 'driver.commandCapabilities' }>;
 type WithoutHeader<T> = T extends { header: unknown } ? Omit<T, 'header'> : never;
-type LegacyReport = Exclude<RoundReport, { kind: 'driver.roundOpenedV2' }>;
+type LegacyReport = Exclude<RoundReport, { kind: 'driver.roundOpenedV2' | 'driver.speechDraft' }>;
 
 export interface SessionCheckpoint {
   tree: TreeRef;
@@ -61,6 +61,8 @@ export function liveRound(state: SessionCheckpoint) { return state.active?.live 
 
 export class CheckpointFile {
   private writes: Promise<unknown> = Promise.resolve();
+  private pendingDrafts: NonNullable<SessionCheckpoint['extraReports']> = [];
+  private savedBytes?: string;
   private released = false;
   private opening = false;
   private constructor(readonly file: string, private state: SessionCheckpoint) {}
@@ -84,7 +86,11 @@ export class CheckpointFile {
     return new CheckpointFile(resolve(file), state);
   }
 
-  snapshot() { return structuredClone(this.state); }
+  snapshot() {
+    const snapshot = structuredClone(this.state);
+    if (this.pendingDrafts.length) (snapshot.extraReports ??= []).push(...structuredClone(this.pendingDrafts));
+    return snapshot;
+  }
 
   get openInProgress() { return this.opening; }
 
@@ -110,27 +116,57 @@ export class CheckpointFile {
   private async commit<T>(change: (next: SessionCheckpoint) => T): Promise<T> {
     const next = structuredClone(this.state);
     const result = change(next);
-    const temp = this.file + '.next';
-    const fd = await open(temp, 'w', 0o600);
-    try { await fd.writeFile(JSON.stringify(next)); await fd.sync(); }
-    finally { await fd.close(); }
-    await replaceFile(temp, this.file);
+    // These two prompt receipts already reached the engine under their stable
+    // IDs. Fold just their ACK deletion into the next write when reports follow,
+    // so a first text delta does not wait for an extra disk sync per receipt.
+    const previous = this.state.reports;
+    const head = previous[0]?.report.kind;
+    if ((head === 'driver.accepted' || head === 'driver.cancelReady') && (next.reports.length || next.extraReports?.length) &&
+        previous.length === next.reports.length + 1 && isDeepStrictEqual({ ...this.state, reports: previous.slice(1) }, next)) {
+      this.state = next;
+      return result;
+    }
+    // The raw cursor and complete reports survive a restart. Draft deltas only
+    // share their delivery order; they never enter the checkpoint on disk.
+    const durable = next.extraReports?.some(entry => entry.report.kind === 'driver.speechDraft') ?
+      { ...next, extraReports: next.extraReports.filter(entry => entry.report.kind !== 'driver.speechDraft') } : next;
+    const bytes = JSON.stringify(durable);
+    if (bytes !== this.savedBytes) {
+      const temp = this.file + '.next';
+      const fd = await open(temp, 'w', 0o600);
+      try { await fd.writeFile(bytes); await fd.sync(); }
+      finally { await fd.close(); }
+      await replaceFile(temp, this.file);
+      this.savedBytes = bytes;
+    }
     this.state = next;
     return result;
   }
 
   // The tree proxy owns the original stdout/stderr bytes. Commit their protocol
   // effects and cursor together before its fixed-role reader acknowledges them.
-  record(frame: TreeOutput, map: (state: SessionCheckpoint) => void): Promise<'new' | 'replayed'> {
+  record(frame: TreeOutput, map: (state: SessionCheckpoint) => void, draftsReady?: () => void): Promise<'new' | 'replayed'> {
     if (!isDeepStrictEqual(frame.tree, this.state.tree)) throw new Error('Output from another tree');
     const sequence = frame.sequence;
-    return this.update(state => {
-      if (sequence <= state.contiguousThrough) return 'replayed';
+    return this.exclusive(writer => writer.update(state => {
+      if (sequence <= state.contiguousThrough) return 'replayed' as const;
       if (sequence !== state.contiguousThrough + 1) throw new Error('Non-contiguous tree output');
+      const previousOrder = state.reportOrder ?? 0;
       map(state);
       state.contiguousThrough = sequence;
-      return 'new';
-    });
+      if (draftsReady) {
+        // Only live text may leave while this raw cursor is syncing. Preserve the
+        // order of opens, complete speeches and every other durable observation.
+        const firstDurable = state.reports.find(entry => (entry.order ?? 0) > previousOrder)?.order ?? Infinity;
+        for (const entry of state.extraReports ?? []) {
+          if (entry.order <= previousOrder) continue;
+          if (entry.order >= firstDurable || entry.report.kind !== 'driver.speechDraft') break;
+          this.pendingDrafts.push(entry);
+        }
+        if (this.pendingDrafts.length) draftsReady();
+      }
+      return 'new' as const;
+    }).finally(() => { this.pendingDrafts = []; }));
   }
 
   async release() {
@@ -159,9 +195,9 @@ export function reconcileResultUsage(state: SessionCheckpoint, consumptionId: st
   return differences(consumptionId, previous, { ...snapshot, basis, sourceSequence, previousSourceId: previous.sourceId }) ?? [];
 }
 
-export function enqueue(state: SessionCheckpoint, reports: (LegacyReport | Omit<RoundOpenedV2, 'header'>)[]) {
+export function enqueue(state: SessionCheckpoint, reports: RoundReport[]) {
   for (const report of reports) {
-    if (report.kind === 'driver.roundOpenedV2') {
+    if (report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.speechDraft') {
       enqueueHarnessReport(state, report);
       continue;
     }
@@ -203,12 +239,15 @@ function nextOrder(state: SessionCheckpoint) {
 }
 
 export function enqueueHarnessReport(state: SessionCheckpoint, report: WithoutHeader<ExtraReport>) {
-  if (!isDeepStrictEqual(report.session.tree, state.tree)) throw new Error('Report belongs to another tree');
+  if ('session' in report && !isDeepStrictEqual(report.session.tree, state.tree)) throw new Error('Report belongs to another tree');
   // Multiple observations can come from a single proxy frame. Its header ID
   // identifies that frame, not each individual commit in the engine.
   const id = report.kind === 'driver.roundOpenedV2' ? report.openRequestId : randomUUID();
   if (report.kind === 'driver.roundOpenedV2' && state.admission?.requestId === id) {
     state.admission.opened = structuredClone(report);
   }
-  (state.extraReports ??= []).push({ id, report: structuredClone(report), order: nextOrder(state) });
+  const order = nextOrder(state);
+  // Several complete JSON lines can arrive in one proxy read. Order each delta,
+  // including across an engine reconnect, independently of the raw frame number.
+  (state.extraReports ??= []).push({ id, report: report.kind === 'driver.speechDraft' ? { ...report, sequence: order } : structuredClone(report), order });
 }

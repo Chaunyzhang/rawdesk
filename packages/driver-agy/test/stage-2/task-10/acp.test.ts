@@ -77,7 +77,8 @@ it('restores an idle session via load, filters unnumbered history through drain,
   expect(await p.execute(submit())).toMatchObject({ state: 'notSent' });
   for (const entry of history) expect(p.input(entry)).toEqual([{ kind: 'history', sessionId: target.vendorSessionId, sourceRef: expect.any(String) }]);
   const params = samples.tool.params as Fields;
-  expect(p.input({ ...samples.tool, params: { ...params, sessionId: other.vendorSessionId } })[0]).toMatchObject({ kind: 'update', target: other });
+  expect(p.input({ ...samples.tool, params: { ...params, sessionId: other.vendorSessionId } })).toMatchObject([
+    { kind: 'driver.accepted', target: other }, { kind: 'update', target: other }, { kind: 'driver.cancelReady', target: other }]);
   expect(p.input({ ...samples.permission, params: { ...samples.permission.params as Fields, sessionId: other.vendorSessionId } })[0])
     .toMatchObject({ kind: 'permission', request: { target: other } });
   expect(p.input({ jsonrpc: '2.0', id: 90, result: {} })).toEqual([]);
@@ -165,7 +166,7 @@ it('keeps 400 in text, structured errors and unusual prompt results distinct; me
     update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'HTTP 400 in documentation' } } } };
   const line = JSON.stringify(message);
   expect(p.bytes(line.slice(0, 15), true)).toEqual([]);
-  expect(p.bytes(line.slice(15) + '\n')[0]?.kind).toBe('update');
+  expect(p.bytes(line.slice(15) + '\n').map(event => event.kind)).toEqual(['driver.accepted', 'update', 'driver.cancelReady']);
   const result = { ...samples.usage, id };
   expect(p.input(result)).toMatchObject([{ outcome: 'protocol_completed', usage: { consumptionId: 'one',
     tokens: { input: 16165, output: 158, cacheRead: 11845, cacheCreation: 0 }, raw: { thoughtTokens: 107, totalTokens: 28168 } } }]);

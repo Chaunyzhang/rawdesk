@@ -4,7 +4,7 @@ import { canonicalJson } from '@rawdesk/contracts/base';
 import type { VendorInvocation } from '@rawdesk/contracts/approval';
 import type * as D from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
-import { checkExecutionFrame, checkOpenRound, openRoundDigest, type ExecutionFrame, type LiveExecution,
+import { checkExecutionFrame, checkOpenRound, isSpeechDraft, openRoundDigest, type ExecutionFrame, type LiveExecution,
   type OpenRound, type SendEvidence, type SessionObservation } from '@rawdesk/contracts/harness';
 import type { FrameHeader, ProcessIdentity, StreamACK, TreeChallenge, TreeIdentityReport, TreeOutput } from '@rawdesk/contracts/tree';
 import { verifyTreeIdentity, type TreeInventoryIdentity } from '@rawdesk/process-platform/process-identity';
@@ -92,7 +92,7 @@ const observations = {
   'driver.roundOpened': true, 'driver.roundOpenedV2': true, 'driver.subagent': true, 'driver.accountState': true,
   'driver.meterReading': true, 'driver.formPending': true, 'driver.accepted': true, 'driver.consumed': true,
   'driver.cancelReady': true, 'driver.approvalPending': true, 'driver.vendorReply': true, 'driver.activity': true,
-  'driver.toolProgress': true, 'driver.toolResult': true, 'driver.usage': true, 'driver.terminal': true,
+  'driver.toolProgress': true, 'driver.toolResult': true, 'driver.usage': true, 'driver.terminal': true, 'driver.speechDraft': true,
 } satisfies Record<SessionObservation['kind'], true>;
 
 export class HostedSessions {
@@ -349,7 +349,7 @@ class SessionEndpoint {
 
   observe(state: SessionCheckpoint, report: SessionObservation) {
     const target = 'target' in report ? report.target : undefined;
-    if (!Object.hasOwn(observations, report.kind) || !validReport(report) || ('session' in report && !equal(report.session, this.address)) ||
+    if (!Object.hasOwn(observations, report.kind) || !(report.kind === 'driver.speechDraft' ? isSpeechDraft(report) : validReport(report)) || ('session' in report && !equal(report.session, this.address)) ||
         ('tree' in report && !equal(report.tree, this.address.tree)) || (target && (!belongsToSeat(target.round, this.seat) ||
         target.vendorSessionId !== state.vendorSessionId || target.vendorConnectionGeneration !== state.vendorConnectionGeneration))) {
       throw new Error('Observation does not belong to this session');

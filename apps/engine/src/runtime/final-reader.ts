@@ -1,7 +1,8 @@
 import { controlRoute } from '../execution/host-control.js';
 import { peerArtifactAccess, assignmentAttachments, executionAttachments } from '../execution/peer-artifacts.js';
 import type { ScopedArtifactRef } from '@rawdesk/contracts/work';
-import { MessageChannel, type MessagePort } from 'node:worker_threads';
+import { BroadcastChannel, MessageChannel, type MessagePort } from 'node:worker_threads';
+import { RoundUpdates, type DraftInput, type RoundCommit } from './round-updates.js';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { ApprovalError } from '@rawdesk/approvals/decision';
@@ -49,6 +50,8 @@ import { type Start, companyFile } from './writer-config.js';
 
 type SourceContext = ReturnType<FinalEvidence['mail']>;
 type FinalQuery =
+  | { kind: 'speechDraft'; input: DraftInput }
+  | { kind: 'roundCommitted'; notice: RoundCommit }
   | { kind: 'peerArtifact'; asset: ScopedArtifactRef; caller: AuthenticatedCaller }
   | ({ kind: 'public' } & PublicRead)
   | { kind: 'snapshot'; query: CompanyRead } | { kind: 'position' } | { kind: 'changes'; after: number } | { kind: 'resolve'; change: FinalChange }
@@ -65,15 +68,15 @@ type FinalQuery =
 
 export function createFinalReaders(entry: URL, sharedPort?: MessagePort) {
   const remote = sharedPort && companyThreadClient<FinalQuery, unknown>(sharedPort);
-  const startFinalReader = (options: CompanyDatabase) =>
-    startCompanyThread<FinalQuery, unknown, CompanyDatabase & { finalReader: true }>(entry, { ...options, finalReader: true });
+  const startFinalReader = (options: CompanyDatabase & { channel: string }) =>
+    startCompanyThread<FinalQuery, unknown, typeof options & { finalReader: true }>(entry, { ...options, finalReader: true });
   const finalReaders = new Map<string, ReturnType<typeof startFinalReader>>();
   function finalReader(options: Start, companyId: string) {
     if (remote) return remote;
     const path = companyFile(options, companyId);
     let reader = finalReaders.get(path);
     if (!reader) {
-      reader = startFinalReader({ path, company: { ...options.instance, companyId } });
+      reader = startFinalReader({ path, company: { ...options.instance, companyId }, channel: options.launch + '/' + companyId });
       finalReaders.set(path, reader);
     }
     return reader;
@@ -93,9 +96,11 @@ export function createFinalReaders(entry: URL, sharedPort?: MessagePort) {
 }
 export type FinalReaders = ReturnType<typeof createFinalReaders>;
 
-export function serveFinalReader(options: CompanyDatabase) {
+export function serveFinalReader(options: CompanyDatabase & { channel?: string }) {
   const db = new DatabaseSync(options.path, { readOnly: true });
   const { company } = options;
+  const notices = options.channel && new BroadcastChannel(options.channel);
+  const roundUpdates = new RoundUpdates(signal => { if (notices) notices.postMessage(signal); }, watermark(db));
   verifyCompany(db, company);
   const byKey = db.prepare('SELECT * FROM current_rows WHERE domain=? AND id=?');
   function row<T>(domain: string, id: string): T | undefined {
@@ -181,6 +186,7 @@ export function serveFinalReader(options: CompanyDatabase) {
   }
   const readSnapshot = snapshotReader(db);
   serveCompanyThread<FinalQuery, unknown>(query => {
+    if (query.kind === 'roundCommitted') { roundUpdates.committed(query.notice); return {}; }
     if (query.kind === 'snapshot') return readSnapshot(query.query);
     if (query.kind === 'public' && (query.request.method === 'activity.query' || query.request.method === 'activity.subscribe')) {
       try {
@@ -230,6 +236,9 @@ export function serveFinalReader(options: CompanyDatabase) {
     db.exec('BEGIN');
     try {
       switch (query.kind) {
+        case 'speechDraft':
+          roundUpdates.receive({ ...tx, commitSequence: watermark(db), findReceipt: () => undefined }, query.input);
+          return {};
         case 'peerArtifact': return peerArtifactAccess(db, company, query.asset, query.caller);
         case 'recovery': {
           const { request, caller } = query;
@@ -263,7 +272,7 @@ export function serveFinalReader(options: CompanyDatabase) {
               }
               return result;
             }
-            return readCompanyView(db, tx, query);
+            return readCompanyView(db, tx, query, roundUpdates);
           } catch (reason) { throw failure(reason, query.request.commandId); }
         case 'roundActivity': return readRoundActivity(db, query.request, query.caller,
           source => canReadEvidence(db, conversationViewer(company, query.caller, query.trustedOwner),
@@ -385,5 +394,5 @@ export function serveFinalReader(options: CompanyDatabase) {
         }
       }
     } finally { db.exec('ROLLBACK'); }
-  }, () => db.close());
+  }, () => { roundUpdates.close(); if (notices) notices.close(); db.close(); });
 }
