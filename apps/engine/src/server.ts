@@ -10,6 +10,7 @@ import {
   type CreatedOrganization, type Receipt, type RecipientReceipt, type WireCommandEnvelope, type WorkspaceRef,
 } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
+import type { DirectMessageParams } from '@rawdesk/contracts/devices';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
 import type { OrganizationSubject } from '@rawdesk/contracts/organization';
 import { organizationObject } from '@rawdesk/organization/relations';
@@ -20,6 +21,7 @@ import type { SessionToken } from '@rawdesk/contracts/work';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
+import { directConversation } from '@rawdesk/conversations/members';
 import {
   isWorkspaceOperation, listenLocal, localFailure, readLocalIdentity, type LocalEndpoint,
 } from '@rawdesk/device-transport/local';
@@ -70,22 +72,30 @@ function presetManifest(directory: string): CompanyPreset {
   return JSON.parse(readFileSync(join(directory, 'default', 'company.json'), 'utf8'));
 }
 
-export function mailHandlers(directory: string, company: CompanyAddress) {
+export function mailHandlers(directory: string, company: CompanyAddress, creatorSelection?: Parameters<typeof organizationHandlers>[2]) {
   const preset = presetManifest(directory);
   const roles: PresetRole[] = preset.roles.map(key =>
     JSON.parse(readFileSync(join(directory, 'default', 'roles', key + '.json'), 'utf8')));
-  const organization = organizationHandlers(preset, roles);
+  const organization = organizationHandlers(preset, roles, creatorSelection);
+  type OriginalSend = CommandEnvelope<'conversation.send', 'wire'>;
+  type LocalSend = Omit<OriginalSend, 'params'> & { params: OriginalSend['params'] | (DirectMessageParams<'wire'> & { conversationId?: never }) };
+  function mailConversation(wire: WireCommandEnvelope, caller: AuthenticatedCaller, tx: Parameters<CommandHandler['decide']>[0], systemNotice: boolean) {
+    if (wire.params.kind !== undefined || systemNotice) return String(wire.params.conversationId);
+    const { recipients, conversationId } = (wire as LocalSend).params;
+    return directConversation({ ...tx.company, kind: caller.principal, subjectId: caller.subjectId }, recipients, conversationId, tx.readRow);
+  }
   const send = (systemNotice: boolean): CommandHandler => ({
-    versionedRow: request => membershipRef(String(request.params.conversationId)),
+    versionedRow: (request, caller, tx) => membershipRef(mailConversation(request, caller, tx, systemNotice)),
     decide(tx, wire, caller) {
-      const request = wire as CommandEnvelope<'conversation.send', 'wire'>;
+      const request = wire as LocalSend;
       const session = (caller as AuthenticatedCaller & { session?: SessionToken<'wire'> }).session;
       const role = request.params.recipients[0];
       const explicit = request.params.scope || request.params.businessId || request.params.companyId;
       const owner = workScope(tx, explicit ? request.params : session ?? {}, role);
       const directory = workDirectory(tx, owner, role, request.params.workspace);
-      const membership = tx.readRow(membershipRef(request.params.conversationId));
-      const params = explicit || session?.scope ? { ...request.params, ...owner } : request.params;
+      const conversationId = mailConversation(request, caller, tx, systemNotice);
+      const membership = tx.readRow(membershipRef(conversationId));
+      const params = { ...request.params, ...(explicit || session?.scope ? owner : {}), conversationId };
       const decision = sendMessage({ ...request, params }, {
         ...directory,
         sender: { ...tx.company, kind: systemNotice ? 'system' : caller.principal, subjectId: caller.subjectId },

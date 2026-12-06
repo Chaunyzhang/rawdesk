@@ -46,7 +46,7 @@ import { publicGroups, accountingVariants, accountingValidator } from './runtime
 import { forgetWaitTree, wake } from './execution/open-round.js';
 import type { IdleRound } from './execution/prepare-round.js';
 import { roundWriterActions } from './execution/reconnect-actions.js';
-import { assignmentSettings, budgetCommands, companyPricing } from './execution/round-config.js';
+import { assignmentSettings, budgetCommands, companyPricing, creatorAgent } from './execution/round-config.js';
 import { type LiveControl, roundControls } from './execution/round-control.js';
 import { roundLinkMessages, roundPermitMessages, roundReportMessages } from './execution/round-messages.js';
 import { mailSchedule } from './execution/schedule.js';
@@ -112,8 +112,8 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const writer = peerMailCommits(artifactLeaseCommits(collection.writer, options, company, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
   const control = controls(options, workerData.enrollment);
   const committed = new BroadcastChannel(options.launch + '/' + company.companyId);
-  const mail = mailHandlers(options.presets, company);
   const root = options.endpoint.instanceRoot;
+  const mail = mailHandlers(options.presets, company, creatorAgent(root));
   const idle = new Map<string, IdleRound>();
   const sockets = new Set<Socket>();
   const actor: AuthenticatedCaller = { source: options.instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };

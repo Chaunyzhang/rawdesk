@@ -1,15 +1,13 @@
 import type { HarnessSelection } from '@rawdesk/contracts/harness';
-import { accountBindingChange } from '@rawdesk/occupancy/accounts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type CompanyAddress, type ExecutionScope, type CommandError, type FailedReceipt, type Message, type MessageAuthor, type RequestEnvelope,
   type RoleAddress, type WireCommandEnvelope, type WorkspaceRef } from '@rawdesk/contracts/base';
 import type { ArtifactVersion, ArtifactVersionRef, Assignment, AssignmentAction, AssignmentParticipant, AssignmentView, Delivery,
   PeerDeliverParams, PeerDispatchParams, RemoteAssignmentRef, SessionToken, Todo, TodoGraph, Worker, WorkerList, WorkerView, Worktree } from '@rawdesk/contracts/work';
-import { sameInstance } from '@rawdesk/contracts/devices';
+import { sameInstance, type DirectDispatchParams, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { RemoteDeliveryLink, PeerSendParams } from '@rawdesk/contracts/collaboration';
-import type { PeerMailRecord } from '@rawdesk/contracts/devices';
-import { sameCompany } from '@rawdesk/conversations/members';
+import { asMember, directConversation, sameCompany } from '@rawdesk/conversations/members';
 import * as work from '@rawdesk/assignments/work';
 import { followUpDispatches, graphOriginRef, graphRef, todoDispatchRef, todoRef, updateTodo } from '@rawdesk/assignments/todos';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
@@ -19,7 +17,7 @@ import { closeOccupant, dispatchRef, dispatchStatus, executionBusiness, occupanc
 import { archiveWorker, canReceiveOffer, hasRole, roleBusiness, spawnWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { groupFields, organizationObject, roleAssignmentRelations, validateGroupSelection } from '@rawdesk/organization/relations';
-import { organizationReadPort } from './organization-commands.js';
+import { appointCreatedRole, organizationReadPort } from './organization-commands.js';
 import { admitRound } from './admit-round.js';
 import { recordedAssignmentAction, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandHandler } from './execute.js';
@@ -35,7 +33,8 @@ export { receivePeerMail, lookupPeerAcknowledgement, readPeerAssignment } from '
 
 interface AssignmentServices {
   // Resolve the installed settings for the selected preset and execution device inside the writer.
-  settingsFor(tx: TransactionReader, worker: Worker, deviceId: string, request?: WorkRequest<'organization.spawnWorker'>): FailedReceipt | Omit<OccupantSettings, 'sessionId' | 'businessId'> & { selection?: HarnessSelection; changes?: DomainChanges };
+  settingsFor(tx: TransactionReader, worker: Worker, deviceId: string, request?: WorkRequest<'organization.spawnWorker'>,
+    creator?: SessionToken<'wire'>): FailedReceipt | Omit<OccupantSettings, 'sessionId' | 'businessId'> & { selection?: HarnessSelection; changes?: DomainChanges };
   sessions: Pick<SessionCallPort, 'revoke'>;
   artifacts: Pick<ArtifactPort, 'registered'>;
   peerMail?: PeerMailServices;
@@ -122,23 +121,23 @@ export function admitWorkRound(...args: Parameters<typeof admitRound>) {
   return admitRound(...args);
 }
 
-function workerPort(services: AssignmentServices): WorkerPort {
+function workerPort(services: AssignmentServices) {
   return {
-    spawn(tx, request) {
+    spawn(tx, request, caller?: AuthenticatedCaller & { session?: SessionToken<'wire'> }) {
       const parent = request.target;
       const businessId = roleBusiness(tx, parent, executionBusiness(tx, parent));
       const worker = spawnWorker(tx, parent, request.params, businessId);
       const deviceId = request.params.deviceId ?? tx.company.deviceId;
-      const profile = services.settingsFor(tx, worker.result, deviceId, request);
+      const profile = services.settingsFor(tx, worker.result, deviceId, request, caller?.session);
       if ('error' in profile) return profile;
       const { selection, changes, ...settings } = profile;
       if ('instanceId' in request.params && settings.execution.instanceId !== request.params.instanceId) throw peerFailure('PEER_IDENTITY_MISMATCH', 'params.instanceId');
       if (settings.execution.deviceId !== deviceId) throw invalid('params.deviceId');
       const placement = assignOccupant(tx, worker.result.role, { ...settings,
         sessionId: randomUUID(), businessId: worker.result.businessId }, 0);
-      return { result: worker.result, changes: combine(worker.changes, placement, changes ?? {}, selection ? accountBindingChange({
-        role: worker.result.role, scope: { scope: 'business', companyId: tx.company.companyId, businessId },
-        selection, version: 1, occupancyGeneration: 1 }) : {}) };
+      const scope = { scope: 'business' as const, companyId: tx.company.companyId, businessId };
+      return { result: worker.result, changes: combine(worker.changes, placement, changes ?? {},
+        selection ? appointCreatedRole(tx, worker.result.role, scope, selection, 1) : {}) };
     },
     close(tx, request) {
       const generation = request.params.occupancyGeneration;
@@ -152,7 +151,7 @@ function workerPort(services: AssignmentServices): WorkerPort {
       if (!hasRole(tx, request.target)) throw invalid('target.roleId');
       return setDispatch(tx, request.target, request.method === 'occupancy.pause', request.expectedVersion);
     },
-  };
+  } satisfies WorkerPort;
 }
 
 function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: MessageAuthor, assignment: Assignment<'wire'>,
@@ -197,7 +196,10 @@ function addressedParticipants(roles: RoleAddress[], sender: MessageAuthor) {
   return roles.filter(role => sender.kind !== 'role' || !sameCompany(role, sender) || role.roleId !== sender.subjectId);
 }
 
-function dispatchAssignment(tx: TransactionReader, request: Omit<WorkRequest<'assignments.dispatch', 'wire'>, 'target'>,
+type LocalDispatch = RequestEnvelope<'assignments.dispatch', RoleAddress,
+  WorkRequest<'assignments.dispatch', 'wire'>['params'] | (DirectDispatchParams<'wire'> & { conversationId?: never })>;
+
+function dispatchAssignment(tx: TransactionReader, request: Omit<LocalDispatch, 'target'>,
   source: DispatchOrigin, peer?: { route: PeerRoute; services: PeerMailServices; attachments: ReturnType<typeof peerManifests> }) {
   if (!hasRole(tx, source.target)) throw invalid('target.roleId');
   const { offeredTo, body } = request.params;
@@ -207,7 +209,11 @@ function dispatchAssignment(tx: TransactionReader, request: Omit<WorkRequest<'as
   const directory = workDirectory(tx, owner, source.target, request.params.workspace);
   const selected = offeredTo && !peer && roleAssignmentRelations(tx, offeredTo, owner, request.params);
   if (!offeredTo || peer) validateGroupSelection(tx, owner, request.params, []);
-  const dispatch = work.dispatchOwned(source.target, ownership, request.commandId, { ...request.params, ...(selected && groupFields(selected)) });
+  const conversationId = offeredTo && !peer
+    ? directConversation(asMember(source.target), [offeredTo], request.params.conversationId, tx.readRow)
+    : request.params.conversationId;
+  if (!conversationId) throw invalid('params.conversationId');
+  const dispatch = work.dispatchOwned(source.target, ownership, request.commandId, { ...request.params, conversationId, ...(selected && groupFields(selected)) });
   const { origin } = dispatch.result;
   if (peer && offeredTo) {
     const participants: RemoteAssignmentRef['participants'] = [origin.role, offeredTo];
@@ -378,7 +384,7 @@ type PeerDispatch = RequestEnvelope<'assignments.dispatch', RoleAddress, PeerDis
 type PeerDeliver = RequestEnvelope<'assignments.deliver', RoleAddress, PeerDeliverParams>;
 type PeerSend = RequestEnvelope<'conversation.send', CompanyAddress, PeerSendParams<'wire'>>;
 type MutationRequest<M extends Mutation | 'conversation.send'> = M extends Mutation ? LocalMutationRequest<M> |
-  (M extends 'assignments.dispatch' ? PeerDispatch : M extends 'assignments.deliver' ? PeerDeliver : never) : PeerSend;
+  (M extends 'assignments.dispatch' ? LocalDispatch | PeerDispatch : M extends 'assignments.deliver' ? PeerDeliver : never) : PeerSend;
 
 function handler<M extends Mutation | 'conversation.send', Result extends Record<string, unknown>>(
   method: M, decide: (tx: TransactionReader, request: MutationRequest<M>, caller: AuthenticatedCaller) =>

@@ -1,4 +1,4 @@
-import { cachedProgram } from '../../stage-3/slice-7/approval-programs.js';
+import { cachedProgram, installApprovalPrograms } from '../../stage-3/slice-7/approval-programs.js';
 import { execFile, execFileSync, fork, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
@@ -13,8 +13,8 @@ import type { InboxItem } from '@rawdesk/contracts/owner';
 import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { proveWakeups, proveWaitRecovery } from './wakeups.js';
-import { macOSLayout } from '@rawdesk/contracts/base';
-import { engineAt, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
+import { macOSLayout, platformLayout, type CompanyAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
+import { engineAt, listenLocal, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { expect, vi } from 'vitest';
 import { canonicalOwnerJSON, challengeRequest } from '../../../../../packages/command-runtime/src/owner-authorize.js';
 import { deviceInventoryRoot, inventoryKey } from '../../../src/inventory.js';
@@ -122,7 +122,12 @@ vi.mock('node:child_process', async original => {
 
 export const mailboxTitle = 'drives %s through a public H-39 mailbox and the real engine report writer';
 
-export async function proveMailbox(scenario: string) {
+type ChainFixture = { company: CompanyAddress; workspace: WorkspaceRef; cfg: string; client: ReturnType<typeof engineAt> };
+
+export const proveMailbox = (scenario: string) => runMailbox(scenario);
+export const proveCompanyChain = (chain: (fixture: ChainFixture) => Promise<void>) => runMailbox('company-chain', chain);
+
+async function runMailbox(scenario: string, chain?: (fixture: ChainFixture) => Promise<void>) {
   const versions = scenario.startsWith('versions');
   const secretForm = scenario === 'codex-form' || scenario === 'codex-form-revoked';
   async function wait<T>(label: string, work: Promise<T>): Promise<T> {
@@ -134,11 +139,12 @@ export async function proveMailbox(scenario: string) {
       })]);
     } finally { clearTimeout(timer); }
   }
-  const driver = secretForm ? 'codex' : scenario === 'claude-upgrade' ? 'claude' : (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['pricing','versions','versions-refused','versions-credentials','versions-settings','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
+  const driver = secretForm ? 'codex' : chain || scenario === 'claude-upgrade' ? 'claude' : (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['pricing','versions','versions-refused','versions-credentials','versions-settings','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
     : ['agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke','agy-load','wait-exited','wait-resident'].includes(scenario) ? 'agy' : scenario;
   const { claudeDriverVersion } = createRequire(join(checkout, 'apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
   const home = mkdtempSync(join(tmpdir(), 'rd-'));
-  const root = macOSLayout.instanceRoot(home, 'wire-' + randomUUID().slice(0, 8));
+  const layout = chain ? platformLayout() : macOSLayout;
+  const root = layout.instanceRoot(home, (chain ? 'ichain-' : 'wire-') + randomUUID().slice(0, 8));
   mkdirSync(root, { recursive: true });
   const local = { deviceId: 'local', instanceId: basename(root) };
   const endpoint = { instanceId: local.instanceId, instanceRoot: root };
@@ -296,16 +302,19 @@ export async function proveMailbox(scenario: string) {
       publicKey: Buffer.concat([Buffer.from([4]), Buffer.from(x!, 'base64url'), Buffer.from(y!, 'base64url')]).toString('base64') }));
     mkdirSync(cfg); mkdirSync(bin); mkdirSync(sockets, { recursive: true });
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
-    installed('vendor', join(checkout, scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs' : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
+    const vendor = chain && process.platform === 'win32' ? 'vendor.exe' : 'vendor';
+    if (chain) installed(process.platform === 'win32' ? 'vendor.cjs' : vendor, join(checkout, 'apps/supervisor/test/slice-ichain/vendor.cjs'));
+    else installed('vendor', join(checkout, scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs' : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
     const nativeProxy = join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy');
-    if (secretForm || scenario === 'versions' || scenario === 'claude-upgrade') {
+    if (chain) installApprovalPrograms(checkout, bin);
+    else if (secretForm || scenario === 'versions' || scenario === 'claude-upgrade') {
       cpSync(nativeProxy, join(bin, 'rawdesk-tree-proxy'));
       copyFileSync(cachedProgram(checkout, 'boot-probe.dylib'), join(bin, 'boot-probe.dylib'));
     } else {
       cpSync(nativeProxy, join(bin, 'native-tree-proxy'));
       installed('rawdesk-tree-proxy', join(checkout, 'apps/supervisor/test/stage-2/task-wire/proxy.cjs'));
     }
-    copyFileSync(cachedProgram(checkout, 'process-identity'), join(bin, 'process-identity'));
+    if (!chain) copyFileSync(cachedProgram(checkout, 'process-identity'), join(bin, 'process-identity'));
     if (['claude-upgrade','versions','versions-refused','versions-credentials','versions-settings','agy-child','agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke'].includes(scenario)) {
       for (const n of [1,2]) {
         const directory = versionRoot(n);
@@ -341,10 +350,12 @@ export async function proveMailbox(scenario: string) {
     }
     writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance: local, key }));
     writeFileSync(join(root, 'workspace-roots.json'), JSON.stringify([{ ...workspace, localPath: root }]));
-    writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: { driverId: driver, executable: join(bin, 'vendor'),
+    const profile = { driverId: driver, executable: join(bin, vendor),
       configDir: cfg, ...(driver === 'agy' && { sharedRoot: cfg }),
-      ...(scenario.startsWith('agy-carry') && { contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 100, estimateMarginTokens: 100 } }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' || changeAfterCommit ? 1 : 0, estimateSource: 'local-test', windows: [], ...((secretForm || scenario === 'wakeups' || changedCredentials || carryRevoke) && { credentials: { business: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) } } }));
-    server.listen(join(sockets, 'dispatch-' + launch + '.sock'));
+      ...(scenario.startsWith('agy-carry') && { contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 100, estimateMarginTokens: 100 } }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' || changeAfterCommit ? 1 : 0, estimateSource: 'local-test', windows: [], ...((secretForm || scenario === 'wakeups' || changedCredentials || carryRevoke) && { credentials: { business: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) };
+    writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: profile },
+      ...(chain && { ...profile, accountRef: 'legacy-agent', accountConfigVersion: '1' }) }));
+    server.listen(localIpcPath(sockets, 'dispatch-' + launch + '.sock'));
     await wait('dispatch socket', once(server, 'listening'));
     const clockModule = join(root, 'test-clock.cjs');
     if (scenario === 'wakeups') {
@@ -377,7 +388,10 @@ export async function proveMailbox(scenario: string) {
         sourceEnvironment['RAWDESK_CREDENTIAL_' + hash] = 'fixture-' + ref;
       }
       engine = fork(join(checkout, 'apps/engine/target/src/main.js'), ['--instance=' + local.instanceId], { cwd: root, execArgv: scenario === 'wakeups' ? ['--require', clockModule] : [],
-        env: { PATH: process.env.PATH, HOME: root, RAWDESK_EXECUTION_LINK: key, ...sourceEnvironment }, stdio: ['ignore','ignore','inherit','ipc'] });
+        env: { PATH: process.env.PATH, HOME: root, RAWDESK_EXECUTION_LINK: key, ...sourceEnvironment,
+          ...(process.platform === 'win32' && { USERPROFILE: root, LOCALAPPDATA: join(root, 'AppData', 'Local'),
+            APPDATA: join(root, 'AppData', 'Roaming'), SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec, TEMP: tmpdir(), TMP: tmpdir() }) },
+        stdio: ['ignore','ignore','inherit','ipc'] });
       const startingEngine = engine;
       const abort = new AbortController();
       const ready = Promise.race([
@@ -407,6 +421,11 @@ export async function proveMailbox(scenario: string) {
       commandId: randomUUID(), method, target, params, ...(version !== undefined && { expectedVersion: version }) } as any)
       .catch(commandFailure(method)) as Promise<any>;
     const { result: { company } } = await cmd('organization.create', local, { presetId: 'default', workspace });
+    if (chain) {
+      await chain({ client, company, workspace, cfg });
+      expect(errors).toEqual([]);
+      return;
+    }
     db = new DatabaseSync(macOSLayout.companyDatabase(root, company.companyId), { readOnly: true });
     const { result: { accountRef } } = await cmd('occupancy.registerAccount', company, { execution: local, driverId: driver,
       configRef: 'official', authMode: scenario === 'pricing' ? 'apiKey' : 'subscription' });

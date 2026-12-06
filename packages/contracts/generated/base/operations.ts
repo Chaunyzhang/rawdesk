@@ -57,7 +57,7 @@ export const operations = {
     "mcp": "conversation_send"
   },
   "conversation.read": {
-    "description": "Read a page of a role’s mailbox at a committed watermark. With a conversationId, include every message visible to that role in the conversation, including its own outgoing messages.",
+    "description": "读指定岗位在所有会话中收到和发出的信及逐封回执。岗位主页传空参数，只看某段会话时再传 conversationId。派单读 assignments.list，轮次读 conversation.readRounds。",
     "kind": "query",
     "owner": "conversations",
     "callers": [

@@ -11,6 +11,51 @@ type PositiveSequence = number;
 type LocalProofBinding = unknown;
 
 /**
+ * Local direct mail without a conversation ID. A single recipient addresses a role. A role
+ * uses an empty list to address the owner.
+ *
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
+export type DirectMessageParams<View extends "legacy" | "wire" = "legacy"> = {
+    body:        string;
+    businessId?: string;
+    causeId?:    string;
+    causeKind?:  MessageCauseKind;
+    companyId?:  string;
+    groupId?:    string;
+    mentions?:   RoleAddress[];
+    messageId:   string;
+    recipients:  RoleAddress[];
+    relationId?: string;
+    scope?:      ScopeKind;
+    workspace?:  WorkspaceRef;
+} & (View extends "legacy" ? { scope?: "business" } : {})
+
+/**
+ * Meaning of causeId: a replied-to message, a related assignment, the original source being
+ * corrected, or an action referenced by approval mail.
+ */
+export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
+
+export type RoleAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+}
+
+export type ScopeKind = "company" | "business";
+
+export type WorkspaceRef = {
+    ownerDeviceId: string;
+    /**
+     * POSIX path under the registered root. Use . for the root itself.
+     */
+    relativePath: string;
+    rootId:       string;
+}
+
+/**
  * The original directed outbox identity, independent of the current connection and the
  * cancellation command ID.
  */
@@ -32,6 +77,25 @@ export type CancelPeerMailResult = {
 }
 
 export type PeerSendStatus = "queued" | "possiblySent" | "needsReconciliation" | "cancelled" | "confirmed";
+
+/**
+ * Address this local role directly and use the two roles’ conversation for the original and
+ * return mail.
+ *
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
+export type DirectDispatchParams<View extends "legacy" | "wire" = "legacy"> = {
+    body:        string;
+    businessId?: string;
+    causeId?:    string;
+    companyId?:  string;
+    groupId?:    string;
+    messageId:   string;
+    offeredTo:   RoleAddress;
+    relationId?: string;
+    scope?:      ScopeKind;
+    workspace:   WorkspaceRef;
+} & (View extends "legacy" ? { scope?: "business" } : {})
 
 /**
  * Check the presented TLS key against the registered peer, selected target and current
@@ -297,13 +361,6 @@ export type RemoteAssignmentRef = {
     participants:     [RoleAddress, ...RoleAddress[]];
 }
 
-export type RoleAddress = {
-    companyId:  string;
-    deviceId:   string;
-    instanceId: string;
-    roleId:     string;
-}
-
 /**
  * A message in a particular role mailbox. The stable role stays the addressee after its
  * occupant or session changes.
@@ -371,8 +428,6 @@ export type ExecutionScope = {
     companyId:   string;
     scope:       ScopeKind;
 }
-
-export type ScopeKind = "company" | "business";
 
 /**
  * One immutable version. digest is SHA-256 of the artifact bytes.
@@ -502,21 +557,6 @@ export type Message<View extends "legacy" | "wire" = "legacy"> = {
     sender:      MessageAuthor;
     workspace?:  WorkspaceRef;
 } & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
-
-/**
- * Meaning of causeId: a replied-to message, a related assignment, the original source being
- * corrected, or an action referenced by approval mail.
- */
-export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
-
-export type WorkspaceRef = {
-    ownerDeviceId: string;
-    /**
-     * POSIX path under the registered root. Use . for the root itself.
-     */
-    relativePath: string;
-    rootId:       string;
-}
 
 /**
  * Stable occurrence, reused across connections. A sequence starts at 1 for each directed
@@ -837,13 +877,13 @@ export type PairParams = CompanyPairParams | DevicePairParams;
 
 export type UnpairParams = CompanyUnpairParams | DeviceUnpairParams;
 
-export type SendMailParams = import("../collaboration/types.js").PeerSendParams | import("../collaboration/types.js").GroupPostParams | import("../collaboration/types.js").BlindReplyParams | import("../collaboration/types.js").RevealParams | import("../base/types.js").SendMessageParams;
+export type SendMailParams = import("../collaboration/types.js").PeerSendParams | import("../collaboration/types.js").GroupPostParams | import("../collaboration/types.js").BlindReplyParams | import("../collaboration/types.js").RevealParams | import("../base/types.js").SendMessageParams | DirectMessageParams;
 
 export type SendMailResult = PeerMailRecord | import("../collaboration/types.js").BlindReplyReceipt | import("../collaboration/types.js").RevealReceipt | import("../base/types.js").SentMessage;
 
 export type MailDeliveryLookup = import("../intervention/types.js").PeerDeliveryLookup | import("../intervention/types.js").DeliveryLookup;
 
-export type DispatchAssignmentParams = import("../work/types.js").PeerDispatchParams | import("../work/types.js").DispatchParams;
+export type DispatchAssignmentParams = import("../work/types.js").PeerDispatchParams | import("../work/types.js").DispatchParams | DirectDispatchParams;
 
 export type DeliverAssignmentParams = import("../work/types.js").PeerDeliverParams | import("../collaboration/types.js").VersionedDeliveryParams | import("../work/types.js").DeliverParams;
 

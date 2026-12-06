@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
-import { isCreateCompanyRequest } from '@rawdesk/contracts/base';
-import type { CommandError, CompanyAddress, FailedReceipt, MessageAuthor, WorkspaceRef } from '@rawdesk/contracts/base';
+import { isCreateCompanyRequest, readExecutionScope } from '@rawdesk/contracts/base';
+import type { CommandError, CompanyAddress, ExecutionScope, FailedReceipt, MessageAuthor, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { HarnessSelection } from '@rawdesk/contracts/harness';
+import { accountBindingChange, accountBindingRef, readAccountBinding, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
 import type {
   OrganizationObject, OrganizationRevision, OrganizationSubject, RevisionList, RoleSettings,
 } from '@rawdesk/contracts/organization';
@@ -24,6 +26,24 @@ type OrganizationCaller = AuthenticatedCaller & { session?: SessionToken<'wire'>
 type Mutation = OrganizationRequest<'organization.update' | 'organization.archive' | 'organization.reviseSettings'>;
 type RowChange = NonNullable<DomainChanges['rows']>[number];
 type WriteReader = Parameters<CommandHandler['decide']>[0];
+export type CreatorAgent = (tx: WriteReader, role: RoleAddress, scope: ExecutionScope) => HarnessSelection | undefined;
+
+function inheritedLegacyRef(role: RoleAddress, scope: ExecutionScope) {
+  return { domain: 'organization.inheritedLegacyAgent', id: accountBindingRef(role, scope).id };
+}
+
+export function readInheritedLegacyAgent(tx: WriteReader, role: RoleAddress, scope: ExecutionScope) {
+  if (!sameCompany(tx.company, role) || role.companyId !== scope.companyId) return;
+  return tx.readRow(inheritedLegacyRef(role, scope))?.value.selection as HarnessSelection | undefined;
+}
+
+// Registered selections have ordinary binding versions. An inherited Stage-1
+// profile stays implicit (version zero) until the owner binds a registered Agent.
+// An older writer therefore never encounters a binding to an unregistered account.
+export function appointCreatedRole(tx: WriteReader, role: RoleAddress, scope: ExecutionScope, selection: HarnessSelection, occupancyGeneration: number) {
+  if (readRegisteredAccount(tx, selection.accountRef)) return accountBindingChange({ role, scope, selection, version: 1, occupancyGeneration });
+  return { rows: [{ ref: inheritedLegacyRef(role, scope), expectedVersion: 0, next: { version: 1, value: { selection } } }] };
+}
 
 function sameCompany(left: CompanyAddress, right: CompanyAddress) {
   return sameInstance(left, right) && left.companyId === right.companyId;
@@ -36,9 +56,9 @@ function canAccess(tx: OrganizationReader, target: CompanyAddress, caller: Organ
   return !!session && !session.revoked && session.role.roleId === caller.subjectId && hasRole(tx, session.role);
 }
 
-function failure(commandId: string, code: 'INVALID_ARGUMENT' | 'ACCESS_DENIED' | 'NOT_FOUND' | 'WRITE_CONFLICT',
+function failure(commandId: string, code: 'INVALID_ARGUMENT' | 'ACCESS_DENIED' | 'NOT_FOUND' | 'WRITE_CONFLICT' | 'EFFECT_UNKNOWN',
   location: string): FailedReceipt {
-  const retry = code === 'WRITE_CONFLICT' ? 'reconcileFirst' : code === 'INVALID_ARGUMENT' ? 'correctInput' : 'none';
+  const retry = code === 'WRITE_CONFLICT' || code === 'EFFECT_UNKNOWN' ? 'reconcileFirst' : code === 'INVALID_ARGUMENT' ? 'correctInput' : 'none';
   return { status: 'failed', commandId, error: { code, location, retry, correlationId: commandId } };
 }
 
@@ -192,7 +212,8 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
 
 // Install these handlers with execute() in the company writer. The caller is the
 // authenticated connection or current token, and the preset is loaded before the transaction.
-export function organizationHandlers(preset: CompanyPreset, definitions: readonly PresetRole[]) {
+export function organizationHandlers(preset: CompanyPreset, definitions: readonly PresetRole[],
+  creatorSelection: CreatorAgent = (tx, role, scope) => readAccountBinding(tx, role, scope)?.selection ?? readInheritedLegacyAgent(tx, role, scope)) {
   const create: CommandHandler = {
     versionedRow(wire) {
       const request = wire as OrganizationRequest<'organization.create'>;
@@ -247,6 +268,23 @@ export function organizationHandlers(preset: CompanyPreset, definitions: readonl
       if (!change) return failure(wire.commandId, 'INVALID_ARGUMENT', 'organization.sourceRole');
       const rows: RowChange[] = [{ ref, expectedVersion: 0, next: { version: 1, value: organizationValue(tx, state) } }];
       if (kind === 'role') {
+        const requested = request.params.selection;
+        const inherited = caller.session && creatorSelection(tx, caller.session.role, readExecutionScope(tx.company.companyId, caller.session));
+        const selection = requested ?? inherited;
+        if (selection) {
+          const registered = readRegisteredAccount(tx, selection.accountRef);
+          if (registered?.suspectedIdentitySourceRef) return failure(wire.commandId, 'EFFECT_UNKNOWN', 'account.identity');
+          if (requested && !registered && requested.accountRef !== inherited?.accountRef)
+            return failure(wire.commandId, 'NOT_FOUND', 'params.selection.accountRef');
+          // A handwritten Stage-1 launch always passes its configured model.
+          if (!registered && requested?.model === null) return failure(wire.commandId, 'INVALID_ARGUMENT', 'params.selection.model');
+          const driverId = registered?.account.registration.driverId ?? inherited?.driverId;
+          if (requested?.driverId && requested.driverId !== driverId)
+            return failure(wire.commandId, 'INVALID_ARGUMENT', 'params.selection.driverId');
+          const appointed = selectAccount({ ...selection, ...(driverId && { driverId }) },
+            inherited?.accountRef === selection.accountRef ? inherited : undefined);
+          rows.push(...appointCreatedRole(tx, { ...tx.company, roleId: id }, readExecutionScope(tx.company.companyId, executionScope), appointed, 0).rows);
+        }
         // This is the legacy roster projection. The authoritative new object has its own version.
         rows.push({ ref: companyRef, expectedVersion: company.version, next: { version: company.version,
           value: { ...company.value, roleIds: [...company.value.roleIds as string[], id] } } });

@@ -9,6 +9,7 @@ export type CreateMemberParams = {
     id:              string;
     kind:            CreateMemberParamsKind;
     responsibility?: string;
+    selection?:      HarnessSelection;
 }
 
 /**
@@ -27,6 +28,16 @@ export type ExecutionScope = {
 export type ScopeKind = "company" | "business";
 
 export type CreateMemberParamsKind = "node" | "role";
+
+/**
+ * An omitted model preserves the previous selection, null selects the official default, and
+ * a string explicitly selects a model.
+ */
+export type HarnessSelection = {
+    accountRef: string;
+    driverId?:  string;
+    model?:     null | string;
+}
 
 /**
  * The stable ID and first committed version of the new node or role.

@@ -31,7 +31,7 @@ export interface CommandDecision<Result extends Record<string, unknown>> {
 
 export interface CommandHandler<Result extends Record<string, unknown> = Record<string, unknown>> {
   // Which authoritative row the envelope's expectedVersion refers to for this operation.
-  versionedRow?(command: WireCommandEnvelope): RowRef;
+  versionedRow?(command: WireCommandEnvelope, caller: AuthenticatedCaller, tx: TransactionReader): RowRef;
   decide(tx: TransactionReader, command: WireCommandEnvelope, caller: AuthenticatedCaller):
     CommandDecision<Result> | FailedReceipt;
   // Results can include information supplied by storage when the rows are applied.
@@ -56,7 +56,7 @@ export function execute<Result extends Record<string, unknown>>(
       return { ...receipt, result: handler.projectResult(tx, receipt.result, receipt.commitSequence) };
     }
     if (command.expectedVersion !== undefined) {
-      const ref = handler.versionedRow?.(command);
+      const ref = handler.versionedRow?.(command, caller, tx);
       if (!ref || (tx.readRow(ref)?.version ?? 0) !== command.expectedVersion) {
         return writeConflict(command.commandId, 'expectedVersion');
       }

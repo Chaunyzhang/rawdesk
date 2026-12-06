@@ -9,6 +9,92 @@ pub type Sequence = i64;
 pub type PositiveSequence = i64;
 pub type LocalProofBinding = Option<serde_json::Value>;
 
+/// Local direct mail without a conversation ID. A single recipient addresses a role. A role
+/// uses an empty list to address the owner.
+///
+/// Some Stage-1 messages and original source references had no ownership fields at all.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectMessageParams {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_kind: Option<MessageCauseKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mentions: Option<Vec<RoleAddress>>,
+
+    pub message_id: String,
+
+    pub recipients: Vec<RoleAddress>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<WorkspaceRef>,
+}
+
+/// Meaning of causeId: a replied-to message, a related assignment, the original source being
+/// corrected, or an action referenced by approval mail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageCauseKind {
+    Action,
+
+    Assignment,
+
+    Correction,
+
+    Message,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub role_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Business,
+
+    Company,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRef {
+    pub owner_device_id: String,
+
+    /// POSIX path under the registered root. Use . for the root itself.
+    pub relative_path: String,
+
+    pub root_id: String,
+}
+
 /// The original directed outbox identity, independent of the current connection and the
 /// cancellation command ID.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +138,40 @@ pub enum PeerSendStatus {
     PossiblySent,
 
     Queued,
+}
+
+/// Address this local role directly and use the two roles’ conversation for the original and
+/// return mail.
+///
+/// Some Stage-1 messages and original source references had no ownership fields at all.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectDispatchParams {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+
+    pub message_id: String,
+
+    pub offered_to: RoleAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relation_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    pub workspace: WorkspaceRef,
 }
 
 /// Check the presented TLS key against the registered peer, selected target and current
@@ -450,18 +570,6 @@ pub struct RemoteAssignmentRef {
     pub participants: Vec<RoleAddress>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoleAddress {
-    pub company_id: String,
-
-    pub device_id: String,
-
-    pub instance_id: String,
-
-    pub role_id: String,
-}
-
 /// A message in a particular role mailbox. The stable role stays the addressee after its
 /// occupant or session changes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -544,14 +652,6 @@ pub struct ExecutionScope {
     pub company_id: String,
 
     pub scope: ScopeKind,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScopeKind {
-    Business,
-
-    Company,
 }
 
 /// One immutable version. digest is SHA-256 of the artifact bytes.
@@ -756,31 +856,6 @@ pub struct Message {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
-}
-
-/// Meaning of causeId: a replied-to message, a related assignment, the original source being
-/// corrected, or an action referenced by approval mail.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MessageCauseKind {
-    Action,
-
-    Assignment,
-
-    Correction,
-
-    Message,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceRef {
-    pub owner_device_id: String,
-
-    /// POSIX path under the registered root. Use . for the root itself.
-    pub relative_path: String,
-
-    pub root_id: String,
 }
 
 /// Stable occurrence, reused across connections. A sequence starts at 1 for each directed
@@ -1376,6 +1451,7 @@ pub enum SendMailParams {
     BlindReplyParams(super::collaboration::BlindReplyParams),
     RevealParams(super::collaboration::RevealParams),
     SendMessageParams(super::base::SendMessageParams),
+    DirectMessageParams(DirectMessageParams),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1399,6 +1475,7 @@ pub enum MailDeliveryLookup {
 pub enum DispatchAssignmentParams {
     PeerDispatchParams(super::work::PeerDispatchParams),
     DispatchParams(super::work::DispatchParams),
+    DirectDispatchParams(DirectDispatchParams),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -46,7 +46,7 @@
         "required": ["expectedVersion"], "x-kind": "command", "x-owner": "privacy", "x-callers": ["trustedOwner"], "x-result": {"$ref": "owner.json#/definitions/OwnerChangeReceipt"}
       },
       {
-        "description": "Send a local or cross-company letter, post to a group, file a blind reply or reveal it.",
+        "description": "给本公司岗位发信，recipients 填一个完整岗位地址，带上 messageId 和 body。省略 conversationId 使用双方的专属会话，岗位给老板发信时 recipients 填 []。群聊用 kind=post 和 mentions 点名。也支持跨公司信、盲评答复和揭示。",
         "properties": {"method": {"const": "conversation.send"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"}, "params": {"$ref": "#/definitions/SendMailParams"}},
         "x-kind": "command", "x-owner": "conversations", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/SendMailResult"}
       },
@@ -62,7 +62,7 @@
         "x-kind": "query", "x-owner": "conversations", "x-callers": ["owner", "role"], "x-result": {"$ref": "intervention.json#/definitions/DeliveryStatus"}
       },
       {
-        "description": "Dispatch an assignment locally or to an offered role on a peer company.",
+        "description": "从自己的岗位派活。给本公司岗位时，target 填自己，offeredTo 填接单岗位完整地址，带上 workspace、messageId 和正文 body，可省略 conversationId。引擎把正文送进对方信箱并唤醒它，交货回到原单。公开招领和跨公司派单仍需指定会话。",
         "properties": {"method": {"const": "assignments.dispatch"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/DispatchAssignmentParams"}},
         "x-kind": "command", "x-owner": "assignments", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/AssignmentView"}
       },
@@ -87,7 +87,7 @@
         "x-kind": "query", "x-owner": "artifact-store", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/ReadAssetResult"}
       },
       {
-        "description": "Spawn a worker with a local or instance-qualified placement.",
+        "description": "叫一个临时 Worker，默认沿用创建者的 Agent。要指定其他已登记的 Agent，填写 deviceId、instanceId 和 selection.accountRef。",
         "properties": {"method": {"const": "organization.spawnWorker"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/SpawnPlacementParams"}},
         "x-kind": "command", "x-owner": "organization", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/Worker"}
       },
@@ -158,8 +158,25 @@
       {"$ref": "collaboration.json#/definitions/GroupPostParams"},
       {"$ref": "collaboration.json#/definitions/BlindReplyParams"},
       {"$ref": "collaboration.json#/definitions/RevealParams"},
-      {"$ref": "base.json#/definitions/SendMessageParams"}
+      {"$ref": "base.json#/definitions/SendMessageParams"},
+      {"$ref": "#/definitions/DirectMessageParams"}
     ]},
+    "DirectMessageParams": {
+      "description": "Local direct mail without a conversation ID. A single recipient addresses a role. A role uses an empty list to address the owner.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "recipients": {"type": "array", "maxItems": 1, "items": {"$ref": "base.json#/definitions/RoleAddress"}},
+        "messageId": {"$ref": "#/definitions/Id"}, "body": {"type": "string"},
+        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"}, "companyId": {"$ref": "#/definitions/Id"}, "businessId": {"$ref": "#/definitions/Id"},
+        "groupId": {"$ref": "#/definitions/Id"}, "relationId": {"$ref": "#/definitions/Id"},
+        "mentions": {"$ref": "base.json#/definitions/SendMessageParams/properties/mentions"},
+        "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"}, "causeId": {"$ref": "#/definitions/Id"}
+      },
+      "required": ["messageId", "body", "recipients"],
+      "dependencies": {"causeKind": ["causeId"]},
+      "allOf": [{"$ref": "base.json#/definitions/OptionalScopeOwnership"}]
+    },
     "SendMailResult": {"oneOf": [
       {"$ref": "#/definitions/PeerMailRecord"},
       {"$ref": "collaboration.json#/definitions/BlindReplyReceipt"},
@@ -186,8 +203,21 @@
     },
     "DispatchAssignmentParams": {"oneOf": [
       {"$ref": "work.json#/definitions/PeerDispatchParams"},
-      {"$ref": "work.json#/definitions/DispatchParams"}
+      {"$ref": "work.json#/definitions/DispatchParams"},
+      {"$ref": "#/definitions/DirectDispatchParams"}
     ]},
+    "DirectDispatchParams": {
+      "description": "Address this local role directly and use the two roles’ conversation for the original and return mail.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "offeredTo": {"$ref": "base.json#/definitions/RoleAddress"}, "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
+        "messageId": {"$ref": "#/definitions/Id"}, "body": {"$ref": "work.json#/definitions/DispatchParams/properties/body"},
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"}, "companyId": {"$ref": "#/definitions/Id"}, "businessId": {"$ref": "#/definitions/Id"},
+        "groupId": {"$ref": "#/definitions/Id"}, "relationId": {"$ref": "#/definitions/Id"}, "causeId": {"$ref": "#/definitions/Id"}
+      },
+      "required": ["offeredTo", "workspace", "messageId", "body"],
+      "allOf": [{"$ref": "base.json#/definitions/OptionalScopeOwnership"}]
+    },
     "DeliverAssignmentParams": {"oneOf": [
       {"$ref": "work.json#/definitions/PeerDeliverParams"},
       {"$ref": "collaboration.json#/definitions/VersionedDeliveryParams"},
