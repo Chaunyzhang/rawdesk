@@ -9,6 +9,51 @@ pub type Sequence = i64;
 pub type PositiveSequence = i64;
 pub type LocalProofBinding = Option<serde_json::Value>;
 
+/// The original directed outbox identity, independent of the current connection and the
+/// cancellation command ID.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelPeerMailParams {
+    pub command_id: String,
+
+    pub source: CompanyAddress,
+
+    pub source_generation: i64,
+
+    pub target: CompanyAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanyAddress {
+    pub company_id: String,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CancelPeerMailResult {
+    pub status: PeerSendStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PeerSendStatus {
+    Cancelled,
+
+    Confirmed,
+
+    #[serde(rename = "needsReconciliation")]
+    NeedsReconciliation,
+
+    #[serde(rename = "possiblySent")]
+    PossiblySent,
+
+    Queued,
+}
+
 /// Check the presented TLS key against the registered peer, selected target and current
 /// trust before opening either channel. Reconnect keeps the source generation; the new
 /// connection generation invalidates old frames.
@@ -62,16 +107,6 @@ pub struct PeerIdentity {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstanceAddress {
-    pub device_id: String,
-
-    pub instance_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompanyAddress {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
@@ -1032,7 +1067,13 @@ pub struct PeerDeliveryEvidence {
     pub roles: Option<Vec<RecipientReceipt>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub send_status: Option<PeerSendStatus>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_for_peer: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_reason: Option<PeerWaitingReason>,
 }
 
 /// Inclusive missing source sequence interval above the contiguous acknowledgement.
@@ -1065,6 +1106,27 @@ pub struct DataMail {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_commit_sequence: Option<i64>,
+}
+
+/// Latest evidence explaining the wait. A missing current connection observation does not
+/// prove the peer offline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PeerWaitingReason {
+    #[serde(rename = "connectionNotObserved")]
+    ConnectionNotObserved,
+
+    #[serde(rename = "peerOffline")]
+    PeerOffline,
+
+    #[serde(rename = "protocolUnsupported")]
+    ProtocolUnsupported,
+
+    #[serde(rename = "receiptPending")]
+    ReceiptPending,
+
+    #[serde(rename = "trustRevoked")]
+    TrustRevoked,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1126,7 +1188,11 @@ pub struct WorkspaceLocation {
     pub root_id: String,
 }
 
-/// The holder pins a directory revision or a Git checkout revision and its exact commit.
+/// The holder pins the location and directory identity, records the exact verified commit
+/// for a Git checkout, and assigns a holder-local, monotonically increasing version of at
+/// least 1. The holder persists issued revisions and their pinned identities across
+/// restarts. A revision records what the holder pinned at issuance. The directory contents
+/// can change afterward.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceRevision {
     #[serde(skip_serializing_if = "Option::is_none")]

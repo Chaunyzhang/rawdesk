@@ -2,7 +2,9 @@ import { getValidator as driverValidator } from '@rawdesk/contracts/driver/valid
 import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { openRoundDigest } from '@rawdesk/contracts/harness';
-import { consumePermit, type AccountBudgetState } from '@rawdesk/budget/reserve';
+import { freezePeerGrants } from './peer-grants.js';
+import type { PeerOpenContext } from './peer-placement.js';
+import { type AccountBudgetState } from '@rawdesk/budget/reserve';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
 import type { LedgerScope } from '@rawdesk/contracts/round';
 import { checkInboundHeader } from '@rawdesk/command-runtime/round-ports';
@@ -13,8 +15,8 @@ import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runti
 import { readAccountBinding, readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import type { Occupant } from '@rawdesk/occupancy/attempt';
 import { authenticated, currentPlacement, launchRef, placementTrustError, remoteProfile,
-  type Launch, type PeerExecutionPort, type PeerLink } from './peer-placement.js';
-import { invalidReportItemId } from './ingest.js';
+  type Launch, type PeerExecutionPort, type PeerLink, type PeerRoute } from './peer-placement.js';
+import { resolveInvalidReport } from './ingest.js';
 import { takeOpen, markUnconfirmed } from './dispatch.js';
 import { intentRef, requeueUnsentMail } from './wake.js';
 import { boundaryServed } from './round-boundary.js';
@@ -34,7 +36,7 @@ import { grantRef } from '@rawdesk/privacy/grant';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, missingAccountNotice, resolveAccountConfig, type LaunchProfile } from './account-config.js';
-import { accountRecheckRef, ownerRequestedRecheck } from './account-recovery.js';
+import { accountRecheckRef, latestVendorRound, ownerRequestedRecheck } from './account-recovery.js';
 import { restoredRound } from './version-schedule.js';
 import { currentBoundaryCredentials } from './boundary-credentials.js';
 import { safeWakeBoundary } from './wait-boundary.js';
@@ -187,6 +189,7 @@ const validRejection = driverValidator('#/definitions/OpenRoundRejected');
 
 type PeerWake = {
   company: CompanyAddress; db: DatabaseSync; commit: Commit; peer?: PeerExecutionPort;
+  probes?: Pick<ReturnType<typeof import('./account-probes.js').companyAccountProbes>, 'recover' | 'pending'>;
   options: Pick<Start, 'buildId'>; committed?: { postMessage(watermark: number): void }; schedule?(): void;
   state: { active: boolean; closing: boolean; relinquished: boolean }; prepareWake: typeof prepareMailWake;
 };
@@ -277,13 +280,17 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
     roundId: randomUUID(), attemptId: randomUUID() };
   const tree = unsent?.tree ?? { launchId: randomUUID(), treeId: randomUUID(), treeGeneration: 1 };
   const { currency } = moneyLedgers(tx, selected.scope.businessId, seat.accountRef, account.account.registration.authMode === 'apiKey');
+  const business = selected.scope.businessId;
+  const requested = (business ? link.credentialRefs?.[business] ?? [] : []).map(item =>
+    typeof item === 'string' ? { credentialRef: item, resourceKind: 'credential' as const } : item);
   const intent = deps.prepareWake(db, tx, budgetFor(undefined, db), { round, tree, workspace: profile.workspace,
-    credentialRefs: selected.scope.businessId ? link.credentialRefs?.[selected.scope.businessId] ?? [] : [], roleInput: input, ...(trigger && { occurrence: trigger }), estimate: {
+    credentialRefs: requested.filter(item => item.resourceKind !== 'browserIdentity').map(item => item.credentialRef), roleInput: input, ...(trigger && { occurrence: trigger }), estimate: {
       intentId: unsent?.intentId ?? randomUUID(), estimatedMicros: estimate.estimatedMicros, currency,
       ...(estimate.tokens && { tokens: estimate.tokens }), ...(estimate.estimatedCredits && { estimatedCredits: estimate.estimatedCredits }), windows: windows.map(w => w!),
       basis: { kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
         sourceRef: profile.accountRef, reason: '执行机轮前用量预估' } } });
   if (!intent) return;
+  freezePeerGrants(tx, round, requested);
   const local = { deviceId: tx.company.deviceId, instanceId: tx.company.instanceId };
   const header = { sender: local, receiver: link.execution, protocolMajor: 1, requestId: intent.intentId,
     connectionGeneration: link.connectionGeneration, engineLaunchId: link.engineLaunchId };
@@ -295,15 +302,27 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   const frame: RemoteOpenRound = { kind: 'execution.openRound', launch, inputs };
   const error = checkRemoteOpenRound(link, undefined, frame);
   if (error) throw Error('Invalid remote launch: ' + error);
+  const first = claimHandoffInput(tx, round)?.input;
+  const challenge = tx.readRow({ domain: 'execution.send', id: round.attemptId })!.value.challenge;
+  put(tx, { domain: 'execution.peerOpenContext', id: round.attemptId }, { account: account.account, challenge,
+    systemPrompt: first ? handoffPrompt(first) : input.prompt, settingsVersion: input.settingsVersion,
+    credentialNames: business ? link.credentialNames?.[business] ?? {} : {}, open });
   put(tx, launchRef(round.attemptId), launch);
   return frame;
 }
 
-async function remoteReceipt(deps: PeerWake, link: PeerLink, original: Launch, frame?: RemoteOpenRound) {
+async function remoteReceipt(deps: PeerWake, link: PeerRoute | PeerLink, original: Launch, frame?: RemoteOpenRound) {
   const { peer } = deps;
   const id = original.permit.binding.round.attemptId;
   let outcome: Awaited<ReturnType<PeerExecutionPort['lookup']>> | undefined;
-  try { outcome = frame ? await peer!.open(link, frame) : await peer!.lookup(link, original); }
+  try {
+    const stored = frame && deps.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.peerOpenContext' AND id=?").get(id);
+    const saved = stored && JSON.parse(String(stored.value_json)) as PeerOpenContext | undefined;
+    const context = saved && { account: saved.account, challenge: saved.challenge, credentialNames: saved.credentialNames,
+      systemPrompt: saved.systemPrompt, settingsVersion: saved.settingsVersion };
+    if (frame && 'estimate' in link) outcome = await peer!.open(link, frame, context);
+    else if (!frame) outcome = await peer!.lookup(link, original);
+  }
   catch { /* A disconnected channel cannot prove non-receipt. */ }
   if (!activeWriter(deps)) return;
   const result = publish(deps, 'execution.remoteReceipt', tx => {
@@ -312,6 +331,8 @@ async function remoteReceipt(deps: PeerWake, link: PeerLink, original: Launch, f
     const reservation = tx.readRow({ domain: 'budget.reservation', id: original.permit.intentId })?.value;
     if (!attempt || attempt.terminalSourceId || attempt.state === 'released' || attempt.state === 'terminated' ||
         !reservation || reservation.state === 'released') return;
+    const admission = { domain: 'execution.peerAdmission', id };
+    if (!outcome && tx.readRow(admission)?.value.link) put(tx, admission, { requestId: original.header.requestId });
     if (!authenticated(tx, original.permit.binding.execution, link) || !outcome || !isDeepStrictEqual(outcome.launch, original) ||
         (outcome.state !== 'accepted' && outcome.state !== 'rejected')) {
       if (attempt.state !== 'needsReconciliation') markUnconfirmed(tx, { attemptId: id, reason: '等待执行机核对原启动号' });
@@ -337,17 +358,17 @@ async function remoteReceipt(deps: PeerWake, link: PeerLink, original: Launch, f
         if (change) tx.apply(change);
       }
     } else {
-      // Record a verified earlier use against its original reservation, even after handoff.
-      // This receipt cannot authorize another open or change the successor's settings.
-      if (reservation.state === 'reserved' && !tx.readRow({ domain: 'budget.permitUse', id: original.permit.permitId }))
-        tx.apply(consumePermit(tx, original.permit));
       const current = tx.readRow({ domain: 'occupancy.current', id: original.permit.binding.round.role.roleId })?.value;
       if (reservation.state === 'reserved' && current?.attemptId === id && attempt.state === 'needsReconciliation') put(tx, attemptRef(id), { ...attempt, state: 'starting' });
     }
-    const noticeRef = { domain: 'owner-inbox.item', id: invalidReportItemId(id) };
-    const notice = tx.readRow(noticeRef)?.value;
-    if (notice?.status === 'open') put(tx, noticeRef, { ...notice, status: 'resolved',
-      body: outcome.state === 'accepted' ? '执行机已确认收到原启动号。' : '执行机已确认拒绝原启动，预留已释放。' });
+    resolveInvalidReport(tx, id, outcome.state === 'accepted' ? '执行机已确认收到原启动号。' : '执行机已确认拒绝原启动，预留已释放。');
+    if (outcome.state === 'accepted' && !tx.readRow({ domain: 'budget.permitUse', id: original.permit.permitId })) {
+      const { company, execution, engineLaunchId, connectionGeneration, subject, trustVersion, accountRef } = link;
+      const bound = { company, execution, engineLaunchId, connectionGeneration, subject, trustVersion, accountRef };
+      if (!isDeepStrictEqual(tx.readRow(admission)?.value.link, bound))
+        put(tx, admission, { requestId: original.header.requestId, link: bound });
+      return 'retry' as const;
+    }
     put(tx, receiptRef(id), { state: outcome.state, requestId: original.header.requestId });
     return outcome.state;
   });
@@ -383,6 +404,22 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
     const selected = unsent ?? (occurrence ? pendingOccurrenceSelection(deps.db, tx, role,
       { ...occurrence, boundary: round => safeWakeBoundary(deps.db, tx, round) }) : nextMailSelection(deps.db, tx, role));
     if (!selected?.scope) return 'handled';
+    if (!unsent && deps.probes) {
+      if (latestVendorRound(deps.db, role, seat.sessionId, seat.occupancyGeneration)) {
+        const pending = deps.probes.pending(role.roleId);
+        if (pending) await pending;
+        if (!activeWriter(deps)) return 'handled';
+      }
+      const status = tx.readRow({ domain: 'occupancy.accountStatus', id: seat.accountRef })?.value;
+      if (status && (status.state === 'loginRequired' || status.state === 'exhausted' || status.state === 'cooldown' &&
+          (typeof status.retryAtMs !== 'number' || Date.now() >= status.retryAtMs ||
+           ownerRequestedRecheck(tx, role, { accountRef: seat.accountRef, sourceRef: String(status.sourceRef) })))) {
+        await deps.probes.recover({ round: { role, sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration,
+          roundId: randomUUID(), attemptId: randomUUID() }, tree: { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
+          ...(occurrence && { occurrence: { ...occurrence, boundary: round => safeWakeBoundary(deps.db, tx, round) } }) }, budgetFor(undefined, deps.db));
+        if (!activeWriter(deps)) return 'handled';
+      }
+    }
     if (!unsent && knownPeerBrake(tx, seat, selected.scope.businessId)) return 'handled';
   }
   if (placementTrustError(tx, seat.execution)) {
@@ -390,7 +427,13 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
       markUnconfirmed(writer, { attemptId: original.permit.binding.round.attemptId, reason: '原执行机授权已变更，等待核对' }));
     return 'handled';
   }
-  const link = await deps.peer.connect(deps.company, seat.execution, seat.accountRef, seat.model).catch(() => undefined);
+  // A queued launch already has an authenticated route. Poll that binding for its original
+  // receipt, without re-describing the account or negotiating another startup.
+  const queued = original && tx.readRow({ domain: 'execution.peerAdmission', id: original.permit.binding.round.attemptId })?.value.link as PeerRoute | undefined;
+  if (original && queued && authenticated(tx, seat.execution, queued))
+    return await remoteReceipt(deps, queued, original) ?? 'handled';
+  const link = await deps.peer.connect(deps.company, seat.execution, seat.accountRef, seat.model,
+      original ? undefined : readRegisteredAccount(tx, seat.accountRef)?.account).catch(() => undefined);
   if (!activeWriter(deps)) return 'handled';
   if (!link && !original) return 'retry';
   const frame = publish(deps, 'execution.prepareRemote', tx => {

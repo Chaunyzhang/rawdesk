@@ -855,9 +855,12 @@
       "required": ["location", "identity", "entryKind"]
     },
     "WorkspaceListing": {
-      "description": "directory identifies the opened list target or find root, including an empty directory.",
+      "description": "directory identifies the opened list target or find root, including an empty directory. When present, revision pins that directory's location and identity on its holder and includes the verified commit for a Git checkout.",
       "type": "object", "additionalProperties": false,
-      "properties": {"position": {"$ref": "base.json#/definitions/SnapshotPosition"}, "directory": {"$ref": "#/definitions/FileIdentity"}, "entries": {"type": "array", "items": {"$ref": "#/definitions/WorkspaceEntry"}}},
+      "properties": {
+        "position": {"$ref": "base.json#/definitions/SnapshotPosition"}, "directory": {"$ref": "#/definitions/FileIdentity"},
+        "entries": {"type": "array", "items": {"$ref": "#/definitions/WorkspaceEntry"}}, "revision": {"$ref": "#/definitions/WorkspaceRevision"}
+      },
       "required": ["position", "directory", "entries"]
     },
     "ListWorkspaceParams": {
@@ -930,7 +933,7 @@
       "required": ["patch"], "oneOf": [{"required": ["files"]}, {"required": ["commits"]}]
     },
     "WorkspaceRevision": {
-      "description": "The holder pins a directory revision or a Git checkout revision and its exact commit.",
+      "description": "The holder pins the location and directory identity, records the exact verified commit for a Git checkout, and assigns a holder-local, monotonically increasing version of at least 1. The holder persists issued revisions and their pinned identities across restarts. A revision records what the holder pinned at issuance. The directory contents can change afterward.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "location": {"$ref": "#/definitions/WorkspaceLocation"}, "version": {"$ref": "#/definitions/ArtifactVersionRef/properties/version"},
@@ -939,7 +942,7 @@
       "required": ["location", "version"]
     },
     "TransferWorkspaceParams": {
-      "description": "Explicit copy from the pinned source to destination. A Git commit carries its objects plus only the selected working changes. An omitted expectedTargetCommit permits creation of the destination ref only.",
+      "description": "Explicit copy from the pinned source to destination. The source holder validates source against its persisted issuance record. Replaying the same commandId with the same parameters refers to the original transfer without starting a second copy. A Git commit carries its objects plus only the selected working changes. An omitted expectedTargetCommit permits creation of the destination ref only.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "source": {"$ref": "#/definitions/WorkspaceRevision"}, "destination": {"$ref": "#/definitions/WorkspaceLocation"},
@@ -960,8 +963,12 @@
       "required": ["commit", "parents", "refs"]
     },
     "WorkspaceCommitGraph": {
+      "description": "When present, revision pins the repository checkout on its holder and includes its exact verified commit.",
       "type": "object", "additionalProperties": false,
-      "properties": {"position": {"$ref": "base.json#/definitions/SnapshotPosition"}, "repository": {"$ref": "#/definitions/WorkspaceLocation"}, "commits": {"type": "array", "items": {"$ref": "#/definitions/WorkspaceCommit"}}},
+      "properties": {
+        "position": {"$ref": "base.json#/definitions/SnapshotPosition"}, "repository": {"$ref": "#/definitions/WorkspaceLocation"},
+        "commits": {"type": "array", "items": {"$ref": "#/definitions/WorkspaceCommit"}}, "revision": {"$ref": "#/definitions/WorkspaceRevision"}
+      },
       "required": ["position", "repository", "commits"]
     },
     "RemoteDeliverySource": {

@@ -208,7 +208,8 @@ it('commits a worker reservation before send and reconciles a lost reply by the 
   await f.wake(worker);
   expect(f.lookups).toEqual([launch, launch]);
   expect(f.row('owner-inbox.item', invalidReportItemId(round.attemptId)).status).toBe('resolved');
-  expect(f.row('budget.permitUse', launch.permit.permitId)).toBeDefined();
+  expect(f.row('budget.reservation', launch.permit.intentId).state).toBe('reserved');
+  expect(f.row('budget.permitUse', launch.permit.permitId)).toBeUndefined();
   expect(f.frames).toHaveLength(1);
   expect(f.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='budget.reservation'").get()?.n).toBe(1);
 });
@@ -338,7 +339,8 @@ it('retains the original hold and claimed mail while a remote handoff awaits the
   expect(f.row('occupancy.current', editor.roleId).occupancyGeneration).toBe(2);
   await reconcileRetiredLaunch(f.deps, f.frames[0]!.launch);
   expect(f.lookups).toEqual([f.frames[0]!.launch]);
-  expect(f.row('budget.permitUse', permit.permitId)).toBeDefined();
+  expect(f.row('budget.reservation', permit.intentId).state).toBe('reserved');
+  expect(f.row('budget.permitUse', permit.permitId)).toBeUndefined();
 });
 
 it('routes each legacy and qualified placement through the public session tool exactly once', async () => {

@@ -185,6 +185,8 @@ export function readGroupMailbox(db: DatabaseSync, viewer: ConversationViewer, l
       ORDER BY m.commit_sequence, m.id`);
     const receipts = db.prepare(`SELECT d.value_json FROM json_each(?) r JOIN current_rows d
       ON d.domain='conversations.delivery' AND d.id=json_array(?, r.value ->> '$.roleId')
+      AND (d.value_json ->> '$.recipient.deviceId', d.value_json ->> '$.recipient.instanceId', d.value_json ->> '$.recipient.companyId')
+        = (r.value ->> '$.deviceId', r.value ->> '$.instanceId', r.value ->> '$.companyId')
       WHERE d.commit_sequence>? ORDER BY d.commit_sequence, d.id`);
     for (const row of letters.iterate(role.roleId, ...(conversationId === undefined ? [] : [conversationId]), role.roleId, afterSequence, afterSequence)) {
       const mail = JSON.parse(String(row.mail)) as Message<'wire'>;

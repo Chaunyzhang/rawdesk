@@ -1,0 +1,154 @@
+import { isDeepStrictEqual as equal } from 'node:util';
+import type { DatabaseSync } from 'node:sqlite';
+import { getValidator } from '@rawdesk/contracts/driver/validate';
+import { getValidator as treeValidator } from '@rawdesk/contracts/tree/validate';
+import { type OpenRound, openRoundDigest } from '@rawdesk/contracts/harness';
+import type { DriverCheckpoint } from '@rawdesk/contracts/driver';
+import { type WriteTransaction } from '@rawdesk/command-runtime/ports';
+import { rejectRound } from '@rawdesk/command-runtime/admit-round';
+import { roundDeliveryRef, returnUnsentDelivery } from '@rawdesk/conversations/delivery';
+import { confirmTree, consumeOpenPermit, markUnconfirmed } from './dispatch.js';
+import { budgetFor } from './round-config.js';
+import { harnessHandshakeAck, hostCommandVersions, resolveInvalidReport } from './ingest.js';
+import { authenticated, launchRef, type Launch, type PeerLink, type PeerOpenContext } from './peer-placement.js';
+import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
+import { grantRef as resourceGrant } from '@rawdesk/privacy/grant';
+import { injectPeerGrants } from './peer-grants.js';
+import { scopedCredentialValue } from './boundary-credentials.js';
+import { replaceProviderHost } from './provider-requests.js';
+import { intentRef, put, requeueUnsentMail, type MailIntent } from './wake.js';
+
+const validDriverFrame = getValidator() as (value: unknown) => value is {
+  kind: string; target?: { round: { attemptId: string } }; attemptId?: string;
+};
+
+export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: PeerLink, launch: Launch,
+  method: string, params: any) {
+  const { header, permit, tree } = launch;
+  const { round, execution, businessId } = permit.binding;
+  const id = round.attemptId;
+  const invalid = () => { throw Error('Remote round or live connection mismatch'); };
+  if (!equal(tx.readRow(launchRef(id))?.value, launch) || !authenticated(tx, execution, peer) ||
+      header.engineLaunchId !== peer.engineLaunchId || header.connectionGeneration !== peer.connectionGeneration) return invalid();
+  const link = { local: header.sender, peer: execution, engineLaunchId: peer.engineLaunchId, connectionGeneration: peer.connectionGeneration };
+  const ref = { domain: 'execution.peerHandshake', id };
+  const stored = tx.readRow({ domain: 'execution.peerOpenContext', id })?.value as (PeerOpenContext & { open: OpenRound }) | undefined;
+  if (!stored) return invalid();
+  const { challenge, open, credentialNames } = stored;
+  const checkpoint = tx.readRow(ref)?.value.checkpoint as DriverCheckpoint | undefined;
+  if (method === 'failed') {
+    if (tx.readRow({ domain: 'budget.permitUse', id: permit.permitId }) || params.uncertain) {
+      markUnconfirmed(tx, { attemptId: id, reason: '执行机原尝试待核对' });
+    } else {
+      const reservation = tx.readRow({ domain: 'budget.reservation', id: permit.intentId })?.value;
+      if (reservation?.state === 'released') return true;
+      const rejection = { kind: 'driver.openRejected' as const, attemptId: id, permitId: permit.permitId,
+        dispatch: 'notSent' as const, header: { ...header, sender: execution, receiver: header.sender },
+        error: { code: 'HOST_OFFLINE' as const, retry: 'none' as const, location: 'execution.openRound', correlationId: header.requestId } };
+      tx.apply(rejectRound(tx, launch, rejection));
+      const intent = tx.readRow(intentRef(id))!.value as MailIntent;
+      requeueUnsentMail(tx, intent);
+      for (const messageId of intent.messageIds) {
+        if (!tx.readRow(roundDeliveryRef(messageId, round.role))?.value.round) continue;
+        const change = returnUnsentDelivery(tx, messageId, round);
+        if (change) tx.apply(change);
+      }
+      resolveInvalidReport(tx, id, '执行机已确认拒绝原启动，预留已释放。');
+      put(tx, { domain: 'execution.peerReceipt', id }, { state: 'rejected', requestId: header.requestId });
+    }
+    return true;
+  }
+  const beforeInput = method === 'credentials' || method === 'confirm' || method === 'consume' ||
+    (method === 'report' && ['driver.checkpoint','driver.commandCapabilities'].includes(params?.kind));
+  if (beforeInput) {
+    const seat = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
+    const attemptRef = { domain: 'occupancy.attempt', id };
+    const attempt = tx.readRow(attemptRef)?.value;
+    const account = readRegisteredAccount(tx, permit.binding.accountRef);
+    if (!account || account.suspectedIdentitySourceRef || !equal(account.account, stored.account) ||
+        !attempt || attempt.terminalSourceId || seat?.attemptId !== id || seat.sessionId !== round.sessionId ||
+        seat.occupancyGeneration !== round.occupancyGeneration || !['starting','needsReconciliation'].includes(String(attempt.state))) {
+      if (method === 'consume' && !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId })) return 'notSent';
+      return invalid();
+    }
+    // A lost admission ACK may race the first authenticated callback from the original root.
+    if (attempt.state === 'needsReconciliation') put(tx, attemptRef, { ...attempt, state: 'starting' });
+  }
+  if (method === 'report' && params?.kind === 'driver.checkpoint') {
+    const checked = params as DriverCheckpoint;
+    if (!getValidator('#/definitions/DriverCheckpoint')(params) || !equal(checked.tree, tree) ||
+        checked.challenge !== challenge.challenge || !equal(checked.header, { ...challenge.header, sender: execution, receiver: header.sender }) ||
+        (checkpoint && !equal(checkpoint, params))) return invalid();
+    put(tx, ref, { checkpoint: params });
+    return { handshake: harnessHandshakeAck };
+  }
+  if (!checkpoint) return invalid();
+  if (method === 'report' && params?.kind === 'driver.commandCapabilities') {
+    const versions = hostCommandVersions(link, checkpoint, params);
+    if (open.kind === 'driver.openRoundV2' && !versions['driver.openRoundV2']) return invalid();
+    const parameterDigest = openRoundDigest(open);
+    if (parameterDigest !== launch.parameterDigest) return invalid();
+    replaceProviderHost(tx, id, tree, params.driverLaunchId);
+    put(tx, { domain: 'execution.hostCommands', id: tree.launchId }, { tree, driverLaunchId: params.driverLaunchId, link, commandVersions: versions });
+    const negotiated = { ...open, kind: 'driver.openRoundV2', parameterDigest };
+    return { open: versions['driver.openRoundV2'] ? negotiated : open, issued: { kind: negotiated.kind, parameterDigest,
+      originalRequestId: header.requestId, tree, permit, workspace: open.workspace, inputs: open.inputs } };
+  }
+  const grantRef = { domain: 'execution.peerGrantDelivery', id };
+  if (method === 'credentials') {
+    if (params.driverLaunchId !== checkpoint.driverLaunchId || tx.readRow(grantRef)) return invalid();
+    const environment: Record<string, string> = Object.create(null);
+    const audits: Record<string, string> = Object.create(null);
+    const held: { credentialRef: string; version: number }[] = [];
+    const result = injectPeerGrants(tx, { company: tx.company, round, tree, execution, ...(businessId !== undefined && { businessId }),
+      trustVersion: peer.trustVersion, subject: peer.subject, connectionGeneration: peer.connectionGeneration,
+      signal: new AbortController().signal, processKind: 'root', encrypted: true, resident: params.resident,
+      inject(name, value, version) { environment[credentialNames[name]!] = value; held.push({ credentialRef: name, version }); },
+      pendingAudit(name, auditId) { audits[name] = auditId; },
+    }, scope => Object.hasOwn(credentialNames, scope.credentialRef) ? scopedCredentialValue(tx.company.companyId, scope) : undefined);
+    if (result.status === 'replaceProcess') return { ...result };
+    if (params.resident !== 'unknown') held.push(...params.resident.credentials);
+    put(tx, grantRef, { audits, held, confirmed: false, driverLaunchId: checkpoint.driverLaunchId });
+    return { ...result, environment, held };
+  }
+  if (method === 'confirm') {
+    const identity = params.identity as import('@rawdesk/contracts/tree').TreeIdentityReport;
+    const delivery = tx.readRow(grantRef)?.value;
+    if (!delivery || params.driverLaunchId !== checkpoint.driverLaunchId || delivery.driverLaunchId !== checkpoint.driverLaunchId ||
+        !Array.isArray(params.names) || !equal([...params.names].sort(), Object.keys(delivery.audits as object).map(key => credentialNames[key]).sort()) ||
+        !treeValidator('#/definitions/TreeIdentityReport')(identity)) return invalid();
+    confirmTree(tx, id, link, identity);
+    if (!delivery.confirmed) {
+      for (const auditId of Object.values(delivery.audits as Record<string,string>)) {
+        const auditRef = { domain: 'privacy.injectionAudit', id: auditId };
+        const audit = tx.readRow(auditRef)?.value;
+        if (audit?.result !== 'effectUnknown' || audit.attemptId !== id) return invalid();
+        put(tx, auditRef, { ...audit, result: 'injected' });
+      }
+      put(tx, grantRef, { ...delivery, confirmed: true });
+    }
+    return true;
+  }
+  if (method === 'consume') {
+    const delivery = tx.readRow(grantRef)?.value;
+    if (!delivery?.confirmed || !equal(params, permit) || !tx.readRow({ domain: 'execution.send', id })?.value.identity) return invalid();
+    if (!(delivery.held as { credentialRef: string; version: number }[]).every(({ credentialRef, version }) => {
+      if (!businessId) return false;
+      const row = tx.readRow(resourceGrant({ businessId, execution, credentialRef }));
+      return row?.version === version && row.value.granted === true;
+    })) return 'notSent';
+    const result = consumeOpenPermit(tx, budgetFor(undefined, db), permit);
+    if (result === 'consumed') {
+      resolveInvalidReport(tx, id, '执行机原尝试已消费开轮凭证。');
+      put(tx, { domain: 'execution.peerReceipt', id }, { state: 'accepted', requestId: header.requestId });
+    }
+    return result;
+  }
+  if (method === 'report') {
+    if (!validDriverFrame(params)) return invalid();
+    // Control responses have only a vendor request ID. The outer launch binds the attempt for ingestControlResponse.
+    if (params.kind !== 'driver.controlResponse' && (params.target?.round?.attemptId ?? params.attemptId) !== id) return invalid();
+    return { forward: true as const, link, tree, attemptId: id, report: params };
+  }
+  return invalid();
+}
