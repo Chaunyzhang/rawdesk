@@ -25,6 +25,7 @@ import { deviceDispatch } from './pairing-dispatch.js';
 import { startSupervisor } from './start.js';
 import { peerArtifactRoutes, withArtifactRoutes } from './peer-artifacts.js';
 import { peerMailRoutes } from './peer-mail.js';
+import { peerDeliveryRoutes } from './peer-delivery.js';
 import { workspaceFilesHost } from './workspace-files.js';
 
 const { values } = parseArgs({ options: { instance: { type: 'string' } } });
@@ -45,6 +46,7 @@ const peerMail = peerMailRoutes();
 const peerArtifacts = peerArtifactRoutes(instanceRoot);
 let pair: Awaited<ReturnType<typeof startPairing>> | undefined;
 const workspaceFiles = workspaceFilesHost(endpoint, versionRoot, () => pair);
+const delivery = peerDeliveryRoutes(instanceRoot, workspaceFiles.deliveryAdapter, () => pair);
 const peerRounds = peerRoundRoute(endpoint, versionRoot, () => {
   if (!pair) throw localFailure('HOST_OFFLINE');
   return pair;
@@ -54,7 +56,7 @@ const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.pro
   if (transfers.size) return Promise.any([...transfers.values()].map(transfer => transfer.promise));
 }, config => {
   const options = peerRounds.options(config);
-  return { ...options, remote: workspaceFiles.remote(config.address, options.remote),
+  return { ...options, remote: delivery.remote(config, workspaceFiles.remote(config.address, options.remote)),
     companyRemote: withArtifactRoutes(peerMail.remote, peerArtifacts.remote) };
 });
 pair = supervisor.pairing;
@@ -105,6 +107,7 @@ async function startCompany() {
     handlers: new Map(Object.entries({
       peerArtifacts: peerArtifacts.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor),
       devices, peerMail: peerMail.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor), approval: tools.approval,
+      peerDelivery: delivery.dispatch(supervisor.endpointFor),
       workspaces: workspaceFiles.dispatch(supervisor.endpointFor),
       peerExecution: peerRounds.companyDispatch(async (company, launch, value, signal) => {
         const writer = writers.get(company.companyId);

@@ -226,7 +226,7 @@ function accountMoney(
       if (reservation.unpricedSources) ledgerBasis = estimated(reservation.basis, '部分用量仍无可比价格，沿用本地预估');
       else if (modelTotal || reservation.modelResultBasis?.kind === 'estimated') ledgerBasis = reservation.modelResultBasis;
     }
-  } else if (!closingSource) {
+  } else if (!closingSource || settled) {
     return; // A quota-only observation carries no monetary evidence.
   } else {
     newNet = localEstimate;
@@ -262,7 +262,8 @@ function account(
   }
   const changes: BudgetChanges = { rows: [], events: [] };
   const alreadySettled = reservation.state === 'settled';
-  if (terminal && alreadySettled && reservation.terminalSourceId) return changes;
+  if (terminal && alreadySettled && (reservation.terminalSourceId ||
+      (!Object.keys(reading?.tokens ?? {}).length && !reading?.accountWindows?.length))) return changes;
   if (reservation.state === 'released') throw budgetConflict('budget.reservation.released');
   accountMoney(tx, changes, reservation, prices, reading, terminal?.sourceRef, undefined, meter, rawTokens);
   accountWindows(tx, changes, reservation, reading, terminal?.sourceRef);
@@ -285,14 +286,15 @@ function account(
 }
 
 // Only committed readings and the original estimate may affect this settlement.
-export function reconcileReservation(tx: BudgetReader, consumptionId: string, sourceRef: string) {
+export function reconcileReservation(tx: BudgetReader, consumptionId: string, sourceRef: string,
+  cause: 'invalidDriverReport' | 'abandoned' = 'invalidDriverReport') {
   const { value: reservation, version } = reservationFor(tx, consumptionId);
   const changes: BudgetChanges = { rows: [], events: [] };
   if (reservation.state !== 'reserved') return { state: reservation.state, changes };
   const { permit } = reservation;
   const consumed = tx.readRow({ domain: 'budget.permitUse', id: permit.permitId });
   if (consumed) {
-    const reason = '驱动回报未通过校验';
+    const reason = cause === 'abandoned' ? '老板已放弃原请求，按已知用量和原预估结清' : '驱动回报未通过校验';
     accountMoney(tx, changes, reservation, () => undefined, undefined, sourceRef, reason);
     accountWindows(tx, changes, reservation, undefined, sourceRef, reason);
     closeCreditHold(tx, changes, reservation, sourceRef, Date.now());
@@ -306,7 +308,7 @@ export function reconcileReservation(tx: BudgetReader, consumptionId: string, so
   changes.events.push({ eventId: JSON.stringify([kind, consumptionId, sourceRef]), kind,
     target: permit.binding.round.role, commandId: permit.intentId, causeId: sourceRef,
     data: { consumptionId, currency: reservation.currency, netMicros: reservation.netMicros ?? 0,
-      reason: 'invalidDriverReport' } });
+      reason: cause } });
   return { state: reservation.state, changes };
 }
 

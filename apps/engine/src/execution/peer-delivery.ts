@@ -1,0 +1,174 @@
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual as equal } from 'node:util';
+import { registered } from '@rawdesk/artifact-store/delivery';
+import { needsExecutionDelivery } from '@rawdesk/command-runtime/assignment-commands';
+import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
+import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader } from '@rawdesk/command-runtime/ports';
+import { isLocalOwner } from '@rawdesk/command-runtime/session-caller';
+import { canonicalJson, readExecutionScope, type CompanyAddress, type Receipt, type RoleAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { sameCompany, sameInstance } from '@rawdesk/contracts/devices';
+import { getValidator as deviceValidator } from '@rawdesk/contracts/devices/validate';
+import type { RemoteLaunchPermit } from '@rawdesk/contracts/round';
+import type { Assignment, Delivery, DeliverParams, RegisterExecutionFileParams, ScopedArtifactRef, SessionToken, Worktree } from '@rawdesk/contracts/work';
+import { localFailure } from '@rawdesk/device-transport/local';
+import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
+import type { Commit } from '../runtime/writer-commands.js';
+import type { Start } from '../runtime/writer-config.js';
+import { broker } from './broker.js';
+import { launchRef, placementTrustError } from './peer-placement.js';
+import { abandonedRequest } from './provider-requests.js';
+import { put } from './wake.js';
+
+type Launch = RemoteLaunchPermit<'wire'>;
+export type ExecutionFile = { asset: ScopedArtifactRef; contentRef: string; byteLength: number; assignmentId: string };
+type Verified = Pick<ExecutionFile, 'asset' | 'contentRef' | 'byteLength'>;
+type GitReceipt = { ref: string; commit: string };
+type Args = RegisterExecutionFileParams | DeliverParams;
+type Caller = AuthenticatedCaller & { session?: SessionToken<'wire'> };
+const validate: (wire: unknown) => boolean = deviceValidator();
+export const executionFileRef = (asset: ScopedArtifactRef) => ({ domain: 'artifacts.executionFile', id: canonicalJson(asset) });
+const digest = (value: unknown) => createHash('sha256').update(canonicalJson(value)).digest('hex');
+const conflict = (): never => { throw localFailure('WRITE_CONFLICT'); };
+const denied = (): never => { throw localFailure('ACCESS_DENIED'); };
+const row = (ref: { domain: string; id: string }, value: Record<string, unknown>) => ({ ref, expectedVersion: 0, next: { version: 1, value } });
+
+export function executionDeliveries(options: Start, company: CompanyAddress, db: DatabaseSync, commit: Commit, writer: TransactionPort,
+  transfer = (request: object) => broker<Verified | GitReceipt>(options, { peerDelivery: request })) {
+  const root = join(options.endpoint.instanceRoot, 'companies', 'company-' + encodeURIComponent(company.companyId), 'artifacts');
+  const host = { deviceId: company.deviceId, instanceId: company.instanceId };
+  function plan(tx: TransactionReader, wire: WireCommandEnvelope, caller: Caller) {
+    const p = wire.params as Args, role = wire.target as RoleAddress;
+    const assignment = tx.readRow({ domain: 'assignments.assignment', id: p.assignmentId })?.value as Assignment<'wire'> | undefined;
+    if (!assignment || !sameCompany(role, company)) return denied();
+    if (!('executionFile' in p) && !needsExecutionDelivery(tx, wire, caller, assignment)) return;
+    if (!validate(wire)) throw localFailure('INVALID_ARGUMENT');
+    const scope = readExecutionScope(company.companyId, assignment);
+    const seat = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
+    const launch = typeof seat?.attemptId === 'string' ? tx.readRow(launchRef(seat.attemptId))?.value as Launch | undefined : undefined;
+    if (!launch) return conflict();
+    const { permit, tree } = launch, { round, execution } = permit.binding;
+    if (!equal(round.role, role) || !equal(readExecutionScope(company.companyId, permit.binding), scope) ||
+        !equal(seat?.sessionId, round.sessionId) || seat?.occupancyGeneration !== round.occupancyGeneration ||
+        !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId }) || sameInstance(execution, host) ||
+        placementTrustError(tx, execution) || abandonedRequest(tx, round, permit.intentId)) return denied();
+    if (!isLocalOwner(caller, company)) {
+      const token = caller.session;
+      if (caller.principal !== 'role' || !token || token.revoked || !equal(token.role, role) || caller.subjectId !== role.roleId ||
+          caller.sourceGeneration !== round.occupancyGeneration || token.occupancyGeneration !== round.occupancyGeneration ||
+          token.sessionId !== round.sessionId || !equal(token.tree, tree) || !sameInstance(caller.source, execution) ||
+          !sameInstance(token.execution, execution) || !equal(token, tx.readRow({ domain: 'session.token', id: token.tokenDigest })?.value)) return denied();
+    }
+    const view = openRoleActivityRead(db, { company }, { author: { ...company, kind: caller.principal, subjectId: caller.subjectId },
+      trustedOwner: isLocalOwner(caller, company) });
+    if (!view.canReadId(assignment.assignmentId) || !view.mailIsVisible(assignment.origin.messageId)) return denied();
+    const request = { company, launch, assignmentId: assignment.assignmentId, commandId: wire.commandId, scope };
+    const remoteSource = { origin: { round, execution, tree }, originalRequestId: wire.commandId, consumptionId: permit.consumptionId };
+    const key = JSON.stringify([round.attemptId, wire.commandId]);
+    const input = digest([wire, caller.principal, caller.subjectId, caller.source, caller.sourceGeneration, remoteSource]);
+    if ('executionFile' in p) {
+      const asset = { scope, version: { holder: host, artifactId: digest([scope, p.assignmentId, execution, p.executionFile]),
+        version: 1, digest: p.executionFile.digest } };
+      return { key, input, remoteSource, request: { ...request, file: p.executionFile }, attachments: [], legacy: [], expectedAsset: asset };
+    }
+    const attachments = p.attachments ?? [];
+    const files = attachments.map(asset => {
+      const saved = tx.readRow(executionFileRef(asset))?.value as ExecutionFile | undefined;
+      if (!saved || !equal(saved.asset, asset) || !equal(asset.scope, scope) || !sameInstance(asset.version.holder, host) ||
+          saved.assignmentId !== assignment.assignmentId || !view.canReadId(asset.version.artifactId)) return denied();
+      return saved;
+    });
+    const legacy = p.artifacts.map(ref => {
+      const file = registered(tx, ref);
+      if (!file || file.assignmentId !== p.assignmentId || !sameInstance(ref.holder, host) ||
+          !view.canReadId(ref.artifactId) || !/^(?:company-)?[a-f0-9]{64}\/[a-f0-9]{64}$/.test(file.contentRef) ||
+          !file.contentRef.endsWith('/' + ref.digest)) return conflict();
+      return file;
+    });
+    let destination;
+    if (p.reported?.commit || p.reported?.pullRequest) {
+      const trees = db.prepare("SELECT value_json FROM current_rows WHERE domain='workspaces.worktree' AND value_json->>'$.assignmentId'=?")
+        .all(assignment.assignmentId).map(r => JSON.parse(String(r.value_json)) as Worktree).filter(t => sameInstance(t.holder, host));
+      const repos = new Map(trees.map(t => [canonicalJson(t.repository.workspace), t.repository.workspace]));
+      if (repos.size > 1) return conflict();
+      const repo = repos.values().next().value ?? assignment.workspace;
+      if (repo.ownerDeviceId !== host.deviceId) return conflict();
+      destination = { holder: host, rootId: repo.rootId, relativePath: repo.relativePath };
+    }
+    return { key, input, remoteSource, attachments: files, legacy, request: { ...request, destination,
+      commit: p.reported?.commit, pullRequest: p.reported?.pullRequest } };
+  }
+  type Plan = NonNullable<ReturnType<typeof plan>>;
+  const prepared = new Map<string, { plan: Plan; proof: Verified | GitReceipt | undefined }>();
+  async function verifyFile(file: Verified) {
+    if (!Number.isSafeInteger(file.byteLength) || file.byteLength < 0 || !/^chunks\/upload-[a-f0-9]{64}\/[a-f0-9]{64}$/.test(file.contentRef) ||
+        !file.contentRef.endsWith('/' + file.asset.version.digest) || !sameInstance(file.asset.version.holder, host)) return conflict();
+    await verifyBytes(file.contentRef, file.byteLength, file.asset.version.digest);
+  }
+  async function verifyBytes(contentRef: string, byteLength: number, expected: string) {
+    const sha = createHash('sha256');
+    let size = 0;
+    for await (const bytes of createReadStream(join(root, contentRef))) { sha.update(bytes); size += bytes.length; }
+    if (size !== byteLength || sha.digest('hex') !== expected) return conflict();
+  }
+  function recheck(tx: TransactionReader, wire: WireCommandEnvelope, caller: Caller) {
+    const current = plan(tx, wire, caller);
+    if (!current) return conflict();
+    const ready = prepared.get(current.key);
+    if (!ready || !equal(current, ready.plan) || tx.readRow({ domain: 'execution.deliveryIntent', id: current.key })?.value.input !== current.input) return conflict();
+    return ready;
+  }
+  function record(tx: TransactionReader, wire: WireCommandEnvelope, caller: Caller, delivery: Delivery): DomainChanges {
+    const { plan: current, proof } = recheck(tx, wire, caller);
+    const original = { domain: 'assignments.remoteDeliveryRequest', id: current.key };
+    if (tx.readRow(original)) return conflict();
+    const link = { deliveryId: delivery.deliveryId, assignmentId: delivery.assignmentId, remoteSource: current.remoteSource };
+    const attachments = current.attachments.map(f => f.asset);
+    return { rows: [row(original, { deliveryId: delivery.deliveryId }), row({ domain: 'assignments.remoteDelivery', id: delivery.deliveryId }, link),
+      row({ domain: 'artifacts.deliveryReceipt', id: delivery.deliveryId },
+        { deliveryId: delivery.deliveryId, assignmentId: delivery.assignmentId, attachments, ...(proof && { received: proof }) })] };
+  }
+  async function prepare(wire: WireCommandEnvelope, caller: Caller, run: () => Receipt) {
+    const admitted = commit('execution.prepareDelivery', tx => {
+      if (tx.findReceipt({ companyId: company.companyId, sourceDeviceId: caller.source.deviceId, principal: caller.principal,
+        subjectId: caller.subjectId, sourceGeneration: caller.sourceGeneration, commandId: wire.commandId })) return;
+      const current = plan(tx, wire, caller);
+      if (!current) return;
+      const ref = { domain: 'execution.deliveryIntent', id: current.key }, intent = tx.readRow(ref);
+      if (intent && (intent.value.input !== current.input || digest(intent.value.request) !== digest(current.request))) return conflict();
+      if (!intent) put(tx, ref, { input: current.input, remoteSource: current.remoteSource, request: current.request });
+      const existing = current.expectedAsset && tx.readRow(executionFileRef(current.expectedAsset))?.value as ExecutionFile | undefined;
+      if (existing && existing.assignmentId !== current.request.assignmentId) return conflict();
+      return { current, existing };
+    });
+    if (!admitted) return run();
+    const { current, existing } = admitted, r = current.request;
+    let proof;
+    if ('file' in r || r.destination) {
+      proof = existing ?? await transfer(r);
+      if ('file' in r) {
+        if (!('asset' in proof) || !equal(proof.asset, current.expectedAsset)) return conflict();
+        await verifyFile(proof);
+      } else if (!('commit' in proof) || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(proof.commit) ||
+          r.commit && proof.commit !== r.commit || proof.ref !== 'refs/heads/rawdesk-delivery/' +
+          digest([company, r.assignmentId, current.remoteSource.origin.round.attemptId, wire.commandId])) return conflict();
+    }
+    for (const file of current.legacy) await verifyBytes(file.contentRef, file.byteLength, file.ref.digest);
+    for (const file of current.attachments) await verifyFile(file);
+    prepared.set(current.key, { plan: current, proof });
+    try { return run(); } finally { prepared.delete(current.key); }
+  }
+  async function register(wire: WireCommandEnvelope, caller: Caller) {
+    const handler: CommandHandler = { decide(tx) {
+      const { proof } = recheck(tx, wire, caller);
+      if (!proof || !('asset' in proof)) return conflict();
+      const ref = executionFileRef(proof.asset), saved = tx.readRow(ref);
+      if (saved && (saved.value.assignmentId !== wire.params.assignmentId || !equal(saved.value.asset, proof.asset))) return conflict();
+      return { status: 'applied', result: proof.asset, changes: { rows: saved ? [] : [row(ref, { ...proof, assignmentId: wire.params.assignmentId })] } };
+    } };
+    return prepare(wire, caller, () => execute(writer, wire, caller, handler));
+  }
+  return { record, prepare, register };
+}

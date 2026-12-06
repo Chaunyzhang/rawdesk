@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { constants, createWriteStream, existsSync, lstatSync, readdirSync } from 'node:fs';
+import { constants, createReadStream, createWriteStream, existsSync, lstatSync, readdirSync } from 'node:fs';
 import { mkdtemp, open, readFile, rm } from 'node:fs/promises';
 import { devNull } from 'node:os';
-import { basename, dirname, join, posix, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pipeline } from 'node:stream/promises';
 import { canonicalJson, type InstanceAddress } from '@rawdesk/contracts/base';
@@ -441,7 +442,158 @@ export function createWorkspaceTransfer(options: WorkspaceFilesOptions, gitPath 
     } finally { await rm(scratch, { recursive: true, force: true }); }
   }
 
-  return { files, list, graph, diff, selection, prepare, applyFiles, applyGit, authorize,
+  // Stage only the objects reachable from the requested commit. No source refs or checkout are changed.
+  async function deliveryStage<T>(oid: string | undefined, signal: AbortSignal, run: (repo: Repository) => Promise<T>) {
+    if (oid !== undefined && !objectId.test(oid)) invalid();
+    const cwd = await mkdtemp(join(instanceRoot, 'workspace-files', 'delivery-'));
+    const isolated = { cwd, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, LC_ALL: 'C',
+      HOME: cwd, USERPROFILE: cwd, XDG_CONFIG_HOME: cwd,
+      GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull, GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'https' },
+      verify: () => signal.throwIfAborted() };
+    try {
+      await git(isolated, ['init', '--bare', '--template=', '--object-format=' + (oid?.length === 64 ? 'sha256' : 'sha1')], signal);
+      return await run(isolated);
+    } finally { await rm(cwd, { recursive: true, force: true }); }
+  }
+
+  async function packDelivery(repo: Repository, oid: string, path: string, signal: AbortSignal) {
+    const fd = await open(path, 'wx', 0o600);
+    try { await gitStreams(repo, ['pack-objects', '--stdout', '--revs'], ['pipe', fd.fd, 'ignore'], signal, oid + '\n'); }
+    finally { await fd.close(); }
+  }
+
+  async function exportDelivery(location: WorkspaceLocation, oid: string, output: string, signal: AbortSignal) {
+    return files.withObject(location, obj => repository(obj, async source => {
+      if (!objectId.test(oid)) invalid();
+      await commit(source, oid, signal);
+      await verifyPaths(location, await tree(source, oid, signal), source, signal);
+      await deliveryStage(oid, signal, async stage => {
+        const pack = join(stage.cwd, 'source.pack');
+        await packDelivery(source, oid, pack, signal);
+        await importPack(stage, pack, signal);
+        await git(stage, ['update-ref', 'refs/heads/delivery', oid], signal);
+        await git(stage, ['bundle', 'create', output, 'refs/heads/delivery'], signal);
+      });
+    }, signal));
+  }
+
+  async function installDelivery(destination: WorkspaceLocation, host: Repository, stage: Repository, oid: string, ref: string,
+    signal: AbortSignal) {
+    if (!ref.startsWith('refs/heads/') || !objectId.test(oid)) invalid();
+    await git(host, ['check-ref-format', ref], signal);
+    await commit(stage, oid, signal);
+    await git(stage, ['fsck', '--strict', '--no-reflogs', oid], signal);
+    await verifyPaths(destination, await tree(stage, oid, signal), stage, signal);
+    const checkFree = async () => {
+      const list = await git(host, ['worktree', 'list', '--porcelain', '-z'], signal);
+      if (list.toString().split('\0').includes('branch ' + ref)) conflict();
+      const symbolic = await text(host, ['symbolic-ref', '-q', '--no-recurse', ref], signal).catch(error => {
+        if (error.code === 1 || error.code === 128) return ''; throw error;
+      });
+      if (symbolic) conflict();
+    };
+    await checkFree();
+    const current = () => text(host, ['rev-parse', '--verify', '--quiet', ref], signal).catch(error => {
+      if (error.code === 1) return ''; throw error;
+    });
+    const prior = await current();
+    if (prior && prior !== oid) conflict();
+    const pack = join(stage.cwd, 'delivery.pack');
+    await packDelivery(stage, oid, pack, signal);
+    await importPack(host, pack, signal);
+    await checkFree();
+    if (!prior) {
+      try { await git(host, ['update-ref', '--no-deref', ref, oid, zero(oid)], signal); }
+      catch { signal.throwIfAborted(); if (await current() !== oid) conflict(); }
+    }
+    if (await current() !== oid) conflict();
+    return { commit: oid, ref };
+  }
+
+  async function verifyDelivery(destination: WorkspaceLocation, oid: string, ref: string, signal: AbortSignal) {
+    return files.withObject(destination, obj => repository(obj, async host => {
+      if (!ref.startsWith('refs/heads/') || !objectId.test(oid) || await commit(host, ref, signal) !== oid) conflict();
+      await git(host, ['rev-list', '--objects', '--missing=error', oid], signal);
+      await verifyPaths(destination, await tree(host, oid, signal), host, signal);
+      return { commit: oid, ref };
+    }, signal));
+  }
+
+  // The verified v2/v3 header ends in a blank line. Pass the original pack bytes,
+  // including its trailer, to strict index-pack in the empty object database.
+  async function unpackBundle(stage: Repository, bundle: string, signal: AbortSignal) {
+    const fd = await open(bundle, 'r');
+    const buffer = Buffer.alloc(8192);
+    let offset = 0, previous = 0;
+    try {
+      for (;;) {
+        const { bytesRead } = await fd.read(buffer, 0, buffer.length, offset);
+        if (!bytesRead) conflict();
+        for (let i = 0; i < bytesRead; i++) {
+          if (previous === 10 && buffer[i] === 10) {
+            const pack = join(stage.cwd, 'incoming.pack');
+            await pipeline(createReadStream(bundle, { start: offset + i + 1 }), createWriteStream(pack, { flags: 'wx', mode: 0o600 }), { signal });
+            await importPack(stage, pack, signal);
+            return;
+          }
+          previous = buffer[i]!;
+        }
+        offset += bytesRead;
+      }
+    } finally { await fd.close(); }
+  }
+
+  async function importDelivery(destination: WorkspaceLocation, oid: string, ref: string, bundle: string, signal: AbortSignal) {
+    return files.withObject(destination, obj => repository(obj, host => deliveryStage(oid, signal, async stage => {
+      await git(stage, ['bundle', 'verify', bundle], signal);
+      const heads = await text(stage, ['bundle', 'list-heads', bundle], signal);
+      if (heads !== oid + ' refs/heads/delivery') conflict();
+      await unpackBundle(stage, bundle, signal);
+      return installDelivery(destination, host, stage, oid, ref, signal);
+    }), signal));
+  }
+
+  async function fetchDelivery(destination: WorkspaceLocation, expected: string | undefined, ref: string,
+    pr: { repository: string; number: number } | undefined, signal: AbortSignal) {
+    return files.withObject(destination, obj => repository(obj, async host => {
+      const origin = await text(host, ['config', '--local', '--no-includes', '--get', 'remote.origin.url'], signal)
+        .catch(error => { if (error.code === 1) return ''; throw error; });
+      if (!origin) return;
+      if (!expected && !pr || expected && !objectId.test(expected) || pr && (!Number.isSafeInteger(pr.number) || pr.number < 1)) invalid();
+      const remoteRef = pr ? 'refs/pull/' + pr.number + '/head' : expected!;
+      const local = isAbsolute(origin) || origin.startsWith('file:');
+      const url = local ? undefined : (() => { try { return new URL(origin); } catch { return denied(); } })();
+      if (url && (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)) denied();
+      if (pr && pr.repository !== origin && (!url || pr.repository !== url.pathname.slice(1).replace(/\.git$/, ''))) denied();
+      return deliveryStage(expected, signal, async stage => {
+        let actual: string;
+        if (local) {
+          // A local remote must itself be in this registered root and pass the same repository guard.
+          const location = await files.withObject({ ...destination, relativePath: '.' }, async root => {
+            const path = origin.startsWith('file:') ? fileURLToPath(origin) : origin;
+            if (!within(root.path, path)) denied();
+            return { ...destination, relativePath: relative(root.path, path).split('\\').join('/') || '.' };
+          });
+          actual = await files.withObject(location, source => repository(source, async remote => {
+            const id = await commit(remote, remoteRef, signal);
+            await verifyPaths(location, await tree(remote, id, signal), remote, signal);
+            const pack = join(stage.cwd, 'remote.pack');
+            await packDelivery(remote, id, pack, signal);
+            await importPack(stage, pack, signal);
+            return id;
+          }, signal));
+        } else {
+          await git(stage, ['-c', 'credential.helper=', '-c', 'http.followRedirects=false', '-c', 'fetch.fsckObjects=true',
+            'fetch', '--no-tags', '--no-recurse-submodules', '--', origin, remoteRef], signal);
+          actual = await commit(stage, 'FETCH_HEAD', signal);
+        }
+        if (expected && expected !== actual) conflict();
+        return installDelivery(destination, host, stage, actual, ref, signal);
+      });
+    }, signal));
+  }
+
+  return { verifyDelivery, exportDelivery, importDelivery, fetchDelivery, files, list, graph, diff, selection, prepare, applyFiles, applyGit, authorize,
     close() { files.close(); if (journal.isOpen) journal.close(); } };
 }
 
