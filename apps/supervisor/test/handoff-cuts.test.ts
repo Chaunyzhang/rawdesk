@@ -66,6 +66,8 @@ async function setup(interrupt?: Cut, loseReply = false) {
   });
   let cut: Cut | undefined = interrupt;
   const target = { platform: process.platform, arch: process.arch } as BuildTarget;
+  // update.json: manifests for platforms other than macOS declare the portable digest format.
+  const format = process.platform === 'darwin' ? {} : { artifactDigestFormat: 'portable-v2' as const, executablePaths: [] };
   const ports: RuntimePorts = {
     activation: {
       async handoff(request) {
@@ -96,7 +98,7 @@ async function setup(interrupt?: Cut, loseReply = false) {
     },
     async verify(build): Promise<SignedBuild> {
       return { manifest: { build, sourceRepository: 'example/rawdesk', sourceTree: '4'.repeat(40),
-        sourceCommit: ticket.mergeReceipt.resultCommit, ...target, engineVersion: 1,
+        sourceCommit: ticket.mergeReceipt.resultCommit, ...target, ...format, engineVersion: 1,
         ...(build.buildId === candidate.buildId && { update: { updateId, firstBaselineDigest: '5'.repeat(64) } }) },
         proof: { manifestDigest: '6'.repeat(64), publicKeyRef: 'fixture', signature: 'fixture' } };
     },

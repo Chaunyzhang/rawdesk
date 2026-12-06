@@ -111,7 +111,9 @@ async function publishUpdate(instanceRoot: string, database: CompanyDatabase, wr
     updater: { signBaseline: async manifest => signed(manifest) } }, updateId);
   assert.equal(baseline.state, 'published');
   const target = { platform: process.platform, arch: process.arch } as BuildTarget;
-  const manifest: BuildManifest = { ...target, engineVersion, build: next.build,
+  // update.json: manifests for platforms other than macOS declare the portable digest format.
+  const format = process.platform === 'darwin' ? {} : { artifactDigestFormat: 'portable-v2' as const, executablePaths: [] };
+  const manifest: BuildManifest = { ...target, ...format, engineVersion, build: next.build,
     sourceRepository: ticket.target.pullRequest.repository, sourceCommit: ticket.mergeReceipt.resultCommit,
     sourceTree: '4'.repeat(40), update: { updateId, firstBaselineDigest: baseline.baseline.proof.manifestDigest } };
   const build = signed(manifest);

@@ -29,7 +29,7 @@ function waitingVendor(dir: string, scenario: string) {
     });
   `, scenario], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     env: { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: dir, USERPROFILE: dir,
-      HOME: dir, TMPDIR: dir, PATH: dirname(process.execPath) } });
+      HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, PATH: dirname(process.execPath) } });
   const closed = once(child, 'exit');
   return {
     receive: () => Promise.race([once(child, 'message').then(([message]) => message),

@@ -28,7 +28,7 @@ it('records a rollback through the supervisor runtime-control worker and the liv
   const child = fork(main, ['--instance=' + instance.instanceId], { cwd: root, execArgv: [],
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
     env: { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: root, USERPROFILE: root,
-      HOME: root, TMPDIR: tmpdir(), PATH: process.env.PATH, RAWDESK_EXECUTION_LINK: key } });
+      HOME: root, TMPDIR: tmpdir(), TEMP: tmpdir(), TMP: tmpdir(), PATH: process.env.PATH, RAWDESK_EXECUTION_LINK: key } });
   const exited = once(child, 'exit');
   const unexpectedExit = exited.then(([code, signal]) => { throw Error('Engine exited during rollback proof: ' + (signal ?? code)); });
   let control: Worker | undefined;
