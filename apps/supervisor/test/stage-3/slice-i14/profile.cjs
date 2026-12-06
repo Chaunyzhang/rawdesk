@@ -8,14 +8,23 @@ const { syncBuiltinESMExports } = require('node:module');
 const now = () => Number(process.hrtime.bigint()) / 1e6;
 const log = (stage, at = now(), extra = {}) => fs.appendFileSync(path.join(process.cwd(), 'profile.jsonl'),
   JSON.stringify({ stage, at, thread: threads.threadId, ...extra }) + '\n');
+// Keep FULL commit intervals in memory. Emit them after the writer exits so the
+// disk probe adds no writes between receipt and stdin and can explain a slow sample.
+const commits = [];
+process.once('exit', () => {
+  if (commits.length) fs.writeSync(2, 'I14 SQLite commits ' + JSON.stringify(commits) + '\n');
+});
 const OriginalDatabase = sqlite.DatabaseSync;
 sqlite.DatabaseSync = class extends OriginalDatabase {
   constructor(file, options) {
     super(file, options ?? {});
+    this.profileWriter = !options?.readOnly && String(file).endsWith('company.sqlite');
     if (String(file).endsWith('company.sqlite')) log(options?.readOnly ? 'readerDb' : 'writerDb');
   }
   exec(sql) {
+    const start = this.profileWriter && sql === 'COMMIT' ? now() : undefined;
     const result = super.exec(sql);
+    if (start !== undefined) commits.push([start, now()]);
     if (sql.includes('PRAGMA user_version=14') || sql.includes('PRAGMA user_version = 14')) log('lastMigration');
     return result;
   }

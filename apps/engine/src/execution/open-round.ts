@@ -324,7 +324,7 @@ export async function wake(deps: {
       const lines = createInterface({ input: socket });
       socket.once('close', () => lines.close());
       await once(socket, 'connect');
-      mark('socketConnected');
+      const connectedAt = timing && controlClockMs();
       const packet = JSON.stringify({
         token: process.env.RAWDESK_EXECUTION_LINK, ...(intent.resume && { resume: intent.resume }), ...(request.replacesPrepared && { replacesPrepared: request.replacesPrepared }),
         ...(occurrence?.generation && { wakeGeneration: occurrence.generation }), open: frame, challenge, enginePid: process.pid, credentialNames: credentials,
@@ -338,6 +338,7 @@ export async function wake(deps: {
       }) + '\n';
       const sentAt = timing && controlClockMs();
       socket.write(packet);
+      mark('socketConnected', connectedAt);
       mark('dispatched', sentAt);
       for await (const line of lines) {
         if (archiveFailed) break;
@@ -365,11 +366,12 @@ export async function wake(deps: {
         const pending = handle(context, message);
         const reply = pending instanceof Promise ? await pending : pending;
         if (reply) {
+          const replyAt = timing && controlClockMs();
+          socket.write(JSON.stringify(reply) + '\n');
           if (timing && !context.terminalHandled) {
             const stage = message.method === 'report' ? message.params?.kind : message.method;
-            if (['driver.checkpoint', 'driver.commandCapabilities', 'credentials', 'consume', 'confirm'].includes(stage)) mark(stage);
+            if (['driver.checkpoint', 'driver.commandCapabilities', 'credentials', 'consume', 'confirm'].includes(stage)) mark(stage, replyAt);
           }
-          socket.write(JSON.stringify(reply) + '\n');
         }
       }
       if (!state.closing && !context.terminalHandled) throw new Error('Driver connection closed');

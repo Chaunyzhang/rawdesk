@@ -6,7 +6,7 @@ use std::{fs::OpenOptions, io::Write, path::Path};
 #[cfg(unix)]
 pub(super) fn monotonic_ms() -> Option<f64> {
     #[cfg(target_os = "macos")]
-    let clock = libc::CLOCK_MONOTONIC_RAW; // mach_continuous_time in nanoseconds
+    let clock = libc::CLOCK_MONOTONIC_RAW; // Match the Node 24/libuv clock across sleep and wake.
     #[cfg(not(target_os = "macos"))]
     let clock = libc::CLOCK_MONOTONIC;
     let mut ts = libc::timespec {

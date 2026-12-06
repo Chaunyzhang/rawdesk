@@ -38,6 +38,8 @@ export async function idleDeliveries(client: Client, company: CompanyAddress, wo
   const role = { ...company, roleId: 'ceo' }, cfg = join(root, 'account');
   const completed = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.terminalSourceId' IS NOT NULL");
   const samples: Record<string, number>[] = [];
+  const starts: number[] = [];
+  const sent: { command: CommandEnvelope<'conversation.send'>; receipt: Awaited<ReturnType<Client['command']>> }[] = [];
   let pid: number | undefined, proxy: number | undefined;
   for (let i = 0; i <= 20; i++) {
     const messageId = randomUUID();
@@ -56,10 +58,19 @@ export async function idleDeliveries(client: Client, company: CompanyAddress, wo
     expect([prompt.pid, prompt.proxy]).toEqual([pid, proxy]);
     writeFileSync(join(cfg, 'finish-' + prompt.prompt), '');
     await vi.waitFor(() => expect(completed.get()!.n).toBe(i + 1), { timeout: 4000, interval: 10 });
+    sent.push({ command, receipt });
+  }
+  // Read diagnostics after the 20 sends. A background log flush must not pace the workload.
+  for (const [i, { command, receipt }] of sent.entries()) {
+    const { messageId } = command.params;
     const correlationId = createHash('sha256').update(JSON.stringify([company.companyId, messageId])).digest('hex');
-    const rows = lines(join(root, 'logs', 'delivery-timing.jsonl')).filter(row => row.correlationId === correlationId);
     const stages = ['received', 'committed', 'openStarted', 'budgetReserved', 'dispatchCommitted', i ? 'sessionReused' : 'sessionIssued',
       'socketConnected', 'dispatched', 'hostReceived', 'driver.checkpoint', 'driver.commandCapabilities', 'credentials', 'consume', 'confirm', 'stdinWritten'];
+    const rows = await vi.waitFor(() => {
+      const found = lines(join(root, 'logs', 'delivery-timing.jsonl')).filter(row => row.correlationId === correlationId);
+      expect(found.length).toBeGreaterThanOrEqual(stages.length);
+      return found;
+    }, { timeout: 4000, interval: 10 });
     const sample: Record<string, number> = {};
     const times = stages.map(stage => {
       const match = rows.filter(row => row.stage === stage);
@@ -72,7 +83,7 @@ export async function idleDeliveries(client: Client, company: CompanyAddress, wo
     const reads = lines(join(root, 'profile.jsonl')).filter(row => row.stage === 'configRead' && row.at >= times[0]! && row.at <= times.at(-1)!);
     sample.configRead = reads.reduce((sum, row) => sum + row.duration, 0);
     sample.configReads = reads.length;
-    if (i) samples.push(sample);
+    if (i) { samples.push(sample); starts.push(times[0]!); }
     if (i === 20) {
       expect(await client.command(command)).toEqual(receipt);
       expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='budget.permitUse'").get()!.n).toBe(21);
@@ -85,6 +96,7 @@ export async function idleDeliveries(client: Client, company: CompanyAddress, wo
       expect(Number(reserved)).toBeLessThanOrEqual(Number(dispatched));
     }
   }
+  console.info('I14 starts', JSON.stringify(starts));
   console.info('I14 delivery', JSON.stringify(samples));
   console.info('I14 processes', JSON.stringify({ vendor: pid, proxy, hosts: lines(join(root, 'fixture-processes.jsonl')).map(row => row.pid) }));
 }

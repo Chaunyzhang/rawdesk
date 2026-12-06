@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import { deliveryTiming } from '../../../src/delivery-timing.js';
 import { localLog } from '../../../src/local-log.js';
 
-it('turns tracing on and off for resident writers and keeps the same message correlated across stages', () => {
+it('batches marks after the caller yields and turns tracing off for resident writers', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rd-delivery-'));
   try {
     mkdirSync(join(root, 'logs'));
@@ -13,15 +13,19 @@ it('turns tracing on and off for resident writers and keeps the same message cor
     expect(deliveryTiming(root)).toBeUndefined();
     writeFileSync(file, '');
     const mark = deliveryTiming(root)!;
-    mark('company', ['first', 'second'], 'received', 1);
-    deliveryTiming(root)!('company', ['first'], 'hostReceived', 2, 'attempt');
-    mark('other-company', ['first'], 'received', 3);
+    const ids = ['first', 'second'];
+    const flushed = mark('company', ids, 'received', 1);
+    ids.length = 0;
+    expect(deliveryTiming(root)!('company', ['first'], 'hostReceived', 2, 'attempt')).toBe(flushed);
+    expect(mark('other-company', ['first'], 'received', 3)).toBe(flushed);
+    expect(readFileSync(file, 'utf8')).toBe('');
+    await flushed;
     const [a, b, c, d] = readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(a).toEqual({ correlationId: expect.stringMatching(/^[a-f0-9]{64}$/), stage: 'received', atMs: 1 });
     expect(c).toEqual({ ...a, stage: 'hostReceived', atMs: 2, attemptId: 'attempt' });
     expect(new Set([a.correlationId, b.correlationId, d.correlationId]).size).toBe(3);
     unlinkSync(file);
-    mark('company', ['first'], 'stdinWritten', 4, 'attempt');
+    await mark('company', ['first'], 'stdinWritten', 4, 'attempt');
     expect(existsSync(file)).toBe(false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

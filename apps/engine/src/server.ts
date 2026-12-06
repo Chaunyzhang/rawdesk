@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { isMainThread, workerData, type MessagePort } from 'node:worker_threads';
 import {
@@ -51,6 +52,7 @@ interface ReadCompany {
   read(query?: CompanyRead): Promise<CompanySnapshot>;
 }
 interface CompanyRuntime extends ReadCompany {
+  readonly firstWrite: Promise<Receipt> | undefined;
   write(command: WireCommandEnvelope, caller: AuthenticatedCaller): Promise<Receipt>;
   close(): Promise<void>;
 }
@@ -123,16 +125,16 @@ export function mailHandlers(directory: string, company: CompanyAddress) {
 
 if (!isMainThread && workerData?.rawdeskMailWriter) serveCompanyWriter(mailHandlers(workerData.presets, workerData.company));
 
-function companyRuntime(company: CompanyAddress, path: string, presets: string, assembly: EngineAssembly): CompanyRuntime {
+function companyRuntime(company: CompanyAddress, path: string, presets: string, assembly: EngineAssembly, ready: boolean): CompanyRuntime {
   const db = { ...assembly.writerData, company, path, presets, rawdeskMailWriter: assembly.writerEntry === undefined };
   const shared = assembly.companyReader?.(company.companyId);
   let writer: ReturnType<typeof startCompanyWriter> | undefined;
   let reader: ReturnType<typeof startCompanyReader> | undefined;
-  let ready = existsSync(path);
   let firstWrite: Promise<Receipt> | undefined;
   let changed = new AbortController();
   return {
     get changed() { return changed.signal; },
+    get firstWrite() { return firstWrite; },
     async write(command: WireCommandEnvelope, caller: AuthenticatedCaller) {
       writer ??= startCompanyWriter({ ...db, initializeEmpty: command.method === 'organization.create' &&
         isCreateCompanyRequest(command as CommandEnvelope<'organization.create'>), ...(shared && { readerPort: shared.writerPort() }) },
@@ -228,9 +230,10 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
     let runtime = companies.get(id);
     if (!runtime) {
       const path = platformLayout().companyDatabase(endpoint.instanceRoot, id);
+      const installed = existsSync(path) && !incompleteCompanyInstall(path);
       if (create) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      else if (!existsSync(path) || incompleteCompanyInstall(path)) return undefined;
-      runtime = companyRuntime({ ...instance, companyId: id }, path, options.presets, assembly);
+      else if (!installed) return undefined;
+      runtime = companyRuntime({ ...instance, companyId: id }, path, options.presets, assembly, installed);
       companies.set(id, runtime);
     }
     return runtime;
@@ -267,12 +270,22 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
     }
   }
   let coldCompanyPage = companies.size === 0;
+  async function warmCompanyPage() {
+    const methods = ['organization.read', 'organization.listWorkers', 'inbox.list', 'conversation.read', 'occupancy.status'];
+    const validators = new Set(methods.map(method => catalog.get(method)?.validate));
+    for (const validate of validators) {
+      if (!validate || !('schemaEnv' in validate)) continue;
+      await yieldTurn();
+      try { void validate.schemaEnv; }
+      catch { /* Surface a validation error through the query that uses this schema. */ }
+    }
+  }
   const readers = new Map(Object.entries({ 'organization.read': readInstance, 'runtime.status': readInstance,
     'conversation.read': readMailbox, 'conversation.subscribe': readMailbox, ...assembly.readers }));
   const log = localLog(endpoint.instanceRoot, buildId, 'engine', launch);
   const listener = await listenLocal(endpoint, launch, async function* ({ kind, request }, source, signal) {
     const start = performance.now();
-    if (request.method === 'conversation.send' && typeof request.params?.messageId === 'string' && request.target?.companyId) {
+    if (request.method === 'conversation.send' && typeof request.params?.messageId === 'string' && typeof request.target?.companyId === 'string') {
       const at = controlClockMs();
       deliveryTiming(endpoint.instanceRoot)?.(request.target.companyId, [request.params.messageId], 'received', at);
     }
@@ -316,13 +329,7 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
         const writing = runtime.write(request, caller);
         if (coldCompanyPage && create && isCreateCompanyRequest(create)) {
           coldCompanyPage = false;
-          // Compile the validation code used by the first page while its independent
-          // writer opens SQLite. Accessing the Ajv metadata does not execute a request.
-          for (const method of ['organization.read', 'organization.listWorkers', 'inbox.list', 'conversation.read', 'occupancy.status']) {
-            const validate = catalog.get(method)?.validate;
-            try { if (validate && 'schemaEnv' in validate) void validate.schemaEnv; }
-            catch { /* A query's validation error belongs to that query, not the create receipt. */ }
-          }
+          void warmCompanyPage();
         }
         const receipt = await writing;
         log({ commandId: id, result: 'error' in receipt ? receipt.error.code : receipt.status, durationMs: performance.now() - start });
@@ -331,6 +338,9 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
       }
       const read = readers.get(request.method);
       if (!read) throw localFailure('PROTOCOL_UNSUPPORTED', id);
+      // Company projections can open the shared reader directly, bypassing runtime.read().
+      const installing = request.target.companyId && companies.get(request.target.companyId)?.firstWrite;
+      if (installing) await installing;
       for await (const value of read(request, { caller, signal, company, companyIds: [...companies.keys()] })) {
         if (operation.kind === 'query') log({ commandId: id, result: 'read', durationMs: performance.now() - start });
         yield value;
