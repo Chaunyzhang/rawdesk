@@ -175,7 +175,10 @@ async function treePeer(root: string, name: string, cleanups: Cleanups) {
   return { identity, token, records, chunks: () => chunks, disconnect: () => data!.destroy() };
 }
 
-it('hands off each SDK session at its own safe point and resumes the same CLI pipes after the old host exits', async () => {
+// Stage-2 shipped on macOS. The SDK peer uses the Darwin sampler and Unix-domain sockets.
+const macTest = it.runIf(process.platform === 'darwin');
+
+macTest('hands off each SDK session at its own safe point and resumes the same CLI pipes after the old host exits', async () => {
   const root = await mkdtemp(join(tmpdir(), 's7-'));
   const cleanups: Cleanups = [];
   try {
@@ -269,7 +272,7 @@ it('hands off each SDK session at its own safe point and resumes the same CLI pi
   }
 }, 120_000);
 
-it('preserves a pending canUseTool across a planned handoff and withdraws a successor request exactly once on EOF', async () => {
+macTest('preserves a pending canUseTool across a planned handoff and withdraws a successor request exactly once on EOF', async () => {
   const root = await mkdtemp(join(tmpdir(), 's7-permission-'));
   const cleanups: Cleanups = [];
   try {

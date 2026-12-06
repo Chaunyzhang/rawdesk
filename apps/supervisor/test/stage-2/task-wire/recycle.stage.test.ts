@@ -16,15 +16,18 @@ const proofs = [
   ['recycle-split-proof.mjs', ''], ['guardian-reconnect-proof.mjs', '--exit-with-retained-trees'], ['sampling-failure-proof.mjs', ''],
   ['pressure-watchdog-proof.mjs', ''],
 ] as const;
-it('verifies shared-host continuity through recycle-proof.mjs ', async () => {
+// Stage-2 shipped on macOS. These proofs compile the Darwin sampler and DYLD shim.
+const macTest = it.runIf(process.platform === 'darwin');
+
+macTest('verifies shared-host continuity through recycle-proof.mjs ', async () => {
   await runProof('recycle-proof.mjs', '');
 }, 0);
 
-it.each(proofs)('verifies shared-host continuity through %s %s', async (proof, crash) => {
+macTest.each(proofs)('verifies shared-host continuity through %s %s', async (proof, crash) => {
   await runProof(proof, crash, 120000);
 }, 135000);
 
-it('fills one hot tree to 1 GiB and archives its complete finite tail after resuming', async () => {
+macTest('fills one hot tree to 1 GiB and archives its complete finite tail after resuming', async () => {
   await runProof('replay-gib-proof.mjs', '', 480000);
 }, 495000);
 

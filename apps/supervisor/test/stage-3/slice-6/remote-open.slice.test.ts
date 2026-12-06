@@ -47,7 +47,7 @@ vi.mock('node:child_process', async original => {
     if (process.platform === 'darwin' && typeof args[0] === 'string' && args[0].endsWith('/rawdesk-tree-proxy') && options?.env)
       options.env = { ...options.env, DYLD_INSERT_LIBRARIES: join(dirname(args[0]), 'boot-probe.dylib') };
     const child = actual.spawn(...args);
-    if (process.platform === 'win32' && args[0] === process.execPath && args[1]?.includes('--shared-host'))
+    if (process.platform === 'win32' && args[0] === process.execPath && Array.isArray(args[1]) && args[1].includes('--shared-host'))
       hostProcesses.set(child, once(child, 'exit'));
     return child;
   } };

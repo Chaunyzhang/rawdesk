@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { socketDirectory } from '@rawdesk/device-transport/local';
 import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
 import { peerRoundRoute } from '../../../src/peer-round-route.js';
@@ -13,15 +16,17 @@ it('cancels the previous writer and closes the final stream when the route shuts
   const peer = { mode: 'company' as const, address: launch.header.sender, companyId: link.company.companyId, fingerprint: 'a'.repeat(64) };
   const subject = { peer, connectionGeneration: link.connectionGeneration };
   const request = vi.fn(async () => ({ request: { header: { ...launch.header, engineLaunchId: engine } }, active: true }));
-  const route = peerRoundRoute({ instanceId: link.execution.instanceId, instanceRoot: tmpdir() }, '/unused', () => ({
+  const root = mkdtempSync(join(tmpdir(), 'rd-streams20-'));
+  const endpoint = { instanceId: link.execution.instanceId, instanceRoot: root };
+  const route = peerRoundRoute(endpoint, root, () => ({
     live: () => ({ ...subject, trustVersion: 1, signal: control.signal, commandVersions: { 'execution.segment': 1 } }), request, chunk: vi.fn()
   }));
   let engine = launch.header.engineLaunchId;
-  const options = route.options({ kind: 'test', address: link.execution, mode: 'executor' });
-  let entered = Promise.withResolvers<AbortSignal>();
-  setup.originals.mockResolvedValue([launch]);
-  setup.resume.mockImplementation((_launch, _link, _request, _active, _report, signal) => entered.resolve(signal));
   try {
+    const options = route.options({ kind: 'test', address: link.execution, mode: 'executor' });
+    let entered = Promise.withResolvers<AbortSignal>();
+    setup.originals.mockResolvedValue([launch]);
+    setup.resume.mockImplementation((_launch, _link, _request, _active, _report, signal) => entered.resolve(signal));
     options.chunksReady!(subject, channel.signal);
     const first = await entered.promise;
     entered = Promise.withResolvers<AbortSignal>();
@@ -34,5 +39,12 @@ it('cancels the previous writer and closes the final stream when the route shuts
     await route.close();
     expect(second.aborted).toBe(true);
     expect(control.signal.aborted).toBe(false);
-  } finally { await route.close(); channel.abort(); control.abort(); }
+  } finally {
+    try { await route.close(); }
+    finally {
+      channel.abort(); control.abort();
+      try { rmSync(socketDirectory(endpoint), { recursive: true, force: true }); }
+      finally { rmSync(root, { recursive: true, force: true }); }
+    }
+  }
 });

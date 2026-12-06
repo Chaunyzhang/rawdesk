@@ -126,12 +126,17 @@ it('uses local-clone objects with unreadable protected descendants and reads a f
     await clone.prepare({ source: listed.revision!, destination: root(a), files: [], targetRef: 'refs/heads/copy' },
       pack, new AbortController().signal);
     expect(readFileSync(pack).subarray(0, 4).toString('ascii')).toBe('PACK');
-    const protectedObject = join(cloneRoot.instanceRoot, 'protected-object');
-    writeFileSync(protectedObject, 'private fixture');
-    rmSync(object);
-    if (process.platform === 'win32') linkSync(protectedObject, object);
-    else symlinkSync(protectedObject, object, 'file');
+    const alias = join(cloneRoot.contents, '.git', 'objects', 'protected-dir');
+    symlinkSync(cloneRoot.instanceRoot, alias, process.platform === 'win32' ? 'junction' : 'dir');
     await expect(clone.list(root(b))).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+    if (process.platform !== 'win32') {
+      rmSync(alias);
+      const protectedObject = join(cloneRoot.instanceRoot, 'protected-object');
+      writeFileSync(protectedObject, 'private fixture');
+      rmSync(object);
+      symlinkSync(protectedObject, object, 'file');
+      await expect(clone.list(root(b))).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+    }
   } finally {
     if (process.platform !== 'win32') chmodSync(unreadable, 0o700);
     clone.close();

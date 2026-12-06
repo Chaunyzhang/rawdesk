@@ -78,7 +78,8 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
     target.acceptStream(server);
     return client;
   };
-  const envBefore = process.env.RAWDESK_NOFILE;
+  const limitEnv = process.platform === 'win32' ? 'RAWDESK_HANDLE_CAPACITY' : 'RAWDESK_NOFILE';
+  const envBefore = process.env[limitEnv];
   const physical = join(bin, proxyName);
   const launch = launchFor();
   const run = promisify(execFile);
@@ -95,7 +96,7 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
     installLocalIdentity(endpoint, execution.deviceId);
     const config = { address: execution, mode: 'executor' as const, kind: 'test' as const };
     writeFileSync(join(executorRoot, 'instance-config.json'), JSON.stringify(config));
-    process.env.RAWDESK_NOFILE = '65536';
+    process.env[limitEnv] = '65536';
     const execPorts = { ...trust(heldBy, { operations: {}, async *deliver() {} }),
       changed(subject: { peer: PeerIdentity }, binding: { connectionGeneration: number }, online: boolean) {
         for (const notify of observers) notify(subject.peer, binding.connectionGeneration, online);
@@ -241,8 +242,8 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
     expect(existsSync(join(executorRoot, 'spool', 'mcp'))).toBe(false);
   } finally {
     abort.abort();
-    if (envBefore === undefined) delete process.env.RAWDESK_NOFILE;
-    else process.env.RAWDESK_NOFILE = envBefore;
+    if (envBefore === undefined) delete process.env[limitEnv];
+    else process.env[limitEnv] = envBefore;
     try {
       if (entry) await releaseRegisteredTree(executorRoot, entry, launch.permit.binding.round, true);
     } finally {

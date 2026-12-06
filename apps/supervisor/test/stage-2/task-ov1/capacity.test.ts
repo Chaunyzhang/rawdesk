@@ -53,7 +53,10 @@ async function fixture(run: (root: string, hosts: Map<string, Host>, read: () =>
   finally { processes.clear(); await rm(root, { recursive: true, force: true }); }
 }
 
-it('reads live reservations without counting or changing abandoned records', () =>
+// Stage-2 shipped on macOS. The fixture supplies a Darwin process snapshot and boot UUID.
+const macTest = it.runIf(process.platform === 'darwin');
+
+macTest('reads live reservations without counting or changing abandoned records', () =>
   fixture(async (instanceRoot, _hosts, read) => {
     const directory = join(deviceInventoryRoot(instanceRoot, local.instanceId), 'host-pool', inventoryKey([local.deviceId]));
     const reservation = join(directory, 'tree.json');
@@ -70,7 +73,7 @@ it('reads live reservations without counting or changing abandoned records', () 
     expect(await readRecord(join(directory, 'stale.json'))).toEqual(stale);
   }));
 
-it('reports verified live trees through dispatch while another exits during the challenge', () =>
+macTest('reports verified live trees through dispatch while another exits during the challenge', () =>
   fixture(async (instanceRoot, hosts, read) => {
     const header = { sender: local, receiver: local, protocolMajor: 1, engineLaunchId: 'engine', connectionGeneration: 1 };
     for (const [name, pid] of [['live', 3], ['closing', 5], ['disconnected', 7]] as const) {

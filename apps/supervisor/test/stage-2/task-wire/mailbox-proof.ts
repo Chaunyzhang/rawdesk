@@ -109,7 +109,10 @@ vi.mock('node:child_process', async original => {
       const { local } = JSON.parse(options.env.RAWDESK_TREE_LAUNCH);
       const trees = spawnedTrees.get(local.instanceId);
       if (trees) {
-        const exited = new Promise<void>(resolve => child.once('close', () => resolve()));
+        const exited = new Promise<void>(resolve => {
+          child.once('close', () => resolve());
+          child.once('error', () => { if (!child.pid) resolve(); });
+        });
         trees.set(child, exited);
       }
     }
@@ -1057,6 +1060,7 @@ export async function proveMailbox(scenario: string) {
         }
         await reapFixtureProcesses(root);
         await Promise.all([...trees].map(async ([child, exited]) => {
+          if (!child.pid) return; // A failed spawn never owned a process to reap.
           if (child.exitCode !== null || child.signalCode !== null) return exited;
           child.kill();
           const force = setTimeout(() => child.kill('SIGKILL'), 1500);

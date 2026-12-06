@@ -109,7 +109,10 @@ function nativeLaunches(root: string, identityTool: string, bootId: string,
   };
 }
 
-it('uses only matching installed SDK capacity evidence in the existing allocator', () =>
+// Stage-2 shipped on macOS. These launch fixtures rely on Darwin probes, Unix executables and socket paths.
+const macTest = it.runIf(process.platform === 'darwin');
+
+macTest('uses only matching installed SDK capacity evidence in the existing allocator', () =>
   fixture(async (root, local) => {
     // Synthetic reader evidence, isolated from published release measurements.
     const build = { source: 'realSdk', driverId: 'claude', compatibilityVersion: '1', sdkVersion: '2.0',
@@ -147,7 +150,7 @@ it('uses only matching installed SDK capacity evidence in the existing allocator
     expect(await readFile(join(root, 'host-probes'), 'utf8')).toBe('1');
   }));
 
-it('recovers an initializing holder across supervisor processes and only unlocks after verified cache readiness', () =>
+macTest('recovers an initializing holder across supervisor processes and only unlocks after verified cache readiness', () =>
   fixture(async (root, a, b, processes) => {
     const official = join(root, 'official');
     const alias = join(root, 'alias');
@@ -230,7 +233,7 @@ it('recovers an initializing holder across supervisor processes and only unlocks
     }
   }), 20_000);
 
-it('starts independent Codex trees in a shared host, replays one startup, and accounts for hot, idle and released trees', () =>
+macTest('starts independent Codex trees in a shared host, replays one startup, and accounts for hot, idle and released trees', () =>
   fixture((root, a, b) => withNativeTrees(root, a, b, async (local, _remote, native) => {
     let available = room;
     const pool = new HostPool(local, {
@@ -288,7 +291,7 @@ it('starts independent Codex trees in a shared host, replays one startup, and ac
     expect((await pool.reserve(two)).state).toBe('released');
   })), 35_000);
 
-it('returns a failed agy startup before inventory publication and serializes remaining official launches across instances', () =>
+macTest('returns a failed agy startup before inventory publication and serializes remaining official launches across instances', () =>
   fixture((root, a, b) => withNativeTrees(root, a, b, async (local, remote, native) => {
     const officialRoot = join(root, 'official');
     const different = join(root, 'different');
@@ -330,7 +333,7 @@ it('returns a failed agy startup before inventory publication and serializes rem
     expect((await pool.start(p3.request, p3.request.header, p3.host, options)).identity?.agent).toBeDefined();
   })), 35_000);
 
-it.each(['start failure', 'recover after restart'] as const)('authenticates an early agent exit before freeing its cold hold during %s', path =>
+macTest.each(['start failure', 'recover after restart'] as const)('authenticates an early agent exit before freeing its cold hold during %s', path =>
   fixture((root, a, b) => withNativeTrees(root, a, b, async (local, remote, native) => {
     const pool = new HostPool(local, generousCapacity);
     const other = new HostPool(remote, generousCapacity);
@@ -371,7 +374,7 @@ it.each(['start failure', 'recover after restart'] as const)('authenticates an e
     }
   })), 35_000);
 
-it('returns an abandoned reservation across instances after a same-boot supervisor restart and keeps an unresolved tree', () =>
+macTest('returns an abandoned reservation across instances after a same-boot supervisor restart and keeps an unresolved tree', () =>
   fixture(async (root, a, b, processes) => {
     const module = fileURLToPath(new URL('../../../target/src/host-pool.js', import.meta.url));
     const script = `

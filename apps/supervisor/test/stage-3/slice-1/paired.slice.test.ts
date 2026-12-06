@@ -8,6 +8,7 @@ import { ownerChallengeBytes, type OwnerChallenge, type DeviceOwnerChallenge } f
 import { connectLocal, connectSupervisor } from '@rawdesk/device-transport/local';
 import { readProcessSnapshot } from '@rawdesk/process-platform/process-identity';
 import { expect, it } from 'vitest';
+import { withCleanup } from '../slice-5/processes.js';
 import { installation, repo, start } from '../slice-5/instances.js';
 
 const { runOwnerCli } = createRequire(join(repo, 'apps/cli/package.json'))('./target/src/owner.js');
@@ -15,11 +16,12 @@ const { runOwnerCli } = createRequire(join(repo, 'apps/cli/package.json'))('./ta
 it('pairs real company writers and an empty executor through owner CLI, reads, subscribes and revokes', async () => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'rd-s3-')));
   const resources = new AsyncDisposableStack();
+  resources.defer(() => rmSync(root, { recursive: true, force: true }));
   const cleanup: Array<() => Promise<void>> = [];
   const exits = Promise.withResolvers<never>();
   void exits.promise.catch(() => {});
   const deadline = setTimeout(() => exits.reject(Error('No Slice-1 progress before deadline')), 16_000);
-  try {
+  await withCleanup(async () => {
     const a = installation(root, 'host-a', 'company'), b = installation(root, 'host-b', 'company'), c = installation(root, 'exec-c', 'executor');
     const setup = async (site: typeof a) => {
       const local = await start(site, a, resources, cleanup, exits.promise);
@@ -105,14 +107,11 @@ it('pairs real company writers and an empty executor through owner CLI, reads, s
       expect(readdirSync(C.endpoint.instanceRoot, { recursive: true }).some(file => String(file).endsWith('company.sqlite'))).toBe(false);
       expect(existsSync(join(C.endpoint.instanceRoot, 'companies'))).toBe(false);
     })(), exits.promise]);
-  } finally {
+  }, async () => {
     clearTimeout(deadline);
-    try {
+    await withCleanup(async () => {
       const results = await Promise.allSettled(cleanup.map(close => close()));
       for (const result of results) if (result.status === 'rejected') throw result.reason;
-    } finally {
-      try { await resources.disposeAsync(); }
-      finally { rmSync(root, { recursive: true, force: true }); }
-    }
-  }
+    }, () => resources.disposeAsync());
+  });
 }, 20_000);
