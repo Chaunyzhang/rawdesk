@@ -43,6 +43,7 @@ interface PairSettings {
 export interface PairOptions {
   identity?: DeviceIdentityPort; settings?: PairSettings; dial?: DialStream;
   metrics?(company?: CompanyAddress): Promise<Pick<DeviceObservation, 'availableMemoryBytes' | 'activeSessions' | 'reservedBytes' | 'queuedLaunchIds' | 'logins'>>;
+  chunksReady?: LanPorts['chunksReady'];
   remote?: Pick<LanPorts, 'operations' | 'deliver'>;
   companyRemote?: Pick<LanPorts, 'operations' | 'deliver'>;
   bindListener?: (listener: ReturnType<typeof createLanNode>, host: string, port: number) => Promise<number>
@@ -139,6 +140,7 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
       pending.delete(pairingId);
       if (device) device.disconnect(peer, pairingId); else await companyCall({ action: 'disconnect', peer, pairingId });
     },
+    ...(options.chunksReady && { chunksReady: options.chunksReady }),
     changed(subject, binding, online) {
       const item = routes.observed(subject.peer, binding.connectionGeneration, binding.trustVersion, online ? 'online' : 'offline');
       notify();
@@ -328,6 +330,10 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
   }
   return {
     live(address: InstanceAddress) { return node?.live(address); },
+    chunk(peer: PeerIdentity, generation: number, wire: WireCommandEnvelope, bytes: Buffer, signal?: AbortSignal) {
+      if (!node) throw localFailure('HOST_OFFLINE');
+      return node.request(peer, 'chunk', wire, bytes, signal, generation);
+    },
     request(peer: PeerIdentity, generation: number, kind: 'query' | 'command', wire: WireCommandEnvelope, signal?: AbortSignal) {
       if (!node) throw localFailure('HOST_OFFLINE');
       return node.request(peer, kind, wire, undefined, signal, generation);

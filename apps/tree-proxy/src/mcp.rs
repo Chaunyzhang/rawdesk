@@ -63,15 +63,20 @@ pub(super) fn read_request(file: &mut File, sequence: i64, out: &mut impl Write)
 
 impl Spool {
     fn open_mcp(raw: &RawOutput) -> io::Result<Self> {
-        let (dir, tree) = {
+        let (dir, tree, origin) = {
             let live = raw.live.lock().unwrap();
-            (live.spool.dir.join("mcp"), live.spool.tree().clone())
+            (
+                live.spool.dir.join("mcp"),
+                live.spool.tree().clone(),
+                live.spool.state.remote_origin.clone(),
+            )
         };
         Self::open_stream(
             &dir,
             tree,
             raw.disk.clone(),
             StreamPositionStream::McpRequest,
+            origin,
         )
     }
 

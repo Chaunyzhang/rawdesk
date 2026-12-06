@@ -25,7 +25,7 @@ import { prepareHandoffMaterial } from './handoff-material.js';
 import { batchRef } from './ingest.js';
 import { mailNotSent } from './intervene.js';
 import { releaseExitedResources } from './subagent-reports.js';
-import { closeProviderRequests } from './provider-requests.js';
+import { abandonedRequest, closeProviderRequests } from './provider-requests.js';
 import { settingsFor } from './role-input.js';
 import { attemptRef, deliveryRef, inputRef, intentRef, nextMailSelection, put, refreshWake, requeueUnsentMail, type MailIntent } from './wake.js';
 
@@ -62,6 +62,11 @@ function withdrawUnused(tx: TransactionReader, attempt: RoundAttempt<'wire'>, co
   if (!permit || reservation?.state !== 'reserved' || tx.readRow({ domain: 'budget.permitUse', id: permit.permitId })) return;
   const budget = releaseUnsentPermit(tx, permit, { interruptCommandId: commandId });
   return { rows: [...budget.rows, ...releaseUnsentAttempt(tx, round).rows], events: budget.events };
+}
+
+function abandonedTree(tx: TransactionReader, id: string) {
+  const intent = tx.readRow(intentRef(id))?.value as MailIntent | undefined;
+  if (intent && !sameInstance(intent.execution, tx.company) && abandonedRequest(tx, intent.round, intent.intentId)) return intent.tree;
 }
 
 function revokeAuthority(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, generation: number, tokens: boolean) {
@@ -118,7 +123,7 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
       for (const id of attemptsFor(db, role, occupancyGeneration)) {
         if (!sameInstance(current.execution, tx.company)) {
           const attempt = tx.readRow(attemptRef(id))?.value;
-          if (attempt?.state === 'released' || (!tx.readRow(launchRef(id)) && attempt?.inputState === 'intentRecorded')) continue;
+          if (abandonedTree(tx, id) || attempt?.state === 'released' || (!tx.readRow(launchRef(id)) && attempt?.inputState === 'intentRecorded')) continue;
         }
         for (const ref of [intentRef(id), attemptRef(id)]) {
           const tree = tx.readRow(ref)?.value.tree as TreeRef | undefined;
@@ -200,7 +205,12 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
     const record = commit('occupancy.readHandoff', tx => get(tx, id));
     if (record.state !== 'pendingHandoff') return placementReceipt(record);
     const { role, generation, outgoing } = record;
-    await release({ role, occupancyGeneration: generation, execution: outgoing!.execution, trees: outgoing!.trees });
+    const trees = commit('occupancy.releaseTrees', tx => {
+      const abandoned = attemptsFor(db, role, generation).map(id => abandonedTree(tx, id)).filter(Boolean);
+      return outgoing!.trees.filter(tree => !abandoned.some(original => isDeepStrictEqual(original, tree)));
+    });
+    if (trees.length || isDeepStrictEqual(outgoing!.execution, { deviceId: role.deviceId, instanceId: role.instanceId }))
+      await release({ role, occupancyGeneration: generation, execution: outgoing!.execution, trees });
     return commit('occupancy.publishHandoff', tx => {
       const latest = get(tx, id);
       if (latest.state !== 'pendingHandoff') return placementReceipt(latest);
@@ -218,7 +228,7 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
         }
         const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
         for (const tree of [attempt.tree, intent?.tree]) {
-          if (!tree || !outgoing!.trees.some(original => isDeepStrictEqual(original, tree))) continue;
+          if (!tree || abandonedTree(tx, attemptId) || !trees.some(original => isDeepStrictEqual(original, tree))) continue;
           const sessionId = attempt.binding.round.sessionId;
           const key = JSON.stringify([sessionId, tree.treeId, tree.launchId, tree.treeGeneration]);
           if (!released.has(key)) {

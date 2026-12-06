@@ -1,0 +1,203 @@
+import { execFileSync, type ChildProcess } from 'node:child_process';
+
+import { once } from 'node:events';
+import { BroadcastChannel } from 'node:worker_threads';
+import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, watchFile, unwatchFile } from 'node:fs';
+import { createConnection, createServer } from 'node:net';
+import { dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
+import { duplexPair } from 'node:stream';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { expect, it, vi } from 'vitest';
+import { createLanNode } from '@rawdesk/device-transport/lan';
+import { socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
+import { reconnectCompanyPeer } from '@rawdesk/privacy/device-trust';
+import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import type { Launch } from '../../../src/execution/peer-placement.js';
+import { companyForPeer } from '../task-17/company.js';
+import { roundWriterActions } from '../../../src/execution/reconnect-actions.js';
+import { roundControls } from '../../../src/execution/round-control.js';
+import { companySessions, groups } from '../../../src/runtime/readers.js';
+import { createSessionTools } from '../../../src/mcp/server.js';
+import type { Start } from '../../../src/runtime/writer-config.js';
+import { owner, company } from '../../stage-2/task-4/fixture.js';
+
+const hostProcesses = vi.hoisted(() => new Map<ChildProcess, Promise<unknown>>());
+
+// This sandbox hides the boot UUID and global kernel limits. The native proxy and supervisor
+// share the same deterministic boot ID. Peer PIDs, process snapshots, pipes and cwd are real.
+vi.mock('node:child_process', async original => {
+  const actual = await original<typeof import('node:child_process')>();
+  const { promisify } = await import('node:util');
+  const run = promisify(actual.execFile);
+  const wrapped = (...args: Parameters<typeof actual.execFile>) => actual.execFile(...args);
+  Object.defineProperty(wrapped, promisify.custom, { value(file: string, args: string[], ...rest: unknown[]) {
+    if (file === '/usr/sbin/sysctl') return Promise.resolve({ stdout: args[1] === 'kern.bootsessionuuid' ? 'fixture-boot' : '20000\n200000\n2000' });
+    return Reflect.apply(run, undefined, [file, args, ...rest]);
+  } });
+  return { ...actual, execFile: wrapped, fork(...args: Parameters<typeof actual.fork>) {
+    const child = actual.fork(...args);
+    if (Array.isArray(args[1]) && args[1].includes('--shared-host')) hostProcesses.set(child, once(child,'exit'));
+    return child;
+  }, spawn: (...args: Parameters<typeof actual.spawn>) => {
+    const options = args[2];
+    if (typeof args[0] === 'string' && args[0].endsWith('/rawdesk-tree-proxy') && options?.env)
+      options.env = { ...options.env, DYLD_INSERT_LIBRARIES: join(dirname(args[0]), 'boot-probe.dylib') };
+    return actual.spawn(...args);
+  } };
+});
+
+const memory = vi.hoisted(() => ({ available: 1024 ** 3 }));
+vi.mock('node:os', async original => ({ ...await original<typeof import('node:os')>(), freemem: () => memory.available }));
+it.runIf(process.platform === 'darwin').each(['network', 'writer'])('replays the original vendor terminal and metering after %s replacement without resending input', async scenario => {
+  const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const load = (path: string) => import(pathToFileURL(join(checkout, 'apps/supervisor', path)).href);
+  const [{ peerRoundRoute }, { identity, trust }, { readInventory }] = await Promise.all([
+    'src/peer-round-route.ts', 'test/stage-3/task-17/lan-fixture.ts', 'src/inventory.ts'].map(load));
+  const root = mkdtempSync('/tmp/rd-replay20-'), hostRoot = join(root, 'company-device', 'instances', 'instance'), execRoot = join(root, 'executor-device', 'instances', 'blue');
+  const bin = join(execRoot, 'bin'), cwd = join(execRoot, 'workspace'), configDir = join(execRoot, 'profile');
+  const local = { deviceId: company.deviceId, instanceId: company.instanceId }, execution = { deviceId: 'worker', instanceId: 'blue' };
+  const hostEndpoint = { instanceRoot: hostRoot, instanceId: local.instanceId }, endpoint = { instanceRoot: execRoot, instanceId: execution.instanceId };
+  mkdirSync(execRoot, { recursive: true }); mkdirSync(hostRoot, { recursive: true });
+  const sockets = socketDirectory(endpoint), hostSockets = socketDirectory(hostEndpoint);
+  for (const dir of [hostRoot, bin, cwd, configDir, sockets, hostSockets]) mkdirSync(dir, { recursive: true });
+  const a = identity(), b = identity();
+  const hostId = { mode: 'company' as const, address: local, companyId: company.companyId, fingerprint: a.fingerprint };
+  const executor = { mode: 'executor' as const, address: execution, allowedCompanies: [company], fingerprint: b.fingerprint };
+  let left!: ReturnType<typeof createLanNode>, right!: typeof left, fixture: ReturnType<typeof companyForPeer> | undefined;
+  let db: ReturnType<typeof openCompanyDatabase> | undefined, launch: Launch | undefined;
+  type Args = Parameters<typeof left.request>;
+  const route = (node: typeof left) => ({ live: node.live,
+    request: (p: Args[0], gen: number, k: Args[1], w: Args[2], s: AbortSignal) => node.request(p, k, w, undefined, s, gen),
+    chunk: (p: Args[0], gen: number, w: Args[2], bytes: Buffer, s: AbortSignal) => node.request(p, 'chunk', w, bytes, s, gen) });
+  const host = peerRoundRoute(hostEndpoint, hostRoot, () => route(left)), worker = peerRoundRoute(endpoint, execRoot, () => route(right));
+  const consumed = Promise.withResolvers<void>(), terminal = Promise.withResolvers<void>();
+  const reports: string[] = [];
+  let engine: string | undefined = 'host-process';
+  let replacement: ReturnType<typeof roundWriterActions> | undefined;
+  const committed = new BroadcastChannel(root);
+  const dispatch = host.companyDispatch(async (_company: unknown, _engine: string, v: any) => {
+    reports.push(v.method + '/' + v.params?.kind);
+    const answer = replacement ? await replacement.peerRound!(v) : await fixture!.callback(v.peer, v.launch, v.method, v.params);
+    if (v.method === 'report' && v.params.kind === 'driver.consumed') consumed.resolve();
+    if (v.method === 'reconnectReport' || v.method === 'retainedReport') {
+      const kind = (v.params.report ?? v.params).kind;
+      reports.push(kind);
+      if (kind === 'driver.terminal') terminal.resolve();
+    }
+    return answer;
+  }, local, () => engine && { engineLaunchId: engine });
+  const guardian = createServer(socket => socket.end()), server = createServer(socket => {
+    const lines = createInterface({ input: socket });
+    lines.once('line', value => { lines.close(); const req = JSON.parse(value); void dispatch(req.peerExecution ?? req, socket, engine); });
+  });
+  async function call(method: string, params: object) {
+    const socket = createConnection(localIpcPath(hostSockets, 'dispatch-host-process.sock'));
+    try {
+      const lines = createInterface({ input: socket });
+      const reply = once(lines, 'line', { signal: AbortSignal.timeout(8000) });
+      socket.write(JSON.stringify({ method, ...params }) + '\n');
+      const result = JSON.parse((await reply)[0]);
+      if (result.error) { reports.push(method + '/' + JSON.stringify(result.error)); throw result; }
+      return result.value;
+    } finally { socket.destroy(); }
+  }
+  const paths = new Set<string>();
+  try {
+    const source = join(checkout, 'apps/supervisor/test/stage-2/task-wire');
+    symlinkSync(join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
+    execFileSync('xcrun', ['clang', '-std=c17', join(checkout, 'packages/process-platform/native/macos/process-identity.c'), '-lproc', '-o', join(bin, 'process-identity')]);
+    execFileSync('xcrun', ['clang', '-dynamiclib', join(source, 'boot-probe.c'), '-o', join(bin, 'boot-probe.dylib')]);
+    writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
+    const executable = join(bin, 'vendor');
+    const vendor = readFileSync(join(source, 'vendor.cjs'), 'utf8').replace("else finish('completed');", `else process.once('SIGUSR2', () => {
+      send({ method: 'thread/tokenUsage/updated', params: { threadId: thread, turnId: turn.id,
+        tokenUsage: { total: { totalTokens: 12, inputTokens: 5, cachedInputTokens: 2, outputTokens: 7 } } } });
+      finish('completed');
+    });`);
+    writeFileSync(executable, '#!' + process.execPath + '\n' + vendor, { mode: 0o700 });
+    writeFileSync(join(execRoot, 'workspace-roots.json'), JSON.stringify([{ ownerDeviceId: execution.deviceId, rootId: 'builds', localPath: cwd }]));
+    writeFileSync(join(execRoot, 'execution.json'), JSON.stringify({ accounts: { official: { executable, configDir, driverId: 'codex',
+      driverVersion: 'observed-1', authMode: 'subscription', estimatedMicros: 5, windows: [] } } }));
+    await Promise.all([once(guardian.listen(localIpcPath(sockets, 's.sock')), 'listening'),
+      once(server.listen(localIpcPath(hostSockets, 'dispatch-host-process.sock')), 'listening')]);
+    const holder = worker.options({ address: execution, mode: 'executor', kind: 'test' });
+    right = createLanNode(executor, b, { ...trust(hostId, holder.remote), chunksReady: holder.chunksReady });
+    const opts = host.options({ address: local, mode: 'company', kind: 'test' });
+    left = createLanNode(hostId, a, { ...trust(executor, opts.remote), chunksReady: opts.chunksReady }, () => {
+      const [client, server] = duplexPair(); right.acceptStream(server); return client;
+    });
+    await left.connect('wss://127.0.0.1', executor);
+    fixture = companyForPeer(hostRoot, executor, 2, {
+      connect: (company, execution, accountRef, model, account) => call('connect', { company, execution, accountRef, model, account }),
+      open(link, frame, context) { launch = frame.launch; return call('open', { link, frame, context }); },
+      lookup: (link, original) => call('lookup', { link, original }),
+      release: (link, seat) => call('release', { link, seat }),
+    });
+    await fixture.wake();
+    expect(launch).toBeDefined();
+    async function until<T>(p: Promise<T>, step: string) {
+      const timer = AbortSignal.timeout(5000);
+      return Promise.race([p, once(timer, 'abort').then(() => { throw Error('Missing ' + step + ': ' + reports.join(', ')); })]);
+    }
+    await until(consumed.promise, 'original consumption');
+    const original = launch!, { round } = original.permit.binding;
+    const record = join(execRoot, 'trees', original.tree.launchId, 'driver.json');
+    const proc = fixture.row('execution.send', round.attemptId).identity;
+    if (scenario === 'network') left.disconnect(executor);
+    else engine = undefined;
+    const retained = Promise.withResolvers<void>();
+    const observe = () => {
+      if (!existsSync(record)) return;
+      const saved = JSON.parse(readFileSync(record, 'utf8'));
+      const facts = [...saved.reports, ...saved.extraReports ?? []].map(e => e.report.kind);
+      if (facts.includes('driver.terminal') && facts.includes('driver.meterReading')) retained.resolve();
+    };
+    paths.add(record); watchFile(record, { interval: 15 }, observe);
+    process.kill(proc.agent.pid, 'SIGUSR2');
+    await until(retained.promise, 'retained terminal and usage');
+    expect(fixture.row('occupancy.attempt', round.attemptId).terminalSourceId).toBeUndefined();
+    db = openCompanyDatabase({ path: join(hostRoot, 'company.sqlite'), company });
+    const commit = companyCommit(companyTransactions(db, company), company, owner);
+    if (scenario === 'network') {
+      commit('test.reconnect', tx => tx.apply(reconnectCompanyPeer(tx, { peer: executor, connectionGeneration: 3 }, company)));
+      await left.connect('wss://127.0.0.1', executor, 3);
+    } else {
+      engine = 'replacement';
+      const identity = { company, engineLaunchId: engine, writerEpoch: 2, build: { buildId: 'engine-build', artifactDigest: 'a'.repeat(64) } };
+      const options = { instance: local, endpoint: hostEndpoint, launch: engine, buildId: 'engine-build' } as Start;
+      const liveControls = new Map(), schedule = () => {};
+      const controlForRound = roundControls({ options, db, commit, committed, liveControls, schedule,
+        state: { active: true, closing: false, relinquished: false } });
+      replacement = roundWriterActions({ db, root: hostRoot, commit, identity, liveControls, controlForRound,
+        sessions: companySessions(db), tools: createSessionTools(groups, new Map()), committed, schedule });
+      await until(host.reconnect({ reattach: async () => {}, reconnectHosts: async () => {} }, new Map()).reattach(identity), 'writer reattachment');
+    }
+    await until(terminal.promise, 'replayed terminal');
+    expect(reports).toContain('driver.meterReading');
+    expect(db.prepare(`SELECT count(*) AS n FROM current_rows WHERE domain='budget.usage'
+      AND value_json->>'$.reading.consumptionId'=? AND value_json->>'$.reading.tokens.output'=7`)
+      .get(original.permit.consumptionId)?.n).toBe(1);
+    expect(fixture.row('occupancy.attempt', round.attemptId).terminalSourceId).toBeTruthy();
+    expect(fixture.row('execution.send', round.attemptId).identity.agent).toEqual(proc.agent);
+    expect(readFileSync(join(cwd, 'vendor-inputs'), 'utf8').trim().split('\n')).toHaveLength(1);
+  } finally {
+    for (const path of paths) unwatchFile(path);
+    const inventory = await readInventory(execRoot);
+    if (launch) await call('release', { company, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
+    const remaining = await readProcessSnapshot(execRoot);
+    for (const entry of inventory) for (const original of [entry.agent, entry.proxy]) {
+      const current = original && remaining.get(original.pid);
+      if (current && sameProcess(current, original)) process.kill(original.pid, 'SIGKILL');
+    }
+    await left?.close(); await right?.close(); host.close(); worker.close();
+    await Promise.all([server, guardian].map(s => new Promise<void>(r => s.close(() => r()))));
+    fixture?.close(); db?.close(); committed.close();
+    for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill();
+    await Promise.all(hostProcesses.values()); hostProcesses.clear();
+    for (const path of [root, sockets, hostSockets]) rmSync(path, { recursive: true, force: true });
+  }
+}, 25_000);

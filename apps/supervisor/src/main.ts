@@ -95,10 +95,10 @@ async function startCompany() {
     key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, recordHost: development?.recordHost,
     handlers: new Map(Object.entries({
       devices, peerMail: peerMail.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor), approval: tools.approval,
-      peerExecution: peerRounds.companyDispatch(async (company, launch, value) => {
-        const writer = await (transfers.get(company.companyId)?.promise ?? writers.get(company.companyId));
-        if (!writer || writer.engineLaunchId !== launch) throw localFailure('HOST_OFFLINE');
-        return writerCall(writer, 'peerRound', value);
+      peerExecution: peerRounds.companyDispatch(async (company, launch, value, signal) => {
+        const writer = writers.get(company.companyId);
+        if (transfers.has(company.companyId) || signal.aborted || !writer || writer.engineLaunchId !== launch) throw localFailure('HOST_OFFLINE');
+        return writerCall(writer, 'peerRound', value, signal);
       }, local, supervisor.endpointFor),
       original,
       treeControl: trees.treeControl,
@@ -108,7 +108,7 @@ async function startCompany() {
   });
   const reconnect = hostReconnect({ instanceRoot, versionRoot, local, sockets, writers, hosts, writerCall, treePositions: trees.treePositions, stopping, serveHost });
   const { boot, scanPublications, ready } = companyEngines({
-    endpoint, versionRoot, sockets, local, supervisor, development, control, writers, transfers, released, retire, trees, reconnect, serve, onError,
+    endpoint, versionRoot, sockets, local, supervisor, development, control, writers, transfers, released, retire, trees, reconnect: peerRounds.reconnect(reconnect, writers), serve, onError,
   });
   runtimeReady.resolve(ready);
   const stopListener = development && await development.serveStop(async () => {

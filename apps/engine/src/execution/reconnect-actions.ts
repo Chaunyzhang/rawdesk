@@ -14,6 +14,7 @@ import { ingestControlResponse, lookupIssuedIntervention, recordTreeControl } fr
 import { executionConfig, budgetFor } from './round-config.js';
 import type { LiveControl, roundControls } from './round-control.js';
 import type { DriverCheckpoint } from '@rawdesk/contracts/driver';
+import { archiveRemote } from './peer-archive.js';
 import { peerRoundAction } from './peer-round-actions.js';
 import { put, type MailIntent } from './wake.js';
 
@@ -25,6 +26,7 @@ export function roundWriterActions(deps: {
 }): Record<string, WriterAction> {
   const { db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule } = deps;
   const checkpoints = new Map<string, DriverCheckpoint>();
+  const current = db.prepare("SELECT 1 FROM current_rows WHERE domain='occupancy.current' AND id=? AND value_json->>'$.attemptId'=?");
   function report(value: any, reconnect: boolean) {
     const { report, tree, link } = value;
     if (report.kind === 'driver.commandCapabilities') {
@@ -49,8 +51,10 @@ export function roundWriterActions(deps: {
     committed.postMessage(result);
     if (report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.accountState') deps.observeAccount?.(report.target);
     const round = report.target?.round;
-    if (!remote && round && (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2')) liveControls.set(round.role.roleId, controlForRound(round, tree, link));
-    const controls = !remote && round && liveControls.get(round.role.roleId);
+    if (round && (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2') &&
+        (!remote || value.remoteControl && current.get(round.role.roleId, round.attemptId)))
+      liveControls.set(round.role.roleId, controlForRound(round, tree, link, value.remoteControl));
+    const controls = round && liveControls.get(round.role.roleId);
     if (controls && controls.attemptId === round.attemptId) {
       if (report.kind === 'driver.terminal') liveControls.delete(round.role.roleId);
       else if (report.kind === 'driver.approvalPending') controls.permissions?.();
@@ -62,8 +66,31 @@ export function roundWriterActions(deps: {
   }
   return {
     peerRound(value) {
+      if (value.peer.engineLaunchId !== identity.engineLaunchId) throw Error('Company writer replaced');
+      if (value.method === 'peerDisconnected') {
+        for (const [role, control] of liveControls) {
+          const remote = control.remote;
+          if (!remote || remote.connectionGeneration !== value.peer.connectionGeneration ||
+              !sameInstance(remote.execution, value.peer.execution)) continue;
+          liveControls.delete(role);
+          commit('execution.disconnected', tx => {
+            const attempt = tx.readRow({ domain: 'occupancy.attempt', id: control.attemptId })?.value;
+            if (attempt && !attempt.terminalSourceId && attempt.state !== 'terminated')
+              markUnconfirmed(tx, { attemptId: control.attemptId, reason: '与原执行机的连接已断开，等待核对原轮' });
+          });
+        }
+        setImmediate(schedule);
+        return {};
+      }
+      if (value.method === 'archiveSegment') return commit('execution.remoteArchive', tx =>
+        archiveRemote(tx, value.peer, value.params.segment, value.params.archived));
       const result = commit('execution.peerRound', tx => peerRoundAction(tx, db, value.peer, value.launch, value.method, value.params));
-      if (result && typeof result === 'object' && 'forward' in result) return report(result, false);
+      if (result && typeof result === 'object' && 'forward' in result) return report({ ...result, remoteControl: value.method !== 'retainedReport' && value.peer.commandVersions?.['execution.control'] && value.peer }, value.method === 'reconnectReport');
+      if (value.method === 'reconnectCheckpoint' && value.params.checkpoint.liveRound && value.peer.commandVersions?.['execution.control']) {
+        const { round } = value.launch.permit.binding;
+        if (current.get(round.role.roleId, round.attemptId)) liveControls.set(round.role.roleId, controlForRound(round, value.launch.tree, { local: value.launch.header.sender,
+          peer: value.peer.execution, engineLaunchId: value.peer.engineLaunchId, connectionGeneration: value.peer.connectionGeneration }, value.peer));
+      }
       if (value.method === 'failed') setImmediate(schedule);
       return result;
     },

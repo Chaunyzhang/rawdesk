@@ -14,6 +14,7 @@ import type { Start } from '../runtime/writer-config.js';
 import { canReadEvidence } from '../runtime/company-views.js';
 import { holder } from './broker.js';
 import { interventionMailHandler } from './intervene.js';
+import { reconcileReservation } from '@rawdesk/budget/settle';
 import { reconcileAction } from './provider-requests.js';
 import { triggerHandlers } from './triggers.js';
 
@@ -38,7 +39,7 @@ export function companyMutations(db: DatabaseSync, mail: ReturnType<typeof mailH
   const post = interventionMailHandler(groups['conversation.send']);
   return {
     ...groups, ...inboxHandlers({ trustedOwner, canReadSource: (_tx, ...args) => canReadEvidence(db, ...args) }),
-    ...triggerHandlers(Date.now), ...waitHandlers(waitServices(db)), 'actions.reconcile': reconcileAction(db),
+    ...triggerHandlers(Date.now), ...waitHandlers(waitServices(db)), 'actions.reconcile': reconcileAction(db, reconcileReservation),
     'organization.create': mail('organization.create'), 'organization.archive': mail('organization.archive'),
     'organization.update': mail('organization.update'), 'organization.reviseSettings': mail('organization.reviseSettings'),
     'conversation.send': { ...ordinary,
