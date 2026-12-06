@@ -28,6 +28,7 @@ function indexMail(tx: WriteTransaction, mail: Message<'wire'>) {
 export function startCollection({ finalReader, closeFinalReaders }: FinalReaders, options: Start, company: CompanyAddress, db: DatabaseSync, transactions: TransactionPort) {
   const reader = finalReader(options, company.companyId);
   const publications = new BroadcastChannel(options.launch + '/published');
+  const roundCommits = new BroadcastChannel(options.launch + '/' + company.companyId + '/roundCommits');
   const stopped = new AbortController();
   const drafts: DraftSink = input => reader.request({ kind: 'speechDraft', input });
   let changed = new AbortController();
@@ -40,10 +41,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
       for (const row of changes.rows ?? []) collectRoundNotice(roundNotices, row);
     } }));
     if (roundNotices.size && !('error' in result)) {
-      void reader.request({ kind: 'roundCommitted', notice: { changes: [...roundNotices.values()],
-        commitSequence: result.commitSequence, committedAtMs: Date.now() } }).catch(error => {
-        if (!stopped.signal.aborted) console.error('Round notification', error);
-      });
+      roundCommits.postMessage({ changes: [...roundNotices.values()], commitSequence: result.commitSequence, committedAtMs: Date.now() });
     }
     return result;
   } };
@@ -151,6 +149,6 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
   }
   return { writer, drafts, start, register: (writer: WriterIdentity) => publications.postMessage({ writer }), stop: () => stopped.abort(), async close() {
     stopped.abort();
-    try { await finished; } finally { publications.close(); await closeFinalReaders(); }
+    try { await finished; } finally { publications.close(); roundCommits.close(); await closeFinalReaders(); }
   } };
 }

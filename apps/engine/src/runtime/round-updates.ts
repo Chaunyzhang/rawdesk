@@ -10,7 +10,7 @@ import { sameCompany, sameInstance } from '@rawdesk/contracts/devices';
 import { originalId } from '@rawdesk/memory/originals';
 import { canReadMailSource } from '@rawdesk/sqlite-store/group-read';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
-import { canReadRound } from '../execution/round-activity.js';
+import { canReadRound, toolProgressSource } from '../execution/round-activity.js';
 import { InvalidDriverReport, sameVendorRound } from '../execution/ingest.js';
 import { authenticated, launchRef, type Launch, type PeerLink } from '../execution/peer-placement.js';
 import { intentRef, reconnectRef, type MailIntent } from '../execution/wake.js';
@@ -39,9 +39,24 @@ export function collectRoundNotice(changed: Map<string, RoundNotice>, { ref, nex
 
 type LiveDraft = {
   round: RoundRef; segmentId: string; text: string; sequence: number; firstDeltaAtMs: number;
-  causeId: string; holder: AuthenticatedRoundLink['peer'];
-  published?: SpeechDraft; timer?: NodeJS.Timeout;
+  baseWatermark: number; causeId: string; holder: AuthenticatedRoundLink['peer'];
+  published?: { value: SpeechDraft; firstDeltaAtMs: number; baseWatermark: number }; timer?: NodeJS.Timeout;
 };
+
+function snapshot(draft: LiveDraft) {
+  return { value: { roundId: draft.round.roundId, text: draft.text, sequence: draft.sequence },
+    firstDeltaAtMs: draft.firstDeltaAtMs, baseWatermark: draft.baseWatermark };
+}
+
+// Use the same read transaction as the mailbox, even if the writer's wake-up
+// has not arrived. A completed paragraph also ends its draft in a running turn.
+function closedSince(db: DatabaseSync, attemptId: string, after: number) {
+  return !!db.prepare(`SELECT 1 FROM current_rows WHERE domain='occupancy.attempt' AND id=?
+    AND (value_json->>'$.terminalSourceId' IS NOT NULL OR value_json->>'$.state' NOT IN ('starting','inRound','waitingOwner'))
+    UNION ALL SELECT 1 FROM current_rows WHERE domain='execution.finalEvidence' AND commit_sequence>?
+      AND value_json->>'$.round.attemptId'=? AND value_json->>'$.activity.kind'='speech'
+      AND value_json->>'$.activity.parentToolCallId' IS NULL LIMIT 1`).get(attemptId, after, attemptId);
+}
 
 // One instance in the company's shared read worker, including when there are no subscribers.
 export class RoundUpdates {
@@ -49,10 +64,24 @@ export class RoundUpdates {
   private readonly lastDelta = new Map<string, { attemptId: string; sequence: number; publishedAt?: number }>();
   private readonly lastCommit = new Map<string, Pick<RoundCommit, 'commitSequence' | 'committedAtMs'>>();
 
-  constructor(private readonly notify: (signal: Signal) => void, private readonly initialWatermark = 0) { prepareSpeechDrafts(); }
+  constructor(private readonly notify: (signal: Signal) => void) { prepareSpeechDrafts(); }
 
-  through(roleId: string) {
-    return Math.max(this.initialWatermark, this.lastCommit.get(roleId)?.commitSequence ?? 0);
+  private clear(draft: LiveDraft) {
+    const roleId = draft.round.role.roleId;
+    clearTimeout(draft.timer);
+    this.drafts.delete(roleId);
+    const last = this.lastDelta.get(roleId);
+    if (last?.attemptId === draft.round.attemptId) delete last.publishedAt;
+  }
+
+  private publish(draft: LiveDraft) {
+    const roleId = draft.round.role.roleId;
+    clearTimeout(draft.timer);
+    delete draft.timer;
+    this.lastDelta.get(roleId)!.publishedAt = Date.now();
+    draft.published = snapshot(draft);
+    this.notify({ kind: 'speechDraft', roleId });
+    return draft.published;
   }
 
   receive(tx: TransactionReader, input: DraftInput) {
@@ -89,44 +118,43 @@ export class RoundUpdates {
     if (!draft || !equal(draft.round, round) || draft.segmentId !== report.segmentId) {
       clearTimeout(draft?.timer);
       draft = { round, segmentId: report.segmentId, text: '', sequence: report.sequence, firstDeltaAtMs: report.observedAtMs,
-        causeId: intent.causeId, holder: tx.company };
+        baseWatermark: tx.commitSequence, causeId: intent.causeId, holder: tx.company,
+        ...(draft?.round.attemptId === attemptId && draft.published && { published: draft.published }) };
       this.drafts.set(roleId, draft);
     }
     draft.text += report.delta;
     draft.sequence = report.sequence;
     if (draft.timer) return;
     const now = Date.now();
-    // Publish the first visible text on the next tick. Coalesce subsequent text,
-    // including across paragraph boundaries, into 35 ms updates. On the same
-    // device the time already spent in the report queue counts toward the window.
-    const observed = sameInstance(link.local, link.peer) ? Math.min(now, report.observedAtMs) : now;
-    const due = last.publishedAt === undefined ? now : Math.max(observed, last.publishedAt) + 35;
-    draft.timer = setTimeout(() => {
-      delete draft.timer;
-      last.publishedAt = Date.now();
-      draft.published = { roundId: round.roundId, text: draft.text, sequence: draft.sequence };
-      this.notify({ kind: 'speechDraft', roleId });
-    }, Math.max(0, due - now));
+    const due = last.publishedAt === undefined ? now : last.publishedAt + 35;
+    draft.timer = setTimeout(() => this.publish(draft), Math.max(0, due - now));
   }
 
   committed({ changes, commitSequence, committedAtMs }: RoundCommit) {
     for (const { round, clear } of changes) {
       const roleId = round.role.roleId;
-      this.lastCommit.set(roleId, { commitSequence, committedAtMs });
+      if (commitSequence >= (this.lastCommit.get(roleId)?.commitSequence ?? 0))
+        this.lastCommit.set(roleId, { commitSequence, committedAtMs });
       const draft = this.drafts.get(roleId);
-      if (clear && draft?.round.attemptId === round.attemptId) {
-        clearTimeout(draft.timer);
-        this.drafts.delete(roleId);
-      }
+      if (clear && draft?.round.attemptId === round.attemptId && commitSequence > draft.baseWatermark) this.clear(draft);
       this.notify({ kind: 'roundChanged', roleId });
     }
   }
 
   read(db: DatabaseSync, role: RoleAddress, viewer: ConversationViewer, subscription: boolean, timing: boolean) {
     const draft = this.drafts.get(role.roleId);
-    const visible = draft && equal(draft.round.role, role) && canReadMailSource(db, viewer, { holder: draft.holder, sourceId: draft.causeId });
-    const speechDraft = visible ? subscription ? draft.published : { roundId: draft.round.roundId, sequence: draft.sequence, text: draft.text } : undefined;
-    return { speechDraft, ...(timing && { firstDeltaAtMs: speechDraft && draft?.firstDeltaAtMs, commit: this.lastCommit.get(role.roleId) }) };
+    let visible: LiveDraft['published'];
+    if (draft && equal(draft.round.role, role)) {
+      if (closedSince(db, draft.round.attemptId, draft.baseWatermark)) this.clear(draft);
+      else if (canReadMailSource(db, viewer, { holder: draft.holder, sourceId: draft.causeId })) {
+        visible = subscription ? draft.published : snapshot(draft);
+        // A new segment can be waiting for the throttle while its predecessor
+        // becomes durable. Replace the old displayed text in this same snapshot.
+        if (visible && visible.baseWatermark < draft.baseWatermark && closedSince(db, draft.round.attemptId, visible.baseWatermark))
+          visible = this.publish(draft);
+      }
+    }
+    return { speechDraft: visible?.value, ...(timing && { firstDeltaAtMs: visible?.firstDeltaAtMs, commit: this.lastCommit.get(role.roleId) }) };
   }
 
   close() {
@@ -152,7 +180,9 @@ export function changedRounds(db: DatabaseSync, target: RoleAddress, after: numb
     const value = JSON.parse(String(row.value_json));
     const round: RoundRef = value.binding?.round ?? value.round;
     if (!equal(round.role, target)) continue;
-    if (row.domain !== 'occupancy.attempt') {
+    if (row.domain === 'execution.toolProgress') {
+      if (!canReadMailSource(db, viewer, toolProgressSource(target, String(row.id), value))) continue;
+    } else if (row.domain !== 'occupancy.attempt') {
       const source = { ...value, holder: value.holder ?? target, sourceId: value.sourceId ?? String(row.id) };
       if (!canReadMailSource(db, viewer, { ...source, recordId: originalId(source) })) continue;
     }

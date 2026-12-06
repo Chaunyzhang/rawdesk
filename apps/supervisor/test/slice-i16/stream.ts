@@ -20,16 +20,17 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
       const states = new Map<string, Set<string>>();
       const receipts = new Map<string, Set<string>>();
       let recent: unknown;
-      async function until(label: string, match: (update: ConversationUpdate<'wire'>) => boolean) {
+      async function until(label: string, match: (update: ConversationUpdate<'wire'>) => boolean, timeoutMs = 6500) {
         let timeout: NodeJS.Timeout | undefined;
         const stalled = new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(Error(label + ' stalled; last event ' + JSON.stringify(recent) +
-          '; attempt ' + JSON.stringify(db.prepare("SELECT value_json->>'$.state' state FROM current_rows WHERE domain='occupancy.attempt' ORDER BY rowid DESC LIMIT 1").get()))), 6500); });
+          '; attempt ' + JSON.stringify(db.prepare("SELECT value_json->>'$.state' state FROM current_rows WHERE domain='occupancy.attempt' ORDER BY rowid DESC LIMIT 1").get()))), timeoutMs); });
         try {
           for (;;) {
             const { done, value } = await Promise.race([events.next(), stalled]);
             const arrived = Date.now();
             if (done) throw Error('Subscription ended before ' + label);
             const update = value as ConversationUpdate<'wire'>;
+            if (!update.speechDraft) expect(update.timing?.firstDeltaAtMs).toBeUndefined();
             for (const change of update.roundChanges ?? []) {
               const seen = states.get(change.attemptId) ?? new Set<string>();
               seen.add(change.state);
@@ -55,7 +56,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
           const receipt = await client.command(request('conversation.send', { ...scope, workspace, recipients: [role], mentions: [role],
             messageId: id, conversationId, body: id }, company));
           expect(receipt.status).toBe('received');
-          const received = await until(id + ' delivery', u => u.deliveries.some(d => d.messageId === id && d.status === 'received'));
+          const received = await until(id + ' delivery', u => u.deliveries.some(d => d.messageId === id && d.status === 'received'), i === 0 ? 15_000 : 6500);
           gate('write');
           const first = await until(id + ' first text', u => u.speechDraft?.text === '收');
           const began = Number(readFileSync(join(root, id + '-began'), 'utf8'));

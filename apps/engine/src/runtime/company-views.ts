@@ -28,7 +28,7 @@ export function conversationViewer(company: CompanyAddress, caller: Authenticate
 export { canReadEvidence };
 
 export interface PublicRead {
-  request: WireCommandEnvelope; caller: AuthenticatedCaller; trustedOwner: boolean; after?: number; afterRoundSequence?: number;
+  request: WireCommandEnvelope; caller: AuthenticatedCaller; trustedOwner: boolean; after?: number;
 }
 
 function readConversationGroups(db: DatabaseSync, company: CompanyAddress, query: PublicRead) {
@@ -122,8 +122,7 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
       const drafts = live?.read(db, target, viewer, follow, params.includeTiming === true);
       if (drafts?.speechDraft) page.speechDraft = drafts.speechDraft;
       if (follow) {
-        const through = live?.through(target.roleId) ?? page.position.watermark;
-        const roundChanges = changedRounds(db, target, query.afterRoundSequence ?? after, through, viewer);
+        const roundChanges = changedRounds(db, target, after, page.position.watermark, viewer);
         const commit = drafts?.commit;
         const timing = params.includeTiming === true && {
           ...(commit && roundChanges.some(change => change.commitSequence === commit.commitSequence) && commit),

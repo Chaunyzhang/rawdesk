@@ -1,7 +1,8 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import * as files from '@rawdesk/process-platform/files';
+import { expect, it, vi } from 'vitest';
 import { reportForPeer } from '@rawdesk/contracts/harness';
 import { CheckpointFile, enqueue } from '../../../src/checkpoint.js';
 import { header, setup } from '../../stage-2/task-7/fixtures.js';
@@ -51,4 +52,30 @@ it('replays an acknowledged opening receipt under its original ID until the next
     await store.update(state => { state.reports.shift(); });
     expect((await restore()).snapshot().reports).toEqual([]);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+it('exposes each draft once both during and immediately after checkpoint persistence', async () => {
+  const { tree, round } = setup('overlap', '1');
+  const dir = await mkdtemp(join(tmpdir(), 'rawdesk-i16-checkpoint-'));
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const replace = files.replaceFile;
+  const hook = vi.spyOn(files, 'replaceFile').mockImplementation((...args) => {
+    void replace(...args).then(entered.resolve, entered.reject);
+    return release.promise;
+  });
+  try {
+    const store = await CheckpointFile.load(join(dir, 'checkpoint.json'), tree, 1, 'vendor');
+    const save = store.record({ tree, header: header('output'), kind: 'tree.output', sequence: 1,
+      stream: 'stdout', continued: false, bytesBase64: '' }, state => enqueue(state, [{
+      kind: 'driver.speechDraft', target: { round, vendorConnectionGeneration: 1, vendorSessionId: 'vendor' },
+      sequence: 1, segmentId: 's', observedAtMs: 1, delta: 'first',
+    }]), () => {});
+    try {
+      await entered.promise;
+      expect(store.snapshot().extraReports).toHaveLength(1);
+      release.resolve();
+      await Promise.resolve();
+      expect(store.snapshot().extraReports).toHaveLength(1);
+    } finally { release.resolve(); await save; }
+  } finally { hook.mockRestore(); await rm(dir, { recursive: true, force: true }); }
 });

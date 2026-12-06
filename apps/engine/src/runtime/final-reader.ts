@@ -51,7 +51,6 @@ import { type Start, companyFile } from './writer-config.js';
 type SourceContext = ReturnType<FinalEvidence['mail']>;
 type FinalQuery =
   | { kind: 'speechDraft'; input: DraftInput }
-  | { kind: 'roundCommitted'; notice: RoundCommit }
   | { kind: 'peerArtifact'; asset: ScopedArtifactRef; caller: AuthenticatedCaller }
   | ({ kind: 'public' } & PublicRead)
   | { kind: 'snapshot'; query: CompanyRead } | { kind: 'position' } | { kind: 'changes'; after: number } | { kind: 'resolve'; change: FinalChange }
@@ -100,7 +99,9 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
   const db = new DatabaseSync(options.path, { readOnly: true });
   const { company } = options;
   const notices = options.channel && new BroadcastChannel(options.channel);
-  const roundUpdates = new RoundUpdates(signal => { if (notices) notices.postMessage(signal); }, watermark(db));
+  const roundUpdates = new RoundUpdates(signal => { if (notices) notices.postMessage(signal); });
+  const commits = options.channel && new BroadcastChannel(options.channel + '/roundCommits');
+  if (commits) commits.onmessage = event => roundUpdates.committed(event.data as RoundCommit);
   verifyCompany(db, company);
   const byKey = db.prepare('SELECT * FROM current_rows WHERE domain=? AND id=?');
   function row<T>(domain: string, id: string): T | undefined {
@@ -186,7 +187,6 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
   }
   const readSnapshot = snapshotReader(db);
   serveCompanyThread<FinalQuery, unknown>(query => {
-    if (query.kind === 'roundCommitted') { roundUpdates.committed(query.notice); return {}; }
     if (query.kind === 'snapshot') return readSnapshot(query.query);
     if (query.kind === 'public' && (query.request.method === 'activity.query' || query.request.method === 'activity.subscribe')) {
       try {
@@ -394,5 +394,5 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
         }
       }
     } finally { db.exec('ROLLBACK'); }
-  }, () => { roundUpdates.close(); if (notices) notices.close(); db.close(); });
+  }, () => { roundUpdates.close(); if (commits) commits.close(); if (notices) notices.close(); db.close(); });
 }

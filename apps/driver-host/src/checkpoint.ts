@@ -114,33 +114,37 @@ export class CheckpointFile {
   }
 
   private async commit<T>(change: (next: SessionCheckpoint) => T): Promise<T> {
-    const next = structuredClone(this.state);
-    const result = change(next);
-    // These two prompt receipts already reached the engine under their stable
-    // IDs. Fold just their ACK deletion into the next write when reports follow,
-    // so a first text delta does not wait for an extra disk sync per receipt.
-    const previous = this.state.reports;
-    const head = previous[0]?.report.kind;
-    if ((head === 'driver.accepted' || head === 'driver.cancelReady') && (next.reports.length || next.extraReports?.length) &&
-        previous.length === next.reports.length + 1 && isDeepStrictEqual({ ...this.state, reports: previous.slice(1) }, next)) {
+    try {
+      const next = structuredClone(this.state);
+      const result = change(next);
+      // These two prompt receipts already reached the engine under their stable
+      // IDs. Fold just their ACK deletion into the next write when reports follow,
+      // so a first text delta does not wait for an extra disk sync per receipt.
+      const previous = this.state.reports;
+      const head = previous[0]?.report.kind;
+      if ((head === 'driver.accepted' || head === 'driver.cancelReady') && (next.reports.length || next.extraReports?.length) &&
+          previous.length === next.reports.length + 1 && isDeepStrictEqual({ ...this.state, reports: previous.slice(1) }, next)) {
+        this.state = next;
+        return result;
+      }
+      // The raw cursor and complete reports survive a restart. Draft deltas only
+      // share their delivery order; they never enter the checkpoint on disk.
+      const durable = next.extraReports?.some(entry => entry.report.kind === 'driver.speechDraft') ?
+        { ...next, extraReports: next.extraReports.filter(entry => entry.report.kind !== 'driver.speechDraft') } : next;
+      const bytes = JSON.stringify(durable);
+      if (bytes !== this.savedBytes) {
+        const temp = this.file + '.next';
+        const fd = await open(temp, 'w', 0o600);
+        try { await fd.writeFile(bytes); await fd.sync(); }
+        finally { await fd.close(); }
+        await replaceFile(temp, this.file);
+        this.savedBytes = bytes;
+      }
       this.state = next;
       return result;
+    } finally {
+      this.pendingDrafts = [];
     }
-    // The raw cursor and complete reports survive a restart. Draft deltas only
-    // share their delivery order; they never enter the checkpoint on disk.
-    const durable = next.extraReports?.some(entry => entry.report.kind === 'driver.speechDraft') ?
-      { ...next, extraReports: next.extraReports.filter(entry => entry.report.kind !== 'driver.speechDraft') } : next;
-    const bytes = JSON.stringify(durable);
-    if (bytes !== this.savedBytes) {
-      const temp = this.file + '.next';
-      const fd = await open(temp, 'w', 0o600);
-      try { await fd.writeFile(bytes); await fd.sync(); }
-      finally { await fd.close(); }
-      await replaceFile(temp, this.file);
-      this.savedBytes = bytes;
-    }
-    this.state = next;
-    return result;
   }
 
   // The tree proxy owns the original stdout/stderr bytes. Commit their protocol
@@ -166,7 +170,7 @@ export class CheckpointFile {
         if (this.pendingDrafts.length) draftsReady();
       }
       return 'new' as const;
-    }).finally(() => { this.pendingDrafts = []; }));
+    }));
   }
 
   async release() {

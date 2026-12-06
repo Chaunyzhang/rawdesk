@@ -26,6 +26,7 @@ export function usageEpoch(sessionId: string, generation: number) {
 }
 
 export interface ClaudeRound {
+  streamMessageId?: string;
   live: D.LiveRound;
   openRequestId: string;
   promptId: string;
@@ -205,9 +206,12 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
   if (!wasRegistered && (round.accepted || round.consumed) && msg.type !== 'result') {
     reports.push({ kind: 'driver.cancelReady', target, evidenceRef: sourceRef });
   }
+  if (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'message_start') {
+    round.streamMessageId = msg.event.message.id;
+  }
   if (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'content_block_delta' &&
       msg.event.delta.type === 'text_delta' && msg.event.delta.text) {
-    reports.push({ kind: 'driver.speechDraft', target, segmentId: String(msg.event.index),
+    reports.push({ kind: 'driver.speechDraft', target, segmentId: round.streamMessageId ? round.streamMessageId + ':' + msg.event.index : String(msg.event.index),
       delta: msg.event.delta.text, sequence, observedAtMs });
   }
   reports.push(...observeActivity(msg, sequence, target, owners));

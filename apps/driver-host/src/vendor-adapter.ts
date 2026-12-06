@@ -168,8 +168,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
       }
       case 'terminal': {
         if (event.outcome === 'outcome_unknown') throw Error('Unconfirmed ACP prompt outcome: ' + event.sourceRef);
-        if (event.outcome === 'protocol_completed' && event.reason !== 'cancelled') finishParagraph(event.target);
-        else if (paragraph && equal(paragraph.target, event.target)) paragraph = undefined;
+        finishParagraph(event.target);
         const chunks = speech.get(event.target.round.attemptId);
         speech.delete(event.target.round.attemptId);
         let error: TerminalFailure | undefined;

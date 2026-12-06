@@ -383,3 +383,18 @@ it.each(['approved', 'rejected', 'expired'] as const)('honors the owner decision
   }
   expect(p.written).toHaveLength(writes + 1);
 });
+
+it.each(['permission', 'end_turn', 'cancelled', 'error'])('binds first ACP %s evidence to the original opening mail', async first => {
+  const p = pipe();
+  p.open();
+  await p.execute(submit());
+  const id = p.written.at(-1)!.id;
+  const frame = first === 'permission' ? samples.permission : { jsonrpc: '2.0', id,
+    ...(first === 'error' ? { error: { code: -32000, message: 'error' } } : { result: { stopReason: first } }) };
+  const reports = p.input(frame);
+  if (first === 'permission' || first === 'end_turn') {
+    expect(reports).toMatchObject([{ kind: 'driver.accepted', target, vendorRequestId: 'submit-attempt', messageIds: ['letter'] },
+      { kind: first === 'permission' ? 'permission' : 'terminal' }]);
+    if (first === 'permission') expect(p.input({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })).toMatchObject([{ kind: 'terminal' }]);
+  } else expect(reports).toMatchObject([{ kind: 'terminal' }]);
+});

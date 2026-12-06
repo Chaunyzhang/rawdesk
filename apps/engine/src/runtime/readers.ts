@@ -214,10 +214,10 @@ export function cliWire(wire: unknown): boolean {
 }
 
 export function companyReaders(options: Start, control: ReturnType<typeof controls>, { finalReader }: FinalReaders): Record<string, Reader> {
-  const projection = (request: WireCommandEnvelope, ctx: ReadContext, after?: number, afterRoundSequence?: number) => {
+  const projection = (request: WireCommandEnvelope, ctx: ReadContext, after?: number) => {
     ctx.company(request.target.companyId!);
     return finalReader(options, request.target.companyId!).request({ kind: 'public', request, ...(after !== undefined && { after }),
-      ...(afterRoundSequence !== undefined && { afterRoundSequence }), caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
+      caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
   };
   const view: Reader = async function* (wire, ctx) { yield await projection(wire, ctx); };
   const subscribe: Reader = async function* (wire, context) {
@@ -232,18 +232,20 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       committed.abort(); committed = new AbortController();
     };
     let after = params.afterSequence;
-    let afterRoundSequence = after;
     try {
       while (!context.signal.aborted) {
         const wake = AbortSignal.any([context.signal, company.changed, committed.signal]);
-        const page = await projection(wire, context, after, rounds ? afterRoundSequence : undefined) as (ConversationSnapshot<'wire'> & Partial<ConversationUpdate<'wire'>>) | ActivitySnapshot;
+        const page = await projection(wire, context, after) as (ConversationSnapshot<'wire'> & Partial<ConversationUpdate<'wire'>>) | ActivitySnapshot;
         after = Math.max(after, page.position.watermark);
         if ('events' in page) yield* page.events;
         else {
           const { position, speechDraft, ...changes } = page;
-          for (const change of changes.roundChanges ?? []) afterRoundSequence = Math.max(afterRoundSequence, change.commitSequence);
           const revision = speechDraft ? JSON.stringify([speechDraft.roundId, speechDraft.sequence]) : '';
           const draftChanged = rounds && lastDraft !== revision;
+          if (changes.timing && !(draftChanged && speechDraft)) {
+            delete changes.timing.firstDeltaAtMs;
+            if (!Object.keys(changes.timing).length) delete changes.timing;
+          }
           lastDraft = revision;
           if (changes.messages.length || changes.deliveries.length || changes.blindReplies?.length || changes.itemIds?.length ||
               changes.roundChanges?.length || draftChanged)
