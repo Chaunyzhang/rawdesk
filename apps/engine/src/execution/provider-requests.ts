@@ -628,7 +628,7 @@ export const reconcileAction = (db: DatabaseSync, settle = reconcileReservation)
       }
       const reservation = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value.permit as D.RoundPermit<'wire'> | undefined;
       if (!reservation || !equal(reservation.binding.round, round)) return failed('WRITE_CONFLICT', 'budget.reservation');
-      const changes = settle(tx, reservation.consumptionId, decision.sourceRef!).changes;
+      const changes = settle(tx, reservation.consumptionId, decision.sourceRef!, 'abandoned').changes;
       rows.push(...changes.rows);
       events.push(...changes.events);
     }

@@ -853,7 +853,7 @@ export type AssignmentReadTarget = import("../base/types.js").RoleAddress | impo
 
 export type ReadAssignmentParams = PeerAssignmentLookup | import("../work/types.js").AssignmentKey;
 
-export type RegisterAssetParams = import("../work/types.js").RegisterReceivedArtifactParams | import("../work/types.js").RegisterArtifactParams;
+export type RegisterAssetParams = import("../work/types.js").RegisterExecutionFileParams | import("../work/types.js").RegisterReceivedArtifactParams | import("../work/types.js").RegisterArtifactParams;
 
 export type RegisterAssetResult = import("../work/types.js").ScopedArtifactRef | import("../work/types.js").ArtifactVersion;
 

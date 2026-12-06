@@ -1,4 +1,4 @@
-import { peerArtifactAccess, assignmentAttachments } from '../execution/peer-artifacts.js';
+import { peerArtifactAccess, assignmentAttachments, executionAttachments } from '../execution/peer-artifacts.js';
 import type { ScopedArtifactRef } from '@rawdesk/contracts/work';
 import { MessageChannel, type MessagePort } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
@@ -343,7 +343,8 @@ export function serveFinalReader(options: CompanyDatabase) {
         case 'assignment': {
           try {
             const page = snapshot();
-            const { id, original, received } = peerAssignment(db, conversationViewer(company, query.caller, query.trustedOwner), query.request, company, query.caller);
+            const viewer = conversationViewer(company, query.caller, query.trustedOwner);
+            const { id, original, received } = peerAssignment(db, viewer, query.request, company, query.caller);
             if (received) return received;
             append(page, byKey.get('assignments.assignment', id));
             const assignment = page.rows[0]?.row.value as Assignment | undefined;
@@ -359,10 +360,18 @@ export function serveFinalReader(options: CompanyDatabase) {
                 AND value_json ->> '$.checkout.workspace.rootId'=? AND value_json ->> '$.checkout.workspace.relativePath'=?`);
               for (const result of byCheckout.iterate(ownerDeviceId, rootId, relativePath)) append(page, result);
             }
+            const visibility = openRoleActivityRead(db, { company }, viewer);
+            const session = (query.caller as ReturnType<typeof sessionCaller>).session;
+            const canReadSource = query.trustedOwner || (session && !session.revoked &&
+              (!session.businessId || session.businessId === assignment?.businessId) &&
+              isDeepStrictEqual(row<SessionToken>('session.token', session.tokenDigest), session));
             for (const item of page.rows.filter(item => item.ref.domain === 'assignments.delivery')) {
               const delivery = item.row.value as Delivery;
-              if (canReadEvidence(db, conversationViewer(company, query.caller, query.trustedOwner),
-                { holder: company, sourceId: delivery.mail.messageId })) append(page, byKey.get('conversations.message', delivery.mail.messageId));
+              if (canReadEvidence(db, viewer, { holder: company, sourceId: delivery.mail.messageId })) {
+                append(page, byKey.get('conversations.message', delivery.mail.messageId));
+                if (canReadSource && assignment && visibility.canReadId(id) && visibility.mailIsVisible(assignment.origin.messageId) &&
+                    visibility.canReadId(delivery.deliveryId)) append(page, byKey.get('assignments.remoteDelivery', delivery.deliveryId));
+              }
               for (const ref of delivery.artifacts) {
                 const artifact = byKey.get('artifacts.version', JSON.stringify([ref.holder.deviceId, ref.holder.instanceId, ref.artifactId, ref.version]));
                 append(page, artifact);
@@ -372,7 +381,8 @@ export function serveFinalReader(options: CompanyDatabase) {
             const grants = access(query.caller, query.trustedOwner);
             const local = { ...query.request, params: { assignmentId: id } } as WorkRequest<'assignments.read'>;
             const view = workViews(page, source => workRecordId(db, source, grants))['assignments.read'](local);
-            return original ? { ...view, remoteOriginal: original, ...assignmentAttachments(db, company, query.caller, original) } : view;
+            return original ? { ...view, remoteOriginal: original, ...assignmentAttachments(db, company, query.caller, original) } :
+              { ...view, ...executionAttachments(db, company, query.caller, id) };
           } catch (error) { throw failure(error, query.request.commandId); }
         }
       }

@@ -8,6 +8,7 @@ import { basename } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { BroadcastChannel, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { registered } from '@rawdesk/artifact-store/delivery';
+import { executionDeliveries } from './execution/peer-delivery.js';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import { cancelPeerMailHandler } from '@rawdesk/command-runtime/peer-outbox';
@@ -127,7 +128,9 @@ function companyWriter(options: Start, company: CompanyAddress) {
     publish: sequence => committed.postMessage(sequence), wake: () => setImmediate(schedule) });
   const sessions = companySessions(db);
   const artifactStore = deliveryStore(options, company.companyId, reader.read);
+  const delivery = executionDeliveries(options, company, db, commit, writer);
   const assignments = assignmentHandlers({
+    executionDelivery: delivery.record,
     artifacts: { registered }, sessions, peerMail: peerMail.services,
     settingsFor: assignmentSettings(options, company, db),
   });
@@ -147,7 +150,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const decisionsChanged = notifyDecisions(options, company, liveControls, db);
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
   const work = workCommands({
-    options, company, db, writer, commit, mutations, artifactStore, peerArtifacts, liveControls, committed, schedule,
+    options, company, db, writer, commit, mutations, artifactStore, peerArtifacts, delivery, liveControls, committed, schedule,
     decisionsChanged: (actionId, execution) => notifyRemoteDecision(options, company, execution, actionId),
   });
   const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed)),
