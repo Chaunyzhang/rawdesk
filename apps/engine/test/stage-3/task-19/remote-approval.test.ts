@@ -8,14 +8,18 @@ import type { ManagedToolSource } from '@rawdesk/system-integrations/git/managed
 import { company, host, editor } from '../../stage-2/task-4/fixture.js';
 import { put } from '../../../src/execution/wake.js';
 import { launchRef, type Launch, type PeerRoute } from '../../../src/execution/peer-placement.js';
+import * as transport from '../../../src/execution/broker.js';
 import { approvalCompany } from './company.js';
 
-it.each(['approve twice', 'expire', 'reject', 'disconnect before release', 'lose result', 'revoked credential'])(
+it.each(['approve twice', 'expire', 'reject', 'disconnect before release', 'lose result', 'revoked credential', 'interrupt'])(
   'commits and settles only the original request when asked to %s', async scenario => {
     const root = mkdtempSync(join(tmpdir(), 'rd-decision-'));
     const remoteRoot = join(root, 'executor'), localRoot = join(root, 'company');
     mkdirSync(remoteRoot); mkdirSync(localRoot);
-    const db = approvalCompany(localRoot, true);
+    const permissions = vi.fn(), otherPermissions = vi.fn();
+    const controls = new Map([[editor.roleId, { attemptId: 'attempt', permissions, drive: () => undefined }],
+      ['other', { attemptId: 'other', permissions: otherPermissions, drive: () => undefined }]]);
+    const db = approvalCompany(localRoot, true, controls);
     const execution = { deviceId: 'executor', instanceId: 'red' };
     const round = { role: editor, occupancyGeneration: 3, sessionId: 'session', roundId: 'round', attemptId: 'attempt' };
     const tree = { treeId: 'original-tree', treeGeneration: 1, launchId: 'original-launch' };
@@ -53,7 +57,17 @@ it.each(['approve twice', 'expire', 'reject', 'disconnect before release', 'lose
           { ...peer, execution: host })).rejects.toBeDefined();
       }
       const decision = db.decision(id, scenario === 'reject' ? '保持原稿' : undefined);
-      if (scenario === 'disconnect before release') {
+      if (scenario === 'interrupt') {
+        const send = vi.spyOn(transport, 'broker').mockResolvedValue({});
+        try {
+          expect(await db.interrupt(round)).toMatchObject({ status: 'applied' });
+          expect(db.card(id).approval.state).toBe('requestClosed');
+          expect(send.mock.calls.map(([, packet]) => packet)).toEqual([{ peerExecution: {
+            method: 'approval', company, execution, query: { actionId: id, changed: true } } }]);
+          expect(permissions).toHaveBeenCalledOnce();
+          expect(otherPermissions).not.toHaveBeenCalled();
+        } finally { send.mockRestore(); }
+      } else if (scenario === 'disconnect before release') {
         db.lost(execution, 2);
         await expect(call('admit')).rejects.toBeDefined();
         expect(db.card(id).approval.state).toBe('requestClosed');

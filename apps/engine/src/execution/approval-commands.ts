@@ -164,6 +164,9 @@ export function reportWithApprovals(db: ReportArgs[0], tx: ReportArgs[1], budget
   }
   return ack;
 }
+export function notifyRemoteDecision(options: Start, company: CompanyAddress, execution: InstanceAddress, actionId?: string, pinBase?: boolean) {
+  void broker(options, { peerExecution: { method: 'approval', company, execution, query: { changed: true, actionId, pinBase } } }).catch(() => {});
+}
 export function notifyDecisions(options: Start, company: CompanyAddress, controls: ReadonlyMap<string, LiveControl>, db?: DatabaseSync) {
   return function decisionsChanged(actionId?: string, pinBase?: boolean) {
     for (const control of controls.values()) control.permissions?.();
@@ -171,8 +174,7 @@ export function notifyDecisions(options: Start, company: CompanyAddress, control
       WHERE domain='approvals.action' AND (? IS NULL OR id=?)`).all(actionId ?? null, actionId ?? null) ?? [];
     for (const { address } of rows) {
       const execution = JSON.parse(String(address));
-      if (!sameInstance(execution, options.instance)) void broker(options, { peerExecution: { method: 'approval', company, execution,
-        query: { changed: true, actionId, pinBase } } }).catch(() => {});
+      if (!sameInstance(execution, options.instance)) notifyRemoteDecision(options, company, execution, actionId, pinBase);
     }
     // A wake carries no authority. The original waiters re-read the writer's decision.
     void broker(options, { approval: { company, changed: true, actionId, pinBase } })

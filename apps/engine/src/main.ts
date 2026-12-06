@@ -28,7 +28,7 @@ import { engineAt, localFailure } from '@rawdesk/device-transport/local';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
 import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
 import {
-  notifyDecisions, approvalRequestCommand, approvalDecisionCommands, managedToolActions,
+  notifyDecisions, notifyRemoteDecision, approvalRequestCommand, approvalDecisionCommands, managedToolActions,
 } from './execution/approval-commands.js';
 import { peerReconciliation } from './execution/peer-approval.js';
 import { deliveryStore } from './execution/broker.js';
@@ -147,7 +147,8 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const decisionsChanged = notifyDecisions(options, company, liveControls, db);
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
   const work = workCommands({
-    options, company, db, writer, commit, mutations, artifactStore, peerArtifacts, liveControls, committed, decisionsChanged, schedule,
+    options, company, db, writer, commit, mutations, artifactStore, peerArtifacts, liveControls, committed, schedule,
+    decisionsChanged: (actionId, execution) => notifyRemoteDecision(options, company, execution, actionId),
   });
   const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed)),
     ...workspaceCommands(options, company, writer, work.pending)]);

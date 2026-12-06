@@ -1,3 +1,5 @@
+import { actionExecution } from './peer-approval.js';
+import { sameInstance } from '@rawdesk/contracts/devices';
 import { hasPeerAttachments, type companyArtifacts } from './peer-artifacts.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -10,7 +12,7 @@ import { nativePermission } from './provider-requests.js';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
-import type { FailedReceipt, CompanyAddress, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { FailedReceipt, CompanyAddress, InstanceAddress, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { InterruptReceipt } from '@rawdesk/contracts/intervention';
 import type { Worktree } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -31,7 +33,7 @@ export function workCommands(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; writer: TransactionPort; commit: Commit;
   peerArtifacts?: Pick<ReturnType<typeof companyArtifacts>, 'prepare' | 'register'>;
   mutations: ReadonlyMap<string, CommandHandler>; artifactStore: ReturnType<typeof deliveryStore>;
-  liveControls: Map<string, LiveControl>; committed: BroadcastChannel; decisionsChanged(actionId?: string): void; schedule(attemptId?: string): void;
+  liveControls: Map<string, LiveControl>; committed: BroadcastChannel; decisionsChanged(actionId: string, execution: InstanceAddress): void; schedule(attemptId?: string): void;
 }) {
   const { options, company, db, writer, commit, mutations, artifactStore, liveControls, committed, schedule } = deps;
   const formReply = inboxFormReplies(options, company, db, writer, commit, committed);
@@ -146,7 +148,12 @@ export function workCommands(deps: {
             tx.apply(refreshManagedApproval(tx, approvalIdFor(id), () => undefined));
             return [id];
           }));
-          for (const actionId of closed) deps.decisionsChanged(actionId);
+          for (const actionId of closed) {
+            const execution = actionExecution(db, actionId);
+            if (execution && !sameInstance(execution, options.instance)) deps.decisionsChanged(actionId, execution);
+            else void broker(options, { approval: { company, actionId, changed: true } })
+              .catch(error => console.error('Interrupted approval', actionId, error));
+          }
         }
         if (controls?.attemptId === round.attemptId) controls.permissions?.();
         setImmediate(schedule, round.attemptId);

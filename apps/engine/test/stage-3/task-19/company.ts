@@ -7,8 +7,11 @@ import { executeApprovalOwnerChange, readApprovalCard } from '@rawdesk/command-r
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
 import { companyTransactions } from '@rawdesk/sqlite-store/writer';
-import { lookupTool, approvalDecisionCommands, managedToolActions, notifyDecisions } from '../../../src/execution/approval-commands.js';
+import { lookupTool, approvalDecisionCommands, managedToolActions, notifyDecisions, notifyRemoteDecision } from '../../../src/execution/approval-commands.js';
 import { closePeerApprovals, reconcilePeerApproval } from '../../../src/execution/peer-approval.js';
+import { workCommands } from '../../../src/execution/work-commands.js';
+import { interruptHandler } from '../../../src/execution/intervene.js';
+import type { RoundRef } from '@rawdesk/contracts/round';
 import { reconcileAction } from '../../../src/execution/provider-requests.js';
 import { companyCommit } from '../../../src/runtime/writer-commands.js';
 import { put } from '../../../src/execution/wake.js';
@@ -40,6 +43,13 @@ export function approvalCompany(root: string, inProcess = false, controls = new 
     return await commands[command.method]!(command, owner, control) as { status: string; error?: unknown };
   }
   return { commit, card, send,
+    interrupt(round: RoundRef) {
+      const work = workCommands({ ...deps, mutations: new Map([['occupancy.interrupt', interruptHandler]]),
+        artifactStore: {} as never, liveControls: controls, schedule() {},
+        decisionsChanged: (id, execution) => notifyRemoteDecision(options, company, execution, id) });
+      return work.handlers.get('occupancy.interrupt')!({ protocolMajor: 1, commandId: randomUUID(),
+        method: 'occupancy.interrupt', target: round.role, params: { round } }, owner);
+    },
     correction(reason: string) {
       return db.prepare("SELECT value_json FROM current_rows WHERE domain='conversations.message' AND value_json->>'$.body' LIKE ?").all('%' + reason)
         .map(row => JSON.parse(String(row.value_json)));
