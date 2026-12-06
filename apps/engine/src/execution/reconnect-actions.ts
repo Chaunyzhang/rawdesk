@@ -12,7 +12,7 @@ import { beginRoundReconnect, confirmRoundReconnect, markUnconfirmed, requireRec
 import { harnessHandshakeAck, hostCommandVersions, InvalidDriverReport } from './ingest.js';
 import { ingestControlResponse, lookupIssuedIntervention, recordTreeControl } from './intervene.js';
 import { executionConfig, budgetFor } from './round-config.js';
-import type { LiveControl, roundControls } from './round-control.js';
+import { heldAttempts, holdsRound, type LiveControl, type roundControls } from './round-control.js';
 import type { DriverCheckpoint } from '@rawdesk/contracts/driver';
 import { archiveRemote } from './peer-archive.js';
 import { peerRoundAction } from './peer-round-actions.js';
@@ -26,7 +26,17 @@ export function roundWriterActions(deps: {
 }): Record<string, WriterAction> {
   const { db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule } = deps;
   const checkpoints = new Map<string, DriverCheckpoint>();
-  const current = db.prepare("SELECT 1 FROM current_rows WHERE domain='occupancy.current' AND id=? AND value_json->>'$.attemptId'=?");
+  const inFlight = db.prepare(`SELECT attempt.id, attempt.value_json->'$.binding.execution' AS execution,
+    max(json_extract(launch.value_json,'$.header.connectionGeneration'),
+        coalesce(json_extract(reconnect.value_json,'$.identity.header.connectionGeneration'),0)) AS generation
+    FROM (${heldAttempts}) attempt
+    JOIN current_rows launch ON launch.domain='execution.remoteLaunch' AND launch.id=attempt.id
+    LEFT JOIN current_rows reconnect ON reconnect.domain='execution.reconnect' AND reconnect.id=attempt.id
+    WHERE attempt.value_json->>'$.inputState' != 'intentRecorded' AND attempt.value_json->>'$.state' != 'needsReconciliation'`);
+  function remoteAttempts() {
+    return inFlight.all().map(row => ({ attemptId: String(row.id), execution: JSON.parse(String(row.execution)),
+      connectionGeneration: Number(row.generation) }));
+  }
   function report(value: any, reconnect: boolean) {
     const { report, tree, link } = value;
     if (report.kind === 'driver.commandCapabilities') {
@@ -52,7 +62,7 @@ export function roundWriterActions(deps: {
     if (report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.accountState') deps.observeAccount?.(report.target);
     const round = report.target?.round;
     if (round && (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2') &&
-        (!remote || value.remoteControl && current.get(round.role.roleId, round.attemptId)))
+        (!remote || value.remoteControl && holdsRound(db, round)))
       liveControls.set(round.role.roleId, controlForRound(round, tree, link, value.remoteControl));
     const controls = round && liveControls.get(round.role.roleId);
     if (controls && controls.attemptId === round.attemptId) {
@@ -70,15 +80,15 @@ export function roundWriterActions(deps: {
       if (value.method === 'peerDisconnected') {
         for (const [role, control] of liveControls) {
           const remote = control.remote;
-          if (!remote || remote.connectionGeneration !== value.peer.connectionGeneration ||
+          if (!remote || remote.connectionGeneration > value.peer.connectionGeneration ||
               !sameInstance(remote.execution, value.peer.execution)) continue;
           liveControls.delete(role);
-          commit('execution.disconnected', tx => {
-            const attempt = tx.readRow({ domain: 'occupancy.attempt', id: control.attemptId })?.value;
-            if (attempt && !attempt.terminalSourceId && attempt.state !== 'terminated')
-              markUnconfirmed(tx, { attemptId: control.attemptId, reason: '与原执行机的连接已断开，等待核对原轮' });
-          });
         }
+        const lost = remoteAttempts().filter(a => sameInstance(a.execution, value.peer.execution) &&
+          a.connectionGeneration <= value.peer.connectionGeneration);
+        if (lost.length) commit('execution.disconnected', tx => {
+          for (const { attemptId } of lost) markUnconfirmed(tx, { attemptId, reason: '与原执行机的连接已断开，等待核对原轮' });
+        });
         setImmediate(schedule);
         return {};
       }
@@ -88,8 +98,13 @@ export function roundWriterActions(deps: {
       if (result && typeof result === 'object' && 'forward' in result) return report({ ...result, remoteControl: value.method !== 'retainedReport' && value.peer.commandVersions?.['execution.control'] && value.peer }, value.method === 'reconnectReport');
       if (value.method === 'reconnectCheckpoint' && value.params.checkpoint.liveRound && value.peer.commandVersions?.['execution.control']) {
         const { round } = value.launch.permit.binding;
-        if (current.get(round.role.roleId, round.attemptId)) liveControls.set(round.role.roleId, controlForRound(round, value.launch.tree, { local: value.launch.header.sender,
+        if (holdsRound(db, round)) liveControls.set(round.role.roleId, controlForRound(round, value.launch.tree, { local: value.launch.header.sender,
           peer: value.peer.execution, engineLaunchId: value.peer.engineLaunchId, connectionGeneration: value.peer.connectionGeneration }, value.peer));
+      }
+      if (value.method === 'reconnectCheckpoint' || value.method === 'reconnectReport' && value.params.kind === 'driver.commandCapabilities') {
+        const { round } = value.launch.permit.binding;
+        const control = liveControls.get(round.role.roleId);
+        if (control && control.attemptId === round.attemptId) control.drive();
       }
       if (value.method === 'failed') setImmediate(schedule);
       return result;
@@ -109,7 +124,7 @@ export function roundWriterActions(deps: {
       return {};
     },
     reconnectRounds() {
-      return { rounds: db.prepare(`SELECT send.id, send.value_json -> '$.identity.tree' AS tree
+      return { remoteAttempts: remoteAttempts(), rounds: db.prepare(`SELECT send.id, send.value_json -> '$.identity.tree' AS tree
         FROM current_rows holder JOIN current_rows send ON send.domain='execution.send'
           AND send.id=holder.value_json->>'$.attemptId'
         WHERE NOT EXISTS (SELECT 1 FROM current_rows remote WHERE remote.domain='execution.remoteLaunch' AND remote.id=send.id)

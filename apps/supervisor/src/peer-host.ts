@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { bootId, readProcessSnapshot, sameProcess, socketPeerPid } from '@rawdesk/process-platform/process-identity';
 import type { AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/execution';
 import { reconnectTree, registerTreeController } from './reconnect.js';
-import { interruptTree, stopTree } from './control.js';
+import { challengeTree, interruptTree, stopTree } from './control.js';
 import type { TreeChallenge, TreeIdentityReport } from '@rawdesk/contracts/tree';
 import type { PeerReport } from './peer-executor.js';
 import { createInterface } from 'node:readline';
@@ -229,7 +229,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       await complete.promise;
     } finally { clearTimeout(startupTimeout); grants = undefined; }
   };
-  async function identify(launch: PeerLaunch, link: AuthenticatedExecutionLink, issued?: TreeChallenge) {
+  async function identify(launch: PeerLaunch, link: AuthenticatedExecutionLink, issued?: TreeChallenge, signal?: AbortSignal) {
     const entry = await readLaunch(root, launch.tree.launchId);
     if (!entry?.proxy || !entry.agent || !equal(entry.tree, launch.tree)) throw localFailure('HOST_OFFLINE');
     const header = { ...launch.header, connectionGeneration: link.connectionGeneration,
@@ -238,7 +238,9 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     const [boot, processes] = await Promise.all([bootId(versionRoot), readProcessSnapshot(versionRoot)]);
     let driverPid = 0;
     const identity = await reconnectTree(entry, { execution: local, bootId: boot, processes }, { request, expectedRound: launch.permit.binding.round, proxyHeader: header },
-      async (entry, header) => { driverPid = await registerTreeController(versionRoot, entry, header); });
+      async (entry, header) => { driverPid = await registerTreeController(versionRoot, entry, header, signal); },
+      (socket, challenge) => challengeTree(socket, challenge, signal));
+    signal?.throwIfAborted();
     const current = hosts.get(launch.tree.launchId);
     if (current) current.header = header;
     return { identity, driver: processes.get(driverPid) };
@@ -253,9 +255,11 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       await once(peer, 'connect', { signal });
       if (await socketPeerPid(versionRoot, peer) !== driver.pid) throw localFailure('ACCESS_DENIED');
       const first = await reader.next();
-      const hello = !first.done && JSON.parse(first.value);
+      if (first.done) throw localFailure('HOST_OFFLINE');
+      const hello = JSON.parse(first.value);
       if (hello?.method !== 'retained' || !equal(hello.params?.tree, tree) || !equal(hello.params.round, permit.binding.round))
         throw localFailure('ACCESS_DENIED');
+      signal.throwIfAborted();
       const child = new RetainedHost(driver, peer, hello.params.sharedHost === true);
       const current: Host = { child, tree, open: launch, header: request.header, seat: permit.binding.round, verified: true,
         registration: { ...request.header.sender, engineLaunchId: request.header.engineLaunchId }, generation: request.header.connectionGeneration,
@@ -282,8 +286,15 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     archive(id: string, stream: { finish(): Promise<void> }) { archives.set(id, stream); },
     async resume(launch: PeerLaunch, link: AuthenticatedExecutionLink, request: TreeChallenge, active: boolean, report: PeerReport, signal: AbortSignal, archive: (offline?: boolean) => void) {
       let original: Awaited<ReturnType<typeof identify>>;
-      try { original = await identify(launch, link, request); }
+      async function replay() {
+        signal.throwIfAborted();
+        if (active) await report('recoveryUnknown', {});
+        await replayCheckpoint(root, launch, request, report, signal);
+        return false;
+      }
+      try { original = await identify(launch, link, request, signal); }
       catch (error) {
+        signal.throwIfAborted();
         const entry = await readLaunch(root, launch.tree.launchId);
         if (!entry?.proxy || !equal(entry.tree, launch.tree) || !equal(entry.controller, launch.header.sender) ||
             !equal(entry.execution, local)) throw error;
@@ -292,12 +303,11 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         if (entry.bootId === boot && current && sameProcess(current, entry.proxy)) {
           const agent = entry.agent && snapshot.get(entry.agent.pid);
           if (entry.agent && agent && sameProcess(agent, entry.agent)) throw error;
-          await registerTreeController(versionRoot, entry, request.header);
+          signal.throwIfAborted();
+          await registerTreeController(versionRoot, entry, request.header, signal);
           archive();
         } else archive(true);
-        if (active) await report('recoveryUnknown', {});
-        await replayCheckpoint(root, launch, request, report, signal);
-        return;
+        return replay();
       }
       const { identity, driver } = original;
       signal.throwIfAborted();
@@ -311,14 +321,13 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       if (active && !current && driver) {
         try { current = await retained(launch, driver, request, signal); }
         catch (error) {
-          if (!['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+          signal.throwIfAborted();
+          const reason = error as { code?: string; error?: { code: string } };
+          if (!['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'HOST_OFFLINE'].includes(reason.code ?? reason.error?.code ?? '')) throw error;
         }
       }
-      if (!current || !active) {
-        if (active) await report('recoveryUnknown', {});
-        await replayCheckpoint(root, launch, request, report, signal);
-        return;
-      }
+      signal.throwIfAborted();
+      if (!current?.child.connected || !active) return replay();
       const child = current.child;
       const stop = () => { if (child.connected && connections.get(id)?.signal === signal) child.send({ method: 'disconnect' }); };
       signal.addEventListener('abort', stop, { once: true });
@@ -335,6 +344,10 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         child.send({ method: 'reattach', registration: { ...launch.header.sender, engineLaunchId: link.engineLaunchId },
           challenge: { ...request, kind: 'driver.handshake' } }, error => { if (error) failed(); });
         await result.promise;
+      } catch {
+        signal.throwIfAborted();
+        if (!child.connected && hosts.get(id) === current) hosts.delete(id);
+        return replay();
       } finally {
         bound.removeEventListener('abort', failed);
         child.off('message', attached).off('exit', failed).off('disconnect', failed);

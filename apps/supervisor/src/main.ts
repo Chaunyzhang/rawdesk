@@ -51,7 +51,7 @@ const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.pro
 }, config => ({ ...peerRounds.options(config), companyRemote: peerMail.remote }));
 pair = supervisor.pairing;
 await runInstanceMode(supervisor.config, startCompany, () => supervisor.exited);
-peerRounds.close();
+await peerRounds.close();
 
 async function startCompany() {
   const sockets = socketDirectory(endpoint);
@@ -108,7 +108,7 @@ async function startCompany() {
   });
   const reconnect = hostReconnect({ instanceRoot, versionRoot, local, sockets, writers, hosts, writerCall, treePositions: trees.treePositions, stopping, serveHost });
   const { boot, scanPublications, ready } = companyEngines({
-    endpoint, versionRoot, sockets, local, supervisor, development, control, writers, transfers, released, retire, trees, reconnect: peerRounds.reconnect(reconnect, writers), serve, onError,
+    endpoint, versionRoot, sockets, local, supervisor, development, control, writers, transfers, released, retire, trees, reconnect: peerRounds.reconnect(reconnect, writers, w => writerCall(w, 'reconnectRounds')), serve, onError,
   });
   runtimeReady.resolve(ready);
   const stopListener = development && await development.serveStop(async () => {

@@ -106,7 +106,6 @@ impl DiskBudget {
 // either a segment or an incomplete upload wakes the blocked pipe reader.
 struct TreeQuota {
     budget: Mutex<DiskBudget>,
-    mcp_confirmation: Mutex<i64>,
     available: Condvar,
     origin: Instant,
 }
@@ -325,7 +324,6 @@ impl Spool {
                 limit: config.limit()?,
                 pipe: PipeWait::default(),
             }),
-            mcp_confirmation: Mutex::new(0),
             available: Condvar::new(),
             origin: Instant::now(),
         });
@@ -355,10 +353,10 @@ impl Spool {
                     }
                     saved.remote_origin = origin.clone();
                 }
-                if mcp && saved.remote_origin.is_some() {
-                    *disk.mcp_confirmation.lock().unwrap() = saved.host_confirmed_through;
-                } else if let Some(local) = saved.local_archive_through {
-                    saved.positions[slot(&Consumer::Archive)].contiguous_through = local;
+                if !mcp {
+                    if let Some(local) = saved.local_archive_through {
+                        saved.positions[slot(&Consumer::Archive)].contiguous_through = local;
+                    }
                 }
                 saved
             }
@@ -630,20 +628,6 @@ impl Spool {
                 }
             }));
         }
-        if self.state.remote_origin.is_some()
-            && matches!(p.stream, StreamPositionStream::McpRequest)
-        {
-            let confirmed = *self.disk.mcp_confirmation.lock().unwrap();
-            if confirmed >= self.state.next
-                || self
-                    .missing(self.state.host_confirmed_through)
-                    .iter()
-                    .any(|gap| gap.first <= confirmed)
-            {
-                return Err(invalid("host confirmation outside produced MCP prefix"));
-            }
-            self.state.host_confirmed_through = self.state.host_confirmed_through.max(confirmed);
-        }
         self.state.positions[i] = p.clone();
         if self.state.remote_origin.is_some() {
             if matches!(
@@ -655,8 +639,56 @@ impl Spool {
                 self.state.positions[i].contiguous_through =
                     through.min(self.state.host_confirmed_through);
             }
-            self.checkpoint()?;
+            if !matches!(p.consumer, Consumer::DriverHost) {
+                self.checkpoint()?;
+            }
         }
+        self.collect()
+    }
+
+    fn confirm_remote(&mut self, ack: &RemoteArchiveAck) -> io::Result<()> {
+        let origin = self
+            .state
+            .remote_origin
+            .as_ref()
+            .ok_or_else(|| invalid("local spool"))?;
+        let through = ack.contiguous_through;
+        if !matches!(
+            (&self.state.positions[0].stream, &ack.stream),
+            (StreamPositionStream::RawOutput, RemoteStream::RawOutput)
+                | (StreamPositionStream::McpRequest, RemoteStream::McpRequest)
+        ) || serde_json::to_value(origin)? != serde_json::to_value(&ack.origin)?
+            || through < self.state.host_confirmed_through
+            || through >= self.state.next
+            || ack.commit_sequence < 1
+            || ack.gaps.first().is_some_and(|g| g.first != through + 1)
+            || ack
+                .gaps
+                .iter()
+                .any(|g| g.last < g.first || g.last >= self.state.next)
+            || ack
+                .gaps
+                .windows(2)
+                .any(|w| w[1].first <= w[0].last.saturating_add(1))
+            || self
+                .missing(self.state.host_confirmed_through)
+                .iter()
+                .any(|g| g.first <= through)
+        {
+            return Err(invalid(
+                "host confirmation outside contiguous produced prefix",
+            ));
+        }
+        self.state.host_confirmed_through = through;
+        if matches!(ack.stream, RemoteStream::McpRequest) {
+            let archive = &mut self.state.positions[slot(&Consumer::Archive)];
+            archive.contiguous_through = self
+                .state
+                .local_archive_through
+                .unwrap_or(archive.contiguous_through)
+                .min(through);
+        }
+        self.checkpoint()?;
         self.collect()
     }
 
@@ -764,53 +796,9 @@ impl RawOutput {
 
     pub fn confirm_remote(&self, ack: &RemoteArchiveAck) -> io::Result<()> {
         let mut live = self.live.lock().unwrap();
-        let spool = &mut live.spool;
-        let origin = spool
-            .state
-            .remote_origin
-            .as_ref()
-            .ok_or_else(|| invalid("local spool"))?;
-        if serde_json::to_value(origin)? != serde_json::to_value(&ack.origin)?
-            || ack.contiguous_through < 0
-            || ack.commit_sequence < 1
-            || ack
-                .gaps
-                .first()
-                .is_some_and(|g| g.first != ack.contiguous_through + 1)
-            || ack.gaps.iter().any(|g| g.last < g.first)
-            || ack
-                .gaps
-                .windows(2)
-                .any(|w| w[1].first <= w[0].last.saturating_add(1))
-        {
-            return Err(invalid("invalid host archive confirmation"));
-        }
-        match ack.stream {
-            RemoteStream::RawOutput => {
-                if ack.contiguous_through < spool.state.host_confirmed_through
-                    || ack.contiguous_through >= spool.state.next
-                    || spool
-                        .missing(spool.state.host_confirmed_through)
-                        .iter()
-                        .any(|g| g.first <= ack.contiguous_through)
-                {
-                    return Err(invalid("host confirmation outside produced prefix"));
-                }
-                spool.state.host_confirmed_through = ack.contiguous_through;
-                spool.checkpoint()?;
-                spool.collect()?;
-                *self.status.write().unwrap() = spool.positions();
-                self.changed.notify_all();
-            }
-            RemoteStream::McpRequest => {
-                let mut confirmed = self.disk.mcp_confirmation.lock().unwrap();
-                if ack.contiguous_through < *confirmed {
-                    return Err(invalid("old MCP confirmation"));
-                }
-                *confirmed = ack.contiguous_through;
-            }
-            _ => return Err(invalid("not a proxy stream")),
-        }
+        live.spool.confirm_remote(ack)?;
+        *self.status.write().unwrap() = live.spool.positions();
+        self.changed.notify_all();
         Ok(())
     }
 
@@ -956,6 +944,136 @@ impl RawOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_ack() -> RemoteArchiveAck {
+        let wire: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../packages/contracts/test/stage-3/task-1b/wire.json"
+        ))
+        .unwrap();
+        serde_json::from_value(wire["archiveAck"].clone()).unwrap()
+    }
+
+    struct TestDir(PathBuf);
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            Self(std::env::temp_dir().join(format!("rawdesk-{name}-{}", std::process::id())))
+        }
+    }
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn remote_confirmations_reclaim_only_a_produced_contiguous_prefix() -> io::Result<()> {
+        for mcp in [false, true] {
+            let dir = TestDir::new(if mcp { "mcp-confirm" } else { "raw-confirm" });
+            let folder = if mcp {
+                dir.0.join("mcp")
+            } else {
+                dir.0.clone()
+            };
+            fs::create_dir_all(&folder)?;
+            for seq in [1, 3] {
+                write_record(&mut File::create(segment_path(&folder, seq))?, seq, 0, b"x")?;
+            }
+            let mut ack = sample_ack();
+            let tree = ack.origin.tree.clone();
+            let open = || {
+                Spool::open_owned(
+                    &dir.0,
+                    tree.clone(),
+                    &InstanceConfig::default(),
+                    Some(sample_ack().origin),
+                )
+            };
+            let mut spool = open()?;
+            if mcp {
+                spool = Spool::open_stream(
+                    &folder,
+                    tree.clone(),
+                    spool.disk.clone(),
+                    StreamPositionStream::McpRequest,
+                    Some(ack.origin.clone()),
+                )?;
+                ack.stream = RemoteStream::McpRequest;
+            }
+            for mut position in spool.positions() {
+                if mcp && matches!(position.consumer, Consumer::DriverHost) {
+                    continue;
+                }
+                position.contiguous_through = 1;
+                spool.acknowledge(&position)?;
+            }
+            assert!(segment_path(&folder, 1).exists());
+            for through in [3, 4] {
+                ack.contiguous_through = through;
+                ack.gaps.clear();
+                assert!(spool.confirm_remote(&ack).is_err());
+            }
+            ack.contiguous_through = 1;
+            spool.confirm_remote(&ack)?;
+            assert!(!segment_path(&folder, 1).exists());
+            assert!(segment_path(&folder, 3).exists());
+            drop(spool);
+            let saved: Checkpoint =
+                serde_json::from_reader(File::open(folder.join("position.json"))?)?;
+            assert_eq!(saved.host_confirmed_through, 1);
+            assert_eq!(
+                saved.positions[slot(&Consumer::Archive)].contiguous_through,
+                1
+            );
+            let raw = open()?;
+            let reopened = if mcp {
+                Spool::open_stream(
+                    &folder,
+                    tree.clone(),
+                    raw.disk.clone(),
+                    StreamPositionStream::McpRequest,
+                    Some(ack.origin.clone()),
+                )?
+            } else {
+                raw
+            };
+            assert_eq!(reopened.state.host_confirmed_through, 1);
+            assert_eq!(reopened.unconfirmed_bytes(), (HEADER + 1) as u64);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn older_reader_keeps_local_archive_ahead_of_host_receipt() -> io::Result<()> {
+        let dir = TestDir::new("rollback-confirm");
+        let ack = sample_ack();
+        let config = InstanceConfig::default();
+        let tree = ack.origin.tree.clone();
+        let mut spool = Spool::open_owned(&dir.0, tree.clone(), &config, Some(ack.origin))?;
+        spool.append(&TreeOutputStream::Stdout, false, b"a")?;
+        spool.seal()?;
+        for mut position in spool.positions() {
+            position.contiguous_through = 1;
+            spool.acknowledge(&position)?;
+        }
+        drop(spool);
+        let path = dir.0.join("position.json");
+        let mut old: serde_json::Value = serde_json::from_reader(File::open(&path)?)?;
+        for field in [
+            "remote_origin",
+            "host_confirmed_through",
+            "local_archive_through",
+        ] {
+            old.as_object_mut().unwrap().remove(field);
+        }
+        serde_json::to_writer(File::create(path)?, &old)?;
+        let legacy = Spool::open(&dir.0, tree, &config)?;
+        assert_eq!(
+            legacy.positions()[slot(&Consumer::Archive)].contiguous_through,
+            0
+        );
+        assert!(segment_path(&dir.0, 1).exists());
+        Ok(())
+    }
 
     #[test]
     fn idle_seal_consumes_only_the_pending_resume_after_a_successful_checkpoint() -> io::Result<()>

@@ -17,6 +17,18 @@ import {
 } from './intervene.js';
 import type { MailIntent } from './wake.js';
 
+// A closed seat retains the previous attempt ID for history.
+export const heldAttempts = `SELECT attempt.id, attempt.value_json, holder.id AS roleId FROM current_rows holder
+  JOIN current_rows attempt ON attempt.domain='occupancy.attempt' AND attempt.id=holder.value_json->>'$.attemptId'
+  WHERE holder.domain='occupancy.current' AND holder.value_json->>'$.sessionId'=attempt.value_json->>'$.binding.round.sessionId'
+    AND holder.value_json->>'$.occupancyGeneration'=attempt.value_json->>'$.binding.round.occupancyGeneration'
+    AND attempt.value_json->>'$.terminalSourceId' IS NULL AND attempt.value_json->>'$.state' NOT IN ('terminated','released')`;
+
+export function holdsRound(db: DatabaseSync, round: MailIntent['round']) {
+  return !!db.prepare(`SELECT 1 FROM (${heldAttempts}) WHERE roleId=? AND id=? AND value_json->>'$.binding.round.sessionId'=?
+    AND value_json->>'$.binding.round.occupancyGeneration'=?`).get(round.role.roleId, round.attemptId, round.sessionId, round.occupancyGeneration);
+}
+
 export interface LiveControl {
   attemptId: string;
   remote?: import('./peer-placement.js').PeerRoute;
@@ -75,18 +87,25 @@ export function roundControls(deps: {
     }
     async function driveInterrupt() {
       if (stopping) return stopping;
-      const command = commit('execution.takeInterrupt', tx => capabilities(tx)?.['harness.interrupt']
-        ? takeHarnessInterrupt(tx, round, link) : takeInterrupt(tx, round, link));
+      const command = commit('execution.takeInterrupt', tx => {
+        const commands = capabilities(tx);
+        // A host that advertised on the previous link will renegotiate. Legacy
+        // hosts without any advertisement keep their native tree control path.
+        if (remote && !commands && tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })) return;
+        return commands?.['harness.interrupt'] ? takeHarnessInterrupt(tx, round, link) : takeInterrupt(tx, round, link);
+      });
       if (!command) return;
       stopping = interrupt(command).finally(() => { stopping = undefined; });
       return stopping;
     }
     function driveControl() {
       if (!state.active || state.closing) return;
-      if (remote && !db.prepare("SELECT 1 FROM current_rows WHERE domain='occupancy.current' AND id=? AND value_json->>'$.attemptId'=?")
-        .get(round.role.roleId, round.attemptId)) {
-        if (liveControls.get(round.role.roleId)?.attemptId === round.attemptId) liveControls.delete(round.role.roleId);
-        return;
+      if (remote) {
+        if (liveControls.get(round.role.roleId) !== control) return;
+        if (!holdsRound(db, round)) {
+          liveControls.delete(round.role.roleId);
+          return;
+        }
       }
       const interrupt = driveInterrupt().catch(error => {
         console.error('Interrupt', round.attemptId, error.message);
@@ -125,6 +144,7 @@ export function roundControls(deps: {
       ).catch(error => console.error('Round mail', round.attemptId, error.message));
       return interrupt;
     }
-    return { attemptId: round.attemptId, drive: driveControl, ...(remote && { remote }), ...(!remote && { permissions }) };
+    const control: LiveControl = { attemptId: round.attemptId, drive: driveControl, ...(remote && { remote }), ...(!remote && { permissions }) };
+    return control;
   };
 }

@@ -1,3 +1,10 @@
+import { roundControls } from '../../../src/execution/round-control.js';
+import { roundWriterActions } from '../../../src/execution/reconnect-actions.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { BroadcastChannel } from 'node:worker_threads';
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi, onTestFinished } from 'vitest';
 import { registerSessionToken } from '@rawdesk/command-runtime/session-caller';
@@ -18,9 +25,11 @@ import { drivePeerRound } from '../../../src/execution/prepare-round.js';
 import { companyCommit } from '../../../src/runtime/writer-commands.js';
 import { running, header, scope } from '../../stage-2/task-11/fixture.js';
 
-it.each([false, true])('closes the revoked original once and preserves its external effects (handoff %s)', async pending => {
+it.each(['revoked', 'pendingHandoff', 'disconnect', 'restart'])('closes the original once and preserves its external effects after %s', async scenario => {
+  const pending = scenario === 'pendingHandoff', paired = ['disconnect', 'restart'].includes(scenario);
   const f = fixture();
-  onTestFinished(() => f.db.close());
+  let db = f.db;
+  onTestFinished(() => db.close());
   const execution = { deviceId: host.deviceId, instanceId: 'exec' };
   const workspace = { ...repo, ownerDeviceId: execution.deviceId }, scope = business('a');
   f.post(scope, 'one', workspace, editor);
@@ -38,18 +47,46 @@ it.each([false, true])('closes the revoked original once and preserves its exter
     return { original, tree, permit: frame.permit };
   });
   const id = original.attemptId;
-  const row = (domain: string, id: string) => f.write(tx => tx.readRow({ domain, id })?.value);
   f.write(tx => {
-    put(tx, trustRef(execution), { paired: false, decisionId: 'revoked' });
+    put(tx, trustRef(execution), { paired, connectionGeneration: 1, decisionId: paired ? 'pair' : 'revoked',
+      peer: { address: execution, mode: 'executor', fingerprint: 'a'.repeat(64), allowedCompanies: [company] } });
+    if (paired) {
+      put(tx, { domain: 'execution.remoteLaunch', id }, { header: { connectionGeneration: 1 }, permit, tree });
+      put(tx, { domain: 'devices.observation', id: JSON.stringify([execution.deviceId, execution.instanceId]) },
+        { state: 'online', connectionGeneration: 1, trustVersion: 1 });
+    }
     tx.apply(registerSessionToken({ ...scope, role: editor, occupancyGeneration: original.occupancyGeneration,
       execution, tree, sessionId: original.sessionId }, 'a'.repeat(64)));
     if (pending) tx.apply(beginHandoff(tx, { state: 'pendingHandoff', operation: 'close', handoffId: 'next-seat', commandId: 'close',
       generation: original.occupancyGeneration, role: editor, operator: owner, sourceWatermark: tx.commitSequence,
       outgoing: { execution, sessionId: original.sessionId, attemptId: id, trees: [tree] } }));
   });
+  if (scenario === 'restart') {
+    const root = mkdtempSync('/tmp/rd-restart20-'), path = join(root, 'company.sqlite');
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    db.prepare('VACUUM INTO ?').run(path);
+    db.close();
+    db = openCompanyDatabase({ path, company });
+  }
+  const liveControls = new Map(), writer = companyTransactions(db, company);
+  const commit = companyCommit(writer, company, owner);
+  const row = (domain: string, id: string) => commit('inspect', tx => tx.readRow({ domain, id })?.value);
+  const deps = { db, commit, identity: { company, engineLaunchId: 'new-writer' }, liveControls, schedule() {} };
+  const actions = roundWriterActions(deps as Parameters<typeof roundWriterActions>[0]);
+  if (scenario === 'disconnect') {
+    await actions.peerRound!({ peer: { engineLaunchId: 'new-writer', execution, connectionGeneration: 1 }, method: 'peerDisconnected' });
+  }
+  if (scenario === 'restart') {
+    const { peerRoundRoute } = await import(new URL('../../../../supervisor/src/peer-round-route.ts', import.meta.url).href);
+    const route = peerRoundRoute({ instanceRoot: '/unused', instanceId: host.instanceId }, '/unused', () => ({ live: () => undefined }));
+    route.companyDispatch((_c: unknown, _e: unknown, v: unknown) => actions.peerRound!(v), host, () => deps.identity);
+    try { await route.reconnect({ async reconnectHosts() {} }, new Map([[company.companyId, deps.identity]]), () => actions.reconnectRounds!({})).reconnectHosts(); }
+    finally { route.close(); }
+  }
+  if (paired) expect(row('occupancy.attempt', id)?.state).toBe('needsReconciliation');
   const settle = vi.fn(reconcileReservation);
-  const abandon = () => execute(f.writer, { protocolMajor: 1, target: editor, method: 'actions.reconcile', commandId: randomUUID(),
-    params: { originalRequestId: permit.intentId, round: original, disposition: 'abandon' } }, owner, reconcileAction(f.db, settle));
+  const abandon = () => execute(writer, { protocolMajor: 1, target: editor, method: 'actions.reconcile', commandId: randomUUID(),
+    params: { originalRequestId: permit.intentId, round: original, disposition: 'abandon' } }, owner, reconcileAction(db, settle));
   const first = abandon();
   expect(first).toMatchObject({ status: 'applied', result: { state: 'abandoned' } });
   if ('error' in first) throw Error(first.error.location);
@@ -59,7 +96,20 @@ it.each([false, true])('closes the revoked original once and preserves its exter
   expect(row('occupancy.current', editor.roleId)?.sessionId).toBe(pending ? original.sessionId : undefined);
   expect(row('session.token', 'a'.repeat(64))?.revoked).toBe(!pending);
   expect(row('occupancy.attempt', id)?.terminalSourceId).toBeUndefined();
-  expect(row('execution.reconciliation', JSON.stringify([id, permit.intentId, null]))?.externalEffect).toEqual({ state: 'unknown' });
+  expect(row('execution.reconciliation', JSON.stringify([id, permit.intentId, null]))?.externalEffect).toEqual(paired
+    ? { state: 'unknown', sourceRef: JSON.stringify(['execution.invalidReport', id]) } : { state: 'unknown' });
+  {
+    const committed = new BroadcastChannel(id);
+    onTestFinished(() => committed.close());
+    const options = { launch: 'new-writer', instance: host, endpoint: { instanceRoot: '/tmp', instanceId: host.instanceId },
+      presets: '/tmp', previous: [], build: { buildId: 'build', artifactDigest: 'a'.repeat(64) }, buildId: 'build' };
+    const create = roundControls({ ...deps, options, committed, state: { active: true, closing: false, relinquished: false } });
+    const control = create(original, tree, { local: host, peer: execution, engineLaunchId: 'new-writer', connectionGeneration: 1 },
+      { execution } as NonNullable<Parameters<typeof create>[3]>);
+    liveControls.set(editor.roleId, control);
+    await control.drive();
+    expect(liveControls.has(editor.roleId)).toBe(false);
+  }
   if (pending) {
     const release = vi.fn(async () => { throw Error('The remote tree is offline'); });
     const worker = placementWorker(f.db, companyCommit(f.writer, company, owner), release);
@@ -69,7 +119,7 @@ it.each([false, true])('closes the revoked original once and preserves its exter
     expect(row('session.token', 'a'.repeat(64))?.revoked).toBe(true);
     expect(f.db.prepare("SELECT id FROM current_rows WHERE domain='occupancy.resourceTreeExit'").all()).toEqual([]);
   }
-  expect(f.db.prepare("SELECT id FROM current_rows WHERE domain='artifacts.remoteArchive'").all()).toEqual([]);
+  expect(db.prepare("SELECT id FROM current_rows WHERE domain='artifacts.remoteArchive'").all()).toEqual([]);
 });
 
 it('leaves a terminal-triggered loop pending across repeated offline scheduler sweeps', async () => {

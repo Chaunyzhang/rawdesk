@@ -18,6 +18,9 @@ import { companyTransactions } from '@rawdesk/sqlite-store/writer';
 import { companyCommit } from '../../../src/runtime/writer-commands.js';
 import type { Launch } from '../../../src/execution/peer-placement.js';
 import { companyForPeer } from '../task-17/company.js';
+import { closeOccupant } from '@rawdesk/occupancy/close-worker';
+import { interruptHandler } from '../../../src/execution/intervene.js';
+import { execute } from '@rawdesk/command-runtime/execute';
 import { roundWriterActions } from '../../../src/execution/reconnect-actions.js';
 import { roundControls } from '../../../src/execution/round-control.js';
 import { companySessions, groups } from '../../../src/runtime/readers.js';
@@ -52,7 +55,7 @@ vi.mock('node:child_process', async original => {
 
 const memory = vi.hoisted(() => ({ available: 1024 ** 3 }));
 vi.mock('node:os', async original => ({ ...await original<typeof import('node:os')>(), freemem: () => memory.available }));
-it.runIf(process.platform === 'darwin').each(['network', 'writer'])('replays the original vendor terminal and metering after %s replacement without resending input', async scenario => {
+it.runIf(process.platform === 'darwin').each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])('replays the original vendor terminal and metering after %s replacement without resending input', async scenario => {
   const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
   const load = (path: string) => import(pathToFileURL(join(checkout, 'apps/supervisor', path)).href);
   const [{ peerRoundRoute }, { identity, trust }, { readInventory }] = await Promise.all([
@@ -75,13 +78,30 @@ it.runIf(process.platform === 'darwin').each(['network', 'writer'])('replays the
     chunk: (p: Args[0], gen: number, w: Args[2], bytes: Buffer, s: AbortSignal) => node.request(p, 'chunk', w, bytes, s, gen) });
   const host = peerRoundRoute(hostEndpoint, hostRoot, () => route(left)), worker = peerRoundRoute(endpoint, execRoot, () => route(right));
   const consumed = Promise.withResolvers<void>(), terminal = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
   const reports: string[] = [];
+  let opened: Parameters<ReturnType<typeof companyForPeer>['callback']> | undefined;
   let engine: string | undefined = 'host-process';
   let replacement: ReturnType<typeof roundWriterActions> | undefined;
   const committed = new BroadcastChannel(root);
   const dispatch = host.companyDispatch(async (_company: unknown, _engine: string, v: any) => {
     reports.push(v.method + '/' + v.params?.kind);
+    // Advertise the legacy host's command subset, so the company must use the tree control socket.
+    if (scenario === 'tree-interrupt' && v.method === 'report' && v.params.kind === 'driver.commandCapabilities')
+      delete v.params.commandVersions['harness.interrupt'];
     const answer = replacement ? await replacement.peerRound!(v) : await fixture!.callback(v.peer, v.launch, v.method, v.params);
+    if (v.method === 'report' && v.params.kind === 'driver.roundOpenedV2') opened = [v.peer, v.launch, v.method, v.params];
+    if (scenario === 'interrupt' && v.method === 'reconnectCheckpoint') {
+      const round = v.launch.permit.binding.round;
+      await fixture!.callback({ ...v.peer, connectionGeneration: v.peer.connectionGeneration - 1 }, v.launch, 'peerDisconnected', {});
+      expect(fixture!.liveControls.get(round.role.roleId)?.remote.connectionGeneration).toBe(v.peer.connectionGeneration);
+      expect(fixture!.row('occupancy.attempt', round.attemptId).state).toBe('inRound');
+    }
+    if (scenario === 'handshake-exit' && v.method === 'reconnectCheckpoint') {
+      const [child, exit] = [...hostProcesses.entries()][0]!;
+      child.kill('SIGKILL'); await exit;
+    }
+    if (v.method === 'report' && v.params.kind === 'driver.cancelReady') ready.resolve();
     if (v.method === 'report' && v.params.kind === 'driver.consumed') consumed.resolve();
     if (v.method === 'reconnectReport' || v.method === 'retainedReport') {
       const kind = (v.params.report ?? v.params).kind;
@@ -113,7 +133,8 @@ it.runIf(process.platform === 'darwin').each(['network', 'writer'])('replays the
     execFileSync('xcrun', ['clang', '-dynamiclib', join(source, 'boot-probe.c'), '-o', join(bin, 'boot-probe.dylib')]);
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
     const executable = join(bin, 'vendor');
-    const vendor = readFileSync(join(source, 'vendor.cjs'), 'utf8').replace("else finish('completed');", `else process.once('SIGUSR2', () => {
+    const script = readFileSync(join(source, 'vendor.cjs'), 'utf8');
+    const vendor = scenario === 'interrupt' ? script.replace("body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence'", "body.inputs[0].body === 'one input'") : script.replace("else finish('completed');", `else process.once('SIGUSR2', () => {
       send({ method: 'thread/tokenUsage/updated', params: { threadId: thread, turnId: turn.id,
         tokenUsage: { total: { totalTokens: 12, inputTokens: 5, cachedInputTokens: 2, outputTokens: 7 } } } });
       finish('completed');
@@ -147,7 +168,24 @@ it.runIf(process.platform === 'darwin').each(['network', 'writer'])('replays the
     const original = launch!, { round } = original.permit.binding;
     const record = join(execRoot, 'trees', original.tree.launchId, 'driver.json');
     const proc = fixture.row('execution.send', round.attemptId).identity;
-    if (scenario === 'network') left.disconnect(executor);
+    if (scenario === 'tree-interrupt') {
+      await until(ready.promise, 'original interrupt readiness');
+      db = openCompanyDatabase({ path: join(hostRoot, 'company.sqlite'), company });
+      expect(execute(companyTransactions(db, company), { protocolMajor: 1, method: 'occupancy.interrupt', target: round.role,
+        commandId: 'tree-stop', params: { round } }, owner, interruptHandler)).toMatchObject({ result: { cancelState: 'awaitingReady' } });
+      const control = fixture.liveControls.get(round.role.roleId);
+      expect(await control.drive()).toMatchObject({ receipt: { persisted: true, tree: original.tree, round, outcome: 'osAcknowledged',
+        header: { requestId: 'tree-stop' } } });
+      const commit = companyCommit(companyTransactions(db, company), company, owner);
+      commit('test.close', tx => tx.apply(closeOccupant(tx, round.role, round.occupancyGeneration)));
+      await control.drive();
+      expect(fixture.liveControls.has(round.role.roleId)).toBe(false);
+      await fixture.callback(...opened!);
+      expect(fixture.liveControls.has(round.role.roleId)).toBe(false);
+      return;
+    }
+    if (scenario === 'interrupt') await until(ready.promise, 'original interrupt readiness');
+    if (scenario !== 'writer') left.disconnect(executor);
     else engine = undefined;
     const retained = Promise.withResolvers<void>();
     const observe = () => {
@@ -157,12 +195,17 @@ it.runIf(process.platform === 'darwin').each(['network', 'writer'])('replays the
       if (facts.includes('driver.terminal') && facts.includes('driver.meterReading')) retained.resolve();
     };
     paths.add(record); watchFile(record, { interval: 15 }, observe);
-    process.kill(proc.agent.pid, 'SIGUSR2');
-    await until(retained.promise, 'retained terminal and usage');
+    if (scenario !== 'interrupt') {
+      process.kill(proc.agent.pid, 'SIGUSR2');
+      await until(retained.promise, 'retained terminal and usage');
+    }
     expect(fixture.row('occupancy.attempt', round.attemptId).terminalSourceId).toBeUndefined();
     db = openCompanyDatabase({ path: join(hostRoot, 'company.sqlite'), company });
     const commit = companyCommit(companyTransactions(db, company), company, owner);
-    if (scenario === 'network') {
+    if (scenario === 'interrupt')
+      expect(execute(companyTransactions(db, company), { protocolMajor: 1, commandId: 'offline-interrupt', target: round.role,
+        method: 'occupancy.interrupt', params: { round } }, owner, interruptHandler)).toMatchObject({ result: { cancelState: 'awaitingReady' } });
+    if (scenario !== 'writer') {
       commit('test.reconnect', tx => tx.apply(reconnectCompanyPeer(tx, { peer: executor, connectionGeneration: 3 }, company)));
       await left.connect('wss://127.0.0.1', executor, 3);
     } else {
@@ -174,13 +217,23 @@ it.runIf(process.platform === 'darwin').each(['network', 'writer'])('replays the
         state: { active: true, closing: false, relinquished: false } });
       replacement = roundWriterActions({ db, root: hostRoot, commit, identity, liveControls, controlForRound,
         sessions: companySessions(db), tools: createSessionTools(groups, new Map()), committed, schedule });
-      await until(host.reconnect({ reattach: async () => {}, reconnectHosts: async () => {} }, new Map()).reattach(identity), 'writer reattachment');
+      await until(host.reconnect({ reattach: async () => {}, reconnectHosts: async () => {} }, new Map(), () => replacement!.reconnectRounds!({})).reattach(identity), 'writer reattachment');
     }
     await until(terminal.promise, 'replayed terminal');
-    expect(reports).toContain('driver.meterReading');
-    expect(db.prepare(`SELECT count(*) AS n FROM current_rows WHERE domain='budget.usage'
-      AND value_json->>'$.reading.consumptionId'=? AND value_json->>'$.reading.tokens.output'=7`)
-      .get(original.permit.consumptionId)?.n).toBe(1);
+    if (scenario === 'interrupt') {
+      expect(reports).toContain('issuedIntervention/undefined');
+      expect(JSON.parse(readFileSync(join(cwd, 'interrupts'), 'utf8')).status).toBe('interrupted');
+    } else {
+      if (scenario === 'handshake-exit') {
+        expect(reports).toContain('reconnectCheckpoint/undefined');
+        expect(reports).toContain('recoveryUnknown/undefined');
+        expect(reports).toContain('retainedReport/undefined');
+      }
+      expect(reports).toContain('driver.meterReading');
+      expect(db.prepare(`SELECT count(*) AS n FROM current_rows WHERE domain='budget.usage'
+        AND value_json->>'$.reading.consumptionId'=? AND value_json->>'$.reading.tokens.output'=7`)
+        .get(original.permit.consumptionId)?.n).toBe(1);
+    }
     expect(fixture.row('occupancy.attempt', round.attemptId).terminalSourceId).toBeTruthy();
     expect(fixture.row('execution.send', round.attemptId).identity.agent).toEqual(proc.agent);
     expect(readFileSync(join(cwd, 'vendor-inputs'), 'utf8').trim().split('\n')).toHaveLength(1);

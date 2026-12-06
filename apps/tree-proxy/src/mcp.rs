@@ -200,6 +200,12 @@ impl Endpoint {
         }))
     }
 
+    pub fn confirm_remote(&self, ack: &RemoteArchiveAck) -> io::Result<()> {
+        self.state.lock().unwrap().spool.confirm_remote(ack)?;
+        self.changed.notify_all();
+        Ok(())
+    }
+
     pub fn url(&self) -> String {
         format!("http://{}{}", self.host, self.path)
     }

@@ -1,3 +1,4 @@
+import { segmentArchiver } from '@rawdesk/artifact-store/raw-segments';
 import { join } from 'node:path';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import type { TreeChallenge } from '@rawdesk/contracts/tree';
@@ -37,13 +38,36 @@ const companyOps: LanPorts['operations'] = { 'execution.segment': { kind: 'chunk
 export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pairing: () => Pick<Pairing, 'live' | 'request'> & Partial<Pick<Pairing, 'chunk'>>) {
   let writer: Writer | undefined;
   let activeWriter: ((id: string) => { engineLaunchId: string } | undefined) | undefined;
+  const archiveRoot = join(endpoint.instanceRoot, 'archive');
+  let archiver = segmentArchiver(archiveRoot);
   const shutdown = new AbortController();
   type Subject = Parameters<NonNullable<PairOptions['chunksReady']>>[0];
   const executors = new Map<string, Subject>();
   const observed = new WeakSet<AbortSignal>();
-  async function writerReady(company: CompanyAddress, engineLaunchId: string) {
-    if (!executors.size) return;
+  function observeLink(live: NonNullable<ReturnType<Pairing['live']>>, local: InstanceAddress) {
+    if (live.peer.mode !== 'executor' || observed.has(live.signal)) return;
+    observed.add(live.signal);
+    live.signal.addEventListener('abort', () => {
+      for (const company of live.peer.allowedCompanies ?? []) {
+        if (!sameInstance(company, local)) continue;
+        const engine = activeWriter?.(company.companyId)?.engineLaunchId;
+        if (engine) void writer?.(company, engine, { method: 'peerDisconnected', peer: { engineLaunchId: engine,
+          execution: live.peer.address, connectionGeneration: live.connectionGeneration } }, shutdown.signal).catch(() => {});
+      }
+    }, { once: true });
+  }
+  type RemoteAttempt = { execution: InstanceAddress; connectionGeneration: number };
+  async function writerReady(identity: WriterIdentity, list: (writer: WriterIdentity) => Promise<unknown>) {
+    if (!writer) return;
+    const { company, engineLaunchId } = identity;
+    const { remoteAttempts: pending = [] } = await list(identity) as { remoteAttempts?: RemoteAttempt[] };
+    if (!pending.length && !executors.size) return;
     const route = pairing();
+    for (const attempt of pending) {
+      const live = route.live(attempt.execution);
+      if (live) observeLink(live, company);
+      else await writer(company, engineLaunchId, { method: 'peerDisconnected', peer: { engineLaunchId, ...attempt } }, shutdown.signal);
+    }
     await Promise.allSettled([...executors.values()].map(async subject => {
       const live = route.live(subject.peer.address);
       if (!live || !live.commandVersions['execution.resumeStreams'] || !live.peer.allowedCompanies?.some(allowed => sameCompany(allowed, company))) return;
@@ -59,7 +83,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
     const executor = host && peerExecutor(endpoint.instanceRoot, local, host.run, host);
     const operations = host ? executorOps : companyOps;
     const channels = new Map<string, { subject: Subject; signal: AbortSignal }>();
-    const started = new Map<string, { channel: AbortSignal; stop: AbortController; engine: string }>();
+    const started = new Map<string, { channel: AbortSignal; stop: AbortController; engine: string; finished: Promise<void>; retry: boolean }>();
     function callback(subject: Subject, launch: PeerLaunch, signal: AbortSignal, method: string, params: unknown) {
       const company = { ...subject.peer.address, companyId: subject.peer.companyId! };
       return pairing().request(subject.peer, subject.connectionGeneration, 'command', { protocolMajor: 1, commandId: randomUUID(),
@@ -74,18 +98,22 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
       if (!route.chunk || !live?.commandVersions['execution.segment'] || signal.aborted || live.connectionGeneration !== subject.connectionGeneration) return;
       const id = launch.tree.launchId;
       const prior = started.get(id);
-      if (prior?.channel === signal && (!engine || engine === prior.engine)) return;
+      if (prior?.channel === signal && (!engine || engine === prior.engine) && !prior.retry) return;
       prior?.stop.abort();
-      const readers = { channel: signal, stop: new AbortController(), engine: engine ?? launch.header.engineLaunchId };
+      const done = Promise.withResolvers<void>();
+      const readers = { retry: false, finished: done.promise, channel: signal, stop: new AbortController(), engine: engine ?? launch.header.engineLaunchId };
       started.set(id, readers);
-      const data = AbortSignal.any([signal, readers.stop.signal]);
-      const report = (method: string, params: unknown) => callback(subject, launch, live.signal, method, params);
+      const data = AbortSignal.any([signal, live.signal, readers.stop.signal]);
+      const report = (method: string, params: unknown) => callback(subject, launch, data, method, params);
       let archiving = false;
       try {
+        await prior?.finished;
+        data.throwIfAborted();
         const resumed = recovering ? await report('resume', {}) as { request: TreeChallenge; active: boolean } : undefined;
         const request = resumed?.request;
         const h = request?.header ?? launch.header;
-        signal.throwIfAborted();
+        data.throwIfAborted();
+        if (engine && h.engineLaunchId !== engine) throw localFailure('HOST_OFFLINE');
         const link = { company, execution: local, engineLaunchId: h.engineLaunchId, connectionGeneration: subject.connectionGeneration,
           commandVersions: { ...live.commandVersions, 'execution.archiveAck': live.commandVersions['execution.segment'] } };
         readers.engine = h.engineLaunchId;
@@ -97,7 +125,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
               commandId: segment.header.requestId, method: segment.kind, target: company, params: { segment } }, bytes, stop), offline));
         };
         if (request) {
-          try { await host.resume(launch, link, request, resumed!.active, report, live.signal, archive); }
+          try { readers.retry = await host.resume(launch, link, request, resumed!.active, report, data, archive) === false; }
           catch (error) {
             data.throwIfAborted();
             await report('recoveryUnknown', {});
@@ -105,26 +133,17 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
           }
         } else archive();
       } catch (error) {
+        readers.retry = true;
         if (!archiving) { readers.stop.abort(); if (started.get(id) === readers) started.delete(id); }
         throw error;
-      }
+      } finally { done.resolve(); }
     }
     return { chunksReady(subject, closed) {
       if (!host || !executor) {
         const key = JSON.stringify(subject.peer.address);
         executors.set(key, subject);
         const live = pairing().live(subject.peer.address);
-        if (live && !observed.has(live.signal)) {
-          observed.add(live.signal);
-          live.signal.addEventListener('abort', () => {
-            for (const company of subject.peer.allowedCompanies ?? []) {
-              if (!sameInstance(company, local)) continue;
-              const engine = activeWriter?.(company.companyId)?.engineLaunchId;
-              if (engine) void writer?.(company, engine, { method: 'peerDisconnected', peer: { engineLaunchId: engine,
-                execution: subject.peer.address, connectionGeneration: subject.connectionGeneration } }, shutdown.signal).catch(() => {});
-            }
-          }, { once: true });
-        }
+        if (live) observeLink(live, local);
         closed.addEventListener('abort', () => { if (executors.get(key) === subject) executors.delete(key); }, { once: true });
         return;
       }
@@ -155,8 +174,9 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
         if (wire.method === 'execution.segment' && bytes) {
           const segment = p.segment;
           if (!segment || wire.commandId !== segment.header?.requestId) throw localFailure('INVALID_ARGUMENT');
+          if (archiver.failed) archiver = segmentArchiver(archiveRoot);
           yield await receiveSegment(endpoint.instanceRoot, { ...peer, commandVersions: { 'execution.segment': 1 } }, segment, bytes,
-            archived => commit({ method: 'archiveSegment', peer, params: { segment, archived } }), signal);
+            archived => commit({ method: 'archiveSegment', peer, params: { segment, archived } }), signal, archiver);
           return;
         }
         if (wire.method !== 'execution.roundCallback' || !validLaunch(launch) || typeof method !== 'string' || !params || typeof params !== 'object' ||
@@ -224,6 +244,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
         const route = pairing(), live = route.live(execution);
         if (!live || live.peer.mode !== 'executor' || (p.link && (p.link.connectionGeneration !== live.connectionGeneration ||
             p.link.trustVersion !== live.trustVersion || p.link.engineLaunchId !== engineLaunchId))) throw localFailure('HOST_OFFLINE');
+        observeLink(live, local);
         const methods = { control: 'execution.control', connect: 'execution.describe', open: 'execution.openRound', lookup: 'execution.lookup',
           release: 'execution.release', accountProbe: 'execution.accountProbe' };
         if (!Object.hasOwn(methods, p.method)) throw localFailure('PROTOCOL_UNSUPPORTED');
@@ -241,12 +262,12 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
     };
   }
   function reconnect(local: { reattach(writer: WriterIdentity): Promise<void>; reconnectHosts(): Promise<void> },
-    writers: ReadonlyMap<string, WriterIdentity>) {
+    writers: ReadonlyMap<string, WriterIdentity>, list: (writer: WriterIdentity) => Promise<unknown> = async () => ({})) {
     return { async reattach(writer: WriterIdentity) {
-      await Promise.all([local.reattach(writer), writerReady(writer.company, writer.engineLaunchId)]);
+      await Promise.all([local.reattach(writer), writerReady(writer, list)]);
     }, async reconnectHosts() {
-      await Promise.all([local.reconnectHosts(), ...[...writers.values()].map(w => writerReady(w.company, w.engineLaunchId))]);
+      await Promise.all([local.reconnectHosts(), ...[...writers.values()].map(w => writerReady(w, list))]);
     } };
   }
-  return { options, companyDispatch, reconnect, close() { shutdown.abort(); runtime?.detach(); } };
+  return { options, companyDispatch, reconnect, close() { shutdown.abort(); runtime?.detach(); return archiver.close(); } };
 }

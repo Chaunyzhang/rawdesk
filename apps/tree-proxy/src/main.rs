@@ -11,7 +11,7 @@ use rawdesk_tree_proxy::{
     control::{Binding, Connection, Identity, Proxy},
     spool::mcp::Endpoint,
     tree::{
-        Consumer, FrameHeader, McpReply, ProcessIdentity, RoundRef, Route, StreamAck,
+        Consumer, FrameHeader, McpReply, ProcessIdentity, RemoteStream, RoundRef, Route, StreamAck,
         TreeOwnership, TreeRef,
     },
 };
@@ -666,7 +666,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
-                p.output.confirm_remote(&ack)?;
+                match ack.stream {
+                    RemoteStream::RawOutput => p.output.confirm_remote(&ack)?,
+                    RemoteStream::McpRequest => endpoint.confirm_remote(&ack)?,
+                    _ => return Err(io::ErrorKind::InvalidInput.into()),
+                }
             }
             if request.finish == Some(true) {
                 if !is_guardian {

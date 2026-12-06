@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { crc32 } from 'node:zlib';
 import { watchFile, unwatchFile } from 'node:fs';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -6,7 +7,7 @@ import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual as equal } from 'node:util';
-import { archiveSealedSegments, type ArchiveBinding, type ArchivedSegment } from '@rawdesk/artifact-store/raw-segments';
+import { segmentArchiver, type ArchiveBinding, type ArchivedSegment } from '@rawdesk/artifact-store/raw-segments';
 import { checkRemoteSegment, remoteReclaimThrough, type AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/execution';
 import type { RemoteArchiveACK, RemoteStreamSegment, StreamPosition } from '@rawdesk/contracts/tree';
 import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
@@ -16,7 +17,7 @@ import { readRecord } from './inventory.js';
 import { transient } from './runtime/engine-control.js';
 
 export async function receiveSegment(root: string, link: AuthenticatedExecutionLink, segment: RemoteStreamSegment, bytes: Buffer,
-  writer: (archived?: ArchivedSegment) => Promise<unknown>, signal: AbortSignal) {
+  writer: (archived?: ArchivedSegment) => Promise<unknown>, signal: AbortSignal, archiver?: ReturnType<typeof segmentArchiver>) {
   const error = checkRemoteSegment(link, segment, segment, bytes);
   if (error) throw localFailure(error);
   const { stream, first, last } = segment;
@@ -26,19 +27,17 @@ export async function receiveSegment(root: string, link: AuthenticatedExecutionL
   const archive = join(root, 'archive');
   await mkdir(archive, { recursive: true, mode: 0o700 });
   const temp = await mkdtemp(join(archive, '.receive-'));
+  const compressor = archiver ?? segmentArchiver(archive);
   try {
     const sourceFile = join(temp, 'segment');
     await writeFile(sourceFile, bytes, { mode: 0o600, signal });
-    let ack: RemoteArchiveACK | undefined;
-    async function* sealed() { yield { ...binding, stream: stream as StreamPosition['stream'], first, last, sourceFile }; }
-    await archiveSealedSegments(archive, sealed(), { header: () => segment.header,
-      async commit(file) {
-        signal.throwIfAborted();
-        ack = await writer(file) as RemoteArchiveACK;
-        return { stream: file.stream, consumer: 'archive', contiguousThrough: ack.contiguousThrough, gaps: ack.gaps };
-      }, async acknowledge() {} });
-    return ack;
-  } finally { await rm(temp, { recursive: true, force: true }); }
+    const archived = await compressor.store({ ...binding, stream, first, last, sourceFile });
+    signal.throwIfAborted();
+    return await writer(archived) as RemoteArchiveACK;
+  } finally {
+    if (!archiver) await compressor.close();
+    await rm(temp, { recursive: true, force: true });
+  }
 }
 
 async function proxy(dir: string, name: string, request: object, signal: AbortSignal) {
@@ -113,6 +112,7 @@ export function peerStreams(root: string, dir: string, launch: PeerLaunch, link:
         socket.write(JSON.stringify({ kind: 'tree.ack', tree, header: { ...header(), connectionGeneration: generation },
           position: { consumer: 'archive', stream: 'mcpRequest', contiguousThrough: sequence, gaps: [] } }) + '\n');
       }
+      if (!signal.aborted) throw localFailure('HOST_OFFLINE');
     } finally { lines.close(); socket.destroy(); }
   }
   async function fromDisk() {
@@ -123,29 +123,51 @@ export function peerStreams(root: string, dir: string, launch: PeerLaunch, link:
       if (!equal(cursor.tree, tree) || !equal(cursor.remote_origin, origin)) throw localFailure('ACCESS_DENIED');
       const files = (await readdir(folder)).filter(name => /^[a-f0-9]{16}\.seg$/.test(name)).sort();
       let through = cursor.host_confirmed_through ?? 0;
+      const ranges: { first: number; last: number; validBytes: number }[] = [];
+      let produced = cursor.next - 1;
       for (const name of files) {
         const first = parseInt(name, 16);
-        if (first <= through) continue;
         const bytes = await readFile(join(folder, name), { signal });
-        // The proxy is gone. Offer complete records only, including the last
-        // complete prefix before a torn write. The company independently checks CRCs.
-        let offset = 0, last = first - 1;
+        let offset = 0, last = first - 1, validBytes = 0;
         while (offset + 17 <= bytes.length) {
-          const size = bytes.readUInt32LE(offset + 8);
-          if (size > 65536 || offset + 17 + size > bytes.length) break;
-          if (stream === 'rawOutput' || !(bytes[offset + 12]! & 2)) last++;
-          offset += 17 + size;
+          const size = bytes.readUInt32LE(offset + 8), end = offset + 17 + size;
+          const flags = bytes[offset + 12]!;
+          const continuation = stream === 'mcpRequest' && (flags & 2) !== 0;
+          const sequence = bytes.readBigInt64LE(offset);
+          if (size > 65536 || flags > 3 || end > bytes.length ||
+              (sequence !== BigInt(last + 1) && !(continuation && sequence === 0n)) ||
+              bytes.readUInt32LE(offset + 13) !== crc32(bytes.subarray(offset + 17, end), crc32(bytes.subarray(offset, offset + 13)))) break;
+          offset = end;
+          if (!continuation) {
+            last++;
+            validBytes = end;
+            if (stream === 'mcpRequest') break; // Each published file owns one request.
+          }
         }
-        if (last < first || (stream === 'mcpRequest' && (last !== first || offset !== bytes.length))) continue;
-        through = await send(stream, first, last, Math.max(cursor.next - 1, last, parseInt(files.at(-1)!, 16)), through, offset);
+        if (validBytes) {
+          produced = Math.max(produced, last);
+          ranges.push({ first, last, validBytes });
+        }
+      }
+      for (const { first, last, validBytes } of ranges) {
+        if (last > through) through = await send(stream, first, last, produced, through, validBytes);
       }
     }
     return true;
   }
   if (offline) {
-    const transfer = fromDisk();
-    void transfer.catch(() => {});
-    return { flush: () => transfer, async finish() { throw localFailure('HOST_OFFLINE'); } };
+    let pending: Promise<boolean> | undefined;
+    let retry: NodeJS.Timeout | undefined;
+    const flush = () => pending ??= fromDisk().finally(() => { pending = undefined; });
+    const retryTransfer = () => {
+      void flush().catch(error => {
+        if (!signal.aborted && transient(error)) retry = setTimeout(retryTransfer, 1000).unref();
+      });
+    };
+    signal.throwIfAborted();
+    signal.addEventListener('abort', () => clearTimeout(retry), { once: true });
+    retryTransfer();
+    return { flush, async finish() { throw localFailure('HOST_OFFLINE'); } };
   }
   let pending: Promise<boolean> | undefined;
   let changed = false;
@@ -179,7 +201,8 @@ export function peerStreams(root: string, dir: string, launch: PeerLaunch, link:
   changedFile();
   attachMcp();
   return { flush, async finish() {
-    await pending;
+    await pending?.catch(() => {});
+    signal.throwIfAborted();
     if (!await drain(true)) throw localFailure('EFFECT_UNKNOWN');
     // Capture is now closed, but the driver or MCP reader can still be
     // acknowledging its final records. A lost reader leaves the spool intact.
@@ -234,9 +257,17 @@ export function replayCheckpoint(root: string, launch: PeerLaunch, request: impo
       }
     })().finally(() => { pending = undefined; });
   }
-  const update = () => { void drain().catch(() => {}); };
+  let retry: NodeJS.Timeout | undefined;
+  function retryAfter(error: unknown) {
+    clearTimeout(retry);
+    if (!signal.aborted && transient(error)) retry = setTimeout(update, 1000).unref();
+  }
+  function update() {
+    clearTimeout(retry);
+    void drain().catch(retryAfter);
+  }
   signal.throwIfAborted();
   watchFile(path, { persistent: false, interval: 250 }, update);
-  signal.addEventListener('abort', () => unwatchFile(path, update), { once: true });
-  return drain();
+  signal.addEventListener('abort', () => { clearTimeout(retry); unwatchFile(path, update); }, { once: true });
+  return drain().catch(error => { retryAfter(error); throw error; });
 }

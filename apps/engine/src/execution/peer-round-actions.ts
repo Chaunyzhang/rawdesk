@@ -8,6 +8,7 @@ import { type WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { rejectRound } from '@rawdesk/command-runtime/admit-round';
 import { roundDeliveryRef, returnUnsentDelivery } from '@rawdesk/conversations/delivery';
 import { randomUUID } from 'node:crypto';
+import { holdsRound } from './round-control.js';
 import { lookupIssuedIntervention } from './intervene.js';
 import { confirmRoundReconnect, confirmTree, consumeOpenPermit, markUnconfirmed } from './dispatch.js';
 import { budgetFor } from './round-config.js';
@@ -45,9 +46,7 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
       engineLaunchId: peer.engineLaunchId, connectionGeneration: peer.connectionGeneration } };
     const previous = tx.readRow(reconnectRef(id))?.value;
     const bound = previous?.request as import('@rawdesk/contracts/tree').TreeChallenge | undefined;
-    const attempt = tx.readRow({ domain: 'occupancy.attempt', id })?.value;
-    const holder = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
-    const active = holder?.attemptId === id && holder.sessionId === round.sessionId && !attempt?.terminalSourceId && attempt?.state !== 'terminated';
+    const active = holdsRound(db, round);
     if (bound?.header.engineLaunchId === peer.engineLaunchId && bound.header.connectionGeneration === peer.connectionGeneration)
       return { request: bound, active };
     put(tx, reconnectRef(id), { request });

@@ -2,6 +2,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, watchFile, unwatchFile, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { createConnection, createServer } from 'node:net';
 import { join } from 'node:path';
 import { duplexPair } from 'node:stream';
@@ -103,7 +104,7 @@ it.runIf(process.platform === 'darwin')('retains a disconnected original across 
     execFileSync('xcrun', ['clang', '-std=c17', join(checkout, 'packages/process-platform/native/macos/process-identity.c'), '-lproc', '-o', identityProgram]);
     execFileSync('xcrun', ['clang', '-dynamiclib', join(checkout, 'apps/supervisor/test/stage-2/task-wire/boot-probe.c'), '-o', dylib]);
     const configFile = join(executorRoot, 'execution.json');
-    writeFileSync(configFile, JSON.stringify({ treeUnconfirmedBytes: 128 }));
+    writeFileSync(configFile, JSON.stringify({ treeUnconfirmedBytes: 1024 }));
     await once(guardian.listen(localIpcPath(sockets, 's.sock')), 'listening', { signal });
     driver = spawn(process.execPath, ['-e', driverScript], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
     const readyFile = join(dir, 'ready'), ready = Promise.withResolvers<void>();
@@ -165,6 +166,9 @@ it.runIf(process.platform === 'darwin')('retains a disconnected original across 
     }
     await produce(1);
     agentPid = Number(readFileSync(join(executorRoot, 'agent.pid'), 'utf8'));
+    const ackHeader = h();
+    expect(await ipc('seal.sock', { tree, header: ackHeader, seal: false, hostAck: { kind: 'execution.archiveAck',
+      header: ackHeader, origin: { round, tree, execution }, stream: 'mcpRequest', contiguousThrough: 1, gaps: [], commitSequence: 1 } })).toBe('');
     expect((await deliver(1)).contiguousThrough).toBe(1);
     expect(retained()).toEqual([]);
     await produce(2);
@@ -201,6 +205,27 @@ it.runIf(process.platform === 'darwin')('retains a disconnected original across 
     expect(files.map(row => zstdDecompressSync(readFileSync(join(companyRoot, 'archive', String(row.file)))).subarray(17).toString()))
       .toEqual(['1\n', '2\n', '3\n']);
     expect(Number(readFileSync(join(executorRoot, 'agent.pid'), 'utf8'))).toBe(agentPid);
+    const mcp = createConnection({ path: localIpcPath(dir, 'm-engine.sock'), signal });
+    const lines = createInterface({ input: mcp });
+    try {
+      const replies = lines[Symbol.asyncIterator]();
+      const readerGeneration = Number((await replies.next()).value);
+      const url = String((await replies.next()).value);
+      const response = fetch(url, { method: 'POST', body: 'original-call', signal });
+      const req = JSON.parse(String((await replies.next()).value));
+      expect(Buffer.from(req.bytesBase64, 'base64').toString()).toContain('original-call');
+      const header = { ...req.header, sender: req.header.receiver, receiver: req.header.sender };
+      expect(header.connectionGeneration).toBe(readerGeneration);
+      mcp.write(JSON.stringify({ kind: 'tree.mcpReply', tree, header, sequence: req.sequence, commandId: req.commandId,
+        bytesBase64: Buffer.from('HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok').toString('base64') }) + '\n');
+      mcp.write(JSON.stringify({ kind: 'tree.ack', tree, header,
+        position: { stream: 'mcpRequest', consumer: 'engine', contiguousThrough: req.sequence, gaps: [] } }) + '\n');
+      expect(await (await response).text()).toBe('ok');
+      await streams.finish();
+      expect(JSON.parse(readFileSync(join(spool, 'mcp', 'position.json'), 'utf8')).host_confirmed_through).toBe(1);
+      expect(readdirSync(join(spool, 'mcp')).filter(name => name.endsWith('.seg'))).toEqual([]);
+      expect(db.prepare("SELECT value_json->>'$.contiguousThrough' AS n FROM current_rows WHERE domain='artifacts.remoteArchive' AND value_json->>'$.stream'='mcpRequest'").get()?.n).toBe(1);
+    } finally { lines.close(); mcp.destroy(); }
   } finally {
     unblock.resolve();
     if (proxy?.pid && proxy.exitCode === null && !proxy.signalCode) {
