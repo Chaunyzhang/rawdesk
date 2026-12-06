@@ -7,7 +7,10 @@ import type { DriverCheckpoint } from '@rawdesk/contracts/driver';
 import { type WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { rejectRound } from '@rawdesk/command-runtime/admit-round';
 import { roundDeliveryRef, returnUnsentDelivery } from '@rawdesk/conversations/delivery';
-import { confirmTree, consumeOpenPermit, markUnconfirmed } from './dispatch.js';
+import { randomUUID } from 'node:crypto';
+import { holdsRound } from './round-control.js';
+import { lookupIssuedIntervention } from './intervene.js';
+import { confirmRoundReconnect, confirmTree, consumeOpenPermit, markUnconfirmed } from './dispatch.js';
 import { budgetFor } from './round-config.js';
 import { harnessHandshakeAck, hostCommandVersions, resolveInvalidReport } from './ingest.js';
 import { authenticated, launchRef, type Launch, type PeerLink, type PeerOpenContext } from './peer-placement.js';
@@ -16,7 +19,7 @@ import { grantRef as resourceGrant } from '@rawdesk/privacy/grant';
 import { injectPeerGrants } from './peer-grants.js';
 import { scopedCredentialValue } from './boundary-credentials.js';
 import { replaceProviderHost } from './provider-requests.js';
-import { intentRef, put, requeueUnsentMail, type MailIntent } from './wake.js';
+import { intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent } from './wake.js';
 
 const validDriverFrame = getValidator() as (value: unknown) => value is {
   kind: string; target?: { round: { attemptId: string } }; attemptId?: string;
@@ -28,16 +31,71 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
   const { round, execution, businessId } = permit.binding;
   const id = round.attemptId;
   const invalid = () => { throw Error('Remote round or live connection mismatch'); };
-  if (!equal(tx.readRow(launchRef(id))?.value, launch) || !authenticated(tx, execution, peer) ||
-      header.engineLaunchId !== peer.engineLaunchId || header.connectionGeneration !== peer.connectionGeneration) return invalid();
+  if (!equal(tx.readRow(launchRef(id))?.value, launch) || !authenticated(tx, execution, peer)) return invalid();
   const link = { local: header.sender, peer: execution, engineLaunchId: peer.engineLaunchId, connectionGeneration: peer.connectionGeneration };
   const ref = { domain: 'execution.peerHandshake', id };
   const stored = tx.readRow({ domain: 'execution.peerOpenContext', id })?.value as (PeerOpenContext & { open: OpenRound }) | undefined;
   if (!stored) return invalid();
   const { challenge, open, credentialNames } = stored;
   const checkpoint = tx.readRow(ref)?.value.checkpoint as DriverCheckpoint | undefined;
+  const originalLink = header.engineLaunchId === peer.engineLaunchId && header.connectionGeneration === peer.connectionGeneration;
+  const consumed = !!tx.readRow({ domain: 'budget.permitUse', id: permit.permitId });
+  if (method === 'resume') {
+    if (!consumed) return invalid();
+    const request = { kind: 'tree.challenge' as const, tree, challenge: randomUUID(), header: { ...header, requestId: randomUUID(),
+      engineLaunchId: peer.engineLaunchId, connectionGeneration: peer.connectionGeneration } };
+    const previous = tx.readRow(reconnectRef(id))?.value;
+    const bound = previous?.request as import('@rawdesk/contracts/tree').TreeChallenge | undefined;
+    const active = holdsRound(db, round);
+    if (bound?.header.engineLaunchId === peer.engineLaunchId && bound.header.connectionGeneration === peer.connectionGeneration)
+      return { request: bound, active };
+    put(tx, reconnectRef(id), { request });
+    return { request, active };
+  }
+  if (method === 'reconnectCheckpoint') {
+    if (!consumed || !checkpoint || params.checkpoint?.driverLaunchId !== checkpoint.driverLaunchId) return invalid();
+    confirmRoundReconnect(tx, id, link, params.identity, params.checkpoint);
+    const attempt = tx.readRow({ domain: 'occupancy.attempt', id })?.value;
+    if (!params.checkpoint.liveRound && attempt && !attempt.terminalSourceId && attempt.state !== 'terminated')
+      markUnconfirmed(tx, { attemptId: id, reason: '原宿主未报告进行中的轮次，等待原轮终态' });
+    put(tx, ref, { checkpoint: params.checkpoint });
+    return { handshake: harnessHandshakeAck };
+  }
+  if (method === 'retainedReport') {
+    const request = tx.readRow(reconnectRef(id))?.value.request as import('@rawdesk/contracts/tree').TreeChallenge | undefined;
+    if (!consumed || !request || request.challenge !== params.challenge || request.header.engineLaunchId !== peer.engineLaunchId ||
+        request.header.connectionGeneration !== peer.connectionGeneration || !checkpoint || params.driverLaunchId !== checkpoint.driverLaunchId ||
+        !validDriverFrame(params.report) || (params.report.kind !== 'driver.controlResponse' && (params.report.target?.round?.attemptId ?? params.report.attemptId) !== id)) return invalid();
+    return { forward: true as const, link, tree, attemptId: id, report: params.report };
+  }
+  if (method === 'recoveryUnknown') {
+    if (!consumed) return invalid();
+    const attempt = tx.readRow({ domain: 'occupancy.attempt', id })?.value;
+    if (attempt && !attempt.terminalSourceId && attempt.state !== 'terminated' && attempt.state !== 'needsReconciliation')
+      markUnconfirmed(tx, { attemptId: id, reason: '原宿主或原进程尚未确认，等待核对原轮' });
+    return true;
+  }
+  const confirmed = tx.readRow(reconnectRef(id))?.value.identity as import('@rawdesk/contracts/tree').TreeIdentityReport | undefined;
+  const resumed = consumed && confirmed?.header.engineLaunchId === peer.engineLaunchId &&
+    confirmed.header.connectionGeneration === peer.connectionGeneration;
+  if (method === 'issuedIntervention') {
+    if ((!originalLink && !resumed) || !consumed || typeof params.id !== 'string') return invalid();
+    return lookupIssuedIntervention(tx, params.id, round, link);
+  }
+  if (method === 'reconnectReport') {
+    if (!resumed || !checkpoint) return invalid();
+    if (params.kind === 'driver.commandCapabilities') {
+      const versions = hostCommandVersions(link, checkpoint, params);
+      put(tx, { domain: 'execution.hostCommands', id: tree.launchId }, { tree, driverLaunchId: checkpoint.driverLaunchId, link, commandVersions: versions });
+      return {};
+    }
+    if (!validDriverFrame(params) || (params.kind !== 'driver.controlResponse' && (params.target?.round?.attemptId ?? params.attemptId) !== id)) return invalid();
+    return { forward: true as const, link, tree, attemptId: id, report: params };
+  }
+  if (!originalLink) return invalid();
   if (method === 'failed') {
-    if (tx.readRow({ domain: 'budget.permitUse', id: permit.permitId }) || params.uncertain) {
+    if (tx.readRow({ domain: 'occupancy.attempt', id })?.value.state === 'terminated') return true;
+    if (consumed || params.uncertain) {
       markUnconfirmed(tx, { attemptId: id, reason: '执行机原尝试待核对' });
     } else {
       const reservation = tx.readRow({ domain: 'budget.reservation', id: permit.intentId })?.value;

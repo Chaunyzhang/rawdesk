@@ -59,7 +59,7 @@ const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.pro
 });
 pair = supervisor.pairing;
 await runInstanceMode(supervisor.config, startCompany, () => supervisor.exited);
-peerRounds.close();
+await peerRounds.close();
 await workspaceFiles.close();
 
 async function startCompany() {
@@ -106,10 +106,10 @@ async function startCompany() {
       peerArtifacts: peerArtifacts.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor),
       devices, peerMail: peerMail.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor), approval: tools.approval,
       workspaces: workspaceFiles.dispatch(supervisor.endpointFor),
-      peerExecution: peerRounds.companyDispatch(async (company, launch, value) => {
-        const writer = await (transfers.get(company.companyId)?.promise ?? writers.get(company.companyId));
-        if (!writer || writer.engineLaunchId !== launch) throw localFailure('HOST_OFFLINE');
-        return writerCall(writer, 'peerRound', value);
+      peerExecution: peerRounds.companyDispatch(async (company, launch, value, signal) => {
+        const writer = writers.get(company.companyId);
+        if (transfers.has(company.companyId) || signal.aborted || !writer || writer.engineLaunchId !== launch) throw localFailure('HOST_OFFLINE');
+        return writerCall(writer, 'peerRound', value, signal);
       }, local, supervisor.endpointFor),
       original,
       treeControl: trees.treeControl,
@@ -119,7 +119,7 @@ async function startCompany() {
   });
   const reconnect = hostReconnect({ instanceRoot, versionRoot, local, sockets, writers, hosts, writerCall, treePositions: trees.treePositions, stopping, serveHost });
   const { boot, scanPublications, ready } = companyEngines({
-    endpoint, versionRoot, sockets, local, supervisor, development, control, writers, transfers, released, retire, trees, reconnect, serve, onError,
+    endpoint, versionRoot, sockets, local, supervisor, development, control, writers, transfers, released, retire, trees, reconnect: peerRounds.reconnect(reconnect, writers, w => writerCall(w, 'reconnectRounds')), serve, onError,
   });
   runtimeReady.resolve(ready);
   const stopListener = development && await development.serveStop(async () => {

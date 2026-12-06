@@ -65,9 +65,9 @@ export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, 
     if (company.instanceId !== instance.instanceId || company.deviceId !== instance.deviceId) throw localFailure('INSTANCE_MISMATCH');
     return companyFile({ endpoint }, company.companyId);
   };
-  async function writerCall(writer: WriterIdentity, action: string, value: unknown) {
+  async function writerCall(writer: WriterIdentity, action: string, value: unknown, signal?: AbortSignal) {
     const reply = await engineAt(endpoint, writer.engineLaunchId).command({ method: privateMethod,
-      protocolMajor: 1, commandId: randomUUID(), target: writer.company, params: { key, writer, action, value } });
+      protocolMajor: 1, commandId: randomUUID(), target: writer.company, params: { key, writer, action, value } }, signal);
     if ('error' in reply) throw { error: reply.error };
     return reply.result;
   }
@@ -158,7 +158,7 @@ export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, 
       } finally { db.close(); }
     }
   }
-  async function handle(message: { action: string; value: any; stopped?: boolean; positions?: ProxyWatermark[] }) {
+  async function handle(message: { action: string; value: any; stopped?: boolean; positions?: ProxyWatermark[]; signal?: AbortSignal }) {
     const { action, value, stopped, positions = [] } = message;
     const cut = { proxyWatermarks: positions };
     async function stoppedCall<T>(writer: WriterIdentity, run: (source: ReturnType<typeof stoppedHandoffSource>) => T) {
@@ -212,7 +212,7 @@ export function serveRuntimeControl(port: MessagePort, endpoint: LocalEndpoint, 
       case 'prepared': return stopped
         ? stoppedCall(value.previousWriter, source => source.prepared(value))
         : writerCall(value.previousWriter, 'prepared', value);
-      case 'writer': return writerCall(value.writer, value.action, value.value);
+      case 'writer': return writerCall(value.writer, value.action, value.value, message.signal);
       case 'inspect': {
         const writers: WriterIdentity[] = [];
         const initial: CompanyAddress[] = [];
