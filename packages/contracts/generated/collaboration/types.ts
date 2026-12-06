@@ -149,6 +149,56 @@ export type MembershipSnapshot = {
 
 export type MembershipSnapshotKind = "group" | "blind";
 
+export type ListConversationsParams = {
+    cursor?: string;
+}
+
+export type ConversationMembersParams = {
+    conversationId: string;
+}
+
+export type ConversationList = {
+    items:    ConversationSummary[];
+    position: SnapshotPosition;
+}
+
+export type ConversationSummary = {
+    collector?:     MessageAuthor;
+    conversationId: string;
+    /**
+     * Absent if the creation time was not recorded.
+     */
+    createdAtMs?: number;
+    kind:         MembershipSnapshotKind;
+    /**
+     * Null if there are no visible messages. Absent if the latest visible message has no
+     * recorded time.
+     */
+    lastMessageAtMs?: number | null;
+    members:          MessageAuthor[];
+    memberVersion:    number;
+}
+
+export type SnapshotPosition = {
+    complete:             boolean;
+    connectionGeneration: number;
+    filter:               { [key: string]: unknown };
+    nextCursor?:          string;
+    snapshotId:           string;
+    target:               TargetAddress;
+    watermark:            number;
+}
+
+/**
+ * Each operation specifies the address at which its owner accepts the request.
+ */
+export type TargetAddress = {
+    companyId?: string;
+    deviceId:   string;
+    instanceId: string;
+    roleId?:    string;
+}
+
 /**
  * Post to the frozen group membership. Only mentions request a wake.
  */
