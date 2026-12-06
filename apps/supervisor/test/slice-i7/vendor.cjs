@@ -1,4 +1,4 @@
-const { appendFileSync, existsSync } = require('node:fs');
+const { appendFileSync, existsSync, writeFileSync } = require('node:fs');
 const { basename, join } = require('node:path');
 const { createInterface } = require('node:readline');
 
@@ -9,6 +9,7 @@ const matches = (...expected) => JSON.stringify(args) === JSON.stringify(expecte
 const send = value => console.log(JSON.stringify(value));
 
 if (matches('--version')) {
+  if (driver === 'agy' && existsSync('version-unavailable')) process.exit(1);
   console.log({ claude: '2.1.316 (Claude Code)', codex: 'codex-cli 0.171.0', agy: 'agy 1.5.22' }[driver]);
 } else if (driver === 'claude' && matches('auth', 'status', '--json')) {
   if (process.env.CLAUDE_CONFIG_DIR !== join(process.cwd(), '.claude')) throw Error('Unexpected Claude directory');
@@ -32,7 +33,12 @@ if (matches('--version')) {
         if (params.refreshToken !== false) throw Error('Expected read-only account check');
         return send({ id, result: { account: { type: 'chatgpt', email: 'fixture@example.invalid' } } });
       case 'account/rateLimits/read':
-        return send({ id, result: { ordinaryUsageAllowed: true, rateLimits: { primary: { usedPercent: 33 } } } });
+        if (existsSync('hold-status')) {
+          writeFileSync('status-pid', String(process.pid));
+          return;
+        }
+        return send({ id, result: { ordinaryUsageAllowed: true,
+          rateLimits: { primary: existsSync('empty-windows') ? null : { usedPercent: 33 }, secondary: null } } });
     }
   });
 } else throw Error('Unexpected Agent invocation');

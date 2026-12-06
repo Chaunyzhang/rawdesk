@@ -1,8 +1,8 @@
 import { hostSystemEnvironment, vendorDescendants } from './host-platform.js';
 import { driverDeclaration } from './driver-declaration.js';
-import { execFile } from 'node:child_process';
+import { probeOutput } from './probe-process.js';
 import { join } from 'node:path';
-import { isDeepStrictEqual as equal, promisify } from 'node:util';
+import { isDeepStrictEqual as equal } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { sameCompany, sameInstance } from '@rawdesk/contracts/devices';
 import type { CompanyAddress } from '@rawdesk/contracts/base';
@@ -17,9 +17,9 @@ import { readRecord, readLaunch, recordedIdentity } from './inventory.js';
 export async function installedAccountStatus(instanceRoot: string, versionRoot: string, config: {
   driverId: string; accountRef: string; executable: string; configDir: string;
 }, signal?: AbortSignal) {
-  const { stdout } = await promisify(execFile)(process.execPath,
+  const stdout = await probeOutput(process.execPath,
     [join(versionRoot, 'bin/driver-host.js'), '--account-status', JSON.stringify(config)],
-    { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH }, windowsHide: true, signal, timeout: 7500 });
+    { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH }, signal, timeout: 7500 });
   return JSON.parse(stdout) as { authenticated?: boolean; state?: { state: string; windows?: { windowId: string }[] };
     subjectId?: string; identitySource?: string; boundUsage?: boolean } | null;
 }

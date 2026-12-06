@@ -1,10 +1,9 @@
-import { execFile } from 'node:child_process';
+import { probeOutput } from './probe-process.js';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
-import { promisify } from 'node:util';
+import { posix, win32 } from 'node:path';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import type { LocalAgent } from '@rawdesk/contracts/harness';
 import { installedAccountStatus } from './account-probe.js';
@@ -13,14 +12,14 @@ import { hostSystemEnvironment } from './host-platform.js';
 
 const names = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity' } as const;
 type Driver = keyof typeof names;
-export type SearchLocation = { platform: NodeJS.Platform; home: string; env: NodeJS.ProcessEnv };
-const run = promisify(execFile);
+export type SearchLocation = { platform: NodeJS.Platform; home: string; arch?: string; env: NodeJS.ProcessEnv };
 
-export function agentPaths(driver: Driver, { platform, home, env }: SearchLocation) {
+export function agentPaths(driver: Driver, { platform, home, env, arch = process.arch }: SearchLocation) {
   const windows = platform === 'win32';
+  const { join, isAbsolute } = windows ? win32 : posix;
   const bin = windows ? driver + '.exe' : driver;
   const directories = (env.PATH ?? env.Path ?? '').split(windows ? ';' : ':')
-    .map(path => path.replace(/^"(.*)"$/, '$1')).filter(path => isAbsolute(path));
+    .map(path => path.trim().replace(/^"(.*)"$/, '$1')).filter(path => isAbsolute(path));
   directories.push(join(home, '.local', 'bin'));
   if (windows) {
     const local = env.LOCALAPPDATA || join(home, 'AppData', 'Local');
@@ -37,12 +36,12 @@ export function agentPaths(driver: Driver, { platform, home, env }: SearchLocati
     candidates.add(join(dir, bin));
     if (windows && driver === 'codex') {
       // npm's .cmd is a shell wrapper. Launch its official native payload directly.
-      const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+      const packageArch = arch === 'arm64' ? 'arm64' : 'x64';
       const triple = (arch === 'arm64' ? 'aarch64' : 'x86_64') + '-pc-windows-msvc';
       const pkg = join(dir, 'node_modules', '@openai', 'codex');
       const native = join('vendor', triple, 'codex', bin);
-      candidates.add(join(pkg, 'node_modules', '@openai', 'codex-win32-' + arch, native));
-      candidates.add(join(dir, 'node_modules', '@openai', 'codex-win32-' + arch, native));
+      candidates.add(join(pkg, 'node_modules', '@openai', 'codex-win32-' + packageArch, native));
+      candidates.add(join(dir, 'node_modules', '@openai', 'codex-win32-' + packageArch, native));
       candidates.add(join(pkg, native));
     }
   }
@@ -55,8 +54,9 @@ export function agentPaths(driver: Driver, { platform, home, env }: SearchLocati
   return { candidates, configDir };
 }
 
-async function firstExecutable(candidates: Set<string>) {
+async function firstExecutable(candidates: Set<string>, signal: AbortSignal) {
   for (const path of candidates) {
+    if (signal.aborted) return;
     try {
       if (!(await stat(path)).isFile()) continue;
       await access(path, constants.X_OK);
@@ -66,20 +66,24 @@ async function firstExecutable(candidates: Set<string>) {
 }
 
 export async function discoverAgents(root: string, versionRoot: string, execution: InstanceAddress,
-  location: SearchLocation = { platform: process.platform, home: homedir(), env: process.env }) {
+  signal: AbortSignal, location: SearchLocation = { platform: process.platform, home: homedir(), env: process.env }) {
   const found = await Promise.all((Object.keys(names) as Driver[]).map(async driverId => {
     const { candidates, configDir } = agentPaths(driverId, location);
-    const executable = await firstExecutable(candidates);
-    if (!executable) return;
+    const executable = await firstExecutable(candidates, signal);
+    if (!executable || signal.aborted) return;
     const configRef = 'local-agent-' + createHash('sha256').update(JSON.stringify([driverId, configDir])).digest('hex');
     const agent: LocalAgent = { name: names[driverId], executable, configDir, state: 'unknown',
       registration: { execution, driverId, configRef, authMode: 'subscription' } };
+    const pathEnv = location.env.PATH ?? location.env.Path;
+    const env = { ...hostSystemEnvironment(location.platform, location.env), HOME: location.home,
+      ...(location.platform === 'win32' && { USERPROFILE: location.env.USERPROFILE ?? location.home }),
+      ...(pathEnv !== undefined && { PATH: pathEnv }) };
     const [version, declaration] = await Promise.all([
-      run(executable, ['--version'], { cwd: root, timeout: 3000, windowsHide: true,
-        env: { ...hostSystemEnvironment(location.platform, location.env), HOME: location.home, PATH: location.env.PATH } })
-        .then(({ stdout }) => /\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/.exec(stdout)?.[0]).catch(() => undefined),
-      driverDeclaration(versionRoot, driverId).catch(() => undefined),
+      probeOutput(executable, ['--version'], { cwd: root, timeout: 3000, env, signal })
+        .then(stdout => /\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/.exec(stdout)?.[0]).catch(() => undefined),
+      driverDeclaration(versionRoot, driverId, signal).catch(() => undefined),
     ]);
+    if (signal.aborted) return;
     if (version) agent.version = version;
     if (declaration && 'actualDriverVersion' in declaration && typeof declaration.actualDriverVersion === 'string') {
       agent.driverVersion = declaration.actualDriverVersion;
@@ -89,9 +93,10 @@ export async function discoverAgents(root: string, versionRoot: string, executio
       agent.state = 'unavailable';
       agent.reason = !version ? '找到程序了，但读不到它的版本。' : '当前版本的工作台无法启动这个 Agent。';
     } else {
-      const reading = await installedAccountStatus(root, versionRoot, { driverId, configDir, executable, accountRef: configRef })
+      const reading = await installedAccountStatus(root, versionRoot, { driverId, configDir, executable, accountRef: configRef }, signal)
         .catch(() => undefined);
-      if (reading?.state?.windows) windowIds = [...new Set(reading.state.windows.map(w => w.windowId))];
+      if (signal.aborted) return;
+      if (reading?.state?.windows?.length) windowIds = [...new Set(reading.state.windows.map(w => w.windowId))];
       if (reading?.authenticated === true) agent.authenticated = true;
       if (reading?.state?.state === 'loginRequired') {
         agent.state = 'loginRequired';
@@ -108,5 +113,6 @@ export async function discoverAgents(root: string, versionRoot: string, executio
     }
     return { agent, windowIds };
   }));
+  signal.throwIfAborted();
   return found.filter(entry => entry !== undefined);
 }

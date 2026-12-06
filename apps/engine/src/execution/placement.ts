@@ -21,8 +21,8 @@ import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, refreshExecutionConfig, legacyAccountSelection, readLegacyExecutionConfig, type LegacyExecutionConfig } from './account-config.js';
 import { placementExecution, supervisorPlacementRelease } from './handoff-worker.js';
 
-export function companyPlacement({ db, writer, commit, options, peer, closeWorker, committed, schedule, toolDescriptions, liveControls, idle }: {
-  db: DatabaseSync; writer: TransactionPort; commit: Commit; options: Start; peer?: PeerExecutionPort; closeWorker: CommandHandler;
+export function companyPlacement({ db, writer, commit, options, peer, closeWorker, committed, schedule, toolDescriptions, liveControls, idle, profilesChanged }: {
+  profilesChanged(): void; db: DatabaseSync; writer: TransactionPort; commit: Commit; options: Start; peer?: PeerExecutionPort; closeWorker: CommandHandler;
   liveControls: Map<string, LiveControl>; idle: Map<string, IdleRound>;
   committed: Pick<BroadcastChannel, 'postMessage'>; schedule(): void; toolDescriptions(): string;
 }) {
@@ -91,7 +91,8 @@ export function companyPlacement({ db, writer, commit, options, peer, closeWorke
   });
   function changed() { committed.postMessage(watermark(db)); setImmediate(schedule); }
   for (const [method, run] of placement.handlers) placement.handlers.set(method, async (command, caller) => {
-    if (method === 'occupancy.registerAccount' || method === 'occupancy.bindAccount') refreshExecutionConfig(root);
+    const accountChange = method === 'occupancy.registerAccount' || method === 'occupancy.bindAccount';
+    if (method === 'occupancy.bindAccount') refreshExecutionConfig(root);
     let link: PeerLink | undefined;
     if (peer && method === 'occupancy.replace' && command.params.mode === 'carry' &&
         getValidator('#')(command)) {
@@ -117,7 +118,10 @@ export function companyPlacement({ db, writer, commit, options, peer, closeWorke
       }
     }
     const receipt = link ? await observed.run(link, run, command, caller) : await run(command, caller);
-    if (!('error' in receipt)) changed();
+    if (!('error' in receipt)) {
+      if (accountChange) profilesChanged();
+      changed();
+    }
     return receipt;
   });
   return { handlers: placement.handlers, recover() {

@@ -60,7 +60,6 @@ const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.pro
   return { ...options, remote: delivery.remote(config, workspaceFiles.remote(config.address, options.remote)),
     companyRemote: withArtifactRoutes(peerMail.remote, peerArtifacts.remote) };
 });
-const localAgents = startAgentInventory(instanceRoot, versionRoot, supervisor.instance);
 pair = supervisor.pairing;
 peerRounds.start();
 await runInstanceMode(supervisor.config, startCompany, () => supervisor.exited);
@@ -70,6 +69,7 @@ await workspaceFiles.close();
 async function startCompany() {
   const sockets = socketDirectory(endpoint);
   const local = supervisor.instance;
+  const localAgents = startAgentInventory(instanceRoot, versionRoot, local, supervisor.shutdown);
   const instanceId = local.instanceId;
   const development = instanceId === 'prod' ? undefined : openDevInstance(instanceId);
   const hosts = new Map<string, Host>();

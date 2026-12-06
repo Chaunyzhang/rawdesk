@@ -1,4 +1,5 @@
-import { readFileSync, watchFile } from 'node:fs';
+import { readFileSync, unwatchFile, watchFile } from 'node:fs';
+import type { BroadcastChannel } from 'node:worker_threads';
 import { join } from 'node:path';
 import type { PriceTable } from '@rawdesk/budget/settle';
 import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
@@ -52,13 +53,18 @@ export function refreshExecutionConfig(root: string) {
   return value;
 }
 
-// Each engine reader/writer has its own heap. Watch the path so atomic replacements
-// and first-time manual configuration also refresh that worker outside round admission.
-export function watchExecutionConfig(root: string) {
-  const watcher = watchFile(join(root, 'execution.json'), { persistent: false, interval: 250 },
-    () => refreshExecutionConfig(root));
-  refreshExecutionConfig(root);
-  return watcher;
+// The main thread watches for external edits. Each writer subscribes before loading its cache.
+export function watchExecutionConfig(root: string, channel: BroadcastChannel, pollInterval?: number) {
+  const path = join(root, 'execution.json');
+  const refresh = () => { refreshExecutionConfig(root); };
+  const publish = () => { refresh(); channel.postMessage('changed'); };
+  channel.onmessage = refresh;
+  if (pollInterval !== undefined) watchFile(path, { persistent: false, interval: pollInterval }, publish);
+  refresh();
+  return { publish, close() {
+    if (pollInterval !== undefined) unwatchFile(path, publish);
+    channel.close();
+  } };
 }
 
 function cachedConfig(root: string) {

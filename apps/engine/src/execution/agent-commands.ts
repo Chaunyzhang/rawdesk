@@ -12,10 +12,10 @@ import type { CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { EngineAssembly } from '../server.js';
 import type { Start } from '../runtime/writer-config.js';
 import type { Commit } from '../runtime/writer-commands.js';
-import { readLegacyExecutionConfig, refreshExecutionConfig, resolveAccountConfig } from './account-config.js';
-import { broker } from './broker.js';
+import { readLegacyExecutionConfig, resolveAccountConfig } from './account-config.js';
+import { broker, BrokerNotConnected } from './broker.js';
 
-export function rescanAgents(options: Start, writer: TransactionPort, commit: Commit) {
+export function rescanAgents(options: Start, writer: TransactionPort, commit: Commit, profilesChanged: () => void) {
   return async (wire: WireCommandEnvelope, caller: AuthenticatedCaller) => {
     const error = checkHarnessCaller(wire as HarnessRequest<'agents.rescan'>, caller);
     if (error) throw localFailure(error, wire.commandId);
@@ -24,8 +24,15 @@ export function rescanAgents(options: Start, writer: TransactionPort, commit: Co
       return tx.findReceipt({ companyId: tx.company.companyId, sourceDeviceId: caller.source.deviceId,
         principal: caller.principal, subjectId: caller.subjectId, sourceGeneration: caller.sourceGeneration, commandId: wire.commandId });
     }, caller);
-    const result = replay ? undefined : await broker<AgentScanTime>(options, { localAgents: 'rescan' });
-    refreshExecutionConfig(options.endpoint.instanceRoot);
+    let result: AgentScanTime | undefined;
+    if (!replay) {
+      try { result = await broker<AgentScanTime>(options, { localAgents: 'rescan' }); }
+      catch (error) {
+        if (error instanceof BrokerNotConnected) throw localFailure('HOST_OFFLINE', wire.commandId);
+        throw error;
+      }
+      profilesChanged();
+    }
     return execute(writer, wire, caller, { decide() {
       if (!result) throw localFailure('EFFECT_UNKNOWN', wire.commandId);
       return { status: 'applied', changes: {}, result };
@@ -69,7 +76,7 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
       if (error) throw localFailure(error, wire.commandId);
       const company = ctx.company(request.target.companyId);
       const [inventory, page] = await Promise.all([
-        broker<Omit<LocalAgentList, 'registered'>>(options, { localAgents: 'list' }),
+        broker<Omit<LocalAgentList, 'registered'>>(options, { localAgents: 'list' }, ctx.signal),
         company.read({ domains: ['occupancy.account'] }),
       ]);
       yield { ...inventory, registered: page.rows.map(({ row }) => row.value as RegisteredAccount) } satisfies LocalAgentList;

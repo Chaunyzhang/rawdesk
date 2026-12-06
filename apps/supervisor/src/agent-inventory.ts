@@ -56,21 +56,25 @@ async function publishProfiles(root: string, versionRoot: string, found: Found) 
 }
 
 export function startAgentInventory(root: string, versionRoot: string, instance: InstanceAddress,
-  discover = () => discoverAgents(root, versionRoot, instance)) {
+  signal: AbortSignal, discover = () => discoverAgents(root, versionRoot, instance, signal)) {
   let current: Inventory | undefined;
   let pending: Promise<Inventory> | undefined;
   function rescan() {
+    if (signal.aborted) return Promise.reject(signal.reason);
     pending ??= discover().then(async found => {
+      signal.throwIfAborted();
       await publishProfiles(root, versionRoot, found);
       current = { scannedAtMs: Date.now(), agents: found.map(({ agent }) => agent) };
       return current;
+    }).catch(error => {
+      if (!signal.aborted) console.error('Local agent inventory', error);
+      throw error;
     }).finally(() => { pending = undefined; });
     return pending;
   }
   // Keep startup responsive. The first list joins this scan and sees its outcome.
-  const startup = rescan();
-  void startup.catch(() => {});
-  const list = () => pending ?? (current ? Promise.resolve(current) : startup);
+  void rescan().catch(() => {});
+  const list = () => pending ?? (current ? Promise.resolve(current) : rescan());
   const dispatch: DispatchHandler = async (request, socket) => {
     try {
       if (request !== 'list' && request !== 'rescan') throw localFailure('INVALID_ARGUMENT');

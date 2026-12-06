@@ -76,7 +76,6 @@ const entry = new URL(import.meta.url);
 const finalReaders = createFinalReaders(entry, workerData?.readerPort);
 
 function assemble(options: Start): EngineAssembly {
-  watchExecutionConfig(options.endpoint.instanceRoot);
   const enrollment = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT + maxControlIdBytes + 65);
   const control = controls(options, enrollment);
   control.load();
@@ -117,7 +116,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const committed = new BroadcastChannel(options.launch + '/' + company.companyId);
   const mail = mailHandlers(options.presets, company);
   const root = options.endpoint.instanceRoot;
-  watchExecutionConfig(root);
+  const profiles = watchExecutionConfig(root, new BroadcastChannel('execution-config/' + options.launch));
   const idle = new Map<string, IdleRound>();
   const sockets = new Set<Socket>();
   const actor: AuthenticatedCaller = { source: options.instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
@@ -145,7 +144,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const liveControls = new Map<string, LiveControl>();
   const probes = companyAccountProbes(options, company, db, commit, state, committed);
   const peer = supervisorPeerExecution(options);
-  const placement = companyPlacement({ peer, db, options, writer, commit, committed, idle, liveControls, closeWorker: assignments['occupancy.close'],
+  const placement = companyPlacement({ profilesChanged: profiles.publish, peer, db, options, writer, commit, committed, idle, liveControls, closeWorker: assignments['occupancy.close'],
     toolDescriptions: () => JSON.stringify(tools.tools), schedule: () => schedule() });
   const mailWork = mailSchedule({ options, company, db, state, commit, committed, liveControls,
     toolDescriptions: () => JSON.stringify(tools.tools), recoverPlacement: placement.recover, reconcileRetired: launch => reconcileRetiredLaunch(wakeDeps, launch), forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
@@ -160,7 +159,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed)),
     ...workspaceCommands(options, company, writer, work.pending)]);
   writeHandlers.set('actions.reconcile', peerReconciliation(options, db, commit, mutations.get('actions.reconcile')!, work.handlers.get('actions.reconcile')!));
-  writeHandlers.set('agents.rescan', rescanAgents(options, writer, commit));
+  writeHandlers.set('agents.rescan', rescanAgents(options, writer, commit, profiles.publish));
   writeHandlers.set('devices.attachVm', devices.attach);
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, company, db, writer, committed, decisionsChanged }));
   const cliTools = createSessionTools(groups, writeHandlers);
@@ -194,7 +193,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   commands.set('session.command', (command, caller) => callCli(cliTools, sessions, String(command.params.secret), caller.source,
     options.instance, command.params.command as WireCommandEnvelope, sessionWorkspaceAuthority(commit)));
 
-  serveWriterCommands(commands, control.forCaller, { state, sockets, close: () => { peerMail.close(); mailWork.close(); },
+  serveWriterCommands(commands, control.forCaller, { state, sockets, close: () => { profiles.close(); peerMail.close(); mailWork.close(); },
     pending: work.pending, collection, committed, db });
   if (!previous && !candidate && !options.initial?.some(c => c.companyId === company.companyId)) setImmediate(recover);
 }
@@ -217,8 +216,9 @@ else {
   if (options.prepare) await prepareForSupervisor(options, options.prepare);
   const publications = new BroadcastChannel(options.launch + '/published');
   publications.onmessage = event => { if (process.connected) process.send!(event.data); };
+  const profiles = watchExecutionConfig(options.endpoint.instanceRoot, new BroadcastChannel('execution-config/' + options.launch), 5007);
   const engine = await startEngine(options, assemble(options));
-  const stop = () => { publications.close(); void engine.close().then(finalReaders.closeFinalReaders).finally(() => process.exit()); };
+  const stop = () => { profiles.close(); publications.close(); void engine.close().then(finalReaders.closeFinalReaders).finally(() => process.exit()); };
   process.off('disconnect', abandoned);
   process.once('disconnect', stop);
   process.once('SIGTERM', stop);
