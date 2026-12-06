@@ -11,6 +11,9 @@ const { execute, snapshot } = vi.hoisted(() => ({ execute: vi.fn(), snapshot: vi
 vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal<typeof import('node:child_process')>(),
   execFile: Object.assign(() => {}, { [Symbol.for('nodejs.util.promisify.custom')]: execute }),
 }));
+vi.mock('../../../src/probe-process.js', () => ({
+  probeOutput: async (...args: unknown[]) => (await execute(...args)).stdout,
+}));
 vi.mock('@rawdesk/process-platform/process-identity', async importOriginal => ({
   ...await importOriginal<typeof import('@rawdesk/process-platform/process-identity')>(), readProcessSnapshot: snapshot,
 }));
@@ -42,6 +45,7 @@ it('probes a recovered account after group reuse and retains a tree with a survi
     });
 
     const state = { accountRef: account.accountRef, state: 'available', sourceRef: 'fixture-usage', observedAtMs: 123, windows: [] };
+    const signal = new AbortController().signal;
     execute.mockImplementation(async (node, [file, command, args], options) => {
       expect(node).toBe(process.execPath);
       expect(file).toBe(join(root, 'bin/driver-host.js'));
@@ -51,13 +55,13 @@ it('probes a recovered account after group reuse and retains a tree with a survi
       }
       expect(command).toBe('--account-status');
       expect(JSON.parse(args)).toEqual({ ...config, accountRef: account.accountRef });
-      expect(options).toMatchObject({ cwd: root, windowsHide: true });
+      expect(options).toMatchObject({ cwd: root, timeout: 7500, signal });
       return { stdout: JSON.stringify({ state, authenticated: true, ordinaryUsageAllowed: true }) };
     });
     Object.defineProperty(process, 'platform', { value: 'linux' });
     snapshot.mockResolvedValueOnce(new Map([[nextLeader.pid, nextLeader], [nextChild.pid, nextChild]]))
       .mockResolvedValueOnce(new Map([[survivingChild.pid, survivingChild]]));
-    const recover = () => probeHostAccount(root, root, new Map(), { account, tree, session, recovery: true }, new AbortController().signal);
+    const recover = () => probeHostAccount(root, root, new Map(), { account, tree, session, recovery: true }, signal);
     await expect(recover()).resolves.toMatchObject({ treeExited: true, resumable: true, authenticated: true, state });
     await expect(recover()).resolves.toBeUndefined();
     expect(execute.mock.calls.map(([, argv]) => argv[1])).toEqual(['--session-version', '--account-status']);

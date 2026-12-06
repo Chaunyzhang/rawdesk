@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { expect, it } from 'vitest';
+import { refreshExecutionConfig } from '../../../src/execution/account-config.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { prepareMailWake, put } from '../../../src/execution/wake.js';
 import { companyCommit } from '../../../src/runtime/writer-commands.js';
@@ -34,6 +35,7 @@ it('uses the office, freezes the submitted settings and reopens an unsent intent
     expect(first).toMatchObject({ scope: global, intent: { workspace: office }, config: { accountConfigVersion: 'one' } });
     expect(first.systemPrompt).toContain('/installed/notes/v1');
     writeFileSync(settings, JSON.stringify({ ...profile, accountConfigVersion: 'two', executable: join(root, 'changed-cli') }));
+    refreshExecutionConfig(root);
     f.write(tx => f.configure(tx, ceo, global, '新版提示', 3));
     const retried = prepareRound(deps, ceo, first.intent)!;
     expect(retried.intent).toEqual(first.intent);
@@ -157,6 +159,7 @@ it('resolves the selected model without requiring a holder fallback and preserve
     expect(explicitProfile(root, account, { accountRef: account.accountRef })).toBeUndefined();
     writeFileSync(file, JSON.stringify({ accounts: { installed: { driverId: account.registration.driverId, configDir: root,
       executable: '/fixture', driverVersion: 'test', currency: 'USD', estimatedMicros: 0, estimateSource: 'test', windows: [] } } }));
+    refreshExecutionConfig(root);
     expect(explicitProfile(root, account, { accountRef: account.accountRef, model: 'selected' })).toMatchObject({ model: 'selected' });
     expect(explicitProfile(root, account, { accountRef: account.accountRef, model: null })).toMatchObject({ officialDefaultModel: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
