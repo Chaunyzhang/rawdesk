@@ -17,12 +17,23 @@ import type { ApprovalPending, ToolResult } from '@rawdesk/contracts/driver';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { requireCompanyPeer } from '@rawdesk/privacy/device-trust';
 import type { ManagedToolSource } from '@rawdesk/system-integrations/git/managed-tools';
-import { nativePermission } from './provider-requests.js';
+import { nativePermission, peerResultSourceRef, resultEvidence } from './provider-requests.js';
 import type { LiveExecution } from '@rawdesk/contracts/harness';
 import type { ApprovalReader } from './approval-commands.js';
 import { launchRef, type Launch, type PeerRoute } from './peer-placement.js';
 import { put } from './wake.js';
 
+import { getValidator } from '@rawdesk/contracts/driver/validate';
+
+const validVendorTarget = getValidator('#/definitions/VendorRoundRef');
+const nonempty = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
+export function validOriginalRequest(binding: ManagedToolSource['binding'], source: Pick<ManagedToolSource, 'round' | 'tree'>) {
+  const request = binding.request;
+  if (!request || !nonempty(binding.parameterDigest)) return false;
+  if (request.kind === 'session') return nonempty(request.requestId) && nonempty(request.connectionId) && request.connectionId === source.tree.launchId;
+  return request.kind === 'vendor' && nonempty(request.toolCallId) && nonempty(request.vendorRequestId) &&
+    validVendorTarget(request.target) && equal(request.target.round, source.round);
+}
 export interface PeerObservation { peer: PeerRoute; launch?: Launch; source?: ManagedToolSource; native?: ApprovalPending }
 const lossRef = (id: string) => ({ domain: 'execution.peerApprovalClosed', id });
 export function verifyApprovalLink(tx: ApprovalReader, launch: Launch, peer: PeerRoute, original: boolean) {
@@ -45,16 +56,17 @@ export function verifyToolEntry(tx: WriteTransaction, launch: Launch, peer: Peer
       (stored && (!equal(stored.binding.originalAction.round, round) || !equal(stored.binding.request, request) ||
         stored.binding.parameterDigest !== binding.parameterDigest || !sameInstance(stored.binding.execution, peer.execution))))
     throw localFailure('ACCESS_DENIED');
+  if (!validOriginalRequest(binding, source)) throw localFailure('ACCESS_DENIED');
   if (request.kind === 'session') {
-    if (request.connectionId !== tree.launchId || actionId !== JSON.stringify([round.attemptId, 'action', tree.launchId, request.requestId]))
+    if (actionId !== JSON.stringify([round.attemptId, 'action', tree.launchId, request.requestId]))
       throw localFailure('ACCESS_DENIED');
-  } else {
+  } else if (request.kind === 'vendor') {
     const evidence = tx.readRow({ domain: 'execution.finalEvidence', id: actionId })?.value;
     if (!evidence || !equal(evidence.round, round) || evidence.kind !== 'action') throw localFailure('ACCESS_DENIED');
     const fact = JSON.parse(String(evidence.body));
     if (!equal(fact.target, request.target) || fact.vendorRequestId !== request.vendorRequestId ||
         fact.toolCallId !== request.toolCallId || fact.parameterDigest !== binding.parameterDigest) throw localFailure('ACCESS_DENIED');
-  }
+  } else throw localFailure('ACCESS_DENIED');
   if (method === 'record') {
     const approval = tx.readRow({ domain: 'approvals.approval', id: approvalIdFor(actionId) })?.value;
     if (!stored || result?.actionId !== actionId || !approval?.consumptionId || result.consumptionId !== approval.consumptionId)
@@ -111,7 +123,8 @@ export function actionExecution(db: DatabaseSync, actionId: string): InstanceAdd
 export function closePeerApprovals(db: DatabaseSync, tx: WriteTransaction, execution: InstanceAddress, generation: number) {
   const launches = db.prepare(`SELECT id FROM current_rows WHERE domain='execution.remoteLaunch'
     AND value_json->>'$.permit.binding.execution.deviceId'=? AND value_json->>'$.permit.binding.execution.instanceId'=?
-    AND value_json->>'$.header.connectionGeneration'<=?`).all(execution.deviceId, execution.instanceId, generation);
+    AND value_json->>'$.header.connectionGeneration'<=?
+    AND NOT EXISTS (SELECT 1 FROM current_rows closed WHERE closed.domain='execution.peerApprovalClosed' AND closed.id=current_rows.id)`).all(execution.deviceId, execution.instanceId, generation);
   for (const row of launches) {
     closeAttemptApprovals(db, tx, String(row.id), generation);
   }
@@ -138,14 +151,16 @@ export async function reconcilePeerApproval(options: Start, db: DatabaseSync, co
   if (typeof actionId !== 'string' || disposition !== 'check') return;
   const execution = actionExecution(db, actionId);
   if (!execution || sameInstance(execution, options.instance)) return;
-  const key = commit('execution.checkRemoteResult', tx => {
+  const checked = commit('execution.checkRemoteResult', tx => {
     const check = handler.decide(tx, wire, caller);
     if ('error' in check || check.result?.state !== 'unknown') return;
     const approval = tx.readRow({ domain: 'approvals.approval', id: approvalIdFor(actionId) })?.value;
     const original = tx.readRow(launchRef(command.params.round.attemptId))?.value as Launch | undefined;
-    if (original && typeof approval?.consumptionId === 'string') return { original, actionId, consumptionId: approval.consumptionId };
+    if (original && typeof approval?.consumptionId === 'string')
+      return { key: { original, actionId, consumptionId: approval.consumptionId }, sourceRef: check.result.sourceRef };
   });
-  if (!key) return;
+  if (!checked) return;
+  const { key } = checked;
   let lookup: { peer: PeerRoute; result?: ActionResult } | undefined;
   try {
     lookup = await broker(options, { peerExecution: { company: command.params.round.role, execution,
@@ -153,16 +168,21 @@ export async function reconcilePeerApproval(options: Start, db: DatabaseSync, co
   } catch { /* The committed release remains open for later read-only verification. */ }
   commit('execution.recordRemoteResult', tx => {
     if (tx.readRow({ domain: 'approvals.approval', id: approvalIdFor(actionId) })?.value.consumptionId !== key.consumptionId) return;
-    const previous = tx.readRow({ domain: 'approvals.result', id: actionId })?.value;
-    if (previous && previous.state !== 'unknown') return;
-    let found: ActionResult | undefined;
-    if (lookup?.result?.actionId === actionId && lookup.result.consumptionId === key.consumptionId) {
-      try { verifyApprovalLink(tx, key.original, lookup.peer, false); found = lookup.result; }
-      catch { /* Trust may have changed while the read was in flight. Keep the item unresolved. */ }
+    const previous = tx.readRow({ domain: 'approvals.result', id: actionId })?.value as ActionResult | undefined;
+    let result = previous;
+    if (!previous || previous.state === 'unknown') {
+      if (lookup?.result?.actionId === actionId && lookup.result.consumptionId === key.consumptionId) {
+        try { verifyApprovalLink(tx, key.original, lookup.peer, false); result = lookup.result; }
+        catch { /* The original grant no longer applies to this result. */ }
+      }
+      result ??= { actionId, consumptionId: key.consumptionId, state: 'unknown', reason: '尚未取得原执行机的工具结果。' };
+      if (result !== previous) tx.apply(recordManagedResult(tx, result));
     }
-    if (!found && previous) return;
-    tx.apply(recordManagedResult(tx, found ?? { actionId, consumptionId: key.consumptionId, state: 'unknown',
-      reason: '尚未取得原执行机的工具结果。' }));
+    // The same check can arrive again carrying the evidence it originally observed.
+    if (result && typeof checked.sourceRef === 'string' && checked.sourceRef !== resultEvidence(actionId, result)) {
+      const prior = peerResultSourceRef(actionId, checked.sourceRef);
+      if (!tx.readRow(prior)) put(tx, prior, { consumptionId: key.consumptionId });
+    }
   });
 }
 

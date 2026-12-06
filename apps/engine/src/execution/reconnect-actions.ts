@@ -15,6 +15,7 @@ import { ingestControlResponse, lookupIssuedIntervention, recordTreeControl } fr
 import { executionConfig, budgetFor } from './round-config.js';
 import { heldAttempts, holdsRound, type LiveControl, type roundControls } from './round-control.js';
 import type { DriverCheckpoint } from '@rawdesk/contracts/driver';
+import { watermark } from '@rawdesk/sqlite-store/company-db';
 import { archiveRemote } from './peer-archive.js';
 import { peerRoundAction } from './peer-round-actions.js';
 import { put, type MailIntent } from './wake.js';
@@ -92,6 +93,7 @@ export function roundWriterActions(deps: {
           closePeerApprovals(db, tx, value.peer.execution, value.peer.connectionGeneration);
           for (const { attemptId } of lost) markUnconfirmed(tx, { attemptId, reason: '与原执行机的连接已断开，等待核对原轮' });
         });
+        committed.postMessage(watermark(db));
         setImmediate(schedule);
         return {};
       }
@@ -120,7 +122,10 @@ export function roundWriterActions(deps: {
         const control = liveControls.get(round.role.roleId);
         if (control && control.attemptId === round.attemptId) control.drive();
       }
-      if (value.method === 'failed') setImmediate(schedule);
+      if (value.method === 'failed') {
+        if (value.params.uncertain) committed.postMessage(watermark(db));
+        setImmediate(schedule);
+      }
       return result;
     },
     issuedIntervention(value) {

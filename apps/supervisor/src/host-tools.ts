@@ -99,7 +99,7 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
     toolCalls.delete(call.source.binding.actionId);
     delete call.environment;
     wakeTool(call);
-    if (call.direct && call.permission && call.permission.phase !== 'claimed') {
+    if ((call.direct || !call.released) && call.permission && call.permission.phase !== 'claimed') {
       return unusedDispatch(call, call.permission.dispatch).catch(error => console.error('Closing unused dispatch', error));
     } else if (call.card?.approval.state === 'pending') {
       return ledgerCall(call, 'closed', call.source).catch(error => console.error('Closing approval', call.source.binding.actionId, error));
@@ -107,7 +107,7 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
   }
   function unusedDispatch(call: ToolCall, dispatch: Dispatch) {
     const result = { actionId: dispatch.binding.actionId, consumptionId: dispatch.consumption.consumptionId,
-      state: 'notApplied', reason: '原调用已结束，包装程序尚未使用这次放行。' };
+      state: 'notApplied', reason: '原调用已结束，本次放行未被使用。' };
     return ledgerCall(call, 'record', call.source, { result });
   }
   function closeToolReports(host: Host, report: Record<string, any>) {
@@ -241,15 +241,20 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
     if (call?.host !== host || !call.permission ||
         call.permission.dispatch.consumption.consumptionId !== params.consumptionId) throw localFailure('WRITE_CONFLICT');
     if (signalFor) {
-      const signal = signalFor(host);
-      signal.throwIfAborted();
-      const fresh = await currentSource(call);
-      if (call.released || !fresh || !isDeepStrictEqual(fresh.observed, call.permission.observed) ||
-          (await ledgerCall<{ reason?: string }>(call, 'checkRelease', call.source)).reason ||
-          Date.now() >= call.permission.dispatch.binding.expiresAtMs || !toolCalls.has(call.source.binding.actionId))
-        throw localFailure('WRITE_CONFLICT');
-      signal.throwIfAborted();
-      if (call.released || toolCalls.get(call.source.binding.actionId) !== call) throw localFailure('WRITE_CONFLICT');
+      try {
+        const signal = signalFor(host);
+        signal.throwIfAborted();
+        const fresh = await currentSource(call);
+        if (call.released || !fresh || !isDeepStrictEqual(fresh.observed, call.permission.observed) ||
+            (await ledgerCall<{ reason?: string }>(call, 'checkRelease', call.source)).reason ||
+            Date.now() >= call.permission.dispatch.binding.expiresAtMs || !toolCalls.has(call.source.binding.actionId))
+          throw localFailure('WRITE_CONFLICT');
+        signal.throwIfAborted();
+        if (call.released || toolCalls.get(call.source.binding.actionId) !== call) throw localFailure('WRITE_CONFLICT');
+      } catch (error) {
+        if (!call.released) await forgetTool(call);
+        throw error;
+      }
     }
     if (call.released) return call.permission.token;
     call.released = true;

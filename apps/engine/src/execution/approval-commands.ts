@@ -1,5 +1,5 @@
 import { companyCommit } from '../runtime/writer-commands.js';
-import { actionExecution, settleUnconfirmedAction, recordRemoteToolReport, verifyApprovalLink, verifyToolEntry, type PeerObservation } from './peer-approval.js';
+import { actionExecution, settleUnconfirmedAction, recordRemoteToolReport, verifyApprovalLink, validOriginalRequest, verifyToolEntry, type PeerObservation } from './peer-approval.js';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { randomUUID } from 'node:crypto';
@@ -24,7 +24,7 @@ import { localFailure } from '@rawdesk/device-transport/local';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
 import { managedToolCaller } from '@rawdesk/sqlite-store/writer-epoch';
 import {
-  bindManagedTool, createManagedToolLedger, type ManagedToolSource, type OriginalToolRequest,
+  bindManagedTool, createManagedToolLedger, validPeerToolPacket, type ManagedToolSource, type OriginalToolRequest,
 } from '@rawdesk/system-integrations/git/managed-tools';
 import { originalOwnership } from '../memory/consume-final.js';
 import type { CompanyCommand, WriterAction, Commit } from '../runtime/writer-commands.js';
@@ -47,6 +47,7 @@ function originalTool(tx: ApprovalReader, source: ManagedToolSource, id: string)
   const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
   if (!intent || !attempt || id !== binding.actionId || !isDeepStrictEqual(intent.round, round) ||
       !isDeepStrictEqual(intent.tree, tree) || !isDeepStrictEqual(attempt.binding.round, round)) return;
+  if (!validOriginalRequest(binding, source)) return;
   const { request } = binding;
   let originalRef: string;
   if (request.kind === 'vendor') {
@@ -57,7 +58,7 @@ function originalTool(tx: ApprovalReader, source: ManagedToolSource, id: string)
         fact.parameterDigest !== binding.parameterDigest || !isDeepStrictEqual(fact.target, request.target)) return;
     originalRef = String(evidence.originalRef);
   } else {
-    if (request.connectionId !== tree.launchId) return;
+    if (request.kind !== 'session') return;
     originalRef = request.connectionId + '/' + request.requestId;
   }
   const frozen = source.credentialRef && intent.credentials.find(([ref]) => ref === source.credentialRef);
@@ -78,7 +79,7 @@ export function lookupTool(observation?: ToolObservation): LookupManagedAction {
     if (source && 'peer' in source) {
       const { launch, peer, native } = source;
       if (!launch) return;
-      verifyApprovalLink(tx, launch, peer, true);
+      try { verifyApprovalLink(tx, launch, peer, true); } catch { return; }
       if (!source.source) {
         const pending = nativePermission(tx, id);
         if (pending && native && isDeepStrictEqual(native.target, pending.request.target) &&
@@ -320,8 +321,9 @@ export function managedToolActions(deps: {
     committed.postMessage(watermark(db));
     return result;
   }
-  return { managedTool: value => managedTool(value), peerManagedTool: packet => {
+  return { managedTool: value => managedTool(value), peerManagedTool: async packet => {
     if (!packet.peer || !packet.launch || packet.peer.engineLaunchId !== options.launch) throw localFailure('ACCESS_DENIED');
+    if (!validPeerToolPacket(packet.value)) throw localFailure('INVALID_ARGUMENT');
     return managedTool(packet.value, packet);
   } };
 }

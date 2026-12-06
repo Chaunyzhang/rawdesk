@@ -7,6 +7,8 @@ import { delimiter, join, posix, resolve, win32 } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import type { ActionResult, ApprovalCard as Card, MergeTarget, Strategy } from '@rawdesk/contracts/approval';
 import type { CommandError, CompanyAddress } from '@rawdesk/contracts/base';
+import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
+import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import type { TreeRef } from '@rawdesk/contracts/driver';
 import {
   consumeManagedAction, interceptManagedAction, readApprovalCard, recordManagedResult, refreshManagedApproval, requestApprovalHandler,
@@ -59,6 +61,26 @@ export interface ManagedToolSource {
   credentialRef?: string;
   observed: ToolObservation;
   vendorTool?: { operation: string; parameters: Record<string, unknown> };
+}
+const validTree = roundValidator('#/definitions/TreeRef');
+const validRound = roundValidator('#/definitions/RoundRef');
+const validTarget = approvalValidator('#/definitions/ApprovalTarget');
+const validCoverage = approvalValidator('#/definitions/CoverageObservation');
+const validResult = approvalValidator('#/definitions/ActionResult');
+const fields = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+function validObservation(v: unknown) {
+  return fields(v) && typeof v.operation === 'string' && !!v.operation && validTarget(v.target) && fields(v.parameters);
+}
+export function validPeerToolPacket(value: unknown) {
+  if (!fields(value) || !fields(value.source)) return false;
+  const { tree, round, binding, observed, coverage, vendorTool } = value.source;
+  return validTree(tree) && validRound(round) && fields(binding) && typeof binding.actionId === 'string' && !!binding.actionId &&
+    fields(binding.request) && Number.isSafeInteger(binding.expiresAtMs) && validObservation(observed) && Array.isArray(coverage) && coverage.every(item => validCoverage(item)) &&
+    (value.source.credentialRef === undefined || typeof value.source.credentialRef === 'string' && !!value.source.credentialRef) &&
+    (!vendorTool || fields(vendorTool) && typeof vendorTool.operation === 'string' && fields(vendorTool.parameters)) &&
+    (value.beforeWait === undefined || validObservation(value.beforeWait)) &&
+    (value.method !== 'record' || validResult(value.result)) &&
+    ['prior', 'admit', 'checkRelease', 'status', 'record', 'closed', 'mergeRead'].includes(String(value.method));
 }
 type LookupOriginal = (tx: Parameters<LookupManagedAction>[0], actionId: string) => OriginalToolRequest | undefined;
 
@@ -160,6 +182,12 @@ async function realToolEnv(env: NodeJS.ProcessEnv, cwd: string): Promise<NodeJS.
   }));
   for (const alias of aliases) delete clean[alias];
   clean[key] = dirs.filter((_, i) => !marked[i]).join(path.delimiter);
+  return clean;
+}
+
+export async function mergeReadEnvironment(env: NodeJS.ProcessEnv, cwd: string) {
+  const clean = await realToolEnv(env, cwd);
+  for (const key of Object.keys(clean)) if (key.toUpperCase() === 'RAWDESK_SESSION_TOKEN') delete clean[key];
   return clean;
 }
 
@@ -650,7 +678,7 @@ export type ManagedToolSession = {
 async function priorReply(card: ApprovalCard, session: ManagedToolSession, cwd: string): Promise<ManagedToolReply> {
   let result = card.result;
   if (card.consumption && (!result || result.state === 'unknown') && card.action.binding.target.kind === 'pullRequestMerge') {
-    const env = await realToolEnv(session.mergeEnvironment ?? session.environment, cwd);
+    const env = await mergeReadEnvironment(session.mergeEnvironment ?? session.environment, cwd);
     try { await session.wrapper?.beforeMergeRead?.(card); }
     catch {
       return { kind: 'result', exitCode: 1, result: await session.ledger.record({ actionId: card.consumption.actionId,

@@ -29,9 +29,12 @@ createInterface({ input: process.stdin }).on('line', line => {
       prompt = id;
       if (codex) {
         if (params.threadId !== session) throw Error('Wrong thread');
-        reply({ turn: { id: turn, status: 'inProgress', items: [] } });
+        const early = readFileSync(join(config, 'scenario'), 'utf8') === 'codex old host';
+        const started = () => reply({ turn: { id: turn, status: 'inProgress', items: [] } });
+        if (!early) started();
         emit({ id: permissionId, method: 'item/commandExecution/requestApproval',
           params: { threadId: session, turnId: turn, itemId: 'commit', command: 'count' } });
+        if (early) started();
       } else {
         if (params.sessionId !== session) throw Error('Wrong session');
         emit({ method: 'session/update', params: { sessionId: session, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working' } } } });
@@ -49,6 +52,9 @@ createInterface({ input: process.stdin }).on('line', line => {
       if (allow) appendFileSync('count', 'effect\n');
       appendFileSync(join(config, 'answer'), JSON.stringify({ decision: allow ? 'allow' : 'deny', pid: process.pid }) + '\n');
       require('node:net').createConnection(readFileSync(join(config, 'listener'), 'utf8')).end();
+      if (codex && allow && readFileSync(join(config, 'scenario'), 'utf8') === 'codex result')
+        emit({ method: 'item/completed', params: { threadId: session, turnId: turn,
+          item: { id: 'commit', type: 'commandExecution', status: 'completed', exitCode: 0 } } });
       if (codex) emit({ method: 'turn/completed', params: { threadId: session, turnId: turn, turn: { id: turn, status: 'completed', items: [] } } });
       else emit({ id: prompt, result: { stopReason: 'end_turn' } });
     }

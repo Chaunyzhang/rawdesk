@@ -1,14 +1,14 @@
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
-import { mkdirSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { BroadcastChannel } from 'node:worker_threads';
 import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '@rawdesk/command-runtime/owner-authorize';
-import { executeApprovalOwnerChange, readApprovalCard } from '@rawdesk/command-runtime/managed-action';
+import { executeApprovalOwnerChange, readApprovalCard, requestApprovalHandler } from '@rawdesk/command-runtime/managed-action';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
 import { companyTransactions } from '@rawdesk/sqlite-store/writer';
 import { lookupTool, approvalDecisionCommands, managedToolActions, notifyDecisions, notifyRemoteDecision } from '../../../src/execution/approval-commands.js';
-import { closePeerApprovals, reconcilePeerApproval } from '../../../src/execution/peer-approval.js';
+import { closePeerApprovals, recordRemoteToolReport, reconcilePeerApproval } from '../../../src/execution/peer-approval.js';
 import { workCommands } from '../../../src/execution/work-commands.js';
 import { interruptHandler } from '../../../src/execution/intervene.js';
 import type { RoundRef } from '@rawdesk/contracts/round';
@@ -43,6 +43,20 @@ export function approvalCompany(root: string, inProcess = false, controls = new 
     return await commands[command.method]!(command, owner, control) as { status: string; error?: unknown };
   }
   return { commit, card, send,
+    toolResult(report: Parameters<typeof recordRemoteToolReport>[2]) {
+      commit('test.result', tx => recordRemoteToolReport(db, tx, report));
+    },
+    audit(commandId: string) {
+      return db.prepare("SELECT value_json->>'$.result' AS result FROM current_rows WHERE domain='owner.audit' AND value_json->>'$.commandId'=?").all(commandId);
+    },
+    observedRequest(actionId: string, observed: Parameters<typeof lookupTool>[0]) {
+      return commit('test.request', tx => requestApprovalHandler(lookupTool(observed)).decide(tx, {
+        protocolMajor: 1, commandId: randomUUID(), method: 'approvals.request', target: company, params: { actionId }
+      }, owner));
+    },
+    observedCard(actionId: string, observed: Parameters<typeof lookupTool>[0]) {
+      return commit('test.card', tx => readApprovalCard(tx, { actionId }, owner, lookupTool(observed)));
+    },
     interrupt(round: RoundRef) {
       const work = workCommands({ ...deps, mutations: new Map([['occupancy.interrupt', interruptHandler]]),
         artifactStore: {} as never, liveControls: controls, schedule() {},
@@ -58,7 +72,7 @@ export function approvalCompany(root: string, inProcess = false, controls = new 
       const readers = createFinalReaders(entry);
       const directory = dirname(companyFile(options, company.companyId));
       mkdirSync(dirname(directory), { recursive: true });
-      symlinkSync(root, directory, 'dir');
+      if (!existsSync(directory)) symlinkSync(root, directory, process.platform === 'win32' ? 'junction' : 'dir');
       try {
         const read = companyReaders(options, ownerControls(options, new SharedArrayBuffer(197)), readers)['approvals.read']!;
         const context = sessionReadContext(company, () => { throw Error('Unexpected snapshot'); });
@@ -78,10 +92,10 @@ export function approvalCompany(root: string, inProcess = false, controls = new 
     lost(execution: typeof host, generation: number) { commit('test.lost', tx => closePeerApprovals(db, tx, execution, generation)); },
     reconnect(execution: typeof host, generation: number) { commit('test.reconnect', tx => put(tx, {
       domain: 'devices.connection', id: JSON.stringify([execution.deviceId, execution.instanceId]) }, { connectionGeneration: generation, trustVersion: 1 })); },
-    async check(actionId: string) {
+    async check(actionId: string, sourceRef?: string) {
       const { binding } = card(actionId).action, { round } = binding.originalAction;
       const command = { protocolMajor: 1, method: 'actions.reconcile', target: round.role, commandId: randomUUID(),
-        params: { actionId, originalRequestId: binding.request.kind === 'session' ? binding.request.requestId : binding.request.vendorRequestId, round, disposition: 'check' } };
+        params: { actionId, originalRequestId: binding.request.kind === 'session' ? binding.request.requestId : binding.request.vendorRequestId, round, disposition: 'check', ...(sourceRef && { sourceRef }) } };
       const handler = reconcileAction(db);
       await reconcilePeerApproval(options, db, commit, command, owner, handler);
       const result = commit('test.result', tx => handler.decide(tx, command, owner));

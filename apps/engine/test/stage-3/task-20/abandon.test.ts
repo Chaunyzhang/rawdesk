@@ -2,7 +2,7 @@ import { roundControls } from '../../../src/execution/round-control.js';
 import { roundWriterActions } from '../../../src/execution/reconnect-actions.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
 import { companyTransactions } from '@rawdesk/sqlite-store/writer';
 import { BroadcastChannel } from 'node:worker_threads';
 import { randomUUID } from 'node:crypto';
@@ -71,7 +71,10 @@ it.each(['revoked', 'pendingHandoff', 'disconnect', 'restart'])('closes the orig
   const liveControls = new Map(), writer = companyTransactions(db, company);
   const commit = companyCommit(writer, company, owner);
   const row = (domain: string, id: string) => commit('inspect', tx => tx.readRow({ domain, id })?.value);
-  const deps = { db, commit, identity: { company, engineLaunchId: 'new-writer' }, liveControls, schedule() {} };
+  const committed = new BroadcastChannel(id);
+  onTestFinished(() => committed.close());
+  const publish = vi.spyOn(committed, 'postMessage');
+  const deps = { db, commit, committed, identity: { company, engineLaunchId: 'new-writer' }, liveControls, schedule() {} };
   const actions = roundWriterActions(deps as Parameters<typeof roundWriterActions>[0]);
   if (scenario === 'disconnect') {
     await actions.peerRound!({ peer: { engineLaunchId: 'new-writer', execution, connectionGeneration: 1 }, method: 'peerDisconnected' });
@@ -83,7 +86,10 @@ it.each(['revoked', 'pendingHandoff', 'disconnect', 'restart'])('closes the orig
     try { await route.reconnect({ async reconnectHosts() {} }, new Map([[company.companyId, deps.identity]]), () => actions.reconnectRounds!({})).reconnectHosts(); }
     finally { route.close(); }
   }
-  if (paired) expect(row('occupancy.attempt', id)?.state).toBe('needsReconciliation');
+  if (paired) {
+    expect(publish).toHaveBeenCalledWith(watermark(db));
+    expect(row('occupancy.attempt', id)?.state).toBe('needsReconciliation');
+  }
   const settle = vi.fn(reconcileReservation);
   const abandon = () => execute(writer, { protocolMajor: 1, target: editor, method: 'actions.reconcile', commandId: randomUUID(),
     params: { originalRequestId: permit.intentId, round: original, disposition: 'abandon' } }, owner, reconcileAction(db, settle));
@@ -99,11 +105,9 @@ it.each(['revoked', 'pendingHandoff', 'disconnect', 'restart'])('closes the orig
   expect(row('execution.reconciliation', JSON.stringify([id, permit.intentId, null]))?.externalEffect).toEqual(paired
     ? { state: 'unknown', sourceRef: JSON.stringify(['execution.invalidReport', id]) } : { state: 'unknown' });
   {
-    const committed = new BroadcastChannel(id);
-    onTestFinished(() => committed.close());
     const options = { launch: 'new-writer', instance: host, endpoint: { instanceRoot: '/tmp', instanceId: host.instanceId },
       presets: '/tmp', previous: [], build: { buildId: 'build', artifactDigest: 'a'.repeat(64) }, buildId: 'build' };
-    const create = roundControls({ ...deps, options, committed, state: { active: true, closing: false, relinquished: false } });
+    const create = roundControls({ ...deps, options, state: { active: true, closing: false, relinquished: false } });
     const control = create(original, tree, { local: host, peer: execution, engineLaunchId: 'new-writer', connectionGeneration: 1 },
       { execution } as NonNullable<Parameters<typeof create>[3]>);
     liveControls.set(editor.roleId, control);

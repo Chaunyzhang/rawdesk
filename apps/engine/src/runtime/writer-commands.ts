@@ -77,5 +77,5 @@ export function serveWriterCommands(commands: ReadonlyMap<string, CompanyCommand
     finally { lifetime.committed.close(); lifetime.db.close(); }
   // SQLite commits are synchronous on this worker. Public operations (including forwarded MCP)
   // may wait for supervisor RPCs whose durable receipts return over this same port.
-  }, port, ({ command }) => command.method !== 'runtime.writerControl' || command.params.action === 'mcp' || command.params.action === 'peerRpc');
+  }, port, ({ command }) => command.method !== 'runtime.writerControl' || ['mcp', 'peerRpc', 'managedTool', 'peerManagedTool'].includes(String(command.params.action)));
 }

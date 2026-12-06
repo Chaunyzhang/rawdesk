@@ -83,6 +83,7 @@ export function roundControls(deps: {
             if (remote && !state.closing && frame.intent.kind === 'permissionReply') {
               const { actionId } = frame.intent;
               commit('execution.unconfirmedPermission', tx => settleUnconfirmedAction(tx, actionId, '未能确认原权限答复是否送达。'));
+              committed.postMessage(watermark(db));
             }
             else console.error('Provider permission', round.attemptId, error);
           });

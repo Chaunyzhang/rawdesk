@@ -489,6 +489,12 @@ export function resolveIssuedForm(tx: TransactionReader, id: string, round: D.Ro
 }
 
 type Finding = Pick<Reconciliation, 'state' | 'sourceRef'>;
+export const peerResultSourceRef = (actionId: string, sourceRef: string) =>
+  ({ domain: 'execution.peerResultSource', id: JSON.stringify([actionId, sourceRef]) });
+
+export const resultEvidence = (actionId: string, result: ActionResult) =>
+  result.evidenceRef ?? JSON.stringify(['approvals.result', actionId]);
+
 function requestFinding(db: DatabaseSync, tx: TransactionReader, params: HarnessRequest<'actions.reconcile'>['params'],
   attempt: RoundAttempt<'wire'>, intent: MailIntent): Finding | undefined {
   const { round, originalRequestId, actionId } = params;
@@ -501,7 +507,7 @@ function requestFinding(db: DatabaseSync, tx: TransactionReader, params: Harness
         (entry?.actionId && entry.actionId !== actionId)) return;
     const approval = approvalFor(tx, approvalIdFor(actionId)).value;
     const result = tx.readRow({ domain: 'approvals.result', id: actionId })?.value as ActionResult | undefined;
-    if (result) return { state: result.state, sourceRef: result.evidenceRef ?? JSON.stringify(['approvals.result', actionId]) };
+    if (result) return { state: result.state, sourceRef: resultEvidence(actionId, result) };
     if (approval.consumptionId) return { state: 'unknown', sourceRef: approval.consumptionId };
     if (approval.state === 'rejected' || approval.state === 'expired' || approval.state === 'targetChanged' ||
         approval.state === 'requestClosed' || entry?.closed || attempt.terminalSourceId)
@@ -598,7 +604,10 @@ export const reconcileAction = (db: DatabaseSync, settle = reconcileReservation)
   const abandoned = tx.readRow(key)?.value.decision as Reconciliation | undefined;
   const result: Reconciliation = { round, originalRequestId, ...(actionId && { actionId }), ...finding };
   if (disposition === 'check') {
-    if (sourceRef && sourceRef !== finding.sourceRef && sourceRef !== abandoned?.sourceRef) return failed('INVALID_ARGUMENT', 'params.sourceRef');
+    if (sourceRef && sourceRef !== finding.sourceRef && sourceRef !== abandoned?.sourceRef) {
+      const prior = actionId && tx.readRow(peerResultSourceRef(actionId, sourceRef))?.value;
+      if (!actionId || !prior || prior.consumptionId !== tx.readRow(approvalRef(approvalIdFor(actionId)))?.value.consumptionId) return failed('INVALID_ARGUMENT', 'params.sourceRef');
+    }
     return { status: 'applied', changes: {}, result: abandoned && (finding.state === 'unknown' || finding.state === 'pending') ? abandoned : result };
   }
   if (abandoned) return { status: 'applied', changes: {}, result: abandoned };

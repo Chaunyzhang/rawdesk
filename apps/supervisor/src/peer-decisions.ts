@@ -9,12 +9,16 @@ import type { CompanyAddress } from '@rawdesk/contracts/base';
 import { sameCompany } from '@rawdesk/contracts/devices';
 import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
 import { reconcileManagedMerge } from '@rawdesk/system-integrations/git/merge';
-import type { ManagedToolSource } from '@rawdesk/system-integrations/git/managed-tools';
+import { randomUUID } from 'node:crypto';
+import { getValidator } from '@rawdesk/contracts/round/validate';
+import { approvalCheckFailure, mergeReadEnvironment, type ManagedToolSource } from '@rawdesk/system-integrations/git/managed-tools';
 import { resolveGitTools } from '@rawdesk/system-integrations/git/resolve';
 import { toolSessions } from './host-tools.js';
 import type { Host } from './host-session.js';
 import type { PeerLaunch, PeerReport } from './peer-executor.js';
 
+const validLaunch = getValidator('#/definitions/RemoteLaunchPermit');
+const nonempty = (value: unknown) => typeof value === 'string' && !!value.trim();
 type ReceiptKey = { original: PeerLaunch; actionId: string; consumptionId: string };
 type Decision = { check?: ReceiptKey; actionId?: string; changed?: boolean; pinBase?: boolean; cached?: boolean; preview?: boolean };
 export function peerDecisions(root: string, sockets: string, hosts: Map<string, Host>) {
@@ -95,7 +99,10 @@ export function peerDecisions(root: string, sockets: string, hosts: Map<string, 
       }
     },
     async observe(company: CompanyAddress, generation: number, engine: string, query: Decision) {
-      if (query.check) {
+      if (!query || typeof query !== 'object') throw localFailure('INVALID_ARGUMENT');
+      if (query.check !== undefined) {
+        if (!query.check || !validLaunch(query.check.original) || !nonempty(query.check.actionId) || !nonempty(query.check.consumptionId))
+          throw localFailure('INVALID_ARGUMENT');
         const key = query.check;
         if (!sameCompany(key.original.permit.binding.round.role, company)) throw localFailure('ACCESS_DENIED');
         const receipt = await readRecord<{ key: ReceiptKey; result: ActionResult }>(receiptFile(key));
@@ -105,15 +112,26 @@ export function peerDecisions(root: string, sockets: string, hosts: Map<string, 
         const source = entry?.mergeReads.get(key.actionId);
         if (!host || !entry || !source || !equal(entry.launch, key.original) ||
             entry.launch.header.connectionGeneration !== generation || entry.launch.header.engineLaunchId !== engine) return {};
-        const { card } = await entry.report('managedTool', { method: 'mergeRead', source, consumptionId: key.consumptionId }) as { card: ApprovalCard<'wire'> };
         const tools = await (programs ??= resolveGitTools());
+        const env = await mergeReadEnvironment(host.environment, entry.cwd);
         site(host);
-        const result = await reconcileManagedMerge(card, tools, entry.cwd, host.environment);
+        const { card } = await entry.report('managedTool', { method: 'mergeRead', source, consumptionId: key.consumptionId }) as { card: ApprovalCard<'wire'> };
+        site(host);
+        const result = await reconcileManagedMerge(card, tools, entry.cwd, env);
         if (result.state === 'confirmed') await publishRecord(receiptFile(key), { key, result }, true);
         return { result };
       }
+      if (query.actionId !== undefined && !nonempty(query.actionId) ||
+          [query.changed, query.cached, query.preview, query.pinBase].some(flag => flag !== undefined && typeof flag !== 'boolean'))
+        throw localFailure('INVALID_ARGUMENT');
       if (query.changed) { await sessions.observe(company, query); return {}; }
-      const source = await sessions.observe(company, query);
+      if (!nonempty(query.actionId)) throw localFailure('INVALID_ARGUMENT');
+      let source;
+      try { source = await sessions.observe(company, query); }
+      catch (error) {
+        if (error && typeof error === 'object' && 'error' in error) throw error;
+        throw { error: approvalCheckFailure(error, randomUUID()) };
+      }
       for (const [host, entry] of sites) {
         const native = query.actionId && entry.native.get(query.actionId);
         if ((!native && !equal(source?.tree, host.tree)) || !sameCompany(entry.launch.permit.binding.round.role, company) ||

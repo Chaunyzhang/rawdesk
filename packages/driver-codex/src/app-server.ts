@@ -258,10 +258,10 @@ export class CodexAppServer implements TrustedExecutionPort {
     return reports;
   }
 
-  disconnectPermissions() {
+  disconnectPermissions(matches: (request: ApprovalPending) => boolean = () => true) {
     const closed: ApprovalPending[] = [];
     for (const [id, pending] of this.pending) {
-      if (pending.report.kind !== 'driver.approvalPending' || pending.sent || pending.closed) continue;
+      if (pending.report.kind !== 'driver.approvalPending' || pending.sent || pending.closed || !matches(pending.report)) continue;
       this.pending.delete(id);
       const result = pending.method === 'item/permissions/requestApproval' ? { permissions: {}, scope: 'turn' } : { decision: 'decline' };
       this.io.finishRequest(pending.id, { result });

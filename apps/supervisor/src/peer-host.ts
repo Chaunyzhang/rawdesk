@@ -85,6 +85,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     if (host) {
       host.closing = true;
       decisions.close(host);
+      host.environment = {};
       await host.start?.catch(() => {});
     }
     const entry = await readLaunch(root, tree.launchId);

@@ -1,3 +1,4 @@
+import { validPeerToolPacket } from '@rawdesk/system-integrations/git/managed-tools';
 import { segmentArchiver } from '@rawdesk/artifact-store/raw-segments';
 import { join } from 'node:path';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
@@ -221,7 +222,8 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
           return;
         }
         if (wire.method === 'execution.managedTool') {
-          if (!rpcWriter || method !== 'managedTool' || !validLaunch(launch) || !sameCompany(launch.permit.binding.round.role, company) ||
+          if (method !== 'managedTool' || !validPeerToolPacket(params) || !validLaunch(launch)) throw localFailure('INVALID_ARGUMENT');
+          if (!rpcWriter || !sameCompany(launch.permit.binding.round.role, company) ||
               !sameInstance(launch.permit.binding.execution, peer.execution) || rpcWriter.current(company) !== engineLaunchId)
             throw localFailure('ACCESS_DENIED');
           yield await rpcWriter.call(company, engineLaunchId, 'peerManagedTool', { peer, launch, value: params });
@@ -303,7 +305,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
           p.method === 'lookup' ? { original: p.original } : p.method === 'release' ? { seat: p.seat } : { probe: p.probe };
         const result = p.method === 'connect' && (!p.account || !live.commandVersions['execution.describe']) ? {} : await route.request(live.peer, live.connectionGeneration,
           executorOps[method]!.kind === 'query' ? 'query' : 'command', { protocolMajor: 1, commandId: randomUUID(), target: execution, method,
-            params: { ...args, engineLaunchId } }, stop.signal);
+            params: { ...args, engineLaunchId } }, p.method === 'approval' ? AbortSignal.any([stop.signal, AbortSignal.timeout(30_000)]) : stop.signal);
         const value = p.method === 'approval' ? { ...(result as object), peer: { company, execution, engineLaunchId,
           connectionGeneration: live.connectionGeneration, trustVersion: live.trustVersion, subject: { peer: live.peer, connectionGeneration: live.connectionGeneration } } } : p.method === 'connect' ? { ...(result as object), accountRef: p.accountRef, company, execution, engineLaunchId,
           connectionGeneration: live.connectionGeneration, trustVersion: live.trustVersion, commandVersions: live.commandVersions,
