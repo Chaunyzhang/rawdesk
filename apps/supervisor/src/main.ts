@@ -23,6 +23,7 @@ import type { startPairing } from './pairing.js';
 import { runInstanceMode } from './pairing.js';
 import { deviceDispatch } from './pairing-dispatch.js';
 import { startSupervisor } from './start.js';
+import { peerArtifactRoutes, withArtifactRoutes } from './peer-artifacts.js';
 import { peerMailRoutes } from './peer-mail.js';
 import { workspaceFilesHost } from './workspace-files.js';
 
@@ -41,6 +42,7 @@ const key = randomBytes(32).toString('hex');
 const runtimeReady = Promise.withResolvers<Pick<RuntimeSupervisor, 'handle' | 'status' | 'restartDesktop'>>();
 const transfers = new Map<string, ReturnType<typeof Promise.withResolvers<WriterIdentity>>>();
 const peerMail = peerMailRoutes();
+const peerArtifacts = peerArtifactRoutes(instanceRoot);
 let pair: Awaited<ReturnType<typeof startPairing>> | undefined;
 const workspaceFiles = workspaceFilesHost(endpoint, versionRoot, () => pair);
 const peerRounds = peerRoundRoute(endpoint, versionRoot, () => {
@@ -52,7 +54,8 @@ const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.pro
   if (transfers.size) return Promise.any([...transfers.values()].map(transfer => transfer.promise));
 }, config => {
   const options = peerRounds.options(config);
-  return { ...options, remote: workspaceFiles.remote(config.address, options.remote), companyRemote: peerMail.remote };
+  return { ...options, remote: workspaceFiles.remote(config.address, options.remote),
+    companyRemote: withArtifactRoutes(peerMail.remote, peerArtifacts.remote) };
 });
 pair = supervisor.pairing;
 await runInstanceMode(supervisor.config, startCompany, () => supervisor.exited);
@@ -100,6 +103,7 @@ async function startCompany() {
     verifyBuild: control.verifyBuild,
     key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, recordHost: development?.recordHost,
     handlers: new Map(Object.entries({
+      peerArtifacts: peerArtifacts.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor),
       devices, peerMail: peerMail.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor), approval: tools.approval,
       workspaces: workspaceFiles.dispatch(supervisor.endpointFor),
       peerExecution: peerRounds.companyDispatch(async (company, launch, value) => {

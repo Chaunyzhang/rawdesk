@@ -371,6 +371,10 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
         throw localFailure('WRITE_CONFLICT');
       return link;
     },
+    requestOnChunks(peer: PeerIdentity, generation: number, wire: WireCommandEnvelope, bytes: Buffer, signal: AbortSignal) {
+      if (!node) throw localFailure('HOST_OFFLINE', wire.commandId);
+      return node.request(peer, 'chunk', wire, bytes, signal, generation);
+    },
     requestOnControl(peer: PeerIdentity, generation: number, kind: 'query' | 'command', wire: WireCommandEnvelope, signal: AbortSignal) {
       if (!node) throw localFailure('HOST_OFFLINE', wire.commandId);
       return node.requestOnControl(peer, generation, kind, wire, signal);
