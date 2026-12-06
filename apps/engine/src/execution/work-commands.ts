@@ -1,3 +1,4 @@
+import { hasPeerAttachments, type companyArtifacts } from './peer-artifacts.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
@@ -28,6 +29,7 @@ import { put } from './wake.js';
 
 export function workCommands(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; writer: TransactionPort; commit: Commit;
+  peerArtifacts?: Pick<ReturnType<typeof companyArtifacts>, 'prepare' | 'register'>;
   mutations: ReadonlyMap<string, CommandHandler>; artifactStore: ReturnType<typeof deliveryStore>;
   liveControls: Map<string, LiveControl>; committed: BroadcastChannel; decisionsChanged(): void; schedule(attemptId?: string): void;
 }) {
@@ -37,6 +39,12 @@ export function workCommands(deps: {
     const role = command.target as RoleAddress;
     const releasing = command.method === 'workspaces.releaseWorktree';
     const artifact = command.method === 'artifacts.register';
+    if (artifact && 'transfer' in command.params) {
+      try {
+        if (!deps.peerArtifacts) throw localFailure('PROTOCOL_UNSUPPORTED', command.commandId);
+        return await deps.peerArtifacts.register(command, caller);
+      } catch (error) { return { commandId: command.commandId, status: 'failed' as const, ...failure(error, command.commandId) }; }
+    }
     const versioned = releasing ? { versionedRow: () => worktreeRef(String(command.params.worktreeId)) } : {};
     const action = { domain: 'execution.workAction', id: JSON.stringify([caller.source.deviceId, caller.principal,
       caller.subjectId, caller.sourceGeneration, command.commandId]) };
@@ -115,7 +123,14 @@ export function workCommands(deps: {
       const form = formReply(command, caller, handler);
       if (form) return form;
     }
-    const receipt = execute(writer, command, caller, handler);
+    const run = () => execute(writer, command, caller, handler);
+    let receipt: Receipt;
+    if (deps.peerArtifacts && hasPeerAttachments(command)) {
+      try { receipt = await deps.peerArtifacts.prepare(command, caller, run); }
+      catch (error) { return { commandId: command.commandId, status: 'failed', ...failure(error, command.commandId) }; }
+    } else {
+      receipt = run();
+    }
     if (!('error' in receipt)) {
       committed.postMessage(receipt.commitSequence);
       if (command.method === 'occupancy.interrupt') {

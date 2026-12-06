@@ -1,3 +1,5 @@
+import { assignmentAttachments } from './peer-artifacts.js';
+import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { remoteAssignmentKey, type PeerAssignment } from '@rawdesk/command-runtime/peer-inbox';
@@ -94,7 +96,7 @@ export function peerDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer,
 }
 
 export function peerAssignment(db: DatabaseSync, viewer: ConversationViewer, request: AssignmentRead,
-  company: CompanyAddress): { id: string; original?: RemoteAssignmentRef; received?: AssignmentView<'wire'> } {
+  company: CompanyAddress, caller?: AuthenticatedCaller): { id: string; original?: RemoteAssignmentRef; received?: AssignmentView<'wire'> } {
   const { params, target, commandId } = request;
   if (!sameCompany(target, company) || !sameCompany(viewer.author, company)) throw localFailure('ACCESS_DENIED', commandId);
   const supplied = 'original' in params ? params.original : undefined;
@@ -124,7 +126,7 @@ export function peerAssignment(db: DatabaseSync, viewer: ConversationViewer, req
     if (message?.causeId !== id || !roleDelivery(db, row.original.assignee, message)) continue;
     const original = reader.messageLink(message);
     if (original) return { id, received: { assignment: row.assignment, remoteOriginal: row.original, version: row.original.ownershipVersion,
-      deliveries: [], worktrees: [], ...(original.recordId && { recordId: original.recordId }) } };
+      deliveries: [], worktrees: [], ...(caller && assignmentAttachments(db, company, caller, row.original, letter.attachments)), ...(original.recordId && { recordId: original.recordId }) } };
   }
   throw localFailure('NOT_FOUND', commandId);
 }

@@ -1,3 +1,5 @@
+import { readPeerArtifact, type peerArtifactAccess } from '../execution/peer-artifacts.js';
+import type { ReadPeerArtifactParams } from '@rawdesk/contracts/work';
 import { once } from 'node:events';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -17,6 +19,7 @@ import {
   type WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
+import { sameInstance } from '@rawdesk/contracts/devices';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import type { OpenRound } from '@rawdesk/contracts/driver';
 import type { ControlReadings, InterruptReceipt, LiveControlReadings } from '@rawdesk/contracts/intervention';
@@ -31,7 +34,7 @@ import type { LedgerScope } from '@rawdesk/contracts/round';
 import { operations as allRoundOps } from '@rawdesk/contracts/round/operations';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
-import { localFailure } from '@rawdesk/device-transport/local';
+import { isWorkspaceTool, localFailure } from '@rawdesk/device-transport/local';
 import type { CompanyRead, CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { ManagedToolSource } from '@rawdesk/system-integrations/git/managed-tools';
 import type { StopMeasurement } from '../execution/subagent-reports.js';
@@ -42,6 +45,7 @@ import type { AssignmentRead } from '../execution/peer-mail-read.js';
 import { interventionAssembly } from '../execution/intervene.js';
 import { executionConfig } from '../execution/round-config.js';
 import { occupancyAssembly } from '../execution/wake.js';
+import { workspaceReaders } from '../execution/peer-workspaces.js';
 import { createSessionIdentity } from '../mcp/identity.js';
 import { callCli, createSessionTools } from '../mcp/server.js';
 import { readRoster, type EngineAssembly } from '../server.js';
@@ -157,6 +161,17 @@ function workReaders(options: Start, control: ReturnType<typeof controls>, final
     },
     async *'artifacts.read'(wire, ctx) {
       const request = wire as WorkRequest<'artifacts.read'>;
+      if ('asset' in wire.params) {
+        if (!sameInstance(request.target, options.instance)) throw localFailure('INSTANCE_MISMATCH', wire.commandId);
+        ctx.company(request.target.companyId);
+        const { asset } = wire.params as ReadPeerArtifactParams;
+        const { deviceId, instanceId, companyId } = request.target;
+        const target = { deviceId, instanceId, companyId };
+        try { yield await readPeerArtifact(options, target, wire.params as ReadPeerArtifactParams, ctx.caller,
+          () => finalReader(options, companyId).request({ kind: 'peerArtifact', asset, caller: ctx.caller }) as Promise<ReturnType<typeof peerArtifactAccess>>); }
+        catch (error) { throw failure(error, wire.commandId); }
+        return;
+      }
       const company = ctx.company(request.target.companyId);
       try { yield await deliveryStore(options, request.target.companyId, query => company.read(query)).read(request, ctx.caller); }
       catch (error) { throw failure(error, wire.commandId); }
@@ -191,6 +206,8 @@ export function cliWire(wire: unknown): boolean {
   const { target, params, commandId } = wire as WireCommandEnvelope;
   const inner = params.command as WireCommandEnvelope;
   if (typeof params.secret !== 'string' || !target.companyId || inner?.commandId !== commandId) return false;
+  if (isWorkspaceTool(inner.method)) return baseValidator('#/definitions/InstanceAddress')(inner.target) &&
+    baseValidator('#/definitions/CompanyAddress')(target);
   return isDeepStrictEqual(inner?.target, target) || (['organization.read', 'occupancy.capacity', 'devices.status', 'devices.capabilities'].includes(inner.method) &&
     isDeepStrictEqual(inner.target, { deviceId: target.deviceId, instanceId: target.instanceId }));
 }
@@ -226,6 +243,7 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
   };
   const readers: Record<string, Reader> = {
     ...occupancyAssembly.readers, ...controlReaders(options, control, finalReader), ...workReaders(options, control, finalReader),
+    ...workspaceReaders(options),
     async *'approvals.read'(wire, ctx) {
       const request = wire as WorkRequest<'approvals.read'>;
       ctx.company(request.target.companyId);
@@ -309,6 +327,7 @@ export function companySessions(db: DatabaseSync) {
 export function sessionReadContext(company: CompanyAddress, read: ReadCompany): Omit<ReadContext, 'caller'> {
   return {
     signal: new AbortController().signal,
+    companyIds: [company.companyId],
     company(id: string) {
       if (id !== company.companyId) throw localFailure('ACCESS_DENIED');
       return { changed: this.signal, read: (query: CompanyRead = {}) => read(query) };

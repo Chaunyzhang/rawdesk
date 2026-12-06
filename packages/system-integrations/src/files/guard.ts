@@ -1,5 +1,6 @@
 import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -255,6 +256,52 @@ export function createPathGuard(instanceRoot: string, extra: readonly string[] =
       }, root);
     }
   }
+  // Only walk the repository's Git metadata. Standard local clones share
+  // object inodes. Refs and worktree records still require all links here.
+  async function checkGitStorage(path: string, sharedObjects = false, signal?: AbortSignal) {
+    let root: OpenObject | undefined;
+    const aliases = new Map<string, { path: string; info: BigIntStats }[]>();
+    try {
+      signal?.throwIfAborted();
+      root = open(path);
+      if (!root.info.isDirectory() || root.path !== path) denied();
+      const pending = [path];
+      while (pending.length) {
+        signal?.throwIfAborted();
+        const dir = pending.pop()!;
+        const before = await lstat(dir, { bigint: true });
+        if (!before.isDirectory() || await realpath(dir) !== dir || protectedIds.has(zoneId(before))) denied();
+        for (const name of await readdir(dir)) {
+          signal?.throwIfAborted();
+          const child = join(dir, name), info = await lstat(child, { bigint: true });
+          checkName(child);
+          if (protectedIds.has(zoneId(info)) || (!info.isFile() && !info.isDirectory())) denied();
+          if (info.isDirectory()) pending.push(child);
+          else if (!sharedObjects && info.nlink > 1n) {
+            const id = key(info), group = aliases.get(id);
+            if (group) group.push({ path: child, info });
+            else aliases.set(id, [{ path: child, info }]);
+          }
+        }
+        const after = await lstat(dir, { bigint: true });
+        if (key(before) !== key(after) || before.ctimeNs !== after.ctimeNs) conflict();
+      }
+      for (const [id, group] of aliases) for (const { path, info } of group) {
+        signal?.throwIfAborted();
+        permitted(path);
+        if (await realpath(path) !== path) denied();
+        const current = await lstat(path, { bigint: true });
+        if (key(current) !== id || current.nlink !== info.nlink || current.ctimeNs !== info.ctimeNs) conflict();
+        if (current.nlink !== BigInt(group.length)) denied();
+      }
+      root.verify();
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ESTALE') conflict();
+      if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') denied();
+      throw error;
+    } finally { root?.close(); }
+  }
   function checkIdentity(info: BigIntStats) {
     refresh();
     if (protectedIds.has(zoneId(info))) denied();
@@ -269,7 +316,7 @@ export function createPathGuard(instanceRoot: string, extra: readonly string[] =
       for (const known of protectedIds) if (known.startsWith(prefix)) denied();
     }
   }
-  return { open, inspect, bytes, entry, candidate, checkRemoval, checkIdentity, checkStored };
+  return { open, inspect, bytes, entry, candidate, checkRemoval, checkGitStorage, checkIdentity, checkStored };
 }
 
 export type PathGuard = ReturnType<typeof createPathGuard>;

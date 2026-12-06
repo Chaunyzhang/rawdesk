@@ -136,9 +136,9 @@ it('uses authenticated role tools and the public engine for group mail, revision
       const notices = await call('inbox.list', company, {}, { query: true });
       expect(notices).toMatchObject({ items: expect.arrayContaining([
         expect.objectContaining({ kind: 'organization.changed', status: 'resolved', createdAtMs: expect.any(Number),
-          body: '公司建好了，包含 1 个业务和 4 个岗位（CEO、Leader、PM、Worker）。无需你处理。' }),
+          body: '公司建好了，包含 1 个业务和 4 个岗位（RAW、Leader、PM、Worker）。无需你处理。' }),
         expect.objectContaining({ kind: 'organization.changed', status: 'open', createdAtMs: expect.any(Number),
-          body: '将岗位「CEO」改名为「总编」。请查看这项变更。' }),
+          body: '将岗位「RAW」改名为「总编」。请查看这项变更。' }),
       ]) });
       const reveal = { kind: 'reveal', conversationId: 'jury', replyId: 'r', memberVersion: 1,
         messageId: 'published', recipients: [role('leader')] };
