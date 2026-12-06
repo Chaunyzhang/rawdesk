@@ -92,7 +92,7 @@ function failed(commandId: string, code: 'INVALID_ARGUMENT' | 'WRITE_CONFLICT', 
     retry: code === 'INVALID_ARGUMENT' ? 'correctInput' : 'reconcileFirst' } };
 }
 
-export function fileBlindReply(tx: TransactionReader, params: C.BlindReplyParams, author: MessageAuthor, commandId: string):
+export function fileBlindReply(tx: TransactionReader, params: C.BlindReplyParams, author: MessageAuthor, commandId: string, occurredAtMs?: number):
     CommandDecision<C.BlindReplyReceipt> | FailedReceipt {
   const { conversationId, replyId, body } = params;
   const pointer = tx.readRow({ domain: 'conversations.membership', id: conversationId });
@@ -106,7 +106,7 @@ export function fileBlindReply(tx: TransactionReader, params: C.BlindReplyParams
   const id = JSON.stringify([conversationId, replyId]);
   // Reserve the public reference before 010 routes the second write to the private table.
   // Both writes roll back together. A duplicate fails the writer's ordinary version check.
-  const reference = { ...result, memberVersion: membership.memberVersion };
+  const reference = { ...result, memberVersion: membership.memberVersion, ...(occurredAtMs !== undefined && { occurredAtMs }) };
   const changes: DomainChanges = { rows: [
     { ref: { domain: 'conversations.blindReplyRef', id }, expectedVersion: 0, next: { version: 1, value: reference } },
     { ref: { domain: 'conversations.blindReply', id }, next: { version: 1, value } },

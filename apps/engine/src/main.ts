@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
 import type { Socket } from 'node:net';
-import { basename } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { BroadcastChannel, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { registered } from '@rawdesk/artifact-store/delivery';
@@ -114,7 +114,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const writer = peerMailCommits(artifactLeaseCommits(collection.writer, options, company, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
   const control = controls(options, workerData.enrollment);
   const committed = new BroadcastChannel(options.launch + '/' + company.companyId);
-  const mail = mailHandlers(options.presets, company);
+  const mail = mailHandlers(options.presets, company, dirname(workerData.path));
   const root = options.endpoint.instanceRoot;
   const profiles = watchExecutionConfig(root, new BroadcastChannel('execution-config/' + options.launch));
   const idle = new Map<string, IdleRound>();

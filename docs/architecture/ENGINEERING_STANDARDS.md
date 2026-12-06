@@ -198,6 +198,39 @@ CLI 从会话私有环境取得随机能力令牌；引擎登记其摘要，绑�
 
 验收时，Agent 自行安装开发实例，用两边同名的公司、岗位和工具，在开发端反复启停、改 Skill、释放工作树、签署并安装自己的候选。两边尝试对方的服务及候选，分别在消息身份核验和清单验签处被拒。前后核对正式实例的数据库、端点身份、配置摘要、持钥程序 CDHash、钥匙串条目标识、在用版本和原会话 PID。
 
+### 在开发窗口里用真实的本人确认
+
+**macOS 开发机。** 在图形登录会话中，用与开发 Electron 同架构的 Node 24（含 Node-API 头文件）、pnpm 和 Xcode 命令行工具。在开源仓根执行下面的命令。首次准备一个真人操作的开发实例，然后按实例编号构建模块。以后可单独重复构建。
+
+```sh
+pnpm build
+dev_id=$(node apps/supervisor/target/src/dev-instance.js allocate)
+pnpm build:owner-proof --first-install "$dev_id"
+pnpm build:owner-proof --dev "$dev_id"
+export RAWDESK_DEV_OWNER_PROOF="$PWD/target/dev-owner-proof/$dev_id/owner-proof.node"
+```
+
+首装从本地开源仓选取当前 HEAD，通过已有安装器的 `system` 后端为新编号装入持钥程序，使用该实例的 `Library/Keychains/test.keychain-db`。在系统弹窗核对实例和提交后确认。安装器核验并登记固定程序后，命令把回执中的 CDHash、实例号、规范实例根保存在开源仓的 `target/dev-owner-proof/<dev_id>.json`。构建命令将三项编入模块，运行时直接使用编入的身份。保留首装记录供重编使用。普通 `dev-instance.js first-install` 为自动化编入模拟后端；已有模拟实例的开发者用上面的新编号做真人确认。更换固定持钥程序后，旧 CDHash 会被 XPC 拒绝，真人联调用新的系统确认实例。首版构建中断时按安装器打印的 `resume` 命令续办。
+
+在闭源桌面仓用原来的 Electron 启动命令，传入 `--instance="$dev_id"`。如传 `--instance-root`，请用 `--instance-root=<该实例绝对路径>`。桌面主进程先解析并核对启动实例，在完成下面的模块选择后才复用已有登记。路径变量只供未打包的 macOS 开发窗口使用。
+
+```js
+if (app.isPackaged) {
+  owner = require(join(process.resourcesPath, 'native', 'owner-proof.node'));
+} else {
+  const addon = process.env.RAWDESK_DEV_OWNER_PROOF;
+  if (!instanceId.startsWith('dev-') || !addon || !isAbsolute(addon)) throw Error('请选择已安装本人确认服务的开发实例。');
+  owner = require(addon);
+}
+```
+
+- **登记与读取。** 首次打开不可逆清单或凭据授权时，主进程调用 `await owner.enrollControl()`。核对系统提示中的开发实例后用 Touch ID 或系统密码确认。成功返回 `{controlId, publicKey}`，其中公钥为 P-256 JWK。沿用桌面已有的登记写入逻辑，将字节 `04 || x || y` 编为标准 Base64，与控制端号一起原子发布至该实例的 `owner-control.json`。取消返回 `'cancelled'`，终止本次请求。已有登记即可用本机老板连接调用 `approvals.readRules` 或 `privacy.listGrants`。
+- **批准、驳回、改清单、改凭据授权或预算。** 主进程保留刚展示的规范化操作原文 `details = canonicalJson({method, target, params, expectedVersion})` 及其 SHA-256 十六进制摘要。取得 `owner.challenge` 后，在开发模块上调用 `await owner.confirmAndSign(challenge, displayedDigest, details)`。批准和驳回另传第四个参数，即与 `params.bindingDigest` 对应的原始规范绑定字符串。持钥程序使用老板 CLI 的完整明细协议，核对挑战、摘要、目标和版本，显示当次操作并发起系统本人确认。仅在得到 `{challenge, signature}` 后随原命令提交 proof。正式 macOS 桌面的两参数调用仍按原协议使用。
+- **现场核验。** 首次登记后打开不可逆清单，选一笔开发公司的预算变更，先取消，刷新核对旧金额；重新取挑战并确认，核对回执为 `applied`、金额为新值。登记和第一笔写操作各需一次本人确认。
+- **正式实例边界。** 开发模块在加载时核对开发编号、规范根和首装记录，复用原生路径校验拒绝与正式根重叠或指向正式根的链接。每次调用都以该开发实例专属的 Mach 服务名连接，XPC 核验记录中的 CDHash。原正式桌面协议由服务端核验 XPC 消息发送进程的签名标识 `com.rawdesk.desktop` 和该实例的叶证书。引擎按连接归属及登记公钥验签，在同一事务里消费一次性挑战并执行操作。
+
+**Windows 和 Linux 开发机。** Electron 主进程使用已安装开发实例当前版本中的 `@rawdesk/system-integrations/native-owner/service`。从该版本解析包，调用 `bindOwnerClient(config, instanceRoot, {nodeExecutable})`，传入已核对的本地实例配置和该版本自带的 Node 绝对路径（Windows 为 `runtime/node.exe`，Linux 为 `runtime/bin/node`）。先 `await client.ensureRegistration()`，写操作使用 `client.forOperation(details, binding).confirmAndSign(challenge, displayedDigest)`。独立的 Node 辅助进程加载同版本的 `bin/rawdesk_owner.node`，Windows 走 Windows Hello，Linux 走 Secret Service 和已安装的 polkit 策略。开发窗口和打包窗口共用这个入口。若从开源仓源码加载这个服务包，先在目标系统跑 `pnpm build`，再跑 `pnpm exec node-gyp rebuild --directory=packages/system-integrations/native/owner`。源码辅助进程支持的产物位置为 `packages/system-integrations/native/owner/build/Release/rawdesk_owner.node`。Windows 构建需要 MSVC 和 Windows SDK，Linux 需要 libsecret 与 polkit 的开发包，现场交互仍需已安装的实例和系统认证服务。
+
 ## 兼容、依赖与发布
 
 增加可选字段先发布兼容读者；破坏变更开新主版本，握手给出双方可交集版本。数据变更按「扩字段 → 分块回填 → 验证并切读写 → 旧写者排空后收缩」进行。每段可恢复、有校验水位，读取老事件用版本转换器，禁止静默重写历史。

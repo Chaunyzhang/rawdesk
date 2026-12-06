@@ -1,0 +1,133 @@
+import { fileURLToPath } from 'node:url';
+import { expect, it } from 'vitest';
+import { accountHandlers } from '@rawdesk/command-runtime/account-commands';
+import { execute } from '@rawdesk/command-runtime/execute';
+import { checkSessionWrite, issueSessionToken, sessionDigest, type sessionCaller } from '@rawdesk/command-runtime/session-caller';
+import type { CreateCompanyRequest, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { companyAddressFor } from '@rawdesk/organization/preset';
+import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { readCompanyView } from '../../../src/runtime/company-views.js';
+import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { companyMutations } from '../../../src/execution/company-commands.js';
+import { createSessionTools, sessionHttpReply } from '../../../src/mcp/server.js';
+import { companySessions, groups } from '../../../src/runtime/readers.js';
+import { mailHandlers } from '../../../src/server.js';
+
+it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and delivers mail to the new Leader', async () => {
+  const instance = { deviceId: 'host', instanceId: 'engine' };
+  const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
+  const workspace = { ownerDeviceId: instance.deviceId, rootId: 'studio', relativePath: '.' };
+  const seed: CreateCompanyRequest = { protocolMajor: 1, method: 'organization.create', commandId: 'setup',
+    target: instance, params: { presetId: 'default', workspace } };
+  const company = companyAddressFor(seed, owner);
+  const role = (roleId: string) => ({ ...company, roleId });
+  const db = openCompanyDatabase({ path: ':memory:', company });
+  try {
+    const writer = companyTransactions(db, company, checkSessionWrite);
+    const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
+    const mail = mailHandlers(presets, company);
+    expect(execute(writer, seed, owner, mail('organization.create')).status).toBe('applied');
+    const raw = issueSessionToken({ role: role('ceo'), execution: instance, sessionId: 'raw', occupancyGeneration: 1,
+      scope: 'company', companyId: company.companyId, tree: { treeId: 'raw', launchId: 'launch', treeGeneration: 1 } });
+    writer.commit({ ...seed, commandId: 'session' }, owner, tx => {
+      tx.apply(raw.changes);
+      return { commandId: 'session', status: 'applied', commitSequence: tx.commitSequence, result: {} };
+    });
+
+    const commands = { ...companyMutations(db, mail, caller => caller.principal === 'owner'), ...accountHandlers({}) };
+    type Handler = (wire: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>) => Promise<unknown>;
+    const handlers = new Map<string, Handler>(Object.entries(commands).map(([method, handler]) =>
+      [method, async (wire, caller) => execute(writer, wire, caller, handler)]));
+    const rows = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
+    const reader = { company, readRow(ref: { domain: string; id: string }) {
+      const row = rows.get(ref.domain, ref.id);
+      return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
+    } };
+    for (const method of ['conversation.read', 'revisions.read']) {
+      handlers.set(method, async (request, caller) => readCompanyView(db, reader, { request, caller, trustedOwner: false }));
+    }
+    const tools = createSessionTools(groups, handlers);
+    const sessions = companySessions(db);
+    let sequence = 0;
+    async function rpc(method: string, params: unknown) {
+      const id = ++sequence;
+      const body = JSON.stringify({ jsonrpc: '2.0', id, method, params });
+      const http = 'POST /' + raw.secret + ' HTTP/1.1\r\nContent-Length: ' + Buffer.byteLength(body) + '\r\n\r\n' + body;
+      const response = await sessionHttpReply(tools, { bytesBase64: Buffer.from(http).toString('base64'), commandId: 'call-' + id },
+        path => sessions.authenticate(sessionDigest(path), instance));
+      const [status, json] = Buffer.from(response, 'base64').toString().split('\r\n\r\n');
+      expect(status).toMatch(/^HTTP\/1.1 200/);
+      const reply = JSON.parse(json!);
+      expect(reply).toMatchObject({ id, jsonrpc: '2.0', result: expect.any(Object) });
+      return reply.result;
+    }
+    async function call(name: string, args: object, isError = false) {
+      const result = await rpc('tools/call', { name, arguments: args });
+      const payload = JSON.parse(result.content[0].text);
+      expect(result.isError, JSON.stringify(payload)).toBe(isError);
+      return payload;
+    }
+    const { tools: advertised } = await rpc('tools/list', {});
+    const create = advertised.find((tool: { name: string }) => tool.name === 'organization_create');
+    expect(create.inputSchema).toMatchObject({ required: expect.arrayContaining(['expectedVersion']),
+      properties: { expectedVersion: { const: 0 }, params: { properties: { kind: { enum: ['node', 'role'] } } } } });
+    expect(JSON.stringify(create)).not.toMatch(/presetId|CreateOrganizationParams/);
+
+    const scope = { scope: 'business', companyId: company.companyId, businessId: 'lab' };
+    const node = { kind: 'node', id: 'lab' };
+    const member = { ...node, displayName: 'Skill实验室', executionScope: scope };
+    const args = { target: company, expectedVersion: 0, params: member };
+    const { displayName, ...unnamed } = member;
+    for (const [bad, location, hint] of [
+      [{ target: company, params: member }, '/expectedVersion', '0'],
+      [{ ...args, expectedVersion: 3 }, '/expectedVersion', '0'],
+      [{ ...args, params: { ...member, kind: 'business' } }, '/params/kind', '建业务用 node'],
+      [{ ...args, params: { ...unnamed, name: displayName } }, '/params/displayName', 'displayName'],
+      [{ ...args, target: instance }, '/target/companyId', 'companyId'],
+      [{ target: instance, params: seed.params, expectedVersion: 0 }, '/target/companyId', 'companyId'],
+    ] as const) {
+      expect(await call('organization_create', bad, true)).toMatchObject({
+        error: { code: 'INVALID_ARGUMENT', location, retry: 'correctInput' }, hint: expect.stringContaining(hint),
+      });
+    }
+
+    expect(await call('organization_create', args)).toMatchObject({ status: 'applied', result: { ...node, version: 1 } });
+    const folder = { ...workspace, relativePath: 'labs/skill' };
+    const roots = { preferredRoot: folder, roots: [{ kind: 'folder', workspace: folder }] };
+    expect(await call('organization_update', { target: company, expectedVersion: 1,
+      params: { subject: node, changes: { office: folder } } }, true)).toMatchObject({
+      error: { code: 'INVALID_ARGUMENT', location: 'params.changes.office' }, hint: expect.stringContaining('changes.roots'),
+    });
+    const directory = await call('organization_update', { target: company, expectedVersion: 1, params: { subject: node, changes: { roots } } });
+    expect(directory).toMatchObject({ status: 'applied', result: { version: 2, changedFields: ['roots'] } });
+    for (const title of ['Leader', 'PM', 'Worker']) {
+      const params = { kind: 'role', id: 'lab-' + title.toLowerCase(), displayName: title, executionScope: scope };
+      expect(await call('organization_create', { ...args, params })).toMatchObject({
+        status: 'applied', result: { kind: 'role', id: params.id, version: 1 },
+      });
+    }
+    const relations = [['ceo', 'lab-leader'], ['lab-leader', 'lab-pm'], ['lab-pm', 'lab-worker']].map(([from, to]) =>
+      ({ relationId: from + '/' + to, kind: 'supervises', from: { kind: 'role', id: from }, to: { kind: 'role', id: to } }));
+    expect(await call('organization_update', { target: company, expectedVersion: directory.result.version,
+      params: { subject: node, changes: { relations } } })).toMatchObject({ status: 'applied', result: { version: 3 } });
+    const revision = await call('revisions_read', { target: company, params: { subject: node, version: 3 } });
+    expect(revision.state.values).toMatchObject({ displayName: 'Skill实验室', executionScope: scope, roots, relations });
+
+    const registered = await call('occupancy_register_account', { target: company,
+      params: { execution: instance, driverId: 'fixture', configRef: 'demo', authMode: 'subscription' } });
+    const leader = role('lab-leader');
+    const selection = { accountRef: registered.result.accountRef };
+    expect(await call('occupancy_bind_account', { target: leader, expectedVersion: 0, params: { scope, selection, occupancyGeneration: 0 } }))
+      .toMatchObject({ status: 'applied', result: { role: leader, selection, scope } });
+    const letter = { ...scope, messageId: 'welcome', conversationId: 'lab-chat', body: '请开始第一项实验。', recipients: [leader] };
+    expect(await call('conversation_send', { target: company, params: letter })).toMatchObject({
+      status: 'received', result: { deliveries: [{ recipient: leader, messageId: letter.messageId }] },
+    });
+    expect(await call('conversation_read', { target: leader, params: { conversationId: letter.conversationId } })).toMatchObject({
+      messages: [{ ...letter, sender: { kind: 'role', subjectId: 'ceo' } }],
+      deliveries: [{ recipient: leader, messageId: letter.messageId }],
+    });
+  } finally {
+    db.close();
+  }
+});
