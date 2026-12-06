@@ -7,6 +7,8 @@
   "main": "./target/src/main.js",
   "dependencies": {
     "@rawdesk/contracts": "workspace:*",
-    "@rawdesk/device-transport": "workspace:*"
+    "@rawdesk/device-transport": "workspace:*",
+    "@rawdesk/process-platform": "workspace:*",
+    "@rawdesk/system-integrations": "workspace:*"
   }
 }

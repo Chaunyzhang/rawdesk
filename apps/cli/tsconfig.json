@@ -15,6 +15,12 @@
     },
     {
       "path": "../../packages/device-transport"
+    },
+    {
+      "path": "../../packages/process-platform"
+    },
+    {
+      "path": "../../packages/system-integrations"
     }
   ]
 }
