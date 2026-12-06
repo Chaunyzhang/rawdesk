@@ -182,7 +182,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
     ...writeHandlers,
     ['devices.pair', devices.change], ['devices.unpair', devices.change],
     ...Object.entries(ownerControlCommands(writer, decisionsChanged)),
-    ...Object.entries(budgetCommands(root, writer, schedule, db)),
+    ...Object.entries(budgetCommands(root, writer, schedule, db, decisionsChanged)),
     ...Object.entries(approvalDecisionCommands({ options, company, db, writer, committed, decisionsChanged, schedule })),
   ]);
   commands.set(privateMethod, writerControl(identity, db, actions));

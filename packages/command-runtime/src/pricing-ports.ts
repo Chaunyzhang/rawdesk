@@ -1,5 +1,5 @@
 import type { FailedReceipt, RequestEnvelope } from '@rawdesk/contracts/base';
-import type { AccountingSnapshot, PublishedPriceTable, ReadAccountingParams, SetAccountingLimitParams } from '@rawdesk/contracts/accounting';
+import type { AccountingSnapshot, PublishedPriceTable, ReadAccountingParams, SaveAccountingLimitParams, SetAccountingLimitParams } from '@rawdesk/contracts/accounting';
 import type { OperationTypes as PricingOperations } from '@rawdesk/contracts/accounting/operations';
 import type { MeterReading } from '@rawdesk/contracts/driver';
 import { operations as owner, type OperationTypes as OwnerOperations } from '@rawdesk/contracts/owner/operations';
@@ -7,7 +7,7 @@ import type { BudgetLimit, BudgetPosting, LedgerBalance, Repricing, TokenUsage }
 import { operations as round, type OperationTypes as RoundOperations } from '@rawdesk/contracts/round/operations';
 import { budgetConflict, ledgerId, limitTarget, quantity } from '@rawdesk/budget/limits';
 import type { PriceLookup } from '@rawdesk/budget/settle';
-import { executeOwnerChange, type RegisteredOwnerControl } from './owner-authorize.js';
+import { OwnerDenial, settingsWrite, type SettingDecision, type RegisteredOwnerControl } from './owner-authorize.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader } from './ports.js';
 import type { BudgetPort } from './round-ports.js';
 
@@ -17,16 +17,16 @@ export const accountingVariants = {
   'budget.read': { ...round['budget.read'], description: 'Read budget balances, account limits or the evidence and prices for one consumption.',
     params: '#/definitions/ReadAccountingParams',
     result: '#/definitions/AccountingSnapshot', error: 'base.json#/definitions/CommandError' },
-  'budget.setLimit': { ...owner['budget.setLimit'], params: '#/definitions/SetAccountingLimitParams',
+  'budget.setLimit': { ...owner['budget.setLimit'], params: '#/definitions/SaveAccountingLimitParams',
     result: 'owner.json#/definitions/OwnerChangeReceipt', error: 'base.json#/definitions/CommandError' },
 } as const;
 
-export type AccountingOperations = PricingOperations & {
+export type AccountingOperations<View extends 'legacy' | 'wire' = 'legacy'> = PricingOperations & {
   'budget.read': { target: RoundOperations<'wire'>['budget.read']['target']; params: ReadAccountingParams<'wire'>; result: AccountingSnapshot };
-  'budget.setLimit': Omit<OwnerOperations['budget.setLimit'], 'params'> & { params: SetAccountingLimitParams };
+  'budget.setLimit': Omit<OwnerOperations['budget.setLimit'], 'params'> & { params: View extends 'wire' ? SaveAccountingLimitParams : SetAccountingLimitParams };
 };
-export type AccountingRequest<M extends keyof AccountingOperations> =
-  RequestEnvelope<M, AccountingOperations[M]['target'], AccountingOperations[M]['params']>
+export type AccountingRequest<M extends keyof AccountingOperations, View extends 'legacy' | 'wire' = 'legacy'> =
+  RequestEnvelope<M, AccountingOperations<View>[M]['target'], AccountingOperations<View>[M]['params']>
   & (M extends 'budget.setLimit' ? { expectedVersion: number } : unknown);
 
 // Drivers submit normalized deltas under their original source IDs. Budget owns
@@ -86,21 +86,32 @@ export function checkPricePublication(tx: TransactionReader, command: Accounting
 // account. Pure credits are CREDIT. An absent unit is an unknown observation.
 export type AccountUnits = (tx: TransactionReader, accountRef: string) => { companyCurrency: string; creditsCurrency?: string };
 
-export function executeAccountingLimit(writer: TransactionPort, command: AccountingRequest<'budget.setLimit'>,
-  caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined, budget: Pick<BudgetPort, 'setLimit'>,
-  accountUnits: AccountUnits) {
-  const { limit } = command.params;
+export function accountingLimitChanges(tx: TransactionReader, limit: SaveAccountingLimitParams['limit'],
+  decision: SettingDecision, budget: Pick<BudgetPort, 'setLimit'>, accountUnits: AccountUnits) {
   const { scope } = limit;
   const target = limitTarget(scope);
-  return executeOwnerChange(writer, command, caller, control, target, (tx, decision) => {
-    if (scope.kind === 'accountMoney' || scope.kind === 'accountCredits') {
-      const units = accountUnits(tx, scope.scopeId);
-      const currency = scope.kind === 'accountMoney' ? units.companyCurrency : units.creditsCurrency
-        ?? (tx.readRow(target.row)?.value as BudgetLimit | undefined)?.scope.currency
-        ?? (tx.readRow({ domain: 'budget.ledger', id: target.row.id })?.value as LedgerBalance | undefined)?.scope.currency;
-      if (!currency || currency !== scope.currency) throw budgetConflict('budget.limit.currency');
-    }
-    const rule = scope.kind === 'accountCredits' ? { ...limit, creditsEnabled: limit.creditsEnabled ?? false } : limit;
-    return budget.setLimit(tx, rule, decision);
+  if (scope.kind === 'company' && scope.scopeId !== tx.company.companyId)
+    throw new OwnerDenial('INSTANCE_MISMATCH', 'budget.limit.company');
+  if (scope.kind === 'accountMoney' || scope.kind === 'accountCredits') {
+    const units = accountUnits(tx, scope.scopeId);
+    const currency = scope.kind === 'accountMoney' ? units.companyCurrency : units.creditsCurrency
+      ?? (tx.readRow(target.row)?.value as BudgetLimit | undefined)?.scope.currency
+      ?? (tx.readRow({ domain: 'budget.ledger', id: target.row.id })?.value as LedgerBalance | undefined)?.scope.currency;
+    if (!currency || currency !== scope.currency) throw budgetConflict('budget.limit.currency');
+  }
+  const rule = scope.kind === 'accountCredits' ? { ...limit, creditsEnabled: limit.creditsEnabled ?? false } : limit;
+  return budget.setLimit(tx, rule, decision);
+}
+
+export function executeAccountingLimit(writer: TransactionPort, command: AccountingRequest<'budget.setLimit', 'wire'>,
+  caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined, budget: Pick<BudgetPort, 'setLimit'>,
+  accountUnits: AccountUnits) {
+  const { limit, desktop } = command.params;
+  const target = limitTarget(limit.scope);
+  return settingsWrite(writer, command, caller, control, target, desktop ? 'desktop' : 'presence', (tx, decisionId) => {
+    const decision = { decisionId, commandId: command.commandId, operation: command.method, targetId: target.targetId,
+      targetVersion: command.expectedVersion };
+    return { changes: accountingLimitChanges(tx, limit, decision, budget, accountUnits),
+      result: { decisionId, version: command.expectedVersion + 1 } };
   });
 }

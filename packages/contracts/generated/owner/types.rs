@@ -57,6 +57,11 @@ pub struct DeviceChallengeRequest {
 
     pub operation_digest: String,
 
+    /// Only for owner.applySettings. The entire canonical unsigned operation, shown by the
+    /// signer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings_bytes: Option<String>,
+
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
     /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
     /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
@@ -210,26 +215,35 @@ pub struct TargetAddress {
     pub role_id: Option<String>,
 }
 
-/// Original handler for business, company and subscription window rules. The accounting
-/// handler also checks the established unit of account money and credits.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SetLimitParams {
-    pub limit: BudgetLimit,
-
-    pub proof: SignedProof,
+pub struct BudgetSetting {
+    pub limit: BudgetLimitEdit,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BudgetLimit {
-    /// Only on the accountCredits rule. Absent means disabled. Its limit is independent of the
-    /// account money limit.
+pub struct BudgetLimitEdit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub credits_enabled: Option<bool>,
 
-    pub limit: i64,
+    pub limit: Option<BudgetLimitValue>,
 
     pub scope: LedgerScope,
+}
+
+/// An amount in the scope unit. null and the explicit unlimited value both remove the limit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BudgetLimitValue {
+    Enum(BudgetLimitValueEnum),
+
+    Integer(i64),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BudgetLimitValueEnum {
+    Unlimited,
 }
 
 /// scopeId is the business, company or verified account reference. All money uses millionths
@@ -266,6 +280,137 @@ pub enum Kind {
     Company,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviousBudgetSetting {
+    pub limit: Limit,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Limit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credits_enabled: Option<bool>,
+
+    pub limit: Option<BudgetLimitValue>,
+
+    pub scope: LedgerScope,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RulesSetting {
+    pub rules: Vec<IrreversibleRule>,
+}
+
+/// Match the resolved operation and any specified repository, target branch and canonical
+/// parameter fields.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IrreversibleRule {
+    pub operation: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<HashMap<String, Option<serde_json::Value>>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+
+    pub rule_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrantSetting {
+    pub grant: ScopeGrant,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplySettingsParams {
+    pub changes: Vec<SettingsChange>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop: Option<DesktopBudgetAuth>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof: Option<SignedProof>,
+}
+
+/// before and params are settings in the same domain format for the same target. The writer
+/// checks before against the committed values.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsChange {
+    pub before: BeforeClass,
+
+    pub expected_version: i64,
+
+    pub method: Method,
+
+    pub params: ParamsClass,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BeforeClass {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<Limit>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<Vec<IrreversibleRule>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant: Option<ScopeGrant>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Method {
+    #[serde(rename = "approvals.setRules")]
+    ApprovalsSetRules,
+
+    #[serde(rename = "budget.setLimit")]
+    BudgetSetLimit,
+
+    #[serde(rename = "notifications.configure")]
+    NotificationsConfigure,
+
+    #[serde(rename = "privacy.setGrant")]
+    PrivacySetGrant,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParamsClass {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<BudgetLimitEdit>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rules: Option<Vec<IrreversibleRule>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grant: Option<ScopeGrant>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<bool>,
+}
+
+/// The desktop generates a private 32-byte random credential. During enrollment the owner
+/// service endorses its SHA-256 digest for this installation. Present the credential and
+/// that same endorsement on the authenticated local connection for budget saves.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DesktopBudgetAuth {
+    pub credential: String,
+
+    pub endorsement: String,
+}
+
 /// Base64 signature of the complete challenge serialized as UTF-8 JSON with the same
 /// canonical ordering as the operation digest. Use the registered control key after this
 /// operation’s presence confirmation.
@@ -289,6 +434,9 @@ pub struct OwnerChallenge {
 
     pub expires_at_ms: i64,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<OwnerChallengeKind>,
+
     pub request: ChallengeRequest,
 }
 
@@ -302,6 +450,12 @@ pub struct CompanyAddress {
     pub instance_id: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnerChallengeKind {
+    Settings,
+}
+
 /// Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
 /// proof omitted from params. Sort object keys recursively by UTF-16 code unit, preserve
 /// array order, use JSON.stringify escaping with no whitespace. Control identity comes from
@@ -312,6 +466,11 @@ pub struct ChallengeRequest {
     pub operation: String,
 
     pub operation_digest: String,
+
+    /// Only for owner.applySettings. The entire canonical unsigned operation, shown by the
+    /// signer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settings_bytes: Option<String>,
 
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
     /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
@@ -326,6 +485,38 @@ pub struct ChallengeRequest {
     /// privacy.listGrants, zero before the first change. The signed command carries the same
     /// expectedVersion.
     pub target_version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsReceipt {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_id: Option<String>,
+
+    /// Committed version for each change, in request order.
+    pub versions: Vec<i64>,
+}
+
+/// Original handler for business, company and subscription window rules. The accounting
+/// handler also checks the established unit of account money and credits.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetLimitParams {
+    pub limit: BudgetLimit,
+
+    pub proof: SignedProof,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BudgetLimit {
+    /// Only on the accountCredits rule. Absent means disabled. Its limit is independent of the
+    /// account money limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credits_enabled: Option<bool>,
+
+    pub limit: i64,
+
+    pub scope: LedgerScope,
 }
 
 /// The installed credential writer only accepts absent or credential resourceKind. Register

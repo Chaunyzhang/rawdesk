@@ -24,6 +24,10 @@
       "types": "./target/src/admit-round.d.ts",
       "default": "./target/src/admit-round.js"
     },
+    "./owner-settings": {
+      "types": "./target/src/owner-settings.d.ts",
+      "default": "./target/src/owner-settings.js"
+    },
     "./owner-authorize": {
       "types": "./target/src/owner-authorize.d.ts",
       "default": "./target/src/owner-authorize.js"

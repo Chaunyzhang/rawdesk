@@ -81,3 +81,7 @@ mod peer_contracts;
 #[cfg(test)]
 #[path = "../../../test/stage-3/task-1b/wire.rs"]
 mod stage3_task_1b;
+
+#[cfg(test)]
+#[path = "../../../test/stage-3/task-i13/settings.rs"]
+mod owner_settings;

@@ -6,19 +6,31 @@ import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import { getValidator as approvalSchema } from '@rawdesk/contracts/approval/validate';
 import { trustChallengeRequest } from '@rawdesk/contracts/devices';
 import { getValidator as deviceSchema } from '@rawdesk/contracts/devices/validate';
-import { scopeGrantKeys, type BudgetLimit, type DeviceOwnerChallenge, type OwnerChallenge } from '@rawdesk/contracts/owner';
+import { ownerOperationBytes, scopeGrantKeys, settingsChallengeRequest, type ApplySettingsParams, type BudgetLimitEdit, type DeviceOwnerChallenge, type OwnerChallenge } from '@rawdesk/contracts/owner';
 import { getValidator as ownerSchema } from '@rawdesk/contracts/owner/validate';
 import { localInstanceRoot, connectLocal, connectSupervisor, localFailure } from '@rawdesk/device-transport/local';
 import { ensureOwnerRegistration, signOwnerChallenge } from './owner-service.js';
 
-type Change = { method: string; targetId: string; expectedVersion: number; params: Record<string, unknown>; binding?: string };
+type Change = { method: string; targetId: string; expectedVersion?: number; params: Record<string, unknown>; binding?: string };
 const invalid = () => localFailure('INVALID_ARGUMENT');
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 
 function settings(command: string, input: string, version: string | undefined, target: CompanyAddress | InstanceAddress): Change {
+  const params = JSON.parse(input);
+  if (command === 'apply-settings') {
+    if (!('companyId' in target) || version !== undefined || !params || Object.keys(params).length !== 1) throw invalid();
+    if (!ownerSchema('#/definitions/ApplySettingsParams')(params)) {
+      const failure = invalid();
+      if (Array.isArray(params.changes)) {
+        const index = params.changes.findIndex((item: unknown) => !ownerSchema('#/definitions/SettingsChange')(item));
+        if (index >= 0) failure.error.location = 'params.changes[' + index + ']';
+      }
+      throw failure;
+    }
+    return { method: 'owner.applySettings', targetId: 'owner.settings:' + target.companyId, params: params as ApplySettingsParams };
+  }
   if (!version || !/^\d+$/.test(version) || !Number.isSafeInteger(Number(version))) throw invalid();
   const expectedVersion = Number(version);
-  const params = JSON.parse(input);
   if (command === 'pair' || command === 'unpair') {
     if (!deviceSchema('#/definitions/TrustSubject')(params?.subject)) throw invalid();
     const subject = params.subject;
@@ -30,8 +42,8 @@ function settings(command: string, input: string, version: string | undefined, t
     return { ...operation, expectedVersion, targetId: request.targetId };
   }
   if (!('companyId' in target)) throw invalid();
-  if (command === 'set-limit' && ownerSchema('round.json#/definitions/BudgetLimit')(params?.limit)) {
-    const { kind, scopeId, windowId } = (params.limit as BudgetLimit).scope;
+  if (command === 'set-limit' && Object.keys(params ?? {}).length === 1 && ownerSchema('#/definitions/BudgetLimitEdit')(params?.limit)) {
+    const { kind, scopeId, windowId } = (params.limit as BudgetLimitEdit).scope;
     return { method: 'budget.setLimit', params, expectedVersion, targetId: ['budget.limit', kind, scopeId, ...(windowId ? [windowId] : [])].join(':') };
   }
   if (command === 'set-grant' && ownerSchema('#/definitions/ScopeGrant')(params?.grant)) {
@@ -86,18 +98,24 @@ export async function runOwnerCli(args: string[], checkInstance: (id: string) =>
     change = settings(command, values.params, values['expected-version'], target);
   }
   const { method, params, expectedVersion } = change;
-  const details = canonicalJson({ method, params, target, expectedVersion });
-  const request = { operation: method, operationDigest: hash(details), targetVersion: expectedVersion, targetId: change.targetId };
+  const unsigned = { protocolMajor: 1 as const, commandId: values['command-id'] ?? randomUUID(), method, target, params,
+    ...(expectedVersion !== undefined && { expectedVersion }) };
+  const batch = method === 'owner.applySettings';
+  if (batch && (params as ApplySettingsParams).changes.every(item => item.method === 'notifications.configure'))
+    return publicClient.command(unsigned);
+  const details = ownerOperationBytes(unsigned);
+  const request = batch ? settingsChallengeRequest(company!, details, hash(details)) :
+    { operation: method, operationDigest: hash(details), targetVersion: expectedVersion!, targetId: change.targetId };
   await services.ensureOwnerRegistration(endpoint);
   const issued = await publicClient.command({ protocolMajor: 1, commandId: randomUUID(), method: 'owner.challenge', target, params: request });
   if ('error' in issued) throw { error: issued.error };
   const challenge = issued.result as OwnerChallenge | DeviceOwnerChallenge;
-  if (trust) {
+  if (trust || batch) {
+    if (batch && challenge.kind !== 'settings') throw localFailure('PROTOCOL_UNSUPPORTED');
     const definition = values.company === undefined ? 'DeviceOwnerChallenge' : 'OwnerChallenge';
     if (!ownerSchema('#/definitions/' + definition)(challenge) || !isDeepStrictEqual(challenge.request, request) ||
         !isDeepStrictEqual('company' in challenge ? challenge.company : challenge.device, target)) throw localFailure('ACCESS_DENIED');
   }
   const proof = await services.signOwnerChallenge(endpoint, challenge, details, change.binding);
-  return publicClient.command({ protocolMajor: 1, commandId: values['command-id'] ?? randomUUID(), method, target, expectedVersion,
-    params: { ...params, proof } });
+  return publicClient.command({ ...unsigned, params: { ...params, proof } });
 }

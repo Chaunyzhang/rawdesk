@@ -85,7 +85,7 @@ export interface BudgetPort {
   consumePermit(tx: TransactionReader, permit: Round.RoundPermit<'wire'>): DomainChanges;
   settle(tx: TransactionReader, consumptionId: string, terminal: Driver.RoundTerminal): DomainChanges;
   correct(tx: TransactionReader, reading: Round.UsageReading): DomainChanges;
-  setLimit(tx: TransactionReader, limit: Round.BudgetLimit, decision: Owner.OwnerDecision): DomainChanges;
+  setLimit(tx: TransactionReader, limit: Owner.BudgetLimitEdit, decision: Owner.SettingDecision): DomainChanges;
 }
 
 export interface RoundOccupancyPort {

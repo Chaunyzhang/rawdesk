@@ -16,6 +16,20 @@ export const operations = {
     "cli": null,
     "mcp": null
   },
+  "owner.applySettings": {
+    "description": "Save one company's settings atomically from its local owner connection. Budget changes require an enrolled desktop identity or presence. Grant and rule changes require presence. Each change carries its own version and previous value.",
+    "kind": "command",
+    "owner": "owner-control",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/ApplySettingsParams",
+    "result": "#/definitions/SettingsReceipt",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
+  },
   "budget.setLimit": {
     "description": "Change one budget limit from a trusted control with a fresh owner proof.",
     "kind": "command",
@@ -101,6 +115,11 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
     target: import("../base/types.js").CompanyAddress;
     params: import("./types.js").ChallengeRequest;
     result: import("./types.js").OwnerChallenge;
+  };
+  "owner.applySettings": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").ApplySettingsParams;
+    result: import("./types.js").SettingsReceipt;
   };
   "budget.setLimit": {
     target: import("../base/types.js").CompanyAddress;

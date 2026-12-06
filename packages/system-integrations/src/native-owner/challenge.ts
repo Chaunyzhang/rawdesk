@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { canonicalJson, type InstanceConfiguration } from '@rawdesk/contracts/base';
 import { getValidator as approvalSchema } from '@rawdesk/contracts/approval/validate';
 import { getValidator as deviceSchema } from '@rawdesk/contracts/devices/validate';
-import { isChallengeControl, ownerChallengeBytes, scopeGrantKeys, type BudgetLimit, type DeviceOwnerChallenge,
+import { isChallengeControl, ownerChallengeBytes, scopeGrantKeys, type BudgetLimitEdit, type DeviceOwnerChallenge,
   type OwnerChallenge, type ScopeGrant } from '@rawdesk/contracts/owner';
 import { reviewOperation } from './review.js';
 import { getValidator as ownerSchema } from '@rawdesk/contracts/owner/validate';
@@ -36,7 +36,7 @@ export function inspectChallenge(instance: InstanceConfiguration, controlId: str
   const { operation, targetId, targetVersion, operationDigest } = challenge.request;
   if (sha256(packet.details) !== operationDigest) mismatch();
   const details = parse(packet.details);
-  if (details?.method !== operation || details.expectedVersion !== targetVersion ||
+  if (details?.method !== operation || (operation === 'owner.applySettings' ? details.expectedVersion !== undefined || targetVersion !== 0 : details.expectedVersion !== targetVersion) ||
       canonicalJson(details.target) !== canonicalJson(issuer) || canonicalJson(details) !== packet.details) mismatch();
   const params = details.params;
   if (!params || typeof params !== 'object' || Array.isArray(params)) invalid();
@@ -52,9 +52,13 @@ export function inspectChallenge(instance: InstanceConfiguration, controlId: str
       if (!packet.binding || !approvalSchema('#/definitions/ActionBinding')(parse(packet.binding)) ||
           (operation === 'approvals.reject' && (typeof params.reason !== 'string' || !params.reason))) invalid();
       break;
+    case 'owner.applySettings':
+      if (challenge.kind !== 'settings' || challenge.request.settingsBytes !== packet.details) mismatch();
+      if (Object.keys(params).length !== 1 || !ownerSchema('#/definitions/ApplySettingsParams')(params)) invalid();
+      break;
     case 'budget.setLimit': {
-      if (!ownerSchema('round.json#/definitions/BudgetLimit')(params.limit)) invalid();
-      const { scope } = params.limit as BudgetLimit;
+      if (!ownerSchema('#/definitions/BudgetLimitEdit')(params.limit)) invalid();
+      const { scope } = params.limit as BudgetLimitEdit;
       if (targetId !== ['budget.limit', scope.kind, scope.scopeId, ...(scope.windowId ? [scope.windowId] : [])].join(':')) mismatch();
       break;
     }

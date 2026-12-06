@@ -110,7 +110,7 @@ NSString *snapshot(napi_env env, napi_value challenge) {
 
 struct Work {
     bool enroll = false, cancelled = false;
-    NSString *json = nil, *digest = nil, *control = nil;
+    NSString *json = nil, *digest = nil, *control = nil, *endorsement = nil;
     NSData *output = nil;
     std::string failure;
     uint64_t version = 0, requiredVersion = 0;
@@ -152,6 +152,10 @@ void perform(napi_env, void *data) {
                 if (![record isKindOfClass:NSDictionary.class] || !nonempty(record[@"controlId"]) || !nonempty(record[@"publicKey"]))
                     throw Failure{"OWNER_KEY_UNAVAILABLE"};
                 job.control = record[@"controlId"];
+                if (job.json) {
+                    if (!nonempty(record[@"endorsement"])) throw Failure{"PROTOCOL_UNSUPPORTED"};
+                    job.endorsement = record[@"endorsement"];
+                }
                 job.output = [[NSData alloc] initWithBase64EncodedString:record[@"publicKey"] options:0];
                 if (job.output.length != 65 || static_cast<const uint8_t *>(job.output.bytes)[0] != 4)
                     throw Failure{"OWNER_KEY_UNAVAILABLE"};
@@ -200,6 +204,7 @@ void complete(napi_env env, napi_status status, void *data) {
             check(napi_create_object(env, &result));
             check(napi_set_named_property(env, result, "controlId", jsString(env, job->control)));
             check(napi_set_named_property(env, result, "publicKey", jwk));
+            if (job->endorsement) check(napi_set_named_property(env, result, "endorsement", jsString(env, job->endorsement)));
         } else {
             check(napi_create_object(env, &result));
             check(napi_set_named_property(env, result, "challenge", jsonCall(env, "parse", jsString(env, job->json))));
@@ -220,7 +225,11 @@ napi_value start(napi_env env, napi_callback_info info) {
         void *mode;
         check(napi_get_cb_info(env, info, &argc, args, nullptr, &mode));
         job->enroll = mode != nullptr;
-        if (!job->enroll) {
+        if (job->enroll && argc) {
+            if (argc != 1) throw Failure{"INVALID_ARGUMENT"};
+            job->json = nativeString(env, args[0]);
+            if (job->json.length != 64) throw Failure{"INVALID_ARGUMENT"};
+        } else if (!job->enroll) {
             if (argc != 2) throw Failure{"INVALID_ARGUMENT"};
             job->json = snapshot(env, args[0]);
             job->digest = nativeString(env, args[1]);

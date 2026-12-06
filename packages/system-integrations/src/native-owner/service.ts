@@ -4,7 +4,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson, type InstanceConfiguration } from '@rawdesk/contracts/base';
-import { ownerChallengeBytes } from '@rawdesk/contracts/owner';
+import { desktopEnrollmentBytes, ownerChallengeBytes } from '@rawdesk/contracts/owner';
 import type { OwnerControlPort } from '../darwin/owner-port.js';
 import { checkExpiry, inspectChallenge, sha256, type Challenge, type ConfirmationPacket } from './challenge.js';
 import type { OwnerReply } from './helper.js';
@@ -71,6 +71,17 @@ export function bindOwnerClient(instance: InstanceConfiguration, root: string,
 
   return {
     enroll,
+    async enrollDesktop(credentialDigest: string) {
+      const reply = await command('enrollDesktop', credentialDigest);
+      if ('error' in reply) throw new Error(reply.error);
+      if (!('registration' in reply) || !reply.endorsement) throw new Error('OWNER_KEY_UNAVAILABLE');
+      const material = controlPoint(Buffer.from(reply.registration.publicKey, 'base64'));
+      if (material.record.controlId !== reply.registration.controlId ||
+          !verify('sha256', Buffer.from(desktopEnrollmentBytes(material.record.controlId, credentialDigest)),
+            material.publicKey, Buffer.from(reply.endorsement, 'base64'))) throw new Error('OWNER_KEY_UNAVAILABLE');
+      await publishControlRegistration(location.root, material.record);
+      return { ...material.record, endorsement: reply.endorsement };
+    },
     async ensureRegistration() {
       if (existsSync(join(location.root, 'owner-control.json'))) return registeredControl(location.root).record;
       return publishControlRegistration(location.root, await enroll());

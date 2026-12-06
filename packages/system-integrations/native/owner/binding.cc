@@ -129,10 +129,10 @@ napi_value buffer(napi_env env, std::span<const uint8_t> bytes) {
     return result;
 }
 
-enum class Use { Device, Enroll, Confirm };
+enum class Use { Device, Enroll, EnrollDesktop, Confirm };
 template<Use use> napi_value invoke(napi_env env, napi_callback_info call) {
     try {
-        constexpr size_t expected = use == Use::Confirm ? 6 : 3;
+        constexpr size_t expected = use == Use::Confirm ? 6 : use == Use::EnrollDesktop ? 4 : 3;
         size_t count = expected;
         napi_value args[expected];
         require(napi_get_cb_info(env, call, &count, args, nullptr, nullptr) == napi_ok && count == expected, "INVALID_ARGUMENT");
@@ -155,11 +155,26 @@ template<Use use> napi_value invoke(napi_env env, napi_callback_info call) {
         } else {
             bool provision;
             require(napi_get_value_bool(env, args[2], &provision) == napi_ok, "INVALID_ARGUMENT");
+            std::string desktop;
+            if constexpr (use == Use::EnrollDesktop) {
+                desktop = text(env, args[3]);
+                require(desktop.size() == 64 && desktop.find_first_not_of("0123456789abcdef") == std::string::npos, "INVALID_ARGUMENT");
+                verifyPresence("登记当前 RawDesk 桌面，允许它直接修改预算。凭据授权和不可逆操作仍需本人确认。");
+            }
             if constexpr (use == Use::Enroll) verifyPresence("为此 RawDesk 实例登记本人控制端\n" + config);
             auto candidate = provision ? generateKey() : KeyBytes{};
             auto stored = instanceKey(root, slot, candidate);
             if constexpr (use == Use::Device) return buffer(env, stored);
-            else return buffer(env, publicPoint(decode(stored).get()));
+            else {
+                auto key = decode(stored);
+                const auto point = publicPoint(key.get());
+                if constexpr (use == Use::EnrollDesktop) {
+                    const auto endorsement = sign(key.get(), "RawDesk/desktop-budget/v1\ncontrol-" + sha256(point.data(), point.size()) + "\n" + desktop);
+                    std::vector<uint8_t> result(point.begin(), point.end());
+                    result.insert(result.end(), endorsement.begin(), endorsement.end());
+                    return buffer(env, result);
+                } else return buffer(env, point);
+            }
         }
     } catch (const std::exception &error) {
         napi_throw_error(env, nullptr, error.what());
@@ -172,8 +187,9 @@ NAPI_MODULE_INIT() {
     const napi_property_descriptor methods[] = {
         {"device", nullptr, invoke<Use::Device>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"enroll", nullptr, invoke<Use::Enroll>, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"enrollDesktop", nullptr, invoke<Use::EnrollDesktop>, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"confirm", nullptr, invoke<Use::Confirm>, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
-    if (napi_define_properties(env, exports, 3, methods) != napi_ok) return nullptr;
+    if (napi_define_properties(env, exports, std::size(methods), methods) != napi_ok) return nullptr;
     return exports;
 }

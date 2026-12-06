@@ -20,6 +20,17 @@
           "x-result": {"$ref": "#/definitions/OwnerChallenge"}
         },
         {
+          "description": "Save one company's settings atomically from its local owner connection. Budget changes require an enrolled desktop identity or presence. Grant and rule changes require presence. Each change carries its own version and previous value.",
+          "properties": {
+            "method": {"const": "owner.applySettings"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ApplySettingsParams"}
+          },
+          "not": {"required": ["expectedVersion"]},
+          "x-kind": "command", "x-owner": "owner-control", "x-callers": ["owner"],
+          "x-result": {"$ref": "#/definitions/SettingsReceipt"}
+        },
+        {
           "description": "Change one budget limit from a trusted control with a fresh owner proof.",
           "properties": {
             "method": {"const": "budget.setLimit"},
@@ -94,6 +105,7 @@
       "properties": {
         "operation": {"type": "string", "minLength": 1},
         "operationDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "settingsBytes": {"description": "Only for owner.applySettings. The entire canonical unsigned operation, shown by the signer.", "type": "string", "minLength": 1},
         "targetId": {
           "description": "For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>. For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON array of the same four strings. Pairing and revocation use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].",
           "type": "string", "minLength": 1
@@ -103,20 +115,26 @@
           "type": "integer", "minimum": 0, "maximum": 9007199254740991
         }
       },
-      "required": ["operation", "operationDigest", "targetId", "targetVersion"]
+      "required": ["operation", "operationDigest", "targetId", "targetVersion"],
+      "if": {"properties": {"operation": {"const": "owner.applySettings"}}},
+      "then": {"required": ["settingsBytes"], "properties": {"targetVersion": {"const": 0}}},
+      "else": {"not": {"required": ["settingsBytes"]}}
     },
     "OwnerChallenge": {
       "description": "challengeId is a fresh random nonce. The signature covers the complete challenge, including the control, target, version, digest and expiry.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "kind": {"type": "string", "enum": ["settings"]},
         "challengeId": {"type": "string", "minLength": 1},
         "controlId": {"type": "string", "minLength": 1},
         "company": {"$ref": "base.json#/definitions/CompanyAddress"},
         "request": {"$ref": "#/definitions/ChallengeRequest"},
         "expiresAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
-      "required": ["challengeId", "controlId", "company", "request", "expiresAtMs"]
+      "required": ["challengeId", "controlId", "company", "request", "expiresAtMs"],
+      "if": {"properties": {"request": {"properties": {"operation": {"const": "owner.applySettings"}}}}},
+      "then": {"required": ["kind"]}, "else": {"not": {"required": ["kind"]}}
     },
     "DeviceChallengeRequest": {
       "description": "Digest the complete local instance command, excluding proof, exactly as for a company challenge. The operation binds the peer identity, trust version and pairing session.",
@@ -234,6 +252,92 @@
         "position": {"$ref": "base.json#/definitions/SnapshotPosition"}
       },
       "required": ["grants", "position"]
+    },
+    "BudgetLimitEdit": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "scope": {"$ref": "round.json#/definitions/LedgerScope"},
+        "limit": {"$ref": "#/definitions/BudgetLimitValue"},
+        "creditsEnabled": {"type": "boolean"}
+      },
+      "required": ["scope", "limit"],
+      "allOf": [
+        {"if": {"properties": {"limit": {"type": "integer"}}}, "then": {"$ref": "round.json#/definitions/BudgetLimit"}},
+        {"if": {"properties": {"limit": {"not": {"type": "integer"}}}}, "then": {
+          "properties": {"scope": {"properties": {"kind": {"enum": ["company", "business", "accountWindow"]}}}},
+          "not": {"required": ["creditsEnabled"]}
+        }}
+      ]
+    },
+    "BudgetLimitValue": {
+      "description": "An amount in the scope unit. null and the explicit unlimited value both remove the limit.",
+      "oneOf": [
+        {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        {"type": "null"}, {"type": "string", "enum": ["unlimited"]}
+      ]
+    },
+    "DesktopBudgetAuth": {
+      "description": "The desktop generates a private 32-byte random credential. During enrollment the owner service endorses its SHA-256 digest for this installation. Present the credential and that same endorsement on the authenticated local connection for budget saves.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "credential": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "endorsement": {"type": "string", "minLength": 1}
+      },
+      "required": ["credential", "endorsement"]
+    },
+    "BudgetSetting": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"limit": {"$ref": "#/definitions/BudgetLimitEdit"}}, "required": ["limit"]
+    },
+    "PreviousBudgetSetting": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"limit": {
+        "type": "object", "additionalProperties": false,
+        "properties": {
+          "scope": {"$ref": "round.json#/definitions/LedgerScope"},
+          "limit": {"$ref": "#/definitions/BudgetLimitValue"},
+          "creditsEnabled": {"type": "boolean"}
+        }, "required": ["scope", "limit"]
+      }}, "required": ["limit"]
+    },
+    "RulesSetting": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"rules": {"$ref": "approval.json#/definitions/RuleSet/properties/rules"}}, "required": ["rules"]
+    },
+    "GrantSetting": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"grant": {"$ref": "#/definitions/ScopeGrant"}}, "required": ["grant"]
+    },
+    "SettingsChange": {
+      "description": "before and params are settings in the same domain format for the same target. The writer checks before against the committed values.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "method": {"enum": ["budget.setLimit", "approvals.setRules", "privacy.setGrant", "notifications.configure"]},
+        "expectedVersion": {"$ref": "base.json#/definitions/CommandEnvelope/properties/expectedVersion"},
+        "before": {"type": "object"}, "params": {"type": "object"}
+      },
+      "required": ["method", "expectedVersion", "before", "params"],
+      "oneOf": [
+        {"properties": {"method": {"const": "budget.setLimit"}, "before": {"$ref": "#/definitions/PreviousBudgetSetting"}, "params": {"$ref": "#/definitions/BudgetSetting"}}},
+        {"properties": {"method": {"const": "approvals.setRules"}, "before": {"$ref": "#/definitions/RulesSetting"}, "params": {"$ref": "#/definitions/RulesSetting"}}},
+        {"properties": {"method": {"const": "privacy.setGrant"}, "before": {"$ref": "#/definitions/GrantSetting"}, "params": {"$ref": "#/definitions/GrantSetting"}}},
+        {"properties": {"method": {"const": "notifications.configure"}, "before": {"$ref": "collaboration.json#/definitions/NotificationSettings"}, "params": {"$ref": "collaboration.json#/definitions/NotificationSettings"}}}
+      ]
+    },
+    "ApplySettingsParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "changes": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/SettingsChange"}},
+        "proof": {"$ref": "#/definitions/SignedProof"}, "desktop": {"$ref": "#/definitions/DesktopBudgetAuth"}
+      },
+      "required": ["changes"], "not": {"required": ["proof", "desktop"]}
+    },
+    "SettingsReceipt": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "versions": {"description": "Committed version for each change, in request order.", "type": "array", "items": {"type": "integer", "minimum": 0}},
+        "decisionId": {"type": "string", "minLength": 1}
+      }, "required": ["versions"]
     },
     "SetLimitParams": {
       "description": "Original handler for business, company and subscription window rules. The accounting handler also checks the established unit of account money and credits.",

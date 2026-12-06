@@ -10,6 +10,7 @@ import {
   type CreatedOrganization, type Receipt, type RecipientReceipt, type WireCommandEnvelope, type WorkspaceRef,
 } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
+import { getValidator as ownerValidator } from '@rawdesk/contracts/owner/validate';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
 import type { OrganizationSubject } from '@rawdesk/contracts/organization';
 import { organizationObject } from '@rawdesk/organization/relations';
@@ -268,11 +269,18 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
     const id = typeof request.commandId === 'string' && request.commandId.length > 0 ? request.commandId : randomUUID();
     const operation = catalog.get(request.method);
     try {
-      if (kind === 'command' && operation?.kind === kind && request.method === 'budget.setLimit' && request.params && !Object.hasOwn(request.params, 'proof'))
+      if (kind === 'command' && operation?.kind === kind && request.method === 'budget.setLimit' && request.params && !Object.hasOwn(request.params, 'proof') && !Object.hasOwn(request.params, 'desktop'))
         throw localFailure('ACCESS_DENIED', id);
       if (kind === 'command' && operation?.kind === kind && request.method === 'assignments.claim' && request.expectedVersion === undefined)
         throw { error: { code: 'WRITE_CONFLICT', location: 'expectedVersion', retry: 'reconcileFirst', correlationId: id } };
-      if (!operation || operation.kind !== kind || !operation.validate(request)) throw localFailure('INVALID_ARGUMENT', id);
+      if (!operation || operation.kind !== kind || !operation.validate(request)) {
+        const failure = localFailure('INVALID_ARGUMENT', id);
+        if (request.method === 'owner.applySettings' && Array.isArray(request.params?.changes)) {
+          const index = request.params.changes.findIndex(item => !ownerValidator('#/definitions/SettingsChange')(item));
+          if (index >= 0) failure.error.location = 'params.changes[' + index + ']';
+        }
+        throw failure;
+      }
       if (request.params.companyId !== undefined && request.params.companyId !== request.target.companyId &&
           ['conversation.send', 'assignments.dispatch', 'budget.read', 'inbox.list'].includes(request.method)) {
         throw localFailure('INVALID_ARGUMENT', id);

@@ -8,7 +8,7 @@ private func nonempty(_ value: Any?) throws -> String {
     guard let text = value as? String, !text.isEmpty else { throw Failure("INVALID_ARGUMENT") }
     return text
 }
-private func integer(_ value: Any?) throws -> Int64 {
+func integer(_ value: Any?) throws -> Int64 {
     guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue >= 0,
           n.doubleValue <= 9_007_199_254_740_991, n.doubleValue == Double(n.int64Value) else { throw Failure("INVALID_ARGUMENT") }
     return n.int64Value
@@ -54,7 +54,7 @@ private func trustSummary(_ method: String, _ params: Object, _ request: Object)
             "角色 " + role, "获准公司 " + companies, "连接代次 " + String(try integer(subject["connectionGeneration"]))].joined(separator: "\n")
 }
 
-private func cliSummary(_ packet: Object, request: Object, issuer: Object) throws -> String {
+private func cliSummary(_ packet: Object, request: Object, issuer: Object) throws -> (text: String, includesTarget: Bool) {
     let bytes = Data(try nonempty(packet["details"]).utf8)
     try check(digest(bytes) == request["operationDigest"] as? String, "OWNER_DIGEST_MISMATCH")
     let details = try object(bytes)
@@ -64,7 +64,7 @@ private func cliSummary(_ packet: Object, request: Object, issuer: Object) throw
     try check(try integer(details["expectedVersion"]) == integer(request["targetVersion"]), "OWNER_DIGEST_MISMATCH")
     switch method {
     case "devices.pair", "devices.unpair":
-        return try trustSummary(method, params, request)
+        return (try trustSummary(method, params, request), false)
     case "approvals.approve", "approvals.reject":
         let raw = Data(try nonempty(packet["binding"]).utf8)
         try check(digest(raw) == params["bindingDigest"] as? String, "OWNER_DIGEST_MISMATCH")
@@ -73,9 +73,10 @@ private func cliSummary(_ packet: Object, request: Object, issuer: Object) throw
               let boundTarget = binding["target"] as? Object else { throw Failure("OWNER_DIGEST_MISMATCH") }
         var lines = [try nonempty(binding["operation"]), try displayJSON(boundTarget)]
         if method == "approvals.reject" { lines.append("驳回原因 " + (try nonempty(params["reason"]))) }
-        return lines.joined(separator: "\n")
+        return (lines.joined(separator: "\n"), false)
     case "budget.setLimit":
         guard let limit = params["limit"] as? Object, let scope = limit["scope"] as? Object else { throw Failure("INVALID_ARGUMENT") }
+        if unlimitedBudget(limit) { return (try budgetSubject(scope) + "上限改为不限", true) }
         let amount = NSDecimalNumber(value: try integer(limit["limit"]))
         let percent = scope["kind"] as? String == "accountWindow"
         let unit = percent ? "%" : try nonempty(scope["currency"])
@@ -85,9 +86,9 @@ private func cliSummary(_ packet: Object, request: Object, issuer: Object) throw
             guard let flag = enabled as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { throw Failure("INVALID_ARGUMENT") }
             summary = (flag.boolValue ? "允许动用 credits：开启" : "允许动用 credits：关闭") + "\n" + summary
         }
-        return summary
+        return (summary, false)
     case "privacy.setGrant", "approvals.setRules":
-        return try displayJSON(params)
+        return (try displayJSON(params), false)
     default: throw Failure("INVALID_ARGUMENT")
     }
 }
@@ -111,7 +112,9 @@ func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instan
     let challenge = try object(data)
     guard let request = challenge["request"] as? Object else { throw Failure("INVALID_ARGUMENT") }
     let device = challenge["kind"] as? String == "device"
-    try check(device ? challenge["company"] == nil : challenge["kind"] == nil && challenge["device"] == nil, "INVALID_ARGUMENT")
+    let settings = request["operation"] as? String == "owner.applySettings"
+    try check(device ? challenge["company"] == nil : challenge["device"] == nil &&
+              (settings ? challenge["kind"] as? String == "settings" : challenge["kind"] == nil), "INVALID_ARGUMENT")
     let issuer = try address(challenge[device ? "device" : "company"], company: !device)
     try check(issuer["instanceId"] as? String == instanceId, "INSTANCE_MISMATCH")
     try check(challenge["controlId"] as? String == control, "OWNER_KEY_UNAVAILABLE")
@@ -125,9 +128,15 @@ func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instan
     }
     let version = try integer(request["targetVersion"]), expiry = try integer(challenge["expiresAtMs"])
     var reason = "确认 \(operation)，目标 \(target)，版本 \(version)（实例 \(instanceId)）"
-    if let cliPacket {
-        reason += "\n" + (try cliSummary(cliPacket, request: request, issuer: issuer))
-        reason += "\n" + (try displayJSON(issuer))
+    if settings {
+        let bytes = try nonempty(request["settingsBytes"])
+        if let cliPacket { try check(cliPacket["details"] as? String == bytes, "OWNER_DIGEST_MISMATCH") }
+        else { try check(shown == request["operationDigest"] as? String, "OWNER_DIGEST_MISMATCH") }
+        reason = try reviewSettings(bytes, request: request, issuer: issuer)
+    } else if let cliPacket {
+        let summary = try cliSummary(cliPacket, request: request, issuer: issuer)
+        if summary.includesTarget { reason = summary.text }
+        else { reason += "\n" + summary.text + "\n" + (try displayJSON(issuer)) }
     } else {
         try check(shown != nil && validHex(shown!, count: 64) && request["operationDigest"] as? String == shown, "OWNER_DIGEST_MISMATCH")
         // Only the details-bearing protocol can display the signed amount and switch.
@@ -144,7 +153,13 @@ func ownerResponse(_ op: String, data: Data, digest shown: String?, vault: Vault
     let instance = vault.instance
     if op == "enroll" {
         return try withInstallationLock(instance, nonblocking: true) { _ in
-            try confirm("为 RawDesk 实例 \(instance.id) 登记本人控制端", instance: instance)
+            let desktop = String(decoding: data, as: UTF8.self)
+            if !desktop.isEmpty {
+                guard !cli, validHex(desktop, count: 64) else { throw Failure("INVALID_ARGUMENT") }
+            }
+            let reason = desktop.isEmpty ? "为 RawDesk 实例 \(instance.id) 登记本人控制端" :
+                "登记当前 RawDesk 桌面，允许它直接修改预算。凭据授权和不可逆操作仍需本人确认。"
+            try confirm(reason, instance: instance)
             var key = try vault.key(.control)
             if key == nil {
                 try check(try vault.record("control") == nil && !exists(instance.directory.appendingPathComponent("owner-control.json")), "OWNER_KEY_UNAVAILABLE")
@@ -153,7 +168,12 @@ func ownerResponse(_ op: String, data: Data, digest shown: String?, vault: Vault
             let original = try vault.record("control")
             let pub = try vault.publicPoint(.control, registered: original)
             if original == nil { try vault.store(pub, as: "control") }
-            return try json(["controlId": controlID(pub), "publicKey": pub.base64EncodedString()])
+            var record = ["controlId": controlID(pub), "publicKey": pub.base64EncodedString()]
+            if !desktop.isEmpty {
+                let bytes = Data(("RawDesk/desktop-budget/v1\n" + controlID(pub) + "\n" + desktop).utf8)
+                record["endorsement"] = try sign(bytes, with: vault.requireKey(.control)).base64EncodedString()
+            }
+            return try json(record)
         }
     }
     guard op == "confirm" else { throw Failure("INVALID_ARGUMENT") }

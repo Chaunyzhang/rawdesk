@@ -1,0 +1,161 @@
+import { createHash, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { canonicalJson } from '@rawdesk/contracts/base';
+import { getValidator as accounting } from '@rawdesk/contracts/accounting/validate';
+import { desktopEnrollmentBytes, ownerChallengeBytes, ownerOperationBytes,
+  type ApplySettingsParams, type BudgetLimitEdit, type OwnerChallenge, type SettingsChange } from '@rawdesk/contracts/owner';
+import { getValidator as owner } from '@rawdesk/contracts/owner/validate';
+import { atLimit, ledgerId, readLedger } from '@rawdesk/budget/limits';
+import { createBudgetPort } from '../../../src/admit-round.js';
+import { challengeRequest, issueOwnerChallenge } from '../../../src/owner-authorize.js';
+import { executeSettings } from '../../../src/owner-settings.js';
+import { executeAccountingLimit } from '../../../src/pricing-ports.js';
+import { companyTransactions, openCompanyDatabase } from '../../task-21/company-writer.js';
+
+const source = { deviceId: 'mac', instanceId: 'test' };
+const target = { ...source, companyId: 'studio' };
+const caller = { source, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
+const ownerKey = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const control = { address: source, controlId: 'local-owner', publicKey: ownerKey.publicKey };
+const credential = randomBytes(32);
+const credentialDigest = createHash('sha256').update(credential).digest('hex');
+const sig = (bytes: string | Uint8Array) => sign('sha256', Buffer.from(bytes), ownerKey.privateKey).toString('base64');
+const desktop = { credential: credential.toString('hex'), endorsement: sig(desktopEnrollmentBytes(control.controlId, credentialDigest)) };
+const budget = createBudgetPort(() => undefined);
+const units = () => ({ companyCurrency: 'USD' });
+const scope: BudgetLimitEdit['scope'] = { kind: 'company', scopeId: 'studio', currency: 'USD' };
+const grant = { businessId: '销售', execution: source, credentialRef: '报价', granted: true };
+const limitEdit: SettingsChange = { method: 'budget.setLimit', expectedVersion: 0,
+  before: { limit: { scope, limit: null } }, params: { limit: { scope, limit: 1000000 } } };
+const grantEdit: SettingsChange = { method: 'privacy.setGrant', expectedVersion: 0,
+  before: { grant: { ...grant, granted: false } }, params: { grant } };
+const notice: SettingsChange = { method: 'notifications.configure', expectedVersion: 0,
+  before: { enabled: false, sound: false }, params: { enabled: true, sound: true } };
+const batch = (...changes: ApplySettingsParams['changes']) => ({
+  protocolMajor: 1, commandId: 'save', method: 'owner.applySettings' as const, target, params: { changes },
+});
+let db: ReturnType<typeof openCompanyDatabase>;
+let writer: ReturnType<typeof companyTransactions>;
+beforeEach(() => { db = openCompanyDatabase({ path: ':memory:', company: target }); writer = companyTransactions(db, target); });
+afterEach(() => db.close());
+const rows = (domain: string) => db.prepare('SELECT value_json FROM current_rows WHERE domain=? ORDER BY id').all(domain)
+  .map(row => JSON.parse(String(row.value_json)));
+function signed(command: ReturnType<typeof batch>) {
+  const issued = issueOwnerChallenge(writer, { ...command, commandId: 'issue', method: 'owner.challenge',
+    params: challengeRequest(command, 'owner.settings:studio') }, caller, control);
+  if ('error' in issued) throw Error(issued.error.location);
+  const challenge = issued.result;
+  return { ...command, params: { ...command.params, proof: { challenge, signature: sig(ownerChallengeBytes(challenge)) } } };
+}
+const submit = (command: Parameters<typeof executeSettings>[1], registered: typeof control | undefined = control) =>
+  executeSettings(writer, command, caller, registered, budget, units);
+
+it('commits three settings under one original signature and returns the committed receipt on replay', () => {
+  const command = signed(batch(limitEdit, grantEdit, notice));
+  expect(owner()(command)).toBe(true);
+  const tampered = { ...command, params: { ...command.params, changes: [limitEdit, grantEdit,
+    { ...notice, params: { enabled: true, sound: false } }] as ApplySettingsParams['changes'] } };
+  expect(submit(tampered)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  expect(rows('budget.limit')).toEqual([]);
+  const receipt = submit(command);
+  expect(receipt).toMatchObject({ status: 'applied', result: { versions: [1, 1, 1] } });
+  expect(submit(command)).toEqual(receipt);
+  expect(rows('owner.decision')).toHaveLength(1);
+  expect(owner('#/definitions/OwnerDecision')(rows('owner.decision')[0])).toBe(true);
+  expect(rows('privacy.grant')).toMatchObject([{ granted: true }]);
+  expect(rows('notifications.settings')).toEqual([{ enabled: true, sound: true }]);
+});
+
+it('reports the second version conflict and commits none of the three settings or the signature consumption', () => {
+  const command = signed(batch(limitEdit, { ...grantEdit, expectedVersion: 1 }, notice));
+  expect(submit(command)).toMatchObject({ error: { code: 'WRITE_CONFLICT', location: 'params.changes[1].expectedVersion' } });
+  for (const domain of ['budget.limit', 'budget.ledger', 'privacy.grant', 'notifications.settings', 'owner.decision'])
+    expect(rows(domain)).toEqual([]);
+  expect(db.prepare("SELECT 1 FROM command_receipts WHERE command_id='save'").get()).toBeUndefined();
+});
+
+it('checks the before values shown to the owner and uses the domain rule writer', () => {
+  const edit: SettingsChange = { method: 'approvals.setRules', expectedVersion: 0, before: { rules: [] },
+    params: { rules: [{ ruleId: 'merge', operation: 'git.merge', repository: 'studio/web', targetBranch: 'main' }] } };
+  const command = signed(batch(edit, { ...notice, before: { enabled: true, sound: false } }));
+  expect(submit(command)).toMatchObject({ error: { location: 'params.changes[1].before' } });
+  expect(rows('approvals.rules')).toEqual([]);
+  const save = batch(edit);
+  const request = challengeRequest(save, 'owner.settings:studio');
+  const issued = issueOwnerChallenge(writer, { ...save, commandId: 'issue-rules', method: 'owner.challenge', params: request }, caller, control);
+  if ('error' in issued) throw Error(issued.error.location);
+  const proof = { challenge: issued.result, signature: sig(ownerChallengeBytes(issued.result)) };
+  expect(submit({ ...save, params: { ...save.params, proof } })).toMatchObject({ result: { versions: [1] } });
+  expect(rows('approvals.rules')).toEqual([{ version: 1, rules: edit.params.rules }]);
+});
+
+it('accepts only the enrolled desktop credential for budget and keeps it out of company records', () => {
+  const save = batch(limitEdit, notice);
+  const bound = { ...save, params: { ...save.params, desktop } };
+  expect(submit(save)).toMatchObject({ error: { code: 'ACCESS_DENIED', location: 'params.changes[0].proof' } });
+  expect(submit({ ...bound, params: { ...bound.params, desktop: { ...desktop, credential: credentialDigest } } }))
+    .toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  expect(submit({ ...bound, params: { ...bound.params, desktop: { ...desktop, endorsement: sig('another instance') } } }))
+    .toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  expect(executeSettings(writer, bound, { ...caller, principal: 'role' }, control, budget, units)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  const sensitive = batch(grantEdit);
+  expect(submit({ ...sensitive, params: { ...sensitive.params, desktop } })).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  expect(submit(bound)).toMatchObject({ result: { versions: [1, 1] } });
+  expect(rows('owner.decision')).toEqual([]);
+  expect(rows('owner.challenge')).toEqual([]);
+  expect(rows('owner.desktopAuthorization')).toHaveLength(1);
+  const saved = db.prepare('SELECT request_json FROM command_receipts WHERE command_id=?').get(bound.commandId);
+  expect(JSON.parse(String(saved?.request_json)).params).toEqual(save.params);
+  for (const field of [desktop.credential, desktop.endorsement]) {
+    expect(db.prepare("SELECT 1 FROM current_rows WHERE instr(value_json,?)>0").get(field)).toBeUndefined();
+    expect(db.prepare("SELECT 1 FROM events WHERE instr(event_json,?)>0").get(field)).toBeUndefined();
+  }
+});
+
+it.each<BudgetLimitEdit['scope']>([scope, { kind: 'business', scopeId: 'sales', currency: 'USD' },
+  { kind: 'accountWindow', scopeId: 'writer', windowId: 'weekly' }])('clears $kind without losing the rule version or used balance', budgetScope => {
+  function save(limit: BudgetLimitEdit['limit'], expectedVersion: number) {
+    const command = { protocolMajor: 1, commandId: 'limit/' + expectedVersion, target, method: 'budget.setLimit' as const,
+      expectedVersion, params: { limit: { scope: budgetScope, limit } } };
+    const authorized = { ...command, params: { ...command.params, desktop } };
+    expect(accounting()(authorized)).toBe(true);
+    return executeAccountingLimit(writer, authorized, caller, control, budget, units);
+  }
+  expect(save(0, 0)).toMatchObject({ status: 'applied' });
+  const id = ledgerId(budgetScope);
+  db.prepare("UPDATE current_rows SET value_json=json_set(value_json,'$.used',12,'$.reserved',3,'$.notified',100) WHERE domain='budget.ledger' AND id=?").run(id);
+  expect(save(budgetScope.kind === 'business' ? 'unlimited' : null, 1)).toMatchObject({ result: { version: 2 } });
+  expect(rows('budget.limit')).toEqual([{ scope: budgetScope }]);
+  const event = db.prepare("SELECT event_json FROM events WHERE event_json->>'$.kind'='budget.limitChanged' ORDER BY commit_sequence DESC LIMIT 1").get();
+  expect(JSON.parse(String(event?.event_json))).toMatchObject({ commandId: 'limit/1',
+    data: { scope: budgetScope, previousLimit: 0, limit: null, version: 2 } });
+  writer.commit({ ...batch(notice), commandId: 'inspect' }, caller, tx => {
+    const value = readLedger(tx, budgetScope).value;
+    expect(value).toMatchObject({ used: 12, reserved: 3, limitVersion: 2 });
+    expect(value.limit).toBeUndefined();
+    expect(atLimit(value)).toBe(false);
+    return { commandId: 'inspect', status: 'applied', commitSequence: tx.commitSequence, result: {} };
+  });
+  expect(save(50, 2)).toMatchObject({ result: { version: 3 } });
+});
+
+it('accepts a local notification-only save before owner key enrollment', () => {
+  expect(executeSettings(writer, batch(notice), caller, undefined, budget, units)).toMatchObject({ result: { versions: [1] } });
+  expect(rows('owner.challenge')).toEqual([]);
+});
+
+it('matches the fixed UTF-8 signing vector and rejects a one-byte setting change', () => {
+  const command = batch(notice);
+  const bytes = '{"method":"owner.applySettings","params":{"changes":[{"before":{"enabled":false,"sound":false},"expectedVersion":0,"method":"notifications.configure","params":{"enabled":true,"sound":true}}]},"target":{"companyId":"studio","deviceId":"mac","instanceId":"test"}}';
+  expect(ownerOperationBytes(command)).toBe(bytes);
+  const request = challengeRequest(command, 'owner.settings:studio');
+  expect(request.operationDigest).toBe('6bb2608cd6d2bc4ee1a5e97b4dfaa82cdd575d54fe074ab3a163696bdf2b22ff');
+  const challenge: OwnerChallenge = { challengeId: 'n', company: target, controlId: 'o', expiresAtMs: 1700000000000, kind: 'settings', request };
+  const signedBytes = ownerChallengeBytes(challenge);
+  expect(createHash('sha256').update(signedBytes).digest('hex')).toBe('7927eee865021806fcedda71a4f7c208bf530fb968153b72fe8d3a47d671f1c0');
+  const key = '-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsNTRSVyeugKX7w5kGmcIbv0jx6ua\nIgT9+pnScXdsyd39qAyTaymSecH2JpLrdixOzsilduHZUodv+8wtkTQ+rw==\n-----END PUBLIC KEY-----';
+  const signature = Buffer.from('MEYCIQDoevMXPVzChCQkfTdeyGQOnVO72raX2YIsBy+4TWUAGwIhAMA83L05/XNXQFemmkFo1YjWSiIFrijWecotJ32jUvLP', 'base64');
+  expect(verify('sha256', signedBytes, key, signature)).toBe(true);
+  const edited = { ...challenge, request: { ...request, settingsBytes: bytes.replace('"expectedVersion":0', '"expectedVersion":1') } };
+  expect(verify('sha256', ownerChallengeBytes(edited), key, signature)).toBe(false);
+});
