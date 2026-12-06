@@ -20,6 +20,8 @@ export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ..
   'devices.capabilities': devices['devices.capabilities'],
   'devices.attachVm': devices['devices.attachVm'],
   'devices.cancelMail': devices['devices.cancelMail'],
+  'artifacts.read': devices['artifacts.read'],
+  'artifacts.register': devices['artifacts.register'],
   'occupancy.registerAccount': harness['occupancy.registerAccount'],
   'occupancy.bindAccount': harness['occupancy.bindAccount'], 'actions.reconcile': harness['actions.reconcile'],
     'occupancy.capacity': harness['occupancy.capacity'],
