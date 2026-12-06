@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { inboxPage } from '@rawdesk/search-views/inbox-page';
 import { inboxViews } from '@rawdesk/command-runtime/inbox-commands';
 import { organizationRevisionReaders } from '@rawdesk/command-runtime/organization-commands';
 import type { OrganizationRequest } from '@rawdesk/command-runtime/organization-ports';
@@ -6,7 +7,7 @@ import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-ru
 import type { OperationTypes as Devices } from '@rawdesk/contracts/devices/operations';
 import { peerDeliveryStatus } from '../execution/peer-mail-read.js';
 import type { CommandEnvelope, CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
-import type { InboxItem, ListInboxParams } from '@rawdesk/contracts/owner';
+import type { InboxItem } from '@rawdesk/contracts/owner';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
@@ -83,11 +84,10 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
     return page;
   }
   if (params.companyId !== undefined && params.companyId !== company.companyId) throw localFailure('INVALID_ARGUMENT', commandId);
-  const items = inboxViews(tx, itemRows(0, method === 'inbox.read' ? String(params.itemId) : undefined), viewer, canRead);
-  if (method === 'inbox.list') return { items: items.list(params as ListInboxParams), position: {
-    target: company, filter: params, watermark: watermark(db), connectionGeneration: 1, complete: true, snapshotId: commandId,
-  } };
+  if (['inbox.list', 'inbox.subscribe', 'system.messages', 'system.subscribe'].includes(method))
+    return inboxPage(db, company, request, inboxViews(tx, [], viewer, canRead), after);
   if (method === 'inbox.read') {
+    const items = inboxViews(tx, itemRows(0, String(params.itemId)), viewer, canRead);
     const item = items.read(String(params.itemId));
     if (!item) throw localFailure('ACCESS_DENIED', commandId);
     return item;

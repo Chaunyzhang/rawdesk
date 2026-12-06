@@ -35,6 +35,7 @@ import { dispatchStatus } from '@rawdesk/occupancy/close-worker';
 import { grantRef } from '@rawdesk/privacy/grant';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
+import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { explicitProfile, missingAccountNotice, resolveAccountConfig, type LaunchProfile } from './account-config.js';
 import { accountRecheckRef, latestVendorRound, ownerRequestedRecheck } from './account-recovery.js';
 import { restoredRound } from './version-schedule.js';
@@ -83,6 +84,10 @@ export function prepareRound(deps: {
       const notice = missingAccountNotice(tx, role, scope);
       if (notice.rows.length) tx.apply(notice);
       return;
+    }
+    if (account.source === 'explicit' || account.source === 'legacy') {
+      const rows = clearAgentMissing(tx, role, scope);
+      if (rows.length) tx.apply({ rows });
     }
     // The Stage-1 profile describes exactly one local Claude installation. Never
     // use its executable, price, or credentials for a different registration.

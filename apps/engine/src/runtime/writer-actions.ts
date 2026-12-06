@@ -74,7 +74,7 @@ export function runtimeActions(deps: {
         const prior = tx.readRow({ domain: 'runtime.buildStatus', id: actionId })?.value.status as UpdateStatus | undefined;
         if (prior && prior.stage !== 'building') return { status: prior };
         const action = tx.readRow({ domain: 'approvals.action', id: actionId })!.value as ManagedAction;
-        failureNotice(tx, mail, actor, updateId, action.binding.mailbox.role, JSON.stringify(['runtime.buildFailed', updateId]), `更新 ${updateId} 的${reason}`);
+        failureNotice(tx, mail, actor, updateId, action.binding.mailbox.role, JSON.stringify(['runtime.buildFailed', updateId]), 'RawDesk 新版本没能构建成功，当前版本继续运行。', { reason });
         return saveBuildStatus(tx, actionId, { instance: options.instance, updateId, stage: 'failed', reason });
       });
       setImmediate(schedule);
@@ -110,9 +110,10 @@ export function runtimeActions(deps: {
       const { observation, initiatingRoleId } = value as { observation: UpdateObservation; initiatingRoleId: string };
       const itemId = JSON.stringify(['runtime.failed', observation.updateId, observation.writer.writerEpoch]);
       const role = { ...company, roleId: initiatingRoleId };
-      const action = value.beforeHandoff ? '当前写者继续运行。' : '守护程序已退回上一健康版本。';
-      const body = `${action}更新 ${observation.updateId} 失败：${observation.reason}`;
-      commit('runtime.failureNotice', tx => failureNotice(tx, mail, actor, observation.updateId, role, itemId, body));
+      const body = value.beforeHandoff ? 'RawDesk 换新版本没成功，当前版本继续运行。' :
+        'RawDesk 换新版本没成功，已退回上一个版本，工作不受影响。';
+      commit('runtime.failureNotice', tx => failureNotice(tx, mail, actor, observation.updateId, role, itemId, body,
+        { reason: observation.reason, beforeHandoff: !!value.beforeHandoff, writer: observation.writer }));
       setImmediate(schedule);
       return {};
     },

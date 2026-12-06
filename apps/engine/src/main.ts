@@ -1,3 +1,4 @@
+import { publishInboxChanges } from '@rawdesk/command-runtime/inbox-commands';
 import { artifactLeaseCommits, artifactTransport, companyArtifacts } from './execution/peer-artifacts.js';
 import { peerRpcWriter, sessionWorkspaceAuthority } from './mcp/peer-rpc.js';
 import { randomUUID } from 'node:crypto';
@@ -109,9 +110,11 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const collection = startCollection(finalReaders, options, company, db, bound.transactions);
   if (state.active && !previous) collection.register(identity);
   if (state.active) collection.start();
-  const writer = peerMailCommits(artifactLeaseCommits(collection.writer, options, company, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
-  const control = controls(options, workerData.enrollment);
   const committed = new BroadcastChannel(options.launch + '/' + company.companyId);
+  const inboxRows = db.prepare("SELECT 1 FROM current_rows WHERE domain='owner-inbox.item' AND commit_sequence=? LIMIT 1");
+  const inboxWriter = publishInboxChanges(collection.writer, sequence => !!inboxRows.get(sequence), sequence => committed.postMessage(sequence));
+  const writer = peerMailCommits(artifactLeaseCommits(inboxWriter, options, company, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
+  const control = controls(options, workerData.enrollment);
   const mail = mailHandlers(options.presets, company);
   const root = options.endpoint.instanceRoot;
   const idle = new Map<string, IdleRound>();

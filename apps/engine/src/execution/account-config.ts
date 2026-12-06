@@ -9,7 +9,7 @@ import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import { readAccountBinding, readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { canAppointRole } from '@rawdesk/organization/workers';
-import { record } from '@rawdesk/owner-inbox/item';
+import { openReminder, organizationName } from '@rawdesk/owner-inbox/system-messages';
 
 export interface LegacyExecutionConfig {
   executable: string;
@@ -125,10 +125,11 @@ export function missingAccountNotice(tx: TransactionReader, role: RoleAddress, s
   const kind = 'execution.accountMissing';
   const itemId = JSON.stringify([kind, businessId ?? null, role.roleId]);
   const ref = { domain: 'owner-inbox.item', id: itemId };
-  if (tx.readRow(ref)) return { rows: [] };
-  const notice = { itemId, sourceId: itemId, kind, body: '未配置执行账号', status: 'open' as const,
+  if (tx.readRow(ref)?.value.status === 'open') return { rows: [] };
+  const name = organizationName(tx, 'role', role.roleId) ?? '这个岗位';
+  const notice = { itemId, sourceId: itemId, kind, body: name + ' 还没连上 Agent，暂时不能开始工作。', status: 'open' as const,
     sourceRole: role, conversationId: 'owner/' + role.roleId };
-  if (businessId !== undefined) return record(tx, { ...notice, businessId, visibility: 'business' });
-  const item: InboxItem<'wire'> = { ...notice, scope: 'company', companyId: role.companyId, visibility: 'company' };
-  return { rows: [{ ref, expectedVersion: 0, next: { version: 1, value: item } }] };
+  const item: InboxItem<'wire'> = businessId !== undefined ? { ...notice, businessId, visibility: 'business' } :
+    { ...notice, scope: 'company', companyId: role.companyId, visibility: 'company' };
+  return openReminder(tx, item, { roleId: role.roleId, ...scope });
 }

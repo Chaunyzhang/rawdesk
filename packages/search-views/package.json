@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./inbox-page": {
+      "types": "./target/src/inbox-page.d.ts",
+      "default": "./target/src/inbox-page.js"
+    },
     "./original-links": {
       "types": "./target/src/original-links.d.ts",
       "default": "./target/src/original-links.js"
