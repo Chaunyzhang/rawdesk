@@ -1,0 +1,242 @@
+{
+  "color": {
+    "bg": {
+      "canvas": {
+        "$type": "color",
+        "$value": "#1d1d1f"
+      },
+      "well": {
+        "$type": "color",
+        "$value": "#161618"
+      }
+    },
+    "surface": {
+      "panel": {
+        "$type": "color",
+        "$value": "#262628"
+      },
+      "raised": {
+        "$type": "color",
+        "$value": "#2e2e31"
+      },
+      "chrome": {
+        "$type": "color",
+        "$value": "rgba(38,38,42,.4)"
+      },
+      "overlay": {
+        "$type": "color",
+        "$value": "#1d1d1f",
+        "$description": "弹窗：和页面同底色，靠投影浮起来"
+      },
+      "selected": {
+        "$type": "color",
+        "$value": "rgba(255,255,255,.075)"
+      },
+      "sunken": {
+        "$type": "color",
+        "$value": "rgba(0,0,0,.16)",
+        "$description": "比所在面再暗一档（设置左栏）"
+      },
+      "input": {
+        "$type": "color",
+        "$value": "#29292c",
+        "$description": "输入框的底，比底布亮一档（老板定）"
+      },
+      "drawer": {
+        "$type": "color",
+        "$value": "#212123",
+        "$description": "右边抽屉：侧栏玻璃落在底布上的那一档，但不透明，不透出下面的字（老板 2026-12-04）"
+      },
+      "control": {
+        "$type": "color",
+        "$value": "#5b5b60",
+        "$description": "分段控件选中的那一片：平的白片（深色 #5b5b60），不带影，只有 0.5px 细边（老板 2026-12-06：慎用立体）"
+      },
+      "bubble": {
+        "$type": "color",
+        "$value": "rgba(255,255,255,.14)",
+        "$description": "老板说的话的气泡：比底布深一档的平涂，不画边（老板 2026-12-06：发出去的气泡色差不够明显）"
+      }
+    },
+    "text": {
+      "primary": {
+        "$type": "color",
+        "$value": "#ebebed"
+      },
+      "secondary": {
+        "$type": "color",
+        "$value": "#a8a8ad"
+      },
+      "tertiary": {
+        "$type": "color",
+        "$value": "#8d8d93"
+      },
+      "disabled": {
+        "$type": "color",
+        "$value": "#6c6c72"
+      },
+      "on-action": {
+        "$type": "color",
+        "$value": "#1d1d1f"
+      }
+    },
+    "action": {
+      "primary": {
+        "$type": "color",
+        "$value": "#ebebed"
+      }
+    },
+    "accent": {
+      "default": {
+        "$type": "color",
+        "$value": "#74a2e2"
+      },
+      "strong": {
+        "$type": "color",
+        "$value": "#a9ccf8"
+      },
+      "soft": {
+        "$type": "color",
+        "$value": "rgba(116,162,226,.16)"
+      }
+    },
+    "focus": {
+      "ring": {
+        "$type": "color",
+        "$value": "rgba(116,162,226,.4)",
+        "$description": "键盘焦点：控件边外一圈 3px 的浅色光晕，主题色 40%（照 macOS，2026-12-06）"
+      }
+    },
+    "state": {
+      "hover": {
+        "$type": "color",
+        "$value": "rgba(255,255,255,.04)"
+      },
+      "pressed": {
+        "$type": "color",
+        "$value": "rgba(255,255,255,.08)"
+      }
+    },
+    "status": {
+      "running": {
+        "$type": "color",
+        "$value": "#74a2e2",
+        "$description": "运行中的状态点：固定蓝，不跟主题色走（主题色选红、橙时会和“待核对”“等你”撞色）"
+      },
+      "success": {
+        "$type": "color",
+        "$value": "#62c48c"
+      },
+      "warning": {
+        "$type": "color",
+        "$value": "#f2b14c"
+      },
+      "danger": {
+        "$type": "color",
+        "$value": "#ef7a6f"
+      },
+      "warning-soft": {
+        "$type": "color",
+        "$value": "rgba(242,177,76,.14)"
+      },
+      "danger-soft": {
+        "$type": "color",
+        "$value": "rgba(239,122,111,.14)"
+      }
+    },
+    "scrim": {
+      "$type": "color",
+      "$value": "rgba(0,0,0,.5)"
+    },
+    "selection": {
+      "$type": "color",
+      "$value": "rgba(116,162,226,.4)"
+    },
+    "scrollbar": {
+      "$type": "color",
+      "$value": "rgba(255,255,255,.08)"
+    },
+    "avatar": {
+      "owner": {
+        "$type": "color",
+        "$value": "#3a3a3e",
+        "$description": "老板头像底色"
+      },
+      "agent": {
+        "$type": "color",
+        "$value": "#ececee",
+        "$description": "Agent 头像的底：反色（浅色模式深、深色模式浅），平的，不用渐变（老板 2026-12-04）"
+      },
+      "mark": {
+        "$type": "color",
+        "$value": "#1d1d1f",
+        "$description": "Agent 头像里的标记：和底反色，平的"
+      },
+      "tile": {
+        "$type": "color",
+        "$value": "#2c2c30",
+        "$description": "放 Agent 标志的小方块底（老板 2026-12-04：头像放各家 logo）"
+      }
+    },
+    "switch": {
+      "off": {
+        "$type": "color",
+        "$value": "#48484d",
+        "$description": "开关关着时的槽"
+      },
+      "on": {
+        "$type": "color",
+        "$value": "#4a86d6",
+        "$description": "开关开着时的槽"
+      },
+      "thumb": {
+        "$type": "color",
+        "$value": "#f4f4f6"
+      }
+    },
+    "border": {
+      "input": {
+        "$type": "color",
+        "$value": "rgba(255,255,255,.085)",
+        "$description": "输入框的细边（老板 2026-12-04：对话框那个小细边加回来）"
+      },
+      "card": {
+        "$type": "color",
+        "$value": "rgba(255,255,255,.1)",
+        "$description": "对话里决策卡的细框（老板 2026-12-04：要加个细框，不然滚进画面看不到）"
+      },
+      "tree": {
+        "$type": "color",
+        "$value": "rgba(255,255,255,.16)",
+        "$description": "架构页组织树的连线（上下级之间的 1px 线）"
+      },
+      "separator": {
+        "$type": "color",
+        "$value": "rgba(255,255,255,.08)",
+        "$description": "设置卡里行与行之间的 0.5px 分隔线"
+      }
+    },
+    "logo": {
+      "claude": {
+        "$type": "color",
+        "$value": "#D97757",
+        "$description": "Claude Code 标志的官方橙"
+      },
+      "codex-from": {
+        "$type": "color",
+        "$value": "#B1A7FF",
+        "$description": "Codex 标志渐变：上"
+      },
+      "codex-mid": {
+        "$type": "color",
+        "$value": "#7A9DFF",
+        "$description": "Codex 标志渐变：中"
+      },
+      "codex-to": {
+        "$type": "color",
+        "$value": "#3941FF",
+        "$description": "Codex 标志渐变：下"
+      }
+    }
+  }
+}

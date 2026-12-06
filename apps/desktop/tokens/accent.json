@@ -1,0 +1,500 @@
+{
+  "$description": "主题色（设置 › 外观 › 主题色）：蓝是默认，值在 color.light / color.dark 里；这里是另外 7 种，每种一套浅色、一套深色，生成到 tokens.accent.css，挂在 <html data-accent> 上。只换强调色这一组（accent、focus.ring、selection、switch.on），状态色不跟着变。链接字用 accent.default，每种都调到和蓝色差不多的对比度。",
+  "purple": {
+    "$description": "紫",
+    "light": {
+      "color": {
+        "accent": {
+          "default": {
+            "$type": "color",
+            "$value": "#7a55c2"
+          },
+          "strong": {
+            "$type": "color",
+            "$value": "#5f3fa3"
+          },
+          "soft": {
+            "$type": "color",
+            "$value": "rgba(122,85,194,.12)"
+          }
+        },
+        "focus": {
+          "ring": {
+            "$type": "color",
+            "$value": "rgba(122,85,194,.4)"
+          }
+        },
+        "selection": {
+          "$type": "color",
+          "$value": "rgba(122,85,194,.25)"
+        },
+        "switch": {
+          "on": {
+            "$type": "color",
+            "$value": "#7a55c2"
+          }
+        }
+      }
+    },
+    "dark": {
+      "color": {
+        "accent": {
+          "default": {
+            "$type": "color",
+            "$value": "#ad93ea"
+          },
+          "strong": {
+            "$type": "color",
+            "$value": "#d3c4f7"
+          },
+          "soft": {
+            "$type": "color",
+            "$value": "rgba(173,147,234,.16)"
+          }
+        },
+        "focus": {
+          "ring": {
+            "$type": "color",
+            "$value": "rgba(173,147,234,.4)"
+          }
+        },
+        "selection": {
+          "$type": "color",
+          "$value": "rgba(173,147,234,.4)"
+        },
+        "switch": {
+          "on": {
+            "$type": "color",
+            "$value": "#8b6cd8"
+          }
+        }
+      }
+    }
+  },
+  "pink": {
+    "$description": "粉",
+    "light": {
+      "color": {
+        "accent": {
+          "default": {
+            "$type": "color",
+            "$value": "#b8467f"
+          },
+          "strong": {
+            "$type": "color",
+            "$value": "#963566"
+          },
+          "soft": {
+            "$type": "color",
+            "$value": "rgba(184,70,127,.12)"
+          }
+        },
+        "focus": {
+          "ring": {
+            "$type": "color",
+            "$value": "rgba(184,70,127,.4)"
+          }
+        },
+        "selection": {
+          "$type": "color",
+          "$value": "rgba(184,70,127,.25)"
+        },
+        "switch": {
+          "on": {
+            "$type": "color",
+            "$value": "#b8467f"
+          }
+        }
+      }
+    },
+    "dark": {
+      "color": {
+        "accent": {
+          "default": {
+            "$type": "color",
+            "$value": "#e58cb9"
+          },
+          "strong": {
+            "$type": "color",
+            "$value": "#f5c0db"
+          },
+          "soft": {
+            "$type": "color",
+            "$value": "rgba(229,140,185,.16)"
+          }
+        },
+        "focus": {
+          "ring": {
+            "$type": "color",
+            "$value": "rgba(229,140,185,.4)"
+          }
+        },
+        "selection": {
+          "$type": "color",
+          "$value": "rgba(229,140,185,.4)"
+        },
+        "switch": {
+          "on": {
+            "$type": "color",
+            "$value": "#cf5f97"
+          }
+        }
+      }
+    }
+  },
+  "red": {
+    "$description": "红",
+    "light": {
+      "color": {
+        "accent": {
+          "default": {
+            "$type": "color",
+            "$value": "#c0413b"
+          },
+          "strong": {
+            "$type": "color",
+            "$value": "#9c302b"
+          },
+          "soft": {
+            "$type": "color",
+            "$value": "rgba(192,65,59,.12)"
+          }
+        },
+        "focus": {
+          "ring": {
+            "$type": "color",
+            "$value": "rgba(192,65,59,.4)"
+          }
+        },
+        "selection": {
+          "$type": "color",
+          "$value": "rgba(192,65,59,.25)"
+        },
+        "switch": {
+          "on": {
+            "$type": "color",
+            "$value": "#c0413b"
+          }
+        }
+      }
+    },
+    "dark": {
+      "color": {
+        "accent": {
+          "default": {
+            "$type": "color",
+            "$value": "#ef8a82"
+          },
+          "strong": {
+            "$type": "color",
+            "$value": "#f8bdb7"
+          },
+          "soft": {
+            "$type": "color",
+            "$value": "rgba(239,138,130,.16)"
+          }
+        },
+        "focus": {
+          "ring": {
+            "$type": "color",
+            "$value": "rgba(239,138,130,.4)"
+          }
+        },
+        "selection": {
+          "$type": "color",
+          "$value": "rgba(239,138,130,.4)"
+        },
+        "switch": {
+          "on": {
+            "$type": "color",
+            "$value": "#d65a52"
+          }
+        }
+      }
+    }
+  },
+  "orange": {
+    "$description": "橙",
+    "light": {
+      "color": {
+        "accent": {
+          "default": {
+            "$type": "color",
+            "$value": "#ab5612"
+          },
+          "strong": {
+            "$type": "color",
+            "$value": "#8a440c"
+          },
+          "soft": {
+            "$type": "color",
+            "$value": "rgba(171,86,18,.12)"
+          }
+        },
+        "focus": {
+          "ring": {
+            "$type": "color",
+            "$value": "rgba(171,86,18,.4)"
+          }
+        },
+        "selection": {
+          "$type": "color",
+          "$value": "rgba(171,86,18,.25)"
+        },
+        "switch": {
+          "on": {
+            "$type": "color",
+            "$value": "#ab5612"
+          }
+        }
+      }
+    },
+    "dark": {
+      "color": {
+        "accent": {
+          "default": {
+            "$type": "color",
+            "$value": "#eda166"
+          },
+          "strong": {
+            "$type": "color",
+            "$value": "#f7cba5"
+          },
+          "soft": {
+            "$type": "color",
+            "$value": "rgba(237,161,102,.16)"
+          }
+        },
+        "focus": {
+          "ring": {
+            "$type": "color",
+            "$value": "rgba(237,161,102,.4)"
+          }
+        },
+        "selection": {
+          "$type": "color",
+          "$value": "rgba(237,161,102,.4)"
+        },
+        "switch": {
+          "on": {
+            "$type": "color",
+            "$value": "#c46f2c"
+          }
+        }
+      }
+    }
+  },
+  "yellow": {
+    "$description": "黄",
+    "light": {
+      "color": {
+        "accent": {
+          "default": {
+            "$type": "color",
+            "$value": "#8a6900"
+          },
+          "strong": {
+            "$type": "color",
+            "$value": "#6f5400"
+          },
+          "soft": {
+            "$type": "color",
+            "$value": "rgba(138,105,0,.12)"
+          }
+        },
+        "focus": {
+          "ring": {
+            "$type": "color",
+            "$value": "rgba(138,105,0,.4)"
+          }
+        },
+        "selection": {
+          "$type": "color",
+          "$value": "rgba(138,105,0,.25)"
+        },
+        "switch": {
+          "on": {
+            "$type": "color",
+            "$value": "#8a6900"
+          }
+        }
+      }
+    },
+    "dark": {
+      "color": {
+        "accent": {
+          "default": {
+            "$type": "color",
+            "$value": "#e2bf4a"
+          },
+          "strong": {
+            "$type": "color",
+            "$value": "#f1dc94"
+          },
+          "soft": {
+            "$type": "color",
+            "$value": "rgba(226,191,74,.16)"
+          }
+        },
+        "focus": {
+          "ring": {
+            "$type": "color",
+            "$value": "rgba(226,191,74,.4)"
+          }
+        },
+        "selection": {
+          "$type": "color",
+          "$value": "rgba(226,191,74,.4)"
+        },
+        "switch": {
+          "on": {
+            "$type": "color",
+            "$value": "#a8861a"
+          }
+        }
+      }
+    }
+  },
+  "green": {
+    "$description": "绿",
+    "light": {
+      "color": {
+        "accent": {
+          "default": {
+            "$type": "color",
+            "$value": "#2d7c45"
+          },
+          "strong": {
+            "$type": "color",
+            "$value": "#226236"
+          },
+          "soft": {
+            "$type": "color",
+            "$value": "rgba(45,124,69,.12)"
+          }
+        },
+        "focus": {
+          "ring": {
+            "$type": "color",
+            "$value": "rgba(45,124,69,.4)"
+          }
+        },
+        "selection": {
+          "$type": "color",
+          "$value": "rgba(45,124,69,.25)"
+        },
+        "switch": {
+          "on": {
+            "$type": "color",
+            "$value": "#2d7c45"
+          }
+        }
+      }
+    },
+    "dark": {
+      "color": {
+        "accent": {
+          "default": {
+            "$type": "color",
+            "$value": "#74c58b"
+          },
+          "strong": {
+            "$type": "color",
+            "$value": "#aee0bc"
+          },
+          "soft": {
+            "$type": "color",
+            "$value": "rgba(116,197,139,.16)"
+          }
+        },
+        "focus": {
+          "ring": {
+            "$type": "color",
+            "$value": "rgba(116,197,139,.4)"
+          }
+        },
+        "selection": {
+          "$type": "color",
+          "$value": "rgba(116,197,139,.4)"
+        },
+        "switch": {
+          "on": {
+            "$type": "color",
+            "$value": "#3a925a"
+          }
+        }
+      }
+    }
+  },
+  "graphite": {
+    "$description": "石墨",
+    "light": {
+      "color": {
+        "accent": {
+          "default": {
+            "$type": "color",
+            "$value": "#66666c"
+          },
+          "strong": {
+            "$type": "color",
+            "$value": "#4a4a4f"
+          },
+          "soft": {
+            "$type": "color",
+            "$value": "rgba(102,102,108,.12)"
+          }
+        },
+        "focus": {
+          "ring": {
+            "$type": "color",
+            "$value": "rgba(102,102,108,.4)"
+          }
+        },
+        "selection": {
+          "$type": "color",
+          "$value": "rgba(102,102,108,.25)"
+        },
+        "switch": {
+          "on": {
+            "$type": "color",
+            "$value": "#66666c"
+          }
+        }
+      }
+    },
+    "dark": {
+      "color": {
+        "accent": {
+          "default": {
+            "$type": "color",
+            "$value": "#a8a8ae"
+          },
+          "strong": {
+            "$type": "color",
+            "$value": "#d4d4d9"
+          },
+          "soft": {
+            "$type": "color",
+            "$value": "rgba(168,168,174,.16)"
+          }
+        },
+        "focus": {
+          "ring": {
+            "$type": "color",
+            "$value": "rgba(168,168,174,.4)"
+          }
+        },
+        "selection": {
+          "$type": "color",
+          "$value": "rgba(168,168,174,.4)"
+        },
+        "switch": {
+          "on": {
+            "$type": "color",
+            "$value": "#7c7c82"
+          }
+        }
+      }
+    }
+  }
+}

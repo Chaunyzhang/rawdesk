@@ -1,0 +1,178 @@
+.scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+}
+
+.dialog {
+  position: relative; /* 叠在点外面关上的那层上面 */
+  display: flex;
+  /* 最大 880×600；窗口小时四周留出边距跟着缩 */
+  width: min(var(--layout-modal-w), 100% - var(--space-6) * 2);
+  height: min(var(--layout-modal-h), 100% - var(--space-6) * 2);
+  overflow: hidden;
+}
+
+.nav {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-1); /* 分区行间和侧栏“系统”一组一样留 4px */
+  width: var(--layout-settings-nav);
+  padding: var(--space-6) var(--space-2) var(--space-4);
+}
+
+/* 左栏标题和右边标题同一条中线：两边都是一行 32 高、离弹窗上沿 24 */
+.title {
+  display: flex;
+  align-items: center;
+  min-height: var(--control-lg);
+  margin-bottom: var(--space-2);
+  padding-inline: var(--space-2);
+}
+
+.row,
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.head {
+  min-height: var(--control-lg);
+}
+
+.row {
+  height: var(--control-md);
+  padding-inline: var(--space-2);
+}
+
+/* 下边不留白：滚动区一直到弹窗下沿，内容滚到边上才被切（底下的 24 由 .body 自己垫） */
+.content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-6) var(--space-6) 0;
+}
+
+/* 组与组之间 22。左右多垫 4 再用负边距收回：贴边控件的焦点光晕不被滚动区裁掉，内容的位置不变 */
+.body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--layout-group-gap);
+  min-height: 0;
+  margin-inline: calc(var(--space-1) * -1);
+  padding: 0 var(--space-1) var(--space-6);
+  overflow-y: auto;
+}
+
+/* 一组：组名、几行、说明，直接铺在弹窗底上（不垫底板），组名、说明和行里的字同一条左边线；组与组之间只靠 22 的间距分开 */
+.block {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+
+/* 只有一项的表单：控件和按钮同一行，按钮和控件的中线对齐（控件下面有提示、缺项时按钮不跟着往下掉） */
+.inline {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.field {
+  flex: 1;
+  min-width: 0;
+}
+
+.inlineAction {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-height: var(--control-md);
+}
+
+/* 表单最后一行：按钮靠右 */
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* 一行：左名右控件，控件按自身宽度靠右（行高、留白、分隔线由 Surface rows 给） */
+.entry {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.grow {
+  flex: 1;
+}
+
+/* 点弹窗外面关上：垫在弹窗下面、铺满遮罩 */
+.backdrop {
+  position: absolute;
+  inset: 0;
+}
+
+/* 账号：一家 Agent 一组（服务商行 + 这次登记的账号） */
+.provider {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 名字 + 下面一行状态 */
+.who {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* 登记过的账号：缩进到名字的位置 */
+.account {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-md);
+  padding-left: calc(var(--control-sm) + var(--space-2));
+}
+
+/* 左栏一组分区（公司 / 这台电脑）：组名是小节名，组与组之间和侧栏业务组一样隔 12px */
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.group + .group {
+  margin-top: var(--space-3);
+}
+
+/* 用量：一行上限 = 上面一行（名字 + 已用和上限的小字、右边保存和上限框），设了上限时下面一根 4px 的条 */
+.limit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.limitHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* 上限框 180 宽 */
+.amount {
+  display: flex;
+  flex: none;
+  width: var(--layout-amount);
+}

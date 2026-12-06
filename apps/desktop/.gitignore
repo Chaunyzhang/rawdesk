@@ -1,0 +1,8 @@
+node_modules
+target
+test-results
+playwright-report
+src/ui/shared/ui/generated
+ui-blank
+ui-ref
+ui-review

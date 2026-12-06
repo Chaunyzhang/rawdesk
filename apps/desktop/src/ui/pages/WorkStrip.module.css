@@ -1,0 +1,44 @@
+.strip {
+  display: flex;
+  flex-direction: column;
+}
+
+.head,
+.item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-sm);
+}
+
+.head {
+  margin-left: calc(var(--space-2) * -1);
+}
+
+/* 展开时箭头朝下 */
+.head svg {
+  transition: transform var(--motion-state) var(--motion-easing);
+}
+
+.open .head svg {
+  transform: rotate(90deg);
+}
+
+/* 过程记录：不是卡片，左边一道引导线挂在展开箭头下面 */
+.list {
+  display: flex;
+  flex-direction: column;
+  margin-left: calc(var(--icon-sm) / 2);
+  padding-left: var(--space-3);
+}
+
+.grow {
+  flex: 1;
+}
+
+/* 还没出结果的那件事的最新进度：占右边，最多三分之一宽 */
+.progress {
+  display: flex;
+  min-width: 0;
+  max-width: 33%;
+}

@@ -1,0 +1,156 @@
+/* 控件同模（VIS-2）：Button、IconButton、Segmented、输入框共用一套外壳、圆角和状态公式。 */
+.shell {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-control);
+  font-family: inherit;
+  font-size: var(--font-size-secondary);
+  font-weight: var(--font-weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-state) var(--motion-easing),
+    color var(--motion-state) var(--motion-easing),
+    transform var(--motion-state) var(--motion-easing);
+}
+
+
+/* hover / pressed 叠前景色蒙层，全站一个公式 */
+.shell::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: transparent;
+  content: '';
+  pointer-events: none;
+  transition: background-color var(--motion-state) var(--motion-easing);
+}
+
+.shell:hover::after {
+  background: var(--color-state-hover);
+}
+
+.shell:active::after {
+  background: var(--color-state-pressed);
+}
+
+.shell:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.shell:disabled::after {
+  background: transparent;
+}
+
+/* 按下时轻轻一缩 */
+.shell:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.xs {
+  gap: var(--space-1);
+  height: var(--control-xs);
+  padding: 0 var(--space-2);
+}
+
+.sm {
+  height: var(--control-sm);
+  padding: 0 var(--space-2);
+}
+
+.md {
+  height: var(--control-md);
+}
+
+/* 一列选项：占满一行、文字左对齐，超长截断（字数不一样的按钮对齐框，不对齐字） */
+.block {
+  display: flex;
+  width: 100%;
+  justify-content: flex-start;
+}
+
+.label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lg {
+  height: var(--control-lg);
+  padding: 0 var(--space-4);
+}
+
+.square.sm {
+  width: var(--control-sm);
+  padding: 0;
+}
+
+.square.md {
+  width: var(--control-md);
+  padding: 0;
+}
+
+.square.lg {
+  width: var(--control-lg);
+  padding: 0;
+}
+
+.primary {
+  background: var(--color-action-primary);
+  color: var(--color-text-on-action);
+}
+
+/* 主按钮不能点时变成灰块灰字，不是淡掉的深色块（照 macOS，2026-12-06） */
+.primary:disabled {
+  background: var(--color-surface-raised);
+  color: var(--color-text-tertiary);
+  opacity: 1;
+}
+
+.secondary {
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+}
+
+.ghost {
+  background: transparent;
+  color: var(--color-text-tertiary);
+}
+
+/* 一列选项里的一行：平时没有框没有底，悬停垫浅底（蒙层公式同上），字用正文主色 */
+.option {
+  background: transparent;
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-regular);
+}
+
+/* 圆形：只给最重要的那一个动作（发送） */
+.round {
+  border-radius: var(--radius-pill);
+}
+
+/* 浮在内容上的胶囊：面板底色 + 浮层投影 */
+.floating {
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-panel);
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-float);
+}
+
+.ghost:hover {
+  color: var(--color-text-primary);
+}
+
+.danger {
+  background: var(--color-status-danger-soft);
+  color: var(--color-status-danger);
+}

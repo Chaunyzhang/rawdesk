@@ -1,0 +1,31 @@
+/* 照 Claude 桌面端右边那一栏：一列行，段与段之间一道淡横线 */
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  height: 100%;
+  padding: var(--space-3);
+  overflow-y: auto;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 小节名：和行里的图标左边对齐 */
+.title {
+  display: flex;
+  align-items: center;
+  height: var(--control-sm);
+  padding: 0 var(--space-2);
+}
+
+
+/* 子 Agent 一行：名字 + 编号小字 */
+.sub {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  min-width: 0;
+}

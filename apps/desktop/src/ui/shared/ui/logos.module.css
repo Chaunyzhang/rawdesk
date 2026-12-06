@@ -1,0 +1,25 @@
+.logo {
+  flex: none;
+  width: var(--icon-md);
+  height: var(--icon-md);
+}
+
+.claude {
+  fill: var(--color-logo-claude);
+}
+
+.opencode {
+  fill: var(--color-text-primary);
+}
+
+.from {
+  stop-color: var(--color-logo-codex-from);
+}
+
+.mid {
+  stop-color: var(--color-logo-codex-mid);
+}
+
+.to {
+  stop-color: var(--color-logo-codex-to);
+}

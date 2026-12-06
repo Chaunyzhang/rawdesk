@@ -1,0 +1,24 @@
+{
+  "budgets": {
+    "max_distinct_non_pill_radius": 4,
+    "max_border_styles": 2,
+    "max_shadow_levels": 4,
+    "max_surface_levels": 6,
+    "max_font_sizes": 7,
+    "max_selection_grammars": 2,
+    "max_ad_hoc_exceptions": 0
+  },
+  "performance": {
+    "cpu_slowdown": 1,
+    "lcp_ms": 2500,
+    "cls": 0.1,
+    "tbt_ms": 200,
+    "long_task_ms": 50,
+    "inp_ms": 200,
+    "idle_fps": 0,
+    "initial_js_kb_gz": 170,
+    "initial_css_kb_gz": 30,
+    "chunk_kb_gz": 250
+  },
+  "exceptions": []
+}

@@ -1,0 +1,39 @@
+{
+  "$comment": "分层（ARCH-2）：上面的层可以引用下面的层，反过来不行。modules 里 * 表示每个子目录是一个独立模块；publicApi=true 时跨模块只能经它的 index 引用；crossImport=true 时同层模块可以互相引用。新界面只在 src/ui 下，code-audit.mjs 读这里。extensions 是可选的整套界面（开源仓里没有），放在 pages 和 features 之间：分层方向本身就让它只能用 features 和 shared、引用不了 app / pages；基础版不引用它由 eslint 另拦（app 只经 extensions.ts 的 import.meta.glob 自动装上）。",
+  "aliases": {},
+  "layers": [
+    {
+      "name": "app",
+      "modules": [
+        "src/ui/app"
+      ],
+      "crossImport": true
+    },
+    {
+      "name": "pages",
+      "modules": [
+        "src/ui/pages"
+      ],
+      "publicApi": false
+    },
+    {
+      "name": "extensions",
+      "modules": [
+        "src/ui/extensions/*"
+      ]
+    },
+    {
+      "name": "features",
+      "modules": [
+        "src/ui/features/*"
+      ]
+    },
+    {
+      "name": "shared",
+      "modules": [
+        "src/ui/shared/*"
+      ],
+      "crossImport": true
+    }
+  ]
+}

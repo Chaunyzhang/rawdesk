@@ -1,0 +1,10 @@
+/* 过渡圆角（老板在 UI 实验里定的）：tokens 里的圆角已按 1.55 倍放大，支持 corner-shape 的环境换成超椭圆，看起来和同尺寸圆角一样大但没有折。 */
+@supports (corner-shape: squircle) {
+  .continuous {
+    corner-shape: squircle;
+  }
+
+  .pill {
+    corner-shape: superellipse(1.4);
+  }
+}

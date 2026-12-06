@@ -1,0 +1,62 @@
+/* 和侧栏一个样子、左右对称：贴窗口右边，四周留 8px；底色是侧栏玻璃落在底布上的那一档但不透明（不透出下面列表的糊字），浮起落影、不画线，不压暗页面 */
+.drawer {
+  position: fixed;
+  inset-block: var(--layout-inset);
+  right: var(--layout-inset);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: min(var(--layout-drawer), calc(100vw - var(--layout-rail) * 2));
+  background: var(--color-surface-drawer);
+  border-radius: var(--radius-overlay);
+  box-shadow: var(--shadow-float);
+  animation: slide-in var(--motion-overlay) var(--motion-easing);
+}
+
+@keyframes slide-in {
+  from {
+    transform: translateX(calc(100% + var(--layout-inset)));
+  }
+}
+
+/* 少动效（设置 › 外观 › 动效；跟随系统时由外观模块按 prefers-reduced-motion 挂上） */
+:root[data-motion='reduce'] .drawer {
+  animation: none;
+}
+
+/* 顶上一行：左边说明，右边关闭 */
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) 0 var(--space-6);
+}
+
+.title {
+  display: flex;
+  min-width: 0;
+}
+
+/* 右边：本页给的入口（彼此隔 4）+ 关闭（和入口隔 8，把“入口”和“关上”分开；2026-12-06 和 Pro 对齐） */
+.actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.links {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-3) var(--space-6) var(--space-6);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}

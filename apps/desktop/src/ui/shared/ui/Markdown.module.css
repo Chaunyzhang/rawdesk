@@ -1,0 +1,157 @@
+/* Agent 说的话（MD）：不画框，只靠字重、等宽字和浅底色区分（Spec §7，老板 2026-12-04） */
+.md {
+  min-width: 0;
+  font-size: var(--font-size-reading);
+  font-weight: var(--font-weight-regular);
+  line-height: var(--font-line-reading);
+  color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.md > :first-child {
+  margin-top: 0;
+}
+
+.md > :last-child {
+  margin-bottom: 0;
+}
+
+.md p,
+.md ul,
+.md ol,
+.md pre,
+.md blockquote,
+.md hr {
+  margin: var(--space-3) 0;
+}
+
+.md h1,
+.md h2,
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
+  margin: var(--space-4) 0 var(--space-2);
+  font-size: var(--font-size-reading);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--font-line-heading);
+}
+
+.md h1,
+.md h2 {
+  font-size: var(--font-size-title);
+}
+
+.md ul,
+.md ol {
+  padding-left: var(--space-6);
+}
+
+.md li + li,
+.md li > ul,
+.md li > ol {
+  margin-top: var(--space-1);
+}
+
+.md li > ul,
+.md li > ol {
+  margin-bottom: 0;
+}
+
+.md li::marker {
+  color: var(--color-text-secondary);
+}
+
+/* 勾选框那一行不要圆点 */
+.md li:has(> input[type='checkbox']) {
+  list-style: none;
+}
+
+.md input[type='checkbox'] {
+  margin: 0 var(--space-2) 0 calc(var(--space-6) * -1);
+  vertical-align: middle;
+  accent-color: var(--color-accent-default);
+}
+
+.md strong {
+  font-weight: var(--font-weight-semibold);
+}
+
+.md code {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-row);
+  background: var(--color-surface-selected);
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-secondary);
+}
+
+/* 代码块：凹槽底色（凹槽白名单里本来就有代码块），太宽横向滚 */
+.md pre {
+  padding: var(--space-3) var(--space-4);
+  overflow-x: auto;
+  border-radius: var(--radius-control);
+  background: var(--color-bg-well);
+  font-size: var(--font-size-secondary);
+  line-height: var(--font-line-body);
+}
+
+.md pre code {
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  font-size: inherit;
+}
+
+/* 引用：不画竖线，只缩进 + 次要色 */
+.md blockquote {
+  padding-left: var(--space-4);
+  color: var(--color-text-secondary);
+}
+
+/* 分隔线：同“设置”上面那道淡横线 */
+.md hr {
+  height: var(--border-width);
+  border: 0;
+  background: var(--color-surface-selected);
+}
+
+.link {
+  color: var(--color-accent-default);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration: underline;
+}
+
+.image {
+  color: var(--color-text-tertiary);
+}
+
+/* 表格：不画格线，表头加粗、隔行浅底；太宽横向滚 */
+.scroll {
+  margin: var(--space-3) 0;
+  overflow-x: auto;
+}
+
+.scroll table {
+  border-collapse: collapse;
+  font-size: var(--font-size-body);
+  line-height: var(--font-line-body);
+}
+
+.scroll th,
+.scroll td {
+  padding: var(--space-1) var(--space-3);
+  text-align: left;
+  vertical-align: top;
+}
+
+.scroll th {
+  font-weight: var(--font-weight-semibold);
+}
+
+.scroll tbody tr:nth-child(odd) {
+  background: var(--color-surface-selected);
+}

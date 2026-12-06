@@ -1,0 +1,7 @@
+.rule {
+  flex: none;
+  height: var(--border-width);
+  margin: 0 var(--space-2);
+  border: 0;
+  background: var(--color-surface-selected);
+}

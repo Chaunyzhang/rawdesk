@@ -1,0 +1,81 @@
+.sidebar {
+  position: absolute;
+  inset-block: var(--layout-inset);
+  left: var(--layout-inset);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: var(--layout-sidebar);
+  padding: var(--space-3);
+}
+
+/* 顶上一行：品牌名，右边“＋”、搜索钮、收起按钮（老板 2026-12-04；“＋”和搜索 2026-12-06） */
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--control-lg);
+  padding-left: var(--space-2);
+}
+
+.nav {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-1); /* 系统一组行间稍松于业务组里的岗位行（老板 2026-12-04） */
+}
+
+.grow {
+  flex: 1;
+}
+
+/* 业务：全部业务在一个滚动区；每组之间隔 12px（照 Claude 桌面端项目组之间的空） */
+.org {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.business {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+}
+
+/* 名字 + 后缀（Worker 个数）一行，名字先截断 */
+.name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.foot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+
+/* 上下级：下级比上级往右缩进一格（一个图标 + 间距），最多缩 3 层（照 Notion 侧栏页面树） */
+.depth0 {
+  display: contents;
+}
+
+.depth1 {
+  padding-left: calc(var(--icon-sm) + var(--space-2));
+}
+
+.depth2 {
+  padding-left: calc((var(--icon-sm) + var(--space-2)) * 2);
+}
+
+.depth3 {
+  padding-left: calc((var(--icon-sm) + var(--space-2)) * 3);
+}
