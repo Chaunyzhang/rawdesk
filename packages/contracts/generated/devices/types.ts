@@ -735,7 +735,11 @@ export type WorkspaceLocation = {
 }
 
 /**
- * The holder pins a directory revision or a Git checkout revision and its exact commit.
+ * The holder pins the location and directory identity, records the exact verified commit
+ * for a Git checkout, and assigns a holder-local, monotonically increasing version of at
+ * least 1. The holder persists issued revisions and their pinned identities across
+ * restarts. A revision records what the holder pinned at issuance. The directory contents
+ * can change afterward.
  */
 export type WorkspaceRevision = {
     commit?:  string;
