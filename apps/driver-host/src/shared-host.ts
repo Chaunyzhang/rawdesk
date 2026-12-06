@@ -104,7 +104,7 @@ export function serveSharedHost(hostLaunchId: string) {
       catch (error) { send(treeId, { method: 'sessionSealed', id: message.id, error: String(error) }); }
       return;
     }
-    if (message.method === 'disconnect') { session.disconnect(); return; }
+    if (message.method === 'disconnect') { session.disconnect((message as { remoteApproval?: boolean }).remoteApproval === true); return; }
     if (message.method === 'accountProbe') {
       try { send(treeId, { method: 'accountProbed', id: message.id, result: await session.accountStatus() }); }
       catch { send(treeId, { method: 'accountProbed', id: message.id }); }

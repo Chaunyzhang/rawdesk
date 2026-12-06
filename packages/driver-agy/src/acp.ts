@@ -286,6 +286,17 @@ export class AgyConnection implements TrustedExecutionPort {
     return [event];
   }
 
+  disconnectPermissions(matches: (request: import('./events.js').PendingApproval) => boolean = () => true) {
+    const closed = [];
+    for (const [id, pending] of this.permissions) {
+      if (!matches(pending.report)) continue;
+      this.permissions.delete(id);
+      this.send({ id: pending.id, result: permissionResult(pending, 'deny', true) });
+      closed.push(pending.report);
+    }
+    return closed;
+  }
+
   // EOF, timeout, missing scope or interleaving that cannot be attributed.
   disconnect(reason: string): Observation[] {
     if (this.closed) return [];

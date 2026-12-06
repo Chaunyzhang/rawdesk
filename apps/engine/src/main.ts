@@ -29,8 +29,9 @@ import { engineAt, localFailure } from '@rawdesk/device-transport/local';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
 import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
 import {
-  notifyDecisions, approvalRequestCommand, approvalDecisionCommands, managedToolActions,
+  notifyDecisions, notifyRemoteDecision, approvalRequestCommand, approvalDecisionCommands, managedToolActions,
 } from './execution/approval-commands.js';
+import { peerReconciliation } from './execution/peer-approval.js';
 import { deliveryStore } from './execution/broker.js';
 import { companyAccountProbes } from './execution/account-probes.js';
 import { reconcileRetiredLaunch } from './execution/prepare-round.js';
@@ -146,13 +147,15 @@ function companyWriter(options: Start, company: CompanyAddress) {
     toolDescriptions: () => JSON.stringify(tools.tools), recoverPlacement: placement.recover, reconcileRetired: launch => reconcileRetiredLaunch(wakeDeps, launch), forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
   const { schedule } = mailWork;
   const recover = peerMail.recover(mailWork.recover);
-  const decisionsChanged = notifyDecisions(options, company, liveControls);
+  const decisionsChanged = notifyDecisions(options, company, liveControls, db);
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
   const work = workCommands({
-    options, company, db, writer, commit, mutations, artifactStore, peerArtifacts, delivery, liveControls, committed, decisionsChanged, schedule,
+    options, company, db, writer, commit, mutations, artifactStore, peerArtifacts, delivery, liveControls, committed, schedule,
+    decisionsChanged: (actionId, execution) => notifyRemoteDecision(options, company, execution, actionId),
   });
   const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed)),
     ...workspaceCommands(options, company, writer, work.pending)]);
+  writeHandlers.set('actions.reconcile', peerReconciliation(options, db, commit, mutations.get('actions.reconcile')!, work.handlers.get('actions.reconcile')!));
   writeHandlers.set('devices.attachVm', devices.attach);
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, company, db, writer, committed, decisionsChanged }));
   const cliTools = createSessionTools(groups, writeHandlers);

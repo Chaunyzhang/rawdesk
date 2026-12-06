@@ -16,6 +16,7 @@ import type { createSessionIdentity } from '../mcp/identity.js';
 import { createSessionServer, type createSessionTools } from '../mcp/server.js';
 import { resumeCheckpoint } from '../runtime/handoff.js';
 import type { WriterAction, Commit } from '../runtime/writer-commands.js';
+import { checkIssuedPermission, closeAttemptApprovals, closePeerApprovals } from './peer-approval.js';
 import { reportWithApprovals } from './approval-commands.js';
 import { beginRoundReconnect, confirmRoundReconnect, markUnconfirmed, requireReconnectedReport } from './dispatch.js';
 import { sameVendorRound, harnessHandshakeAck, hostCommandVersions, InvalidDriverReport } from './ingest.js';
@@ -23,6 +24,7 @@ import { ingestControlResponse, lookupIssuedIntervention, recordTreeControl } fr
 import { executionConfig, budgetFor } from './round-config.js';
 import { heldAttempts, holdsRound, type LiveControl, type roundControls } from './round-control.js';
 import type { DriverCheckpoint } from '@rawdesk/contracts/driver';
+import { watermark } from '@rawdesk/sqlite-store/company-db';
 import { archiveRemote } from './peer-archive.js';
 import { peerRoundAction } from './peer-round-actions.js';
 import { put, type MailIntent } from './wake.js';
@@ -126,7 +128,7 @@ export function roundWriterActions(deps: {
       liveControls.set(round.role.roleId, controlForRound(round, tree, link, value.remoteControl));
     const controls = round && liveControls.get(round.role.roleId);
     if (controls && controls.attemptId === round.attemptId) {
-      if (report.kind === 'driver.terminal') liveControls.delete(round.role.roleId);
+      if (report.kind === 'driver.terminal') { controls.closePermissions?.(); liveControls.delete(round.role.roleId); }
       else if (report.kind === 'driver.approvalPending') controls.permissions?.();
       else if (['driver.roundOpened', 'driver.roundOpenedV2', 'driver.cancelReady', 'driver.toolResult'].includes(report.kind)) controls.drive();
     }
@@ -142,19 +144,33 @@ export function roundWriterActions(deps: {
           const remote = control.remote;
           if (!remote || remote.connectionGeneration > value.peer.connectionGeneration ||
               !sameInstance(remote.execution, value.peer.execution)) continue;
+          control.closePermissions?.();
           liveControls.delete(role);
         }
         const lost = remoteAttempts().filter(a => sameInstance(a.execution, value.peer.execution) &&
           a.connectionGeneration <= value.peer.connectionGeneration);
-        if (lost.length) commit('execution.disconnected', tx => {
+        commit('execution.disconnected', tx => {
+          closePeerApprovals(db, tx, value.peer.execution, value.peer.connectionGeneration);
           for (const { attemptId } of lost) markUnconfirmed(tx, { attemptId, reason: '与原执行机的连接已断开，等待核对原轮' });
         });
+        committed.postMessage(watermark(db));
         setImmediate(schedule);
         return {};
       }
       if (value.method === 'archiveSegment') return commit('execution.remoteArchive', tx =>
         archiveRemote(tx, value.peer, value.params.segment, value.params.archived));
-      const result = commit('execution.peerRound', tx => peerRoundAction(tx, db, value.peer, value.launch, value.method, value.params));
+      const result = commit('execution.peerRound', tx => {
+        const response = peerRoundAction(tx, db, value.peer, value.launch, value.method, value.params);
+        if (value.method === 'issuedIntervention' && response && typeof response === 'object' && 'intent' in response &&
+            response.intent.kind === 'permissionReply') checkIssuedPermission(tx, value.launch, value.peer, response);
+        if (value.method === 'failed' && value.params.uncertain)
+          closeAttemptApprovals(db, tx, value.launch.permit.binding.round.attemptId, value.peer.connectionGeneration);
+        return response;
+      });
+      if (value.method === 'report' && value.params.kind === 'driver.commandCapabilities' &&
+          result && typeof result === 'object' && 'open' in result &&
+          value.peer.commandVersions?.['execution.approval'] === 1 && value.peer.commandVersions?.['execution.control'] === 1)
+        return { ...result, remoteApprovalVersion: 1 };
       if (result && typeof result === 'object' && 'forward' in result) return report({ ...result, remoteControl: value.method !== 'retainedReport' && value.peer.commandVersions?.['execution.control'] && value.peer }, value.method === 'reconnectReport');
       if (value.method === 'reconnectCheckpoint' && value.params.checkpoint.liveRound && value.peer.commandVersions?.['execution.control']) {
         const { round } = value.launch.permit.binding;
@@ -166,7 +182,10 @@ export function roundWriterActions(deps: {
         const control = liveControls.get(round.role.roleId);
         if (control && control.attemptId === round.attemptId) control.drive();
       }
-      if (value.method === 'failed') setImmediate(schedule);
+      if (value.method === 'failed') {
+        if (value.params.uncertain) committed.postMessage(watermark(db));
+        setImmediate(schedule);
+      }
       return result;
     },
     issuedIntervention(value) {

@@ -34,7 +34,6 @@ import {
   startCompanyThread, companyThreadClient, serveCompanyThread, verifyCompany, watermark, type CompanyDatabase,
 } from '@rawdesk/sqlite-store/company-db';
 import { snapshotReader, type CompanyRead, type CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
-import type { ManagedToolSource } from '@rawdesk/system-integrations/git/managed-tools';
 import { type ApprovalReader, lookupTool } from '../execution/approval-commands.js';
 import { mailEvidence } from '../memory/mail-evidence.js';
 import { canReadEvidence, conversationViewer, readCompanyView, type PublicRead } from './company-views.js';
@@ -59,7 +58,7 @@ type FinalQuery =
   | { kind: 'graph'; request: WorkRequest<'memory.graph'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'assignment'; request: AssignmentRead; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'assignments'; request: WorkRequest<'assignments.list'> }
-  | { kind: 'approval'; request: WorkRequest<'approvals.read'>; caller: AuthenticatedCaller; trustedOwner?: boolean; source?: ManagedToolSource | null; stored?: boolean }
+  | { kind: 'approval'; request: WorkRequest<'approvals.read'>; caller: AuthenticatedCaller; trustedOwner?: boolean; source?: import('../execution/approval-commands.js').ToolObservation; stored?: boolean }
   | { kind: 'controlReadings'; request: WorkRequest<'occupancy.controlReadings'> }
   | { kind: 'status'; request: WorkRequest<'occupancy.interruptStatus'> };
 
@@ -299,7 +298,7 @@ export function serveFinalReader(options: CompanyDatabase) {
               if (query.source === undefined) observe = id;
               return lookupTool(query.source)(tx, id);
             });
-            if (observe) return { observe, pinBase: card.action.binding.target.baseSha !== undefined };
+            if (observe) return { observe, execution: card.action.binding.execution, pinBase: card.action.binding.target.baseSha !== undefined };
             if (!card.report) {
               const attemptId = card.action.binding.originalAction.round.attemptId;
               const speech = db.prepare(`SELECT value_json ->> '$.body' AS body,commit_sequence,id FROM current_rows

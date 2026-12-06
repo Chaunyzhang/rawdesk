@@ -177,6 +177,29 @@ it('answers an unlisted or expired permission once on its original numeric RPC i
   }
 });
 
+it('declines only unanswered permissions when the original peer disconnects', async () => {
+  const { driver, grant, io } = rig('thread');
+  const params = { threadId: 'thread', turnId: 'turn', itemId: 'call' };
+  const ask = (id: number, method: string) => driver.observe({ id, method, params }, evidence)[0] as ApprovalPending;
+  const sent = ask(0, 'item/commandExecution/requestApproval');
+  const command = ask(1, 'item/commandExecution/requestApproval');
+  const permission = ask(2, 'item/permissions/requestApproval');
+  const [form] = driver.observe({ id: 3, method: 'item/tool/requestUserInput', params: { ...params,
+    questions: [{ id: 'answer', question: 'Name?' }] } }, evidence) as [FormPending];
+  const f = frame(sent.target, { kind: 'permissionReply', actionId: 'action', toolCallId: sent.toolCallId,
+    basis: 'notListed', decision: 'allow' }, sent.vendorRequestId, sent.parameterDigest);
+  grant(f, { permission: { basis: 'notListed', request: sent } });
+  await driver.execute(f);
+  expect(driver.disconnectPermissions()).toEqual([command, permission]);
+  expect(driver.disconnectPermissions()).toEqual([]);
+  expect(vi.mocked(io.finishRequest).mock.calls).toEqual([[1, { result: { decision: 'decline' } }],
+    [2, { result: { permissions: {}, scope: 'turn' } }]]);
+  const answer = frame(form.target, { kind: 'formReply', answers: [{ fieldId: 'answer', text: 'ok' }] }, form.vendorRequestId, form.parameterDigest);
+  grant(answer, { form });
+  await driver.execute(answer);
+  expect(io.respond).toHaveBeenLastCalledWith(3, { answers: { answer: { answers: ['ok'] } } });
+});
+
 it('keeps a secret as a field name until the trusted reply and preserves ordinary option ids', async () => {
   const { driver, grant, io } = rig('thread');
   const [form] = driver.observe({ id: 'q', method: 'item/tool/requestUserInput', params: { threadId: 'thread', turnId: 'turn',
