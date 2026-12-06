@@ -35,7 +35,7 @@ type Route = Pick<Awaited<ReturnType<typeof startPairing>>, 'live' | 'request' |
 type Live = NonNullable<ReturnType<Route['live']>>;
 type ReceiptIdentity = Pick<RemoteSessionRPC, 'origin' | 'originalRequestId' | 'parameterDigest'>;
 type SavedBinding = { origin: RemoteRoundRef; cli: string; mcp: string };
-type Attachment = { stop: AbortController; generation: number; closed: Promise<void>; drain?: () => void };
+type Attachment = { stop: AbortController; generation: number; closed: Promise<void>; finish?: () => void };
 type Session = { saved: SavedBinding; attachment?: Attachment; draining?: Promise<void> };
 type Payload = Pick<RemoteSessionRPC, 'command' | 'tokenDigest' | 'sequence' | 'bytesBase64' | 'via'>;
 const operations: Readonly<Record<string, { kind: string; callers: readonly string[] }>> = {
@@ -114,15 +114,16 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
     cli.set(saved.cli, session);
     return session;
   }
-  function detach(session: Session) {
-    const attached = session.attachment;
+  function detach(session: Session, attached = session.attachment) {
     if (!attached) return;
-    delete session.attachment;
-    attached.stop.abort();
-    if (attached.drain) {
+    if (session.attachment === attached) {
+      delete session.attachment;
       session.draining = attached.closed;
-      attached.drain();
     }
+    attached.stop.abort();
+    const finish = attached.finish;
+    delete attached.finish;
+    finish?.();
   }
   async function forget(file: string) {
     try { await unlink(file); }
@@ -212,6 +213,7 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
     const entry = await readLaunch(root, origin.tree.launchId);
     if (!entry?.proxy || !entry.agent || !equal(entry.tree, origin.tree) || !sameInstance(entry.execution, local) ||
         !sameInstance(entry.controller, origin.round.role)) throw localFailure('ACCESS_DENIED');
+    const proxyPid = entry.proxy.pid;
     if (live.signal.aborted || lifetime.signal.aborted) throw localFailure('HOST_OFFLINE');
     if (session.attachment?.generation === live.connectionGeneration) return;
     detach(session);
@@ -224,33 +226,54 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
     const attached: Attachment = { stop, generation: live.connectionGeneration, closed: closed.promise };
     session.attachment = attached;
     socket.on('error', () => socket.destroy());
-    socket.once('close', () => {
-      closed.resolve();
-      stop.abort();
-      if (session.attachment === attached) delete session.attachment;
-    });
     const signal = AbortSignal.any([live.signal, stop.signal, lifetime.signal]);
     const stopSocket = () => socket.destroy();
     lifetime.signal.addEventListener('abort', stopSocket, { once: true });
-    socket.once('close', () => lifetime.signal.removeEventListener('abort', stopSocket));
+    socket.once('close', () => {
+      closed.resolve();
+      stop.abort();
+      lifetime.signal.removeEventListener('abort', stopSocket);
+      if (session.attachment === attached) delete session.attachment;
+      if (session.draining === attached.closed) delete session.draining;
+    });
     try {
       await once(socket, 'connect', { signal });
       const lines = createInterface({ input: socket, crlfDelay: Infinity });
+      socket.once('close', () => lines.close());
       const frames = lines[Symbol.asyncIterator]();
-      const greeting = frames.next();
-      if (await socketPeerPid(versionRoot, socket) !== entry.proxy.pid) throw localFailure('ACCESS_DENIED');
-      const first = await greeting;
+      let receivedGreeting = false;
+      const greeting = frames.next().then(first => {
+        receivedGreeting = !first.done;
+        return first;
+      });
+      // Drain only a negotiated connection. A silent proxy cannot hold the next generation.
+      const cancelGreeting = () => { if (!receivedGreeting) socket.destroy(); };
+      signal.addEventListener('abort', cancelGreeting, { once: true });
+      const verifyPeer = socketPeerPid(versionRoot, socket).then(pid => {
+        if (pid !== proxyPid) throw localFailure('ACCESS_DENIED');
+      });
+      if (signal.aborted) cancelGreeting();
+      const [, first] = await Promise.all([verifyPeer, greeting])
+        .finally(() => signal.removeEventListener('abort', cancelGreeting));
       if (first.done) throw localFailure('HOST_OFFLINE');
       const { generation, engineLaunchId, drain } = JSON.parse(first.value);
       if (!Number.isSafeInteger(generation) || generation < 1 || typeof engineLaunchId !== 'string' || !engineLaunchId)
         throw localFailure('INVALID_ARGUMENT');
-      if (drain === true) attached.drain = () => { socket.write('{"kind":"mcp.drain"}\n'); };
-      if (signal.aborted) attached.drain?.();
       const handled = new Set<Promise<void>>();
+      attached.finish = drain === true
+        ? () => { if (!socket.destroyed) socket.write('{"kind":"mcp.drain"}\n'); }
+        : () => { void (async () => {
+          while (handled.size) await Promise.allSettled(handled);
+          socket.end();
+        })(); };
+      if (signal.aborted) {
+        if (drain !== true) throw localFailure('HOST_OFFLINE');
+        detach(session, attached);
+      }
       void (async () => {
         for await (const line of { [Symbol.asyncIterator]: () => frames }) {
           const frame = JSON.parse(line);
-          if (frame.kind === 'mcp.drained' && stop.signal.aborted && attached.drain) {
+          if (frame.kind === 'mcp.drained' && stop.signal.aborted && drain === true) {
             // The proxy stopped admitting HTTP before emitting this FIFO marker.
             await Promise.allSettled(handled);
             socket.end();
@@ -262,7 +285,11 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
           void task.catch(() => socket.destroy()).finally(() => handled.delete(task));
         }
       })().catch(() => socket.destroy());
-    } catch (reason) { socket.destroy(); throw reason; }
+    } catch (reason) {
+      socket.destroy();
+      throw signal.aborted ? localFailure('HOST_OFFLINE') : reason;
+    }
+    if (signal.aborted) throw localFailure('HOST_OFFLINE');
   }
 
   async function recover(live: Live, company: CompanyAddress) {

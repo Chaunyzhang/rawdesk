@@ -205,3 +205,107 @@ it('carries CLI and MCP over the executor gate, preserves rejection and clears d
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it.each(['detach', 'unbind', 'legacy-handshake', 'missing-greeting', 'drain-handshake'] as const)(
+  'closes the original proxy socket on %s',
+  async phase => {
+    const { A, execution, host, launchFor, secret, mcpSecret, sha } = await fixtures();
+    const root = mkdtempSync(join(tmpdir(), 'rd-rpc-close-'));
+    const endpoint = { instanceId: execution.instanceId, instanceRoot: join(root, 'instances', execution.instanceId) };
+    installLocalIdentity(endpoint, execution.deviceId);
+    const sockets = socketDirectory(endpoint), launch = launchFor();
+    const company: PeerIdentity = { mode: 'company', address: host, companyId: A.companyId, fingerprint: identity().fingerprint };
+    let link = new AbortController(), generation = 2;
+    const linkObservers = new Set<(peer: PeerIdentity, generation: number, online: boolean) => void>();
+    const service = executorSessionRpc(endpoint.instanceRoot, execution, root, () => ({
+      live: () => link.signal.aborted ? undefined : { peer: company, connectionGeneration: generation,
+        trustVersion: 1, commandVersions: {}, signal: link.signal },
+      request: async () => { throw Error('Lost link must not start a company RPC'); },
+      onLink(observer) { linkObservers.add(observer); return () => { linkObservers.delete(observer); }; },
+    }));
+    const early = phase.endsWith('handshake') || phase === 'missing-greeting';
+    const supportsDrain = phase === 'drain-handshake';
+    const verification = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const greeted = Promise.withResolvers<void>();
+    const identityProbe = vi.spyOn(processIdentity, 'socketPeerPid').mockImplementation(async (_version, socket) => {
+      if (early && phase !== 'missing-greeting') socket.once('data', () => greeted.resolve());
+      entered.resolve();
+      if (early) await verification.promise;
+      return process.pid;
+    });
+    const processRef = { pid: process.pid, parentPid: process.ppid, processGroupId: process.pid, startedAtUnixMicros: 1 };
+    const accepted = Promise.withResolvers<Socket>();
+    const order: string[] = [];
+    const socketsOpened = new Set<Socket>();
+    const proxy = createServer(socket => {
+      autoClose(socket);
+      if (order.length === 0) {
+        order.push('first');
+        socket.once('end', () => { order.push('first EOF'); });
+        accepted.resolve(socket);
+        if (phase === 'missing-greeting') return;
+      } else {
+        order.push('second');
+      }
+      socket.write(JSON.stringify({ generation: socketsOpened.size, engineLaunchId: launch.header.engineLaunchId,
+        ...(supportsDrain && { drain: true }) }) + '\n');
+    });
+    function autoClose(socket: Socket) {
+      socketsOpened.add(socket);
+      socket.once('close', () => socketsOpened.delete(socket));
+    }
+    function offline(notify = true) {
+      link.abort();
+      if (notify) for (const listener of linkObservers) listener(company, generation, false);
+    }
+    // The deadline only reports broken teardown. Passing always requires the actual socket event.
+    function eventually<T>(done: Promise<T>, message: string) {
+      return Promise.race([done, once(AbortSignal.timeout(350), 'abort').then(() => { throw Error(message); })]);
+    }
+    const bind = () => service.bind({ launch, cli: sha(secret), mcp: sha(mcpSecret) });
+    try {
+      await saveEntry(endpoint.instanceRoot, { tree: launch.tree, execution, controller: host, bootId: 'fixture',
+        executableDigest: '0'.repeat(64), controlSocket: join(sockets, 'control.sock'), proxy: processRef, agent: processRef }, true);
+      await once(proxy.listen(join(sockets, 'm-remote.sock')), 'listening');
+      service.start();
+      const bound = bind().catch((error: unknown) => error);
+      const socket = await accepted.promise;
+      const eof = once(socket, 'end');
+      if (!early) {
+        expect(await bound).toBeUndefined();
+        if (phase === 'unbind') await service.unbind(launch);
+        else offline();
+      } else {
+        await entered.promise;
+        if (phase !== 'missing-greeting') await eventually(greeted.promise, 'Guardian did not read the proxy greeting');
+        offline(!supportsDrain);
+        verification.resolve();
+        const outcome = await eventually(bound, 'Binding did not stop when its handshake was aborted');
+        expect.soft(outcome).toMatchObject({ error: { code: 'HOST_OFFLINE' } });
+      }
+
+      if (supportsDrain) {
+        const replies = createInterface({ input: socket })[Symbol.asyncIterator]();
+        const first = await eventually(replies.next(), 'New proxy never received a drain request');
+        expect(JSON.parse(first.value!)).toEqual({ kind: 'mcp.drain' });
+        link = new AbortController(); generation = 3;
+        const rebound = bind().catch((error: unknown) => error);
+        socket.write('{"kind":"mcp.drained"}\n');
+        await eventually(eof, 'Guardian did not close after its drain ACK');
+        expect(await eventually(rebound, 'Next generation did not attach after drain')).toBeUndefined();
+        expect(order).toEqual(['first', 'first EOF', 'second']);
+      } else {
+        await eventually(eof, 'Legacy proxy did not receive EOF');
+      }
+    } finally {
+      verification.resolve();
+      service.close();
+      for (const socket of socketsOpened) socket.destroy();
+      if (proxy.listening) await new Promise<void>(resolve => proxy.close(() => resolve()));
+      identityProbe.mockRestore();
+      rmSync(sockets, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
