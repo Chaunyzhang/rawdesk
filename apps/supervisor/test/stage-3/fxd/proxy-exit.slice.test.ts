@@ -23,10 +23,12 @@ it.runIf(process.platform === 'darwin')('keeps the fixture proxy alive until its
       try { process.kill(Number(fs.readFileSync(${JSON.stringify(pidFile)})), 0); fs.writeFileSync(${JSON.stringify(result)}, 'alive'); }
       catch (error) { fs.writeFileSync(${JSON.stringify(result)}, error.code); }
     });`);
-    const script = `const socket = require('node:net').connect(${JSON.stringify(address)});
+    // The observer signals the proxy as soon as it accepts this connection.
+    const script = `const socket = new (require('node:net').Socket)();
       require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
       process.on('SIGTERM', () => socket.write('stopping'));
-      socket.on('data', () => process.exit()); socket.on('end', () => process.exit());`;
+      socket.on('data', () => process.exit()); socket.on('end', () => process.exit());
+      socket.connect(${JSON.stringify(address)});`;
     const bootstrap = { command: process.execPath, args: ['-e', script], env: {}, cwd: root, sockets: root,
       identityProgram: cachedProgram(checkout, 'process-identity'), tree: { launchId: 'proof' } };
     const connected = once(observer, 'connection', { signal });
