@@ -7,7 +7,7 @@ import { companyCommit } from '../../../src/runtime/writer-commands.js';
 import type { Start } from '../../../src/runtime/writer-config.js';
 import { owner } from '../../stage-2/task-4/fixture.js';
 import { expect } from 'vitest';
-import { fixture, account, business, repo, host, editor, company } from '../../stage-2/task-4/fixture.js';
+import { fixture, account, business, global, office, repo, host, editor, company } from '../../stage-2/task-4/fixture.js';
 import { takeOpen, consumeOpenPermit, confirmTree } from '../../../src/execution/dispatch.js';
 import { settingsFor, prepareRoleSession } from '../../../src/execution/role-input.js';
 import { put, prepareMailWake, attemptRef } from '../../../src/execution/wake.js';
@@ -30,15 +30,19 @@ export function route(generation: number, writer: string, accountRef: string) {
 const price = { effectiveFromMs: 0, sourceRef: 'published', vendor: 'codex', version: 'catalog', currency: 'USD', tokensPerUnit: 1_000_000,
   models: [{ model: 'base', rates: { input: 1_000_000, output: 1_000_000, cacheCreation: 0, cacheRead: 0 } }] };
 
-export function opened(f: ReturnType<typeof fixture>) {
+export function opened(f: ReturnType<typeof fixture>, roundScope = scope) {
   const budget = createBudgetPort(() => price);
+  if (roundScope.scope === 'company') {
+    f.write(tx => f.configure(tx, editor, global, '公司岗', 2));
+    expect(f.post(global, 'company-wake', office, editor).status).toBe('received');
+  }
   const offered = f.offer(scope, 'original', repo);
   expect(offered.status).toBe('applied');
   const { round, tree, permit, caller, launch } = f.write(tx => {
     put(tx, { domain: 'budget.priceCatalog', id: JSON.stringify(['codex', 'USD']) }, { tableIds: [JSON.stringify(['codex', 'USD', 'catalog'])] });
     put(tx, { domain: 'budget.priceTable', id: JSON.stringify(['codex', 'USD', 'catalog']) }, price);
     const workspace = { ...repo, ownerDeviceId: execution.deviceId };
-    const input = settingsFor(tx, editor, { scope, workspace });
+    const input = settingsFor(tx, editor, { scope: roundScope, workspace });
     const registered = registerAccount(tx, { execution, driverId: 'codex', configRef: 'isolated-test', authMode: 'subscription' });
     tx.apply(registered.changes);
     put(tx, trustRef(execution), { peer, paired: true, decisionId: 'paired', connectionGeneration: 1 });
@@ -66,7 +70,7 @@ export function opened(f: ReturnType<typeof fixture>) {
       proxy: { pid: 21, parentPid: 1, processGroupId: 21, startedAtUnixMicros: 1 } });
     expect(consumeOpenPermit(tx, budget, frame.permit)).toBe('consumed');
     put(tx, attemptRef(round.attemptId), { ...tx.readRow(attemptRef(round.attemptId))!.value, state: 'inRound' });
-    const issued = issueSessionToken({ ...scope, execution, tree, role: editor, occupancyGeneration: round.occupancyGeneration, sessionId: round.sessionId });
+    const issued = issueSessionToken({ ...roundScope, execution, tree, role: editor, occupancyGeneration: round.occupancyGeneration, sessionId: round.sessionId });
     tx.apply(issued.changes);
     const caller = sessionCaller(tx.readRow(tokenRef(sessionDigest(issued.secret)))!.value as import('@rawdesk/contracts/work').SessionToken<'wire'>);
     return { round, tree, permit: frame.permit, caller, launch };
@@ -76,8 +80,8 @@ export function opened(f: ReturnType<typeof fixture>) {
 }
 
 
-export function deliveryCommands(f: ReturnType<typeof fixture>, instanceRoot: string, transfer: Parameters<typeof executionDeliveries>[5]) {
-  const options = { instance: host, endpoint: { instanceRoot, instanceId: host.instanceId } } as Start;
+export function deliveryCommands(f: ReturnType<typeof fixture>, instanceRoot: string, transfer?: Parameters<typeof executionDeliveries>[5]) {
+  const options = { launch: 'writer', instance: host, endpoint: { instanceRoot, instanceId: host.instanceId } } as Start;
   const commit = companyCommit(f.writer, company, owner);
   const delivery = executionDeliveries(options, company, f.db, commit, f.writer, transfer);
   const unused = () => { throw Error('Unexpected local worktree operation'); };

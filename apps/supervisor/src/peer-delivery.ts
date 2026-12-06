@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { fstatSync, read } from 'node:fs';
-import { mkdir, mkdtemp, open, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, rm, writeFile } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { isDeepStrictEqual as equal, promisify } from 'node:util';
+import { replaceFile } from '@rawdesk/process-platform/files';
 import { createChunkReceiver } from '@rawdesk/artifact-store/chunks';
 import { ChunkSendError, sendMissingChunks } from '@rawdesk/artifact-store/chunk-client';
 import { readExecutionScope, type CompanyAddress, type ExecutionScope, type InstanceAddress, type InstanceConfiguration, type WireCommandEnvelope } from '@rawdesk/contracts/base';
@@ -31,12 +33,28 @@ const fileValid: (value: unknown) => boolean = getValidator('#/definitions/Regis
 const readBlock = promisify(read);
 const manifestValid: (value: unknown) => boolean = getValidator('#/definitions/ChunkManifest');
 const branch = (r: Request) => 'refs/heads/rawdesk-delivery/' + hash([r.company, r.assignmentId, r.launch.permit.binding.round.attemptId, r.commandId]);
+const validScope = getValidator('base.json#/definitions/ExecutionScope');
+function permitsScope(r: Request) {
+  const permit = readExecutionScope(r.company.companyId, r.launch.permit.binding);
+  return validScope(r.scope) && r.scope.companyId === r.company.companyId && (permit.scope === 'company' || equal(permit, r.scope));
+}
 function sourceFile(r: Request) {
   const root = r.launch.workspace, source = r.file?.location;
   if (!source) return;
   const path = posix.relative(root.relativePath, source.relativePath);
   if (!fileValid({ assignmentId: r.assignmentId, executionFile: r.file }) || !sameInstance(source.holder, r.launch.permit.binding.execution) || source.rootId !== root.rootId ||
       !path || posix.isAbsolute(path) || path.split('/').includes('..')) throw localFailure('ACCESS_DENIED');
+}
+type ReadAt = (data: Buffer, at: number, length: number, position: number) => Promise<{ bytesRead: number }>;
+export async function readDeliveryBlock(readAt: ReadAt, offset: number, length: number) {
+  const data = Buffer.alloc(length);
+  let at = 0;
+  while (at < length) {
+    const { bytesRead } = await readAt(data, at, length - at, offset + at);
+    if (!bytesRead) throw localFailure('WRITE_CONFLICT');
+    at += bytesRead;
+  }
+  return data;
 }
 export function peerDeliveryRoutes(instanceRoot: string, adapter: (holder: InstanceAddress) => Adapter, pairing: () => Pair | undefined) {
   const active = new Map<string, Promise<ChunkManifest>>();
@@ -47,9 +65,9 @@ export function peerDeliveryRoutes(instanceRoot: string, adapter: (holder: Insta
     const prior = await readRecord<ChunkManifest>(join(dir, 'manifest.json'));
     if (prior) return prior;
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    const scratch = await mkdtemp(join(dir, 'prepare-'));
+    const file = join(dir, 'prepare-' + randomUUID());
     try {
-      const file = join(scratch, 'bytes'), copy = adapter(local);
+      const copy = adapter(local);
       if (r.file) {
         if (r.file.identity && r.file.version !== undefined) {
           const stored = await copy.files.read({ revision: { ...r.file, identity: r.file.identity, version: r.file.version } });
@@ -83,10 +101,10 @@ export function peerDeliveryRoutes(instanceRoot: string, adapter: (holder: Insta
       result.asset.scope = r.scope;
       const fd = await open(file, 'r+');
       try { await fd.sync(); } finally { await fd.close(); }
-      await rename(file, join(dir, 'bytes'));
+      await replaceFile(file, join(dir, 'bytes'));
       await publishRecord(join(dir, 'manifest.json'), result);
       return result;
-    } finally { await rm(scratch, { recursive: true, force: true }); }
+    } finally { await rm(file, { force: true }); }
   }
   function remote(config: InstanceConfiguration, next: Remote): Remote {
     if (config.mode !== 'executor') return next;
@@ -98,7 +116,7 @@ export function peerDeliveryRoutes(instanceRoot: string, adapter: (holder: Insta
             !sameCompany(r.company, { ...hello.source.address, companyId: hello.source.companyId }) ||
             !sameCompany(r.company, r.launch.permit.binding.round.role) || !sameInstance(config.address, r.launch.permit.binding.execution) ||
             !sameInstance(config.address, hello.target.address) || !hello.target.allowedCompanies?.some(c => sameCompany(c, r.company)) ||
-            !equal(r.scope, readExecutionScope(r.company.companyId, r.launch.permit.binding)) || wire.commandId !== r.commandId) throw localFailure('ACCESS_DENIED');
+            !permitsScope(r) || wire.commandId !== r.commandId) throw localFailure('ACCESS_DENIED');
         const record = await readRecord<{ launch: Launch; phase: string }>(join(instanceRoot, 'peer-launches', inventoryKey([r.launch.tree.launchId]) + '.json'));
         if (!record || !['opened','spending'].includes(record.phase) || !equal(record.launch, r.launch)) throw localFailure('ACCESS_DENIED');
         sourceFile(r);
@@ -114,8 +132,7 @@ export function peerDeliveryRoutes(instanceRoot: string, adapter: (holder: Insta
           if (!chunk) throw localFailure('WRITE_CONFLICT');
           const fd = await open(join(dir, 'bytes'), 'r');
           try {
-            const data = Buffer.alloc(chunk.length);
-            if ((await fd.read(data, 0, data.length, chunk.offset)).bytesRead !== data.length) throw localFailure('WRITE_CONFLICT');
+            const data = await readDeliveryBlock(fd.read.bind(fd), chunk.offset, chunk.length);
             yield { data: data.toString('base64') };
           } finally { await fd.close(); }
         } else if (wire.method === 'execution.deliveryReceived' && kind === 'command') {
@@ -128,7 +145,7 @@ export function peerDeliveryRoutes(instanceRoot: string, adapter: (holder: Insta
     const { company, launch, file } = r, holder = launch.permit.binding.execution;
     const local = { deviceId: company.deviceId, instanceId: company.instanceId };
     const root = join(instanceRoot, 'companies', 'company-' + encodeURIComponent(company.companyId), 'artifacts', 'chunks');
-    if (!sameCompany(launch.permit.binding.round.role, company) || r.scope.companyId !== company.companyId) throw localFailure('ACCESS_DENIED');
+    if (!sameCompany(launch.permit.binding.round.role, company) || !permitsScope(r)) throw localFailure('ACCESS_DENIED');
     sourceFile(r);
     const receiptDir = join(root, 'receipts');
     const receiptPath = join(receiptDir, hash(r) + '.json');

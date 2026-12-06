@@ -447,7 +447,8 @@ export function createWorkspaceTransfer(options: WorkspaceFilesOptions, gitPath 
     if (oid !== undefined && !objectId.test(oid)) invalid();
     const cwd = await mkdtemp(join(instanceRoot, 'workspace-files', 'delivery-'));
     const isolated = { cwd, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, LC_ALL: 'C',
-      HOME: cwd, USERPROFILE: cwd, XDG_CONFIG_HOME: cwd,
+      HOME: cwd, USERPROFILE: cwd, XDG_CONFIG_HOME: cwd, TMPDIR: cwd, TEMP: cwd, TMP: cwd,
+      WINDIR: process.env.WINDIR, ComSpec: process.env.ComSpec,
       GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull, GIT_TERMINAL_PROMPT: '0', GIT_ALLOW_PROTOCOL: 'https' },
       verify: () => signal.throwIfAborted() };
     try {
@@ -562,29 +563,57 @@ export function createWorkspaceTransfer(options: WorkspaceFilesOptions, gitPath 
       if (!expected && !pr || expected && !objectId.test(expected) || pr && (!Number.isSafeInteger(pr.number) || pr.number < 1)) invalid();
       const remoteRef = pr ? 'refs/pull/' + pr.number + '/head' : expected!;
       const local = isAbsolute(origin) || origin.startsWith('file:');
+      const canBundle = !pr && !!expected;
+      if (!local && /^[\w.-]+@[\w.-]+:[^:\s]+$/.test(origin)) {
+        if (canBundle) return;
+        denied();
+      }
       const url = local ? undefined : (() => { try { return new URL(origin); } catch { return denied(); } })();
+      if (url?.protocol === 'ssh:' && url.hostname && !url.password && !url.search && !url.hash && canBundle) return;
       if (url && (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)) denied();
-      if (pr && pr.repository !== origin && (!url || pr.repository !== url.pathname.slice(1).replace(/\.git$/, ''))) denied();
+      if (pr && pr.repository !== origin && (!url || !matchesDeliveryRepository(pr.repository, url))) denied();
       return deliveryStage(expected, signal, async stage => {
-        let actual: string;
+        let actual: string | undefined;
         if (local) {
           // A local remote must itself be in this registered root and pass the same repository guard.
           const location = await files.withObject({ ...destination, relativePath: '.' }, async root => {
-            const path = origin.startsWith('file:') ? fileURLToPath(origin) : origin;
+            let path = origin;
+            if (origin.startsWith('file:')) {
+              try {
+                const file = new URL(origin);
+                if (file.hostname || file.search || file.hash) denied();
+                path = fileURLToPath(file);
+              } catch { return denied(); }
+            }
             if (!within(root.path, path)) denied();
             return { ...destination, relativePath: relative(root.path, path).split('\\').join('/') || '.' };
           });
-          actual = await files.withObject(location, source => repository(source, async remote => {
-            const id = await commit(remote, remoteRef, signal);
-            await verifyPaths(location, await tree(remote, id, signal), remote, signal);
-            const pack = join(stage.cwd, 'remote.pack');
-            await packDelivery(remote, id, pack, signal);
-            await importPack(stage, pack, signal);
-            return id;
-          }, signal));
+          let opened = false;
+          actual = await files.withObject(location, source => {
+            opened = true;
+            return repository(source, async remote => {
+              const id = await text(remote, ['rev-parse', '--verify', '--quiet', '--end-of-options', remoteRef + '^{commit}'], signal)
+                .catch(error => { if (error.code === 1 && !signal.aborted) return undefined; throw error; });
+              if (!id) {
+                if (canBundle) return undefined;
+                conflict();
+              }
+              if (!objectId.test(id) || (expected && expected !== id)) conflict();
+              await verifyPaths(location, await tree(remote, id, signal), remote, signal);
+              const pack = join(stage.cwd, 'remote.pack');
+              await packDelivery(remote, id, pack, signal);
+              await importPack(stage, pack, signal);
+              return id;
+            }, signal);
+          }).catch(error => { if (!opened && canBundle && missing(error) && !signal.aborted) return undefined; throw error; });
+          if (!actual) return;
         } else {
-          await git(stage, ['-c', 'credential.helper=', '-c', 'http.followRedirects=false', '-c', 'fetch.fsckObjects=true',
-            'fetch', '--no-tags', '--no-recurse-submodules', '--', origin, remoteRef], signal);
+          const fetched = await git(stage, ['-c', 'credential.helper=', '-c', 'http.followRedirects=false', '-c', 'fetch.fsckObjects=true',
+            'fetch', '--no-tags', '--no-recurse-submodules', '--', origin, remoteRef], signal).then(() => true, error => {
+            if (canBundle && typeof error.code === 'number' && !signal.aborted) return false;
+            throw error;
+          });
+          if (!fetched) return;
           actual = await commit(stage, 'FETCH_HEAD', signal);
         }
         if (expected && expected !== actual) conflict();
@@ -595,6 +624,11 @@ export function createWorkspaceTransfer(options: WorkspaceFilesOptions, gitPath 
 
   return { verifyDelivery, exportDelivery, importDelivery, fetchDelivery, files, list, graph, diff, selection, prepare, applyFiles, applyGit, authorize,
     close() { files.close(); if (journal.isOpen) journal.close(); } };
+}
+
+function matchesDeliveryRepository(repository: string, origin: URL) {
+  const name = origin.pathname.slice(1).replace(/\/+$/, '').replace(/\.git$/i, '');
+  return repository.toLowerCase() === name.toLowerCase();
 }
 
 function zero(oid: string) { return '0'.repeat(oid.length); }

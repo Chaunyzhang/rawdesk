@@ -1,4 +1,6 @@
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -51,6 +53,32 @@ it('imports the exact commit offline, preserves the checkout, and verifies local
     await expect(host.copy.fetchDelivery(host.location, approved, 'refs/heads/review', pr, signal)).resolves.toMatchObject({ commit: approved });
     await expect(host.copy.fetchDelivery(host.location, base, 'refs/heads/wrong', pr, signal)).rejects.toMatchObject({ code: 'WRITE_CONFLICT' });
     expect(git(host.cwd, 'show', 'review:pr.txt')).toBe('reviewed');
+    let connections = 0;
+    const offline = createServer(socket => { connections++; socket.destroy(); });
+    try {
+      await once(offline.listen(0, '127.0.0.1'), 'listening');
+      const address = offline.address();
+      if (!address || typeof address === 'string') throw Error('Expected a loopback port');
+      git(host.cwd, 'remote', 'set-url', 'origin', `https://127.0.0.1:${address.port}/ChaunyZhang/RawDesk.git/`);
+      const pull = { number: 7, repository: 'chaunyzhang/rawdesk' };
+      await expect(host.copy.fetchDelivery(host.location, approved, ref, { ...pull, repository: 'another/rawdesk' }, signal))
+        .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+      expect(connections).toBe(0);
+      await expect(host.copy.fetchDelivery(host.location, approved, ref, pull, signal)).rejects.toThrow();
+      expect(connections).toBeGreaterThan(0);
+      const before = connections;
+      await expect(host.copy.fetchDelivery(host.location, approved, ref, undefined, signal)).resolves.toBeUndefined();
+      expect(connections).toBeGreaterThan(before);
+    } finally {
+      if (offline.listening) await new Promise<void>(resolve => offline.close(() => resolve()));
+    }
+    for (const origin of ['ssh://git@github.com/Owner/Repo.git', 'git@github.com:Owner/Repo.git']) {
+      git(host.cwd, 'remote', 'set-url', 'origin', origin);
+      await expect(host.copy.fetchDelivery(host.location, approved, 'refs/heads/ssh', undefined, signal)).resolves.toBeUndefined();
+      await expect(host.copy.fetchDelivery(host.location, approved, 'refs/heads/ssh-pr', pr, signal)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+    }
+    git(host.cwd, 'remote', 'set-url', 'origin', 'file://outside.invalid/share');
+    await expect(host.copy.fetchDelivery(host.location, approved, 'refs/heads/foreign', undefined, signal)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
     git(host.cwd, 'remote', 'set-url', 'origin', 'ext::unavailable');
     await expect(host.copy.fetchDelivery(host.location, approved, 'refs/heads/unsafe', undefined, signal)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
     if (process.platform !== 'win32') {

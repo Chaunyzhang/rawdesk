@@ -42,7 +42,11 @@ export function executionDeliveries(options: Start, company: CompanyAddress, db:
   function plan(tx: TransactionReader, wire: WireCommandEnvelope, caller: Caller) {
     const p = wire.params as Args, role = wire.target as RoleAddress;
     const assignment = tx.readRow({ domain: 'assignments.assignment', id: p.assignmentId })?.value as Assignment<'wire'> | undefined;
-    if (!assignment || !sameCompany(role, company)) return denied();
+    if (!sameCompany(role, company)) return denied();
+    if (!assignment) {
+      if ('executionFile' in p || !sameInstance(caller.source, host) || p.attachments?.length) return denied();
+      return;
+    }
     if (!('executionFile' in p) && !needsExecutionDelivery(tx, wire, caller, assignment)) return;
     if (!validate(wire)) throw localFailure('INVALID_ARGUMENT');
     const scope = readExecutionScope(company.companyId, assignment);
@@ -50,7 +54,9 @@ export function executionDeliveries(options: Start, company: CompanyAddress, db:
     const launch = typeof seat?.attemptId === 'string' ? tx.readRow(launchRef(seat.attemptId))?.value as Launch | undefined : undefined;
     if (!launch) return conflict();
     const { permit, tree } = launch, { round, execution } = permit.binding;
-    if (!equal(round.role, role) || !equal(readExecutionScope(company.companyId, permit.binding), scope) ||
+    const permitScope = readExecutionScope(company.companyId, permit.binding);
+    if (!equal(round.role, role) || scope.companyId !== company.companyId ||
+        (permitScope.scope === 'business' && !equal(permitScope, scope)) ||
         !equal(seat?.sessionId, round.sessionId) || seat?.occupancyGeneration !== round.occupancyGeneration ||
         !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId }) || sameInstance(execution, host) ||
         placementTrustError(tx, execution) || abandonedRequest(tx, round, permit.intentId)) return denied();
@@ -110,7 +116,12 @@ export function executionDeliveries(options: Start, company: CompanyAddress, db:
   async function verifyBytes(contentRef: string, byteLength: number, expected: string) {
     const sha = createHash('sha256');
     let size = 0;
-    for await (const bytes of createReadStream(join(root, contentRef))) { sha.update(bytes); size += bytes.length; }
+    try {
+      for await (const bytes of createReadStream(join(root, contentRef))) { sha.update(bytes); size += bytes.length; }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return conflict();
+      throw error;
+    }
     if (size !== byteLength || sha.digest('hex') !== expected) return conflict();
   }
   function recheck(tx: TransactionReader, wire: WireCommandEnvelope, caller: Caller) {

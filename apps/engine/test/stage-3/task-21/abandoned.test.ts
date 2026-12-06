@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
+import { reserve, consumePermit } from '@rawdesk/budget/reserve';
+import { companyTransactions } from '@rawdesk/sqlite-store/writer';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { reconnectCompanyPeer } from '@rawdesk/privacy/device-trust';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
@@ -11,13 +13,41 @@ import { company, editor, fixture, host, owner } from '../../stage-2/task-4/fixt
 import { opened, execution, route } from './fixture.js';
 
 it.each(['terminal', 'usage', 'meterReading', 'subagent', 'empty terminal', 'empty tokens'])('keeps abandoned %s replays on the original ledger', async kind => {
-  const f = fixture(), other = openCompanyDatabase({ path: ':memory:', company: { ...company, companyId: 'second' } });
+  const f = fixture(), second = { ...company, companyId: 'second' };
+  const other = openCompanyDatabase({ path: ':memory:', company: second });
   try {
-    const { round, tree, permit, launch } = opened(f);
+    const { round, tree, permit, launch, budget } = opened(f);
     const target = { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 };
     const session = { tree, driverLaunchId: 'fixture-driver', vendorInstanceId: 'vendor' };
     const reading = { consumptionId: permit.consumptionId, sourceId: 'real', model: 'base', tokens: { input: 6 },
       basis: { kind: 'reported', observedAtMs: 3, sourceRef: 'observed' } };
+    const secondCommit = companyCommit(companyTransactions(other, second), second, owner);
+    secondCommit('execution.testReserve', tx => {
+      // Both companies use this execution device, attempt ID and consumption ID.
+      const binding = { ...permit.binding, companyId: second.companyId, round: { ...round, role: { ...editor, ...second } } };
+      const reservation = reserve(tx, { binding, intentId: permit.intentId, currency: 'USD', estimatedMicros: 50,
+        windows: [{ windowId: 'w', reservedBps: 1 }], basis: { kind: 'estimated', sourceRef: 'second-estimate', observedAtMs: 1 } });
+      if (!reservation.admitted) throw Error('Second reservation rejected');
+      expect(reservation.permit.consumptionId).toBe(permit.consumptionId);
+      tx.apply(reservation.changes);
+      tx.apply(consumePermit(tx, reservation.permit));
+      // Keep this colliding consumption open alongside a previously settled turn.
+      const earlier = reserve(tx, { binding: { ...binding, round: { ...binding.round, attemptId: 'prior' } },
+        intentId: 'prior', currency: 'USD', estimatedMicros: 9, windows: [{ windowId: 'w', reservedBps: 1 }],
+        basis: { kind: 'estimated', sourceRef: 'prior', observedAtMs: 1 } });
+      if (!earlier.admitted) throw Error('Earlier reservation rejected');
+      tx.apply(earlier.changes);
+      tx.apply(consumePermit(tx, earlier.permit));
+      tx.apply(budget.settle(tx, earlier.permit.consumptionId, { kind: 'driver.terminal', target: { ...target, round: earlier.permit.binding.round },
+        header: { ...launch.header, sender: execution, receiver: host }, state: 'completed', sourceRef: 'prior-end',
+        reading: { ...reading, basis: { ...reading.basis, kind: 'reported' }, consumptionId: earlier.permit.consumptionId, tokens: { input: 9 } } }));
+      put(tx, { domain: 'execution.remoteLaunch', id: round.attemptId }, { ...launch, permit: reservation.permit });
+    });
+    const otherLedger = () => other.prepare("SELECT domain,id,value_json,version FROM current_rows WHERE domain LIKE 'budget.%' ORDER BY domain,id").all();
+    const originalLedger = otherLedger();
+    expect(originalLedger.some(row => row.domain === 'budget.posting')).toBe(true);
+    const otherActions = roundWriterActions({ db: other, commit: secondCommit, identity: { company: second, engineLaunchId: 'writer' },
+      liveControls: new Map(), committed: { postMessage() {} }, schedule() {} } as never);
     const meter = { reading, parentInclusion: 'independent', rawSourceId: 'raw', meterSequence: 1 };
     const schedule = vi.fn();
     const actions = roundWriterActions({ db: f.db, commit: companyCommit(f.writer, company, owner),
@@ -52,6 +82,10 @@ it.each(['terminal', 'usage', 'meterReading', 'subagent', 'empty terminal', 'emp
     const fact = kind === 'usage' ? { kind: 'driver.usage', reading } : kind === 'meterReading' ? { kind: 'driver.meterReading', session, usage: meter } :
       kind === 'subagent' ? { kind: 'driver.subagent', event: 'usage', session, sourceRef: 'child', child: { taskId: 'task', taskGeneration: 1 }, usage: meter } :
       { kind: 'driver.terminal', state: 'completed', finalText: 'late', sourceRef: 'end', ...(kind === 'terminal' && { reading }), ...(kind === 'empty tokens' && { reading: { ...reading, tokens: {} } }) };
+    expect(() => otherActions.peerRound!({ method: 'retainedReport', peer: next, launch, params: {
+      challenge: resumed.request.challenge, driverLaunchId: session.driverLaunchId,
+      report: { header: { ...header, connectionGeneration: 2, requestId: 'late' }, target, ...fact },
+    } })).toThrow('Remote round or live connection mismatch');
     const first = retained(fact, 'late');
     expect(first).toMatchObject({ kind: 'driver.reportAck' });
     expect(retained(fact, 'late')).toEqual(first);
@@ -67,10 +101,10 @@ it.each(['terminal', 'usage', 'meterReading', 'subagent', 'empty terminal', 'emp
     if (kind.startsWith('empty')) expect(after).toEqual(before);
     else {
       expect(after.slice(before.length)).toHaveLength(1);
-      expect(after.at(-1)?.kind).toBe('correction');
+      expect(after.at(-1)).toMatchObject({ kind: 'correction', amount: kind === 'terminal' ? 3 : -14 });
       expect(after.reduce((total, r) => total + Number(r.amount), 0)).toBe(6);
     }
-    expect(other.prepare("SELECT id FROM current_rows WHERE domain IN ('budget.reservation','budget.posting')").all()).toEqual([]);
+    expect(otherLedger()).toEqual(originalLedger);
   } finally { other.close(); f.db.close(); }
 });
 
