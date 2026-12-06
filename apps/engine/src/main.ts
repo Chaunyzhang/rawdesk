@@ -1,3 +1,4 @@
+import { companyBinding, firstCompanyThreads } from './runtime/company-threads.js';
 import { artifactLeaseCommits, artifactTransport, companyArtifacts } from './execution/peer-artifacts.js';
 import { peerRpcWriter, sessionWorkspaceAuthority } from './mcp/peer-rpc.js';
 import { randomUUID } from 'node:crypto';
@@ -71,7 +72,9 @@ import { mailHandlers, startEngine, type EngineAssembly } from './server.js';
 const { 'budget.read': _roundBudget, ...roundOps } = allRoundOps;
 const { 'budget.setLimit': _ownerBudget, 'privacy.setGrant': _ownerGrant, ...ownerOps } = allOwnerOps;
 const entry = new URL(import.meta.url);
-const finalReaders = createFinalReaders(entry, workerData?.readerPort);
+const binding = workerData?.companyBinding ? await companyBinding(workerData.companyBinding) : workerData;
+const firstCompany = firstCompanyThreads(entry);
+const finalReaders = createFinalReaders(entry, binding?.readerPort, firstCompany.take);
 
 function assemble(options: Start): EngineAssembly {
   const enrollment = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT + maxControlIdBytes + 65);
@@ -79,7 +82,7 @@ function assemble(options: Start): EngineAssembly {
   control.load();
 
   return {
-    baseGroup: false, writerEntry: entry, writerData: { options, enrollment },
+    baseGroup: false, firstCompany, writerEntry: entry, writerData: { options, enrollment },
     groups: [
       { operations: { [privateMethod]: { kind: 'command' } }, validate: wire => !!runtimeKey &&
         (wire as WireCommandEnvelope)?.params?.key === runtimeKey && (wire as WireCommandEnvelope).method === privateMethod },
@@ -97,7 +100,7 @@ function assemble(options: Start): EngineAssembly {
 }
 
 function companyWriter(options: Start, company: CompanyAddress) {
-  const db = existsSync(workerData.path) ? openRuntimeDatabase(workerData) : openCompanyDatabase(workerData);
+  const db = existsSync(binding.path) ? openRuntimeDatabase(binding, { initializeEmpty: binding.initializeEmpty }) : openCompanyDatabase(binding);
   const previous = options.previous.find(w => isDeepStrictEqual(w.company, company));
   const candidate = options.candidate && isDeepStrictEqual(options.candidate.company, company) ? options.candidate : undefined;
   const identity: WriterIdentity = candidate ?? { company, build: options.build, engineLaunchId: options.launch,
@@ -110,7 +113,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   if (state.active && !previous) collection.register(identity);
   if (state.active) collection.start();
   const writer = peerMailCommits(artifactLeaseCommits(collection.writer, options, company, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
-  const control = controls(options, workerData.enrollment);
+  const control = controls(options, binding.enrollment);
   const committed = new BroadcastChannel(options.launch + '/' + company.companyId);
   const mail = mailHandlers(options.presets, company);
   const root = options.endpoint.instanceRoot;
@@ -190,13 +193,13 @@ function companyWriter(options: Start, company: CompanyAddress) {
     options.instance, command.params.command as WireCommandEnvelope, sessionWorkspaceAuthority(commit)));
 
   serveWriterCommands(commands, control.forCaller, { state, sockets, close: () => { peerMail.close(); mailWork.close(); },
-    pending: work.pending, collection, committed, db });
+    pending: work.pending, collection, committed, db, instanceRoot: root });
   if (!previous && !candidate && !options.initial?.some(c => c.companyId === company.companyId)) setImmediate(recover);
 }
 
-if (!isMainThread && workerData.finalReader) serveFinalReader(workerData);
-else if (!isMainThread && workerData.runtimeControl) serveRuntimeControl(parentPort!, workerData.endpoint, workerData.key, workerData.toolPath);
-else if (!isMainThread) companyWriter(workerData.options, workerData.company);
+if (!isMainThread && binding.finalReader) serveFinalReader(binding);
+else if (!isMainThread && binding.runtimeControl) serveRuntimeControl(parentPort!, binding.endpoint, binding.key, binding.toolPath);
+else if (!isMainThread) companyWriter(binding.options, binding.company);
 else {
   if (!process.send) throw new Error('Engine requires supervisor registration');
   const [options] = await once(process, 'message') as [Start];

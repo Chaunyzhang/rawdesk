@@ -1,4 +1,5 @@
 import { channel } from 'node:diagnostics_channel';
+import { deliveryTiming } from '@rawdesk/diagnostics/delivery-timing';
 import { markCommand } from '@rawdesk/diagnostics/control-timing';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -51,7 +52,7 @@ export function writerControl(identity: WriterIdentity, db: DatabaseSync, action
 export function serveWriterCommands(commands: ReadonlyMap<string, CompanyCommand>,
   ownerFor: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined,
   lifetime: { close?(): void; state: WriterState; sockets: Set<Socket>; pending: ReadonlyMap<string, Promise<unknown>>;
-    collection: { close(): Promise<void> }; committed: BroadcastChannel; db: DatabaseSync }, port?: MessagePort) {
+    collection: { close(): Promise<void> }; committed: BroadcastChannel; db: DatabaseSync; instanceRoot?: string }, port?: MessagePort) {
   const settings = channel('rawdesk.writer-settings');
   if (settings.hasSubscribers) {
     const pragma = (key: string) => lifetime.db.prepare('PRAGMA ' + key).get()?.[key];
@@ -65,7 +66,11 @@ export function serveWriterCommands(commands: ReadonlyMap<string, CompanyCommand
       const signed = ['owner.challenge', 'devices.pair', 'devices.unpair', 'privacy.setGrant', 'budget.setLimit',
         'approvals.approve', 'approvals.reject', 'approvals.setRules'];
       const receipt = await handle(command, caller, signed.includes(command.method) ? ownerFor(caller) : undefined);
-      if (typeof receipt === 'object' && receipt !== null && 'commitSequence' in receipt) markCommand(command, 'committedMs');
+      if (typeof receipt === 'object' && receipt !== null && 'commitSequence' in receipt) {
+        markCommand(command, 'committedMs');
+        if (command.method === 'conversation.send' && command.target.companyId && typeof command.params.messageId === 'string' && lifetime.instanceRoot)
+          deliveryTiming(lifetime.instanceRoot)?.(command.target.companyId, [command.params.messageId], 'committed');
+      }
       return receipt;
     } catch (error) { throw failure(error, command.commandId); }
   }, async () => {

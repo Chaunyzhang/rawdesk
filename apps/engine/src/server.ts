@@ -1,4 +1,6 @@
-import { markCommand } from '@rawdesk/diagnostics/control-timing';
+import type { firstCompanyThreads } from './runtime/company-threads.js';
+import { deliveryTiming } from '@rawdesk/diagnostics/delivery-timing';
+import { controlClockMs, markCommand } from '@rawdesk/diagnostics/control-timing';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
@@ -27,6 +29,7 @@ import { localLog } from '@rawdesk/diagnostics/local-log';
 import { companyAddressFor, type CompanyPreset, type PresetRole } from '@rawdesk/organization/preset';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { serveCompanyWriter, startCompanyWriter } from '@rawdesk/sqlite-store/writer';
+import { incompleteCompanyInstall } from '@rawdesk/sqlite-store/company-db';
 import { startCompanyReader, type CompanyRead, type CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
 
 interface EngineStart {
@@ -63,6 +66,7 @@ export interface EngineAssembly {
   baseGroup?: boolean;
   companyReader?(id: string): { read: ReadCompany['read']; writerPort(): MessagePort };
   writerEntry?: URL;
+  firstCompany?: ReturnType<typeof firstCompanyThreads>;
   writerData?: Record<string, unknown>;
 }
 
@@ -130,7 +134,9 @@ function companyRuntime(company: CompanyAddress, path: string, presets: string, 
   return {
     get changed() { return changed.signal; },
     async write(command: WireCommandEnvelope, caller: AuthenticatedCaller) {
-      writer ??= startCompanyWriter({ ...db, ...(shared && { readerPort: shared.writerPort() }) }, assembly.writerEntry ?? new URL(import.meta.url));
+      writer ??= startCompanyWriter({ ...db, initializeEmpty: command.method === 'organization.create' &&
+        isCreateCompanyRequest(command as CommandEnvelope<'organization.create'>), ...(shared && { readerPort: shared.writerPort() }) },
+        assembly.writerEntry ?? new URL(import.meta.url), assembly.firstCompany?.take);
       markCommand(command, 'queuedMs');
       const pending = writer.request({ command, caller });
       if (!ready) firstWrite ??= pending;
@@ -223,7 +229,7 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
     if (!runtime) {
       const path = platformLayout().companyDatabase(endpoint.instanceRoot, id);
       if (create) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      else if (!existsSync(path)) return undefined;
+      else if (!existsSync(path) || incompleteCompanyInstall(path)) return undefined;
       runtime = companyRuntime({ ...instance, companyId: id }, path, options.presets, assembly);
       companies.set(id, runtime);
     }
@@ -260,11 +266,16 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
       catalog.set(method, { kind, validate: group.validate });
     }
   }
+  let coldCompanyPage = companies.size === 0;
   const readers = new Map(Object.entries({ 'organization.read': readInstance, 'runtime.status': readInstance,
     'conversation.read': readMailbox, 'conversation.subscribe': readMailbox, ...assembly.readers }));
   const log = localLog(endpoint.instanceRoot, buildId, 'engine', launch);
   const listener = await listenLocal(endpoint, launch, async function* ({ kind, request }, source, signal) {
     const start = performance.now();
+    if (request.method === 'conversation.send' && typeof request.params?.messageId === 'string' && request.target?.companyId) {
+      const at = controlClockMs();
+      deliveryTiming(endpoint.instanceRoot)?.(request.target.companyId, [request.params.messageId], 'received', at);
+    }
     const id = typeof request.commandId === 'string' && request.commandId.length > 0 ? request.commandId : randomUUID();
     const operation = catalog.get(request.method);
     try {
@@ -302,7 +313,18 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
           }
           runtime = company(companyId);
         }
-        const receipt = await runtime.write(request, caller);
+        const writing = runtime.write(request, caller);
+        if (coldCompanyPage && create && isCreateCompanyRequest(create)) {
+          coldCompanyPage = false;
+          // Compile the validation code used by the first page while its independent
+          // writer opens SQLite. Accessing the Ajv metadata does not execute a request.
+          for (const method of ['organization.read', 'organization.listWorkers', 'inbox.list', 'conversation.read', 'occupancy.status']) {
+            const validate = catalog.get(method)?.validate;
+            try { if (validate && 'schemaEnv' in validate) void validate.schemaEnv; }
+            catch { /* A query's validation error belongs to that query, not the create receipt. */ }
+          }
+        }
+        const receipt = await writing;
         log({ commandId: id, result: 'error' in receipt ? receipt.error.code : receipt.status, durationMs: performance.now() - start });
         yield receipt;
         return;
@@ -320,9 +342,10 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
       throw problem;
     }
   });
+  if (coldCompanyPage) assembly.firstCompany?.prewarm();
   return { registration: { ...instance, engineLaunchId: launch }, async close() {
     await listener.close();
-    await Promise.all([...companies.values()].map(company => company.close()));
+    await Promise.all([assembly.firstCompany?.close(), ...[...companies.values()].map(company => company.close())]);
   } };
 }
 

@@ -21,6 +21,7 @@ import type { ClaudeOpeningContext } from '@rawdesk/driver-claude/capabilities';
 import { type ExecutionFrame, type OpenRound as HarnessOpen, type LiveExecution } from '@rawdesk/contracts/harness';
 import type { sendClaudeMail } from '@rawdesk/driver-claude/control';
 import { CheckpointFile } from './checkpoint.js';
+import { markHostOpen } from './open-timing.js';
 import type { EngineConnection } from './engine-link.js';
 import { claudeAccountStatus } from './account-probe.js';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
@@ -431,7 +432,11 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       const lines = createInterface({ input: socket });
       send({ method: 'retained', params: { tree: open.tree, round: boot.open.permit.binding.round,
         environment: launchEnvironment, credentialNames: boot.credentialNames ?? {}, sharedHost: !!pool } });
-      for await (const line of lines) receive(JSON.parse(line));
+      for await (const line of lines) {
+        const packet = JSON.parse(line);
+        markHostOpen(packet);
+        receive(packet);
+      }
     }
     void accept().catch(() => socket.destroy());
   });
