@@ -1,13 +1,14 @@
 import { readFileSync, unwatchFile, watchFile } from 'node:fs';
 import type { BroadcastChannel } from 'node:worker_threads';
 import { join } from 'node:path';
+import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import type { PriceTable } from '@rawdesk/budget/settle';
 import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
-import type { HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { AgentRef, HarnessSelection, LocalAgent, RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { WindowReservation } from '@rawdesk/contracts/round';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
-import { readAccountBinding, readRegisteredAccount } from '@rawdesk/occupancy/accounts';
+import { readAccountBinding, readAgentBinding, readRegisteredAccount, sameAgent } from '@rawdesk/occupancy/accounts';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { canAppointRole } from '@rawdesk/organization/workers';
 import { record } from '@rawdesk/owner-inbox/item';
@@ -32,7 +33,10 @@ export interface LegacyExecutionConfig {
 }
 
 type ExecutionDocument = Record<string, unknown> & {
-  accounts?: Record<string, Partial<LegacyExecutionConfig> & { driverId?: string; authMode?: string; sharedRoot?: string }>;
+  localAgents?: LocalAgent[];
+  agentBalances?: Record<string, Pick<AccountBudgetState, 'ordinaryUsageAllowed' | 'credits'>>;
+  agentSubjects?: Record<string, { subjectId: string; sourceRef: string }>;
+  accounts?: Record<string, Partial<LegacyExecutionConfig> & { driverId?: string; authMode?: string; sharedRoot?: string; discovered?: boolean }>;
 };
 type Cached = { document?: ExecutionDocument; legacy?: LegacyExecutionConfig; error?: unknown };
 const configurations = new Map<string, Cached>();
@@ -54,14 +58,16 @@ export function refreshExecutionConfig(root: string) {
 }
 
 // The main thread watches for external edits. Each writer subscribes before loading its cache.
-export function watchExecutionConfig(root: string, channel: BroadcastChannel, pollInterval?: number) {
+export function watchExecutionConfig(root: string, channel: BroadcastChannel, pollInterval?: number, updated?: () => void) {
   const path = join(root, 'execution.json');
-  const refresh = () => { refreshExecutionConfig(root); };
+  const refresh = () => { if (!refreshExecutionConfig(root).error) updated?.(); };
   const publish = () => { refresh(); channel.postMessage('changed'); };
   channel.onmessage = refresh;
   if (pollInterval !== undefined) watchFile(path, { persistent: false, interval: pollInterval }, publish);
-  refresh();
+  const initial = refreshExecutionConfig(root);
+  const startup = updated && !initial.error ? setImmediate(updated) : undefined;
   return { publish, close() {
+    if (startup) clearImmediate(startup);
     if (pollInterval !== undefined) unwatchFile(path, publish);
     channel.close();
   } };
@@ -75,6 +81,43 @@ function cachedConfig(root: string) {
 
 export function readLegacyExecutionConfig(root: string): LegacyExecutionConfig | undefined {
   return cachedConfig(root).legacy;
+}
+
+export function installedAgent(root: string, ref: AgentRef) {
+  const list = cachedConfig(root).document?.localAgents;
+  return Array.isArray(list) ? list.find(a => sameAgent(a.registration, ref)) : undefined;
+}
+
+export function legacyLogin(root: string, installed: LocalAgent) {
+  const legacy = readLegacyExecutionConfig(root);
+  if (installed.registration.driverId === 'claude' && legacy)
+    return { registration: { ...installed.registration, configRef: legacy.configDir }, legacyLoginRef: legacy.accountRef };
+}
+
+export function defaultLogin(root: string, installed: LocalAgent): { registration: LocalAgent['registration']; legacyLoginRef?: string } {
+  const legacy = legacyLogin(root, installed);
+  return legacy?.registration.configRef === installed.configDir ? legacy : { registration: installed.registration };
+}
+
+export function discoveredLogin(root: string, login: RegisteredAccount) {
+  const agent = installedAgent(root, login.registration);
+  if (!agent || agent.registration.configRef !== login.registration.configRef &&
+      defaultLogin(root, agent).registration.configRef !== login.registration.configRef) return;
+  const key = agent.registration.configRef;
+  const document = cachedConfig(root).document;
+  return { agent, subject: document?.agentSubjects?.[key], balance: document?.agentBalances?.[key] };
+}
+
+export function selectLocalLogin(root: string, tx: TransactionReader, ref: AgentRef, previous?: HarnessSelection) {
+  const installed = installedAgent(root, ref);
+  if (!installed || installed.state === 'unavailable') return;
+  if (previous) {
+    const known = readRegisteredAccount(tx, previous.accountRef);
+    if (known && sameAgent(known.account.registration, ref)) return { registration: known.account.registration };
+    const legacy = legacyLogin(root, installed);
+    if (!known && legacy?.legacyLoginRef === previous.accountRef) return legacy;
+  }
+  return defaultLogin(root, installed);
 }
 
 function parseProfile(document: object): LegacyExecutionConfig | undefined {
@@ -99,8 +142,13 @@ export function explicitProfile(root: string, account: RegisteredAccount, select
   const { document } = cachedConfig(root);
   if (!document) return;
   const entry = Object.hasOwn(document.accounts ?? {}, configRef) ? document.accounts?.[configRef] : undefined;
+  if (entry?.discovered && Array.isArray(document.localAgents)) {
+    const installed = installedAgent(root, account.registration);
+    if (!installed || installed.state === 'unavailable') return;
+  }
   if (entry?.authMode !== undefined && entry.authMode !== authMode) return;
-  const identity = { accountRef: account.accountRef, accountConfigVersion: String(account.version) };
+  const identity = { accountRef: account.accountRef, accountConfigVersion:
+    !entry && local?.accountRef === account.accountRef ? local.accountConfigVersion : String(account.version) };
   // Stage-1 execution.json stored the single subscription at the document root.
   const profile = entry?.driverId === driverId ? parseProfile({ ...entry, ...identity, model: selection.model ?? entry.model ?? (selection.model === null ? 'official-default' : undefined) }) :
     driverId === 'claude' && authMode === 'subscription' && local?.configDir === configRef ? local : undefined;
@@ -137,7 +185,8 @@ export function resolveAccountConfig(tx: TransactionReader, role: RoleAddress, s
   const binding = readAccountBinding(tx, role, scope);
   if (binding) {
     const registered = readRegisteredAccount(tx, binding.selection.accountRef);
-    if (!registered) return { source: 'unavailable', binding } as const;
+    const agent = readAgentBinding(tx, role, scope)?.agent;
+    if (!registered || agent && !sameAgent(agent, registered.account.registration)) return { source: 'unavailable', binding } as const;
     if (registered.suspectedIdentitySourceRef) {
       return { source: 'suspectedIdentityChange', binding, ...registered } as const;
     }
@@ -159,7 +208,7 @@ export function missingAccountNotice(tx: TransactionReader, role: RoleAddress, s
   const itemId = JSON.stringify([kind, businessId ?? null, role.roleId]);
   const ref = { domain: 'owner-inbox.item', id: itemId };
   if (tx.readRow(ref)) return { rows: [] };
-  const notice = { itemId, sourceId: itemId, kind, body: '未配置执行账号', status: 'open' as const,
+  const notice = { itemId, sourceId: itemId, kind, body: '这个岗位还没选 Agent。选好后就能开工。', status: 'open' as const,
     sourceRole: role, conversationId: 'owner/' + role.roleId };
   if (businessId !== undefined) return record(tx, { ...notice, businessId, visibility: 'business' });
   const item: InboxItem<'wire'> = { ...notice, scope: 'company', companyId: role.companyId, visibility: 'company' };

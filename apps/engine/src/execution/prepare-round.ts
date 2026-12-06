@@ -36,7 +36,7 @@ import { grantRef } from '@rawdesk/privacy/grant';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, missingAccountNotice, resolveAccountConfig, type LaunchProfile } from './account-config.js';
-import { accountRecheckRef, latestVendorRound, ownerRequestedRecheck } from './account-recovery.js';
+import { accountRecheckRef, latestVendorRound, observeDiscoveredLogin, ownerRequestedRecheck } from './account-recovery.js';
 import { restoredRound } from './version-schedule.js';
 import { currentBoundaryCredentials } from './boundary-credentials.js';
 import { safeWakeBoundary } from './wait-boundary.js';
@@ -90,6 +90,11 @@ export function prepareRound(deps: {
       isDeepStrictEqual(account.account.registration.execution, options.instance)
       ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection, local) : undefined) as LaunchConfig | undefined;
     if (!profile) return;
+    if (!unsent && profile.account) {
+      const state = observeDiscoveredLogin(tx, options.endpoint.instanceRoot, profile.account, role, scope);
+      if (state === 'loginRequired' || state === 'identityChanged' || state === 'exhausted' &&
+          tx.readRow({ domain: 'occupancy.accountStatus', id: profile.account.accountRef })?.value.ordinaryUsageAllowed !== false) return;
+    }
     const currentSession = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.sessionId;
     const restored = typeof currentSession === 'string' ? restoredRound(tx, role.roleId, currentSession) : undefined;
     const config = restored && restored.runtime.accountRef === profile.accountRef && restored.runtime.accountConfigVersion === profile.accountConfigVersion
@@ -144,7 +149,7 @@ export function prepareRound(deps: {
         intentId: unsent?.intentId ?? randomUUID(), currency: config.currency,
         estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
           kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
-          reason: '本机账号配置的轮前预估', sourceRef: config.estimateSource,
+          reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,
         },
       },
     };

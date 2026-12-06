@@ -134,6 +134,7 @@ export async function proveMailbox(scenario: string) {
       })]);
     } finally { clearTimeout(timer); }
   }
+  const directSelection = ['codex', 'agy', 'claude'].includes(scenario);
   const driver = secretForm ? 'codex' : scenario === 'claude-upgrade' ? 'claude' : (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['pricing','versions','versions-refused','versions-credentials','versions-settings','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
     : ['agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke','agy-load','wait-exited','wait-resident'].includes(scenario) ? 'agy' : scenario;
   const { claudeDriverVersion } = createRequire(join(checkout, 'apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
@@ -341,7 +342,9 @@ export async function proveMailbox(scenario: string) {
     }
     writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance: local, key }));
     writeFileSync(join(root, 'workspace-roots.json'), JSON.stringify([{ ...workspace, localPath: root }]));
-    writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: { driverId: driver, executable: join(bin, 'vendor'),
+    writeFileSync(join(root, 'execution.json'), JSON.stringify({ ...(directSelection && { localAgents: [{
+      registration: { execution: local, driverId: driver, authMode: 'subscription', configRef: 'official' },
+      name: driver, executable: join(bin, 'vendor'), configDir: cfg, state: 'available', authenticated: true }] }), accounts: { official: { driverId: driver, executable: join(bin, 'vendor'),
       configDir: cfg, ...(driver === 'agy' && { sharedRoot: cfg }),
       ...(scenario.startsWith('agy-carry') && { contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 100, estimateMarginTokens: 100 } }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' || changeAfterCommit ? 1 : 0, estimateSource: 'local-test', windows: [], ...((secretForm || scenario === 'wakeups' || changedCredentials || carryRevoke) && { credentials: { business: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) } } }));
     server.listen(join(sockets, 'dispatch-' + launch + '.sock'));
@@ -408,9 +411,18 @@ export async function proveMailbox(scenario: string) {
       .catch(commandFailure(method)) as Promise<any>;
     const { result: { company } } = await cmd('organization.create', local, { presetId: 'default', workspace });
     db = new DatabaseSync(macOSLayout.companyDatabase(root, company.companyId), { readOnly: true });
-    const { result: { accountRef } } = await cmd('occupancy.registerAccount', company, { execution: local, driverId: driver,
-      configRef: 'official', authMode: scenario === 'pricing' ? 'apiKey' : 'subscription' });
     const scope = { scope: 'business', companyId: company.companyId, businessId: 'business' };
+    const select = (role: typeof company) => cmd('occupancy.selectAgent', role, { scope, agent: { execution: local, driverId: driver },
+      model: 'fixture-model', occupancyGeneration: 0 }, 0);
+    let accountRef: string;
+    if (directSelection) {
+      expect(db.prepare("SELECT id FROM current_rows WHERE domain='occupancy.account'").get()).toBeUndefined();
+      expect((await select({ ...company, roleId: 'pm' })).result.state).toBe('selected');
+      accountRef = String(db.prepare("SELECT id FROM current_rows WHERE domain='occupancy.account'").get()!.id);
+    } else {
+      accountRef = (await cmd('occupancy.registerAccount', company, { execution: local, driverId: driver,
+        configRef: 'official', authMode: scenario === 'pricing' ? 'apiKey' : 'subscription' })).result.accountRef;
+    }
     privateCall = async (action, value) => {
       const writer = { company, engineLaunchId: launch, writerEpoch: 1, build: { buildId: 'test', artifactDigest: '1'.repeat(64) } };
       const receipt = await cmd('runtime.writerControl', company, { key, writer, action, value });
@@ -912,7 +924,9 @@ export async function proveMailbox(scenario: string) {
     }
     for (const id of driver === 'claude' ? ['pm'] : ['pm', 'leader']) {
       const role = { ...company, roleId: id };
-      await cmd('occupancy.bindAccount', role, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+      if (directSelection) {
+        if (id !== 'pm') await select(role);
+      } else await cmd('occupancy.bindAccount', role, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
       await cmd('conversation.send', company, { ...scope, workspace, recipients: [role], mentions: [role], messageId: id, conversationId: id, body: 'mail-' + id });
     }
     const state = () => db!.prepare("SELECT value_json FROM current_rows WHERE domain IN ('occupancy.attempt','execution.reconnect')").all().map(r => JSON.parse(String(r.value_json)));
@@ -1037,7 +1051,8 @@ export async function proveMailbox(scenario: string) {
     // Cancel the newly reserved seat while development registration is in flight, before the tree opens.
     cancelAllocation = true;
     const newRole = { ...company, roleId: 'ceo' };
-    await cmd('occupancy.bindAccount', newRole, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
+    if (directSelection) await select(newRole);
+    else await cmd('occupancy.bindAccount', newRole, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
     await sendMail('ceo', 'cancelled-allocation', 'close before open');
     await vi.waitFor(() => {
       expect(registrations.length).toBeGreaterThan(1);

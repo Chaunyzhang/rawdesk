@@ -1,5 +1,5 @@
 import { watchExecutionConfig } from './execution/account-config.js';
-import { rescanAgents } from './execution/agent-commands.js';
+import { companyAgentProfiles, rescanAgents } from './execution/agent-commands.js';
 import { artifactLeaseCommits, artifactTransport, companyArtifacts } from './execution/peer-artifacts.js';
 import { peerRpcWriter, sessionWorkspaceAuthority } from './mcp/peer-rpc.js';
 import { randomUUID } from 'node:crypto';
@@ -28,7 +28,7 @@ import { operations as allRoundOps } from '@rawdesk/contracts/round/operations';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { engineAt, localFailure } from '@rawdesk/device-transport/local';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
 import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
 import {
   notifyDecisions, notifyRemoteDecision, approvalRequestCommand, approvalDecisionCommands, managedToolActions,
@@ -116,11 +116,12 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const committed = new BroadcastChannel(options.launch + '/' + company.companyId);
   const mail = mailHandlers(options.presets, company, dirname(workerData.path));
   const root = options.endpoint.instanceRoot;
-  const profiles = watchExecutionConfig(root, new BroadcastChannel('execution-config/' + options.launch));
   const idle = new Map<string, IdleRound>();
   const sockets = new Set<Socket>();
   const actor: AuthenticatedCaller = { source: options.instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
   const commit = companyCommit(writer, company, actor);
+  const profiles = companyAgentProfiles(options, db, commit, () => state.active && !state.relinquished && !state.closing,
+    () => { committed.postMessage(watermark(db)); schedule(); });
   const reader = finalReaders.companyReader(options, company.companyId);
   const devices = deviceWriter(options, company, db, writer, commit, reader.read, committed);
   const mailTransport = peerMailTransport(options, company);

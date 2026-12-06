@@ -1,7 +1,8 @@
+import { discoveredLogin } from './account-config.js';
 import { randomUUID } from 'node:crypto';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
-import type { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
+import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { prepareBoundaryWake } from './round-boundary.js';
@@ -74,11 +75,48 @@ function writeObservation(tx: WriteTransaction, observed: AccountState, origin: 
       const { scope, companyId, businessId, ...history } = item.value;
       put(tx, ref, { ...history, ...location });
     } else tx.apply(record(tx, { ...location, itemId: ref.id, kind: loginKind, visibility: 'owner',
-      body: '账号 ' + account.accountRef + ' 需要在官方程序中重新登录。' }));
-  } else if (account.state === 'available' && item?.value.status === 'open') {
+      body: 'Agent 没登录。请打开官方程序登录。' }));
+  } else if ((account.state === 'available' || verifiedRecovery && account.state === 'exhausted') && item?.value.status === 'open') {
     put(tx, ref, { ...item.value, status: 'resolved' });
   }
   return account;
+}
+
+// Discovery can establish the first login before a session or tree exists.
+// An existing stopped round still follows its original, generation-bound recovery.
+export function observeDiscoveredLogin(tx: WriteTransaction, root: string, account: RegisteredAccount,
+  role: RoleAddress, scope: ExecutionScope) {
+  const found = discoveredLogin(root, account);
+  const sample = found?.agent.observation;
+  if (!found || !sample?.observedAtMs || !sample.sourceRef) return;
+  const { accountRef, registration } = account;
+  const prior = readAccountStatus(tx, accountRef);
+  const stopped = tx.readRow({ domain: 'execution.accountStop', id: accountRef })?.value;
+  if (stopped && stopped.sourceRef === prior.sourceRef) return;
+  if ((prior.observedAtMs ?? -1) > sample.observedAtMs) return;
+  if (prior.sourceRef === sample.sourceRef) return prior.state;
+  const { identityEvidenceRef, ...config } = registration;
+  const anchor = { domain: 'execution.accountAnchor', id: accountRef };
+  const previous = tx.readRow(anchor)?.value as AccountIdentityEvidence | undefined;
+  if (found.subject) {
+    const identity = { ...found.subject, registration: config };
+    if (previous || identityEvidenceRef) {
+      if (!sameAccount(tx, account, identity)) {
+        if (previous && !identityEvidenceRef)
+          tx.apply(registerAccount(tx, { ...config, identityEvidenceRef: previous.sourceRef }, previous).changes);
+        tx.apply(registerAccount(tx, { ...config, identityEvidenceRef: identity.sourceRef }, identity).changes);
+        return 'identityChanged';
+      }
+    } else put(tx, anchor, identity);
+  }
+  const verified = !!found.subject || registration.driverId === 'agy' && found.agent.authenticated === true;
+  const state = sample.state === 'unknown' && prior.state === 'loginRequired' && verified ? 'available' : sample.state;
+  const observed = { ...sample, state, accountRef,
+    ...(sample.windows && { windows: sample.windows.map(w => ({ ...w, accountRef })) }) };
+  const status = writeObservation(tx, observed, { role, scope, conversationId: 'owner/' + role.roleId }, verified).state;
+  if (found.balance && verified) applyAccountBalance(tx, accountRef, { ...found.balance, state: observed },
+    createBudgetPort(() => undefined));
+  return status;
 }
 
 // The original terminal fact supplies its first observation time, even when
@@ -224,7 +262,7 @@ function sameAccount(tx: TransactionReader, account: RegisteredAccount, identity
   return !check.pending && check.result.accountRef === account.accountRef;
 }
 
-export function applyAccountBalance(tx: WriteTransaction, accountRef: string, observed: OfficialObservation,
+export function applyAccountBalance(tx: WriteTransaction, accountRef: string, observed: Pick<OfficialObservation, 'state' | 'ordinaryUsageAllowed' | 'credits'>,
   budget: Pick<ReturnType<typeof createBudgetPort>, 'observeCredits'>) {
   const { ordinaryUsageAllowed, credits, state } = observed;
   if (!getValidator('#/definitions/AccountState')(state) || state.accountRef !== accountRef ||

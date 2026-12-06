@@ -30,7 +30,7 @@ export type HarnessOperations = Omit<AddedOperations, 'occupancy.start' | 'occup
 
 export type HarnessRequest<M extends keyof HarnessOperations = keyof HarnessOperations> = {
   [K in M]: RequestEnvelope<K, HarnessOperations[K]['target'], HarnessOperations[K]['params']>
-    & (K extends 'occupancy.close' | 'occupancy.bindAccount' ? { expectedVersion: number } : unknown);
+    & (K extends 'occupancy.close' | 'occupancy.bindAccount' | 'occupancy.selectAgent' ? { expectedVersion: number } : unknown);
 }[M];
 
 // The receiving connection supplies the principal. Ordinary company operations
@@ -41,6 +41,7 @@ export function checkHarnessCaller(
   controlsChild?: (caller: SessionToken<'wire'>, target: D.RoleAddress) => boolean,
 ): ErrorCode | undefined {
   const { target } = request;
+  if (request.method === 'agents.login' && caller.principal !== 'owner') return 'ACCESS_DENIED';
   if (caller.principal === 'owner') {
     if (!sameInstance(caller.source, target)) return 'INSTANCE_MISMATCH';
   } else {
@@ -50,7 +51,7 @@ export function checkHarnessCaller(
         ('companyId' in target && token.role.companyId !== target.companyId)) return 'ACCESS_DENIED';
     if (request.method === 'occupancy.stopSubagent' && !controlsChild?.(token, request.target)) return 'ACCESS_DENIED';
   }
-  if (request.method === 'occupancy.bindAccount' && request.params.scope.companyId !== request.target.companyId) return 'INVALID_ARGUMENT';
+  if ((request.method === 'occupancy.bindAccount' || request.method === 'occupancy.selectAgent') && request.params.scope.companyId !== request.target.companyId) return 'INVALID_ARGUMENT';
   if (request.method === 'occupancy.stopSubagent' && !equal(request.params.parent.round.role, target)) return 'INVALID_ARGUMENT';
   if ((request.method === 'occupancy.interrupt' || request.method === 'actions.reconcile') && !equal(request.params.round.role, target)) return 'INVALID_ARGUMENT';
 }

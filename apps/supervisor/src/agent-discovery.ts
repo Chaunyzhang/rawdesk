@@ -1,16 +1,18 @@
 import { probeOutput } from './probe-process.js';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { access, stat } from 'node:fs/promises';
+import { access, mkdir, stat } from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
+import { directoryIdentity, subscriptionDirectory } from './cold-start.js';
+import { readRecord } from './inventory.js';
 import { homedir } from 'node:os';
-import { posix, win32 } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
-import type { LocalAgent } from '@rawdesk/contracts/harness';
+import { agentEnvironment, localAgentNames as names, type LocalAgent } from '@rawdesk/contracts/harness';
 import { installedAccountStatus } from './account-probe.js';
 import { driverDeclaration } from './driver-declaration.js';
 import { hostSystemEnvironment } from './host-platform.js';
 
-const names = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity' } as const;
 type Driver = keyof typeof names;
 export type SearchLocation = { platform: NodeJS.Platform; home: string; arch?: string; env: NodeJS.ProcessEnv };
 
@@ -65,19 +67,40 @@ async function firstExecutable(candidates: Set<string>, signal: AbortSignal) {
   }
 }
 
+// A device already serving an agy subscription keeps that official data directory.
+// Compare directory identities only. The private customization home is independent.
+async function existingAgyDirectory(root: string, execution: InstanceAddress, managed: string, personal: string) {
+  const pin = await readRecord(join(subscriptionDirectory(root, execution, 'agy'), 'source.json'));
+  if (!pin) return managed;
+  const document = await readRecord<{ accounts?: Record<string, { driverId?: string; configDir?: string }> }>(join(root, 'execution.json'));
+  const candidates = [managed, ...Object.values(document?.accounts ?? {}).filter(p => p?.driverId === 'agy').map(p => p.configDir), personal];
+  for (const dir of new Set(candidates)) {
+    if (dir && isDeepStrictEqual(pin, await directoryIdentity(dir).catch(() => undefined))) return dir;
+  }
+}
+
 export async function discoverAgents(root: string, versionRoot: string, execution: InstanceAddress,
   signal: AbortSignal, location: SearchLocation = { platform: process.platform, home: homedir(), env: process.env }) {
   const found = await Promise.all((Object.keys(names) as Driver[]).map(async driverId => {
-    const { candidates, configDir } = agentPaths(driverId, location);
+    const { candidates, configDir: personal } = agentPaths(driverId, location);
     const executable = await firstExecutable(candidates, signal);
     if (!executable || signal.aborted) return;
+    const privateHome = join(root, 'agent-homes', driverId);
+    const managed = driverId === 'agy' ? join(subscriptionDirectory(root, execution, driverId), 'official-data') :
+      driverId === 'codex' ? join(privateHome, '.codex') : personal;
+    const selected = driverId === 'agy' ? await existingAgyDirectory(root, execution, managed, personal) : managed;
+    const configDir = selected ?? managed;
+    if (selected && driverId !== 'claude') {
+      await mkdir(privateHome, { recursive: true, mode: 0o700 });
+      await mkdir(configDir, { recursive: true, mode: 0o700 });
+    }
     const configRef = 'local-agent-' + createHash('sha256').update(JSON.stringify([driverId, configDir])).digest('hex');
     const agent: LocalAgent = { name: names[driverId], executable, configDir, state: 'unknown',
       registration: { execution, driverId, configRef, authMode: 'subscription' } };
     const pathEnv = location.env.PATH ?? location.env.Path;
     const env = { ...hostSystemEnvironment(location.platform, location.env), HOME: location.home,
       ...(location.platform === 'win32' && { USERPROFILE: location.env.USERPROFILE ?? location.home }),
-      ...(pathEnv !== undefined && { PATH: pathEnv }) };
+      ...(pathEnv !== undefined && { PATH: pathEnv }), ...agentEnvironment(driverId, configDir, location.home, root, location.platform) };
     const [version, declaration] = await Promise.all([
       probeOutput(executable, ['--version'], { cwd: root, timeout: 3000, env, signal })
         .then(stdout => /\b\d+\.\d+\.\d+(?:[-+][\w.-]+)?\b/.exec(stdout)?.[0]).catch(() => undefined),
@@ -88,20 +111,27 @@ export async function discoverAgents(root: string, versionRoot: string, executio
     if (declaration && 'actualDriverVersion' in declaration && typeof declaration.actualDriverVersion === 'string') {
       agent.driverVersion = declaration.actualDriverVersion;
     }
+    let balance: Pick<NonNullable<Awaited<ReturnType<typeof installedAccountStatus>>>, 'ordinaryUsageAllowed' | 'credits'> | undefined;
     let windowIds: string[] | undefined;
-    if (!version || !agent.driverVersion) {
+    let subject: { subjectId: string; sourceRef: string } | undefined;
+    if (!selected || !version || !agent.driverVersion) {
       agent.state = 'unavailable';
-      agent.reason = !version ? '找到程序了，但读不到它的版本。' : '当前版本的工作台无法启动这个 Agent。';
+      agent.reason = !selected ? '这台设备已有 Antigravity 登录，但找不到原来的配置目录。' : !version ? '找到程序了，但读不到它的版本。' : '当前版本的工作台无法启动这个 Agent。';
     } else {
-      const reading = await installedAccountStatus(root, versionRoot, { driverId, configDir, executable, accountRef: configRef }, signal)
+      const reading = await installedAccountStatus(root, versionRoot, { driverId, configDir, executable, accountRef: configRef }, signal, location.home)
         .catch(() => undefined);
       if (signal.aborted) return;
+      if (reading?.subjectId && reading.identitySource) subject = { subjectId: reading.subjectId, sourceRef: reading.identitySource };
+      if (reading?.credits || typeof reading?.ordinaryUsageAllowed === 'boolean')
+        balance = { ...(typeof reading.ordinaryUsageAllowed === 'boolean' && { ordinaryUsageAllowed: reading.ordinaryUsageAllowed }),
+          ...(reading.credits && { credits: reading.credits }) };
+      if (reading?.state) agent.observation = reading.state;
       if (reading?.state?.windows?.length) windowIds = [...new Set(reading.state.windows.map(w => w.windowId))];
       if (reading?.authenticated === true) agent.authenticated = true;
       if (reading?.state?.state === 'loginRequired') {
         agent.state = 'loginRequired';
         agent.authenticated = false;
-        agent.reason = '请先在这个 Agent 里登录，再重新查找。';
+        agent.reason = 'Agent 没登录。在官方程序登录后重新查找。';
       } else if (reading?.state?.state === 'exhausted') {
         agent.state = 'exhausted';
         agent.reason = '这个 Agent 的常规额度已用完。';
@@ -111,7 +141,7 @@ export async function discoverAgents(root: string, versionRoot: string, executio
         agent.reason = reading?.authenticated ? '这个 Agent 已登录，暂时查不到可用额度。' : '找到程序了，但还无法确认这个 Agent 的登录状态。';
       }
     }
-    return { agent, windowIds };
+    return { agent, windowIds, subject, balance };
   }));
   signal.throwIfAborted();
   return found.filter(entry => entry !== undefined);

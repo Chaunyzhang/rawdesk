@@ -171,9 +171,11 @@ it('keeps existing worker and interrupt calls and exposes the versioned selector
   expect(work()(placed)).toBe(false);
   expect(intervention()(byAttempt)).toBe(false);
   expect(harness()({ ...byAttempt, params: { ...byAttempt.params, ...lookup.params } })).toBe(false);
-  expect(Object.keys(operations).sort()).toEqual(['actions.reconcile','agents.bindings','agents.list','agents.rescan','occupancy.bindAccount','occupancy.capabilities',
+  expect(Object.keys(operations).sort()).toEqual(['actions.reconcile','agents.bindings','agents.list','agents.login','agents.rescan','occupancy.bindAccount','occupancy.capabilities',
     'occupancy.capacity','occupancy.close','occupancy.interruptStatus','occupancy.recoveryStatus',
-    'occupancy.registerAccount','occupancy.replace','occupancy.reset','occupancy.start','occupancy.stopSubagent']);
+    'occupancy.registerAccount','occupancy.replace','occupancy.reset','occupancy.selectAgent','occupancy.start','occupancy.stopSubagent']);
+  expect(operations['occupancy.selectAgent'].mcp).toBe('occupancy_select_agent');
+  expect(operations['agents.login'].mcp).toBeNull();
   expect(operations['occupancy.close'].mcp).toBe('occupancy_close');
   const replace = { ...base, method: 'occupancy.replace',
     params: { mode: 'carry', selection: { accountRef: 'official' }, occupancyGeneration: 3 } };

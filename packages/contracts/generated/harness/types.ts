@@ -204,11 +204,11 @@ export type AccountState = {
     observedAtMs?: number;
     retryAtMs?:    number;
     sourceRef?:    string;
-    state:         AccountStateEnum;
+    state:         StateState;
     windows?:      WindowReading[];
 }
 
-export type AccountStateEnum = "available" | "cooldown" | "exhausted" | "loginRequired" | "unknown";
+export type StateState = "available" | "cooldown" | "exhausted" | "loginRequired" | "unknown";
 
 export type WindowReading = {
     accountRef: string;
@@ -750,12 +750,63 @@ export type OutcomeClass = {
 
 export type OutcomeState = "replied" | "notReceived";
 
+export type SelectAgentParams = {
+    agent:               AgentRef;
+    mode?:               Mode;
+    model?:              null | string;
+    occupancyGeneration: number;
+    scope:               ExecutionScope;
+}
+
+export type AgentRef = {
+    driverId:  string;
+    execution: InstanceAddress;
+}
+
+export type AgentBinding = {
+    agent:               AgentRef;
+    handoffId?:          string;
+    model?:              null | string;
+    occupancyGeneration: number;
+    role:                RoleAddress;
+    scope:               ExecutionScope;
+    version:             number;
+}
+
+export type AgentSelectionReceipt = {
+    handoffId?:          string;
+    occupancyGeneration: number;
+    role:                RoleAddress;
+    sessionId?:          string;
+    state:               AgentSelectionReceiptState;
+}
+
+export type AgentSelectionReceiptState = "selected" | "active" | "pendingHandoff";
+
+export type AgentLoginParams = {
+    agent:     AgentRef;
+    loginRef?: string;
+}
+
+/**
+ * Run directly in the owner's interactive terminal on this execution instance. No login
+ * output passes through the engine.
+ */
+export type AgentLoginLaunch = {
+    args:       string[];
+    cwd:        string;
+    env:        { [key: string]: string };
+    executable: string;
+    execution:  InstanceAddress;
+}
+
 export type AgentScanTime = {
     scannedAtMs: number;
 }
 
 export type LocalAgentList = {
     agents:      LocalAgent[];
+    catalog?:    AgentStatus[];
     registered:  RegisteredAccount[];
     scannedAtMs: number;
 }
@@ -766,6 +817,7 @@ export type LocalAgent = {
     driverVersion?: string;
     executable:     string;
     name:           string;
+    observation?:   AccountState;
     reason?:        string;
     registration:   AccountRegistration;
     state:          LocalAgentState;
@@ -788,14 +840,48 @@ export type AuthMode = "subscription" | "apiKey";
 
 export type LocalAgentState = "available" | "loginRequired" | "exhausted" | "unknown" | "unavailable";
 
+export type AgentStatus = {
+    agent:            AgentRef;
+    authenticated?:   boolean;
+    defaultLoginRef?: string;
+    installed:        boolean;
+    logins:           AgentLoginStatus[];
+    name:             string;
+    reason?:          string;
+    state:            AgentStatusState;
+    version?:         string;
+}
+
+export type AgentLoginStatus = {
+    authenticated?: boolean;
+    authMode:       AuthMode;
+    loginRef:       string;
+    placements?:    Placement[];
+    state:          AccountState;
+}
+
+export type Placement = {
+    role:  RoleAddress;
+    scope: ExecutionScope;
+}
+
+export type AgentStatusState = "available" | "loginRequired" | "exhausted" | "cooldown" | "unknown" | "unavailable";
+
 export type RegisteredAccount = {
     accountRef:   string;
     registration: AccountRegistration;
     version:      number;
 }
 
+export type AgentListParams = {
+    view?: View;
+}
+
+export type View = "agents";
+
 export type AgentBindingsParams = {
     scope?: ExecutionScope;
+    view?:  View;
 }
 
 export type AgentBindings = {
@@ -803,8 +889,10 @@ export type AgentBindings = {
 }
 
 export type RoleAgentBinding = {
+    agent?:              AgentRef;
     bindingVersion:      number;
     displayName:         string;
+    model?:              null | string;
     occupancyGeneration: number;
     role:                RoleAddress;
     scope:               ExecutionScope;

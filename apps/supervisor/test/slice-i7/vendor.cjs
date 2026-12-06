@@ -1,5 +1,5 @@
 const { appendFileSync, existsSync, writeFileSync } = require('node:fs');
-const { basename, join } = require('node:path');
+const { basename, dirname, join } = require('node:path');
 const { createInterface } = require('node:readline');
 
 const driver = basename(process.argv[1]).split('.')[0];
@@ -8,20 +8,35 @@ appendFileSync('probe.log', JSON.stringify([process.pid, driver, ...args]) + '\n
 const matches = (...expected) => JSON.stringify(args) === JSON.stringify(expected);
 const send = value => console.log(JSON.stringify(value));
 
-if (matches('--version')) {
+const loginTest = existsSync('exercise-login');
+const privateHome = join(process.cwd(), 'agent-homes', driver);
+const dataArg = args[args.indexOf('--app-data-dir') + 1];
+const config = driver === 'claude' ? join(process.cwd(), '.claude') :
+  driver === 'codex' ? join(privateHome, '.codex') : (dataArg && basename(dataArg) === 'official-data' && basename(dirname(dirname(dataArg))) === 'agy-subscription' ? dataArg : privateHome);
+const marker = join(config, 'fixture-signed-in');
+
+if (loginTest) {
+  if (process.env.HOME !== (driver === 'claude' ? process.cwd() : privateHome)) throw Error('Unexpected user home');
+  if (driver === 'codex' && process.env.CODEX_HOME !== config) throw Error('Unexpected Codex home');
+}
+if (loginTest && (driver === 'claude' && matches('auth', 'login') || driver === 'codex' && matches('login') ||
+    driver === 'agy' && matches('acp', '--login', '--app-data-dir', config))) {
+  writeFileSync(marker, 'interactive fixture');
+} else if (matches('--version')) {
   if (driver === 'agy' && existsSync('version-unavailable')) process.exit(1);
   console.log({ claude: '2.1.316 (Claude Code)', codex: 'codex-cli 0.171.0', agy: 'agy 1.5.22' }[driver]);
 } else if (driver === 'claude' && matches('auth', 'status', '--json')) {
-  if (process.env.CLAUDE_CONFIG_DIR !== join(process.cwd(), '.claude')) throw Error('Unexpected Claude directory');
-  const loggedIn = existsSync('signed-in');
+  if ((process.env.CLAUDE_CONFIG_DIR || join(process.env.HOME, '.claude')) !== join(process.cwd(), '.claude')) throw Error('Unexpected Claude directory');
+  const loggedIn = existsSync(loginTest ? marker : 'signed-in');
   send({ loggedIn, ...(loggedIn && { email: 'fixture@example.invalid' }) });
   process.exitCode = loggedIn ? 0 : 1;
-} else if (driver === 'agy' && matches('usage', '--json', '--app-data-dir', join(process.cwd(), '.gemini', 'antigravity-cli'))) {
+} else if (driver === 'agy' && matches('usage', '--json', '--app-data-dir', config)) {
+  if (loginTest && !existsSync(marker)) { console.error('not logged in'); process.exit(1); }
   if (existsSync('usage-unavailable')) process.exit(1);
   send({ status: 'SUCCESS', num_turns: 0, command: { name: 'usage', data: { groups: [{ name: 'group',
-    buckets: [{ id: 'bucket', window: 'week', remaining_fraction: 0, reset_time: '2027-01-01T00:00:00Z' }] }] } } });
+    buckets: [{ id: 'bucket', window: 'week', remaining_fraction: loginTest && !existsSync('fixture-exhausted') ? 0.80 : 0, reset_time: '2027-01-01T00:00:00Z' }] }] } } });
 } else if (driver === 'codex' && matches('app-server', '--stdio')) {
-  if (process.env.CODEX_HOME !== join(process.cwd(), '.codex')) throw Error('Unexpected Codex directory');
+  if (process.env.CODEX_HOME !== join(process.cwd(), 'agent-homes', 'codex', '.codex')) throw Error('Unexpected Codex directory');
   const methods = ['initialize', 'initialized', 'account/read', 'account/rateLimits/read'];
   createInterface({ input: process.stdin }).on('line', line => {
     const { method, params, id } = JSON.parse(line);
@@ -31,6 +46,7 @@ if (matches('--version')) {
       case 'initialized': return;
       case 'account/read':
         if (params.refreshToken !== false) throw Error('Expected read-only account check');
+        if (loginTest && !existsSync(marker)) return send({ id, result: { account: null, requiresOpenaiAuth: true } });
         return send({ id, result: { account: { type: 'chatgpt', email: 'fixture@example.invalid' } } });
       case 'account/rateLimits/read':
         if (existsSync('hold-status')) {

@@ -2,7 +2,7 @@ import { sessionEnvironment } from './capabilities.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import { userInfo } from 'node:os';
+import { homedir, userInfo } from 'node:os';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import type { EventEmitter } from 'node:events';
 import { query, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
@@ -131,10 +131,11 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
   if (![config.executable, config.configDir, config.cwd].every(isAbsolute)) {
     throw new Error('Claude requires resolved local paths');
   }
-  const { homedir, username } = userInfo();
-  const env: Record<string, string> = { ...config.environment, HOME: homedir, USER: username,
+  const { username } = userInfo();
+  const home = homedir();
+  const env: Record<string, string> = { ...config.environment, HOME: home, USER: username,
     LOGNAME: username, ...sessionEnvironment };
-  if (resolve(config.configDir) === resolve(homedir, '.claude')) delete env.CLAUDE_CONFIG_DIR;
+  if (resolve(config.configDir) === resolve(home, '.claude')) delete env.CLAUDE_CONFIG_DIR;
   else env.CLAUDE_CONFIG_DIR = config.configDir;
   const input = new PassThrough({ objectMode: true });
   let launch: ClaudeLaunchEvidence | undefined;
@@ -150,7 +151,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
     tools: { type: 'preset', preset: 'claude_code' }, mcpServers: {}, strictMcpConfig: true, settingSources: [],
     settings: { autoMemoryEnabled: false },
     ...(maxBudgetUsd !== undefined && { maxBudgetUsd }),
-    extraArgs: { 'system-prompt-snapshot': 'off', 'replay-user-messages': null },
+    extraArgs: { 'safe-mode': null, 'system-prompt-snapshot': 'off', 'replay-user-messages': null },
     canUseTool: (tool, args, ctx) => callbacks.permission({
       tool, input: args, requestId: ctx.requestId, toolUseId: ctx.toolUseID, signal: ctx.signal,
     }),
@@ -165,7 +166,7 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
       // The SDK may put the full system prompt in argv. Keep only the actual
       // setting switches from this spawn and refer to the prompt by digest.
       const args = options.args.flatMap((arg, index) => {
-        if (['--strict-mcp-config', '--replay-user-messages'].includes(arg)) return [arg];
+        if (['--strict-mcp-config', '--safe-mode', '--replay-user-messages'].includes(arg)) return [arg];
         if (arg.startsWith('--setting-sources=') || arg.startsWith('--max-budget-usd=')) return [arg];
         if (['--setting-sources', '--system-prompt-snapshot', '--max-budget-usd', '--settings'].includes(arg))
           return [arg, options.args[index + 1] ?? ''];

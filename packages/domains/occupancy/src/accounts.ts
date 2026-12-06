@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { RoleAddress } from '@rawdesk/contracts/base';
-import type { AccountBinding, AccountRegistration, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { AccountBinding, AccountRegistration, AgentBinding, AgentRef, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
 
 type AccountReader = {
   readRow(ref: { domain: string; id: string }): { version: number; value: Record<string, unknown> } | undefined;
@@ -42,7 +42,8 @@ export function readRegisteredAccount(tx: AccountReader, accountRef: string) {
   return { account, ...(link?.suspected && { suspectedIdentitySourceRef: link.suspected.sourceRef }) };
 }
 
-export function registerAccount(tx: AccountReader, registration: AccountRegistration, evidence?: AccountIdentityEvidence) {
+export function registerAccount(tx: AccountReader, registration: AccountRegistration, evidence?: AccountIdentityEvidence,
+  legacyLoginRef?: string) {
   // An opaque reference supplied by the command is insufficient to link accounts.
   const { identityEvidenceRef, execution, driverId, configRef, authMode } = registration;
   const ref = configurationRef(registration);
@@ -61,7 +62,7 @@ export function registerAccount(tx: AccountReader, registration: AccountRegistra
     return { result: readRegisteredAccount(tx, link.accountRef)!.account, changes: { rows }, pending: true };
   }
   const verifiedAlias = identity && tx.readRow(identityRef(identity.key))?.value.accountRef as string | undefined;
-  const ownRef = 'account-' + ref.id;
+  const ownRef = legacyLoginRef ?? 'account-' + ref.id;
   const accountRef = verifiedAlias ?? link?.accountRef ?? ownRef;
   const existing = readRegisteredAccount(tx, accountRef);
   const account = existing?.account;
@@ -92,8 +93,27 @@ export function accountBindingRef(role: RoleAddress, scope: AccountBinding['scop
   return { domain: 'occupancy.accountBinding', id: JSON.stringify([role.roleId, scope.scope, scope.businessId ?? null]) };
 }
 
+export function sameAgent(a: AgentRef, b: AgentRef) {
+  return a.driverId === b.driverId && a.execution.deviceId === b.execution.deviceId && a.execution.instanceId === b.execution.instanceId;
+}
+
+export function agentBindingRef(role: RoleAddress, scope: AccountBinding['scope']) {
+  return { domain: 'occupancy.agentBinding', id: accountBindingRef(role, scope).id };
+}
+
+export function readAgentBinding(tx: AccountReader, role: RoleAddress, scope: AccountBinding['scope']) {
+  return tx.readRow(agentBindingRef(role, scope))?.value as AgentBinding | undefined;
+}
+
 export function readAccountBinding(tx: AccountReader, role: RoleAddress, scope: AccountBinding['scope']) {
-  return tx.readRow(accountBindingRef(role, scope))?.value as AccountBinding | undefined;
+  const ref = accountBindingRef(role, scope);
+  const bound = readAgentBinding(tx, role, scope);
+  if (!bound) return tx.readRow(ref)?.value as AccountBinding | undefined;
+  const { agent: { execution, driverId }, model, ...placement } = bound;
+  const id = JSON.stringify([execution.deviceId, execution.instanceId, driverId, ref.id]);
+  const loginRef = tx.readRow({ domain: 'occupancy.agentLoginRoute', id })?.value.loginRef;
+  if (typeof loginRef !== 'string') return;
+  return { ...placement, selection: { accountRef: loginRef, driverId, ...(model !== undefined && { model }) } } satisfies AccountBinding;
 }
 
 // The first idle binding and Task-25's placement publication use the same

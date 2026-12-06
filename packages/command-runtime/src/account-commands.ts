@@ -1,11 +1,11 @@
 import type { ErrorCode, ExecutionScope, FailedReceipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { readExecutionScope } from '@rawdesk/contracts/base';
 import { getValidator as getBaseValidator } from '@rawdesk/contracts/base/validate';
-import type { AccountBinding, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { AccountBinding, AccountRegistration, AgentRef, AgentSelectionReceipt, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import {
-  accountBindingChange, accountBindingRef, readAccountBinding, readRegisteredAccount, registerAccount, selectAccount,
+  accountBindingChange, accountBindingRef, agentBindingRef, readAccountBinding, readRegisteredAccount, registerAccount, sameAgent, selectAccount,
   type AccountIdentityEvidence,
 } from '@rawdesk/occupancy/accounts';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
@@ -18,6 +18,8 @@ import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './po
 type AccountMethod = 'occupancy.registerAccount' | 'occupancy.bindAccount';
 
 export interface AccountCommandPorts {
+  agentLogin?(tx: TransactionReader, agent: AgentRef, previous?: HarnessSelection):
+    { registration: AccountRegistration; legacyLoginRef?: string } | undefined;
   identityEvidence?(tx: TransactionReader, sourceRef: string): AccountIdentityEvidence | undefined;
   legacySelection?(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): HarnessSelection | undefined;
   // Task-25 durably starts the handoff in the same command transaction and
@@ -118,5 +120,39 @@ export function accountHandlers(ports: AccountCommandPorts) {
       return { changes: handoff.changes, result: { ...binding, handoffId: handoff.handoffId }, status: 'received' };
     },
   };
-  return { 'occupancy.registerAccount': register, 'occupancy.bindAccount': bind };
+  const select: CommandHandler<AgentSelectionReceipt> = {
+    versionedRow(wire) {
+      if (wire.method !== 'occupancy.selectAgent' || !validRole(wire.target) || !validScope(wire.params?.scope))
+        throw failure(wire.commandId, 'INVALID_ARGUMENT', 'params');
+      const { target, params } = wire as HarnessRequest<'occupancy.selectAgent'>;
+      return agentBindingRef(target, params.scope);
+    },
+    decide(tx, wire, caller) {
+      if (wire.method !== 'occupancy.selectAgent' || !validate(wire)) return failure(wire.commandId, 'INVALID_ARGUMENT', 'params');
+      const request = wire as HarnessRequest<'occupancy.selectAgent'>;
+      const { commandId, target, params: { agent, scope, occupancyGeneration, mode, model } } = request;
+      const denied = checkHarnessCaller(request, caller);
+      if (denied) return failure(commandId, denied, 'target');
+      const prior = readAccountBinding(tx, target, scope)?.selection ?? ports.legacySelection?.(tx, target, readExecutionScope(tx.company.companyId, scope));
+      const login = ports.agentLogin?.(tx, agent, prior);
+      if (!login || !sameAgent(agent, login.registration)) return failure(commandId, 'NOT_FOUND', 'params.agent');
+      const registered = registerAccount(tx, login.registration, undefined, login.legacyLoginRef);
+      if (registered.pending) return failure(commandId, 'EFFECT_UNKNOWN', 'agent.login');
+      // The registration and the seat change commit together. A rejected or
+      // replayed selection cannot leave an orphan login or start a second handoff.
+      const rows = registered.changes.rows;
+      const staged: TransactionReader = { ...tx, readRow(ref) {
+        return rows.find(row => row.ref.domain === ref.domain && row.ref.id === ref.id)?.next ?? tx.readRow(ref);
+      } };
+      const selection = { accountRef: registered.result.accountRef, driverId: agent.driverId, ...(model !== undefined && { model }) };
+      const decision = bind.decide(staged, { ...request, method: 'occupancy.bindAccount',
+        params: { scope, occupancyGeneration, selection, ...(mode && { mode }) } }, caller);
+      if ('error' in decision) return decision;
+      const { handoffId } = decision.result;
+      return { changes: { ...decision.changes, rows: [...rows, ...(decision.changes.rows ?? [])] },
+        status: decision.status, result: { role: target, occupancyGeneration,
+          state: handoffId ? 'pendingHandoff' : 'selected', ...(handoffId && { handoffId }) } };
+    },
+  };
+  return { 'occupancy.registerAccount': register, 'occupancy.bindAccount': bind, 'occupancy.selectAgent': select };
 }

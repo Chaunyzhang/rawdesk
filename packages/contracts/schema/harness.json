@@ -150,7 +150,7 @@
           "properties": {
             "method": {"const": "agents.list"},
             "target": {"$ref": "base.json#/definitions/CompanyAddress"},
-            "params": {"$ref": "#/definitions/CapacityParams"}
+            "params": {"$ref": "#/definitions/AgentListParams"}
           },
           "x-kind": "query",
           "x-owner": "occupancy",
@@ -169,6 +169,27 @@
           "x-owner": "occupancy",
           "x-callers": ["owner", "role"],
           "x-result": {"$ref": "#/definitions/AgentScanTime"}
+        },
+        {
+          "description": "Select an Agent and model for a role on its execution instance.",
+          "properties": {
+            "method": {"const": "occupancy.selectAgent"},
+            "target": {"$ref": "base.json#/definitions/RoleAddress"},
+            "params": {"$ref": "#/definitions/SelectAgentParams"}
+          },
+          "required": ["expectedVersion"],
+          "x-kind": "command", "x-owner": "occupancy", "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/AgentSelectionReceipt"}
+        },
+        {
+          "description": "Get the official interactive login invocation for an installed local Agent.",
+          "properties": {
+            "method": {"const": "agents.login"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/AgentLoginParams"}
+          },
+          "x-kind": "query", "x-owner": "occupancy", "x-callers": ["owner"],
+          "x-result": {"$ref": "#/definitions/AgentLoginLaunch"}
         },
         {
           "description": "Read effective Agent selections for each role.",
@@ -598,6 +619,69 @@
       "required": ["kind", "header", "outcome"],
       "allOf": [{"properties": {"outcome": {"properties": {"state": {"enum": ["replied", "notReceived"]}}}}}]
     },
+    "AgentRef": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"driverId": {"type": "string", "minLength": 1}, "execution": {"$ref": "base.json#/definitions/InstanceAddress"}},
+      "required": ["driverId", "execution"]
+    },
+    "SelectAgentParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "agent": {"$ref": "#/definitions/AgentRef"}, "model": {"type": ["string", "null"], "minLength": 1},
+        "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "occupancyGeneration": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "mode": {"type": "string", "enum": ["carry", "clear"]}
+      }, "required": ["agent", "scope", "occupancyGeneration"],
+      "allOf": [{"if": {"properties": {"occupancyGeneration": {"minimum": 1}}}, "then": {"required": ["mode"]}}]
+    },
+    "AgentBinding": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "role": {"$ref": "base.json#/definitions/RoleAddress"}, "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "agent": {"$ref": "#/definitions/AgentRef"}, "model": {"type": ["string", "null"], "minLength": 1},
+        "version": {"type": "integer", "minimum": 1}, "occupancyGeneration": {"type": "integer", "minimum": 0},
+        "handoffId": {"type": "string", "minLength": 1}
+      }, "required": ["role", "scope", "agent", "version", "occupancyGeneration"]
+    },
+    "AgentSelectionReceipt": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "role": {"$ref": "base.json#/definitions/RoleAddress"}, "occupancyGeneration": {"type": "integer", "minimum": 0},
+        "state": {"type": "string", "enum": ["selected", "active", "pendingHandoff"]},
+        "sessionId": {"type": "string", "minLength": 1}, "handoffId": {"type": "string", "minLength": 1}
+      }, "required": ["role", "occupancyGeneration", "state"]
+    },
+    "AgentLoginParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"agent": {"$ref": "#/definitions/AgentRef"}, "loginRef": {"type": "string", "minLength": 1}},
+      "required": ["agent"]
+    },
+    "AgentLoginLaunch": {
+      "description": "Run directly in the owner's interactive terminal on this execution instance. No login output passes through the engine.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "execution": {"$ref": "base.json#/definitions/InstanceAddress"}, "executable": {"type": "string"}, "cwd": {"type": "string"},
+        "args": {"type": "array", "items": {"type": "string"}}, "env": {"type": "object", "additionalProperties": {"type": "string"}}
+      }, "required": ["execution", "executable", "cwd", "args", "env"]
+    },
+    "AgentLoginStatus": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "loginRef": {"type": "string"}, "authMode": {"$ref": "#/definitions/AccountRegistration/properties/authMode"},
+        "state": {"$ref": "driver.json#/definitions/AccountState"}, "authenticated": {"type": "boolean"},
+        "placements": {"type": "array", "items": {"type": "object", "additionalProperties": false,
+          "properties": {"role": {"$ref": "base.json#/definitions/RoleAddress"}, "scope": {"$ref": "base.json#/definitions/ExecutionScope"}},
+          "required": ["role", "scope"]}}
+      }, "required": ["loginRef", "authMode", "state"]
+    },
+    "AgentStatus": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "agent": {"$ref": "#/definitions/AgentRef"}, "name": {"type": "string"}, "installed": {"type": "boolean"},
+        "version": {"type": "string"}, "state": {"type": "string", "enum": ["available", "loginRequired", "exhausted", "cooldown", "unknown", "unavailable"]}, "reason": {"type": "string"},
+        "authenticated": {"type": "boolean"}, "defaultLoginRef": {"type": "string"}, "logins": {"type": "array", "items": {"$ref": "#/definitions/AgentLoginStatus"}}
+      }, "required": ["agent", "name", "installed", "state", "logins"]
+    },
     "AgentScanTime": {
       "type": "object", "additionalProperties": false,
       "properties": {"scannedAtMs": {"type": "integer", "minimum": 0}}, "required": ["scannedAtMs"]
@@ -608,6 +692,7 @@
         "name": {"type": "string"}, "executable": {"type": "string"}, "configDir": {"type": "string"},
         "version": {"type": "string"}, "driverVersion": {"type": "string"},
         "state": {"type": "string", "enum": ["available", "loginRequired", "exhausted", "unknown", "unavailable"]},
+        "observation": {"$ref": "driver.json#/definitions/AccountState"},
         "reason": {"type": "string"}, "authenticated": {"type": "boolean"}, "registration": {"$ref": "#/definitions/AccountRegistration"}
       },
       "required": ["name", "executable", "configDir", "state", "registration"]
@@ -617,12 +702,16 @@
       "properties": {
         "scannedAtMs": {"type": "integer", "minimum": 0},
         "agents": {"type": "array", "items": {"$ref": "#/definitions/LocalAgent"}},
+        "catalog": {"type": "array", "items": {"$ref": "#/definitions/AgentStatus"}},
         "registered": {"type": "array", "items": {"$ref": "#/definitions/RegisteredAccount"}}
       }, "required": ["scannedAtMs", "agents", "registered"]
     },
+    "AgentListParams": {
+      "type": "object", "additionalProperties": false, "properties": {"view": {"type": "string", "enum": ["agents"]}}
+    },
     "AgentBindingsParams": {
       "type": "object", "additionalProperties": false,
-      "properties": {"scope": {"$ref": "base.json#/definitions/ExecutionScope"}}
+      "properties": {"scope": {"$ref": "base.json#/definitions/ExecutionScope"}, "view": {"type": "string", "enum": ["agents"]}}
     },
     "RoleAgentBinding": {
       "type": "object", "additionalProperties": false,
@@ -631,6 +720,7 @@
         "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
         "selection": {"$ref": "#/definitions/HarnessSelection"},
         "source": {"type": "string", "enum": ["missing", "legacy", "explicit", "unavailable", "suspectedIdentityChange"]},
+        "agent": {"$ref": "#/definitions/AgentRef"}, "model": {"type": ["string", "null"]},
         "bindingVersion": {"type": "integer", "minimum": 0}, "occupancyGeneration": {"type": "integer", "minimum": 0}
       }, "required": ["role", "displayName", "scope", "source", "bindingVersion", "occupancyGeneration"]
     },

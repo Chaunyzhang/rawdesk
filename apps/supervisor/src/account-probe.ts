@@ -7,7 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { sameCompany, sameInstance } from '@rawdesk/contracts/devices';
 import type { CompanyAddress } from '@rawdesk/contracts/base';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
-import type { TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { UsageBasis } from '@rawdesk/contracts/round';
+import type { AccountState, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { sameProcess, readProcessSnapshot, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import type { Host } from './host-session.js';
@@ -16,12 +17,13 @@ import { readRecord, readLaunch, recordedIdentity } from './inventory.js';
 
 export async function installedAccountStatus(instanceRoot: string, versionRoot: string, config: {
   driverId: string; accountRef: string; executable: string; configDir: string;
-}, signal?: AbortSignal) {
+}, signal?: AbortSignal, home?: string) {
   const stdout = await probeOutput(process.execPath,
     [join(versionRoot, 'bin/driver-host.js'), '--account-status', JSON.stringify(config)],
-    { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH }, signal, timeout: 7500 });
-  return JSON.parse(stdout) as { authenticated?: boolean; state?: { state: string; windows?: { windowId: string }[] };
-    subjectId?: string; identitySource?: string; boundUsage?: boolean } | null;
+    { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH, ...(home && { HOME: home, USERPROFILE: home }) }, signal, timeout: 7500 });
+  return JSON.parse(stdout) as { authenticated?: boolean; state?: AccountState;
+    subjectId?: string; identitySource?: string; boundUsage?: boolean; ordinaryUsageAllowed?: boolean | null;
+    credits?: { currency: string; balanceMicros: number; basis: UsageBasis } } | null;
 }
 
 type Probe = { account: RegisteredAccount; tree: TreeRef; session: VendorRoundRef; recovery?: boolean; liveProbe?: boolean };

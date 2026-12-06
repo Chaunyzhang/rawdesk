@@ -1,8 +1,10 @@
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { startClaude } from '../../../src/sdk.js';
 
 const { queries } = vi.hoisted(() => ({ queries: [] as { close(): void }[] }));
@@ -25,7 +27,10 @@ it.each([
   const header = (requestId: string) => ({ requestId, sender: site, receiver: site, protocolMajor: 1,
     connectionGeneration: 1, engineLaunchId: 'engine' });
   const output = new PassThrough({ objectMode: true });
-  const cwd = tmpdir();
+  const cwd = mkdtempSync(join(tmpdir(), 'rawdesk-i17-sdk-'));
+  vi.stubEnv('HOME', cwd);
+  vi.stubEnv('USERPROFILE', cwd);
+  onTestFinished(() => { vi.unstubAllEnvs(); rmSync(cwd, { recursive: true, force: true }); });
   const prompt = 'This local test prompt must be absent from launch evidence.';
   let sequence = 0;
   const launch = vi.fn(() => ({ events: new EventEmitter(), output: output as AsyncIterable<TreeOutput>,
@@ -52,7 +57,7 @@ it.each([
     const launchArgs = session.launchEvidence()?.args;
     expect(launch).toHaveBeenCalledTimes(1);
     expect(launchArgs).toEqual(expect.arrayContaining([
-      '--setting-sources=', '--strict-mcp-config', '--system-prompt-snapshot', 'off', '--settings', '{"autoMemoryEnabled":false}',
+      '--safe-mode', '--setting-sources=', '--strict-mcp-config', '--system-prompt-snapshot', 'off', '--settings', '{"autoMemoryEnabled":false}',
     ]));
     expect(launchArgs?.filter(arg => arg.startsWith('--max-budget-usd'))).toEqual(
       apiBudget ? ['--max-budget-usd=' + apiBudget.remainingUsd] : []);

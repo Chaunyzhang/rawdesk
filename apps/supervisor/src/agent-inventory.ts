@@ -14,13 +14,13 @@ type Profile = Record<string, unknown>;
 type Defaults = { models: Record<string, string>; currency: string; estimatedMicros: number; estimateSource: string; reservedBps: number };
 
 async function publishProfiles(root: string, versionRoot: string, found: Found) {
-  if (!found.some(({ agent }) => agent.version && agent.driverVersion)) return;
   const path = join(root, 'execution.json');
   const [prior, defaults] = await Promise.all([
-    readRecord<{ accounts?: Record<string, Profile> }>(path),
+    readRecord<{ accounts?: Record<string, Profile>; localAgents?: Inventory['agents'] }>(path),
     readRecord<Defaults>(join(versionRoot, 'presets/default/agent-profiles.json')),
   ]);
-  if (!defaults) throw Error('工作台缺少 Agent 默认配置。');
+  if (!found.length && !prior?.localAgents?.length) return;
+  if (found.length && !defaults) throw Error('工作台缺少 Agent 默认配置。');
   if ((prior !== undefined && (!prior || typeof prior !== 'object' || Array.isArray(prior))) ||
       (prior?.accounts !== undefined && (!prior.accounts || typeof prior.accounts !== 'object' || Array.isArray(prior.accounts)))) {
     throw Error('本机 Agent 配置格式有误，请检查后重新查找。');
@@ -43,16 +43,20 @@ async function publishProfiles(root: string, versionRoot: string, found: Found) 
     if (existing && existing.discovered !== true) throw Error('本机已有同名 Agent 配置。');
     const windows = (existing?.windows ?? []) as { windowId: string; reservedBps: number }[];
     accounts[configRef] = {
-      model: defaults.models[driverId], currency: defaults.currency,
-      estimatedMicros: defaults.estimatedMicros, estimateSource: defaults.estimateSource,
+      model: defaults!.models[driverId], currency: defaults!.currency,
+      estimatedMicros: defaults!.estimatedMicros, estimateSource: defaults!.estimateSource,
       ...existing, discovered: true, driverId, authMode, configDir: agent.configDir,
       ...(driverId === 'agy' && { sharedRoot: agent.configDir }),
       executable: agent.executable, executableVersion: agent.version, driverVersion: agent.driverVersion,
       windows: windowIds?.map(windowId => windows.find(w => w.windowId === windowId) ??
-        { windowId, reservedBps: defaults.reservedBps }) ?? windows,
+        { windowId, reservedBps: defaults!.reservedBps }) ?? windows,
     };
   }
-  if (!isDeepStrictEqual(accounts, prior?.accounts)) await publishRecord(path, { ...prior, accounts });
+  const localAgents = found.map(({ agent }) => agent);
+  const agentSubjects = Object.fromEntries(found.flatMap(({ agent, subject }) => subject ? [[agent.registration.configRef, subject]] : []));
+  const agentBalances = Object.fromEntries(found.flatMap(({ agent, balance }) => balance ? [[agent.registration.configRef, balance]] : []));
+  if (!isDeepStrictEqual(accounts, prior?.accounts) || !isDeepStrictEqual(localAgents, prior?.localAgents))
+    await publishRecord(path, { ...prior, accounts, localAgents, agentSubjects, agentBalances });
 }
 
 export function startAgentInventory(root: string, versionRoot: string, instance: InstanceAddress,
@@ -77,9 +81,12 @@ export function startAgentInventory(root: string, versionRoot: string, instance:
   const list = () => pending ?? (current ? Promise.resolve(current) : rescan());
   const dispatch: DispatchHandler = async (request, socket) => {
     try {
-      if (request !== 'list' && request !== 'rescan') throw localFailure('INVALID_ARGUMENT');
-      const inventory = await (request === 'list' ? list() : rescan());
-      const value = request === 'list' ? inventory : { scannedAtMs: inventory.scannedAtMs };
+      if (request !== 'list' && request !== 'status' && request !== 'rescan') throw localFailure('INVALID_ARGUMENT');
+      const inventory = await (request === 'rescan' ? rescan() : list());
+      const { agents, scannedAtMs } = inventory;
+      // Older engines forward this private 'list' reply verbatim to strict clients.
+      const value = request === 'list' ? { scannedAtMs, agents: agents.map(({ observation, ...old }) => old) } :
+        request === 'status' ? inventory : { scannedAtMs };
       socket.end(JSON.stringify({ value }) + '\n');
     } catch (error) {
       socket.end(JSON.stringify({ error: (error as { error?: unknown }).error ?? localFailure('EFFECT_UNKNOWN').error }) + '\n');
