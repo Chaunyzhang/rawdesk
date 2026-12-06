@@ -1,3 +1,4 @@
+import type { companyArtifacts } from './peer-artifacts.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
@@ -74,10 +75,11 @@ export function peerMailCommits(writer: TransactionPort, committed: () => void):
   } };
 }
 
-export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit, transport, state, publish, wake, manifest,
+export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit, transport, state, publish, wake, manifest, artifacts,
   scheduleRetry = schedulePeerRetry }: {
   db: DatabaseSync; company: CompanyAddress; sourceGeneration: number; mailbox: ReturnType<typeof companyPeerMail>;
   commit: Commit; transport: PeerMailTransport; state: WriterState; publish(sequence: number): void; wake(): void;
+  artifacts?: Pick<ReturnType<typeof companyArtifacts>, 'scan' | 'recover' | 'changed' | 'close'>;
   manifest?: PeerMailServices['manifest'];
   scheduleRetry?: typeof schedulePeerRetry;
 }) {
@@ -122,9 +124,13 @@ export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit,
     const id = peerOutboxKey(acknowledgement.mail);
     if (expectedId !== undefined && id !== expectedId) throw localFailure('WRITE_CONFLICT', acknowledgement.mail.commandId);
     const key = { domain: 'devices.peerSendState', id };
-    const before = reader.readRow(key)?.version;
+    const before = reader.readRow(key);
     await mailbox.acknowledge(link, acknowledgement);
-    if (active() && reader.readRow(key)?.version !== before) publish(watermark(db));
+    if (active() && reader.readRow(key)?.version !== before?.version) {
+      publish(watermark(db));
+      if (acknowledgement.attachments?.length && (before?.value.status !== 'confirmed' ||
+          acknowledgement.attachments.some(item => item.state === 'ready'))) artifacts?.scan();
+    }
   }
 
   async function incoming({ method, hello, payload }: { method: string; hello: PeerHello; payload: unknown }) {
@@ -264,7 +270,7 @@ export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit,
   }
   return { services, incoming, kick, notify,
     recover(run: () => void) {
-      return () => { run(); notify(); };
+      return () => { run(); artifacts?.recover(); notify(); };
     },
     trust<T>(run: (value: T) => Promise<unknown>) {
       return async (value: T) => {
@@ -273,6 +279,8 @@ export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit,
         const observation = change.observation;
         if (active() && change.action === 'changed' && observation?.peer.mode === 'company' && observation.peer.companyId) {
           const paired = readCompanyTrust(reader, observation.peer.address);
+          if (paired && paired.connectionGeneration === observation.connectionGeneration && paired.version === observation.trustVersion)
+            artifacts?.changed(observation);
           if (!paired?.paired || paired.connectionGeneration !== observation.connectionGeneration || paired.version !== observation.trustVersion)
             return result;
           clearRetry(targetKey(companyOf(observation.peer)));
@@ -283,6 +291,7 @@ export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit,
     },
     close() {
       lifetime.abort();
+      artifacts?.close();
       for (const key of retries.keys()) clearRetry(key);
     },
   };

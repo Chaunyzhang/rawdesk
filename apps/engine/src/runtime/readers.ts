@@ -1,3 +1,5 @@
+import { readPeerArtifact, type peerArtifactAccess } from '../execution/peer-artifacts.js';
+import type { ReadPeerArtifactParams } from '@rawdesk/contracts/work';
 import { once } from 'node:events';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -158,6 +160,15 @@ function workReaders(options: Start, control: ReturnType<typeof controls>, final
     async *'artifacts.read'(wire, ctx) {
       const request = wire as WorkRequest<'artifacts.read'>;
       const company = ctx.company(request.target.companyId);
+      if ('asset' in wire.params) {
+        const { asset } = wire.params as ReadPeerArtifactParams;
+        const { deviceId, instanceId, companyId } = request.target;
+        const target = { deviceId, instanceId, companyId };
+        try { yield await readPeerArtifact(options, target, wire.params as ReadPeerArtifactParams, ctx.caller,
+          () => finalReader(options, companyId).request({ kind: 'peerArtifact', asset, caller: ctx.caller }) as Promise<ReturnType<typeof peerArtifactAccess>>); }
+        catch (error) { throw failure(error, wire.commandId); }
+        return;
+      }
       try { yield await deliveryStore(options, request.target.companyId, query => company.read(query)).read(request, ctx.caller); }
       catch (error) { throw failure(error, wire.commandId); }
     },
