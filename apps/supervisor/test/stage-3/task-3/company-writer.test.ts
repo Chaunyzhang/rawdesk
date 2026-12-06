@@ -26,7 +26,7 @@ it('publishes contract-valid devices.changed for a signed first pairing at gener
       const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
       const control = { address, publicKey, controlId: 'control-test' };
       const writer = companyTransactions(db, company), read = snapshotReader(db);
-      const routes = deviceWriter({}, company, writer, companyCommit(writer, company, caller), read, { postMessage() {} });
+      const routes = deviceWriter({}, company, db, writer, companyCommit(writer, company, caller), read, { postMessage() {} });
       const subject: TrustSubject = { connectionGeneration: 0, peer: { mode: 'executor', fingerprint: 'b'.repeat(64),
         address: { deviceId: 'b', instanceId: 'exec' }, allowedCompanies: [company] } };
       const pairingId = randomUUID();

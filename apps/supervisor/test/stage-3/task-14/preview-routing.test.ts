@@ -167,7 +167,7 @@ it.each(['revocation', 'supervisor shutdown'] as const)(
     try {
       const caller = { principal: 'owner' as const, source: host.address, sourceGeneration: 1, subjectId: 'owner' };
       const writer = companyTransactions(db, company);
-      const routes = deviceWriter({ endpoint: host.endpoint, launch: 'fixture' }, company, writer, companyCommit(writer, company, caller),
+      const routes = deviceWriter({ endpoint: host.endpoint, launch: 'fixture' }, company, db, writer, companyCommit(writer, company, caller),
         snapshotReader(db), { postMessage() {} });
       left.pairing.bind(async (id, value) => {
         expect(id).toBe(company.companyId);
