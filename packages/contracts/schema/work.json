@@ -269,6 +269,21 @@
       },
       "required": ["original", "delivery"]
     },
+    "RegisterExecutionFileParams": {
+      "description": "Return bytes with the supplied digest from the original execution workspace. A saved revision also pins its historical identity and version.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "assignmentId": {"$ref": "#/definitions/AssignmentKey/properties/assignmentId"},
+        "executionFile": {"oneOf": [
+          {"$ref": "#/definitions/WorkspaceFileVersion"},
+          {"type": "object", "additionalProperties": false, "properties": {
+            "location": {"$ref": "#/definitions/WorkspaceLocation"},
+            "digest": {"$ref": "#/definitions/ArtifactVersionRef/properties/digest"}
+          }, "required": ["location", "digest"]}
+        ]}
+      },
+      "required": ["assignmentId", "executionFile"]
+    },
     "RegisterReceivedArtifactParams": {
       "description": "Register only after the receiver verifies a locally durable copy or independently readable reference for this exact version.",
       "type": "object", "additionalProperties": false,
@@ -621,6 +636,7 @@
         "claimVersion": {"$ref": "#/definitions/AssignmentClaim/properties/claimVersion"},
         "messageId": {"type": "string", "minLength": 1},
         "body": {"type": "string", "minLength": 1},
+        "attachments": {"type": "array", "items": {"$ref": "#/definitions/ScopedArtifactRef"}},
         "reported": {"$ref": "#/definitions/ReportedWork"},
         "artifacts": {"type": "array", "items": {"$ref": "#/definitions/ArtifactVersionRef"}}
       },

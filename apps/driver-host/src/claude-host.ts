@@ -1,3 +1,4 @@
+import { sameInstance } from '@rawdesk/contracts/devices';
 import { rootCredentialReader } from './session.js';
 import { localIpcPath } from '@rawdesk/device-transport/local';
 import { readProcessSnapshot, socketPeerPid } from '@rawdesk/process-platform/process-identity';
@@ -45,7 +46,7 @@ export interface ClaudeBootstrap {
   workspaceIdentity: ResolvedWorkspace; credentialNames?: Record<string, string>;
 }
 
-type HostMessage = { id?: string; method?: string; result?: unknown; error?: string };
+type HostMessage = { remoteApproval?: boolean; id?: string; method?: string; result?: unknown; error?: string };
 
 export interface ClaudeChannel {
   connected(): boolean;
@@ -274,6 +275,7 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
     },
   });
   function detach(supervisorClosed = false) {
+    if (supervisorClosed && !sameInstance(open.header.sender, open.permit.binding.execution)) session.permissions.remoteDisconnected();
     session.permissions.engineDetached();
     endpoint.disconnect(connection);
     for (const request of pending.values()) {
@@ -406,7 +408,10 @@ export async function runClaudeHost(initial: ClaudeBootstrap, channel: ClaudeCha
       void openRound(message as ClaudeBootstrap).catch(error => failed(error, true));
       return;
     }
-    if (message.method === 'disconnect') { detach(); return; }
+    if (message.method === 'disconnect') {
+      detach(message.remoteApproval === true);
+      return;
+    }
   }
 
   const listener = createServer(socket => {

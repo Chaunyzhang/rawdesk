@@ -1,3 +1,4 @@
+import { sameInstance } from '@rawdesk/contracts/devices';
 import { localIpcPath } from '@rawdesk/device-transport/local';
 import { installedDriver } from './installed-runtime.js';
 import { agyChildren, childForTool, codexChildNotification, codexChildren, observeChild } from './child-observations.js';
@@ -34,7 +35,7 @@ export interface VendorBoot {
     settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean };
 }
 type Call = <T>(method: string, params?: unknown) => Promise<T>;
-type Reply = { handshake?: DriverHandshakeACK; open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
+type Reply = { remoteApprovalVersion?: number; handshake?: DriverHandshakeACK; open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
 
 function immutableConfig({ systemPrompt: _prompt, settingsVersion: _settings, ...identity }: VendorBoot['config']) {
   return identity;
@@ -43,6 +44,7 @@ function immutableConfig({ systemPrompt: _prompt, settingsVersion: _settings, ..
 export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, call: Call, lost: (error: unknown) => void,
   engineDetached?: () => void) {
   let boot = initial;
+  let permissionsClosed: 'cancelled' | 'disconnected' | undefined;
   const { tree } = initial.open;
   const store = await CheckpointFile.load(initial.checkpoint, tree, initial.boundary?.generation ?? initial.resume?.generation ?? 1, initial.resume?.vendorSessionId);
   const config = initial.config;
@@ -71,7 +73,12 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     local: header.receiver, peer: header.sender, engineLaunchId: header.engineLaunchId, generation: header.connectionGeneration,
     async deliver(frame) {
       const reply = await call<Reply>(delivery, frame);
-      if (frame.kind === 'driver.commandCapabilities') { issued = reply.issued; negotiated = reply.open; }
+      if (frame.kind === 'driver.commandCapabilities') {
+        issued = reply.issued;
+        negotiated = reply.open;
+        if (delivery === 'report' && !sameInstance(initial.open.header.sender, binding.execution) && reply.remoteApprovalVersion !== 1)
+          permissionsClosed ??= 'cancelled';
+      }
       if (frame.kind === 'driver.checkpoint') return reply.handshake;
     },
   });
@@ -94,6 +101,11 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     return call('resource', { phase, version: runtime?.version }).catch(error => {
       console.error('Vendor resource sample', tree.launchId, phase, String(error));
     });
+  }
+  function cancelUnsentAllow(frame: ExecutionFrame) {
+    if (!sameInstance(initial.open.header.sender, binding.execution) && frame.intent.kind === 'permissionReply' &&
+        frame.intent.decision === 'allow' && isDeepStrictEqual(frame.session, address))
+      adapter?.disconnectPermissions(replyHeader(frame.header.requestId), 'cancelled', frame);
   }
   let writes = Promise.resolve(), operations = Promise.resolve();
   function io<T>(work: () => Promise<T>) {
@@ -122,6 +134,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       }
     }
     persist([...batch, report]);
+    if (permissionsClosed && report.kind === 'driver.approvalPending') adapter?.disconnectPermissions(report.header, permissionsClosed);
     if (!sampling && (report.kind === 'driver.cancelReady' || report.kind === 'driver.terminal')) {
       sampling = sample('hot').then(() => {
         if (driver === 'agy' && firstResponse) {
@@ -181,6 +194,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       live(frame) {
         const live = executions.get(frame.header.requestId);
         if (!live) throw Error('No issued execution on this tree');
+        if (permissionsClosed && frame.intent.kind === 'permissionReply' && !sameInstance(initial.open.header.sender, binding.execution))
+          throw Error('Original permission channel unavailable');
         engine.require(connection, frame.header);
         return { execution: live, link: { ...connection, connectionGeneration: connection.generation } };
       },
@@ -247,7 +262,14 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     engine, occurrenceInputs: true, accountProbe: config.account.registration.authMode === 'subscription', identityAnchor: driver === 'codex',
     io, async releaseAtSafePoint() { input?.destroy(); output?.destroy(); },
     encoders: { ...(driver === 'agy' && { stopSubagent: frame => adapter!.execute(frame) }), ...(driver === 'codex' && { intervene: frame => adapter!.execute(frame), formReply: frame => adapter!.execute(frame) }),
-      interrupt: frame => adapter!.execute(frame), permissionReply: frame => adapter!.execute(frame) },
+      interrupt: frame => adapter!.execute(frame), permissionReply: frame => {
+        const permission = executions.get(frame.header.requestId)?.permission;
+        if (!sameInstance(initial.open.header.sender, binding.execution) && frame.intent.kind === 'permissionReply' &&
+            frame.intent.decision === 'allow' && permission?.basis === 'ownerDecision' && Date.now() >= permission.binding.expiresAtMs) {
+          return Promise.resolve({ state: 'notSent', sourceRef: frame.header.requestId });
+        }
+        return adapter!.execute(frame);
+      } },
     async prepareOpen(frame, current) {
       if (!adapter) await start();
       else { await sampling; await call('resume'); }
@@ -359,17 +381,27 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       connection = connect(challenge.header, 'handoffReport');
       await endpoint.handshake(connection, challenge);
     },
-    disconnect() { endpoint.disconnect(connection); },
+    disconnect(remoteApproval = !sameInstance(initial.open.header.sender, initial.open.permit.binding.execution)) {
+      if (remoteApproval) {
+        permissionsClosed = 'disconnected';
+        adapter?.disconnectPermissions(replyHeader(randomUUID()));
+      }
+      endpoint.disconnect(connection);
+    },
     async execute(frame: ExecutionFrame) {
       const id = frame.header.requestId;
+      let authenticated = false;
       try {
         engine.require(connection, frame.header);
+        authenticated = true;
         executions.set(id, await call('issuedIntervention', id));
-        return await endpoint.execute(connection, frame);
+        const receipt = await endpoint.execute(connection, frame);
+        if (receipt.state === 'notSent') cancelUnsentAllow(frame);
+        return receipt;
       } catch (error) {
-        if (!store.snapshot().commands?.some(cmd => cmd.id === id && cmd.receipt.state !== 'notSent'))
-          return { state: 'notSent', sourceRef: id };
-        throw error;
+        if (store.snapshot().commands?.some(cmd => cmd.id === id && cmd.receipt.state !== 'notSent')) throw error;
+        if (authenticated) cancelUnsentAllow(frame);
+        return { state: 'notSent', sourceRef: id };
       } finally { executions.delete(id); }
     },
     async close() {

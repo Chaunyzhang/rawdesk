@@ -8,6 +8,7 @@ import { basename } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { BroadcastChannel, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { registered } from '@rawdesk/artifact-store/delivery';
+import { executionDeliveries } from './execution/peer-delivery.js';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import { cancelPeerMailHandler } from '@rawdesk/command-runtime/peer-outbox';
@@ -28,8 +29,9 @@ import { engineAt, localFailure } from '@rawdesk/device-transport/local';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
 import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
 import {
-  notifyDecisions, approvalRequestCommand, approvalDecisionCommands, managedToolActions,
+  notifyDecisions, notifyRemoteDecision, approvalRequestCommand, approvalDecisionCommands, managedToolActions,
 } from './execution/approval-commands.js';
+import { peerReconciliation } from './execution/peer-approval.js';
 import { deliveryStore } from './execution/broker.js';
 import { companyAccountProbes } from './execution/account-probes.js';
 import { reconcileRetiredLaunch } from './execution/prepare-round.js';
@@ -126,7 +128,9 @@ function companyWriter(options: Start, company: CompanyAddress) {
     publish: sequence => committed.postMessage(sequence), wake: () => setImmediate(schedule) });
   const sessions = companySessions(db);
   const artifactStore = deliveryStore(options, company.companyId, reader.read);
+  const delivery = executionDeliveries(options, company, db, commit, writer);
   const assignments = assignmentHandlers({
+    executionDelivery: delivery.record,
     artifacts: { registered }, sessions, peerMail: peerMail.services,
     settingsFor: assignmentSettings(options, company, db),
   });
@@ -143,13 +147,15 @@ function companyWriter(options: Start, company: CompanyAddress) {
     toolDescriptions: () => JSON.stringify(tools.tools), recoverPlacement: placement.recover, reconcileRetired: launch => reconcileRetiredLaunch(wakeDeps, launch), forget: (role, launch) => forgetWaitTree(idle, role, launch), wake: (role, unsent, occurrence) => wake(wakeDeps, role, unsent, occurrence) });
   const { schedule } = mailWork;
   const recover = peerMail.recover(mailWork.recover);
-  const decisionsChanged = notifyDecisions(options, company, liveControls);
+  const decisionsChanged = notifyDecisions(options, company, liveControls, db);
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
   const work = workCommands({
-    options, company, db, writer, commit, mutations, artifactStore, peerArtifacts, liveControls, committed, decisionsChanged, schedule,
+    options, company, db, writer, commit, mutations, artifactStore, peerArtifacts, delivery, liveControls, committed, schedule,
+    decisionsChanged: (actionId, execution) => notifyRemoteDecision(options, company, execution, actionId),
   });
   const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed)),
     ...workspaceCommands(options, company, writer, work.pending)]);
+  writeHandlers.set('actions.reconcile', peerReconciliation(options, db, commit, mutations.get('actions.reconcile')!, work.handlers.get('actions.reconcile')!));
   writeHandlers.set('devices.attachVm', devices.attach);
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, company, db, writer, committed, decisionsChanged }));
   const cliTools = createSessionTools(groups, writeHandlers);

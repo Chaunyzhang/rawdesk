@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { ActionBinding, ApprovalCard, ApprovalConsumption, CoverageObservation, VendorInvocation } from '@rawdesk/contracts/approval';
 import { getValidator } from '@rawdesk/contracts/approval/validate';
-import { parameterDigest } from '@rawdesk/driver-claude/events';
+import { parameterDigest, withdrawRequest } from '@rawdesk/driver-claude/events';
 import { allowPreToolUse, denyPreToolUse, preToolUseHooks, wrapperInput, type PreToolCall, type PreToolDecision,
   type PreToolRound, type PreToolUseHooks } from '@rawdesk/driver-claude/pre-tool';
 import { enqueue, type CheckpointFile } from './checkpoint.js';
@@ -82,6 +82,9 @@ function checkBinding(binding: ActionBinding, action: ClaudeToolAction) {
 export class ClaudePermissions {
   readonly hooks: PreToolUseHooks = preToolUseHooks(call => this.decide(call));
   private waiting = new Map<string, { request: VendorInvocation; wake(): void; reconnect(): void }>();
+  private remoteLoss = new AbortController();
+  remoteDisconnected() { this.remoteLoss.abort(); }
+
   private handshake?: PromiseWithResolvers<void>;
 
   constructor(private store: Pick<CheckpointFile, 'snapshot' | 'update'>, private disconnected: AbortSignal,
@@ -115,7 +118,7 @@ export class ClaudePermissions {
     if (this.waiting.has(id)) throw new Error('PreToolUse callback already held');
     let expiresAtMs = action.deadlineMs;
     const expiry = new AbortController();
-    const signal = AbortSignal.any([this.disconnected, call.signal, expiry.signal]);
+    const signal = AbortSignal.any([this.remoteLoss.signal, this.disconnected, call.signal, expiry.signal]);
     const closed = Promise.withResolvers<void>();
     const onClose = () => closed.resolve();
     signal.addEventListener('abort', onClose, { once: true });
@@ -204,6 +207,7 @@ export class ClaudePermissions {
         armTimer(card.action.binding.expiresAtMs);
         await Promise.race([changed.promise, closed.promise]);
       }
+      this.remoteLoss.signal.throwIfAborted();
       if (Date.now() >= expiresAtMs) {
         // Queue the expiration even while the engine is down. On ingestion the
         // company writer applies refreshManagedApproval to this original request.
@@ -213,6 +217,15 @@ export class ClaudePermissions {
         return denyPreToolUse(expiredReason);
       }
       throw new Error('Claude callback closed');
+    } catch (error) {
+      if (!this.remoteLoss.signal.aborted) throw error;
+      await this.store.update(state => {
+        const active = state.active;
+        if (active && isDeepStrictEqual(active.live.target, request.target))
+          enqueue(state, withdrawRequest(active, id, 'disconnected'));
+      });
+      this.flush();
+      return denyPreToolUse('原执行机连接已断开，本次调用已关闭。');
     } finally {
       clearTimeout(timer);
       signal.removeEventListener('abort', onClose);

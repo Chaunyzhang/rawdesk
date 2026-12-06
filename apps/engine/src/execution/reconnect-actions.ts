@@ -1,3 +1,12 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual as equal } from 'node:util';
+import { canonicalJson } from '@rawdesk/contracts/base';
+import { getValidator } from '@rawdesk/contracts/driver/validate';
+import type { ControlResponse, RoundPermit, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { SessionObservation } from '@rawdesk/contracts/harness';
+import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
+import { checkInboundHeader, type AuthenticatedRoundLink, type DriverReport } from '@rawdesk/command-runtime/round-ports';
+import { abandonedRequest, publicForm } from './provider-requests.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BroadcastChannel } from 'node:worker_threads';
 import { registerSegment } from '@rawdesk/artifact-store/raw-segments';
@@ -7,16 +16,63 @@ import type { createSessionIdentity } from '../mcp/identity.js';
 import { createSessionServer, type createSessionTools } from '../mcp/server.js';
 import { resumeCheckpoint } from '../runtime/handoff.js';
 import type { WriterAction, Commit } from '../runtime/writer-commands.js';
+import { checkIssuedPermission, closeAttemptApprovals, closePeerApprovals } from './peer-approval.js';
 import { reportWithApprovals } from './approval-commands.js';
 import { beginRoundReconnect, confirmRoundReconnect, markUnconfirmed, requireReconnectedReport } from './dispatch.js';
-import { harnessHandshakeAck, hostCommandVersions, InvalidDriverReport } from './ingest.js';
+import { sameVendorRound, harnessHandshakeAck, hostCommandVersions, InvalidDriverReport } from './ingest.js';
 import { ingestControlResponse, lookupIssuedIntervention, recordTreeControl } from './intervene.js';
 import { executionConfig, budgetFor } from './round-config.js';
 import { heldAttempts, holdsRound, type LiveControl, type roundControls } from './round-control.js';
 import type { DriverCheckpoint } from '@rawdesk/contracts/driver';
+import { watermark } from '@rawdesk/sqlite-store/company-db';
 import { archiveRemote } from './peer-archive.js';
 import { peerRoundAction } from './peer-round-actions.js';
 import { put, type MailIntent } from './wake.js';
+
+const driverFrame: (value: unknown) => boolean = getValidator();
+
+// Called inside the report transaction, after identifying the original remote send.
+function abandonedReport(tx: WriteTransaction, budget: ReturnType<typeof budgetFor>, intent: MailIntent,
+  link: AuthenticatedRoundLink, tree: TreeRef, report: Exclude<DriverReport, DriverCheckpoint> | SessionObservation | ControlResponse) {
+  if (!abandonedRequest(tx, intent.round, intent.intentId)) return;
+  const { header, ...fact } = report;
+  const { attemptId } = intent.round;
+  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value.permit as RoundPermit<'wire'> | undefined;
+  const vendor = tx.readRow({ domain: 'execution.vendorRound', id: attemptId })?.value as VendorRoundRef | undefined;
+  if (!permit || !equal(permit.binding.round, intent.round) || !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId }) ||
+      !driverFrame(report) || checkInboundHeader(link, header) || !sameInstance(link.local, tx.company) ||
+      !sameInstance(link.peer, intent.execution) || !equal(tree, intent.tree) ||
+      ('target' in report && (!equal(intent.round, report.target.round) || (vendor && !sameVendorRound(vendor, report.target)))) ||
+      ('session' in report && !equal(report.session.tree, tree))) throw new InvalidDriverReport('Wrong abandoned round');
+  if ('session' in report) {
+    const checkpoint = tx.readRow({ domain: 'execution.peerHandshake', id: attemptId })?.value.checkpoint as DriverCheckpoint | undefined;
+    if (checkpoint?.driverLaunchId !== report.session.driverLaunchId) throw new InvalidDriverReport('Wrong original driver');
+  }
+  const child = fact.kind === 'driver.subagent';
+  const ref = { domain: child ? 'execution.subagentReceipt' : 'execution.report', id: JSON.stringify([attemptId, header.requestId]) };
+  if (tx.readRow({ domain: child ? 'execution.report' : 'execution.subagentReceipt', id: ref.id }))
+    throw new InvalidDriverReport('Conflicting abandoned report');
+  const previous = tx.readRow(ref)?.value;
+  const fingerprint = createHash('sha256').update(canonicalJson(fact)).digest('hex');
+  const ack = (commitSequence: number) => ({ kind: 'driver.reportAck' as const, commitSequence,
+    header: { ...header, sender: link.local, receiver: link.peer } });
+  const normalized = fact.kind === 'driver.approvalPending' ? { ...fact, kind: 'driver.toolRequest' } :
+    fact.kind === 'driver.formPending' ? publicForm(fact) : fact;
+  if (previous) {
+    const saved = { ...previous.fact as object, ...previous.extra as object };
+    if (previous.fingerprint ? previous.fingerprint !== fingerprint : !equal(normalized, saved))
+      throw new InvalidDriverReport('Conflicting abandoned report');
+    return ack(Number(previous.commitSequence));
+  }
+  const meter = report.kind === 'driver.meterReading' || (report.kind === 'driver.subagent' && report.event === 'usage') ? report.usage : undefined;
+  const reading = meter?.reading ?? (report.kind === 'driver.usage' || report.kind === 'driver.terminal' ? report.reading : undefined);
+  if (reading && reading.consumptionId !== permit.consumptionId) throw new InvalidDriverReport('Wrong original consumption');
+  if (report.kind === 'driver.terminal') tx.apply(budget.settle(tx, permit.consumptionId, report));
+  else if (report.kind === 'driver.usage') tx.apply(budget.correct(tx, report.reading));
+  else if (meter) tx.apply(budget.recordMeter(tx, child ? { ...meter, child: true } : meter, undefined));
+  put(tx, ref, { fingerprint, header, ...(!child && { fact: normalized }), commitSequence: tx.commitSequence });
+  return ack(tx.commitSequence);
+}
 
 export function roundWriterActions(deps: {
   db: DatabaseSync; commit: Commit; identity: WriterIdentity; root: string; liveControls: Map<string, LiveControl>;
@@ -53,12 +109,18 @@ export function roundWriterActions(deps: {
     const intent = stored ? JSON.parse(String(stored.value_json)) as MailIntent : undefined;
     const remote = intent && !sameInstance(intent.execution, identity.company);
     const budget = budgetFor(remote ? undefined : intent?.launchProfile ?? executionConfig(root), db);
+    let ignored = false;
     const result = commit('execution.report', tx => {
       if (reconnect) requireReconnectedReport(tx, value.attemptId, link, tree, report);
+      if (remote && intent) {
+        const ack = abandonedReport(tx, budget, intent, link, tree, report);
+        if (ack) { ignored = true; return ack; }
+      }
       if (report.kind === 'driver.controlResponse') return ingestControlResponse(db, tx, budget, link, tree, value.attemptId, report);
       return reportWithApprovals(db, tx, budget, link, tree, report);
     });
     committed.postMessage(result);
+    if (ignored) return result;
     if (report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.accountState') deps.observeAccount?.(report.target);
     const round = report.target?.round;
     if (round && (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2') &&
@@ -66,7 +128,7 @@ export function roundWriterActions(deps: {
       liveControls.set(round.role.roleId, controlForRound(round, tree, link, value.remoteControl));
     const controls = round && liveControls.get(round.role.roleId);
     if (controls && controls.attemptId === round.attemptId) {
-      if (report.kind === 'driver.terminal') liveControls.delete(round.role.roleId);
+      if (report.kind === 'driver.terminal') { controls.closePermissions?.(); liveControls.delete(round.role.roleId); }
       else if (report.kind === 'driver.approvalPending') controls.permissions?.();
       else if (['driver.roundOpened', 'driver.roundOpenedV2', 'driver.cancelReady', 'driver.toolResult'].includes(report.kind)) controls.drive();
     }
@@ -82,19 +144,33 @@ export function roundWriterActions(deps: {
           const remote = control.remote;
           if (!remote || remote.connectionGeneration > value.peer.connectionGeneration ||
               !sameInstance(remote.execution, value.peer.execution)) continue;
+          control.closePermissions?.();
           liveControls.delete(role);
         }
         const lost = remoteAttempts().filter(a => sameInstance(a.execution, value.peer.execution) &&
           a.connectionGeneration <= value.peer.connectionGeneration);
-        if (lost.length) commit('execution.disconnected', tx => {
+        commit('execution.disconnected', tx => {
+          closePeerApprovals(db, tx, value.peer.execution, value.peer.connectionGeneration);
           for (const { attemptId } of lost) markUnconfirmed(tx, { attemptId, reason: '与原执行机的连接已断开，等待核对原轮' });
         });
+        committed.postMessage(watermark(db));
         setImmediate(schedule);
         return {};
       }
       if (value.method === 'archiveSegment') return commit('execution.remoteArchive', tx =>
         archiveRemote(tx, value.peer, value.params.segment, value.params.archived));
-      const result = commit('execution.peerRound', tx => peerRoundAction(tx, db, value.peer, value.launch, value.method, value.params));
+      const result = commit('execution.peerRound', tx => {
+        const response = peerRoundAction(tx, db, value.peer, value.launch, value.method, value.params);
+        if (value.method === 'issuedIntervention' && response && typeof response === 'object' && 'intent' in response &&
+            response.intent.kind === 'permissionReply') checkIssuedPermission(tx, value.launch, value.peer, response);
+        if (value.method === 'failed' && value.params.uncertain)
+          closeAttemptApprovals(db, tx, value.launch.permit.binding.round.attemptId, value.peer.connectionGeneration);
+        return response;
+      });
+      if (value.method === 'report' && value.params.kind === 'driver.commandCapabilities' &&
+          result && typeof result === 'object' && 'open' in result &&
+          value.peer.commandVersions?.['execution.approval'] === 1 && value.peer.commandVersions?.['execution.control'] === 1)
+        return { ...result, remoteApprovalVersion: 1 };
       if (result && typeof result === 'object' && 'forward' in result) return report({ ...result, remoteControl: value.method !== 'retainedReport' && value.peer.commandVersions?.['execution.control'] && value.peer }, value.method === 'reconnectReport');
       if (value.method === 'reconnectCheckpoint' && value.params.checkpoint.liveRound && value.peer.commandVersions?.['execution.control']) {
         const { round } = value.launch.permit.binding;
@@ -106,7 +182,10 @@ export function roundWriterActions(deps: {
         const control = liveControls.get(round.role.roleId);
         if (control && control.attemptId === round.attemptId) control.drive();
       }
-      if (value.method === 'failed') setImmediate(schedule);
+      if (value.method === 'failed') {
+        if (value.params.uncertain) committed.postMessage(watermark(db));
+        setImmediate(schedule);
+      }
       return result;
     },
     issuedIntervention(value) {

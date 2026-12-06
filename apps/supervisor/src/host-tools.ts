@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import type { ApprovalCard as WireApprovalCard, VendorInvocation } from '@rawdesk/contracts/approval';
 import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
+import { sameCompany } from '@rawdesk/contracts/devices';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
 import {
@@ -67,12 +68,38 @@ export function hostTools(deps: {
   writerCall: WriterCall; local: InstanceAddress; supervisor: Awaited<ReturnType<typeof startSupervisor>>;
 }) {
   const { sockets, hosts, gitTools, writers, transfers, writerCall, local, supervisor } = deps;
+  const tools = toolSessions({ sockets, hosts, gitTools, async ledger(host, method, source, data) {
+    const companyId = host.open.permit.binding.round.role.companyId;
+    const writer = await (transfers.get(companyId)?.promise ?? writers.get(companyId));
+    if (!writer) throw localFailure('HOST_OFFLINE');
+    return writerCall(writer, 'managedTool', { source, method, ...data });
+  } });
+  const approval: DispatchHandler = async (request, socket, engineLaunchId) => {
+    const { company } = request;
+    if (supervisor.endpointFor(company.companyId)?.engineLaunchId !== engineLaunchId ||
+        company.deviceId !== local.deviceId || company.instanceId !== local.instanceId) throw localFailure('ACCESS_DENIED');
+    try {
+      const value = await tools.observe(company, request);
+      socket.end(JSON.stringify({ value }) + '\n');
+    } catch (error) {
+      socket.end(JSON.stringify({ error: approvalCheckFailure(error, randomUUID()) }) + '\n');
+    }
+  };
+  return { ...tools, approval };
+}
+
+export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
+  sockets: string; hosts: Map<string, Host>; gitTools: Awaited<ReturnType<typeof resolveGitTools>> | (() => ReturnType<typeof resolveGitTools>);
+  ledger(host: Host, method: string, source: ManagedToolSource, data: object): Promise<unknown>;
+  signalFor?(host: Host): AbortSignal;
+}) {
   const toolCalls = new Map<string, ToolCall>();
   function forgetTool(call: ToolCall) {
     if (toolCalls.get(call.source.binding.actionId) !== call) return;
     toolCalls.delete(call.source.binding.actionId);
+    delete call.environment;
     wakeTool(call);
-    if (call.direct && call.permission && call.permission.phase !== 'claimed') {
+    if ((call.direct || !call.released) && call.permission && call.permission.phase !== 'claimed') {
       return unusedDispatch(call, call.permission.dispatch).catch(error => console.error('Closing unused dispatch', error));
     } else if (call.card?.approval.state === 'pending') {
       return ledgerCall(call, 'closed', call.source).catch(error => console.error('Closing approval', call.source.binding.actionId, error));
@@ -80,7 +107,7 @@ export function hostTools(deps: {
   }
   function unusedDispatch(call: ToolCall, dispatch: Dispatch) {
     const result = { actionId: dispatch.binding.actionId, consumptionId: dispatch.consumption.consumptionId,
-      state: 'notApplied', reason: '原调用已结束，包装程序尚未使用这次放行。' };
+      state: 'notApplied', reason: '原调用已结束，本次放行未被使用。' };
     return ledgerCall(call, 'record', call.source, { result });
   }
   function closeToolReports(host: Host, report: Record<string, any>) {
@@ -116,20 +143,24 @@ export function hostTools(deps: {
     };
     const exited = () => answer.resolve(false);
     const moved = () => answer.reject(localFailure('HOST_OFFLINE'));
+    const signal = signalFor?.(call.host);
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort', exited, { once: true });
     host.on('message', received);
     host.once('exit', exited).once('carrierChanged', moved).once('disconnect', exited);
     try {
       host.send({ method: 'probeTool', id, header: hostHeader(call.host), request: call.hook.binding.request,
         pending: !call.released }, error => { if (error) answer.reject(error); });
       return await answer.promise;
-    } finally { host.off('message', received); host.off('exit', exited).off('carrierChanged', moved).off('disconnect', exited); }
+    } finally { signal?.removeEventListener('abort', exited); host.off('message', received); host.off('exit', exited).off('carrierChanged', moved).off('disconnect', exited); }
   }
   const prReadIntervalMs = 10_000;
   function observeInvocation(call: ToolCall, invocation: ToolInvocation, pinBase: boolean, preview: boolean) {
     const previous = call.ghObservation;
     if (preview && call.source.observed.target.kind === 'pullRequestMerge' &&
         previous?.pinBase === pinBase && performance.now() < previous.reuseUntil) return previous.value;
-    const value = observeManagedTool(gitTools, invocation, call.environment ?? call.host.environment, pinBase);
+    const value = Promise.resolve(typeof gitTools === 'function' ? gitTools() : gitTools).then(tools =>
+      observeManagedTool(tools, invocation, call.environment ?? call.host.environment, pinBase));
     if (invocation.tool === 'gh') {
       const entry = { pinBase, reuseUntil: Infinity, value };
       call.ghObservation = entry;
@@ -140,7 +171,7 @@ export function hostTools(deps: {
     return value;
   }
   async function currentSource(call: ToolCall, pinBase = call.pinBase, mode: 'fresh' | 'read' | 'last' = 'fresh'): Promise<ManagedToolSource | null> {
-    if (hosts.get(call.host.tree.launchId) !== call.host || !call.host.child.connected ||
+    if (signalFor?.(call.host).aborted || hosts.get(call.host.tree.launchId) !== call.host || !call.host.child.connected ||
         toolCalls.get(call.source.binding.actionId) !== call || call.wrapper?.destroyed) return null;
     const observation = call.invocation && mode !== 'last' ? observeInvocation(call, call.invocation, pinBase, mode === 'read') : undefined;
     const observed = await observation;
@@ -157,10 +188,7 @@ export function hostTools(deps: {
     return source;
   }
   async function ledgerCall<T>(call: ToolCall, method: string, source: ManagedToolSource, data: object = {}) {
-    const companyId = call.source.round.role.companyId;
-    const writer = await (transfers.get(companyId)?.promise ?? writers.get(companyId));
-    if (!writer) throw localFailure('HOST_OFFLINE');
-    return await writerCall(writer, 'managedTool', { source, method, ...data }) as T;
+    return await ledger(call.host, method, source, data) as T;
   }
   async function hookAdmission(host: Host, hook: Hook): Promise<Gate> {
     const { binding, tool, input, cwd, coverage } = hook;
@@ -206,12 +234,28 @@ export function hostTools(deps: {
     });
   }
 
-  function bindDispatch(host: Host, params: Record<string, unknown>) {
+  async function bindDispatch(host: Host, params: Record<string, unknown>) {
     const call = toolCalls.get(String(params.actionId));
     // This reply is between the original host and its supervisor. A new writer
     // generation may already be live while the original host's bind is in flight.
     if (call?.host !== host || !call.permission ||
         call.permission.dispatch.consumption.consumptionId !== params.consumptionId) throw localFailure('WRITE_CONFLICT');
+    if (signalFor) {
+      try {
+        const signal = signalFor(host);
+        signal.throwIfAborted();
+        const fresh = await currentSource(call);
+        if (call.released || !fresh || !isDeepStrictEqual(fresh.observed, call.permission.observed) ||
+            (await ledgerCall<{ reason?: string }>(call, 'checkRelease', call.source)).reason ||
+            Date.now() >= call.permission.dispatch.binding.expiresAtMs || !toolCalls.has(call.source.binding.actionId))
+          throw localFailure('WRITE_CONFLICT');
+        signal.throwIfAborted();
+        if (call.released || toolCalls.get(call.source.binding.actionId) !== call) throw localFailure('WRITE_CONFLICT');
+      } catch (error) {
+        if (!call.released) await forgetTool(call);
+        throw error;
+      }
+    }
     if (call.released) return call.permission.token;
     call.released = true;
     if (call.direct) return call.permission.token = randomBytes(16).toString('hex');
@@ -219,7 +263,7 @@ export function hostTools(deps: {
 
   function approvalChange(company: CompanyAddress, actionId?: string, pinBase?: boolean) {
     for (const call of toolCalls.values()) {
-      if (call.source.round.role.companyId !== company.companyId || (actionId && actionId !== call.source.binding.actionId)) continue;
+      if (!sameCompany(call.source.round.role, company) || (actionId && actionId !== call.source.binding.actionId)) continue;
       if (pinBase && actionId) call.pinBase = true;
       wakeTool(call);
       const request = call.source.binding.request;
@@ -241,6 +285,8 @@ export function hostTools(deps: {
         !environment || typeof environment !== 'object' || Array.isArray(environment) ||
         !Object.values(environment).every(value => typeof value === 'string'))
       throw localFailure('ACCESS_DENIED');
+    const programs = typeof gitTools === 'function' ? await gitTools() : gitTools;
+    signalFor?.(host).throwIfAborted();
     const invocation: ToolInvocation = { tool, args, cwd };
     let call = bindingToken ? [...toolCalls.values()].find(call => call.host === host && call.released &&
       call.permission?.token === bindingToken) : undefined;
@@ -252,7 +298,8 @@ export function hostTools(deps: {
         request: { kind: 'session' as const, connectionId: host.tree.launchId, requestId },
         parameterDigest: createHash('sha256').update(JSON.stringify(invocation)).digest('hex'),
         expiresAtMs: Date.now() + 10_800_000 };
-      const observed = await observeManagedTool(gitTools, invocation, environment);
+      const observed = await observeManagedTool(programs, invocation, environment);
+      signalFor?.(host).throwIfAborted();
       const source: ManagedToolSource = { binding, tree: host.tree, round, coverage: [], observed };
       call = { host, source, invocation, environment, pinBase: false, released: true, changed: Promise.withResolvers<void>() };
       toolCalls.set(binding.actionId, call);
@@ -264,6 +311,7 @@ export function hostTools(deps: {
     // the other caller or a still-live vendor callback.
     const closed = Promise.withResolvers<void>();
     const disconnected = new AbortController();
+    const bound = signalFor ? AbortSignal.any([disconnected.signal, signalFor(host)]) : disconnected.signal;
     socket.once('close', () => { disconnected.abort(); closed.resolve(); });
     if (!call.hook) call.wrapper = socket;
     let changed = call.changed.promise;
@@ -308,8 +356,17 @@ export function hostTools(deps: {
       record: result => ledgerCall(original, 'record', original.source, { result }),
     };
     try {
-      const reply = await runManagedTool({ tools: gitTools, environment, mergeEnvironment: host.environment, ledger,
-        wrapper: { closed: disconnected.signal, ghOutput(output) { ghOutput = output; }, async stdio() {
+      const reply = await runManagedTool({ tools: programs, environment, mergeEnvironment: host.environment, ledger,
+        wrapper: { closed: bound, ...(signalFor && { async beforeMergeRead(card: ApprovalCard) {
+          await ledgerCall(original, 'mergeRead', original.source, { consumptionId: card.consumption!.consumptionId });
+          bound.throwIfAborted();
+        }, async beforeEffect() {
+          if (socket.destroyed || toolCalls.get(id) !== original) throw localFailure('WRITE_CONFLICT');
+          const source = await currentSource(original);
+          if (!source || (await ledgerCall<{ reason?: string }>(original, 'checkRelease', source)).reason)
+            throw localFailure('WRITE_CONFLICT');
+          bound.throwIfAborted();
+        } }), ghOutput(output) { ghOutput = output; }, async stdio() {
           socket.write(JSON.stringify({ stdio: true }) + '\n');
           const next = await input.next();
           const io = !next.done && JSON.parse(next.value).io;
@@ -320,6 +377,7 @@ export function hostTools(deps: {
             streams.push(stream);
             await once(stream, 'connect');
           }
+          bound.throwIfAborted();
           return [streams[0]!, streams[1]!, streams[2]!];
         } },
         async waitForDecision(card) {
@@ -353,37 +411,27 @@ export function hostTools(deps: {
     }
   }
 
-  const permission: HostMessageHandler = async ({ current }, message) => {
+  async function permission(current: Host, message: Parameters<HostMessageHandler>[1]) {
     const host = current.child;
     try {
       const result = message.method === 'permission' ? await hookAdmission(current, message.params as unknown as Hook)
-        : bindDispatch(current, message.params);
+        : await bindDispatch(current, message.params);
       if (host.connected) host.send({ id: message.id, result });
     } catch (error) {
       if (host.connected) host.send({ id: message.id, error: String(error) });
     }
   };
-  const messages: Record<string, HostMessageHandler> = { permission, bindDispatch: permission };
-  const approval: DispatchHandler = async (request, socket, engineLaunchId) => {
-    const { company, actionId, pinBase, changed, cached, preview } = request;
-    if (supervisor.endpointFor(company.companyId)?.engineLaunchId !== engineLaunchId ||
-        company.deviceId !== local.deviceId || company.instanceId !== local.instanceId) throw localFailure('ACCESS_DENIED');
-    if (changed) {
-      approvalChange(company, actionId, pinBase);
-      socket.end('{}\n');
-    } else {
-      const call = toolCalls.get(actionId);
-      try {
-        const mode = cached ? 'last' : preview ? 'read' : 'fresh';
-        const value = call && call.source.round.role.companyId === company.companyId ? await currentSource(call, pinBase || call.pinBase, mode) : null;
-        socket.end(JSON.stringify({ value }) + '\n');
-      } catch (error) {
-        socket.end(JSON.stringify({ error: approvalCheckFailure(error, randomUUID()) }) + '\n');
-      }
-    }
-  };
+  const handle: HostMessageHandler = ({ current }, message) => permission(current, message);
+  const messages: Record<string, HostMessageHandler> = { permission: handle, bindDispatch: handle };
   return {
-    messages, approval, closeToolReports, serveTool,
+    messages, permission, closeToolReports, serveTool,
+    async observe(company: CompanyAddress, request: { actionId?: string; pinBase?: boolean; changed?: boolean; cached?: boolean; preview?: boolean }) {
+      const { actionId, changed, pinBase, cached, preview } = request;
+      if (changed) { approvalChange(company, actionId, pinBase); return; }
+      const call = actionId && toolCalls.get(actionId);
+      if (!call || !sameCompany(call.source.round.role, company)) return null;
+      return currentSource(call, pinBase || call.pinBase, cached ? 'last' : preview ? 'read' : 'fresh');
+    },
     adopt(previous: Host, current: Host) {
       for (const call of toolCalls.values()) if (call.host === previous) call.host = current;
     },

@@ -1,3 +1,4 @@
+import { executionFileRef, type ExecutionFile } from './peer-delivery.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, constants, createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -94,6 +95,21 @@ function locate(db: DatabaseSync, tx: Reader, asset: ScopedArtifactRef, caller: 
   const session = currentSession(tx, caller);
   const version = asset.version;
   if (sameInstance(version.holder, tx.company)) {
+    const received = tx.readRow(executionFileRef(asset))?.value as ExecutionFile | undefined;
+    if (received) {
+      const a = value<Assignment<'wire'>>(tx, 'assignments.assignment', received.assignmentId);
+      if (!a || !equal(received.asset, asset) || !equal(asset.scope, readExecutionScope(tx.company.companyId, a)) ||
+          (session?.businessId && session.businessId !== a.businessId)) denied();
+      const view = visible(db, tx.company, caller);
+      if (!view.canReadId(version.artifactId) || !view.canReadId(a.assignmentId) || !view.mailIsVisible(a.origin.messageId)) denied();
+      for (const r of db.prepare("SELECT value_json FROM current_rows WHERE domain='artifacts.deliveryReceipt' AND value_json->>'$.assignmentId'=?").iterate(a.assignmentId)) {
+        const link = JSON.parse(String(r.value_json));
+        if (!link.attachments?.some((item: ScopedArtifactRef) => equal(item, asset))) continue;
+        const delivery = value<Delivery>(tx, 'assignments.delivery', link.deliveryId);
+        if (!delivery || !view.canReadId(delivery.deliveryId) || !view.mailIsVisible(delivery.mail.messageId)) denied();
+      }
+      return { contentRef: received.contentRef, byteLength: received.byteLength, peers: [] };
+    }
     const artifact = registered(tx, version);
     if (!artifact) transferConflict();
     const assignment = value<Assignment<'wire'>>(tx, 'assignments.assignment', artifact.assignmentId);
@@ -140,6 +156,15 @@ function readableAttachments(db: DatabaseSync, company: CompanyAddress, caller: 
   }
   return assets.length ? { attachments: assets } : {};
 }
+export function executionAttachments(db: DatabaseSync, company: CompanyAddress, caller: AuthenticatedCaller, assignmentId: string) {
+  const evidence: PeerAttachmentEvidence[] = [];
+  for (const row of db.prepare("SELECT value_json FROM current_rows WHERE domain='artifacts.deliveryReceipt' AND value_json->>'$.assignmentId'=?").iterate(assignmentId)) {
+    const link = JSON.parse(String(row.value_json));
+    for (const asset of link.attachments ?? []) evidence.push({ asset, state: 'ready' });
+  }
+  return readableAttachments(db, company, caller, evidence);
+}
+
 export function assignmentAttachments(db: DatabaseSync, company: CompanyAddress, caller: AuthenticatedCaller,
   original: NonNullable<import('@rawdesk/contracts/work').AssignmentView['remoteOriginal']>, incoming: PeerAttachmentEvidence[] = []) {
   const tx = rows(db, company);

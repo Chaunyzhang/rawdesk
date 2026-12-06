@@ -1,3 +1,5 @@
+import { actionExecution } from './peer-approval.js';
+import { sameInstance } from '@rawdesk/contracts/devices';
 import { hasPeerAttachments, type companyArtifacts } from './peer-artifacts.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -10,7 +12,7 @@ import { nativePermission } from './provider-requests.js';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
-import type { FailedReceipt, CompanyAddress, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { FailedReceipt, CompanyAddress, InstanceAddress, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { InterruptReceipt } from '@rawdesk/contracts/intervention';
 import type { Worktree } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -29,16 +31,29 @@ import { put } from './wake.js';
 
 export function workCommands(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; writer: TransactionPort; commit: Commit;
+  delivery?: ReturnType<typeof import('./peer-delivery.js').executionDeliveries>;
   peerArtifacts?: Pick<ReturnType<typeof companyArtifacts>, 'prepare' | 'register'>;
   mutations: ReadonlyMap<string, CommandHandler>; artifactStore: ReturnType<typeof deliveryStore>;
-  liveControls: Map<string, LiveControl>; committed: BroadcastChannel; decisionsChanged(): void; schedule(attemptId?: string): void;
+  liveControls: Map<string, LiveControl>; committed: BroadcastChannel; decisionsChanged(actionId: string, execution: InstanceAddress): void; schedule(attemptId?: string): void;
 }) {
   const { options, company, db, writer, commit, mutations, artifactStore, liveControls, committed, schedule } = deps;
   const formReply = inboxFormReplies(options, company, db, writer, commit, committed);
+  function deliveryFailure(reason: unknown, commandId: string): FailedReceipt {
+    const problem = failure(reason, commandId);
+    return { commandId, status: problem.error.code === 'EFFECT_UNKNOWN' ? 'needsReconciliation' : 'failed', ...problem };
+  }
   async function external(command: WireCommandEnvelope, caller: AuthenticatedCaller) {
     const role = command.target as RoleAddress;
     const releasing = command.method === 'workspaces.releaseWorktree';
     const artifact = command.method === 'artifacts.register';
+    if (artifact && 'executionFile' in command.params) {
+      try {
+        if (!deps.delivery) throw localFailure('PROTOCOL_UNSUPPORTED', command.commandId);
+        const result = await deps.delivery.register(command, caller);
+        if (!('error' in result)) committed.postMessage(result.commitSequence);
+        return result;
+      } catch (reason) { return deliveryFailure(reason, command.commandId); }
+    }
     if (artifact && 'transfer' in command.params) {
       try {
         if (!deps.peerArtifacts) throw localFailure('PROTOCOL_UNSUPPORTED', command.commandId);
@@ -109,10 +124,9 @@ export function workCommands(deps: {
   function track(operation: typeof external) {
     return async (command: WireCommandEnvelope, caller: AuthenticatedCaller): Promise<Receipt> => {
       const key = JSON.stringify([caller.source.deviceId, caller.principal, caller.subjectId, caller.sourceGeneration, command.commandId]);
-      const running = effects.get(key);
-      if (running) await running;
-      // A concurrent repeat is checked against the persisted digest and current authority.
-      const result = operation(command, caller);
+      // Queue each repeat before yielding, then recheck its digest and authority in the writer.
+      const run = () => operation(command, caller);
+      const result = (effects.get(key) ?? Promise.resolve()).then(run, run);
       effects.set(key, result);
       try { return await result; } finally { if (effects.get(key) === result) effects.delete(key); }
     };
@@ -125,7 +139,12 @@ export function workCommands(deps: {
     }
     const run = () => execute(writer, command, caller, handler);
     let receipt: Receipt;
-    if (deps.peerArtifacts && hasPeerAttachments(command)) {
+    const reported = command.params.reported as { commit?: string; pullRequest?: object } | undefined;
+    if (deps.delivery && command.method === 'assignments.deliver' && !('original' in command.params) &&
+        (reported?.commit || reported?.pullRequest || (command.params.attachments as unknown[])?.length || (command.params.artifacts as unknown[])?.length)) {
+      try { receipt = await deps.delivery.prepare(command, caller, run); }
+      catch (error) { return deliveryFailure(error, command.commandId); }
+    } else if (deps.peerArtifacts && hasPeerAttachments(command)) {
       try { receipt = await deps.peerArtifacts.prepare(command, caller, run); }
       catch (error) { return { commandId: command.commandId, status: 'failed', ...failure(error, command.commandId) }; }
     } else {
@@ -146,8 +165,12 @@ export function workCommands(deps: {
             tx.apply(refreshManagedApproval(tx, approvalIdFor(id), () => undefined));
             return [id];
           }));
-          for (const actionId of closed) void broker(options, { approval: { company, actionId, changed: true } })
-            .catch(error => console.error('Interrupted approval', actionId, error));
+          for (const actionId of closed) {
+            const execution = actionExecution(db, actionId);
+            if (execution && !sameInstance(execution, options.instance)) deps.decisionsChanged(actionId, execution);
+            else void broker(options, { approval: { company, actionId, changed: true } })
+              .catch(error => console.error('Interrupted approval', actionId, error));
+          }
         }
         if (controls?.attemptId === round.attemptId) controls.permissions?.();
         setImmediate(schedule, round.attemptId);
@@ -166,7 +189,8 @@ export function workCommands(deps: {
   const handlers = new Map<string, (command: WireCommandEnvelope, caller: AuthenticatedCaller) => Promise<Receipt>>();
   for (const [method, handler] of mutations) {
     const run = method === 'occupancy.resume' ? resumeAccountCommand(handler) : handler;
-    handlers.set(method, (command, caller) => perform(run, command, caller));
+    const performCommand = (command: WireCommandEnvelope, caller: AuthenticatedCaller) => perform(run, command, caller);
+    handlers.set(method, method === 'assignments.deliver' ? track(performCommand) : performCommand);
   }
   handlers.set('occupancy.stopSubagent', track(async (command, caller) => {
     const request = command as HarnessRequest<'occupancy.stopSubagent'>;

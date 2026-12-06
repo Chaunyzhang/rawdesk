@@ -281,6 +281,7 @@ export type WithdrawAssignmentParams = {
 export type VersionedDeliveryParams = {
     artifacts:     ArtifactVersionRef[];
     assignmentId:  string;
+    attachments?:  ScopedArtifactRef[];
     body:          string;
     claimVersion?: number;
     messageId:     string;

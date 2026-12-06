@@ -1433,6 +1433,7 @@ pub enum ReadAssignmentParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RegisterAssetParams {
+    RegisterExecutionFileParams(super::work::RegisterExecutionFileParams),
     RegisterReceivedArtifactParams(super::work::RegisterReceivedArtifactParams),
     RegisterArtifactParams(super::work::RegisterArtifactParams),
 }

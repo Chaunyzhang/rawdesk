@@ -1,3 +1,7 @@
+import { companyCommit } from '../runtime/writer-commands.js';
+import { actionExecution, settleUnconfirmedAction, recordRemoteToolReport, verifyApprovalLink, validOriginalRequest, verifyToolEntry, type PeerObservation } from './peer-approval.js';
+import type { InstanceAddress } from '@rawdesk/contracts/base';
+import { sameInstance } from '@rawdesk/contracts/devices';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -15,11 +19,12 @@ import {
   readExecutionScope, type CommandError, type CompanyAddress, type WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
+import { grantRef } from '@rawdesk/privacy/grant';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
 import { managedToolCaller } from '@rawdesk/sqlite-store/writer-epoch';
 import {
-  bindManagedTool, createManagedToolLedger, type ManagedToolSource, type OriginalToolRequest,
+  bindManagedTool, createManagedToolLedger, validPeerToolPacket, type ManagedToolSource, type OriginalToolRequest,
 } from '@rawdesk/system-integrations/git/managed-tools';
 import { originalOwnership } from '../memory/consume-final.js';
 import type { CompanyCommand, WriterAction, Commit } from '../runtime/writer-commands.js';
@@ -29,6 +34,7 @@ import { recordDriverAccountState, recordTerminalAccountState } from './account-
 import { submitApprovalReport } from './approval-request.js';
 import { failure, broker } from './broker.js';
 import { ingestInterventionReport } from './intervene.js';
+import { launchRef } from './peer-placement.js';
 import { nativePermission } from './provider-requests.js';
 import type { LiveControl } from './round-control.js';
 import { managedToolAdmission } from './managed-tool-admission.js';
@@ -41,6 +47,7 @@ function originalTool(tx: ApprovalReader, source: ManagedToolSource, id: string)
   const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
   if (!intent || !attempt || id !== binding.actionId || !isDeepStrictEqual(intent.round, round) ||
       !isDeepStrictEqual(intent.tree, tree) || !isDeepStrictEqual(attempt.binding.round, round)) return;
+  if (!validOriginalRequest(binding, source)) return;
   const { request } = binding;
   let originalRef: string;
   if (request.kind === 'vendor') {
@@ -51,7 +58,7 @@ function originalTool(tx: ApprovalReader, source: ManagedToolSource, id: string)
         fact.parameterDigest !== binding.parameterDigest || !isDeepStrictEqual(fact.target, request.target)) return;
     originalRef = String(evidence.originalRef);
   } else {
-    if (request.connectionId !== tree.launchId) return;
+    if (request.kind !== 'session') return;
     originalRef = request.connectionId + '/' + request.requestId;
   }
   const frozen = source.credentialRef && intent.credentials.find(([ref]) => ref === source.credentialRef);
@@ -65,14 +72,35 @@ function originalTool(tx: ApprovalReader, source: ManagedToolSource, id: string)
     ...(frozen && { credential: { credentialRef: frozen[0], version: frozen[1] } }), coverage: source.coverage };
 }
 
-export function lookupTool(source?: ManagedToolSource | null): LookupManagedAction {
+export type ToolObservation = ManagedToolSource | PeerObservation | null;
+export function lookupTool(observation?: ToolObservation): LookupManagedAction {
   return (tx, id) => {
+    let source = observation;
+    if (source && 'peer' in source) {
+      const { launch, peer, native } = source;
+      if (!launch) return;
+      try { verifyApprovalLink(tx, launch, peer, true); } catch { return; }
+      if (!source.source) {
+        const pending = nativePermission(tx, id);
+        if (pending && native && isDeepStrictEqual(native.target, pending.request.target) &&
+            native.toolCallId === pending.request.toolCallId && native.vendorRequestId === pending.request.vendorRequestId &&
+            native.parameterDigest === pending.request.parameterDigest) return pending.action;
+        return;
+      }
+      if (!isDeepStrictEqual(launch.tree, source.source.tree) || !isDeepStrictEqual(launch.permit.binding.round, source.source.round)) return;
+      source = source.source;
+    }
     if (!source) return nativePermission(tx, id)?.action;
     const original = originalTool(tx, source, id);
     if (original) return bindManagedTool(original, source.observed);
   };
 }
-export function observeTool(options: Start, company: CompanyAddress, actionId: string, pinBase?: boolean, mode: 'fresh' | 'read' | 'last' = 'fresh') {
+export function observeTool(options: Start, company: CompanyAddress, actionId: string, pinBase?: boolean, mode: 'fresh' | 'read' | 'last' = 'fresh', execution?: InstanceAddress) {
+  if (execution && !sameInstance(execution, options.instance)) return broker<PeerObservation>(options, { peerExecution: {
+    method: 'approval', company, execution, query: { actionId, pinBase, cached: mode === 'last', preview: mode === 'read' } } }).then(observed => {
+      if (!observed?.peer?.execution || !sameInstance(observed.peer.execution, execution)) throw localFailure('HOST_OFFLINE');
+      return observed;
+    });
   return broker<ManagedToolSource | null>(options, { approval: { company, actionId, pinBase, cached: mode === 'last', preview: mode === 'read' } });
 }
 export function observationError(error: unknown, commandId: string): CommandError {
@@ -99,6 +127,7 @@ export function reportWithApprovals(db: ReportArgs[0], tx: ReportArgs[1], budget
   }
   if (report.kind === 'driver.subagent') return ingestSubagentReport(db, tx, budget, link, tree, report);
   const ack = ingestInterventionReport(db, tx, budget, link, tree, report);
+  if (report.kind === 'driver.toolResult') recordRemoteToolReport(db, tx, report);
   if (report.kind === 'driver.vendorReply') closeChildPermission(tx, report);
   if (report.kind === 'driver.terminal') recordTerminalAccountState(tx, report);
   if ((report.kind === 'driver.activity' && report.activity.kind === 'backgroundTask') ||
@@ -129,14 +158,25 @@ export function reportWithApprovals(db: ReportArgs[0], tx: ReportArgs[1], budget
       (match.length ? " AND value_json->>'$.binding.request.vendorRequestId'=?" : '')).all(report.target.round.attemptId, ...match);
     for (const entry of entries) {
       if (report.kind === 'driver.terminal' && nativePermission(tx, String(entry.id))?.child) continue;
+      if (report.kind === 'driver.terminal' && tx.readRow(launchRef(report.target.round.attemptId)))
+        settleUnconfirmedAction(tx, String(entry.id), '原轮已结束，尚未取得这次工具调用的结果。');
       tx.apply(refreshManagedApproval(tx, approvalIdFor(String(entry.id)), () => undefined));
     }
   }
   return ack;
 }
-export function notifyDecisions(options: Start, company: CompanyAddress, controls: ReadonlyMap<string, LiveControl>) {
+export function notifyRemoteDecision(options: Start, company: CompanyAddress, execution: InstanceAddress, actionId?: string, pinBase?: boolean) {
+  void broker(options, { peerExecution: { method: 'approval', company, execution, query: { changed: true, actionId, pinBase } } }).catch(() => {});
+}
+export function notifyDecisions(options: Start, company: CompanyAddress, controls: ReadonlyMap<string, LiveControl>, db?: DatabaseSync) {
   return function decisionsChanged(actionId?: string, pinBase?: boolean) {
     for (const control of controls.values()) control.permissions?.();
+    const rows = db?.prepare(`SELECT DISTINCT value_json->'$.binding.execution' AS address FROM current_rows
+      WHERE domain='approvals.action' AND (? IS NULL OR id=?)`).all(actionId ?? null, actionId ?? null) ?? [];
+    for (const { address } of rows) {
+      const execution = JSON.parse(String(address));
+      if (!sameInstance(execution, options.instance)) notifyRemoteDecision(options, company, execution, actionId, pinBase);
+    }
     // A wake carries no authority. The original waiters re-read the writer's decision.
     void broker(options, { approval: { company, changed: true, actionId, pinBase } })
       .catch(error => console.error('Approval notification', company.companyId, error));
@@ -151,7 +191,7 @@ export function approvalRequestCommand(deps: {
   return async (command: WireCommandEnvelope, caller: AuthenticatedCaller) => {
     const request = command as WorkRequest<'approvals.request', 'wire'>;
     const receipt = await submitApprovalReport(db, writer, request, caller,
-      async (id, pin) => lookupTool(await observeTool(options, company, id, pin)));
+      async (id, pin) => lookupTool(await observeTool(options, company, id, pin, 'fresh', actionExecution(db, id) ?? caller.source)));
     if (!('error' in receipt)) {
       committed.postMessage(receipt.commitSequence);
       if (receipt.actionId) decisionsChanged(receipt.actionId, request.params.target.baseSha !== undefined);
@@ -167,11 +207,11 @@ export function approvalDecisionCommands(deps: {
   const { options, company, db, writer, committed, decisionsChanged, schedule } = deps;
   const decideApproval: CompanyCommand = async (command, caller, registered) => {
     const request = command as WorkRequest<'approvals.approve' | 'approvals.reject'>;
-    let source: ManagedToolSource | null = null;
+    let source: ToolObservation = null;
     if (command.method === 'approvals.approve') {
       const row = db.prepare("SELECT value_json->>'$.binding.target.baseSha' AS base FROM current_rows WHERE domain='approvals.action' AND id=?")
         .get(request.params.actionId);
-      try { source = await observeTool(options, company, request.params.actionId, typeof row?.base === 'string'); }
+      try { source = await observeTool(options, company, request.params.actionId, typeof row?.base === 'string', 'fresh', actionExecution(db, request.params.actionId)); }
       catch (error) { return { commandId: request.commandId, status: 'failed', error: observationError(error, request.commandId) }; }
     }
     const lookup = lookupTool(source);
@@ -198,59 +238,92 @@ export function approvalDecisionCommands(deps: {
 export function managedToolActions(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; writer: TransactionPort; commit: Commit; committed: BroadcastChannel;
 }): Record<string, WriterAction> {
-  const { options, company, db, writer, commit, committed } = deps;
-  return {
-    async managedTool(value) {
-      let result: Record<string, unknown> = {};
-      const source: ManagedToolSource = value.source;
-      const { actionId } = source.binding;
-      const executor = managedToolCaller({ source: options.instance, principal: 'role',
-        subjectId: source.round.role.roleId, sourceGeneration: source.round.occupancyGeneration }, approvalIdFor(actionId), source.binding);
-      const ledger = createManagedToolLedger(writer, company, executor, (tx, id) => originalTool(tx, source, id),
-        Date.now, (tx, { binding, parameters }) => {
-          if (binding.request.kind !== 'session') return;
-          const original = binding.originalAction;
-          put(tx, { domain: 'execution.finalEvidence', id: original.sourceId }, { ...original, kind: 'action',
-            ...originalOwnership(company.companyId, binding), conversationId: binding.mailbox.conversationId, occurredAtMs: Date.now(),
-            body: JSON.stringify({ request: binding.request, operation: binding.operation, target: binding.target, parameters }) });
-          put(tx, { domain: 'memory.roundSource', id: original.sourceId }, { ...original });
-        });
-      if (value.method === 'record') {
-        if (value.result.actionId !== actionId) throw localFailure('INVALID_ARGUMENT');
-        result = await ledger.record(value.result);
-      } else if (value.method === 'status') result = commit('managedTool.status', tx =>
-        readApprovalCard(tx, { actionId }, executor, lookupTool(source)), executor);
-      else if (value.method === 'checkRelease') result = commit('managedTool.checkRelease', tx => {
-        const binding = recheckManagedApproval(tx, approvalIdFor(actionId), lookupTool(source));
-        return 'state' in binding ? { reason: binding.reason } : {};
+  const { options, company, db, committed } = deps;
+  async function managedTool(value: any, remote?: Required<Pick<PeerObservation, 'peer' | 'launch'>>) {
+    let result: Record<string, unknown> = {};
+    const source: ManagedToolSource = value.source;
+    const { actionId } = source.binding;
+    const executor = managedToolCaller({ source: remote?.peer.execution ?? options.instance, principal: 'role',
+      subjectId: source.round.role.roleId, sourceGeneration: source.round.occupancyGeneration }, approvalIdFor(actionId), source.binding);
+    const writer: TransactionPort = remote ? { commit(command, caller, run) {
+      return deps.writer.commit(command, caller, tx => {
+        verifyToolEntry(tx, remote.launch, remote.peer, source, value.method, value.result);
+        return run(tx);
+      });
+    } } : deps.writer;
+    const commit = remote ? companyCommit(writer, company, executor) : deps.commit;
+    const ledger = createManagedToolLedger(writer, company, executor, (tx, id) => originalTool(tx, source, id),
+      Date.now, (tx, { binding, parameters }) => {
+        if (binding.request.kind !== 'session') return;
+        const original = binding.originalAction;
+        put(tx, { domain: 'execution.finalEvidence', id: original.sourceId }, { ...original, kind: 'action',
+          ...originalOwnership(company.companyId, binding), conversationId: binding.mailbox.conversationId, occurredAtMs: Date.now(),
+          body: JSON.stringify({ request: binding.request, operation: binding.operation, target: binding.target, parameters }) });
+        put(tx, { domain: 'memory.roundSource', id: original.sourceId }, { ...original });
+      });
+    if (value.method === 'record') {
+      if (value.result.actionId !== actionId) throw localFailure('INVALID_ARGUMENT');
+      result = await ledger.record(value.result);
+    } else if (value.method === 'mergeRead' && remote) {
+      return commit('managedTool.mergeRead', tx => {
+        const card = readApprovalCard(tx, { actionId }, executor);
+        if (!card.consumption || card.consumption.consumptionId !== value.consumptionId ||
+            card.action.binding.target.kind !== 'pullRequestMerge') throw localFailure('ACCESS_DENIED');
+        const binding = card.action.binding;
+        const pinned = tx.readRow({ domain: 'execution.peerMergeCredential', id: actionId });
+        if (!pinned || pinned.value.credentialRef !== (source.credentialRef ?? null)) throw localFailure('ACCESS_DENIED');
+        if (binding.grantVersion || source.credentialRef) {
+          if (!source.credentialRef || !binding.businessId) throw localFailure('ACCESS_DENIED');
+          const grant = tx.readRow(grantRef({ businessId: binding.businessId, execution: binding.execution, credentialRef: source.credentialRef }));
+          if (grant?.value.granted !== true || grant.version !== binding.grantVersion) throw localFailure('ACCESS_DENIED');
+        }
+        return { card };
       }, executor);
-      else if (value.method === 'closed') {
-        commit('managedTool.closed', tx => {
-          const ref = approvalRef(approvalIdFor(actionId));
-          if (tx.readRow(ref)) tx.apply(refreshManagedApproval(tx, ref.id, () => undefined));
-        }, executor);
+    } else if (value.method === 'status') result = commit('managedTool.status', tx =>
+      readApprovalCard(tx, { actionId }, executor, lookupTool(source)), executor);
+    else if (value.method === 'checkRelease') result = commit('managedTool.checkRelease', tx => {
+      const binding = recheckManagedApproval(tx, approvalIdFor(actionId), lookupTool(source));
+      if ('state' in binding) return { reason: binding.reason };
+      if (remote && binding.target.kind === 'pullRequestMerge') {
+        const ref = { domain: 'execution.peerMergeCredential', id: actionId };
+        if (!tx.readRow(ref)) put(tx, ref, { credentialRef: source.credentialRef ?? null });
       }
-      else if (value.method === 'admit' || value.method === 'prior') {
-        result = await managedToolAdmission(db, ledger, value.method, source, value.beforeWait,
-          () => observeTool(options, company, actionId, true), () => {
-            // A rule on Bash itself also covers a literal git/gh command. Bind the
-            // resolved operation (including the remote head) to that single decision.
-            const raw = source.vendorTool;
-            if (raw && raw.operation !== source.observed.operation) {
-              commit('managedTool.vendorRule', tx => {
-                if (tx.readRow(approvalRef(approvalIdFor(actionId))) ||
-                  !rules(tx).rules.some(rule => matchesRule(rule, raw.operation, source.observed.target, raw.parameters))) return;
-                const request = { protocolMajor: 1, commandId: randomUUID(), method: 'approvals.request', target: company,
-                  params: { actionId, ...source.observed } };
-                const change = requestApprovalHandler(lookupTool(source)).decide(tx, request, executor);
-                if ('error' in change) throw change;
-                if (change.changes) tx.apply(change.changes);
-              }, executor);
-            }
-          });
-      } else throw localFailure('INVALID_ARGUMENT');
-      committed.postMessage(watermark(db));
-      return result;
-    },
-  };
+      return {};
+    }, executor);
+    else if (value.method === 'closed') {
+      commit('managedTool.closed', tx => {
+        const ref = approvalRef(approvalIdFor(actionId));
+        if (tx.readRow(ref)) tx.apply(refreshManagedApproval(tx, ref.id, () => undefined));
+      }, executor);
+    }
+    else if (value.method === 'admit' || value.method === 'prior') {
+      result = await managedToolAdmission(db, ledger, value.method, source, value.beforeWait,
+        async () => {
+          const observed = await observeTool(options, company, actionId, true, 'fresh', remote?.peer.execution);
+          return observed && 'peer' in observed ? observed.source : observed;
+        }, () => {
+          // A rule on Bash itself also covers a literal git/gh command. Bind the
+          // resolved operation (including the remote head) to that single decision.
+          const raw = source.vendorTool;
+          if (raw && raw.operation !== source.observed.operation) {
+            commit('managedTool.vendorRule', tx => {
+              if (tx.readRow(approvalRef(approvalIdFor(actionId))) ||
+                !rules(tx).rules.some(rule => matchesRule(rule, raw.operation, source.observed.target, raw.parameters))) return;
+              const request = { protocolMajor: 1, commandId: randomUUID(), method: 'approvals.request', target: company,
+                params: { actionId, ...source.observed } };
+              const change = requestApprovalHandler(lookupTool(source)).decide(tx, request, executor);
+              if ('error' in change) throw change;
+              if (change.changes) tx.apply(change.changes);
+            }, executor);
+          }
+        });
+    } else throw localFailure('INVALID_ARGUMENT');
+    committed.postMessage(watermark(db));
+    return result;
+  }
+  return { managedTool: value => managedTool(value), peerManagedTool: async packet => {
+    if (!packet.peer || !packet.launch || packet.peer.engineLaunchId !== options.launch) throw localFailure('ACCESS_DENIED');
+    if (!validPeerToolPacket(packet.value)) throw localFailure('INVALID_ARGUMENT');
+    return managedTool(packet.value, packet);
+  } };
 }

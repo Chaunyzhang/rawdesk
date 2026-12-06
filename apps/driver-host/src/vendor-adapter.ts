@@ -1,3 +1,4 @@
+import { isDeepStrictEqual as equal } from 'node:util';
 import { codexAccountStatus } from './account-probe.js';
 import { randomUUID } from 'node:crypto';
 import type { HostSession, TerminalFailure, VendorRoundRef } from '@rawdesk/contracts/driver';
@@ -150,6 +151,16 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
   }
   return {
     fail,
+    disconnectPermissions(header: Evidence['header'], outcome: 'cancelled' | 'disconnected' = 'disconnected', frame?: ExecutionFrame) {
+      const matches = (request: Omit<import('@rawdesk/contracts/driver').ApprovalPending, 'header'>) => !frame ||
+        frame.intent.kind === 'permissionReply' && request.vendorRequestId === frame.originalRequestId &&
+        request.parameterDigest === frame.parameterDigest && request.toolCallId === frame.intent.toolCallId && equal(request.target, frame.target);
+      for (const request of (agy ?? codex)?.disconnectPermissions(matches) ?? []) {
+        const sourceRef = request.sourceRef + '/' + outcome;
+        p.report({ kind: 'driver.vendorReply', target: request.target, vendorRequestId: request.vendorRequestId,
+          sourceRef, outcome, header: { ...header, requestId: sourceRef } });
+      }
+    },
     async accountStatus() {
       if (!codex) return;
       const identity = await io.request('account/read', { refreshToken: false });

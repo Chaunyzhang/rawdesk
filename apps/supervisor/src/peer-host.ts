@@ -1,3 +1,5 @@
+import { hostSystemEnvironment } from './host-platform.js';
+import { peerDecisions } from './peer-decisions.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { bootId, readProcessSnapshot, sameProcess, socketPeerPid } from '@rawdesk/process-platform/process-identity';
 import type { AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/execution';
@@ -41,6 +43,7 @@ interface Profile extends VendorConfig {
 export function officialPeerHost(root: string, local: InstanceAddress, versionRoot: string, sockets: string,
   rpc?: Pick<ReturnType<typeof executorSessionRpc>, 'bind' | 'unbind'>) {
   const hosts = new Map<string, Host>();
+  const decisions = peerDecisions(root, sockets, hosts);
   const connections = new Map<string, { report: PeerReport; signal: AbortSignal; identity: TreeIdentityReport }>();
   const archives = new Map<string, { finish(): Promise<void> }>();
   async function recovered(message: HostMessage, launch: PeerLaunch) {
@@ -81,6 +84,8 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     const host = hosts.get(tree.launchId);
     if (host) {
       host.closing = true;
+      decisions.close(host);
+      host.environment = {};
       await host.start?.catch(() => {});
     }
     const entry = await readLaunch(root, tree.launchId);
@@ -128,7 +133,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     hosts.set(tree.launchId, current);
     const complete = Promise.withResolvers<void>();
     let spending = false, opened = false, lossReported = false;
-    const cliSecret = rpc && randomBytes(32).toString('base64url');
+    let cliSecret = rpc && randomBytes(32).toString('base64url');
     const cliTokenDigest = cliSecret && createHash('sha256').update(cliSecret).digest('hex');
     let grants: { environment: Record<string, string>; driverLaunchId: string } | undefined;
     const company = { ...header.sender, companyId: round.role.companyId };
@@ -144,6 +149,10 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       } finally { peer.destroy(); }
     }
     const closed = () => {
+      decisions.close(current);
+      current.environment = {};
+      cliSecret = undefined;
+      grants = undefined;
       if (!opened) { complete.reject(Error('Remote driver disconnected')); return; }
       if (!lossReported && !current.closing && !signal.aborted) {
         lossReported = true;
@@ -153,10 +162,10 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     const startupTimeout = setTimeout(() => complete.reject(Error('Remote driver startup timed out')), 30_000).unref();
     const lost = () => {
       closed();
-      if (spending && child.connected) child.send({ method: 'disconnect' });
+      if (spending && child.connected) child.send({ method: 'disconnect', remoteApproval: true });
     };
     const handle = async (message: HostMessage) => {
-      if (['attached', 'controlled', 'accountProbed'].includes(message.method)) return;
+      if (['attached', 'controlled', 'accountProbed', 'toolProbed'].includes(message.method)) return;
       if (current.closing || hosts.get(tree.launchId) !== current) throw localFailure('HOST_OFFLINE');
       const reply = (result: unknown) => { if (child.connected) child.send({ id: message.id, result }); };
       if (message.method === 'handoffReport' || message.method === 'retire') { reply(await recovered(message, launch)); return; }
@@ -198,8 +207,14 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
           await callback('confirm', { identity: response.params, names: delivered, driverLaunchId: grants.driverLaunchId,
             ...(cliTokenDigest && { cliTokenDigest, mcpTokenDigest: mcp }) });
           if (cliTokenDigest) await rpc?.bind({ launch, cli: cliTokenDigest, mcp });
+          signal.throwIfAborted();
+          current.environment = cliSecret ? { ...hostSystemEnvironment(process.platform, current.environment),
+            ...Object.fromEntries(['HOME', 'USER', 'LOGNAME', 'TMPDIR', 'PATH', 'LANG', 'LC_ALL', 'RAWDESK_MANAGED_NODE']
+              .flatMap(name => current.environment[name] === undefined ? [] : [[name, current.environment[name]]])),
+            ...grants.environment, RAWDESK_SESSION_TOKEN: cliSecret } : {};
           grants = undefined;
-          current.environment = {};
+          if (cliSecret) await decisions.bind(current, dir, resolved.cwd, launch, signal, callback);
+          cliSecret = undefined;
           reply(address);
           return;
         }
@@ -220,7 +235,8 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
           reply(result);
           return;
         }
-        case 'report': reply(await callback('report', message.params)); return;
+        case 'permission': case 'bindDispatch': await decisions.permission(current, message); return;
+        case 'report': decisions.reported(current, message.params); reply(await callback('report', message.params)); return;
         default: throw localFailure('PROTOCOL_UNSUPPORTED');
       }
     };
@@ -287,7 +303,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         for await (const line of reader) {
           const msg = JSON.parse(line) as HostMessage;
           child.emit('message', msg);
-          if (['attached', 'controlled', 'accountProbed'].includes(msg.method)) continue;
+          if (['attached', 'controlled', 'accountProbed', 'toolProbed'].includes(msg.method)) continue;
           const connection = connections.get(tree.launchId);
           const response = msg.method === 'issuedIntervention' && connection
             ? connection.report('issuedIntervention', { id: msg.params }) : recovered(msg, launch);
@@ -346,7 +362,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       signal.throwIfAborted();
       if (!current?.child.connected || !active) return replay();
       const child = current.child;
-      const stop = () => { if (child.connected && connections.get(id)?.signal === signal) child.send({ method: 'disconnect' }); };
+      const stop = () => { if (child.connected && connections.get(id)?.signal === signal) child.send({ method: 'disconnect', remoteApproval: true }); };
       signal.addEventListener('abort', stop, { once: true });
       const bound = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
       const result = Promise.withResolvers<void>();
@@ -370,6 +386,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         child.off('message', attached).off('exit', failed).off('disconnect', failed);
       }
     },
+    approval: decisions.observe,
     async control(launch: PeerLaunch, link: AuthenticatedExecutionLink, p: Record<string, any>, signal: AbortSignal) {
       const { tree, permit } = launch, round = permit.binding.round;
       if (!equal(p.tree, tree) || !equal(p.round, round) || typeof p.requestId !== 'string' || !p.requestId) throw localFailure('ACCESS_DENIED');
@@ -378,7 +395,8 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       signal.throwIfAborted();
       if (p.action === 'interrupt') return interruptTree(socket, { kind: 'tree.interrupt', header, tree, round });
       if (p.action === 'stop') return stopTree(socket, { kind: 'tree.stop', header, tree, round });
-      if (p.action !== 'execute' || p.frame?.intent?.kind !== 'interrupt' || !equal(p.frame.header, header) ||
+      if (p.action !== 'execute' || !(p.frame?.intent?.kind === 'interrupt' || p.frame?.intent?.kind === 'permissionReply' &&
+          link.connectionGeneration === launch.header.connectionGeneration && link.engineLaunchId === launch.header.engineLaunchId) || !equal(p.frame.header, header) ||
           !equal(p.frame.target?.round, round) || !equal(p.frame.permit, permit)) throw localFailure('ACCESS_DENIED');
       const child = hosts.get(tree.launchId)?.child;
       if (!child?.connected) return { state: 'notSent', sourceRef: p.requestId };
@@ -433,6 +451,6 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         ...(active !== undefined && { activeSessions: active }), ...(capacity?.reservedBytes !== undefined && { reservedBytes: capacity.reservedBytes }),
         logins: [...logins.values()].filter(entry => !company || equal(entry.company, company)).map(entry => entry.login) };
     },
-    detach() { allocate.detach(); }
+    detach() { for (const host of hosts.values()) decisions.close(host); allocate.detach(); }
   };
 }

@@ -99,6 +99,7 @@ export type PeerDeliverParams = {
 export type DeliverParams = {
     artifacts:     ArtifactVersionRef[];
     assignmentId:  string;
+    attachments?:  ScopedArtifactRef[];
     body:          string;
     claimVersion?: number;
     messageId:     string;
@@ -148,6 +149,41 @@ export type MailboxRef = {
     conversationId: string;
     messageId:      string;
     role:           RoleAddress;
+}
+
+/**
+ * Return bytes with the supplied digest from the original execution workspace. A saved
+ * revision also pins its historical identity and version.
+ */
+export type RegisterExecutionFileParams = {
+    assignmentId:  string;
+    executionFile: ExecutionFileClass;
+}
+
+/**
+ * A readable immutable revision on its holder. File and volume identifiers are lossless
+ * strings.
+ */
+export type ExecutionFileClass = {
+    digest:    string;
+    identity?: FileIdentity;
+    location:  WorkspaceLocation;
+    version?:  number;
+}
+
+export type FileIdentity = {
+    fileId:   string;
+    volumeId: string;
+}
+
+/**
+ * A path under a registered root on exactly this holding instance. The holder resolves and
+ * authorizes the actual object.
+ */
+export type WorkspaceLocation = {
+    holder:       InstanceAddress;
+    relativePath: string;
+    rootId:       string;
 }
 
 /**
@@ -814,11 +850,6 @@ export type WorkspaceListing = {
     revision?: WorkspaceRevision;
 }
 
-export type FileIdentity = {
-    fileId:   string;
-    volumeId: string;
-}
-
 export type WorkspaceEntry = {
     entryKind:    EntryKind;
     identity:     FileIdentity;
@@ -827,16 +858,6 @@ export type WorkspaceEntry = {
 }
 
 export type EntryKind = "file" | "directory";
-
-/**
- * A path under a registered root on exactly this holding instance. The holder resolves and
- * authorizes the actual object.
- */
-export type WorkspaceLocation = {
-    holder:       InstanceAddress;
-    relativePath: string;
-    rootId:       string;
-}
 
 /**
  * The holder pins the location and directory identity, records the exact verified commit
