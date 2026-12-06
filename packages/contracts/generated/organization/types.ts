@@ -173,7 +173,8 @@ export type WorkspaceRoot = {
 export type WorkspaceRootKind = "folder" | "repository";
 
 /**
- * Apply the supplied value or restore a historical version as a new version.
+ * Update fields, the role avatar, or both in one revision. Alternatively restore a
+ * historical version as a new version.
  */
 export type UpdateOrganizationParams = {
     avatar?:         RoleAvatarChange;

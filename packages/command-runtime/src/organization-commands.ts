@@ -167,20 +167,26 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
     state.archived = true;
   } else if (request.method === 'organization.update') {
     const { avatar } = request.params;
-    if (avatar || (restored && !isDeepStrictEqual(restored.avatar, previous.avatar))) {
-      const role = subject.kind === 'role' && tx.readRow(organizationRef(subject))?.value;
-      if (!role || role.key === 'pm' || role.key === 'worker' || organizationWorker(tx, subject.id)) {
-        return failure(commandId, 'INVALID_ARGUMENT', 'params.avatar.role');
-      }
-      if (caller.principal !== 'owner' && (role.key !== 'leader' || caller.session?.role.roleId !== subject.id)) {
-        return failure(commandId, 'ACCESS_DENIED', 'params.avatar.role');
-      }
+    const restoredAvatar = restored?.avatar;
+    if ((avatar || restoredAvatar) && subject.kind !== 'role') {
+      return failure(commandId, 'INVALID_ARGUMENT', 'params.avatar.role');
+    }
+    if (restoredAvatar && !isDeepStrictEqual(tx.readRow(roleAvatarRef(restoredAvatar.digest))?.value, restoredAvatar)) {
+      return failure(commandId, 'INVALID_ARGUMENT', 'params.restoreVersion.avatar');
+    }
+    if (avatar || restored) {
       const bytes = avatar?.bytesBase64;
       if (bytes !== undefined) {
         if (!prepareAvatar) throw new Error('Role avatar store is unavailable');
-        prepared = prepareAvatar(bytes);
+        try {
+          prepared = prepareAvatar(bytes);
+        } catch (reason) {
+          const error = reason as Partial<CommandError> | null;
+          if (error?.code !== 'INVALID_ARGUMENT' || typeof error.location !== 'string') throw reason;
+          return failure(commandId, error.code, error.location);
+        }
       }
-      const next = restored?.avatar ?? prepared?.ref;
+      const next = restoredAvatar ?? prepared?.ref;
       if (next) state.avatar = next;
       else delete state.avatar;
     }

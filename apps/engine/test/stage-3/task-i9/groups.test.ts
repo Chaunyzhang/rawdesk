@@ -10,9 +10,13 @@ import { companyProof } from './company.js';
 it('reads the current group and message times with the caller’s blind visibility', async () => {
   const f = companyProof();
   const leader = f.caller('leader');
+  const ceo = f.caller('ceo');
   const pm = f.caller('pm');
   const worker = f.caller('worker');
-  const members = ['leader', 'ceo', 'pm'].map(f.author);
+  expect(f.write(f.request('organization.create', { kind: 'role', id: 'observer', displayName: '旁听岗位',
+    executionScope: { scope: 'company', companyId: f.company.companyId } }, 0)).status).toBe('applied');
+  const observer = f.caller('observer');
+  const members = ['leader', 'ceo', 'pm', 'worker'].map(f.author);
   let now = 100;
   const handlers = groupHandlers({ now: () => now, trustedOwner: caller => caller.principal === 'owner',
     readBlindReply: (...args) => readBlindReply(f.database, ...args) });
@@ -36,11 +40,22 @@ it('reads the current group and message times with the caller’s blind visibili
     { conversationId: 'ordinary', kind: 'group', memberVersion: 1, members, createdAtMs: 100, lastMessageAtMs: null },
   ]);
   expect((await f.tools.call(list, pm.session) as ConversationList).items.map(item => item.lastMessageAtMs)).toEqual([150, null]);
-  expect((await f.tools.call(list, worker.session) as ConversationList).items.map(item => item.conversationId)).toEqual(['ordinary']);
+  expect((await f.tools.call(list, observer.session) as ConversationList).items.map(item => item.conversationId)).toEqual(['ordinary']);
   const read = f.request('conversation.members', { conversationId: 'blind' });
-  await expect(f.tools.call(read, worker.session)).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
+  await expect(f.tools.call(read, observer.session)).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
   await expect(f.tools.call({ ...list, target: { ...f.company, companyId: 'other' } }, leader.session))
     .rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  const untrustedOwner = { ...f.owner, source: { ...f.owner.source, deviceId: 'other-device' } };
+  for (const request of [list, read]) {
+    await expect(f.query(request, untrustedOwner)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  }
+
+  now = 250;
+  expect(f.write(f.request('conversation.send', { kind: 'reveal', conversationId: 'blind', replyId: 'private',
+    memberVersion: 1, messageId: 'published', recipients: [pm.session.role] }), ceo, handlers['conversation.send']))
+    .toMatchObject({ status: 'applied' });
+  expect((await f.tools.call(list, pm.session) as ConversationList).items[0]).toMatchObject({ lastMessageAtMs: 250 });
+  expect((await f.tools.call(list, worker.session) as ConversationList).items[0]).toMatchObject({ lastMessageAtMs: 150 });
 
   const next = [f.author('leader'), f.author('ceo')];
   expect(f.write(f.request('conversation.setMembers', { conversationId: 'blind', members: next }, 1), f.owner,
@@ -51,7 +66,7 @@ it('reads the current group and message times with the caller’s blind visibili
   expect(f.write(f.request('conversation.setMembers', { conversationId: 'blind', members }, 1), f.owner,
     handlers['conversation.setMembers'])).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
   await expect(f.tools.call(read, pm.session)).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
-  expect((await f.query(list) as ConversationList).items[0]).toMatchObject({ createdAtMs: 110, memberVersion: 2, lastMessageAtMs: 200 });
+  expect((await f.query(list) as ConversationList).items[0]).toMatchObject({ createdAtMs: 110, memberVersion: 2, lastMessageAtMs: 250 });
 });
 
 it('paginates visible groups by ID and reports unknown times for old records', async () => {

@@ -41,7 +41,7 @@ function imageType(bytes: Buffer): RoleAvatarRef['mediaType'] | undefined {
         break;
       }
       if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker) &&
-          size >= 11 && bytes.readUInt16BE(offset + 5) > 0) hasFrame = true;
+          size >= 11 && bytes.readUInt16BE(offset + 3) > 0 && bytes.readUInt16BE(offset + 5) > 0) hasFrame = true;
       offset = next;
     }
   }

@@ -81,10 +81,10 @@ export function companyProof() {
     roster: () => readRoster(company, context.company(company.companyId)),
     write: (wire: WireCommandEnvelope, actor: AuthenticatedCaller = owner, command: CommandHandler = handler(wire.method)) =>
       execute(writer, wire, actor, command),
-    async query(wire: WireCommandEnvelope) {
+    async query(wire: WireCommandEnvelope, caller: AuthenticatedCaller = owner) {
       const group = groups.find(group => Object.hasOwn(group.operations, wire.method))!;
       expect(group.getValidator()(wire)).toBe(true);
-      for await (const result of readers[wire.method]!(wire, { ...context, caller: owner })) return result;
+      for await (const result of readers[wire.method]!(wire, { ...context, caller })) return result;
       throw new Error('Query returned no result');
     },
   };

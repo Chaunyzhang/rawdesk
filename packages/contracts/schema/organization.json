@@ -282,7 +282,7 @@
       "required": ["objects"]
     },
     "UpdateOrganizationParams": {
-      "description": "Apply the supplied value or restore a historical version as a new version.",
+      "description": "Update fields, the role avatar, or both in one revision. Alternatively restore a historical version as a new version.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -292,7 +292,10 @@
         "avatar": {"$ref": "#/definitions/RoleAvatarChange"}
       },
       "required": ["subject"],
-      "oneOf": [{"required": ["changes"]}, {"required": ["restoreVersion"]}, {"required": ["avatar"]}]
+      "oneOf": [
+        {"required": ["restoreVersion"]},
+        {"anyOf": [{"required": ["changes"]}, {"required": ["avatar"]}]}
+      ]
     },
     "RoleAvatarChange": {
       "description": "Set a role avatar from base64 image bytes or clear it to use the Agent icon.",
