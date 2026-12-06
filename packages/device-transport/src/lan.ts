@@ -96,8 +96,9 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
     }
   })();
   return {
-    socket, hello, binding, async *call(kind: Kind, wire: WireCommandEnvelope, signal: AbortSignal, bytes?: Buffer) {
-      const interruptedCall = () => localFailure(kind === 'command' ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire.commandId);
+    socket, hello, binding, async *call(kind: Kind, wire: WireCommandEnvelope, signal: AbortSignal, bytes?: Buffer, onSending?: () => void) {
+      let sendingStarted = false;
+      const interruptedCall = () => localFailure(kind === 'command' && (!onSending || sendingStarted) ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire.commandId);
       if (signal.aborted) throw interruptedCall();
       await requireTrust();
       if (signal.aborted) throw interruptedCall();
@@ -118,6 +119,8 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
       signal.addEventListener('abort', abort);
       try {
         if (signal.aborted) throw interruptedCall();
+        onSending?.();
+        sendingStarted = true;
         const sending = socket.send({ type: 'call', id, kind, wire, version }, bytes);
         // A reset can reject the write after cancellation has already released this call.
         await Promise.race([sending.catch(() => { throw interruptedCall(); }), interrupted.promise]);
@@ -278,7 +281,7 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
   }
   function disconnect(peer: PeerIdentity) { links.get(idOf(peer))?.control?.socket.close(); }
   function stream(peer: PeerIdentity, kind: Kind, wire: WireCommandEnvelope, signal?: AbortSignal, bytes?: Buffer,
-    connectionGeneration?: number) {
+    connectionGeneration?: number, onSending?: () => void) {
     const ch = links.get(idOf(peer))?.[kind === 'chunk' ? 'chunks' : 'control'];
     if (!ch) throw localFailure('HOST_OFFLINE', wire.commandId);
     if (!equal(peer, ch.hello.source)) throw localFailure('PEER_IDENTITY_MISMATCH', wire.commandId);
@@ -287,16 +290,16 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
     const stop = new AbortController();
     const deadlines = kind === 'subscription' ? [] : [AbortSignal.timeout(30_000)];
     const deadline = AbortSignal.any([...deadlines, ...(signal ? [signal] : [])]);
-    const iter = ch.call(kind, wire, AbortSignal.any([stop.signal, deadline]), bytes);
+    const iter = ch.call(kind, wire, AbortSignal.any([stop.signal, deadline]), bytes, onSending);
     return {
       [Symbol.asyncIterator]() { return this; }, next: () => iter.next(),
       return: () => { stop.abort(); return iter.return(undefined); }
     };
   }
   async function request(peer: PeerIdentity, kind: 'query' | 'command' | 'chunk', wire: WireCommandEnvelope,
-    bytes?: Buffer, signal?: AbortSignal, connectionGeneration?: number) {
+    bytes?: Buffer, signal?: AbortSignal, connectionGeneration?: number, onSending?: () => void) {
     let reply: { value: unknown } | undefined;
-    for await (const value of stream(peer, kind, wire, signal, bytes, connectionGeneration)) reply ??= { value };
+    for await (const value of stream(peer, kind, wire, signal, bytes, connectionGeneration, onSending)) reply ??= { value };
     if (!reply) throw localFailure(kind === 'command' ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire.commandId);
     return reply.value;
   }

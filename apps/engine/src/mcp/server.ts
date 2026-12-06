@@ -5,7 +5,7 @@ import type { SessionToken } from '@rawdesk/contracts/work';
 import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
 import { sameInstance, sessionCaller, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import { sessionOperations, type SessionCallPort } from '@rawdesk/command-runtime/work-ports';
-import { localFailure } from '@rawdesk/device-transport/local';
+import { localFailure, sessionWorkspaceMethods } from '@rawdesk/device-transport/local';
 import { authenticateSession, checkProxyRequest } from './identity.js';
 
 interface Operation {
@@ -85,7 +85,9 @@ function toolSchema(operation: Operation, file: string, get: typeof baseValidato
 const envelope = baseValidator('#/definitions/CommandEnvelope');
 const headerFields = (envelope.schema as { properties: ObjectValue }).properties;
 
-export function createSessionTools(groups: readonly SessionOperationGroup[], handlers: ReadonlyMap<string, Handler>) {
+export type SessionTargetCheck = (command: WireCommandEnvelope, session: SessionToken) => void | Promise<void>;
+export function createSessionTools(groups: readonly SessionOperationGroup[], handlers: ReadonlyMap<string, Handler>,
+  verifyWorkspace?: SessionTargetCheck) {
   const byMethod = new Map<string, { branch: Validator; handler: Handler }>();
   const byName = new Map<string, string>();
   const tools = [];
@@ -113,9 +115,13 @@ export function createSessionTools(groups: readonly SessionOperationGroup[], han
       }
       validate(entry.branch, command, command.commandId);
       const { target } = command;
-      if (!sameInstance(target, session.role)) throw localFailure('INSTANCE_MISMATCH', command.commandId);
-      if (target.companyId !== undefined && target.companyId !== session.role.companyId) {
-        throw localFailure('ACCESS_DENIED', command.commandId);
+      if (verifyWorkspace && sessionWorkspaceMethods.has(command.method)) {
+        if (target.companyId !== undefined) throw localFailure('INVALID_ARGUMENT', command.commandId);
+        await verifyWorkspace(command, session);
+      } else {
+        if (!sameInstance(target, session.role)) throw localFailure('INSTANCE_MISMATCH', command.commandId);
+        if (target.companyId !== undefined && target.companyId !== session.role.companyId)
+          throw localFailure('ACCESS_DENIED', command.commandId);
       }
       return entry.handler(command, sessionCaller(session));
     },
@@ -186,16 +192,10 @@ export function callCli(tools: ReturnType<typeof createSessionTools>, identity: 
 export function createSessionServer(tools: ReturnType<typeof createSessionTools>,
   identity: Pick<SessionCallPort, 'authenticate' | 'revoke'>, link: AuthenticatedRoundLink) {
   async function handleHttp(request: MCPRequest, treeSession: SessionToken | undefined) {
-    const bytes = Buffer.from(request.bytesBase64, 'base64');
-    const split = bytes.indexOf('\r\n\r\n');
-    const start = bytes.subarray(0, bytes.indexOf('\r\n')).toString('ascii');
-    const line = /^(\S+) \/([^/?\s]+) HTTP\/1\.[01]$/.exec(start);
-    if (!line || split < 0) return httpReply('400 Bad Request');
-    const session = identity.authenticate(sessionDigest(line[2]!), link.peer);
-    if (!session || session.tokenDigest !== treeSession?.tokenDigest) return httpReply('403 Forbidden');
-    if (line[1] !== 'POST') return httpReply('405 Method Not Allowed');
-    const result = await rpc(tools, session, request.commandId, bytes.subarray(split + 4));
-    return result === undefined ? httpReply('202 Accepted') : httpReply('200 OK', result);
+    return sessionHttpReply(tools, request, digest => {
+      const session = identity.authenticate(sessionDigest(digest), link.peer);
+      if (session?.tokenDigest === treeSession?.tokenDigest) return session;
+    });
   }
 
   // The receiver looks up this MCP endpoint by the authenticated link's local/peer pair
@@ -207,4 +207,20 @@ export function createSessionServer(tools: ReturnType<typeof createSessionTools>
       tree: request.tree, sequence: request.sequence, commandId: request.commandId, bytesBase64 };
   }
   return { ...identity, forward } satisfies SessionCallPort;
+}
+
+// The remote proxy path is represented by its digest over the paired link.
+// The same parser and tool handlers serve both forms of the request.
+export async function sessionHttpReply(tools: ReturnType<typeof createSessionTools>,
+  request: Pick<MCPRequest, 'bytesBase64' | 'commandId'>, authenticatePath: (path: string) => SessionToken | undefined) {
+  const bytes = Buffer.from(request.bytesBase64, 'base64');
+  const split = bytes.indexOf('\r\n\r\n');
+  const start = bytes.subarray(0, bytes.indexOf('\r\n')).toString('ascii');
+  const line = /^(\S+) \/([^/?\s]+) HTTP\/1\.[01]$/.exec(start);
+  if (!line || split < 0) return httpReply('400 Bad Request');
+  const session = authenticatePath(line[2]!);
+  if (!session) return httpReply('403 Forbidden');
+  if (line[1] !== 'POST') return httpReply('405 Method Not Allowed');
+  const result = await rpc(tools, session, request.commandId, bytes.subarray(split + 4));
+  return result === undefined ? httpReply('202 Accepted') : httpReply('200 OK', result);
 }

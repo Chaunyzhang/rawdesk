@@ -43,6 +43,7 @@ interface PairSettings {
 export interface PairOptions {
   identity?: DeviceIdentityPort; settings?: PairSettings; dial?: DialStream;
   metrics?(company?: CompanyAddress): Promise<Pick<DeviceObservation, 'availableMemoryBytes' | 'activeSessions' | 'reservedBytes' | 'queuedLaunchIds' | 'logins'>>;
+  sessionRpc?(request: WireCommandEnvelope, source: InstanceAddress, signal: AbortSignal): Promise<unknown>;
   remote?: Pick<LanPorts, 'operations' | 'deliver'>;
   companyRemote?: Pick<LanPorts, 'operations' | 'deliver'>;
   bindListener?: (listener: ReturnType<typeof createLanNode>, host: string, port: number) => Promise<number>
@@ -97,6 +98,7 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
       reason: node ? 'selfManagedVm' : 'pairingUnconfigured'
     };
   }
+  const linkListeners = new Set<(peer: PeerIdentity, generation: number, online: boolean) => void>();
   const listeners = new Set<() => void>();
   const notify = () => { for (const fn of listeners) fn(); };
   async function read(wire: WireCommandEnvelope, remote?: PeerIdentity, companyId?: string, signal?: AbortSignal) {
@@ -142,6 +144,7 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     changed(subject, binding, online) {
       const item = routes.observed(subject.peer, binding.connectionGeneration, binding.trustVersion, online ? 'online' : 'offline');
       notify();
+      for (const notifyLink of linkListeners) notifyLink(subject.peer, binding.connectionGeneration, online);
       if (item) void publish(item).catch(() => { });
     },
     operations: available,
@@ -328,9 +331,13 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
   }
   return {
     live(address: InstanceAddress) { return node?.live(address); },
-    request(peer: PeerIdentity, generation: number, kind: 'query' | 'command', wire: WireCommandEnvelope, signal?: AbortSignal) {
+    onLink(listener: (peer: PeerIdentity, generation: number, online: boolean) => void) {
+      linkListeners.add(listener);
+      return () => { linkListeners.delete(listener); };
+    },
+    request(peer: PeerIdentity, generation: number, kind: 'query' | 'command', wire: WireCommandEnvelope, signal?: AbortSignal, onSending?: () => void) {
       if (!node) throw localFailure('HOST_OFFLINE');
-      return node.request(peer, kind, wire, undefined, signal, generation);
+      return node.request(peer, kind, wire, undefined, signal, generation, onSending);
     },
     config, local, preview, handles(method: string) {
       return (method === listPortsMethod && !!previewHost) ||

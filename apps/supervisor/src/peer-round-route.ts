@@ -1,3 +1,4 @@
+import { executorSessionRpc, peerRpcOperations, type PeerRpcAction } from './peer-rpc.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { CompanyAddress, InstanceAddress, InstanceConfiguration } from '@rawdesk/contracts/base';
@@ -27,26 +28,60 @@ const executorOps: LanPorts['operations'] = {
   'execution.lookup': { kind: 'query', version: 1 }, 'execution.release': { kind: 'command', version: 1 },
   'execution.accountProbe': { kind: 'query', version: 1 }
 };
-const companyOps: LanPorts['operations'] = { 'execution.roundCallback': { kind: 'command', version: 1 } };
-export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pairing: () => Pick<Pairing, 'live' | 'request'>) {
+const companyOps: LanPorts['operations'] = { 'execution.roundCallback': { kind: 'command', version: 1 }, ...peerRpcOperations };
+type RpcWriter = {
+  current(company: CompanyAddress): string | undefined;
+  call(company: CompanyAddress, engineLaunchId: string, action: PeerRpcAction, value?: object): Promise<unknown>;
+};
+export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pairing: () => Pick<Pairing, 'live' | 'request'> & Partial<Pick<Pairing, 'onLink'>>) {
   let writer: Writer | undefined;
+  let rpcWriter: RpcWriter | undefined;
+  let rpc: ReturnType<typeof executorSessionRpc> | undefined;
   let runtime: ReturnType<typeof officialPeerHost> | undefined;
   function options(config: InstanceConfiguration): PairOptions {
     const { address: local, mode } = config;
-    const host = mode === 'executor' ? officialPeerHost(endpoint.instanceRoot, local, versionRoot, socketDirectory(endpoint)) : undefined;
+    if (mode === 'executor') rpc = executorSessionRpc(endpoint.instanceRoot, local, versionRoot, () => {
+      const route = pairing();
+      return { ...route, onLink: route.onLink ?? (() => () => {}) };
+    });
+    const host = mode === 'executor' ? officialPeerHost(endpoint.instanceRoot, local, versionRoot, socketDirectory(endpoint), rpc) : undefined;
     runtime = host;
     const executor = host && peerExecutor(endpoint.instanceRoot, local, host.run, host);
     const operations = host ? executorOps : companyOps;
     return { ...(host && executor && { async metrics(company?: CompanyAddress) {
       const sample = await host.metrics(company);
       return { ...sample, queuedLaunchIds: [...new Set([...sample.queuedLaunchIds, ...executor.pending()])] };
-    } }), remote: { operations, async *deliver(_kind, wire, hello, signal) {
+    } }), ...(rpc && { sessionRpc: rpc.local }), remote: { operations, async *deliver(_kind, wire, hello, signal) {
       const route = pairing();
       const live = route.live(hello.source.address);
       if (!live || !equal(live.peer, hello.source) || live.connectionGeneration !== hello.connectionGeneration) throw localFailure('HOST_OFFLINE');
       const p = wire.params as Record<string, any>;
       if (!p || typeof p !== 'object' || Array.isArray(p)) throw localFailure('INVALID_ARGUMENT');
       if (!host || !executor) {
+        if (Object.hasOwn(peerRpcOperations, wire.method)) {
+          const company = wire.target as CompanyAddress;
+          if (!rpcWriter || !company.companyId || !sameInstance(company, local) || live.peer.mode !== 'executor' ||
+              !live.peer.allowedCompanies?.some(allowed => sameCompany(allowed, company)))
+            throw localFailure('ACCESS_DENIED', wire.commandId);
+          const engineLaunchId = rpcWriter.current(company);
+          if (!engineLaunchId) throw localFailure('HOST_OFFLINE', wire.commandId);
+          if (wire.method === 'execution.rpcLink') {
+            try { await rpcWriter.call(company, engineLaunchId, 'peerRpcLink'); }
+            catch (reason) {
+              if ((reason as { error?: { code?: string } })?.error?.code === 'INVALID_ARGUMENT')
+                throw localFailure('PROTOCOL_UNSUPPORTED', wire.commandId);
+              throw reason;
+            }
+            yield { engineLaunchId };
+            return;
+          }
+          const link = { company, execution: live.peer.address, engineLaunchId, trustVersion: live.trustVersion,
+            subject: { peer: live.peer, connectionGeneration: live.connectionGeneration }, connectionGeneration: live.connectionGeneration,
+            commandVersions: Object.fromEntries(Object.entries(peerRpcOperations).map(([key, op]) => [key, op.version])) };
+          if (p.frame?.originalRequestId !== wire.commandId) throw localFailure('INVALID_ARGUMENT', wire.commandId);
+          yield await rpcWriter.call(company, engineLaunchId, wire.method === 'execution.rpc' ? 'peerRpc' : 'peerRpcLookup', { frame: p.frame, link });
+          return;
+        }
         const { launch, method, params } = p;
         if (wire.method !== 'execution.roundCallback' || !writer || live.peer.mode !== 'executor') throw localFailure('ACCESS_DENIED');
         const company = wire.target as CompanyAddress;
@@ -117,5 +152,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
       } catch (error) { if (!socket.destroyed) socket.end(JSON.stringify({ error: (error as any)?.error ?? localFailure('EFFECT_UNKNOWN').error }) + '\n'); }
     };
   }
-  return { options, companyDispatch, close() { runtime?.detach(); } };
+  return { options, companyDispatch, rpcWriter(bind: RpcWriter) { rpcWriter = bind; },
+    start() { if (rpc && pairing().onLink) rpc.start(); },
+    close() { rpc?.close(); runtime?.detach(); } };
 }

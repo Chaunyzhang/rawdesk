@@ -1,3 +1,4 @@
+import { peerRpcWriter, sessionWorkspaceAuthority } from './mcp/peer-rpc.js';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
@@ -145,9 +146,10 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed))]);
   writeHandlers.set('devices.attachVm', devices.attach);
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, company, db, writer, committed, decisionsChanged }));
-  const cliTools = createSessionTools(groups, writeHandlers);
+  const verifyWorkspace = sessionWorkspaceAuthority(commit);
+  const cliTools = createSessionTools(groups, writeHandlers, verifyWorkspace);
   const readContext = sessionReadContext(company, reader.read);
-  const tools = createSessionTools(groups, new Map([...readTools(companyReaders(options, control, finalReaders), readContext), ...writeHandlers]));
+  const tools = createSessionTools(groups, new Map([...readTools(companyReaders(options, control, finalReaders), readContext), ...writeHandlers]), verifyWorkspace);
   const wakeDeps = { peer,
     options, company, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule,
     probes, prepareWake: prepareBoundaryWake,
@@ -158,6 +160,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
     })),
   };
   const actions = new Map(Object.entries({
+    ...peerRpcWriter({ commit, state, tools, sessions }),
     deviceTrust: peerMail.trust(devices.trust),
     peerMail: peerMail.incoming,
     ...runtimeActions({ db, options, company, actor, commit, mail, cut, bound, collection, state, schedule, recover }),

@@ -1,3 +1,4 @@
+import { activePeerRpcWriter } from './peer-rpc.js';
 import { randomBytes } from 'node:crypto';
 import { existsSync, realpathSync, unwatchFile, watchFile } from 'node:fs';
 import { homedir } from 'node:os';
@@ -50,6 +51,7 @@ const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.pro
   if (transfers.size) return Promise.any([...transfers.values()].map(transfer => transfer.promise));
 }, config => ({ ...peerRounds.options(config), companyRemote: peerMail.remote }));
 pair = supervisor.pairing;
+peerRounds.start();
 await runInstanceMode(supervisor.config, startCompany, () => supervisor.exited);
 peerRounds.close();
 
@@ -77,6 +79,7 @@ async function startCompany() {
   const stopping = () => stoppingDevelopment;
   const control = startEngineControl(endpoint, versionRoot, key, supervisor);
   const { writerCall } = control;
+  peerRounds.rpcWriter(activePeerRpcWriter(writers, transfers, supervisor.endpointFor, writerCall));
   const devices = deviceDispatch(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor);
   const tools = hostTools({ sockets, hosts, gitTools, writers, transfers, writerCall, local, supervisor });
   const trees = hostTrees({ instanceRoot, versionRoot, local, sockets, hosts, resolvingSeats, supervisor, worktrees, writers, transfers, writerCall });

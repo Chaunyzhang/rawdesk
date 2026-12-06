@@ -1,3 +1,4 @@
+import { registerPeerSession, revokePeerSession } from '../mcp/peer-rpc.js';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
@@ -46,6 +47,7 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
         dispatch: 'notSent' as const, header: { ...header, sender: execution, receiver: header.sender },
         error: { code: 'HOST_OFFLINE' as const, retry: 'none' as const, location: 'execution.openRound', correlationId: header.requestId } };
       tx.apply(rejectRound(tx, launch, rejection));
+      revokePeerSession(tx, { tree, execution, round });
       const intent = tx.readRow(intentRef(id))!.value as MailIntent;
       requeueUnsentMail(tx, intent);
       for (const messageId of intent.messageIds) {
@@ -118,6 +120,7 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
         !Array.isArray(params.names) || !equal([...params.names].sort(), Object.keys(delivery.audits as object).map(key => credentialNames[key]).sort()) ||
         !treeValidator('#/definitions/TreeIdentityReport')(identity)) return invalid();
     confirmTree(tx, id, link, identity);
+    registerPeerSession(tx, launch, params.cliTokenDigest, params.mcpTokenDigest);
     if (!delivery.confirmed) {
       for (const auditId of Object.values(delivery.audits as Record<string,string>)) {
         const auditRef = { domain: 'privacy.injectionAudit', id: auditId };

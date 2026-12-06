@@ -341,6 +341,40 @@ export async function connectSupervisor(endpoint: LocalEndpoint): Promise<Superv
   } catch (reason) { throw failure(reason, 'HOST_OFFLINE'); }
 }
 
+export const sessionWorkspaceMethods: ReadonlySet<string> = new Set([
+  'workspaces.list', 'workspaces.find', 'workspaces.read', 'workspaces.write', 'workspaces.diff', 'workspaces.transfer',
+]);
+export const executorSessionMethod = 'executor.sessionRpc';
+
+export async function connectExecutorSession(endpoint: LocalEndpoint) {
+  let identity: LocalIdentity;
+  try {
+    identity = readLocalIdentity(endpoint);
+    const config = JSON.parse(readFileSync(join(endpoint.instanceRoot, 'instance-config.json'), 'utf8'));
+    if (config?.mode !== 'executor' || config.address?.instanceId !== identity.instance.instanceId ||
+        config.address?.deviceId !== identity.instance.deviceId) throw localFailure('INSTANCE_MISMATCH');
+  } catch (error) { throw failure(error, 'HOST_OFFLINE'); }
+  return { instance: identity.instance, async call(secret: string, command: WireCommandEnvelope) {
+    let socket: Socket | undefined;
+    let sent = false;
+    try {
+      const connection = await open(endpoint, identity, 'supervisor', AbortSignal.timeout(30_000));
+      socket = connection.socket;
+      sent = true;
+      await connection.wire.send({ kind: 'executorSession', request: { protocolMajor: 1, method: executorSessionMethod,
+        commandId: command.commandId, target: identity.instance, params: { secret, command } } });
+      const reply = await connection.wire.read();
+      if (reply.error) throw { error: reply.error };
+      return reply.value;
+    } catch (error) {
+      if (error && typeof error === 'object' && 'error' in error) throw error;
+      const problem = localFailure(sent ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', command.commandId);
+      if (sent) problem.error.retry = 'reconcileFirst';
+      throw problem;
+    } finally { socket?.destroy(); }
+  } };
+}
+
 export async function connectPortPreview(endpoint: LocalEndpoint) {
   let identity: LocalIdentity;
   try { identity = readLocalIdentity(endpoint); }

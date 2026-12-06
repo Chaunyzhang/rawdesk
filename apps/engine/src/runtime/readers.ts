@@ -1,3 +1,5 @@
+import { workspaceAuthority } from '../mcp/peer-rpc.js';
+import { sessionWorkspaceMethods } from '@rawdesk/device-transport/local';
 import { once } from 'node:events';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -191,6 +193,8 @@ export function cliWire(wire: unknown): boolean {
   const { target, params, commandId } = wire as WireCommandEnvelope;
   const inner = params.command as WireCommandEnvelope;
   if (typeof params.secret !== 'string' || !target.companyId || inner?.commandId !== commandId) return false;
+  if (sessionWorkspaceMethods.has(inner?.method)) return baseValidator('#/definitions/CommandEnvelope')(inner) &&
+    inner.target.companyId === undefined;
   return isDeepStrictEqual(inner?.target, target) || (['organization.read', 'occupancy.capacity', 'devices.status', 'devices.capabilities'].includes(inner.method) &&
     isDeepStrictEqual(inner.target, { deviceId: target.deviceId, instanceId: target.instanceId }));
 }
@@ -259,7 +263,13 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       const secret = String(wire.params.secret);
       const snapshot = await company.read({ domains: ['session.token'] });
       const identity = createSessionIdentity(d => snapshot.rows.find(r => r.ref.id === d)?.row.value as SessionToken | undefined, () => []);
-      const tools = createSessionTools(groups, readTools(readers, ctx));
+      const tools = createSessionTools(groups, readTools(readers, ctx), async (command, session) => {
+        const { deviceId, instanceId, companyId } = session.role;
+        const address = { deviceId, instanceId, companyId };
+        const { rows } = await company.read({ domains: ['devices.trust'] });
+        workspaceAuthority({ company: address, readRow: ref =>
+          rows.find(item => item.ref.domain === ref.domain && item.ref.id === ref.id)?.row }, command);
+      });
       yield await callCli(tools, identity, secret, ctx.caller.source, options.instance, command);
     },
     'occupancy.status': view, 'conversation.read': view, 'conversation.deliveryStatus': view, 'activity.query': view,
