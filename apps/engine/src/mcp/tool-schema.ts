@@ -81,6 +81,7 @@ function inline(input: Schema, file: string, get: Get): Schema {
 const descriptions: Record<string, string> = {
   'organization.create': 'target 用本公司地址（deviceId、instanceId、companyId），expectedVersion 填 0。' +
     '建业务的 params 示例 {"kind":"node","id":"lab","displayName":"Skill实验室","executionScope":{"scope":"business","companyId":"本公司ID","businessId":"lab"}}。' +
+    '新建业务时 id 与 executionScope.businessId 填同一值。' +
     '建 Leader、PM、Worker 时沿用这个 executionScope，每次改用 kind="role"、独立 id 和 displayName。',
   'organization.update': 'target 用本公司地址，expectedVersion 填 subject 当前版本（刚建好是 1）。' +
     '业务目录示例 params={subject:{kind:"node",id:"lab"},changes:{roots:{preferredRoot:W,roots:[{kind:"folder",workspace:W}]}}}，' +
@@ -127,9 +128,16 @@ function compareShape(a: ReturnType<typeof branchShape>, b: ReturnType<typeof br
   return Number(b.tagged) - Number(a.tagged) || b.known - a.known || a.missing - b.missing;
 }
 
+function describeShapes(schema: Schema): string[] {
+  const variants = (schema.oneOf ?? schema.anyOf) as Schema[] | undefined;
+  if (variants && !schema.properties) return variants.flatMap(describeShapes);
+  return [(schema.required ?? Object.keys(schema.properties ?? {})).join(', ')];
+}
+
 // AJV determines acceptance. Only on rejection, inspect the failing subschema and
 // diagnose the variant identified by the caller's tag or supplied fields.
 function diagnose(get: Get, ref: string, schema: Schema, value: unknown, issues: Issue[]): ReturnType<typeof fieldIssue> {
+  if (schema.type === 'object' && !object(value)) return { path: '', hint: 'must be object' };
   const last = issues.at(-1)!;
   if (!issues.some(e => ['oneOf', 'anyOf', 'not'].includes(e.keyword))) return fieldIssue(issues[0]!);
   function inspect(child: Schema, pointer: string, data: unknown, prefix = '') {
@@ -162,12 +170,13 @@ function diagnose(get: Get, ref: string, schema: Schema, value: unknown, issues:
         return { path: '', hint: (last.keyword === 'oneOf' ? 'Provide exactly one of: ' : 'Provide at least one of: ') + groups.join(', ') };
       }
       const ranked = variants.map((s, index) => ({ s, index, ...branchShape(s, value) })).sort(compareShape);
-      const closest = ranked.filter(candidate => compareShape(candidate, ranked[0]!) === 0);
+      const best = ranked[0]!;
+      const closest = best.tagged || best.known > 0 ? ranked.filter(candidate => compareShape(candidate, best) === 0) : ranked;
       const errors = closest.map(({ s, index }) => inspect(s, '/' + last.keyword + '/' + index, value));
       const first = errors[0];
       if (first && errors.every(error => error?.path === first.path && error.hint === first.hint)) return first;
       // With no distinguishing field, report the alternatives instead of guessing a missing field.
-      const shapes = closest.map(({ s }) => (s.required ?? Object.keys(s.properties ?? {})).join(', ')).filter(Boolean);
+      const shapes = closest.flatMap(({ s }) => describeShapes(s)).filter(Boolean);
       return { path: '', hint: 'Choose one input shape' + (shapes.length ? ': ' + shapes.join(' or ') : '') };
     }
     if (last.keyword === 'not' && schema.not) {
