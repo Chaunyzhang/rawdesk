@@ -18,7 +18,7 @@ import type { LiveControl } from './round-control.js';
 import type { IdleRound } from './prepare-round.js';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { explicitProfile, legacyAccountSelection, readLegacyExecutionConfig, type LegacyExecutionConfig } from './account-config.js';
+import { explicitProfile, refreshExecutionConfig, legacyAccountSelection, readLegacyExecutionConfig, type LegacyExecutionConfig } from './account-config.js';
 import { placementExecution, supervisorPlacementRelease } from './handoff-worker.js';
 
 export function companyPlacement({ db, writer, commit, options, peer, closeWorker, committed, schedule, toolDescriptions, liveControls, idle }: {
@@ -91,6 +91,7 @@ export function companyPlacement({ db, writer, commit, options, peer, closeWorke
   });
   function changed() { committed.postMessage(watermark(db)); setImmediate(schedule); }
   for (const [method, run] of placement.handlers) placement.handlers.set(method, async (command, caller) => {
+    if (method === 'occupancy.registerAccount' || method === 'occupancy.bindAccount') refreshExecutionConfig(root);
     let link: PeerLink | undefined;
     if (peer && method === 'occupancy.replace' && command.params.mode === 'carry' &&
         getValidator('#')(command)) {

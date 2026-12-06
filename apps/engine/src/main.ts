@@ -1,3 +1,5 @@
+import { watchExecutionConfig } from './execution/account-config.js';
+import { rescanAgents } from './execution/agent-commands.js';
 import { artifactLeaseCommits, artifactTransport, companyArtifacts } from './execution/peer-artifacts.js';
 import { peerRpcWriter, sessionWorkspaceAuthority } from './mcp/peer-rpc.js';
 import { randomUUID } from 'node:crypto';
@@ -74,6 +76,7 @@ const entry = new URL(import.meta.url);
 const finalReaders = createFinalReaders(entry, workerData?.readerPort);
 
 function assemble(options: Start): EngineAssembly {
+  watchExecutionConfig(options.endpoint.instanceRoot);
   const enrollment = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT + maxControlIdBytes + 65);
   const control = controls(options, enrollment);
   control.load();
@@ -114,6 +117,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const committed = new BroadcastChannel(options.launch + '/' + company.companyId);
   const mail = mailHandlers(options.presets, company);
   const root = options.endpoint.instanceRoot;
+  watchExecutionConfig(root);
   const idle = new Map<string, IdleRound>();
   const sockets = new Set<Socket>();
   const actor: AuthenticatedCaller = { source: options.instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
@@ -156,6 +160,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed)),
     ...workspaceCommands(options, company, writer, work.pending)]);
   writeHandlers.set('actions.reconcile', peerReconciliation(options, db, commit, mutations.get('actions.reconcile')!, work.handlers.get('actions.reconcile')!));
+  writeHandlers.set('agents.rescan', rescanAgents(options, writer, commit));
   writeHandlers.set('devices.attachVm', devices.attach);
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, company, db, writer, committed, decisionsChanged }));
   const cliTools = createSessionTools(groups, writeHandlers);

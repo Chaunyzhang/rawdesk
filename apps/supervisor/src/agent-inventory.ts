@@ -1,0 +1,85 @@
+import { isDeepStrictEqual } from 'node:util';
+import { join } from 'node:path';
+import { localFailure } from '@rawdesk/device-transport/local';
+import type { InstanceAddress } from '@rawdesk/contracts/base';
+import type { LocalAgentList } from '@rawdesk/contracts/harness';
+import { discoverAgents } from './agent-discovery.js';
+import type { DispatchHandler } from './host-dispatch.js';
+import { publishRecord, readRecord } from './inventory.js';
+
+type Found = Awaited<ReturnType<typeof discoverAgents>>;
+type Inventory = Omit<LocalAgentList, 'registered'>;
+type Profile = Record<string, unknown>;
+
+type Defaults = { models: Record<string, string>; currency: string; estimatedMicros: number; estimateSource: string; reservedBps: number };
+
+async function publishProfiles(root: string, versionRoot: string, found: Found) {
+  if (!found.some(({ agent }) => agent.version && agent.driverVersion)) return;
+  const path = join(root, 'execution.json');
+  const [prior, defaults] = await Promise.all([
+    readRecord<{ accounts?: Record<string, Profile> }>(path),
+    readRecord<Defaults>(join(versionRoot, 'presets/default/agent-profiles.json')),
+  ]);
+  if (!defaults) throw Error('工作台缺少 Agent 默认配置。');
+  if ((prior !== undefined && (!prior || typeof prior !== 'object' || Array.isArray(prior))) ||
+      (prior?.accounts !== undefined && (!prior.accounts || typeof prior.accounts !== 'object' || Array.isArray(prior.accounts)))) {
+    throw Error('本机 Agent 配置格式有误，请检查后重新查找。');
+  }
+  const accounts = { ...prior?.accounts };
+  for (const { agent, windowIds } of found) {
+    const { configRef, driverId, authMode } = agent.registration;
+    if (!agent.version || !agent.driverVersion) continue;
+    // Retain existing registration keys, pricing, and model choices for this installation.
+    const manual = Object.entries(accounts).filter(([, profile]) => profile && !profile.discovered &&
+      profile.driverId === driverId && (profile.authMode ?? 'subscription') === authMode &&
+      profile.configDir === agent.configDir && profile.executable === agent.executable &&
+      typeof profile.driverVersion === 'string' && typeof profile.model === 'string' && Array.isArray(profile.windows) &&
+      typeof profile.currency === 'string' && typeof profile.estimatedMicros === 'number' && typeof profile.estimateSource === 'string');
+    if (!Object.hasOwn(accounts, configRef) && manual.length === 1) {
+      agent.registration.configRef = manual[0]![0];
+      continue;
+    }
+    const existing = accounts[configRef];
+    if (existing && existing.discovered !== true) throw Error('本机已有同名 Agent 配置。');
+    const windows = (existing?.windows ?? []) as { windowId: string; reservedBps: number }[];
+    accounts[configRef] = {
+      model: defaults.models[driverId], currency: defaults.currency,
+      estimatedMicros: defaults.estimatedMicros, estimateSource: defaults.estimateSource,
+      ...existing, discovered: true, driverId, authMode, configDir: agent.configDir,
+      ...(driverId === 'agy' && { sharedRoot: agent.configDir }),
+      executable: agent.executable, executableVersion: agent.version, driverVersion: agent.driverVersion,
+      windows: windowIds?.map(windowId => windows.find(w => w.windowId === windowId) ??
+        { windowId, reservedBps: defaults.reservedBps }) ?? windows,
+    };
+  }
+  if (!isDeepStrictEqual(accounts, prior?.accounts)) await publishRecord(path, { ...prior, accounts });
+}
+
+export function startAgentInventory(root: string, versionRoot: string, instance: InstanceAddress,
+  discover = () => discoverAgents(root, versionRoot, instance)) {
+  let current: Inventory | undefined;
+  let pending: Promise<Inventory> | undefined;
+  function rescan() {
+    pending ??= discover().then(async found => {
+      await publishProfiles(root, versionRoot, found);
+      current = { scannedAtMs: Date.now(), agents: found.map(({ agent }) => agent) };
+      return current;
+    }).finally(() => { pending = undefined; });
+    return pending;
+  }
+  // Keep startup responsive. The first list joins this scan and sees its outcome.
+  const startup = rescan();
+  void startup.catch(() => {});
+  const list = () => pending ?? (current ? Promise.resolve(current) : startup);
+  const dispatch: DispatchHandler = async (request, socket) => {
+    try {
+      if (request !== 'list' && request !== 'rescan') throw localFailure('INVALID_ARGUMENT');
+      const inventory = await (request === 'list' ? list() : rescan());
+      const value = request === 'list' ? inventory : { scannedAtMs: inventory.scannedAtMs };
+      socket.end(JSON.stringify({ value }) + '\n');
+    } catch (error) {
+      socket.end(JSON.stringify({ error: (error as { error?: unknown }).error ?? localFailure('EFFECT_UNKNOWN').error }) + '\n');
+    }
+  };
+  return { list, rescan, dispatch };
+}

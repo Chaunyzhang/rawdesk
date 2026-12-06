@@ -14,6 +14,16 @@ import type { Host } from './host-session.js';
 import { directoryIdentity, subscriptionDirectory } from './cold-start.js';
 import { readRecord, readLaunch, recordedIdentity } from './inventory.js';
 
+export async function installedAccountStatus(instanceRoot: string, versionRoot: string, config: {
+  driverId: string; accountRef: string; executable: string; configDir: string;
+}, signal?: AbortSignal) {
+  const { stdout } = await promisify(execFile)(process.execPath,
+    [join(versionRoot, 'bin/driver-host.js'), '--account-status', JSON.stringify(config)],
+    { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH }, windowsHide: true, signal, timeout: 7500 });
+  return JSON.parse(stdout) as { authenticated?: boolean; state?: { state: string; windows?: { windowId: string }[] };
+    subjectId?: string; identitySource?: string; boundUsage?: boolean } | null;
+}
+
 type Probe = { account: RegisteredAccount; tree: TreeRef; session: VendorRoundRef; recovery?: boolean; liveProbe?: boolean };
 export async function probeHostAccount(instanceRoot: string, versionRoot: string, hosts: Map<string, Host>, probe: Probe, signal: AbortSignal, remote?: CompanyAddress) {
   const { account, tree, session } = probe;
@@ -51,9 +61,7 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
         checkpoint.vendorConnectionGeneration !== session.vendorConnectionGeneration ||
         vendorDescendants(processes, entry.proxy, entry.agent).length) return;
     const cfg = { driverId, accountRef: account.accountRef, executable: profile.executable, configDir: profile.configDir };
-    const { stdout } = await promisify(execFile)(process.execPath, [join(versionRoot, 'bin/driver-host.js'), '--account-status', JSON.stringify(cfg)],
-      { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH }, windowsHide: true, signal, timeout: 7500 });
-    const reading = JSON.parse(stdout);
+    const reading = await installedAccountStatus(instanceRoot, versionRoot, cfg, signal);
     if (!reading) return;
     sample = { ...reading as Record<string, unknown>, resumable: checkpoint.resumableSession === session.vendorSessionId };
   } else {

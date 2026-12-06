@@ -1,3 +1,4 @@
+import { startAgentInventory } from './agent-inventory.js';
 import { randomBytes } from 'node:crypto';
 import { existsSync, realpathSync, unwatchFile, watchFile } from 'node:fs';
 import { homedir } from 'node:os';
@@ -59,6 +60,7 @@ const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.pro
   return { ...options, remote: delivery.remote(config, workspaceFiles.remote(config.address, options.remote)),
     companyRemote: withArtifactRoutes(peerMail.remote, peerArtifacts.remote) };
 });
+const localAgents = startAgentInventory(instanceRoot, versionRoot, supervisor.instance);
 pair = supervisor.pairing;
 peerRounds.start();
 await runInstanceMode(supervisor.config, startCompany, () => supervisor.exited);
@@ -108,6 +110,7 @@ async function startCompany() {
     key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, recordHost: development?.recordHost,
     handlers: new Map(Object.entries({
       peerArtifacts: peerArtifacts.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor),
+      localAgents: localAgents.dispatch,
       devices, peerMail: peerMail.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor), approval: tools.approval,
       peerDelivery: delivery.dispatch(supervisor.endpointFor),
       workspaces: workspaceFiles.dispatch(supervisor.endpointFor),
