@@ -38,7 +38,10 @@ export function worktreeListed(list: string, top: string, platform = process.pla
     const field = record.split('\0', 1)[0]!;
     if (!field.startsWith('worktree ')) return false;
     const path = field.slice('worktree '.length);
-    return platform === 'win32' ? win32.isAbsolute(path) && win32.relative(top, path) === '' : path === top;
+    if (platform !== 'win32') return path === top;
+    // Require a drive or UNC share so comparison never supplies the current drive.
+    const qualified = /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(path);
+    return qualified && win32.relative(top, path) === '';
   });
 }
 

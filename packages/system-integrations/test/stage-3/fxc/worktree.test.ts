@@ -5,6 +5,9 @@ it('matches the whole Git porcelain path using the native checkout spelling', ()
   const list = 'worktree C:/Projects/main\0HEAD aaa\0branch refs/heads/main\0\0worktree D:/Team/两 人\0HEAD bbb\0detached\0\0';
   expect(worktreeListed(list, 'd:\\Team\\两 人', 'win32')).toBe(true);
   expect(worktreeListed(list, 'D:\\Team\\两', 'win32')).toBe(false);
+  expect(worktreeListed('worktree //server/share/Team\0\0', '\\\\SERVER\\share\\team', 'win32')).toBe(true);
+  expect(worktreeListed('worktree /Team\0\0', '\\Team', 'win32')).toBe(false);
+  expect(worktreeListed('worktree \\Team\0\0', '\\Team', 'win32')).toBe(false);
   expect(worktreeListed('worktree /team/ABC\0\0', '/team/abc', 'linux')).toBe(false);
 });
 

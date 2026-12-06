@@ -86,7 +86,7 @@ function copyCandidate(source, destination) {
     const from = join(source, entry.name), to = join(destination, entry.name);
     if (entry.isDirectory()) copyCandidate(from, to);
     else if (entry.isSymbolicLink()) {
-      const type = process.platform === 'win32' && statSync(from).isDirectory() ? 'dir' : 'file';
+      const type = process.platform === 'win32' && statSync(from, { throwIfNoEntry: false })?.isDirectory() ? 'dir' : 'file';
       const target = process.platform === 'win32' ? readlinkSync(from) : readlinkSync(from, { encoding: 'buffer' });
       symlinkSync(target, to, type);
       const mode = lstatSync(from).mode & 0o777;

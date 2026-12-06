@@ -634,7 +634,8 @@ mod tests {
         };
         #[cfg(windows)]
         let mut cli = {
-            let mut cmd = Command::new("node.exe");
+            let node = std::env::var_os("RAWDESK_TEST_NODE").unwrap_or_else(|| "node.exe".into());
+            let mut cmd = Command::new(node);
             cmd.arg("-e").arg(r#"const fs = require('node:fs');
                 fs.writeSync(1, 'a\n'); fs.writeSync(2, 'b\n');
                 require('node:readline').createInterface({ input: process.stdin }).once('line', line => {
@@ -670,7 +671,11 @@ mod tests {
             }
             Ok(())
         };
-        wait_until(&|| Ok(proxy.output.archive_snapshot(false)?.pipe_wait.waits == 1))?;
+        wait_until(&|| {
+            let snapshot = proxy.output.archive_snapshot(false)?;
+            // A second pipe reader can hit the quota before the first seals its record.
+            Ok(snapshot.pipe_wait.waits == 1 && !snapshot.segments.is_empty())
+        })?;
         let before = proxy.output.archive_snapshot(false)?;
         assert_eq!(
             (
