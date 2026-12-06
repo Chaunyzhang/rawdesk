@@ -16,7 +16,9 @@ import { presentOwner } from '../../src/owner-output.js';
 const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 const engineRequire = createRequire(join(repo, 'apps/engine/package.json'));
 
-it('runs owner commands through the CLI entry point with an agent environment and a separately confirmed registration', async () => {
+// The simulated presence helper stands in for the macOS bin/rawdesk-owner program; Windows and
+// Linux confirm through the system owner service, covered by test/stage-3/fxb/owner-service.test.ts.
+it.runIf(process.platform === 'darwin')('runs owner commands through the CLI entry point with an agent environment and a separately confirmed registration', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'owner-cli-'));
   const instance = { deviceId: 'mac', instanceId: 'test' };
   const target = { ...instance, companyId: 'sample' };
