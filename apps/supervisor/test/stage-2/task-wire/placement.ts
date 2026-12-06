@@ -167,7 +167,9 @@ export async function proveAccountAdmission(f: Fixture, release: (host: Host) =>
   await until(async () => expect((await status(a)).state).toBe('needsOfficialLogin'));
   expect(row('execution.mailInput', JSON.stringify(['after-login', a.roleId]))?.attemptId).toBeFalsy();
   const loginItem = JSON.stringify(['execution.ACCOUNT_LOGIN_REQUIRED', 'account', f.accountRef]);
-  expect(row('owner-inbox.item', loginItem)).toMatchObject({ status: 'open', body: expect.stringContaining(f.accountRef) });
+  const reminder = row('owner-inbox.item', loginItem);
+  expect(reminder).toMatchObject({ status: 'open', sourceRole: a, body: 'PM 用的 Codex 需要重新登录，登录后自动恢复。' });
+  expect(row('owner-inbox.systemDetails', loginItem)).toMatchObject({ accountRef: f.accountRef });
   const businessBudget = (amount: number, version: number) => f.authorise('budget.setLimit', 'budget.limit:business:business',
     { limit: { scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, limit: amount } }, version);
   await businessBudget(0, 0);

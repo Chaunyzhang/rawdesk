@@ -186,6 +186,7 @@ it('delivers exactly one scoped value, keeps missing rounds ready, and closes th
       const item = read('inbox.read', { itemId });
       expect(item).toMatchObject({ status: 'open', kind: 'decision', origin: { conversationId: target.conversationId }, recipient: owner });
       expect(read('inbox.list', { businessId: target.port.businessId })).toMatchObject({ items: expect.arrayContaining([item]) });
+      expect(read('inbox.subscribe', { businessId: target.port.businessId, afterSequence: 0 })).toMatchObject({ items: expect.arrayContaining([item]) });
       expect(read('conversation.read', { conversationId: target.conversationId }, target.port.round.role)).toMatchObject({ itemIds: [itemId] });
     });
   }

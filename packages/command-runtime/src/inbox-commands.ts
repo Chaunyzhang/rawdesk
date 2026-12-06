@@ -364,9 +364,12 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], vi
   };
   function agentOrigin(item: InboxItem<'wire'>) {
     if (!agentItem(item)) return false;
-    const mail = item.origin && tx.readRow({ domain: 'conversations.message', id: item.origin.messageId })?.value as Message<'wire'> | undefined;
     if (viewer.author.kind === 'owner' && item.recipient?.kind === 'role') return false;
-    return !item.recipient || !mail || mail.sender.kind === 'role';
+    // A grant decision links to the mail that started the round. Its sender
+    // authored the card only when the same command created both records.
+    if (!item.recipient || !item.origin || !item.receipt) return true;
+    const mail = mailById(tx, item.origin.messageId);
+    return mail?.commandId !== item.receipt.commandId || mail.sender.kind === 'role';
   }
   function list(params: ListInboxParams = {}) {
     if (params.companyId !== undefined && params.companyId !== tx.company.companyId) fail('INVALID_ARGUMENT', 'params.companyId');
