@@ -1,7 +1,7 @@
 import { execFile, execFileSync, fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -66,6 +66,7 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     mkdirSync(configDir);
     const socketPath = socketRoot = socketDirectory(endpoint);
     const fixture = join(repo, 'apps/supervisor/test/stage-2/task-wire');
+    copyFileSync(join(repo, 'apps/tree-proxy/target/release/rawdesk-tree-proxy'), join(bin, 'native-tree-proxy'));
     for (const [name, file] of [['vendor', 'vendor.cjs'], ['rawdesk-tree-proxy', 'proxy.cjs']] as const) {
       writeFileSync(join(bin, name), '#!' + process.execPath + '\n' + readFileSync(join(fixture, file), 'utf8'), { mode: 0o700 });
     }

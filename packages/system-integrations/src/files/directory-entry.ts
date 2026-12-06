@@ -49,7 +49,8 @@ export async function holdStage(parent: OpenObject, name: string, mode: number, 
       },
       async close() {
         if (child.connected) child.disconnect();
-        await done;
+        // remove() reports worker failures. Closing the pin only waits for exit.
+        await done.catch(() => {});
       },
     };
   } catch (error) {

@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { findPackageJSON } from 'node:module';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { hostSystemEnvironment } from './host-platform.js';
 
 interface Declaration {
   sharedHost?: boolean;
@@ -21,7 +22,7 @@ function query(program: string, driverId: string) {
   const key = JSON.stringify([program, driverId]);
   const cached = declarations.get(key);
   if (cached) return cached;
-  const pending = exec(process.execPath, [program, '--session-version', driverId], { env: {}, timeout: 5000 })
+  const pending = exec(process.execPath, [program, '--session-version', driverId], { env: hostSystemEnvironment(), windowsHide: true, timeout: 5000 })
     .then(({ stdout }) => JSON.parse(stdout) as Declaration)
     .catch(error => { declarations.delete(key); throw error; });
   declarations.set(key, pending);

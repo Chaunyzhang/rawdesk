@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { lstatSync, readdirSync } from 'node:fs';
 import { readFile, realpath } from 'node:fs/promises';
-import { basename, isAbsolute, join, posix, resolve } from 'node:path';
+import { basename, isAbsolute, join, posix, resolve, win32 } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import type { InstanceAddress, RegisteredWorkspaceRoot, WorkspaceRef } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
@@ -33,6 +33,25 @@ function wrongHolder(location: string): never {
   throw Object.assign(new Error(location), { code: 'INSTANCE_MISMATCH', location, retry: 'none' });
 }
 
+export function worktreeListed(list: string, top: string, platform = process.platform) {
+  return list.split('\0\0').some(record => {
+    const field = record.split('\0', 1)[0]!;
+    if (!field.startsWith('worktree ')) return false;
+    const path = field.slice('worktree '.length);
+    if (platform !== 'win32') return path === top;
+    // Require a drive or UNC share so comparison never supplies the current drive.
+    const qualified = /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(path);
+    return qualified && win32.relative(top, path) === '';
+  });
+}
+
+export function worktreeEnvironment(environment: NodeJS.ProcessEnv) {
+  return Object.fromEntries(Object.entries(environment).filter(([name]) => {
+    const key = name.toUpperCase();
+    return !key.startsWith('GIT_') || ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM'].includes(key);
+  }));
+}
+
 async function publishRegistration(directory: OpenObject, name: string, contents: string) {
   const temporary = randomUUID() + '.tmp';
   await directoryEntry(directory, 'stage', temporary, String(0o600), Buffer.from(contents));
@@ -51,8 +70,7 @@ export function createWorktreeHolder(instanceRoot: string, local: InstanceAddres
   // This private Git directory is unique to the linked checkout. Removing and
   // recreating the checkout at the same path cannot revive the old registration.
   const registration = 'rawdesk-worktree.json';
-  const gitEnv = Object.fromEntries(Object.entries(environment).filter(([key]) =>
-    !key.startsWith('GIT_') || ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_NOSYSTEM'].includes(key)));
+  const gitEnv = worktreeEnvironment(environment);
   async function git(cwd: string, ...args: string[]) {
     const { gitDir, commonDir, workTree } = gitDirectories(guard, cwd);
     const opened: OpenObject[] = [];
@@ -108,7 +126,7 @@ export function createWorktreeHolder(instanceRoot: string, local: InstanceAddres
     if (top !== checkout.realPath || top === await realpath(await git(repository.realPath, 'rev-parse', '--show-toplevel')))
       changed('checkout.top');
     const list = await git(repository.realPath, 'worktree', 'list', '--porcelain', '-z');
-    if (!list.split('\0\0').some(entry => entry.split('\0', 1)[0] === 'worktree ' + top)) changed('repository.worktrees');
+    if (!worktreeListed(list, top)) changed('repository.worktrees');
     const common = (cwd: string) => git(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir').then(p => realpath(p));
     if (await common(repository.realPath) !== await common(top)) changed('checkout.repository');
     const admin = await realpath(await git(top, 'rev-parse', '--absolute-git-dir'));

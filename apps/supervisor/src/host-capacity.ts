@@ -18,6 +18,23 @@ import { inventoryKey, processIsLive, publishRecord, readLaunch, readRecord, rec
 const exec = promisify(execFile);
 type Sample = ProcessIdentity & { rssBytes: number | null; threads?: number | null; fileDescriptors?: number | null };
 
+export function cliVersionProbe(executable: string, platform: NodeJS.Platform, environment: NodeJS.ProcessEnv = {}) {
+  const system = hostSystemEnvironment(platform);
+  const env: NodeJS.ProcessEnv = { ...system, PATH: process.env.PATH };
+  for (const [key, value] of Object.entries(environment)) {
+    env[platform === 'win32' && key.toUpperCase() === 'PATH' ? 'PATH' : key] = value;
+  }
+  const options = { env, timeout: 5000, windowsHide: true };
+  if (platform === 'win32' && /\.(?:cmd|bat)$/i.test(executable)) {
+    // Expand the path once, inside quotes, with delayed expansion disabled.
+    // cmd receives its own quoting rather than the CRT argv convention.
+    env.RAWDESK_VERSION_ENTRY = executable;
+    return { program: system.ComSpec ?? 'cmd.exe', args: ['/d', '/v:off', '/s', '/c', '""%RAWDESK_VERSION_ENTRY%" --version"'],
+      options: { ...options, windowsVerbatimArguments: true } };
+  }
+  return { program: executable, args: ['--version'], options };
+}
+
 export function holderCapacity(instanceRoot: string, versionRoot: string,
   { platform = process.platform, availableBytes = freemem }: { platform?: NodeJS.Platform; availableBytes?: () => number } = {}) {
   const directory = join(instanceRoot, 'host-measurements');
@@ -78,8 +95,8 @@ export function holderCapacity(instanceRoot: string, versionRoot: string,
         });
         if (!driver.actualHostBuild || !driver.actualDriverVersion || !driver.sdkVersion) return;
         const cliVersion = await cached(cliVersions, await executableKey(request), async () => {
-          const cli = await exec(request.executable!, ['--version'],
-            { env: { ...hostSystemEnvironment(platform), PATH: process.env.PATH, ...driver.environment }, timeout: 5000, windowsHide: true });
+          const probe = cliVersionProbe(request.executable!, platform, driver.environment);
+          const cli = await exec(probe.program, probe.args, probe.options);
           return cli.stdout.trim().split(/\s+/).find(part => /^\d+[.]/.test(part)) ?? cli.stdout.trim();
         });
         const build = { source: 'realSdk' as const, driverId, compatibilityVersion, sdkVersion: driver.sdkVersion,
