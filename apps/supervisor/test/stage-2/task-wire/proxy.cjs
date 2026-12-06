@@ -6,6 +6,11 @@ const { createServer } = require('node:net');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { once } = require('node:events');
+// Lock the same open file description inherited from the supervisor.
+if (process.argv[2] === '--lock-fd') {
+  execFileSync(join(__dirname, 'native-tree-proxy'), ['--lock-fd'], { stdio: 'inherit' });
+  process.exit(0);
+}
 const b = JSON.parse(process.env.RAWDESK_TREE_LAUNCH);
 const child = spawn(b.command, b.args, { cwd: b.cwd, env: b.env, detached: true, stdio: ['pipe','pipe','pipe'] });
 function stop() { child.kill(); process.exit(); }

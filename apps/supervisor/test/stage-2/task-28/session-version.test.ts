@@ -1,6 +1,6 @@
 import { execFile, fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 import type { StreamPosition, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { TreeRef } from '@rawdesk/contracts/tree';
+import { nativeProgram } from '@rawdesk/process-platform/process-identity';
 import { readProcessSnapshot } from '@rawdesk/process-platform/darwin/process-identity';
 import { HostPool } from '../../../src/host-pool.js';
 import { readLaunch, saveEntry } from '../../../src/inventory.js';
@@ -47,6 +48,7 @@ async function withPrograms(run: (f: Awaited<ReturnType<typeof setup>>) => Promi
 async function setup(root: string, children: Children) {
   const instance = join(root, 'instances', device.instanceId);
   await mkdir(join(root, 'bin'), { recursive: true });
+  await copyFile(nativeProgram(), nativeProgram(root));
   const sampler = fileURLToPath(new URL('../../../../../packages/process-platform/native/macos/process-identity.c', import.meta.url));
   await execute('/usr/bin/xcrun', ['clang', '-std=c17', sampler, '-lproc', '-o', join(root, 'bin', 'process-identity')]);
   const sample = () => readProcessSnapshot(root);
