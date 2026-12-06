@@ -61,7 +61,7 @@ export function workspaceAuthority(tx: Pick<TransactionReader, 'company' | 'read
   if (command.method === 'workspaces.transfer') verify((command.params.destination as { holder: InstanceAddress }).holder);
 }
 
-function sessionWorkspaceAuthority(commit: Commit): SessionTargetCheck {
+export function sessionWorkspaceAuthority(commit: Commit): SessionTargetCheck {
   return (command, session) => commit('execution.sessionWorkspaceTarget', tx => {
     if (session.role.companyId !== tx.company.companyId || !sameInstance(session.role, tx.company))
       throw localFailure('ACCESS_DENIED', command.commandId);

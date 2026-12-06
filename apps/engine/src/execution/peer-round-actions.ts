@@ -80,7 +80,8 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
   const resumed = consumed && confirmed?.header.engineLaunchId === peer.engineLaunchId &&
     confirmed.header.connectionGeneration === peer.connectionGeneration;
   if (method === 'issuedIntervention') {
-    if ((!originalLink && !resumed) || !consumed || typeof params.id !== 'string') return invalid();
+    if ((!originalLink && !resumed) || !consumed || (typeof params.id !== 'string' &&
+        (params.id?.resolveFormCredentials !== true || typeof params.id.credentialRef !== 'string'))) return invalid();
     return lookupIssuedIntervention(tx, params.id, round, link);
   }
   if (method === 'reconnectReport') {

@@ -2,7 +2,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { findPackageJSON } from 'node:module';
 import type { BuildRef } from '@rawdesk/contracts/update';
-import { sessionEnvironment } from '@rawdesk/driver-claude/capabilities';
+import { scriptEntryWithNode, sessionEnvironment } from '@rawdesk/driver-claude/capabilities';
 import { claudeDriverVersion, claudeSdkVersion } from '@rawdesk/driver-claude/sdk';
 
 const modules = new Map([
@@ -29,6 +29,7 @@ export function installedDriver(driver: string) {
     legacySharedHost: driver === 'agy' || driver === 'codex',
     sharedHost: !!version, coldStartSerialization: driver === 'agy', singleDeviceSubscription: driver === 'agy',
     boundUsageProbe: driver === 'agy', legacyConfig: driver === 'claude',
+    scriptEntryWithNode: driver === 'claude' && scriptEntryWithNode,
     environment: driver === 'claude' ? sessionEnvironment : {}, nativeResumeSetup: !!version, readOnlyMcpAddress: !!version };
 }
 

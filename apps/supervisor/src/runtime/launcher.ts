@@ -1,10 +1,10 @@
 import { replaceFile, syncDirectory } from '@rawdesk/process-platform/files';
 export { syncDirectory };
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto';
 import { lstat, open, readFile, readlink, realpath, rm, symlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
-import { platformLayout } from '@rawdesk/contracts/base';
+import { canonicalJson, platformLayout } from '@rawdesk/contracts/base';
 import type { BuildRef, NativeInstallPort, SignedBuild, VersionSelection } from '@rawdesk/contracts/update';
 import { getValidator } from '@rawdesk/contracts/update/validate';
 
@@ -33,6 +33,26 @@ export function installedBuildVerifier(instanceRoot: string, verifiedBuildFor: (
     if (await artifactDigest(directory, signed.manifest) !== signed.manifest.build.artifactDigest) throw new Error('Version payload digest mismatch');
     return signed;
   };
+}
+
+// Executors have no company writer. Anchor the installed manifest to this instance.
+export function executorBuildVerifier(root: string) {
+  return installedBuildVerifier(root, async build => {
+    const anchor = join(root, 'build-public-key.x963');
+    const stat = await lstat(anchor);
+    if (!stat.isFile() || (stat.mode & 0o222)) throw Error('Invalid build verification key');
+    const point = await readFile(anchor);
+    const signed: SignedBuild = JSON.parse(await readFile(join(root, versionDirectory(build), 'build-manifest.json'), 'utf8'));
+    if (!validManifest(signed) || signed.manifest.platform !== process.platform || signed.manifest.arch !== process.arch ||
+        point.length !== 65 || point[0] !== 4) throw Error('Invalid executor build manifest');
+    const bytes = Buffer.from(canonicalJson(signed.manifest));
+    const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex');
+    const key = createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256',
+      x: point.subarray(1, 33).toString('base64url'), y: point.subarray(33).toString('base64url') } });
+    if (signed.proof.publicKeyRef !== 'sha256:' + digest(point) || signed.proof.manifestDigest !== digest(bytes) ||
+        !verify('sha256', bytes, key, Buffer.from(signed.proof.signature, 'base64'))) throw Error('Invalid executor build signature');
+    return signed;
+  });
 }
 
 function checkedTarget(target: string) {

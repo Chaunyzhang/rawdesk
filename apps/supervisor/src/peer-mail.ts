@@ -8,6 +8,7 @@ import type { startPairing } from './pairing.js';
 import type { WriterCall } from './runtime/engine-control.js';
 
 const operations = {
+  'devices.reconcileMail': { kind: 'command', version: 1 },
   'devices.receiveMail': { kind: 'command', version: 1 },
   'devices.acknowledgeMail': { kind: 'command', version: 1 },
 } as const;

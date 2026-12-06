@@ -1,3 +1,6 @@
+import { controlRoute, executeOnHost } from './host-control.js';
+import { settleUnconfirmedAction, verifyApprovalLink } from './peer-approval.js';
+import { launchRef } from './peer-placement.js';
 import type { RoundRef } from '@rawdesk/contracts/driver';
 import type { Launch } from './peer-placement.js';
 import type { AuthenticatedRoundLink, SendEvidence } from '@rawdesk/contracts/harness';
@@ -235,11 +238,11 @@ export function mailSchedule(deps: {
       childDeadline = undefined;
     }
     let earliest: number | undefined;
-    const callbacks = db.prepare(`SELECT p.value_json->>'$.actionId' AS action, a.value_json->'$.binding.round' AS round, h.value_json->'$.link' AS link
+    const callbacks = db.prepare(`SELECT p.value_json->>'$.actionId' AS action, a.value_json->'$.binding.round' AS round, h.value_json->'$.tree' AS tree, h.value_json->'$.link' AS link
       FROM current_rows p JOIN current_rows a ON a.domain='occupancy.attempt' AND a.id=p.value_json->>'$.attemptId'
       JOIN current_rows i ON i.domain='execution.mailIntent' AND i.id=a.id
       JOIN current_rows h ON h.domain='execution.hostCommands' AND h.id=i.value_json->>'$.tree.launchId'
-      WHERE p.domain='execution.providerRequest' AND NOT EXISTS (SELECT 1 FROM current_rows remote WHERE remote.domain='execution.remoteLaunch' AND remote.id=a.id) AND (? IS NULL OR a.id=?) AND json_type(p.value_json,'$.child')='object'
+      WHERE p.domain='execution.providerRequest' AND (? IS NULL OR a.id=?) AND json_type(p.value_json,'$.child')='object'
       AND (a.value_json->>'$.terminalSourceId' IS NOT NULL OR EXISTS (SELECT 1 FROM current_rows stop WHERE stop.domain='occupancy.interrupt' AND stop.id=a.id))
       AND p.value_json->>'$.actionId' IS NOT NULL
       AND p.value_json->>'$.closed' IS NULL AND (p.value_json->>'$.answer' IS NULL OR p.value_json->>'$.answer.receipt.state'='notSent')`);
@@ -247,16 +250,35 @@ export function mailSchedule(deps: {
       if (!row.link) continue;
       try {
         const round = JSON.parse(String(row.round)) as RoundRef, link = JSON.parse(String(row.link)) as AuthenticatedRoundLink;
-        const { frames, deadline } = change('execution.takeChildPermissions', tx => takeNativePermissions(db, tx, round, link, true, String(row.action)));
+        const batch = change('execution.takeChildPermissions', tx => {
+          const original = tx.readRow(launchRef(round.attemptId))?.value as Launch | undefined;
+          let remote;
+          if (original) {
+            try {
+              remote = controlRoute(tx, round, JSON.parse(String(row.tree)));
+              if (!remote) return;
+              verifyApprovalLink(tx, original, remote, true);
+            } catch { return; }
+          }
+          return { ...takeNativePermissions(db, tx, round, link, true, String(row.action)), remote };
+        });
+        if (!batch) continue;
+        const { frames, deadline, remote } = batch;
         if (deadline !== undefined) earliest = Math.min(earliest ?? deadline, deadline);
-        for (const frame of frames) void broker<SendEvidence>(options, { control: { launchId: frame.session.tree.launchId,
-          message: { method: 'execute', frame } } }, lifetime.signal).then(sent => {
-            if (active()) change('execution.childPermissionReceipt', tx => recordProviderReply(tx, frame, sent));
-          }, error => {
-            if (active()) change('execution.childPermissionReceipt', tx => recordProviderReply(tx, frame, {
-              state: error instanceof BrokerNotConnected ? 'notSent' : 'possiblySent', sourceRef: frame.header.requestId }));
-            report(error);
+        for (const frame of frames) {
+          const receipt = (sent: SendEvidence) => {
+            if (!active()) return;
+            change('execution.childPermissionReceipt', tx => {
+              recordProviderReply(tx, frame, sent);
+              if (remote && frame.intent.kind === 'permissionReply' && frame.intent.decision === 'allow' &&
+                  (sent.state === 'notSent' || sent.state === 'possiblySent'))
+                settleUnconfirmedAction(tx, frame.intent.actionId, '原子代理权限答复的送达状态待核对。', sent.state === 'notSent');
+            });
+          };
+          void broker<SendEvidence>(options, executeOnHost(frame, remote), lifetime.signal).then(receipt, error => {
+            receipt({ state: error instanceof BrokerNotConnected ? 'notSent' : 'possiblySent', sourceRef: frame.header.requestId });
           }).catch(report);
+        }
       } catch (error) { report(error, String(row.action)); }
     }
     if (earliest !== undefined && (childDeadline === undefined || earliest < childDeadline)) {

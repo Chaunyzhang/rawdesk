@@ -1,3 +1,4 @@
+import { controlRoute } from '../execution/host-control.js';
 import { peerArtifactAccess, assignmentAttachments, executionAttachments } from '../execution/peer-artifacts.js';
 import type { ScopedArtifactRef } from '@rawdesk/contracts/work';
 import { MessageChannel, type MessagePort } from 'node:worker_threads';
@@ -272,7 +273,9 @@ export function serveFinalReader(options: CompanyDatabase) {
         case 'resolve': return resolveFinalChange(db, query.change, evidence);
         case 'capabilities': {
           const view = openRoleActivityRead(db, { company, roleId: query.request.target.roleId }, conversationViewer(company, query.caller, query.trustedOwner));
-          return observedCapabilities(db, query.request, view.canReadSourceRef);
+          const found = observedCapabilities(db, query.request, view.canReadSourceRef);
+          try { return { ...found, remote: controlRoute(tx, found.round, found.session.tree) }; }
+          catch { return found; }
         }
         case 'status': return status(query.request);
         case 'controlReadings': {

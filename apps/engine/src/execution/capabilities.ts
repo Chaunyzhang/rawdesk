@@ -49,5 +49,5 @@ export function observedCapabilities(db: DatabaseSync, request: HarnessRequest<'
       if (row.event === 'approvalPending') subagents.preExecutionApproval = observed;
     } else if (row.kind === 'driver.toolRequest') features.preExecutionApproval = observed;
   }
-  return { session: opened.session, report: { runtime: opened.runtime, runtimeSourceRef: opened.sourceRef, features, subagents } };
+  return { round: opened.target.round, session: opened.session, report: { runtime: opened.runtime, runtimeSourceRef: opened.sourceRef, features, subagents } };
 }

@@ -1,3 +1,4 @@
+import { controlRoute, executeOnHost, measureChildStop } from './host-control.js';
 import { actionExecution } from './peer-approval.js';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { hasPeerAttachments, type companyArtifacts } from './peer-artifacts.js';
@@ -18,7 +19,7 @@ import type { Worktree } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { organizationObject } from '@rawdesk/organization/relations';
 import type { ExecutionFrame, SendEvidence } from '@rawdesk/contracts/harness';
-import { observedStopHost, recordSubagentStopSend, takeSubagentStop, type StopMeasurement } from './subagent-reports.js';
+import { observedStopHost, recordSubagentStopSend, takeSubagentStop } from './subagent-reports.js';
 import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import { hasRole } from '@rawdesk/organization/workers';
 import { readWorktree, worktreeRef, worktrees } from '@rawdesk/workspaces/trees';
@@ -68,7 +69,11 @@ export function workCommands(deps: {
     function references(tx: Parameters<CommandHandler['decide']>[0]) {
       if (!hasRole(tx, role)) throw localFailure('INVALID_ARGUMENT', command.commandId);
       const assignmentId = tree?.assignmentId ?? command.params.assignmentId;
-      if (typeof assignmentId === 'string') readAssignment(tx, assignmentId);
+      if (typeof assignmentId === 'string') {
+        const peer = tx.readRow({ domain: 'assignments.peerOriginal', id: assignmentId })?.value as
+          import('@rawdesk/command-runtime/peer-inbox').PeerAssignment | undefined;
+        if (!peer || !isDeepStrictEqual(peer.original.assignee, role)) readAssignment(tx, assignmentId);
+      }
     }
     const receipt = writer.commit(command, caller, tx => execute({ commit: (_c, _a, run) => run(tx) }, command, caller, {
       ...versioned,
@@ -196,10 +201,12 @@ export function workCommands(deps: {
     const request = command as HarnessRequest<'occupancy.stopSubagent'>;
     const stop = commit('execution.childStopRuntime', tx => {
       const host = observedStopHost(db, tx, request.params.subagentId);
-      return host?.session && { session: host.session, runtime: host.opened.runtime };
+      if (!host?.session) return;
+      const { runtime, target: { round } } = host.opened;
+      try { return { session: host.session, runtime, round, remote: controlRoute(tx, round, host.session.tree) }; }
+      catch { return; }
     });
-    const measurement = stop && await broker<StopMeasurement | undefined>(options, { wakeHost: { company,
-      childStopMeasurement: stop } }).catch(() => undefined);
+    const measurement = stop && await measureChildStop(options, company, stop.session, stop.runtime, stop.round, stop.remote);
     let frame: ExecutionFrame | undefined;
     const receipt = writer.commit(command, caller, tx =>
     execute({ commit: (_command, _caller, decide) => decide(tx) }, command, caller, { decide() {
@@ -218,9 +225,15 @@ export function workCommands(deps: {
       return { status: 'applied', result: result.receipt, changes: {} };
     } }));
     if (!frame || 'error' in receipt) return receipt;
-    const sent = await broker<SendEvidence>(options, { control: { launchId: frame.session.tree.launchId, message: { method: 'execute', frame } } })
-      .catch(error => ({ state: error instanceof BrokerNotConnected ? 'notSent' as const : 'possiblySent' as const, sourceRef: frame!.header.requestId }));
-    const final = commit('execution.childStopSend', tx => ({ result: recordSubagentStopSend(tx, request.params.subagentId, frame!, sent),
+    const issued = frame;
+    let sent: SendEvidence;
+    try {
+      const remote = commit('execution.childStopRoute', tx => controlRoute(tx, issued.target.round, issued.session.tree));
+      sent = await broker<SendEvidence>(options, executeOnHost(issued, remote));
+    } catch (error) {
+      sent = { state: error instanceof BrokerNotConnected ? 'notSent' : 'possiblySent', sourceRef: issued.header.requestId };
+    }
+    const final = commit('execution.childStopSend', tx => ({ result: recordSubagentStopSend(tx, request.params.subagentId, issued, sent),
       commitSequence: tx.commitSequence }));
     committed.postMessage(final.commitSequence);
     return { ...receipt, ...final };

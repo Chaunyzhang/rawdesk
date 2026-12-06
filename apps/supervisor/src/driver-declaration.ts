@@ -9,6 +9,7 @@ interface Declaration {
   coldStartSerialization?: boolean;
   singleDeviceSubscription?: boolean;
   boundUsageProbe?: boolean;
+  scriptEntryWithNode?: boolean;
   legacyConfig?: boolean;
   sharedSessionRecovery?: boolean;
   sharedEngineContinuation?: boolean;
@@ -38,6 +39,7 @@ export async function driverDeclaration(versionRoot: string, driverId: string): 
   const policy = await query(join(apps, 'driver-host/target/src/main.js'), driverId);
   return { coldStartSerialization: policy.coldStartSerialization === true,
     singleDeviceSubscription: policy.singleDeviceSubscription === true, boundUsageProbe: policy.boundUsageProbe === true,
+    scriptEntryWithNode: policy.scriptEntryWithNode === true,
     legacyConfig: policy.legacyConfig === true,
     sharedHost: installed.sharedSessionRecovery === true || policy.legacySharedHost === true,
     sharedEngineContinuation: installed.sharedEngineContinuation === true };

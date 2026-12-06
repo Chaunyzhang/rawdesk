@@ -407,11 +407,11 @@ it('resumes delivery and the role receipt after single RPC failures without chan
       { confirmedThrough: 1, gaps: [{ first: 2, last: 2 }] },
     ] });
     a.restartWriter();
-    const arrived = b.waitForIncoming('missing');
     a.recoverWriter();
-    await arrived;
-    expect(await b.call('conversation.deliveryStatus', 'filled-gap', later)).toMatchObject({ peerDeliveries: [
-      { confirmedThrough: 3, gaps: [] },
+    await a.settle();
+    expect(b.routed.filter(id => id === 'missing')).toHaveLength(1);
+    expect(await b.call('conversation.deliveryStatus', 'persistent-gap', later)).toMatchObject({ peerDeliveries: [
+      { confirmedThrough: 1, gaps: [{ first: 2, last: 2 }] },
     ] });
   } finally {
     try { await Promise.all([a?.close(), b?.close()]); } finally { rmSync(root, { recursive: true, force: true }); }

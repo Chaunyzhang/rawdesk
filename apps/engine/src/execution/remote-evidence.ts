@@ -1,3 +1,4 @@
+import { sendWaitingReason } from './peer-mail-read.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { approvalIdFor } from '@rawdesk/approvals/decision';
@@ -174,17 +175,8 @@ export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer
     const gaps = db.prepare('SELECT first_missing,last_missing FROM peer_mail_gaps WHERE domain=? AND stream_id=? ORDER BY first_missing')
       .all(domain, String(position.stream_id)).map(gap => ({ first: Number(gap.first_missing), last: Number(gap.last_missing) }));
     const state = sent ? read<PeerSendEvidence>('devices.peerSendState', id) : undefined;
-    const waitingForPeer = sent && storedMail.targetCommitSequence === undefined && state?.status !== 'cancelled' && state?.status !== 'confirmed';
-    let waitingReason: PeerDeliveryEvidence['waitingReason'];
-    if (waitingForPeer) {
-      const trust = readCompanyTrust(tx, mail.target);
-      const observed = peerObservation(mail.target, mail.target, trust);
-      if (trust && (!trust.paired || trust.peer.mode !== 'company')) waitingReason = 'trustRevoked';
-      else if (observed?.reason === 'PROTOCOL_UNSUPPORTED') waitingReason = 'protocolUnsupported';
-      else if (!observed || observed.state === 'unknown') waitingReason = 'connectionNotObserved';
-      else if (observed.state === 'offline') waitingReason = 'peerOffline';
-      else if (state?.status === 'possiblySent' || state?.status === 'needsReconciliation') waitingReason = 'receiptPending';
-    }
+    const waitingForPeer = sent && storedMail.targetCommitSequence === undefined && !state?.permanentError && state?.status !== 'cancelled' && state?.status !== 'confirmed';
+    const waitingReason = waitingForPeer && state ? sendWaitingReason(tx, mail, state.status) : undefined;
     const message = read<Message<'wire'>>('conversations.message', messageId);
     const roles = sent ? state?.roles : message?.recipients.flatMap(recipient => {
       if (!sameCompany(recipient, company)) return [];

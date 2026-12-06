@@ -1,3 +1,4 @@
+import { isCredentialKind } from '@rawdesk/privacy/grant';
 import { reconcileReservation } from '@rawdesk/budget/settle';
 import { revokeSessionTokens, sameInstance } from '@rawdesk/command-runtime/session-caller';
 import { closeOccupant } from '@rawdesk/occupancy/close-worker';
@@ -267,7 +268,7 @@ function authorizedFormFields(tx: TransactionReader, intent: MailIntent, permit:
     if (answer.credentialRef !== undefined) {
       const { businessId, execution } = permit.binding;
       const grant = businessId && tx.readRow(grantRef({ businessId, execution, credentialRef: answer.credentialRef }));
-      if (!grant || grant.value.granted !== true || grant.version !== selected.get(answer.credentialRef)) return;
+      if (!grant || !isCredentialKind(grant.value.resourceKind) || grant.value.granted !== true || grant.version !== selected.get(answer.credentialRef)) return;
     }
   }
   return fields;

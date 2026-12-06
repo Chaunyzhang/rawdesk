@@ -1,3 +1,5 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { closePeerApprovals } from '../execution/peer-approval.js';
 import { randomUUID } from 'node:crypto';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { executeCompanyTrustChange } from '@rawdesk/command-runtime/owner-authorize';
@@ -11,7 +13,7 @@ import { broker, type ReadCompany } from '../execution/broker.js';
 import type { Start } from './writer-config.js';
 import type { Commit, CompanyCommand } from './writer-commands.js';
 
-export function deviceWriter(options: Start, company: CompanyAddress, writer: TransactionPort, commit: Commit,
+export function deviceWriter(options: Start, company: CompanyAddress, db: DatabaseSync, writer: TransactionPort, commit: Commit,
   read: ReadCompany, committed: { postMessage(value: unknown): void }) {
   const pairings = companyPairings(company);
   async function snapshot() {
@@ -30,6 +32,7 @@ export function deviceWriter(options: Start, company: CompanyAddress, writer: Tr
         if (receipt.status === 'applied' && receipt.commitSequence === tx.commitSequence) {
           const subject = command.params.subject as TrustSubject;
           const current = readCompanyTrust(tx, subject.peer.address)!;
+          if (!current.paired) closePeerApprovals(db, tx, subject.peer.address, current.connectionGeneration);
           const data = unknownObservation(subject, current.version, current.paired ? 'connectionNotObserved' : 'trustRevoked');
           tx.apply({events:[{eventId:randomUUID(),commandId:command.commandId,kind:'devices.changed',target:company,data}]});
         }

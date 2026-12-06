@@ -23,7 +23,7 @@ type ReceiptKey = { original: PeerLaunch; actionId: string; consumptionId: strin
 type Decision = { check?: ReceiptKey; actionId?: string; changed?: boolean; pinBase?: boolean; cached?: boolean; preview?: boolean };
 export function peerDecisions(root: string, sockets: string, hosts: Map<string, Host>) {
   const sites = new Map<Host, { launch: PeerLaunch; signal: AbortSignal; report: PeerReport; stop(): void;
-    cwd: string; mergeReads: Map<string, ManagedToolSource>; native: Map<string, Record<string, any>> }>();
+    cwd: string; mergeReads: Map<string, ManagedToolSource>; children: Map<string, unknown>; native: Map<string, Record<string, any>> }>();
   // Only the qualified receipt is persisted. Tool arguments and process environments stay on the live tree.
   const origins = new WeakMap<Host, PeerLaunch>();
   const receiptFile = ({ original, actionId, consumptionId }: ReceiptKey) => join(root, 'peer-action-receipts',
@@ -59,7 +59,7 @@ export function peerDecisions(root: string, sockets: string, hosts: Map<string, 
       socket.on('error', () => socket.destroy()).once('close', () => peers.delete(socket));
       void sessions.serveTool(socket, host).catch(() => socket.end(JSON.stringify({ exitCode: 1, reason: '原工具调用无法核实。' }) + '\n'));
     });
-    const entry = { launch, signal, report, cwd, mergeReads: new Map<string, ManagedToolSource>(), native: new Map<string, Record<string, any>>(), stop() {
+    const entry = { launch, signal, report, cwd, children: new Map<string, unknown>(), mergeReads: new Map<string, ManagedToolSource>(), native: new Map<string, Record<string, any>>(), stop() {
       if (sites.get(host) !== entry) return;
       signal.removeEventListener('abort', entry.stop);
       lifetime.abort();
@@ -90,12 +90,23 @@ export function peerDecisions(root: string, sockets: string, hosts: Map<string, 
       const current = sites.get(host);
       if (!current) return;
       sessions.closeToolReports(host, report);
-      if (report.kind === 'driver.approvalPending') {
+      const key = (id: string) => JSON.stringify([report.target.round.attemptId, id]);
+      if (report.kind === 'driver.subagent' && report.event === 'approvalPending') {
+        current.children.set(key(report.requestId), report.child);
+      } else if (report.kind === 'driver.approvalPending') {
         current.native.set(JSON.stringify([report.target.round.attemptId, 'action', report.sourceRef, report.toolCallId]), report);
-      } else if (report.kind === 'driver.terminal' || report.kind === 'driver.vendorReply' || report.kind === 'driver.toolResult') {
-        for (const [id, request] of current.native) if (equal(request.target.round, report.target.round) &&
-            (report.kind === 'driver.terminal' || request.vendorRequestId === report.vendorRequestId || request.toolCallId === report.toolCallId))
-          current.native.delete(id);
+      } else if (report.kind === 'driver.terminal' || report.kind === 'driver.vendorReply' || report.kind === 'driver.toolResult' ||
+          report.kind === 'driver.subagent' && report.event === 'terminal') {
+        for (const [id, request] of current.native) {
+          if (!equal(request.target.round, report.target.round)) continue;
+          const child = current.children.get(key(request.vendorRequestId));
+          const done = report.kind === 'driver.terminal' ? !child : report.kind === 'driver.subagent' ? equal(child, report.child) :
+            report.kind === 'driver.vendorReply' ? request.vendorRequestId === report.vendorRequestId : request.toolCallId === report.toolCallId;
+          if (done) { current.native.delete(id); current.children.delete(key(request.vendorRequestId)); }
+        }
+        if (report.kind === 'driver.vendorReply') current.children.delete(key(report.vendorRequestId));
+        if (report.kind === 'driver.subagent') for (const [id, child] of current.children)
+          if (JSON.parse(id)[0] === report.target.round.attemptId && equal(child, report.child)) current.children.delete(id);
       }
     },
     async observe(company: CompanyAddress, generation: number, engine: string, query: Decision) {

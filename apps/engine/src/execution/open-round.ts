@@ -1,3 +1,4 @@
+import { sessionWorkspaceAuthority } from '../mcp/peer-rpc.js';
 import { drivePeerRound } from './prepare-round.js';
 import type { PeerExecutionPort } from './peer-placement.js';
 import { readFileSync } from 'node:fs';
@@ -241,7 +242,7 @@ export async function wake(deps: {
       const digest = sessionDigest(url.pathname.slice(1));
       const archive = await attach('m-archive.sock');
       commit('session.registerMcp', tx => tx.apply(registerSessionToken(tokenBinding, digest)));
-      const server = createSessionServer(tools, sessions, link);
+      const server = createSessionServer(tools, sessions, link, sessionWorkspaceAuthority(commit));
       function ack(consumer: 'engine' | 'archive', sequence: number): StreamACK {
         return { kind: 'tree.ack', tree: intent.tree, header: { ...proxyHeader, requestId: randomUUID() },
           position: { consumer, stream: 'mcpRequest', contiguousThrough: sequence, gaps: [] } };
