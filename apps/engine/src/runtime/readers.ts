@@ -37,7 +37,6 @@ import { getValidator as roundValidator } from '@rawdesk/contracts/round/validat
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { isWorkspaceTool, localFailure } from '@rawdesk/device-transport/local';
 import type { CompanyRead, CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
-import type { ManagedToolSource } from '@rawdesk/system-integrations/git/managed-tools';
 import type { StopMeasurement } from '../execution/subagent-reports.js';
 import type { observedCapabilities } from '../execution/capabilities.js';
 import { observeTool, observationError } from '../execution/approval-commands.js';
@@ -67,7 +66,7 @@ export const groups = [
   { operations: roundOps, getValidator: roundValidator }, { operations: ownerOps, getValidator: ownerValidator },
 ];
 type ViewMethod = keyof typeof workReadDomains;
-type ApprovalView = { card: ApprovalCard<'wire'> } | { observe: string; pinBase: boolean };
+type ApprovalView = { card: ApprovalCard<'wire'> } | { observe: string; pinBase: boolean; execution: import('@rawdesk/contracts/base').InstanceAddress };
 type RoundControlView = { tree?: OpenRound['tree']; lastControl?: InterruptReceipt };
 
 function controlReaders(options: Start, control: ReturnType<typeof controls>, finalReader: FinalReaders['finalReader']): Record<string, Reader> {
@@ -252,8 +251,8 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       const query = { kind: 'approval' as const, request, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) };
       let view = await reader.request(query) as ApprovalView;
       if ('observe' in view) {
-        let source: ManagedToolSource | null;
-        try { source = await observeTool(options, request.target, view.observe, view.pinBase, 'read'); }
+        let source: Awaited<ReturnType<typeof observeTool>>;
+        try { source = await observeTool(options, request.target, view.observe, view.pinBase, 'read', view.execution); }
         catch (error) {
           const { card } = await reader.request({ ...query, stored: true }) as { card: ApprovalCard<'wire'> };
           const pending = !card.result && !card.consumption && (card.approval.state === 'pending' || card.approval.state === 'approved');

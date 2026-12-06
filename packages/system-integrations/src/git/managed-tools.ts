@@ -610,8 +610,10 @@ export type ManagedToolReply = { kind: 'native'; exitCode: number } | { kind: 'u
   { kind: 'result'; result: ActionResult; exitCode: number };
 
 async function nativeTool(tools: GitTools, { tool, args, cwd }: ToolInvocation, env: NodeJS.ProcessEnv,
-  wrapper?: ManagedToolSession['wrapper']): Promise<number> {
+  wrapper?: ManagedToolSession['wrapper'], beforeSpawn?: () => Promise<void>): Promise<number> {
   const stdio = await wrapper?.stdio();
+  wrapper?.closed.throwIfAborted();
+  if (beforeSpawn) await beforeSpawn();
   wrapper?.closed.throwIfAborted();
   const windows = process.platform === 'win32';
   const child = spawn(tools[tool], args, { cwd, env, detached: !!wrapper && !windows, windowsHide: true,
@@ -640,7 +642,7 @@ export type ManagedToolSession = {
   tools: GitTools; environment: NodeJS.ProcessEnv; ledger: ManagedToolLedger;
   // Protected GitHub requests use the original business session's credentials.
   mergeEnvironment?: NodeJS.ProcessEnv;
-  wrapper?: { closed: AbortSignal; stdio(): Promise<[Readable, Stream, Stream]>; ghOutput?(output: GhOutput): void };
+  wrapper?: { closed: AbortSignal; beforeEffect?(): Promise<void>; beforeMergeRead?(card: ApprovalCard): Promise<void>; stdio(): Promise<[Readable, Stream, Stream]>; ghOutput?(output: GhOutput): void };
   // Resolves when this particular decision changes or its original request closes.
   waitForDecision(card: ApprovalCard): Promise<void>;
 };
@@ -649,6 +651,11 @@ async function priorReply(card: ApprovalCard, session: ManagedToolSession, cwd: 
   let result = card.result;
   if (card.consumption && (!result || result.state === 'unknown') && card.action.binding.target.kind === 'pullRequestMerge') {
     const env = await realToolEnv(session.mergeEnvironment ?? session.environment, cwd);
+    try { await session.wrapper?.beforeMergeRead?.(card); }
+    catch {
+      return { kind: 'result', exitCode: 1, result: await session.ledger.record({ actionId: card.consumption.actionId,
+        consumptionId: card.consumption.consumptionId, state: 'unknown', reason: '尚未取得原授权下的远端结果。' }) };
+    }
     result = await session.ledger.record(await reconcileManagedMerge(card, session.tools, cwd, env));
   } else if (card.consumption && !result) {
     result = await session.ledger.record({ actionId: card.consumption.actionId, consumptionId: card.consumption.consumptionId,
@@ -685,6 +692,7 @@ export async function runManagedTool(session: ManagedToolSession, actionId: stri
   if (gate.kind === 'card') return priorReply(gate.card, session, invocation.cwd);
   const env = await realToolEnv(environment, invocation.cwd);
   if (gate.kind === 'unlisted') {
+    session.wrapper?.closed.throwIfAborted();
     if (observed.target.kind === 'pullRequestMerge' && observed.target.baseSha !== undefined) {
       return { kind: 'result', exitCode: 1, result: { actionId, state: 'notApplied', reason: baseConditionRefusal } };
     }
@@ -696,8 +704,20 @@ export async function runManagedTool(session: ManagedToolSession, actionId: stri
     return { kind: 'native', exitCode: await nativeTool(tools, invocation, env) };
   }
   const { dispatch } = gate;
+  const ref = { actionId, consumptionId: dispatch.consumption.consumptionId };
+  let started = false;
+  async function beforeEffect() {
+    await session.wrapper?.beforeEffect?.();
+    session.wrapper?.closed.throwIfAborted();
+    if (Date.now() >= dispatch.binding.expiresAtMs) throw Error('原批准已过期。');
+    started = true;
+  }
+  const withheld = async () => ({ kind: 'result' as const, exitCode: 1, result: await ledger.record({
+    ...ref, state: 'notApplied', reason: '放行前未能核实原调用，工具没有执行。' }) });
   if (dispatch.binding.target.kind === 'pullRequestMerge') {
     const mergeEnv = session.mergeEnvironment ? await realToolEnv(session.mergeEnvironment, invocation.cwd) : env;
+    try { await beforeEffect(); session.wrapper?.closed.throwIfAborted(); }
+    catch { return withheld(); }
     const result = await ledger.record(await sendManagedMerge(dispatch, observed.parameters, tools, invocation.cwd, mergeEnv, Date.now, session.wrapper?.ghOutput));
     if (result.state === 'unknown') {
       const reconciled = await recoverManagedTool(actionId, session, invocation.cwd);
@@ -705,10 +725,10 @@ export async function runManagedTool(session: ManagedToolSession, actionId: stri
     }
     return { kind: 'result', result, exitCode: result.state === 'confirmed' ? 0 : 1 };
   }
-  const ref = { actionId, consumptionId: dispatch.consumption.consumptionId };
   let exitCode: number | undefined;
-  try { exitCode = await nativeTool(tools, invocation, env, session.wrapper); }
+  try { exitCode = await nativeTool(tools, invocation, env, session.wrapper, beforeEffect); }
   catch { /* A failed spawn or stdio connection has no program exit status. */ }
+  if (!started) return withheld();
   if (session.wrapper?.closed.aborted) return { kind: 'result', exitCode: 1, result: await ledger.record({
     ...ref, state: 'unknown', reason: '原包装连接已关闭，本地执行中止，实际效果待核对。' }) };
   if (exitCode === undefined) return { kind: 'result', exitCode: 1,

@@ -1,3 +1,4 @@
+import { sameInstance } from '@rawdesk/contracts/devices';
 import { localIpcPath } from '@rawdesk/device-transport/local';
 import { installedDriver } from './installed-runtime.js';
 import { agyChildren, childForTool, codexChildNotification, codexChildren, observeChild } from './child-observations.js';
@@ -34,7 +35,7 @@ export interface VendorBoot {
     settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean };
 }
 type Call = <T>(method: string, params?: unknown) => Promise<T>;
-type Reply = { handshake?: DriverHandshakeACK; open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
+type Reply = { remoteApprovalVersion?: number; handshake?: DriverHandshakeACK; open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
 
 function immutableConfig({ systemPrompt: _prompt, settingsVersion: _settings, ...identity }: VendorBoot['config']) {
   return identity;
@@ -43,6 +44,7 @@ function immutableConfig({ systemPrompt: _prompt, settingsVersion: _settings, ..
 export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, call: Call, lost: (error: unknown) => void,
   engineDetached?: () => void) {
   let boot = initial;
+  let permissionsClosed: 'cancelled' | 'disconnected' | undefined;
   const { tree } = initial.open;
   const store = await CheckpointFile.load(initial.checkpoint, tree, initial.boundary?.generation ?? initial.resume?.generation ?? 1, initial.resume?.vendorSessionId);
   const config = initial.config;
@@ -71,7 +73,12 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     local: header.receiver, peer: header.sender, engineLaunchId: header.engineLaunchId, generation: header.connectionGeneration,
     async deliver(frame) {
       const reply = await call<Reply>(delivery, frame);
-      if (frame.kind === 'driver.commandCapabilities') { issued = reply.issued; negotiated = reply.open; }
+      if (frame.kind === 'driver.commandCapabilities') {
+        issued = reply.issued;
+        negotiated = reply.open;
+        if (delivery === 'report' && !sameInstance(initial.open.header.sender, binding.execution) && reply.remoteApprovalVersion !== 1)
+          permissionsClosed ??= 'cancelled';
+      }
       if (frame.kind === 'driver.checkpoint') return reply.handshake;
     },
   });
@@ -181,6 +188,11 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       live(frame) {
         const live = executions.get(frame.header.requestId);
         if (!live) throw Error('No issued execution on this tree');
+        if (frame.intent.kind === 'permissionReply' && !sameInstance(initial.open.header.sender, binding.execution)) {
+          if (permissionsClosed) throw Error('Original permission channel unavailable');
+          if (live.permission?.basis === 'ownerDecision' && frame.intent.decision === 'allow' && Date.now() >= live.permission.binding.expiresAtMs)
+            throw Error('Original permission expired');
+        }
         engine.require(connection, frame.header);
         return { execution: live, link: { ...connection, connectionGeneration: connection.generation } };
       },
@@ -196,6 +208,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
           buffered = [];
           try {
             adapter!.observe(frame, { header: replyHeader(sourceRef), observedAtMs: Date.now(), sequence: frame.sequence, sourceRef });
+            if (permissionsClosed) adapter!.disconnectPermissions(replyHeader(sourceRef), permissionsClosed);
             const meter = adapter!.meterCheckpoint();
             if (meter) next.codexMeter = meter;
             for (const report of buffered) {
@@ -359,7 +372,13 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       connection = connect(challenge.header, 'handoffReport');
       await endpoint.handshake(connection, challenge);
     },
-    disconnect() { endpoint.disconnect(connection); },
+    disconnect(remoteApproval = !sameInstance(initial.open.header.sender, initial.open.permit.binding.execution)) {
+      if (remoteApproval) {
+        permissionsClosed = 'disconnected';
+        adapter?.disconnectPermissions(replyHeader(randomUUID()));
+      }
+      endpoint.disconnect(connection);
+    },
     async execute(frame: ExecutionFrame) {
       const id = frame.header.requestId;
       try {

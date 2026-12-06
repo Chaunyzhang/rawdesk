@@ -1,0 +1,83 @@
+import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
+import { mkdirSync, symlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { BroadcastChannel } from 'node:worker_threads';
+import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '@rawdesk/command-runtime/owner-authorize';
+import { executeApprovalOwnerChange, readApprovalCard } from '@rawdesk/command-runtime/managed-action';
+import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { lookupTool, approvalDecisionCommands, managedToolActions, notifyDecisions } from '../../../src/execution/approval-commands.js';
+import { closePeerApprovals, reconcilePeerApproval } from '../../../src/execution/peer-approval.js';
+import { reconcileAction } from '../../../src/execution/provider-requests.js';
+import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { put } from '../../../src/execution/wake.js';
+import { createFinalReaders } from '../../../src/runtime/final-reader.js';
+import { companyReaders, sessionReadContext } from '../../../src/runtime/readers.js';
+import { controls as ownerControls } from '../../../src/runtime/owner-control.js';
+import { companyFile, type Start } from '../../../src/runtime/writer-config.js';
+import { company, host, owner } from '../../stage-2/task-4/fixture.js';
+
+export function approvalCompany(root: string, inProcess = false, controls = new Map()) {
+  const db = openCompanyDatabase({ company, path: join(root, 'company.sqlite') });
+  const writer = companyTransactions(db, company);
+  const commit = companyCommit(writer, company, owner);
+  const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const control = { address: company, controlId: 'test-owner', publicKey };
+  const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'host-process' } as Start;
+  const committed = new BroadcastChannel(randomUUID());
+  const deps = { options, company, db, writer, commit, committed };
+  const commands = approvalDecisionCommands({ ...deps, decisionsChanged: inProcess ? () => {} : notifyDecisions(options, company, controls, db), schedule() {} });
+  const card = (actionId: string) => commit('test.card', tx => readApprovalCard(tx, { actionId }, owner));
+  function signed(method: string, targetId: string, expectedVersion: number, params: Record<string, unknown>) {
+    const command = { protocolMajor: 1, commandId: randomUUID(), method, target: company, expectedVersion, params };
+    const challenge = issueOwnerChallenge(writer, { protocolMajor: 1, target: company, commandId: randomUUID(), method: 'owner.challenge', params: challengeRequest(command, targetId) }, owner, control);
+    if ('error' in challenge) throw Error(JSON.stringify(challenge.error));
+    const proof = { challenge: challenge.result, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge.result)), privateKey).toString('base64') };
+    return { ...command, params: { ...params, proof } };
+  }
+  async function send(command: WireCommandEnvelope) {
+    return await commands[command.method]!(command, owner, control) as { status: string; error?: unknown };
+  }
+  return { commit, card, send,
+    correction(reason: string) {
+      return db.prepare("SELECT value_json FROM current_rows WHERE domain='conversations.message' AND value_json->>'$.body' LIKE ?").all('%' + reason)
+        .map(row => JSON.parse(String(row.value_json)));
+    },
+    async publicCard(actionId: string, entry: URL) {
+      const readers = createFinalReaders(entry);
+      const directory = dirname(companyFile(options, company.companyId));
+      mkdirSync(dirname(directory), { recursive: true });
+      symlinkSync(root, directory, 'dir');
+      try {
+        const read = companyReaders(options, ownerControls(options, new SharedArrayBuffer(197)), readers)['approvals.read']!;
+        const context = sessionReadContext(company, () => { throw Error('Unexpected snapshot'); });
+        const wire = { protocolMajor: 1, method: 'approvals.read', target: company, commandId: randomUUID(), params: { actionId } };
+        for await (const response of read(wire, { ...context, caller: owner })) return response;
+      } finally { await readers.closeFinalReaders(); }
+    },
+    decideHere(command: ReturnType<typeof signed>, observed: Parameters<typeof lookupTool>[0]) {
+      return executeApprovalOwnerChange(writer, command as Parameters<typeof executeApprovalOwnerChange>[1], owner, control, lookupTool(observed));
+    }, action: managedToolActions(deps).peerManagedTool!,
+    decision(actionId: string, reason?: string) {
+      const { version, approval: { approvalId }, action: { bindingDigest } } = card(actionId);
+      return signed(reason ? 'approvals.reject' : 'approvals.approve', approvalId, version,
+        { approvalId, actionId, bindingDigest, ...(reason && { reason }) });
+    },
+    rules(operation: string) { return send(signed('approvals.setRules', 'approvals.rules:' + company.companyId, 0, { rules: [{ operation, ruleId: 'count' }] })); },
+    lost(execution: typeof host, generation: number) { commit('test.lost', tx => closePeerApprovals(db, tx, execution, generation)); },
+    reconnect(execution: typeof host, generation: number) { commit('test.reconnect', tx => put(tx, {
+      domain: 'devices.connection', id: JSON.stringify([execution.deviceId, execution.instanceId]) }, { connectionGeneration: generation, trustVersion: 1 })); },
+    async check(actionId: string) {
+      const { binding } = card(actionId).action, { round } = binding.originalAction;
+      const command = { protocolMajor: 1, method: 'actions.reconcile', target: round.role, commandId: randomUUID(),
+        params: { actionId, originalRequestId: binding.request.kind === 'session' ? binding.request.requestId : binding.request.vendorRequestId, round, disposition: 'check' } };
+      const handler = reconcileAction(db);
+      await reconcilePeerApproval(options, db, commit, command, owner, handler);
+      const result = commit('test.result', tx => handler.decide(tx, command, owner));
+      if ('error' in result) throw Error(JSON.stringify(result.error));
+      return result.result;
+    },
+    close() { committed.close(); db.close(); }
+  };
+}

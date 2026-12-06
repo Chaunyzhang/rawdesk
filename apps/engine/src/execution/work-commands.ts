@@ -31,7 +31,7 @@ export function workCommands(deps: {
   options: Start; company: CompanyAddress; db: DatabaseSync; writer: TransactionPort; commit: Commit;
   peerArtifacts?: Pick<ReturnType<typeof companyArtifacts>, 'prepare' | 'register'>;
   mutations: ReadonlyMap<string, CommandHandler>; artifactStore: ReturnType<typeof deliveryStore>;
-  liveControls: Map<string, LiveControl>; committed: BroadcastChannel; decisionsChanged(): void; schedule(attemptId?: string): void;
+  liveControls: Map<string, LiveControl>; committed: BroadcastChannel; decisionsChanged(actionId?: string): void; schedule(attemptId?: string): void;
 }) {
   const { options, company, db, writer, commit, mutations, artifactStore, liveControls, committed, schedule } = deps;
   const formReply = inboxFormReplies(options, company, db, writer, commit, committed);
@@ -146,8 +146,7 @@ export function workCommands(deps: {
             tx.apply(refreshManagedApproval(tx, approvalIdFor(id), () => undefined));
             return [id];
           }));
-          for (const actionId of closed) void broker(options, { approval: { company, actionId, changed: true } })
-            .catch(error => console.error('Interrupted approval', actionId, error));
+          for (const actionId of closed) deps.decisionsChanged(actionId);
         }
         if (controls?.attemptId === round.attemptId) controls.permissions?.();
         setImmediate(schedule, round.attemptId);

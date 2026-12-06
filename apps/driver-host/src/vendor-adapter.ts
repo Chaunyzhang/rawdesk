@@ -150,6 +150,13 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
   }
   return {
     fail,
+    disconnectPermissions(header: Evidence['header'], outcome: 'cancelled' | 'disconnected' = 'disconnected') {
+      for (const request of (agy ?? codex)?.disconnectPermissions() ?? []) {
+        const sourceRef = request.sourceRef + '/' + outcome;
+        p.report({ kind: 'driver.vendorReply', target: request.target, vendorRequestId: request.vendorRequestId,
+          sourceRef, outcome, header: { ...header, requestId: sourceRef } });
+      }
+    },
     async accountStatus() {
       if (!codex) return;
       const identity = await io.request('account/read', { refreshToken: false });

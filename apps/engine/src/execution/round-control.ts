@@ -5,6 +5,8 @@ import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-port
 import { isDeepStrictEqual } from 'node:util';
 import type { ExecutionFrame, SendEvidence } from '@rawdesk/contracts/harness';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
+import { settleUnconfirmedAction, verifyApprovalLink } from './peer-approval.js';
+import { launchRef, type Launch } from './peer-placement.js';
 import { currentProviderSession, recordProviderReply, takeNativePermissions } from './provider-requests.js';
 import type { InterruptRound, OpenRound } from '@rawdesk/contracts/driver';
 import type { TreeControlEvidence } from '@rawdesk/contracts/intervention';
@@ -33,6 +35,7 @@ export interface LiveControl {
   attemptId: string;
   remote?: import('./peer-placement.js').PeerRoute;
   permissions?(): void;
+  closePermissions?(): void;
   drive(): Promise<TreeControlEvidence | undefined> | undefined;
 }
 export function roundControls(deps: {
@@ -50,19 +53,39 @@ export function roundControls(deps: {
     function permissions() {
       clearTimeout(expiry);
       if (state.closing || !state.active || liveControls.get(round.role.roleId)?.attemptId !== round.attemptId) return;
-      const pending = commit('execution.takePermissions', tx =>
-        capabilities(tx)?.['harness.permissionReply'] ? takeNativePermissions(db, tx, round, link) : undefined);
+      const pending = commit('execution.takePermissions', tx => {
+        if (!capabilities(tx)?.['harness.permissionReply']) return;
+        if (remote) {
+          const original = tx.readRow(launchRef(round.attemptId))?.value as Launch | undefined;
+          if (!original || !remote.commandVersions?.['execution.approval'] || original.header.connectionGeneration !== remote.connectionGeneration ||
+              original.header.engineLaunchId !== remote.engineLaunchId) return;
+          try { verifyApprovalLink(tx, original, remote, true); } catch { return; }
+        }
+        return takeNativePermissions(db, tx, round, link);
+      });
       if (!pending) return;
       if (pending.frames.length || pending.deadline) committed.postMessage(watermark(db));
       if (pending.deadline) expiry = setTimeout(permissions, Math.max(0, pending.deadline - Date.now())).unref();
       for (const frame of pending.frames) {
-        void broker<SendEvidence>(options, { control: { launchId: tree.launchId, message: { method: 'execute', frame } } })
+        void broker<SendEvidence>(options, remote
+          ? { peerExecution: { method: 'control', link: remote, tree, round, action: 'execute', frame, requestId: frame.header.requestId } }
+          : { control: { launchId: tree.launchId, message: { method: 'execute', frame } } })
           .then(receipt => {
             if (state.closing) return;
-            commit('execution.providerReceipt', tx => recordProviderReply(tx, frame, receipt));
+            commit('execution.providerReceipt', tx => {
+              recordProviderReply(tx, frame, receipt);
+              if (remote && frame.intent.kind === 'permissionReply' && frame.intent.decision === 'allow' && receipt.state === 'notSent')
+                settleUnconfirmedAction(tx, frame.intent.actionId, '原权限答复未送达厂商。', true);
+            });
             committed.postMessage(watermark(db));
           })
-          .catch(error => console.error('Provider permission', round.attemptId, error));
+          .catch(error => {
+            if (remote && !state.closing && frame.intent.kind === 'permissionReply') {
+              const { actionId } = frame.intent;
+              commit('execution.unconfirmedPermission', tx => settleUnconfirmedAction(tx, actionId, '未能确认原权限答复是否送达。'));
+            }
+            else console.error('Provider permission', round.attemptId, error);
+          });
       }
     }
     let stopping: Promise<TreeControlEvidence | undefined> | undefined;
@@ -144,7 +167,7 @@ export function roundControls(deps: {
       ).catch(error => console.error('Round mail', round.attemptId, error.message));
       return interrupt;
     }
-    const control: LiveControl = { attemptId: round.attemptId, drive: driveControl, ...(remote && { remote }), ...(!remote && { permissions }) };
+    const control: LiveControl = { attemptId: round.attemptId, drive: driveControl, ...(remote && { remote, closePermissions: () => clearTimeout(expiry) }), permissions };
     return control;
   };
 }

@@ -30,6 +30,7 @@ const validSession = driverValidator('#/definitions/VendorRoundRef');
 
 const executorOps: LanPorts['operations'] = {
   'execution.resumeStreams': { kind: 'command', version: 1 },
+  'execution.approval': { kind: 'command', version: 1 },
   'execution.control': { kind: 'command', version: 1 },
   'execution.describe': { kind: 'query', version: 1 }, 'execution.openRound': { kind: 'command', version: 1 },
   'execution.lookup': { kind: 'query', version: 1 }, 'execution.release': { kind: 'command', version: 1 },
@@ -44,7 +45,7 @@ type RpcWriter = {
   current(company: CompanyAddress): string | undefined;
   call(company: CompanyAddress, engineLaunchId: string, action: PeerRpcAction, value?: object): Promise<unknown>;
 };
-const companyOps: LanPorts['operations'] = { 'execution.segment': { kind: 'chunk', version: 1 }, 'execution.roundCallback': { kind: 'command', version: 1 }, ...peerRpcOperations };
+const companyOps: LanPorts['operations'] = { 'execution.managedTool': { kind: 'command', version: 1 }, 'execution.segment': { kind: 'chunk', version: 1 }, 'execution.roundCallback': { kind: 'command', version: 1 }, ...peerRpcOperations };
 export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pairing: () => Pick<Pairing, 'live' | 'request'> & Partial<Pick<Pairing, 'onLink' | 'chunk'>>) {
   let writer: Writer | undefined;
   let rpcWriter: RpcWriter | undefined;
@@ -103,7 +104,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
     function callback(subject: Subject, launch: PeerLaunch, signal: AbortSignal, method: string, params: unknown) {
       const company = { ...subject.peer.address, companyId: subject.peer.companyId! };
       return pairing().request(subject.peer, subject.connectionGeneration, 'command', { protocolMajor: 1, commandId: randomUUID(),
-        method: 'execution.roundCallback', target: company, params: { launch, method, params } }, signal);
+        method: method === 'managedTool' ? 'execution.managedTool' : 'execution.roundCallback', target: company, params: { launch, method, params } }, signal);
     }
     async function startStreams(launch: PeerLaunch, recovering: boolean, engine?: string) {
       const company = { ...launch.header.sender, companyId: launch.permit.binding.round.role.companyId };
@@ -219,6 +220,13 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
             archived => commit({ method: 'archiveSegment', peer, params: { segment, archived } }), signal, archiver);
           return;
         }
+        if (wire.method === 'execution.managedTool') {
+          if (!rpcWriter || method !== 'managedTool' || !validLaunch(launch) || !sameCompany(launch.permit.binding.round.role, company) ||
+              !sameInstance(launch.permit.binding.execution, peer.execution) || rpcWriter.current(company) !== engineLaunchId)
+            throw localFailure('ACCESS_DENIED');
+          yield await rpcWriter.call(company, engineLaunchId, 'peerManagedTool', { peer, launch, value: params });
+          return;
+        }
         if (wire.method !== 'execution.roundCallback' || !validLaunch(launch) || typeof method !== 'string' || !params || typeof params !== 'object' ||
             !['credentials', 'confirm', 'consume', 'report', 'failed', 'issuedIntervention', 'resume', 'reconnectCheckpoint', 'reconnectReport', 'retainedReport', 'recoveryUnknown'].includes(method) ||
             (method === 'failed' && typeof params.uncertain !== 'boolean')) throw localFailure('INVALID_ARGUMENT');
@@ -236,6 +244,8 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
         case 'execution.resumeStreams':
           void Promise.allSettled((await executor.originals(company)).map(launch => startStreams(launch, true, p.engineLaunchId)));
           yield {}; return;
+        case 'execution.approval':
+          yield await host.approval(company, live.connectionGeneration, p.engineLaunchId, p); return;
         case 'execution.control': {
           if (!validTree(p.tree)) throw localFailure('INVALID_ARGUMENT');
           const original = await executor.admitted(company, p.tree.launchId);
@@ -285,16 +295,17 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
         if (!live || live.peer.mode !== 'executor' || (p.link && (p.link.connectionGeneration !== live.connectionGeneration ||
             p.link.trustVersion !== live.trustVersion || p.link.engineLaunchId !== engineLaunchId))) throw localFailure('HOST_OFFLINE');
         observeLink(live, local);
-        const methods = { control: 'execution.control', connect: 'execution.describe', open: 'execution.openRound', lookup: 'execution.lookup',
+        const methods = { approval: 'execution.approval', control: 'execution.control', connect: 'execution.describe', open: 'execution.openRound', lookup: 'execution.lookup',
           release: 'execution.release', accountProbe: 'execution.accountProbe' };
         if (!Object.hasOwn(methods, p.method)) throw localFailure('PROTOCOL_UNSUPPORTED');
         const method = methods[p.method as keyof typeof methods];
-        const args = p.method === 'control' ? { tree: p.tree, round: p.round, action: p.action, requestId: p.requestId, frame: p.frame } : p.method === 'connect' ? { account: p.account, model: p.model } : p.method === 'open' ? { frame: p.frame, context: p.context } :
+        const args = p.method === 'approval' ? p.query : p.method === 'control' ? { tree: p.tree, round: p.round, action: p.action, requestId: p.requestId, frame: p.frame } : p.method === 'connect' ? { account: p.account, model: p.model } : p.method === 'open' ? { frame: p.frame, context: p.context } :
           p.method === 'lookup' ? { original: p.original } : p.method === 'release' ? { seat: p.seat } : { probe: p.probe };
         const result = p.method === 'connect' && (!p.account || !live.commandVersions['execution.describe']) ? {} : await route.request(live.peer, live.connectionGeneration,
           executorOps[method]!.kind === 'query' ? 'query' : 'command', { protocolMajor: 1, commandId: randomUUID(), target: execution, method,
             params: { ...args, engineLaunchId } }, stop.signal);
-        const value = p.method === 'connect' ? { ...(result as object), accountRef: p.accountRef, company, execution, engineLaunchId,
+        const value = p.method === 'approval' ? { ...(result as object), peer: { company, execution, engineLaunchId,
+          connectionGeneration: live.connectionGeneration, trustVersion: live.trustVersion, subject: { peer: live.peer, connectionGeneration: live.connectionGeneration } } } : p.method === 'connect' ? { ...(result as object), accountRef: p.accountRef, company, execution, engineLaunchId,
           connectionGeneration: live.connectionGeneration, trustVersion: live.trustVersion, commandVersions: live.commandVersions,
           subject: { peer: live.peer, connectionGeneration: live.connectionGeneration } } : result;
         socket.end(JSON.stringify({ value }) + '\n');
@@ -314,7 +325,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
     close() { shutdown.abort(); rpc?.close(); runtime?.detach(); return archiver.close(); } };
 }
 
-export type PeerRpcAction = 'peerRpc' | 'peerRpcLookup' | 'peerRpcLink';
+export type PeerRpcAction = 'peerManagedTool' | 'peerRpc' | 'peerRpcLookup' | 'peerRpcLink';
 
 export function activePeerRpcWriter(writers: ReadonlyMap<string, WriterIdentity>, transfers: ReadonlyMap<string, unknown>,
   endpointFor: (companyId: string) => { engineLaunchId: string } | undefined,
