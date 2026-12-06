@@ -22,7 +22,10 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     path::PathBuf,
     process::Command,
-    sync::{mpsc, Arc, Mutex, OnceLock, RwLock},
+    sync::{
+        atomic::{AtomicI64, Ordering},
+        mpsc, Arc, Mutex, OnceLock, RwLock,
+    },
     thread,
 };
 
@@ -324,7 +327,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         original_engine,
         launch.header.clone(),
     )?));
-    let endpoint = Endpoint::bind(&proxy.output, launch.local.clone())?;
+    let endpoint = Endpoint::bind(&proxy.output, launch.local.clone(), remote)?;
     // The guardian configures the candidate CLI before its engine connects.
     // Reading its URL does not acquire a stream or advance a consumer generation.
     let address = endpoint.url();
@@ -339,10 +342,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let http = endpoint.clone();
     thread::spawn(move || while http.accept().is_ok() {});
+    if remote {
+        let owners = controller.clone();
+        let service = endpoint.clone();
+        let generation = AtomicI64::new(0);
+        listen(
+            LocalListener::bind(launch.sockets.join("m-remote.sock"))?,
+            move |pid, socket| {
+                let link = {
+                    let owners = owners.read().unwrap();
+                    if !owners.guardian.matches(pid) {
+                        return;
+                    }
+                    let mut link = binding(&owners.header, Consumer::Engine);
+                    link.connection_generation = generation.fetch_add(1, Ordering::Relaxed) + 1;
+                    link
+                };
+                let _ = service.serve_remote(link, socket);
+            },
+        );
+    }
     for (name, consumer) in [
         ("m-engine.sock", Consumer::Engine),
         ("m-archive.sock", Consumer::Archive),
-    ] {
+    ]
+    .into_iter()
+    .filter(|_| !remote)
+    {
         let listener = LocalListener::bind(launch.sockets.join(name))?;
         let service = endpoint.clone();
         let owners = controller.clone();

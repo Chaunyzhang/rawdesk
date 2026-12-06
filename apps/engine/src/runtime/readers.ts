@@ -1,5 +1,6 @@
 import { readPeerArtifact, type peerArtifactAccess } from '../execution/peer-artifacts.js';
 import type { ReadPeerArtifactParams } from '@rawdesk/contracts/work';
+import { workspaceAuthority } from '../mcp/peer-rpc.js';
 import { once } from 'node:events';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -278,7 +279,14 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       const snapshot = await company.read({ domains: ['session.token'] });
       const identity = createSessionIdentity(d => snapshot.rows.find(r => r.ref.id === d)?.row.value as SessionToken | undefined, () => []);
       const tools = createSessionTools(groups, readTools(readers, ctx));
-      yield await callCli(tools, identity, secret, ctx.caller.source, options.instance, command);
+      yield await callCli(tools, identity, secret, ctx.caller.source, options.instance, command, async (command, session) => {
+        const { deviceId, instanceId, companyId } = session.role;
+        if (companyId !== wire.target.companyId) throw localFailure('ACCESS_DENIED', command.commandId);
+        const address = { deviceId, instanceId, companyId };
+        const { rows } = await company.read({ domains: ['devices.trust'] });
+        workspaceAuthority({ company: address, readRow: ref =>
+          rows.find(item => item.ref.domain === ref.domain && item.ref.id === ref.id)?.row }, command);
+      });
     },
     'occupancy.status': view, 'conversation.read': view, 'conversation.deliveryStatus': view, 'activity.query': view,
     'inbox.list': view, 'inbox.read': view, 'notifications.status': view,

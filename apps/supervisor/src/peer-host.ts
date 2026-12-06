@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { bootId, readProcessSnapshot, sameProcess, socketPeerPid } from '@rawdesk/process-platform/process-identity';
 import type { AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/execution';
 import { reconnectTree, registerTreeController } from './reconnect.js';
@@ -27,6 +27,7 @@ import { releaseRegisteredTree } from './release-tree.js';
 import { vendorHosts, type VendorConfig } from './vendor-hosts.js';
 import { resolveWorkspace } from './start-tree.js';
 import { probeHostAccount } from './account-probe.js';
+import type { executorSessionRpc } from './peer-rpc.js';
 import type { PeerLaunch, PeerRun } from './peer-executor.js';
 
 const validAccount = getValidator('#/definitions/RegisteredAccount');
@@ -37,7 +38,8 @@ interface Profile extends VendorConfig {
   credentials?: Record<string, Record<string,string>>;
   resources?: Record<string, { credentialRef: string; resourceKind?: 'credential' | 'browserIdentity' }[]>;
 }
-export function officialPeerHost(root: string, local: InstanceAddress, versionRoot: string, sockets: string) {
+export function officialPeerHost(root: string, local: InstanceAddress, versionRoot: string, sockets: string,
+  rpc?: Pick<ReturnType<typeof executorSessionRpc>, 'bind' | 'unbind'>) {
   const hosts = new Map<string, Host>();
   const connections = new Map<string, { report: PeerReport; signal: AbortSignal; identity: TreeIdentityReport }>();
   const archives = new Map<string, { finish(): Promise<void> }>();
@@ -82,6 +84,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       await host.start?.catch(() => {});
     }
     const entry = await readLaunch(root, tree.launchId);
+    await rpc?.unbind(launch);
     if (entry) await releaseRegisteredTree(versionRoot, entry, permit.binding.round, !!host);
     if (host) {
       await host.vendor?.release();
@@ -125,6 +128,8 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     hosts.set(tree.launchId, current);
     const complete = Promise.withResolvers<void>();
     let spending = false, opened = false, lossReported = false;
+    const cliSecret = rpc && randomBytes(32).toString('base64url');
+    const cliTokenDigest = cliSecret && createHash('sha256').update(cliSecret).digest('hex');
     let grants: { environment: Record<string, string>; driverLaunchId: string } | undefined;
     const company = { ...header.sender, companyId: round.role.companyId };
     const original = { workspace: resolved, config, challenge, wrapperPath, ownership: { route: 'remote' as const, company, execution: local, tree } };
@@ -179,15 +184,23 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
           }
           const delivered = Object.keys(grants.environment);
           const supplied = message.params.env as Record<string, string>;
-          if (!supplied || delivered.some(key => supplied[key] !== grants!.environment[key])) throw localFailure('ACCESS_DENIED');
+          if (!supplied || (cliSecret && supplied.RAWDESK_SESSION_TOKEN !== cliSecret) ||
+              delivered.some(key => supplied[key] !== grants!.environment[key])) throw localFailure('ACCESS_DENIED');
           let response: { params?: unknown } | undefined;
           await messages.launch({ current, previous: undefined, dir, original, versionRoot, send(value) { response = value; } }, message);
           if (!response?.params) throw Error('Original process not verified');
           if (delivered.some(key => current.environment[key] !== grants!.environment[key])) throw localFailure('ACCESS_DENIED');
-          await callback('confirm', { identity: response.params, names: delivered, driverLaunchId: grants.driverLaunchId });
+          const address = await url();
+          const endpoint = new URL(address);
+          if (endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1' || !/^\/[A-Za-z0-9_-]+$/.test(endpoint.pathname) ||
+              endpoint.search || endpoint.hash || endpoint.username || endpoint.password) throw localFailure('ACCESS_DENIED');
+          const mcp = createHash('sha256').update(endpoint.pathname.slice(1)).digest('hex');
+          await callback('confirm', { identity: response.params, names: delivered, driverLaunchId: grants.driverLaunchId,
+            ...(cliTokenDigest && { cliTokenDigest, mcpTokenDigest: mcp }) });
+          if (cliTokenDigest) await rpc?.bind({ launch, cli: cliTokenDigest, mcp });
           grants = undefined;
           current.environment = {};
-          reply(await url());
+          reply(address);
           return;
         }
         case 'credentials': {
@@ -195,6 +208,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
           if (result.status !== 'ready') throw Error('Remote process replacement required');
           grants = { environment: result.environment, driverLaunchId: String(message.params.driverLaunchId) };
           reply({ environment: { ...result.environment, RAWDESK_INSTANCE: local.instanceId, RAWDESK_INSTANCE_ROOT: root,
+            ...(cliSecret && { RAWDESK_SESSION_TOKEN: cliSecret }),
             RAWDESK_ROLE: JSON.stringify(round.role), RAWDESK_WORKSPACE: JSON.stringify(workspace) }, missing: result.missing, held: result.held });
           return;
         }
@@ -220,7 +234,10 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
       signal.removeEventListener('abort', lost);
       child.off('message', receive);
       current.environment = {};
-      if (hosts.get(tree.launchId) === current) hosts.delete(tree.launchId);
+      if (hosts.get(tree.launchId) === current) {
+        hosts.delete(tree.launchId);
+        void rpc?.unbind(launch).catch(() => {});
+      }
     });
     try {
       signal.throwIfAborted();

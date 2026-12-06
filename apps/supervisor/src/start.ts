@@ -94,6 +94,10 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
     ...basePairing, ...(identity && { identity }), remote: combinePreviewOperations(basePairing?.remote, preview.remote),
   }, preview);
   const listener = await listenLocal(endpoint, 'supervisor', async function* ({ kind, companyId, mailWriter, request }, source, signal) {
+    if (kind === 'executorSession' && config.mode === 'executor' && basePairing?.sessionRpc) {
+      yield await basePairing.sessionRpc(request, source, signal);
+      return;
+    }
     if (kind === 'discover') {
       if (config.mode === 'executor') throw localFailure('HOST_OFFLINE');
       // A fresh client first discovers the instance without a company. Its old

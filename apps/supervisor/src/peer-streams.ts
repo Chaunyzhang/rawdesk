@@ -97,6 +97,12 @@ export function peerStreams(root: string, dir: string, launch: PeerLaunch, link:
     return through >= cursor!.next - 1;
   }
   async function mcp() {
+    // Spooling proxies create this cursor before serving the archive socket.
+    const position = join(spool, 'mcp', 'position.json');
+    const initial = await readRecord<Cursor>(position);
+    if (!initial) return;
+    if (!matchesLive(initial)) throw localFailure('ACCESS_DENIED');
+    signal.throwIfAborted();
     const socket = createConnection({ path: localIpcPath(dir, 'm-archive.sock'), signal });
     const lines = createInterface({ input: socket });
     try {
@@ -105,7 +111,7 @@ export function peerStreams(root: string, dir: string, launch: PeerLaunch, link:
       if (!Number.isSafeInteger(generation) || generation <= link.connectionGeneration) throw localFailure('ACCESS_DENIED');
       for await (const line of iter) {
         const sequence = Number(line);
-        const cursor = await readRecord<Cursor>(join(spool, 'mcp', 'position.json'));
+        const cursor = await readRecord<Cursor>(position);
         if (!Number.isSafeInteger(sequence) || sequence < 1 || !cursor || !matchesLive(cursor)) throw localFailure('WRITE_CONFLICT');
         const through = await send('mcpRequest', sequence, sequence, Math.max(sequence, cursor.next - 1), cursor.host_confirmed_through ?? 0);
         if (through < sequence) throw localFailure('WRITE_CONFLICT');

@@ -85,6 +85,7 @@ function toolSchema(operation: Operation, file: string, get: typeof baseValidato
 const envelope = baseValidator('#/definitions/CommandEnvelope');
 const headerFields = (envelope.schema as { properties: ObjectValue }).properties;
 
+export type SessionTargetCheck = (command: WireCommandEnvelope, session: SessionToken) => void | Promise<void>;
 export function createSessionTools(groups: readonly SessionOperationGroup[], handlers: ReadonlyMap<string, Handler>) {
   const byMethod = new Map<string, { branch: Validator; handler: Handler }>();
   const byName = new Map<string, string>();
@@ -104,7 +105,7 @@ export function createSessionTools(groups: readonly SessionOperationGroup[], han
   }
   return {
     tools, byName,
-    async call(command: WireCommandEnvelope, session: SessionToken) {
+    async call(command: WireCommandEnvelope, session: SessionToken, verifyWorkspace?: SessionTargetCheck) {
       validate(envelope, command, command?.commandId);
       const entry = byMethod.get(command.method);
       if (!entry) throw localFailure('ACCESS_DENIED', command.commandId);
@@ -118,6 +119,7 @@ export function createSessionTools(groups: readonly SessionOperationGroup[], han
       if (target.companyId !== undefined && target.companyId !== session.role.companyId) {
         throw localFailure('ACCESS_DENIED', command.commandId);
       }
+      if (isWorkspaceTool(command.method)) await verifyWorkspace?.(command, session);
       return entry.handler(command, sessionCaller(session));
     },
   };
@@ -127,7 +129,8 @@ function rpcError(id: unknown, code: number, message: string, data?: CommandErro
   return { jsonrpc: '2.0', id, error: { code, message, ...(data && { data }) } };
 }
 
-async function rpc(tools: ReturnType<typeof createSessionTools>, session: SessionToken, commandId: string, body: Buffer) {
+async function rpc(tools: ReturnType<typeof createSessionTools>, session: SessionToken, commandId: string, body: Buffer,
+  verifyWorkspace?: SessionTargetCheck) {
   let msg: unknown;
   try { msg = JSON.parse(body.toString('utf8')); } catch { return rpcError(null, -32700, 'Parse error'); }
   if (!object(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') return rpcError(null, -32600, 'Invalid request');
@@ -158,7 +161,7 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
             wire.params.maxBytes === undefined) {
           wire.params = { ...wire.params, maxBytes: 16000 };
         }
-        const result = await tools.call(wire, session);
+        const result = await tools.call(wire, session, verifyWorkspace);
         return reply({ content: [{ type: 'text', text: JSON.stringify(result) }],
           isError: object(result) && (result.status === 'failed' || result.status === 'needsReconciliation') });
       } catch (reason) {
@@ -180,23 +183,17 @@ function httpReply(status: string, json?: unknown) {
 }
 
 export function callCli(tools: ReturnType<typeof createSessionTools>, identity: Pick<SessionCallPort, 'authenticate'>,
-  secret: string, peer: InstanceAddress, local: InstanceAddress, command: WireCommandEnvelope) {
-  return tools.call(command, authenticateSession(identity, secret, peer, local, command?.commandId));
+  secret: string, peer: InstanceAddress, local: InstanceAddress, command: WireCommandEnvelope, verifyWorkspace?: SessionTargetCheck) {
+  return tools.call(command, authenticateSession(identity, secret, peer, local, command?.commandId), verifyWorkspace);
 }
 
 export function createSessionServer(tools: ReturnType<typeof createSessionTools>,
   identity: Pick<SessionCallPort, 'authenticate' | 'revoke'>, link: AuthenticatedRoundLink) {
   async function handleHttp(request: MCPRequest, treeSession: SessionToken | undefined) {
-    const bytes = Buffer.from(request.bytesBase64, 'base64');
-    const split = bytes.indexOf('\r\n\r\n');
-    const start = bytes.subarray(0, bytes.indexOf('\r\n')).toString('ascii');
-    const line = /^(\S+) \/([^/?\s]+) HTTP\/1\.[01]$/.exec(start);
-    if (!line || split < 0) return httpReply('400 Bad Request');
-    const session = identity.authenticate(sessionDigest(line[2]!), link.peer);
-    if (!session || session.tokenDigest !== treeSession?.tokenDigest) return httpReply('403 Forbidden');
-    if (line[1] !== 'POST') return httpReply('405 Method Not Allowed');
-    const result = await rpc(tools, session, request.commandId, bytes.subarray(split + 4));
-    return result === undefined ? httpReply('202 Accepted') : httpReply('200 OK', result);
+    return sessionHttpReply(tools, request, digest => {
+      const session = identity.authenticate(sessionDigest(digest), link.peer);
+      if (session?.tokenDigest === treeSession?.tokenDigest) return session;
+    });
   }
 
   // The receiver looks up this MCP endpoint by the authenticated link's local/peer pair
@@ -208,4 +205,21 @@ export function createSessionServer(tools: ReturnType<typeof createSessionTools>
       tree: request.tree, sequence: request.sequence, commandId: request.commandId, bytesBase64 };
   }
   return { ...identity, forward } satisfies SessionCallPort;
+}
+
+// The remote proxy path is represented by its digest over the paired link.
+// The same parser and tool handlers serve both forms of the request.
+export async function sessionHttpReply(tools: ReturnType<typeof createSessionTools>,
+  request: Pick<MCPRequest, 'bytesBase64' | 'commandId'>, authenticatePath: (path: string) => SessionToken | undefined,
+  verifyWorkspace?: SessionTargetCheck) {
+  const bytes = Buffer.from(request.bytesBase64, 'base64');
+  const split = bytes.indexOf('\r\n\r\n');
+  const start = bytes.subarray(0, bytes.indexOf('\r\n')).toString('ascii');
+  const line = /^(\S+) \/([^/?\s]+) HTTP\/1\.[01]$/.exec(start);
+  if (!line || split < 0) return httpReply('400 Bad Request');
+  const session = authenticatePath(line[2]!);
+  if (!session) return httpReply('403 Forbidden');
+  if (line[1] !== 'POST') return httpReply('405 Method Not Allowed');
+  const result = await rpc(tools, session, request.commandId, bytes.subarray(split + 4), verifyWorkspace);
+  return result === undefined ? httpReply('202 Accepted') : httpReply('200 OK', result);
 }
