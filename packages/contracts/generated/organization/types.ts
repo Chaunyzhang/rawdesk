@@ -85,12 +85,24 @@ export type OrganizationStructure = {
  */
 export type OrganizationObject = {
     archived:         boolean;
+    avatar?:          RoleAvatarRef;
     settings?:        RoleSettings;
     settingsVersion?: number;
     subject:          OrganizationSubject;
     values:           OrganizationChanges;
     version:          number;
 }
+
+/**
+ * Immutable reference interpreted within the addressed company.
+ */
+export type RoleAvatarRef = {
+    byteLength: number;
+    digest:     string;
+    mediaType:  MediaType;
+}
+
+export type MediaType = "image/png" | "image/jpeg" | "image/webp";
 
 /**
  * Desired settings. The occupancy records their observed application independently.
@@ -172,12 +184,31 @@ export type WorkspaceRoot = {
 export type WorkspaceRootKind = "folder" | "repository";
 
 /**
- * Apply the supplied value or restore a historical version as a new version.
+ * Update fields, the role avatar, or both in one revision. Alternatively restore a
+ * historical version as a new version.
  */
 export type UpdateOrganizationParams = {
+    avatar?:         RoleAvatarChange;
     changes?:        OrganizationChanges;
     restoreVersion?: number;
     subject:         OrganizationSubject;
+}
+
+/**
+ * Set a role avatar from base64 image bytes or clear it to use the Agent icon.
+ */
+export type RoleAvatarChange = {
+    bytesBase64?: string;
+    clear?:       boolean;
+}
+
+export type ReadRoleAvatarParams = {
+    ref: RoleAvatarRef;
+}
+
+export type RoleAvatarImage = {
+    bytesBase64: string;
+    ref:         RoleAvatarRef;
 }
 
 /**

@@ -125,7 +125,7 @@ function setup() {
   };
   const assignments = assignmentHandlers({ settingsFor: assignmentSettings(options, company, db),
     sessions: { revoke: unused }, artifacts: { registered: unused } });
-  const placed = companyPlacement({ peer, db, options, writer, commit, closeWorker: assignments['occupancy.close'],
+  const placed = companyPlacement({ profilesChanged() {}, peer, db, options, writer, commit, closeWorker: assignments['occupancy.close'],
     idle: new Map(), liveControls: new Map(), committed: { postMessage() {} }, schedule() {}, toolDescriptions: () => '' });
   async function run(method: string, target: RoleAddress, params: Record<string, unknown>, commandId = randomUUID()) {
     const command: WireCommandEnvelope = { protocolMajor: 1, commandId, method, target, params };

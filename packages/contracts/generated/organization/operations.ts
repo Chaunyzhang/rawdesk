@@ -145,6 +145,24 @@ export const operations = {
       "read"
     ],
     "mcp": "revisions_read"
+  },
+  "organization.readAvatar": {
+    "description": "Read the copied image bytes for a registered company role avatar.",
+    "kind": "query",
+    "owner": "organization",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/ReadRoleAvatarParams",
+    "result": "#/definitions/RoleAvatarImage",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "organization",
+      "read-avatar"
+    ],
+    "mcp": "organization_read_avatar"
   }
 } as const;
 
@@ -188,5 +206,10 @@ export interface OperationTypes {
     target: import("../base/types.js").CompanyAddress;
     params: import("./types.js").ReadRevisionParams;
     result: import("./types.js").OrganizationRevision;
+  };
+  "organization.readAvatar": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").ReadRoleAvatarParams;
+    result: import("./types.js").RoleAvatarImage;
   };
 }

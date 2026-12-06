@@ -125,6 +125,9 @@ pub struct OrganizationObject {
     pub archived: bool,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<RoleAvatarRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<RoleSettings>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -135,6 +138,29 @@ pub struct OrganizationObject {
     pub values: OrganizationChanges,
 
     pub version: i64,
+}
+
+/// Immutable reference interpreted within the addressed company.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAvatarRef {
+    pub byte_length: i32,
+
+    pub digest: String,
+
+    pub media_type: MediaType,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum MediaType {
+    #[serde(rename = "image/jpeg")]
+    ImageJpeg,
+
+    #[serde(rename = "image/png")]
+    ImagePng,
+
+    #[serde(rename = "image/webp")]
+    ImageWebp,
 }
 
 /// Desired settings. The occupancy records their observed application independently.
@@ -273,10 +299,14 @@ pub enum WorkspaceRootKind {
     Repository,
 }
 
-/// Apply the supplied value or restore a historical version as a new version.
+/// Update fields, the role avatar, or both in one revision. Alternatively restore a
+/// historical version as a new version.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateOrganizationParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<RoleAvatarChange>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<OrganizationChanges>,
 
@@ -284,6 +314,32 @@ pub struct UpdateOrganizationParams {
     pub restore_version: Option<i64>,
 
     pub subject: OrganizationSubject,
+}
+
+/// Set a role avatar from base64 image bytes or clear it to use the Agent icon.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAvatarChange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_base64: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clear: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadRoleAvatarParams {
+    #[serde(rename = "ref")]
+    pub read_role_avatar_params_ref: RoleAvatarRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAvatarImage {
+    pub bytes_base64: String,
+
+    #[serde(rename = "ref")]
+    pub role_avatar_image_ref: RoleAvatarRef,
 }
 
 /// Apply settings or restore the settings recorded at restoreVersion. The envelope's

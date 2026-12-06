@@ -136,8 +136,10 @@ function workerPort(services: AssignmentServices) {
       const placement = assignOccupant(tx, worker.result.role, { ...settings,
         sessionId: randomUUID(), businessId: worker.result.businessId }, 0);
       const scope = { scope: 'business' as const, companyId: tx.company.companyId, businessId };
-      return { result: worker.result, changes: combine(worker.changes, placement, changes ?? {},
-        selection ? appointCreatedRole(tx, worker.result.role, scope, selection, 1) : {}) };
+      // settingsFor has already resolved the worker's launch selection against the creator or the requested placement.
+      const appointment = selection ? appointCreatedRole(tx, request.commandId, worker.result.role, scope, selection, 1, selection) : { rows: [] };
+      if ('error' in appointment) return appointment;
+      return { result: worker.result, changes: combine(worker.changes, placement, changes ?? {}, appointment) };
     },
     close(tx, request) {
       const generation = request.params.occupancyGeneration;

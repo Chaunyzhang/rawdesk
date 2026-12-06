@@ -11,7 +11,8 @@ import {
 } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
 import type { DirectMessageParams } from '@rawdesk/contracts/devices';
-import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
+import { organizationHandlers, type CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
+import { roleAvatars } from '@rawdesk/artifact-store/role-avatars';
 import type { OrganizationSubject } from '@rawdesk/contracts/organization';
 import { organizationObject } from '@rawdesk/organization/relations';
 import { validateGroupSelection } from '@rawdesk/organization/relations';
@@ -72,11 +73,12 @@ function presetManifest(directory: string): CompanyPreset {
   return JSON.parse(readFileSync(join(directory, 'default', 'company.json'), 'utf8'));
 }
 
-export function mailHandlers(directory: string, company: CompanyAddress, creatorSelection?: Parameters<typeof organizationHandlers>[2]) {
+export function mailHandlers(directory: string, company: CompanyAddress, companyDirectory?: string,
+  creatorSelection?: CreatorAgent) {
   const preset = presetManifest(directory);
   const roles: PresetRole[] = preset.roles.map(key =>
     JSON.parse(readFileSync(join(directory, 'default', 'roles', key + '.json'), 'utf8')));
-  const organization = organizationHandlers(preset, roles, creatorSelection);
+  const organization = organizationHandlers(preset, roles, companyDirectory === undefined ? undefined : roleAvatars(companyDirectory).prepare, creatorSelection);
   type OriginalSend = CommandEnvelope<'conversation.send', 'wire'>;
   type LocalSend = Omit<OriginalSend, 'params'> & { params: OriginalSend['params'] | (DirectMessageParams<'wire'> & { conversationId?: never }) };
   function mailConversation(wire: WireCommandEnvelope, caller: AuthenticatedCaller, tx: Parameters<CommandHandler['decide']>[0], systemNotice: boolean) {
@@ -127,7 +129,7 @@ export function mailHandlers(directory: string, company: CompanyAddress, creator
   };
 }
 
-if (!isMainThread && workerData?.rawdeskMailWriter) serveCompanyWriter(mailHandlers(workerData.presets, workerData.company));
+if (!isMainThread && workerData?.rawdeskMailWriter) serveCompanyWriter(mailHandlers(workerData.presets, workerData.company, dirname(workerData.path)));
 
 function companyRuntime(company: CompanyAddress, path: string, presets: string, assembly: EngineAssembly): CompanyRuntime {
   const db = { ...assembly.writerData, company, path, presets, rawdeskMailWriter: assembly.writerEntry === undefined };

@@ -171,7 +171,7 @@ it('keeps existing worker and interrupt calls and exposes the versioned selector
   expect(work()(placed)).toBe(false);
   expect(intervention()(byAttempt)).toBe(false);
   expect(harness()({ ...byAttempt, params: { ...byAttempt.params, ...lookup.params } })).toBe(false);
-  expect(Object.keys(operations).sort()).toEqual(['actions.reconcile','occupancy.bindAccount','occupancy.capabilities',
+  expect(Object.keys(operations).sort()).toEqual(['actions.reconcile','agents.bindings','agents.list','agents.rescan','occupancy.bindAccount','occupancy.capabilities',
     'occupancy.capacity','occupancy.close','occupancy.interruptStatus','occupancy.recoveryStatus',
     'occupancy.registerAccount','occupancy.replace','occupancy.reset','occupancy.start','occupancy.stopSubagent']);
   expect(operations['occupancy.close'].mcp).toBe('occupancy_close');

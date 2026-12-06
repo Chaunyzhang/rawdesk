@@ -144,6 +144,43 @@
           "x-owner": "occupancy",
           "x-callers": ["owner", "role"],
           "x-result": {"$ref": "#/definitions/RecoveryStatus"}
+        },
+        {
+          "description": "List discovered local Agents and the company registrations.",
+          "properties": {
+            "method": {"const": "agents.list"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/CapacityParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/LocalAgentList"}
+        },
+        {
+          "description": "Refresh the local Agent inventory.",
+          "not": {"required": ["expectedVersion"]},
+          "properties": {
+            "method": {"const": "agents.rescan"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/CapacityParams"}
+          },
+          "x-kind": "command",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/AgentScanTime"}
+        },
+        {
+          "description": "Read effective Agent selections for each role.",
+          "properties": {
+            "method": {"const": "agents.bindings"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/AgentBindingsParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "occupancy",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/AgentBindings"}
         }
       ]
     }
@@ -560,6 +597,46 @@
       },
       "required": ["kind", "header", "outcome"],
       "allOf": [{"properties": {"outcome": {"properties": {"state": {"enum": ["replied", "notReceived"]}}}}}]
+    },
+    "AgentScanTime": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"scannedAtMs": {"type": "integer", "minimum": 0}}, "required": ["scannedAtMs"]
+    },
+    "LocalAgent": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"}, "executable": {"type": "string"}, "configDir": {"type": "string"},
+        "version": {"type": "string"}, "driverVersion": {"type": "string"},
+        "state": {"type": "string", "enum": ["available", "loginRequired", "exhausted", "unknown", "unavailable"]},
+        "reason": {"type": "string"}, "authenticated": {"type": "boolean"}, "registration": {"$ref": "#/definitions/AccountRegistration"}
+      },
+      "required": ["name", "executable", "configDir", "state", "registration"]
+    },
+    "LocalAgentList": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "scannedAtMs": {"type": "integer", "minimum": 0},
+        "agents": {"type": "array", "items": {"$ref": "#/definitions/LocalAgent"}},
+        "registered": {"type": "array", "items": {"$ref": "#/definitions/RegisteredAccount"}}
+      }, "required": ["scannedAtMs", "agents", "registered"]
+    },
+    "AgentBindingsParams": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"scope": {"$ref": "base.json#/definitions/ExecutionScope"}}
+    },
+    "RoleAgentBinding": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "role": {"$ref": "base.json#/definitions/RoleAddress"}, "displayName": {"type": "string"},
+        "scope": {"$ref": "base.json#/definitions/ExecutionScope"},
+        "selection": {"$ref": "#/definitions/HarnessSelection"},
+        "source": {"type": "string", "enum": ["missing", "legacy", "explicit", "unavailable", "suspectedIdentityChange"]},
+        "bindingVersion": {"type": "integer", "minimum": 0}, "occupancyGeneration": {"type": "integer", "minimum": 0}
+      }, "required": ["role", "displayName", "scope", "source", "bindingVersion", "occupancyGeneration"]
+    },
+    "AgentBindings": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"roles": {"type": "array", "items": {"$ref": "#/definitions/RoleAgentBinding"}}}, "required": ["roles"]
     }
   }
 }

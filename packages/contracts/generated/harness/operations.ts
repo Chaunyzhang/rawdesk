@@ -181,6 +181,60 @@ export const operations = {
       "recovery-status"
     ],
     "mcp": "occupancy_recovery_status"
+  },
+  "agents.list": {
+    "description": "List discovered local Agents and the company registrations.",
+    "kind": "query",
+    "owner": "occupancy",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/CapacityParams",
+    "result": "#/definitions/LocalAgentList",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "agents",
+      "list"
+    ],
+    "mcp": "agents_list"
+  },
+  "agents.rescan": {
+    "description": "Refresh the local Agent inventory.",
+    "kind": "command",
+    "owner": "occupancy",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/CapacityParams",
+    "result": "#/definitions/AgentScanTime",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "agents",
+      "rescan"
+    ],
+    "mcp": "agents_rescan"
+  },
+  "agents.bindings": {
+    "description": "Read effective Agent selections for each role.",
+    "kind": "query",
+    "owner": "occupancy",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/AgentBindingsParams",
+    "result": "#/definitions/AgentBindings",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "agents",
+      "bindings"
+    ],
+    "mcp": "agents_bindings"
   }
 } as const;
 
@@ -234,5 +288,20 @@ export interface OperationTypes {
     target: import("../base/types.js").RoleAddress;
     params: import("./types.js").AccountLookup;
     result: import("./types.js").RecoveryStatus;
+  };
+  "agents.list": {
+    target: import("../base/types.js").CompanyAddress;
+    params: Record<string, never>;
+    result: import("./types.js").LocalAgentList;
+  };
+  "agents.rescan": {
+    target: import("../base/types.js").CompanyAddress;
+    params: Record<string, never>;
+    result: import("./types.js").AgentScanTime;
+  };
+  "agents.bindings": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").AgentBindingsParams;
+    result: import("./types.js").AgentBindings;
   };
 }

@@ -68,7 +68,10 @@ export function assignmentSettings(options: Start, company: CompanyAddress, db?:
       ? readExecutionScope(company.companyId, seat) : workScope(tx, {}, role);
     const params = request?.params;
     const qualified = params && 'instanceId' in params ? params : undefined;
-    const legacy = executionConfig(root);
+    // Remote placement resolves its Agent on the execution device. Reading a
+    // local launch profile here would make an unrelated local error block it.
+    const remote = qualified && !sameInstance(qualified, options.instance);
+    const legacy = remote ? undefined : executionConfig(root);
     const parent = roleAgent(tx, role, scope, legacy, true);
     const inherited = parent.source === 'legacy' ? parent.selection : parent.source === 'missing' ? undefined : parent.binding.selection;
     const requested = qualified?.selection ?? inherited;
@@ -79,7 +82,7 @@ export function assignmentSettings(options: Start, company: CompanyAddress, db?:
     const selection = requested && selectAccount({ ...requested, ...(driverId && { driverId }) },
       inherited?.accountRef === requested.accountRef ? inherited : undefined);
     if (registered?.suspectedIdentitySourceRef && request) return placementFailure(request.commandId, 'EFFECT_UNKNOWN', 'account.identity');
-    if (request && qualified && !sameInstance(qualified, options.instance)) {
+    if (request && remote) {
       if (!selection) return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection');
       const profile = remoteProfile(db, tx, worker.parent, request.commandId, { deviceId, instanceId: qualified.instanceId },
         selection, registered?.account, qualified.workspace);
@@ -101,7 +104,8 @@ export function assignmentSettings(options: Start, company: CompanyAddress, db?:
     }
     const config = qualified?.selection && registered && selection ? explicitProfile(root, registered.account, selection, legacy) : parent.source === 'explicit'
       ? sameInstance(parent.account.registration.execution, options.instance) && explicitProfile(root, parent.account, parent.binding.selection, legacy)
-      : useLegacy ? { ...parent.config, model: selection?.model ?? parent.config.model } : undefined;
+      : useLegacy ? { ...parent.config, model: selection?.model ?? parent.config.model }
+      : !creator && !requested && parent.source === 'missing' ? legacy : undefined;
     if (!config || deviceId !== options.instance.deviceId)
       throw Object.assign(new Error('Missing local execution configuration'), { code: 'INVALID_ARGUMENT', location: 'execution', retry: 'correctInput' });
     const organization = tx.readRow({ domain: 'organization.company', id: company.companyId })!;

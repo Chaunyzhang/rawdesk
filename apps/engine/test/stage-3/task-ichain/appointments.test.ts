@@ -14,6 +14,7 @@ import { sendMessage } from '@rawdesk/conversations/mailbox';
 import { asMember } from '@rawdesk/conversations/members';
 import { accountBindingChange, readAccountBinding, registerAccount } from '@rawdesk/occupancy/accounts';
 import { markMailPending } from '@rawdesk/wakeups/mail';
+import { refreshExecutionConfig } from '../../../src/execution/account-config.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { assignmentSettings, creatorAgent } from '../../../src/execution/round-config.js';
 import { nextMailSelection, prepareMailWake, put } from '../../../src/execution/wake.js';
@@ -70,7 +71,7 @@ it('copies the creator’s registered selection, accepts an explicit replacement
     return { accountRef: entry.result.accountRef, driverId, model: driverId + '-model' };
   })) as [HarnessSelection, HarnessSelection];
   f.write(tx => tx.apply(accountBindingChange({ role: ceo, scope: global, selection: parent, version: 1, occupancyGeneration: 0 })));
-  const handler = mailHandlers(presets, company, creatorAgent(f.root))('organization.create');
+  const handler = mailHandlers(presets, company, f.root, creatorAgent(f.root))('organization.create');
   const scope = business('b');
   function create(id: string, selection?: HarnessSelection) {
     return execute(f.writer, { protocolMajor: 1, method: 'organization.create', commandId: id, expectedVersion: 0, target: company,
@@ -90,6 +91,7 @@ it('copies the creator’s registered selection, accepts an explicit replacement
   f.write(tx => tx.apply(accountBindingChange({ role: editor, scope: workerScope, selection: override, version: 1, occupancyGeneration: 0 })));
   writeFileSync(join(f.root, 'execution.json'), JSON.stringify({ ...f.profile,
     accounts: { claude: { ...f.profile, driverId: 'claude' }, codex: { ...f.profile, driverId: 'codex' } } }));
+  refreshExecutionConfig(f.root);
   const spawn = assignmentHandlers({ settingsFor: assignmentSettings({ instance: host, endpoint: { instanceRoot: f.root } } as never, company),
     sessions: {} as never, artifacts: {} as never })['organization.spawnWorker'];
   for (const [id, expected, placement] of [['default-worker', parent, {}], ['chosen-worker', override, { ...host, selection: override }]] as const) {
@@ -114,7 +116,7 @@ it('keeps inherited handwritten Agents implicit for old writers and lets the own
     tx.apply(agent.changes);
     return { accountRef: agent.result.accountRef, driverId: 'codex' };
   });
-  const create = mailHandlers(presets, company, lookup)('organization.create');
+  const create = mailHandlers(presets, company, f.root, lookup)('organization.create');
   expect(execute(f.writer, { protocolMajor: 1, commandId: 'create', method: 'organization.create', target: company,
     expectedVersion: 0, params: { kind: 'role', id: role.roleId, displayName: 'PM', executionScope: scope } }, actor, create).status).toBe('applied');
   f.write(tx => {

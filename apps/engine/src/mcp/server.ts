@@ -6,6 +6,7 @@ import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-port
 import { sameInstance, sessionCaller, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import { sessionOperations, type SessionCallPort } from '@rawdesk/command-runtime/work-ports';
 import { isWorkspaceTool, localFailure } from '@rawdesk/device-transport/local';
+import { invalid, sessionTool, validateEnvelope, type MethodBranch } from './tool-schema.js';
 import { authenticateSession, checkProxyRequest } from './identity.js';
 
 interface Operation {
@@ -13,8 +14,6 @@ interface Operation {
   callers: readonly string[];
   cli: readonly string[] | null;
   mcp: string | null;
-  target: string;
-  params: string;
 }
 
 export interface SessionOperationGroup {
@@ -22,97 +21,37 @@ export interface SessionOperationGroup {
   getValidator: typeof baseValidator;
 }
 type Handler = (command: WireCommandEnvelope, caller: ReturnType<typeof sessionCaller>) => Promise<unknown>;
-type Validator = ReturnType<typeof baseValidator>;
 type ObjectValue = Record<string, unknown>;
 
 function object(value: unknown): value is ObjectValue {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function invalid(location: string, commandId: string) {
-  const { error } = localFailure('INVALID_ARGUMENT', commandId);
-  return { error: { ...error, location } };
-}
-
-function validate(check: Validator, value: unknown, id: string) {
-  if (check(value)) return;
-  const issue = check.errors![0]!;
-  const property = issue.params.missingProperty ?? issue.params.additionalProperty;
-  const suffix = typeof property === 'string' ? '/' + property.replaceAll('~', '~0').replaceAll('/', '~1') : '';
-  throw invalid(issue.instancePath + suffix || '/', id);
-}
-
-// MCP clients do not have the contracts package. Inline the referenced definitions from
-// the same registered AJV group, resolving nested references relative to their source file.
-function toolSchema(operation: Operation, file: string, get: typeof baseValidator, required: readonly string[]) {
-  const definitions: ObjectValue = {};
-  const recursive = new Map<string, string>();
-  const visiting = new Set<string>();
-  function expand(schema: unknown, source: string): unknown {
-    if (Array.isArray(schema)) return schema.map(item => expand(item, source));
-    if (!object(schema)) return schema;
-    if (typeof schema.$ref === 'string') {
-      const ref = schema.$ref.startsWith('#') ? source + schema.$ref : schema.$ref;
-      if (visiting.has(ref)) {
-        const name = recursive.get(ref) ?? 'ref' + recursive.size;
-        recursive.set(ref, name);
-        return { $ref: '#/definitions/' + name };
-      }
-      visiting.add(ref);
-      const [document, pointer] = ref.split('#');
-      let target: unknown = get(document!).schema;
-      for (const part of (pointer ?? '').split('/').slice(1)) {
-        if (Array.isArray(target)) target = target[Number(part)];
-        else if (object(target)) target = target[part.replaceAll('~1', '/').replaceAll('~0', '~')];
-        else throw new Error('Invalid contract reference ' + ref);
-      }
-      if (target === undefined) throw new Error('Unknown contract reference ' + ref);
-      const expanded = expand(target, document!);
-      visiting.delete(ref);
-      const name = recursive.get(ref);
-      if (name === undefined) return expanded;
-      definitions[name] = expanded;
-      return { $ref: '#/definitions/' + name };
-    }
-    return Object.fromEntries(Object.entries(schema).map(([key, val]) => [key, expand(val, source)]));
-  }
-  const properties = { target: expand({ $ref: operation.target }, file), params: expand({ $ref: operation.params }, file),
-    commandId: headerFields.commandId, expectedVersion: headerFields.expectedVersion };
-  return { type: 'object', additionalProperties: false, required: ['target', 'params', ...required], properties,
-    ...(recursive.size && { definitions }) };
-}
-
-const envelope = baseValidator('#/definitions/CommandEnvelope');
-const headerFields = (envelope.schema as { properties: ObjectValue }).properties;
-
 export type SessionTargetCheck = (command: WireCommandEnvelope, session: SessionToken) => void | Promise<void>;
 export function createSessionTools(groups: readonly SessionOperationGroup[], handlers: ReadonlyMap<string, Handler>) {
-  const byMethod = new Map<string, { branch: Validator; handler: Handler }>();
+  const byMethod = new Map<string, { check(command: WireCommandEnvelope): void; handler: Handler }>();
   const byName = new Map<string, string>();
   const tools = [];
   for (const { operations, getValidator } of groups) {
-    const schema = getValidator().schema as { $id: string; allOf: [unknown, { oneOf: {
-      properties: { method: { const: string } }; required?: string[];
-    }[] }] };
+    const schema = getValidator().schema as { $id: string; allOf: [unknown, { oneOf: MethodBranch[] }] };
     for (const item of sessionOperations(operations, method => handlers.has(method))) {
-      const index = schema.allOf[1].oneOf.findIndex(branch => branch.properties.method.const === item.method);
-      const branch = schema.allOf[1].oneOf[index]!;
-      tools.push({ name: item.mcp, description: item.operation.description,
-        inputSchema: toolSchema(item.operation, schema.$id, getValidator, branch.required ?? []) });
+      const branch = schema.allOf[1].oneOf.find(branch => branch.properties.method.const === item.method)!;
+      const { inputSchema, description, check } = sessionTool(branch, getValidator, schema.$id, item.operation.description);
+      tools.push({ name: item.mcp, description, inputSchema });
       byName.set(item.mcp, item.method);
-      byMethod.set(item.method, { branch: getValidator('#/allOf/1/oneOf/' + index), handler: handlers.get(item.method)! });
+      byMethod.set(item.method, { check, handler: handlers.get(item.method)! });
     }
   }
   return {
     tools, byName,
     async call(command: WireCommandEnvelope, session: SessionToken, verifyWorkspace?: SessionTargetCheck) {
-      validate(envelope, command, command?.commandId);
+      validateEnvelope(command);
       const entry = byMethod.get(command.method);
       if (!entry) throw localFailure('ACCESS_DENIED', command.commandId);
       if (command.method === 'assignments.claim' && command.expectedVersion === undefined) {
         throw { error: { code: 'WRITE_CONFLICT', location: 'expectedVersion', retry: 'reconcileFirst', correlationId: command.commandId } };
       }
-      validate(entry.branch, command, command.commandId);
+      entry.check(command);
       const { target } = command;
       if (!isWorkspaceTool(command.method) && !sameInstance(target, session.role))
         throw localFailure('INSTANCE_MISMATCH', command.commandId);
@@ -162,12 +101,16 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
           wire.params = { ...wire.params, maxBytes: 16000 };
         }
         const result = await tools.call(wire, session, verifyWorkspace);
-        return reply({ content: [{ type: 'text', text: JSON.stringify(result) }],
+        const payload = method === 'organization.update' && object(result) && object(result.error) &&
+          result.error.code === 'INVALID_ARGUMENT' && result.error.location === 'params.changes.office' &&
+          object(wire.params.subject) && wire.params.subject.kind === 'node'
+          ? { ...result, hint: '给业务设工作目录请用 changes.roots，填写 preferredRoot 和 roots 列表。' } : result;
+        return reply({ content: [{ type: 'text', text: JSON.stringify(payload) }],
           isError: object(result) && (result.status === 'failed' || result.status === 'needsReconciliation') });
       } catch (reason) {
         if (object(reason) && object(reason.error) && baseValidator('#/definitions/CommandError')(reason.error)) {
           const error = reason.error as CommandError;
-          return reply({ isError: true, content: [{ type: 'text', text: JSON.stringify({ error }) }] });
+          return reply({ isError: true, content: [{ type: 'text', text: JSON.stringify({ error, ...(typeof reason.hint === 'string' && { hint: reason.hint }) }) }] });
         }
         return rpcError(id, -32603, 'Internal error');
       }

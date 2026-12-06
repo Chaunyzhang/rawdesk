@@ -4,7 +4,7 @@ import type { BlindReplyView, CommandError, FailedReceipt, Message, MessageAutho
 import type { MembershipSnapshot, RevealDelivery } from '@rawdesk/contracts/collaboration';
 import type { MailContext, OriginalRecord } from '@rawdesk/contracts/original';
 import type { OriginalSource, RoundAttempt } from '@rawdesk/contracts/round';
-import { asMember, addressedMembers, memberKey, sameCompany, type ConversationMembership } from '@rawdesk/conversations/members';
+import { asMember, addressedMembers, groupCreationRef, memberKey, sameCompany, type ConversationMembership } from '@rawdesk/conversations/members';
 import { membershipRef, sendMessage } from '@rawdesk/conversations/mailbox';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import { originalId } from '@rawdesk/memory/originals';
@@ -40,7 +40,7 @@ function hasMember(membership: ConversationMembership, author: MessageAuthor) {
   return membership.members.some(member => memberKey(member) === memberKey(author));
 }
 
-function setMembership(tx: TransactionReader, request: CollaborationRequest<'conversation.open' | 'conversation.setMembers'>) {
+function setMembership(tx: TransactionReader, request: CollaborationRequest<'conversation.open' | 'conversation.setMembers'>, now: () => number) {
   const { members, conversationId } = request.params;
   const current = request.method === 'conversation.setMembers' ? currentMembership(tx, conversationId) : undefined;
   if (request.method === 'conversation.setMembers' && !current)
@@ -54,8 +54,11 @@ function setMembership(tx: TransactionReader, request: CollaborationRequest<'con
   const previous = current?.memberVersion ?? 0;
   const value: ConversationMembership = { members, kind: collector ? 'blind' : 'group', ...(collector && { collector }) };
   const result: MembershipSnapshot = { ...value, conversationId, memberVersion: previous + 1 };
-  return { status: 'applied' as const, result, changes: { rows: [{ ref: membershipRef(conversationId), expectedVersion: previous,
-    next: { version: result.memberVersion, value } }] } };
+  const rows: NonNullable<DomainChanges['rows']>[number][] = [{ ref: membershipRef(conversationId), expectedVersion: previous,
+    next: { version: result.memberVersion, value } }];
+  if (request.method === 'conversation.open') rows.push({ ref: groupCreationRef(conversationId), expectedVersion: 0,
+    next: { version: 1, value: { createdAtMs: now() } } });
+  return { status: 'applied' as const, result, changes: { rows } };
 }
 
 function publicMail(tx: TransactionReader, caller: AuthenticatedCaller, commandId: string,
@@ -138,7 +141,7 @@ function sendGroup(tx: TransactionReader, request: CollaborationRequest<'convers
     if (!hasMember(membership, sender)) return failed(commandId, 'ACCESS_DENIED', 'params.conversationId');
     if (params.sourceRefs?.some(ref => !authoredEvidence(tx, sender, ref)))
       return failed(commandId, 'INVALID_ARGUMENT', 'params.sourceRefs');
-    return fileBlindReply(tx, params, sender, commandId);
+    return fileBlindReply(tx, params, sender, commandId, now());
   }
   const recipients = addressedMembers(membership, sender);
   if (params.mentions?.some(role => !recipients.some(recipient => isDeepStrictEqual(role, recipient))))
@@ -153,7 +156,7 @@ export function groupHandlers(services: GroupServices) {
   const versionedRow = (request: WireCommandEnvelope) => membershipRef(String(request.params.conversationId));
   const membership: CommandHandler = {
     versionedRow,
-    decide: (tx, wire) => setMembership(tx, wire as CollaborationRequest<'conversation.open' | 'conversation.setMembers'>),
+    decide: (tx, wire) => setMembership(tx, wire as CollaborationRequest<'conversation.open' | 'conversation.setMembers'>, services.now ?? Date.now),
   };
   const send: CommandHandler = {
     versionedRow,

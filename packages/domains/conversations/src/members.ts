@@ -7,6 +7,10 @@ export function membershipRef(conversationId: string) {
   return { domain: 'conversations.membership', id: conversationId };
 }
 
+export function groupCreationRef(conversationId: string) {
+  return { domain: 'conversations.groupCreation', id: conversationId };
+}
+
 export function sameCompany(left: CompanyAddress, right: CompanyAddress) {
   return left.companyId === right.companyId && left.instanceId === right.instanceId && left.deviceId === right.deviceId;
 }

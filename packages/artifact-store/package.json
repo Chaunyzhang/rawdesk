@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./role-avatars": {
+      "types": "./target/src/role-avatars.d.ts",
+      "default": "./target/src/role-avatars.js"
+    },
     "./raw-segments": {
       "types": "./target/src/raw-segments.d.ts",
       "default": "./target/src/raw-segments.js"

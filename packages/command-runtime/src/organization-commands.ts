@@ -2,9 +2,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { isCreateCompanyRequest, readExecutionScope } from '@rawdesk/contracts/base';
 import type { CommandError, CompanyAddress, ExecutionScope, FailedReceipt, MessageAuthor, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { HarnessSelection } from '@rawdesk/contracts/harness';
-import { accountBindingChange, accountBindingRef, readAccountBinding, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
+import { accountBindingRef, readAccountBinding, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
 import type {
-  OrganizationObject, OrganizationRevision, OrganizationSubject, RevisionList, RoleSettings,
+  OrganizationObject, OrganizationRevision, OrganizationSubject, RevisionList, RoleAvatarRef, RoleSettings,
 } from '@rawdesk/contracts/organization';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { SessionToken } from '@rawdesk/contracts/work';
@@ -12,9 +12,10 @@ import { applyPreset, companyAddressFor, type CompanyPreset, type PresetRole } f
 import {
   organizationObject, organizationRef, organizationValue, organizationWorker, validateOrganizationValues, type OrganizationReader,
 } from '@rawdesk/organization/relations';
-import { validateSettings } from '@rawdesk/organization/settings';
+import { roleAvatarRef, validateSettings } from '@rawdesk/organization/settings';
 import { hasRole } from '@rawdesk/organization/workers';
 import { record } from '@rawdesk/owner-inbox/item';
+import { bindRegisteredAccount } from './account-commands.js';
 import type { CommandHandler } from './execute.js';
 import {
   checkOrganizationCreate, revisionRef, skillVersionRef, type OrganizationReadPort, type OrganizationRequest,
@@ -40,10 +41,21 @@ export function readInheritedLegacyAgent(tx: WriteReader, role: RoleAddress, sco
 // Registered selections have ordinary binding versions. An inherited Stage-1
 // profile stays implicit (version zero) until the owner binds a registered Agent.
 // An older writer therefore never encounters a binding to an unregistered account.
-export function appointCreatedRole(tx: WriteReader, role: RoleAddress, scope: ExecutionScope, selection: HarnessSelection, occupancyGeneration: number) {
-  if (readRegisteredAccount(tx, selection.accountRef)) return accountBindingChange({ role, scope, selection, version: 1, occupancyGeneration });
-  return { rows: [{ ref: inheritedLegacyRef(role, scope), expectedVersion: 0, next: { version: 1, value: { selection } } }] };
+export function appointCreatedRole(tx: WriteReader, commandId: string, role: RoleAddress, scope: ExecutionScope,
+  selection: HarnessSelection, occupancyGeneration: number, previous?: HarnessSelection) {
+  const registered = readRegisteredAccount(tx, selection.accountRef);
+  if (registered) {
+    const decision = bindRegisteredAccount(commandId, registered, { role, scope, selection, version: 1, occupancyGeneration }, () => previous);
+    return 'error' in decision ? decision : decision.changes;
+  }
+  if (!previous || previous.accountRef !== selection.accountRef) return failure(commandId, 'NOT_FOUND', 'params.selection.accountRef');
+  if (selection.model === null) return failure(commandId, 'INVALID_ARGUMENT', 'params.selection.model');
+  if (selection.driverId && selection.driverId !== previous.driverId)
+    return failure(commandId, 'INVALID_ARGUMENT', 'params.selection.driverId');
+  const inherited = selectAccount({ ...selection, ...(previous.driverId && { driverId: previous.driverId }) }, previous);
+  return { rows: [{ ref: inheritedLegacyRef(role, scope), expectedVersion: 0, next: { version: 1, value: { selection: inherited } } }] };
 }
+type PrepareAvatar = (bytesBase64: string) => { ref: RoleAvatarRef; publish(): void };
 
 function sameCompany(left: CompanyAddress, right: CompanyAddress) {
   return sameInstance(left, right) && left.companyId === right.companyId;
@@ -67,6 +79,7 @@ function changedFields(previous: OrganizationObject | undefined, state: Organiza
   const after = state.values;
   const fields = new Set([...Object.keys(before), ...Object.keys(after)] as (keyof typeof after)[]);
   const changes: string[] = [...fields].filter(key => !isDeepStrictEqual(before[key], after[key]));
+  if (!isDeepStrictEqual(previous?.avatar, state.avatar)) changes.push('avatar');
   if (previous?.archived !== state.archived && (previous || state.archived)) changes.push('archived');
   const oldSettings = previous?.settings ?? {};
   const newSettings = state.settings ?? {};
@@ -84,6 +97,7 @@ const fieldLabels: Record<string, string> = {
   office: '办公室',
   defaultRoot: '默认工作目录',
   roots: '工作目录',
+  avatar: '头像',
 };
 
 function changeSummary(revisions: readonly OrganizationRevision[], prior: OrganizationObject | undefined) {
@@ -161,7 +175,7 @@ function recordChange(tx: WriteReader, request: { commandId: string }, caller: O
   };
 }
 
-function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCaller) {
+function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCaller, prepareAvatar?: PrepareAvatar) {
   const { target, params, expectedVersion, commandId } = request;
   if (!canAccess(tx, target, caller)) return failure(commandId, 'ACCESS_DENIED', 'organization.caller');
   const { subject } = params;
@@ -170,6 +184,7 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   if (previous.version !== expectedVersion) return failure(commandId, 'WRITE_CONFLICT', 'expectedVersion');
 
   const state = { ...previous, version: previous.version + 1 };
+  let prepared: ReturnType<PrepareAvatar> | undefined;
   const restoredFrom = 'restoreVersion' in params ? params.restoreVersion : undefined;
   let restored: OrganizationObject | undefined;
   if (restoredFrom !== undefined) {
@@ -182,6 +197,30 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   if (request.method === 'organization.archive') {
     state.archived = true;
   } else if (request.method === 'organization.update') {
+    const { avatar } = request.params;
+    const restoredAvatar = restored?.avatar;
+    if ((avatar || restoredAvatar) && subject.kind !== 'role') {
+      return failure(commandId, 'INVALID_ARGUMENT', 'params.avatar.role');
+    }
+    if (restoredAvatar && !isDeepStrictEqual(tx.readRow(roleAvatarRef(restoredAvatar.digest))?.value, restoredAvatar)) {
+      return failure(commandId, 'INVALID_ARGUMENT', 'params.restoreVersion.avatar');
+    }
+    if (avatar || restored) {
+      const bytes = avatar?.bytesBase64;
+      if (bytes !== undefined) {
+        if (!prepareAvatar) throw new Error('Role avatar store is unavailable');
+        try {
+          prepared = prepareAvatar(bytes);
+        } catch (reason) {
+          const error = reason as Partial<CommandError> | null;
+          if (error?.code !== 'INVALID_ARGUMENT' || typeof error.location !== 'string') throw reason;
+          return failure(commandId, error.code, error.location);
+        }
+      }
+      const next = restoredAvatar ?? prepared?.ref;
+      if (next) state.avatar = next;
+      else delete state.avatar;
+    }
     state.values = restored?.values ?? { ...previous.values, ...request.params.changes };
     state.archived = restored?.archived ?? previous.archived;
     if (restored && !state.archived && subject.kind === 'role' && organizationWorker(tx, subject.id)?.archived) {
@@ -203,16 +242,24 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   }
   const change = recordChange(tx, request, caller, [state], previous, restoredFrom);
   if (!change) return failure(commandId, 'INVALID_ARGUMENT', 'organization.sourceRole');
+  const rows = [{ ref: organizationRef(subject), expectedVersion, next: { version: state.version, value: organizationValue(tx, state) } },
+    ...change.changes.rows];
+  if (prepared) {
+    const ref = roleAvatarRef(prepared.ref.digest);
+    if (!tx.readRow(ref)) {
+      prepared.publish();
+      rows.push({ ref, expectedVersion: 0, next: { version: 1, value: prepared.ref } });
+    }
+  }
   return { status: 'applied' as const, result: change.summary, changes: {
-    rows: [{ ref: organizationRef(subject), expectedVersion, next: { version: state.version, value: organizationValue(tx, state) } },
-      ...change.changes.rows],
+    rows,
     events: change.changes.events,
   } };
 }
 
 // Install these handlers with execute() in the company writer. The caller is the
 // authenticated connection or current token, and the preset is loaded before the transaction.
-export function organizationHandlers(preset: CompanyPreset, definitions: readonly PresetRole[],
+export function organizationHandlers(preset: CompanyPreset, definitions: readonly PresetRole[], prepareAvatar?: PrepareAvatar,
   creatorSelection: CreatorAgent = (tx, role, scope) => readAccountBinding(tx, role, scope)?.selection ?? readInheritedLegacyAgent(tx, role, scope)) {
   const create: CommandHandler = {
     versionedRow(wire) {
@@ -272,18 +319,11 @@ export function organizationHandlers(preset: CompanyPreset, definitions: readonl
         const inherited = caller.session && creatorSelection(tx, caller.session.role, readExecutionScope(tx.company.companyId, caller.session));
         const selection = requested ?? inherited;
         if (selection) {
-          const registered = readRegisteredAccount(tx, selection.accountRef);
-          if (registered?.suspectedIdentitySourceRef) return failure(wire.commandId, 'EFFECT_UNKNOWN', 'account.identity');
-          if (requested && !registered && requested.accountRef !== inherited?.accountRef)
-            return failure(wire.commandId, 'NOT_FOUND', 'params.selection.accountRef');
-          // A handwritten Stage-1 launch always passes its configured model.
-          if (!registered && requested?.model === null) return failure(wire.commandId, 'INVALID_ARGUMENT', 'params.selection.model');
-          const driverId = registered?.account.registration.driverId ?? inherited?.driverId;
-          if (requested?.driverId && requested.driverId !== driverId)
-            return failure(wire.commandId, 'INVALID_ARGUMENT', 'params.selection.driverId');
-          const appointed = selectAccount({ ...selection, ...(driverId && { driverId }) },
-            inherited?.accountRef === selection.accountRef ? inherited : undefined);
-          rows.push(...appointCreatedRole(tx, { ...tx.company, roleId: id }, readExecutionScope(tx.company.companyId, executionScope), appointed, 0).rows);
+          const previous = inherited?.accountRef === selection.accountRef ? inherited : undefined;
+          const appointment = appointCreatedRole(tx, wire.commandId, { ...tx.company, roleId: id },
+            readExecutionScope(tx.company.companyId, executionScope), selection, 0, previous);
+          if ('error' in appointment) return appointment;
+          rows.push(...appointment.rows);
         }
         // This is the legacy roster projection. The authoritative new object has its own version.
         rows.push({ ref: companyRef, expectedVersion: company.version, next: { version: company.version,
@@ -298,7 +338,7 @@ export function organizationHandlers(preset: CompanyPreset, definitions: readonl
       versionedRow: wire => organizationRef((wire as Mutation).params.subject),
       decide(tx, wire, caller) {
         if (wire.method !== method) throw new Error('Wrong organization handler');
-        return changeObject(tx, wire as Mutation, caller);
+        return changeObject(tx, wire as Mutation, caller, prepareAvatar);
       },
     };
   }
@@ -345,21 +385,21 @@ export const organizationReadPort: OrganizationReadPort = {
   },
 };
 
-function checkRevisionCaller(tx: OrganizationReader, request: OrganizationRequest<'revisions.list' | 'revisions.read'>,
+function checkOrganizationReader(tx: OrganizationReader, request: OrganizationRequest<'revisions.list' | 'revisions.read' | 'organization.readAvatar'>,
   caller: OrganizationCaller) {
   if (!canAccess(tx, request.target, caller)) throw { error: failure(request.commandId, 'ACCESS_DENIED', 'organization.caller').error };
 }
 
 export const organizationRevisionReaders = {
   'revisions.read'(tx: OrganizationReader, request: OrganizationRequest<'revisions.read'>, caller: OrganizationCaller) {
-    checkRevisionCaller(tx, request, caller);
+    checkOrganizationReader(tx, request, caller);
     const revision = readOrganizationRevision(tx, request.params.subject, request.params.version);
     if (!revision) throw { error: failure(request.commandId, 'NOT_FOUND', 'params.version').error };
     return revision;
   },
   'revisions.list'(tx: OrganizationReader, request: OrganizationRequest<'revisions.list'>, caller: OrganizationCaller,
     watermark: number, connectionGeneration: number): RevisionList {
-    checkRevisionCaller(tx, request, caller);
+    checkOrganizationReader(tx, request, caller);
     const { subject, cursor } = request.params;
     const head = organizationObject(tx, subject)?.version ?? 0;
     const upperBound = cursor === undefined ? head : Number(Buffer.from(cursor, 'base64url').toString('utf8'));
@@ -379,3 +419,13 @@ export const organizationRevisionReaders = {
       snapshotId: request.commandId, complete: !older, ...(older && { nextCursor: Buffer.from(String(version)).toString('base64url') }) } };
   },
 };
+
+export function readOrganizationAvatar(tx: OrganizationReader, request: OrganizationRequest<'organization.readAvatar'>, caller: OrganizationCaller) {
+  checkOrganizationReader(tx, request, caller);
+  const { ref } = request.params;
+  const registered = tx.readRow(roleAvatarRef(ref.digest))?.value;
+  if (!isDeepStrictEqual(registered, ref)) {
+    throw { error: failure(request.commandId, 'NOT_FOUND', 'params.ref').error };
+  }
+  return ref;
+}
