@@ -205,26 +205,28 @@ it.runIf(process.platform === 'darwin')('retains a disconnected original across 
     expect(files.map(row => zstdDecompressSync(readFileSync(join(companyRoot, 'archive', String(row.file)))).subarray(17).toString()))
       .toEqual(['1\n', '2\n', '3\n']);
     expect(Number(readFileSync(join(executorRoot, 'agent.pid'), 'utf8'))).toBe(agentPid);
-    const mcp = createConnection({ path: localIpcPath(dir, 'm-engine.sock'), signal });
+    const endpoint = createConnection({ path: localIpcPath(dir, 'm-url.sock'), signal });
+    let address = '';
+    try { for await (const part of endpoint) address += part.toString(); }
+    finally { endpoint.destroy(); }
+    const url = new URL(address.trim());
+    const mcp = createConnection({ path: localIpcPath(dir, 'm-remote.sock'), signal });
     const lines = createInterface({ input: mcp });
     try {
       const replies = lines[Symbol.asyncIterator]();
-      const readerGeneration = Number((await replies.next()).value);
-      const url = String((await replies.next()).value);
+      const greeting = JSON.parse(String((await replies.next()).value));
+      expect(greeting).toMatchObject({ engineLaunchId: link.engineLaunchId, drain: true });
       const response = fetch(url, { method: 'POST', body: 'original-call', signal });
       const req = JSON.parse(String((await replies.next()).value));
       expect(Buffer.from(req.bytesBase64, 'base64').toString()).toContain('original-call');
       const header = { ...req.header, sender: req.header.receiver, receiver: req.header.sender };
-      expect(header.connectionGeneration).toBe(readerGeneration);
+      expect(header.connectionGeneration).toBe(greeting.generation);
       mcp.write(JSON.stringify({ kind: 'tree.mcpReply', tree, header, sequence: req.sequence, commandId: req.commandId,
         bytesBase64: Buffer.from('HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok').toString('base64') }) + '\n');
-      mcp.write(JSON.stringify({ kind: 'tree.ack', tree, header,
-        position: { stream: 'mcpRequest', consumer: 'engine', contiguousThrough: req.sequence, gaps: [] } }) + '\n');
       expect(await (await response).text()).toBe('ok');
       await streams.finish();
-      expect(JSON.parse(readFileSync(join(spool, 'mcp', 'position.json'), 'utf8')).host_confirmed_through).toBe(1);
-      expect(readdirSync(join(spool, 'mcp')).filter(name => name.endsWith('.seg'))).toEqual([]);
-      expect(db.prepare("SELECT value_json->>'$.contiguousThrough' AS n FROM current_rows WHERE domain='artifacts.remoteArchive' AND value_json->>'$.stream'='mcpRequest'").get()?.n).toBe(1);
+      expect(existsSync(join(spool, 'mcp'))).toBe(false);
+      expect(db.prepare("SELECT id FROM current_rows WHERE domain='artifacts.remoteArchive' AND value_json->>'$.stream'='mcpRequest'").get()).toBeUndefined();
     } finally { lines.close(); mcp.destroy(); }
   } finally {
     unblock.resolve();

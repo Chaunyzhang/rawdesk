@@ -43,6 +43,11 @@ function timed(socket: PairSocket, signal: AbortSignal) {
   return () => signal.removeEventListener('abort', close);
 }
 
+// Keep a peer's explicit rejection distinct from local disconnect and trust errors.
+export class LanPeerFailure {
+  constructor(readonly error: unknown) {}
+}
+
 // Requests share one authenticated control link. Bulk writes have a separate TLS connection and pump.
 function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: LanPorts, binding: Binding) {
   const subject = { peer: hello.source, connectionGeneration: hello.connectionGeneration };
@@ -56,6 +61,7 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
     const stop = new AbortController();
     serving.set(id, stop);
     const signal = AbortSignal.any([stop.signal, socket.signal, ...(kind === 'subscription' ? [] : [AbortSignal.timeout(30_000)])]);
+    let producedValue = false;
     try {
       await requireTrust();
       if (!validEnvelope(wire)) throw localFailure('INVALID_ARGUMENT');
@@ -66,6 +72,7 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
         throw localFailure('PROTOCOL_UNSUPPORTED');
       signal.throwIfAborted();
       for await (const value of ports.deliver(kind, wire, hello, signal, bytes)) {
+        producedValue = true;
         signal.throwIfAborted();
         await requireTrust();
         signal.throwIfAborted();
@@ -76,7 +83,7 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
     } catch (e) {
       if (!socket.signal.aborted) {
         const problem = (e as any)?.error ?? localFailure(kind === 'command' ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire?.commandId).error;
-        await socket.send({ type: 'failure', id, problem });
+        await socket.send({ type: 'failure', id, problem, ...(producedValue && { afterValue: true }) });
       }
     } finally { serving.delete(id); }
   }
@@ -97,8 +104,10 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
     }
   })();
   return {
-    socket, hello, binding, async *call(kind: Kind, wire: WireCommandEnvelope, signal: AbortSignal, bytes?: Buffer) {
-      const interruptedCall = () => localFailure(kind === 'command' ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire.commandId);
+    socket, hello, binding, async *call(kind: Kind, wire: WireCommandEnvelope, signal: AbortSignal, bytes?: Buffer, onSending?: () => void) {
+      let sendingStarted = false;
+      const trackEvidence = kind === 'command' && onSending !== undefined;
+      const interruptedCall = () => localFailure(kind === 'command' && (!onSending || sendingStarted) ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire.commandId);
       if (signal.aborted) throw interruptedCall();
       await requireTrust();
       if (signal.aborted) throw interruptedCall();
@@ -118,19 +127,30 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
       const abort = () => { interrupted.resolve(); wake.resolve(); };
       signal.addEventListener('abort', abort);
       try {
-        if (signal.aborted) throw interruptedCall();
+        if (signal.aborted || (trackEvidence && socket.signal.aborted)) throw interruptedCall();
+        onSending?.();
+        sendingStarted = true;
         const sending = socket.send({ type: 'call', id, kind, wire, version }, bytes);
         // A reset can reject the write after cancellation has already released this call.
         await Promise.race([sending.catch(() => { throw interruptedCall(); }), interrupted.promise]);
+        let receivedValue = false;
         while (true) {
-          if (signal.aborted) throw interruptedCall();
+          if (signal.aborted && !(trackEvidence && !receivedValue && queue[0]?.type === 'failure')) throw interruptedCall();
           if (!queue.length) { await wake.promise; wake = Promise.withResolvers<void>(); continue; }
           const f = queue.shift()!;
-          if (f.type === 'failure') throw { error: f.problem };
+          if (f.type === 'failure') {
+            if (trackEvidence) {
+              if (receivedValue || f.afterValue) throw interruptedCall();
+              throw new LanPeerFailure(f.problem);
+            }
+            throw { error: f.problem };
+          }
           if (f.type === 'lost') throw interruptedCall();
-          await requireTrust();
+          try { await requireTrust(); }
+          catch (error) { if (trackEvidence) throw interruptedCall(); throw error; }
           if (signal.aborted) throw interruptedCall();
           if (f.type === 'end') return;
+          receivedValue = true;
           yield f.value;
         }
       } finally {
@@ -280,7 +300,7 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
   }
   function disconnect(peer: PeerIdentity) { links.get(idOf(peer))?.control?.socket.close(); }
   function stream(peer: PeerIdentity, kind: Kind, wire: WireCommandEnvelope, signal?: AbortSignal, bytes?: Buffer,
-    connectionGeneration?: number) {
+    connectionGeneration?: number, onSending?: () => void) {
     const ch = links.get(idOf(peer))?.[kind === 'chunk' ? 'chunks' : 'control'];
     if (!ch) throw localFailure('HOST_OFFLINE', wire.commandId);
     if (!equal(peer, ch.hello.source)) throw localFailure('PEER_IDENTITY_MISMATCH', wire.commandId);
@@ -289,16 +309,16 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
     const stop = new AbortController();
     const deadlines = kind === 'subscription' ? [] : [AbortSignal.timeout(30_000)];
     const deadline = AbortSignal.any([...deadlines, ...(signal ? [signal] : [])]);
-    const iter = ch.call(kind, wire, AbortSignal.any([stop.signal, deadline]), bytes);
+    const iter = ch.call(kind, wire, AbortSignal.any([stop.signal, deadline]), bytes, onSending);
     return {
       [Symbol.asyncIterator]() { return this; }, next: () => iter.next(),
       return: () => { stop.abort(); return iter.return(undefined); }
     };
   }
   async function request(peer: PeerIdentity, kind: 'query' | 'command' | 'chunk', wire: WireCommandEnvelope,
-    bytes?: Buffer, signal?: AbortSignal, connectionGeneration?: number) {
+    bytes?: Buffer, signal?: AbortSignal, connectionGeneration?: number, onSending?: () => void) {
     let reply: { value: unknown } | undefined;
-    for await (const value of stream(peer, kind, wire, signal, bytes, connectionGeneration)) reply ??= { value };
+    for await (const value of stream(peer, kind, wire, signal, bytes, connectionGeneration, onSending)) reply ??= { value };
     if (!reply) throw localFailure(kind === 'command' ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', wire.commandId);
     return reply.value;
   }

@@ -1,4 +1,5 @@
 import { artifactLeaseCommits, artifactTransport, companyArtifacts } from './execution/peer-artifacts.js';
+import { peerRpcWriter } from './mcp/peer-rpc.js';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
@@ -167,6 +168,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
     })),
   };
   const actions = new Map(Object.entries({
+    ...peerRpcWriter({ commit, state, tools, sessions }),
     deviceTrust: peerMail.trust(devices.trust),
     peerMail: peerMail.incoming, peerArtifact: peerArtifacts.incoming,
     ...runtimeActions({ db, options, company, actor, commit, mail, cut, bound, collection, state, schedule, recover }),

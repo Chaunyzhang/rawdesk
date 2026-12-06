@@ -18,7 +18,7 @@ import { companyEngines } from './runtime/company-engines.js';
 import { startEngineControl } from './runtime/engine-control.js';
 import type { RuntimeSupervisor } from './runtime/rollback.js';
 import { resolveWorkspace } from './start-tree.js';
-import { peerRoundRoute } from './peer-round-route.js';
+import { activePeerRpcWriter, peerRoundRoute } from './peer-round-route.js';
 import type { startPairing } from './pairing.js';
 import { runInstanceMode } from './pairing.js';
 import { deviceDispatch } from './pairing-dispatch.js';
@@ -60,6 +60,7 @@ const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.pro
     companyRemote: withArtifactRoutes(peerMail.remote, peerArtifacts.remote) };
 });
 pair = supervisor.pairing;
+peerRounds.start();
 await runInstanceMode(supervisor.config, startCompany, () => supervisor.exited);
 await peerRounds.close();
 await workspaceFiles.close();
@@ -88,6 +89,7 @@ async function startCompany() {
   const stopping = () => stoppingDevelopment;
   const control = startEngineControl(endpoint, versionRoot, key, supervisor);
   const { writerCall } = control;
+  peerRounds.rpcWriter(activePeerRpcWriter(writers, transfers, supervisor.endpointFor, writerCall));
   const devices = deviceDispatch(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor);
   const tools = hostTools({ sockets, hosts, gitTools, writers, transfers, writerCall, local, supervisor });
   const trees = hostTrees({ instanceRoot, versionRoot, local, sockets, hosts, resolvingSeats, supervisor, worktrees, writers, transfers, writerCall });
