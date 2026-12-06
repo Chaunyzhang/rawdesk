@@ -1,0 +1,179 @@
+/* 统计页：本区独立滚动；页头下一行小字（读不到时说原因），下面小组件网格 */
+.scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  padding: 0 var(--space-6) var(--space-6);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  container-type: inline-size;
+}
+
+/* 四列等分，行高 176，间距 16（照 UI 实验的统计页） */
+.grid {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: var(--layout-widget-row);
+  gap: var(--space-4);
+}
+
+.s {
+  grid-column: span 1;
+}
+
+.m {
+  grid-column: span 2;
+}
+
+.l {
+  grid-row: span 2;
+  grid-column: span 2;
+}
+
+.w {
+  grid-column: span 4;
+}
+
+.xl {
+  grid-row: span 2;
+  grid-column: span 4;
+}
+
+/* 区域窄（侧栏开着、窗口小）时退成两列：宽、特大占满两列，小的两张并排（实验里的 1040） */
+@container (width < 1040px) {
+  .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .w,
+  .xl {
+    grid-column: span 2;
+  }
+}
+
+.widget {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-4);
+  overflow: hidden;
+}
+
+.widgetHead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.widgetBody {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+}
+
+.grow {
+  flex: 1;
+}
+
+/* 图的位置：撑满卡里剩下的高 */
+.fill {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+/* 左右分：左边数字一列，右边图 */
+.row {
+  display: flex;
+  flex: 1;
+  gap: var(--space-4);
+  align-items: center;
+  min-width: 0;
+  min-height: 0;
+}
+
+.column {
+  display: flex;
+  flex: 0 0 30%; /* 左边数字一列占三成，键值左右对开；右边图拿剩下的 */
+  flex-direction: column;
+  gap: var(--space-2);
+  align-self: stretch;
+  min-width: 0;
+}
+
+.pairs {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.pair {
+  display: flex;
+  gap: var(--space-3);
+  justify-content: space-between;
+}
+
+/* 节律 7 × 24、活动墙 52 × 7：一格一个点；放不下时露出最近的（右边） */
+.hourly,
+.wall {
+  display: grid;
+  flex: 1;
+  grid-template-rows: repeat(7, var(--space-2));
+  grid-auto-columns: var(--space-2);
+  grid-auto-flow: column;
+  gap: var(--space-1);
+  justify-content: end;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* 算力流向：左边来源（业务）、右边去向（模型），各一列块；右边岗位排行 */
+.flow {
+  display: flex;
+  flex: 1;
+  justify-content: space-between; /* 来源贴左、去向贴右，中间留给流向的带子 */
+  align-self: stretch;
+  min-width: 0;
+}
+
+.nodes {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: var(--control-md);
+}
+
+.node {
+  display: flex;
+  flex: 1;
+}
+
+.nodes > :first-child {
+  flex-grow: 3;
+}
+
+.ranking {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-3);
+  align-self: stretch;
+  width: var(--layout-inspector);
+  min-width: 0;
+}
+
+.rank {
+  display: flex;
+  flex-direction: column;
+}

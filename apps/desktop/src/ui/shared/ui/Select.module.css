@@ -1,0 +1,54 @@
+/* 平的胶囊：和输入框同一种底和细边，不浮起来（老板 2026-12-06：慎用立体）；宽度按字，最窄 220、最宽占满所在的格子 */
+.popup {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: min(var(--layout-popup), 100%);
+  max-width: 100%;
+  height: var(--control-md);
+  margin: 0;
+  padding: 0 var(--space-3) 0 var(--layout-popup-x);
+  border: var(--border-width) solid var(--color-border-input);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-input);
+  color: var(--color-text-primary);
+  font-family: inherit;
+  font-size: var(--font-size-body);
+  text-align: left;
+  cursor: pointer;
+}
+
+.popup:disabled {
+  color: var(--color-text-disabled);
+  cursor: default;
+}
+
+/* 菜单开着时边框换主题色，和输入框聚焦一样 */
+.popup[aria-expanded='true'] {
+  border-color: var(--color-accent-default);
+}
+
+.value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.placeholder {
+  color: var(--color-text-tertiary);
+}
+
+.arrow {
+  display: flex;
+  flex: none;
+  color: var(--color-text-secondary);
+}
+
+/* 上下箭头 13（照 macOS）：比图标的 xs 档大、比 sm 档小，只在这里用 */
+.arrow > svg {
+  width: var(--icon-popup);
+  height: var(--icon-popup);
+}

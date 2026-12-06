@@ -1,0 +1,29 @@
+/* 一排圆色块：直径 20，间距 8 */
+.group {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.swatch {
+  position: relative;
+  flex: none;
+  width: var(--swatch);
+  height: var(--swatch);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--swatch-color);
+  cursor: pointer;
+}
+
+/* 选中：外面隔 2px 再一道 2px 的环，环是色块自己的颜色（键盘焦点框另由 :focus-visible 画） */
+.swatch[aria-checked='true']::after {
+  position: absolute;
+  inset: -4px;
+  border: 2px solid var(--swatch-color);
+  border-radius: var(--radius-pill);
+  content: '';
+}

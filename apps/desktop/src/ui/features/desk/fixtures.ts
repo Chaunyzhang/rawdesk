@@ -1,0 +1,551 @@
+import type { ApprovalCard, IrreversibleRule, RuleSet } from '@rawdesk/contracts/approval';
+import type { ConversationSnapshot, CreatedOrganization, RegisteredWorkspaceRoot, Message, OrganizationObject, OrganizationRelation, OrganizationSnapshot, RoleAddress, SnapshotPosition } from '@rawdesk/contracts/base';
+import type { DeliveryStatus, MessageDelivery } from '@rawdesk/contracts/intervention';
+import type { RoundActivityItem, RoundActivitySnapshot, RoundActivityView } from '@rawdesk/contracts/original';
+import type { GrantSnapshot, InboxItem, InboxSnapshot } from '@rawdesk/contracts/owner';
+import type { BudgetSnapshot, OccupancyStatus, RoundAttemptState, RoundRef } from '@rawdesk/contracts/round';
+import type { NotificationStatus, WakeStatus } from '@rawdesk/contracts/collaboration';
+import type { LiveResource } from '@rawdesk/contracts/driver';
+import type { RevisionSummary } from '@rawdesk/contracts/organization';
+import type { AssignmentView, WorkerList } from '@rawdesk/contracts/work';
+import { filler } from './filler.js';
+
+/*
+ * 三组测试数据（零 / 常规 / 超多），每个对象都是接口里的类型（@rawdesk/contracts，wire 视图），页面经 view.ts 换成要显示的样子。
+ * 条数和每段字数按真实内容的形状估：岗位名 2–6 字、Worker 名 4–10 字、汇报一段 40–160 字、回复一段 20–200 字；
+ * 组织照默认预设的样子：CEO 在公司级，其余岗位分属各个业务，业务里一个上级往下挂（接口里业务是组织结构的 node，岗位靠 executionScope.businessId 归到业务，上下级是 relations）。
+ * 零：只有 CEO；常规：CEO + 两个业务共 5 个岗位、2 个临时 Worker；超多：8 个业务 40 个岗位、20 个 Worker（有一个岗位派了 6 个）、200 轮对话、一轮 60 件事、128 件待处理。
+ * 组织里的名字用能读的：公司“一人公司”，业务是产品定义第 9 节的真事，岗位是默认预设的 CEO / Leader / PM / Worker（老板看不懂乱码占位）。
+ * 其余文字内容是占位（filler），只有长度是真的；第 5 批换成真实文案。接口里没有的东西（时间、事情种类的清单）这里也不造，见 Spec §3“接口对照”。
+ */
+
+/** 固定种子的伪随机，保证截图稳定 */
+function seeded(seed: number) {
+  let s = seed;
+  return (min: number, max: number) => {
+    s = (s * 1103515245 + 12345) % 2147483648;
+    return min + (s % (max - min + 1));
+  };
+}
+
+export const device = { deviceId: 'device-1', instanceId: 'instance-1' };
+export const companyId = 'company-1';
+export const company = { ...device, companyId };
+export const role = (roleId: string): RoleAddress => ({ ...company, roleId });
+export const workspace = { ownerDeviceId: 'device-1', rootId: 'root-1', relativePath: '.' };
+
+export const position = (snapshotId: string): SnapshotPosition => ({
+  complete: true,
+  connectionGeneration: 1,
+  filter: {},
+  snapshotId,
+  target: device,
+  watermark: 1,
+});
+
+export const roundRef = (roleId: string, n: number): RoundRef => ({
+  role: role(roleId),
+  occupancyGeneration: 1,
+  sessionId: `${roleId}-session`,
+  roundId: `${roleId}-round-${n}`,
+  attemptId: `${roleId}-attempt-${n}`,
+});
+
+/** 岗位状态的轮换：把接口里会出现的几种都摆进来（侧栏、页头的状态点按 view.ts 的规则归类） */
+const stateCycle: readonly (RoundAttemptState | 'none')[] = ['none', 'inRound', 'inRound', 'idle', 'waitingOwner', 'paused', 'waitingCondition', 'needsReconciliation'];
+
+export function occupancy(roleId: string, state: RoundAttemptState | 'none'): OccupancyStatus<'wire'> {
+  const base = { role: role(roleId), commitSequence: 1, occupancyGeneration: 1 };
+  if (state === 'none') return { ...base, paused: false };
+  return {
+    ...base,
+    paused: state === 'paused',
+    attempt: {
+      state,
+      binding: {
+        round: roundRef(roleId, 1),
+        execution: device,
+        companyId,
+        scope: 'company',
+        relationVersion: 1,
+        accountRef: 'account-1',
+        accountConfigVersion: '1',
+        accountWindowIds: [],
+        model: 'model',
+        driverVersion: '1',
+        settingsVersion: '1',
+        ruleVersion: 1,
+        grantVersion: 1,
+      },
+    },
+  };
+}
+
+// ---------- 对话：消息、投递、轮、轮里的每件事 ----------
+
+const author = (roleId?: string) =>
+  roleId ? { ...company, kind: 'role' as const, subjectId: roleId } : { ...company, kind: 'owner' as const, subjectId: 'owner' };
+
+/** 公司库的提交序号：话和轮里的记录同一条序号、按发生先后递增（真引擎也是一个公司一条，见 sqlite-store writer）；页面靠它把轮里后插的话排到它发出那一刻 */
+let commits = 0;
+const commit = () => ++commits;
+
+export function message(id: string, conversationId: string, body: string, to: string, from?: string): Message<'wire'> {
+  return {
+    messageId: id,
+    conversationId,
+    body,
+    recipients: [role(to)],
+    sender: author(from),
+    memberVersion: 1,
+    commandId: `${id}-command`,
+    commitSequence: commit(),
+    companyId,
+    scope: 'company',
+    workspace,
+  };
+}
+
+export function item(round: RoundRef, n: number, kind: RoundActivityItem['activity']['kind'], body: string, extra: Partial<RoundActivityItem['activity']> = {}): RoundActivityItem {
+  return {
+    round,
+    sourceId: `${round.roundId}-source-${n}`,
+    recordId: `${round.roundId}-record-${n}`,
+    holder: device,
+    activity: { kind, ...extra },
+    body,
+    commitSequence: commit(),
+  };
+}
+
+/** 一件事：工具调用（或命令、改文件、派子代理）+ 配对的结果；在途的最后一件还没有结果 */
+const workKinds = [
+  { kind: 'command', toolName: 'Bash' },
+  { kind: 'fileChange', toolName: 'Edit' },
+  { kind: 'toolCall', toolName: 'Grep' },
+  { kind: 'subagent', toolName: 'Task' },
+  { kind: 'backgroundTask', toolName: 'Bash' },
+] as const;
+
+export interface ChatWorld {
+  /** 当前对话的岗位 */
+  roleId: string;
+  conversation: ConversationSnapshot<'wire'>;
+  deliveries: DeliveryStatus<'wire'>;
+  rounds: RoundActivitySnapshot;
+  /** 老板正在纠正的那件事（还没发出去，只是输入框里选中了它）：RoundActivityItem.sourceId */
+  correcting?: string;
+  /**
+   * 模型正在说、还没说完的那一段（累计文本），按轮号存。接口里还没有（Chaunyzhang/rawdesk#16：引擎只记完整 speech），
+   * 先只有模拟引擎给；完整的 speech 一记下就删掉这一项。
+   */
+  drafts?: Record<string, string>;
+  /** 老板刚发出去、引擎数据里还没有的话（先显示、后确认，只有真引擎有；见 Sending） */
+  sending?: Sending[];
+}
+
+/**
+ * 先显示、后确认（老板 2026-12-06：“不是我摁完回车就弹出去”）：按回车就记一条，页面马上出气泡，再等引擎回执。
+ * messageId、commandId 是界面自己生成的，引擎记下后同一个 messageId 出现在对话和投递状态里，这一条就去掉、气泡不重挂；
+ * 回执报错时留着、标 failed，重试用同一个 commandId（引擎按重复命令处理，不会发两遍）。
+ */
+export interface Sending {
+  messageId: string;
+  commandId: string;
+  text: string;
+  correctionOf?: string;
+  failed?: boolean;
+}
+
+function chatWorld(roleId: string, count: number, seed: number, maxWork: number, live: boolean, approvals: Map<string, ApprovalCard<'wire'>>, items: InboxItem<'wire'>[], superior?: string): ChatWorld {
+  const r = seeded(seed);
+  const conversationId = `${roleId}-chat`;
+  const messages: Message<'wire'>[] = [];
+  const deliveries: MessageDelivery[] = [];
+  const views: RoundActivityView[] = [];
+  let correcting: string | undefined;
+  for (let i = 0; i < count; i++) {
+    const ref = roundRef(roleId, i + 2);
+    const isLive = live && i === count - 1;
+    // 开头的话：第 6 轮起每 6 轮有一轮是 Agent 自己醒来（没有话）；有的轮好几句一起进；偶尔是上级岗位发来的
+    const asks = i % 6 === 5 ? 0 : i % 5 === 3 ? 2 : 1;
+    for (let k = 0; k < asks; k++) {
+      const id = `${ref.roundId}-ask-${k}`;
+      const from = superior && i % 7 === 4 && k === 0 ? superior : undefined;
+      messages.push(message(id, conversationId, filler(k === 0 ? r(6, 120) : r(4, 30), i * 17 + k), roleId, from));
+      deliveries.push({ message: { role: role(roleId), conversationId, messageId: id }, commandId: `${id}-command`, state: 'consumed', round: ref });
+    }
+    // 这轮做的事
+    const work = r(0, maxWork);
+    const list: RoundActivityItem[] = [];
+    let n = 0;
+    for (let w = 0; w < work; w++) {
+      const kind = workKinds[(w + i) % workKinds.length] ?? workKinds[0];
+      const callId = `${ref.roundId}-call-${w}`;
+      list.push(item(ref, n++, kind.kind, filler(6 + ((w * 7 + i) % 14), i * 17 + w), { toolName: kind.toolName, toolCallId: callId }));
+      const pending = isLive && w === work - 1;
+      if (!pending) list.push(item(ref, n++, 'toolResult', '', { toolCallId: callId, ...(w % 9 === 4 ? { isError: true } : {}) }));
+    }
+    // 回复（Agent 说的话）
+    const reply = Array.from({ length: r(1, 3) }, () => r(20, 200));
+    reply.forEach((chars, p) => list.push(item(ref, n++, 'speech', filler(chars, i * 17 + p * 13))));
+    const lastCall = list.findLast((x) => x.activity.toolCallId && x.activity.kind !== 'toolResult');
+    views.push({
+      round: ref,
+      state: isLive ? 'inRound' : i % 50 === 17 ? 'terminated' : 'idle',
+      items: list,
+      unavailable: i % 11 === 6 ? [{ field: 'toolResult', reason: '厂商未提供' }] : [],
+      ...(isLive && lastCall?.activity.toolCallId ? { latestProgress: [{ toolCallId: lastCall.activity.toolCallId, sourceSequence: 1, body: filler(24, i) }] } : {}),
+    });
+    if (isLive && lastCall && maxWork > 20) correcting = lastCall.sourceId;
+    // 这轮要拍板的卡：早先的轮都已经拍过板
+    if (i % 4 === 2) {
+      const pick = (i / 4) | 0;
+      const card = approvalCard(`${ref.roundId}-action`, roleId, conversationId, ref, seed + i, pick % 3 === 0 ? 'approved' : pick % 3 === 1 ? 'rejected' : 'expired', pick % 2 === 0 ? 6 : r(0, 4));
+      approvals.set(card.approval.itemId, card);
+      items.push(inboxItem(card.approval.itemId, 'approval', roleId, conversationId, card.action.binding.actionId, card.report ?? '', 'resolved'));
+    }
+  }
+  // 老板在 Agent 干活时插的话：还排在队里，没进当前这一轮
+  if (live) {
+    const id = `${roleId}-queued`;
+    messages.push(message(id, conversationId, filler(18, seed), roleId));
+    deliveries.push({ message: { role: role(roleId), conversationId, messageId: id }, commandId: `${id}-command`, state: 'queued' });
+  }
+  return {
+    roleId,
+    conversation: { messages, deliveries: [], position: position(`${conversationId}-snapshot`) },
+    deliveries: { messages: deliveries, corrections: [], position: position(`${conversationId}-deliveries`) },
+    rounds: { rounds: views, position: position(`${conversationId}-rounds`) },
+    ...(correcting ? { correcting } : {}),
+  };
+}
+
+// ---------- 找老板的事：收件箱条目 + 批准类的卡 ----------
+
+/** 测试条目的创建时间：按条目 ID 定一个 2 分钟到 9 天前之间的时刻，截图稳定，“刚刚 / 分钟 / 小时 / 昨天 / 天 / 日期”几种写法都出现 */
+const agoOf = (itemId: string) => {
+  let h = 0;
+  for (const c of itemId) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return (2 + (h % (9 * 24 * 60))) * 60_000;
+};
+
+export function inboxItem(itemId: string, kind: string, roleId: string, conversationId: string, sourceId: string, body: string, status: InboxItem['status'] = 'open', createdAtMs = now - agoOf(itemId)): InboxItem<'wire'> {
+  return { itemId, kind, sourceRole: role(roleId), conversationId, sourceId, body, status, visibility: 'company', companyId, scope: 'company', createdAtMs };
+}
+
+function approvalCard(actionId: string, roleId: string, conversationId: string, ref: RoundRef, seed: number, outcome: 'pending' | 'approved' | 'rejected' | 'expired', options: number): ApprovalCard<'wire'> {
+  const r = seeded(seed);
+  const report = Array.from({ length: r(1, 3) }, (_, p) => filler(r(40, 160), seed + p * 11)).join('\n\n');
+  const approvalId = `${actionId}-approval`;
+  const decided = outcome === 'approved' || outcome === 'rejected';
+  return {
+    version: 1,
+    report,
+    options: Array.from({ length: options }, (_, k) => filler(2 + ((seed + k) % 4), seed + k * 5)),
+    round: ref,
+    approval: { approvalId, actionId, itemId: `${actionId}-item`, state: outcome },
+    action: {
+      bindingDigest: '0'.repeat(64),
+      coverage: [],
+      binding: {
+        actionId,
+        companyId,
+        scope: 'company',
+        execution: device,
+        mailbox: { role: role(roleId), conversationId, messageId: `${actionId}-mail` },
+        operation: 'pullRequest.merge',
+        parameterDigest: '0'.repeat(64),
+        request: { kind: 'session', connectionId: 'connection-1', requestId: `${actionId}-request` },
+        target: { kind: 'pullRequestMerge', pullRequest: { repository: filler(r(6, 24), seed), number: r(1, 4000) }, headSha: 'a'.repeat(40), strategy: 'squash', targetBranch: 'main' },
+        originalAction: {
+          sourceId: `${actionId}-source`,
+          commandId: `${actionId}-command`,
+          causeId: `${actionId}-cause`,
+          holder: device,
+          round: ref,
+          settingsVersion: '1',
+          originalRef: `${actionId}-original`,
+          companyId,
+          scope: 'company',
+        },
+        grantVersion: 1,
+        ruleVersion: 1,
+        expiresAtMs: now + r(10, 600) * 60_000,
+      },
+    },
+    ...(decided
+      ? {
+          decision: { decisionId: `${actionId}-decision`, approvalId, actionId, outcome, ...(outcome === 'rejected' ? { reason: filler(r(8, 40), seed) } : {}) },
+          ...(outcome === 'approved' ? { result: { actionId, state: 'confirmed' as const, resultCommit: 'b'.repeat(40) } } : {}),
+        }
+      : {}),
+  };
+}
+
+/** 非批准类的事情种类。接口里 kind 是自由字符串、没有清单（Spec §3 接口缺），这几种是按产品文档 Atom-64、Atom-13 先猜的 */
+export const otherKinds = ['material', 'decision', 'budget.alert', 'execution.ACCOUNT_LOGIN_REQUIRED', 'question', 'execution.VENDOR_ERROR'] as const;
+
+/** 截图要稳定，“现在”是固定的 */
+export const now = Date.UTC(2026, 11, 4, 4, 0);
+
+// ---------- 设置 ----------
+
+const rules = (count: number): RuleSet => ({
+  version: 1,
+  rules: Array.from(
+    { length: count },
+    (_, i): IrreversibleRule => ({
+      ruleId: `rule-${i}`,
+      operation: ['pullRequest.merge', 'git.push', 'release.publish', 'payment.send'][i % 4] ?? 'git.push',
+      ...(i % 3 !== 2 ? { repository: filler(6 + (i % 5) * 3, i * 7) } : {}),
+      ...(i % 2 === 0 ? { targetBranch: 'main' } : {}),
+    }),
+  ),
+});
+
+const grants = (count: number): GrantSnapshot => ({
+  position: position('grants'),
+  grants: Array.from({ length: count }, (_, i) => ({
+    version: 1 + (i % 3),
+    grant: { businessId: 'business-1', execution: device, credentialRef: filler(6 + (i % 4) * 4, i * 11), granted: i % 3 !== 1 },
+  })),
+});
+
+// ---------- 停靠栏：派单与交货 ----------
+
+function assignment(roleId: string, workerId: string, conversationId: string): AssignmentView<'wire'> {
+  const assignmentId = 'assignment-1';
+  const origin = { role: role(roleId), conversationId, messageId: 'assignment-1-mail' };
+  const participant = { role: role(workerId), occupancyGeneration: 1 };
+  return {
+    version: 3,
+    assignment: { assignmentId, dispatchCommandId: 'assignment-1-command', origin, workspace, offeredTo: role(workerId), companyId, scope: 'company' },
+    claim: { assignmentId, claimant: participant, commandId: 'claim-1', claimVersion: 2 },
+    worktrees: [],
+    deliveries: Array.from({ length: 3 }, (_, i) => ({
+      artifacts: [],
+      message: message(`delivery-${i}-mail`, conversationId, filler(8 + i * 2, i * 3), roleId, workerId),
+      delivery: {
+        deliveryId: `delivery-${i}`,
+        assignmentId,
+        commandId: `delivery-${i}-command`,
+        sender: participant,
+        initiator: author(workerId),
+        mail: { role: role(roleId), conversationId, messageId: `delivery-${i}-mail` },
+        artifacts: [],
+        reported: i === 2 ? { pullRequest: { repository: filler(10, 2), number: 128 } } : { commit: 'c'.repeat(40), tests: [{ command: 'pnpm test', result: 'passed' }] },
+      },
+    })),
+  };
+}
+
+// ---------- 用量、架构：照 UI 实验做时再换成接口（Spec §3）----------
+
+export interface OrgShape {
+  /** 每组：组长 + 组员个数 */
+  groups: { members: number }[];
+  /** 正在跑的临时 Worker */
+  workers: number;
+}
+
+// ---------- 三组 ----------
+
+export interface World {
+  organization: OrganizationSnapshot;
+  /** 每个岗位、Worker 的 occupancy.status（接口要一个一个查） */
+  occupancy: Map<string, OccupancyStatus<'wire'>>;
+  workers: WorkerList<'wire'>;
+  inbox: InboxSnapshot<'wire'>;
+  /** approvals.read 的结果，按收件箱条目 ID */
+  approvals: Map<string, ApprovalCard<'wire'>>;
+  chat: ChatWorld;
+  /** 停靠栏“派单与交货”看的那一单：当前岗位最近一单，没有就空着 */
+  assignment?: AssignmentView<'wire'>;
+  rules: RuleSet;
+  grants: GrantSnapshot;
+  org: OrgShape;
+  /** “现在”：算还剩多久、多久前。测试数据固定（截图稳定），真引擎每读一遍换成当下 */
+  now: number;
+  /** 岗位设置、设置、用量要的读数：真引擎打开对应地方时才读；模拟引擎给一份样子 */
+  manage?: ManageData;
+}
+
+/** 管理类读数（老板 2026-12-05：引擎支持的能力都要有界面可以操作） */
+export interface ManageData {
+  /** occupancy.dispatchStatus：派活暂停没有，按岗位 */
+  dispatch: Map<string, { paused: boolean; version: number }>;
+  /** wakeups.status：定时，按岗位 */
+  wakes: Map<string, WakeStatus>;
+  /** revisions.list：改动历史，按“kind:id” */
+  revisions: Map<string, RevisionSummary[]>;
+  /** runtime.updateStatus（经主进程） */
+  runtime?: { build?: string; stage?: string; updateId?: string; previous?: string };
+  /** notifications.status */
+  notifications?: NotificationStatus;
+  /** 这台机器上登记过的工作目录（主进程 organization:folders） */
+  folders: RegisteredWorkspaceRoot[];
+  /** budget.read：公司一份，业务各一份 */
+  budget?: BudgetSnapshot<'wire'>;
+  businessBudgets: Map<string, BudgetSnapshot<'wire'>>;
+  /** 这次登记过的账号（接口查不到已登记的账号，Chaunyzhang/rawdesk#7） */
+  accounts: { accountRef: string; driverId: string; configRef: string; authMode: string }[];
+  /** occupancy.recoveryStatus 的 blockers：这一轮还活着的资源（子 Agent 要从这里拿编号和父轮），按岗位 */
+  live: Map<string, LiveResource[]>;
+  /** 读不出来的原因（一句人话），按区块 */
+  errors: Partial<Record<'rules' | 'grants' | 'budget' | 'runtime' | 'notifications' | 'wakes' | 'revisions', string>>;
+}
+
+export const emptyManage = (): ManageData => ({ dispatch: new Map(), wakes: new Map(), revisions: new Map(), folders: [], businessBudgets: new Map(), accounts: [], live: new Map(), errors: {} });
+
+/** 业务名：前三个是产品定义第 9 节的三件真事，后面的给超多那组测数量和截断 */
+const businessNames = ['网站', '企业订单', '平台改进', '跨境电商独立站的投放与运营', '客服', '内容', '招聘', '财务'];
+
+interface Amount {
+  /** 每个业务的岗位数；空 = 只有公司级的 CEO */
+  businesses: number[];
+  workers: number;
+  /** 前几个 Worker 都由同一个岗位派（测每个岗位下的容量），其余分散 */
+  crowd: number;
+  rounds: number;
+  maxWork: number;
+  pending: number;
+  resolved: number;
+  rules: number;
+  seed: number;
+}
+
+function world(a: Amount, org: OrgShape): World {
+  const r = seeded(a.seed);
+  // 组织：CEO 管每个业务的头一个岗位；业务里单数位的岗位归头一个管，双数位的归它前一个管（默认预设 Leader → PM → Worker 那样往下挂）
+  const plan = [
+    { id: 'ceo', business: undefined as string | undefined, boss: undefined as string | undefined },
+    ...a.businesses.flatMap((count, b) =>
+      Array.from({ length: count }, (_, j) => ({
+        id: `b${b}-r${j}`,
+        business: `business-${b}`,
+        boss: j === 0 ? 'ceo' : j % 2 === 1 ? `b${b}-r0` : `b${b}-r${j - 1}`,
+      })),
+    ),
+  ];
+  const solo = plan.length === 1;
+  // 岗位名照默认预设：业务的头一个是 Leader，单数位 PM，双数位 Worker；同一业务里重名的加序号；超多那组有一个超长名字测截断
+  const named = new Map<string, number>();
+  const roleName = (x: (typeof plan)[number]) => {
+    if (!x.business) return 'CEO';
+    if (x.id === 'b0-r3' && a.businesses.length > 4) return '前端与设计系统 PM（负责落地页和组件库）';
+    const j = Number(x.id.split('-r')[1]);
+    const base = j === 0 ? 'Leader' : j % 2 === 1 ? 'PM' : 'Worker';
+    const n = (named.get(`${x.business}:${base}`) ?? 0) + 1;
+    named.set(`${x.business}:${base}`, n);
+    return n === 1 ? base : `${base} ${n}`;
+  };
+  /** 各岗位选用的 Agent，轮着配，好让头像几家标志都露一下 */
+  const harnessCycle = ['claude', 'claude', 'codex', 'opencode', 'codex', 'opencode'];
+  const roles = plan.map((x, i) => ({
+    ...x,
+    address: role(x.id),
+    displayName: roleName(x),
+    state: solo ? ('none' as const) : (stateCycle[i % stateCycle.length] ?? 'none'),
+  }));
+  const occupancyMap = new Map(roles.map((x) => [x.address.roleId, occupancy(x.address.roleId, x.state)]));
+  const relations: OrganizationRelation[] = roles.flatMap((x) =>
+    x.boss ? [{ relationId: `supervises:${x.boss}:${x.id}`, kind: 'supervises', from: { kind: 'role', id: x.boss }, to: { kind: 'role', id: x.id } }] : [],
+  );
+  const objects: OrganizationObject[] = [
+    { subject: { kind: 'company', id: companyId }, version: 1, archived: false, values: { displayName: '一人公司', executionScope: { scope: 'company', companyId }, relations } },
+    ...a.businesses.map((_, b): OrganizationObject => ({
+      subject: { kind: 'node', id: `business-${b}` },
+      version: 1,
+      archived: false,
+      values: { displayName: businessNames[b] ?? `业务 ${b + 1}`, executionScope: { scope: 'business', companyId, businessId: `business-${b}` } },
+    })),
+    ...roles.map((x, i): OrganizationObject => ({
+      subject: { kind: 'role', id: x.id },
+      version: 1,
+      archived: false,
+      settings: { selectedConfiguration: 'daily', configurations: [{ name: 'daily', harness: harnessCycle[i % harnessCycle.length] ?? 'claude', model: 'default' }] },
+      values: {
+        displayName: x.displayName,
+        executionScope: x.business ? { scope: 'business', companyId, businessId: x.business } : { scope: 'company', companyId },
+      },
+    })),
+  ];
+
+  const created: CreatedOrganization = {
+    company,
+    version: 1,
+    workspace,
+    roles: roles.map(({ address, displayName }) => ({ address, displayName })),
+    structure: { objects },
+  };
+  const dispatcher = (i: number) =>
+    roles.length === 1 ? 'ceo' : i < a.crowd ? (roles[1]?.id ?? 'ceo') : (roles[2 + (((i - a.crowd) * 3) % Math.max(1, roles.length - 2))]?.id ?? 'ceo');
+
+  const workers: WorkerList<'wire'> = {
+    position: position('workers'),
+    workers: Array.from({ length: a.workers }, (_, i) => {
+      const id = `worker-${i}`;
+      const state = stateCycle[(i + 3) % stateCycle.length] ?? 'none';
+      const status = occupancy(id, state);
+      occupancyMap.set(id, status);
+      return {
+        displayName: `临时 Worker ${i + 1}`,
+        conversationId: `${id}-chat`,
+        occupancy: status,
+        worker: { role: role(id), parent: role(dispatcher(i)), presetRoleKey: 'engineer', archived: false, version: 1, companyId, scope: 'company' },
+      };
+    }),
+  };
+
+  // 当前对话：常规、超多是第一个在干活的岗位；零数据只有 CEO
+  const current = roles.find((x) => x.state === 'inRound')?.address.roleId ?? 'ceo';
+  const approvals = new Map<string, ApprovalCard<'wire'>>();
+  const items: InboxItem<'wire'>[] = [];
+  const chat = chatWorld(current, a.rounds, a.seed + 3, a.maxWork, a.rounds > 0, approvals, items, current === 'ceo' ? undefined : 'ceo');
+  // 派单那句话在派单岗位自己的对话里（停靠栏的“派了什么”读它）
+  chat.conversation.messages.push(message('assignment-1-mail', `${current}-chat`, filler(120, 4), workers.workers[0]?.worker.role.roleId ?? current, current));
+
+  // 待处理：来自“等老板”的岗位，批准类和其他种类轮流
+  const waiting = roles.filter((x) => x.state === 'waitingOwner').map((x) => x.address.roleId);
+  for (let i = 0; i < a.pending; i++) {
+    const from = waiting[i % waiting.length] ?? 'ceo';
+    const conversationId = `${from}-chat`;
+    const id = `pending-${i}`;
+    if (i % 3 === 1) {
+      const card = approvalCard(`${id}-action`, from, conversationId, roundRef(from, 1), a.seed + i * 19, 'pending', i % 5 === 1 ? 6 : r(0, 4));
+      approvals.set(card.approval.itemId, card);
+      items.push(inboxItem(card.approval.itemId, 'approval', from, conversationId, card.action.binding.actionId, card.report ?? ''));
+    } else {
+      const body = Array.from({ length: r(1, 3) }, (_, p) => filler(r(40, 160), i * 19 + p * 11)).join('\n\n');
+      items.push(inboxItem(`${id}-item`, otherKinds[i % otherKinds.length] ?? 'material', from, conversationId, `${id}-source`, body));
+    }
+  }
+  for (let i = 0; i < a.resolved; i++) items.push(inboxItem(`resolved-${i}`, 'material', 'ceo', 'ceo-chat', `resolved-${i}-source`, filler(40, i), 'resolved'));
+
+  return {
+    now,
+    organization: { companies: [created] },
+    occupancy: occupancyMap,
+    workers,
+    inbox: { items, position: position('inbox') },
+    approvals,
+    chat,
+    assignment: assignment(current, workers.workers[0]?.worker.role.roleId ?? 'worker-0', `${current}-chat`),
+    rules: rules(a.rules),
+    grants: grants(a.rules),
+    org,
+  };
+}
+
+export const worlds = {
+  zero: world({ businesses: [], workers: 0, crowd: 0, rounds: 0, maxWork: 0, pending: 0, resolved: 12, rules: 0, seed: 7 }, { groups: [], workers: 0 }),
+  typical: world({ businesses: [3, 2], workers: 2, crowd: 1, rounds: 6, maxWork: 12, pending: 3, resolved: 9, rules: 8, seed: 3 }, { groups: [{ members: 2 }, { members: 1 }], workers: 2 }),
+  many: world(
+    { businesses: [6, 5, 5, 5, 5, 5, 4, 4], workers: 20, crowd: 6, rounds: 200, maxWork: 60, pending: 128, resolved: 2400, rules: 40, seed: 5 },
+    { groups: Array.from({ length: 8 }, (_, i) => ({ members: 3 + (i % 4) })), workers: 20 },
+  ),
+} satisfies Record<string, World>;
+
+export type AmountName = keyof typeof worlds;
+export const amounts = ['zero', 'typical', 'many'] as const satisfies readonly AmountName[];

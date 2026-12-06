@@ -1,0 +1,36 @@
+/* 灰轨道 + 选中的一片；外框、每一格、选中片都是胶囊（老板 2026-12-06：切换按钮都换成全圆角） */
+.group {
+  display: inline-flex;
+  flex: none;
+  gap: calc((var(--control-lg) - var(--control-sm)) / 2);
+  height: var(--control-lg);
+  padding: calc((var(--control-lg) - var(--control-sm)) / 2);
+  background: var(--color-bg-well);
+  border-radius: var(--radius-pill);
+}
+
+/* 每一格都留一圈透明的 0.5px 边，选中时只换颜色，几何不动 */
+.option {
+  height: var(--control-sm);
+  margin: 0;
+  padding: 0 var(--space-3);
+  border: var(--border-hairline) solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-family: inherit;
+  font-size: var(--font-size-secondary);
+  cursor: pointer;
+  transition: background-color var(--motion-state) var(--motion-easing), color var(--motion-state) var(--motion-easing);
+}
+
+.option:hover {
+  color: var(--color-text-secondary);
+}
+
+/* 选中：平的白片（深色是亮一档的灰片），不带影，只有 0.5px 细边（老板 2026-12-06：慎用立体） */
+.option[aria-checked='true'] {
+  border-color: var(--color-border-input);
+  background: var(--color-surface-control);
+  color: var(--color-text-primary);
+}

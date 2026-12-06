@@ -1,0 +1,33 @@
+.icon {
+  flex: none;
+  stroke-width: var(--icon-stroke);
+}
+
+.xs {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.sm {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
+}
+
+.md {
+  width: var(--icon-md);
+  height: var(--icon-md);
+}
+
+/* 只做提示的图标（列表行首的种类）：次要色，不比字抢眼 */
+.secondary {
+  color: var(--color-text-secondary);
+}
+
+/* 出错的那一件事：只给图标上色，文字不变 */
+.warning {
+  color: var(--color-status-warning);
+}
+
+.danger {
+  color: var(--color-status-danger);
+}

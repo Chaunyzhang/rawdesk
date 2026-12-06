@@ -1,0 +1,116 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+  max-width: var(--layout-card);
+}
+
+.head,
+.target,
+.outcome,
+.links {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* 两个入口贴着卡的右边：图标按钮自带内边距，往外让一点，和下面几排的右边对齐 */
+.links {
+  gap: 0;
+  margin-right: calc(var(--space-1) * -1);
+}
+
+.report {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+/* 汇报收起：限 6 行高（LAY-1 容量），量出放不下才出“展开”（DecisionCard 的 useClamp） */
+.clamp {
+  max-height: calc(var(--font-size-reading) * var(--font-line-reading) * 6);
+  overflow: hidden;
+}
+
+/* 真放不下时最后一行淡出，不露半截字 */
+.clamp[data-over] {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--font-size-reading) * var(--font-line-reading)), transparent);
+}
+
+/* 抽屉里的头：大标题写全，下一行小字是要批准的对象 */
+.detailHead {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.grow {
+  flex: 1;
+}
+
+/* 头行中间“这件事是什么”：占满剩下的宽度，太长截断 */
+.subject {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* 头行里事情种类和还剩多久不换行不压缩，挤的时候只截断名字 */
+.fixed {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* 回答一列：一个一行、等宽同高，左右两条边都齐；行与行之间不留空，悬停的浅底一行接一行 */
+.answers {
+  display: flex;
+  flex-direction: column;
+  margin-inline: calc(var(--space-3) * -1);
+}
+
+/* 一行：编号一列定宽，字从同一条线起 */
+.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.mark {
+  flex: none;
+  width: var(--icon-sm);
+}
+
+.words {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.target,
+.outcome {
+  min-height: var(--control-sm);
+}
+
+
+/* 展开 / 收起按钮：居中放在卡底（老板 2026-12-04） */
+.toggleRow {
+  display: flex;
+  justify-content: center;
+  margin-top: calc(var(--space-2) * -1); /* 卡里各层隔 12px，按钮只隔 4px、紧贴上面的字 */
+}
+
+/* 抽屉里直接写回答：一个多行框，下面右对齐“去对话”“发送” */
+.write {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.send {
+  display: flex;
+  gap: var(--space-2);
+  justify-content: flex-end;
+}

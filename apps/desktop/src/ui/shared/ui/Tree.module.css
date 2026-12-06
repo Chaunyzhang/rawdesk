@@ -1,0 +1,62 @@
+/* 连线的竖段一半在父节点下面、一半在横线下面，各 16px */
+.tree,
+.children {
+  display: flex;
+  justify-content: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0 var(--space-2);
+}
+
+/* 父节点下面那根竖线 */
+.children {
+  position: relative;
+  padding-top: var(--space-4);
+}
+
+.children::before {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  height: var(--space-4);
+  border-left: var(--border-width) solid var(--color-border-tree);
+  content: '';
+}
+
+/* 每个子节点头上：左半段横线（::before）、右半段横线 + 落下来的竖线（::after） */
+.children > .item {
+  padding-top: var(--space-4);
+}
+
+.children > .item::before,
+.children > .item::after {
+  position: absolute;
+  top: 0;
+  width: 50%;
+  height: var(--space-4);
+  border-top: var(--border-width) solid var(--color-border-tree);
+  content: '';
+}
+
+.children > .item::before {
+  right: 50%;
+}
+
+.children > .item::after {
+  left: 50%;
+  border-left: var(--border-width) solid var(--color-border-tree);
+}
+
+/* 横线只连到最左、最右那个子节点为止 */
+.children > .item:first-child::before,
+.children > .item:last-child::after {
+  border-top: 0;
+}

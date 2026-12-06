@@ -1,0 +1,56 @@
+.dot {
+  display: inline-block;
+  flex: none;
+  width: var(--dot);
+  height: var(--dot);
+  border-radius: var(--radius-pill);
+}
+
+/* 空闲：空心圈，不占颜色 */
+.idle {
+  box-shadow: var(--shadow-hollow);
+}
+
+.running {
+  background: var(--color-status-running);
+}
+
+/* 在等：等别的岗位交货、等条件满足，没在干活也不用老板管 */
+.blocked {
+  background: var(--color-status-running);
+  opacity: 0.45;
+}
+
+/* 暂停：老板停了它的新派单 */
+.paused {
+  background: var(--color-text-tertiary);
+}
+
+/* 等你：唯一会动的状态点，4.8 秒一次呼吸（LIGHT 规则 5），呼吸 3 下后停住常亮；不加光晕。
+   一直呼吸会让旁边的磨砂侧栏每帧重画，真机上常驻吃显卡（老板 2026-12-04） */
+.waiting {
+  background: var(--color-status-warning);
+  animation: breathe var(--motion-breath) ease-in-out 3;
+}
+
+/* 待核对：某一步做没做成没有证据、换人卡住（不是老板的待办，侧栏不标） */
+.attention {
+  background: var(--color-status-danger);
+}
+
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* 少动效（设置 › 外观 › 动效；跟随系统时由外观模块按 prefers-reduced-motion 挂上） */
+:root[data-motion='reduce'] .waiting {
+  animation: none;
+}
+

@@ -1,0 +1,32 @@
+/* 一排，行高 18（12 号字 × 1.5），和页头标题同一条中线（页头里上下居中） */
+.legend {
+  display: flex;
+  align-items: center;
+  gap: var(--legend-gap);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: var(--legend-mark);
+  white-space: nowrap;
+}
+
+.mark {
+  display: flex;
+}
+
+.name {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-size-caption);
+  line-height: var(--font-line-body);
+}
+
+.count {
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-medium);
+  font-variant-numeric: tabular-nums;
+}

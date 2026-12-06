@@ -1,0 +1,89 @@
+/*
+ * 画布上的整张图（画布本身铺满窗口，在 Shell 里）：组织树和临时 Worker 那张卡从上往下排、横向居中；
+ * 业务多了树变宽时整张画布横向滚（连线不能折行），页面本身不滚。灰盒（?case= 静态画面）是一层层居中排的占位节点。
+ */
+.chart {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-8);
+}
+
+.tier,
+.groups,
+.workers {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-4);
+}
+
+.groups {
+  gap: var(--space-8);
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.node {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-lg);
+  padding-inline: var(--space-3);
+}
+
+/* 一张卡：公司直属、一个业务、临时 Worker 各一张，同宽；里面是和侧栏同一种岗位行 */
+.card {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: var(--layout-org-card);
+  padding: var(--space-2);
+}
+
+/* 老板：一张只有一行的卡，宽度随字 */
+.root {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-md);
+  padding-inline: var(--space-2);
+}
+
+.rootCard {
+  padding: var(--space-1) var(--space-2);
+}
+
+/* 名字 + 后面的小字（模型、谁派的），名字先截断 */
+.name {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* 上下级：下级比上级往右缩一格（和侧栏一样：一个图标 + 间距），最多 3 层 */
+.depth0 {
+  display: contents;
+}
+
+.depth1 {
+  padding-left: calc(var(--icon-sm) + var(--space-2));
+}
+
+.depth2 {
+  padding-left: calc((var(--icon-sm) + var(--space-2)) * 2);
+}
+
+.depth3 {
+  padding-left: calc((var(--icon-sm) + var(--space-2)) * 3);
+}
+
+.empty {
+  padding: var(--space-1) var(--space-2);
+}

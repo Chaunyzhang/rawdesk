@@ -1,0 +1,140 @@
+.stream {
+  display: flex;
+  flex: 1;
+  flex-direction: column-reverse;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* 两头渐隐：往上翻的字滚到窗口上沿、往下滚到输入框上沿时淡出，不被一刀切断；停着时两头是留白，不挡字 */
+  mask-image: linear-gradient(to bottom, transparent, black var(--space-6), black calc(100% - var(--space-4)), transparent);
+}
+
+.column {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  gap: var(--space-8);
+  width: 100%;
+  max-width: var(--layout-reading);
+  margin-inline: auto;
+  padding: var(--space-6);
+}
+
+.round {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.asked {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-1);
+}
+
+/* 未发送 · 重试：和投递说明同一行位置，靠右 */
+.failed {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.ask {
+  max-width: 78%;
+  padding: var(--space-3) var(--space-4);
+}
+
+.end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--control-sm);
+}
+
+.empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding-block: var(--space-12);
+}
+
+.dockline {
+  position: relative; /* “回到最新”按它定位 */
+  flex: none;
+  width: 100%;
+  max-width: var(--layout-reading);
+  margin-inline: auto;
+  padding: 0 var(--space-6) var(--space-6);
+}
+
+.tools,
+.target,
+.detailHead,
+.delivery {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.grow {
+  flex: 1;
+}
+
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  overflow-y: auto;
+}
+
+.delivery {
+  height: var(--control-md);
+}
+
+.earlier {
+  display: flex;
+  justify-content: center;
+}
+
+.target {
+  min-width: 0;
+  gap: var(--space-1);
+}
+
+/* 对话里的决策卡：一圈细框，框里四周留 16px，卡里的字不和上下回复对齐（老板 2026-12-04） */
+.card {
+  padding: var(--space-4);
+}
+
+/* 一段回复 + 下面一行工具（复制）；工具平时藏着、悬停或键盘进来时出现，那一行一直占着 */
+.reply {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+/* 复制那一行：正在说的那段还没有“复制”，也占着同样高，说完换成整段时不跳 */
+.replyTools {
+  display: flex;
+  min-height: var(--control-sm);
+  visibility: hidden;
+}
+
+.reply:hover .replyTools,
+.reply:focus-within .replyTools {
+  visibility: visible;
+}
+
+/* 回到最新：输入框上方正中，离输入框 12 */
+.latest {
+  position: absolute;
+  bottom: calc(100% + var(--space-3));
+  left: 50%;
+  z-index: 1;
+  transform: translateX(-50%);
+}

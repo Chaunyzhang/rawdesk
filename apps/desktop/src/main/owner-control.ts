@@ -1,0 +1,291 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type {
+  CommandError, CompanyAddress, ErrorCode, FailedReceipt, InstanceAddress, Receipt, RequestEnvelope, Retry, RoleAddress,
+  TargetAddress,
+} from '@rawdesk/contracts/base';
+import type {
+  ChallengeRequest, GrantSnapshot, InboxItem, InboxSnapshot, ListGrantsParams, ListInboxParams, OwnerChallenge, SignedProof,
+} from '@rawdesk/contracts/owner';
+import type { OperationTypes as OwnerOperationTypes, operations as ownerOperations } from '@rawdesk/contracts/owner/operations';
+import type { OperationTypes as RoundOperationTypes, operations as roundOperations } from '@rawdesk/contracts/round/operations';
+import type { OwnerControlPort } from '@rawdesk/system-integrations/darwin/owner-port';
+import type { Outcome } from '../preload/mail.js';
+import { isErrorCode, type FailureDetail } from '../renderer/errors.js';
+import {
+  ownerChannels, type BudgetSource, type BudgetView, type GrantChange, type LimitChange, type OwnerChange, type OwnerPreview,
+  type OwnerResult,
+} from '../preload/owner.js';
+import { protocolMajor, type DesktopInstance, type Shell } from './shell.js';
+
+type Operations = OwnerOperationTypes & RoundOperationTypes;
+type OwnerMethod = keyof Operations;
+type Catalog = typeof ownerOperations & typeof roundOperations;
+type OwnerMethodOfKind<Kind extends string> = {
+  [M in OwnerMethod]: Catalog[M]['kind'] extends Kind ? M : never;
+}[OwnerMethod];
+
+export type OwnerEnvelope<M extends OwnerMethod> = RequestEnvelope<M, Operations[M]['target'], Operations[M]['params']>;
+type CommandResult<M extends string> = M extends OwnerMethod ? Operations[M]['result'] : Record<string, unknown>;
+
+// The trusted control connection of this desktop. The engine takes the control identity from the
+// connection, so only this client can reach trustedOwner operations. Commands may belong to groups
+// frozen later, such as approvals. Failures reject with `{ error: CommandError }`; an unknown outcome
+// resolves as needsReconciliation; any other rejection means the request was lost.
+export interface OwnerClient {
+  readonly instance: InstanceAddress;
+  command<M extends string>(request: RequestEnvelope<M, TargetAddress, Record<string, unknown>>): Promise<Receipt<CommandResult<M>>>;
+  query<M extends OwnerMethodOfKind<'query'>>(request: OwnerEnvelope<M>): Promise<Operations[M]['result']>;
+}
+
+export type ConnectOwner = (endpoint: Pick<DesktopInstance, 'instanceId' | 'instanceRoot'>) => Promise<OwnerClient>;
+
+// A trusted operation the desk may have the owner confirm. targetId names the row whose version
+// expectedVersion carries; a row held once per company names the company the change is for. Params are
+// untrusted renderer input and may be malformed; throwing refuses them.
+export interface OwnerOperation {
+  targetId(params: Record<string, unknown>, company: CompanyAddress): string;
+}
+
+// Built in for this desk. Later desk modules register their own operations when the desk is wired.
+export const ownerOperationsBuiltIn: Readonly<Record<string, OwnerOperation>> = {
+  'budget.setLimit': {
+    // One limit per ledger scope.
+    targetId: params => {
+      const { kind, scopeId, windowId } = (params as LimitChange['params']).limit.scope;
+      return ['budget.limit', kind, scopeId, ...(windowId === undefined ? [] : [windowId])].join(':');
+    },
+  },
+  'privacy.setGrant': {
+    // One grant per business, execution and credential reference.
+    targetId: params => {
+      const { businessId, execution, credentialRef } = (params as GrantChange['params']).grant;
+      return ['privacy.grant', businessId, execution.deviceId, execution.instanceId, credentialRef].join(':');
+    },
+  },
+};
+
+// Keys sorted by UTF-16 code unit at every level, arrays in order, JSON.stringify escaping, no whitespace.
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value).filter(([, member]) => member !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return `{${entries.map(([key, member]) => `${JSON.stringify(key)}:${canonicalJson(member)}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+const withoutProof = (params: Record<string, unknown>) => {
+  const { proof: _proof, ...rest } = params;
+  return rest;
+};
+
+// The digest covers the request without its proof.
+export function previewChange(change: OwnerChange, operation: OwnerOperation): OwnerPreview {
+  const params = withoutProof(change.params);
+  const canonical = canonicalJson({ method: change.operation, target: change.company, params, expectedVersion: change.expectedVersion });
+  return {
+    targetId: operation.targetId(params, change.company),
+    targetVersion: change.expectedVersion,
+    canonical,
+    digest: createHash('sha256').update(canonical, 'utf8').digest('hex'),
+  };
+}
+
+const challengeRequest = (change: OwnerChange, preview: OwnerPreview): ChallengeRequest => ({
+  operation: change.operation, operationDigest: preview.digest, targetId: preview.targetId, targetVersion: preview.targetVersion,
+});
+
+const localError = (code: ErrorCode, retry: Retry): CommandError =>
+  ({ code, retry, location: 'desktop.owner-control', correlationId: randomUUID() });
+
+// The native owner proof rejects with its reason key as the error code; a version mismatch also carries the key
+// agent's version and the version this desktop requires. A key outside the contract codes keeps the reason under
+// ACCESS_DENIED.
+export function nativeFailure(reason: unknown, location: string): CommandError & FailureDetail {
+  const { code: key, version, requiredVersion } = (reason ?? {}) as { code?: unknown; version?: unknown; requiredVersion?: unknown };
+  const code = isErrorCode(key) ? key : 'ACCESS_DENIED';
+  const retry: Retry = code === 'PROTOCOL_UNSUPPORTED' || code === 'INSTANCE_MISMATCH' ? 'none'
+    : code === 'INVALID_ARGUMENT' ? 'correctInput' : 'sameCommand';
+  return {
+    code, retry, location, correlationId: randomUUID(),
+    ...(typeof key === 'string' && { reason: key }),
+    ...(typeof version === 'number' && typeof requiredVersion === 'number' && { version, requiredVersion }),
+  };
+}
+
+const carriedError = (reason: unknown): CommandError | undefined =>
+  (reason as { error?: CommandError } | undefined)?.error;
+
+const failed = (commandId: string, error: CommandError): FailedReceipt => ({ commandId, status: 'failed', error });
+
+// The proof of a first submission was consumed or lost with it. The owner checks the state, then makes a new change.
+const unknownOutcome = (commandId: string, error?: CommandError): FailedReceipt =>
+  ({ commandId, status: 'needsReconciliation', error: { ...(error ?? localError('EFFECT_UNKNOWN', 'reconcileFirst')), retry: 'reconcileFirst' } });
+
+const sameCompany = (a: CompanyAddress, b: CompanyAddress) =>
+  a.companyId === b.companyId && a.deviceId === b.deviceId && a.instanceId === b.instanceId;
+
+export interface OwnerControl {
+  inboxList(company: CompanyAddress, params: ListInboxParams): Promise<Outcome<InboxSnapshot>>;
+  inboxRead(company: CompanyAddress, itemId: string): Promise<Outcome<InboxItem>>;
+  budget(source: BudgetSource): Promise<Outcome<BudgetView>>;
+  grants(company: CompanyAddress, params: ListGrantsParams): Promise<Outcome<GrantSnapshot>>;
+  prepare(change: OwnerChange): Outcome<OwnerPreview>;
+  confirm(change: OwnerChange, shownDigest: string): Promise<OwnerResult>;
+}
+
+export function createOwnerControl(
+  instance: Pick<DesktopInstance, 'instanceId' | 'instanceRoot'>, connect: ConnectOwner, signer: OwnerControlPort,
+  operations: Readonly<Record<string, OwnerOperation>> = ownerOperationsBuiltIn,
+): OwnerControl {
+  let connecting: Promise<OwnerClient> | undefined;
+  let live: OwnerClient | undefined;
+
+  async function client(company: CompanyAddress): Promise<OwnerClient | CommandError> {
+    if (company.instanceId !== instance.instanceId) return localError('INSTANCE_MISMATCH', 'none');
+    const attempt = connecting ??= connect({ instanceId: instance.instanceId, instanceRoot: instance.instanceRoot });
+    let connected: OwnerClient;
+    try {
+      connected = await attempt;
+    } catch (reason) {
+      if (connecting === attempt) connecting = undefined;
+      return carriedError(reason) ?? localError('HOST_OFFLINE', 'sameCommand');
+    }
+    if (connected.instance.instanceId !== instance.instanceId) {
+      if (connecting === attempt) connecting = undefined;
+      return localError('INSTANCE_MISMATCH', 'none');
+    }
+    if (connecting === attempt) live = connected;
+    // A company on another device is a wrong request, not a bad connection.
+    return connected.instance.deviceId === company.deviceId ? connected : localError('INSTANCE_MISMATCH', 'none');
+  }
+
+  function forget(local: OwnerClient) {
+    if (live !== local) return;
+    live = undefined;
+    connecting = undefined;
+  }
+
+  // A rejection without a CommandError means the connection is gone. The next request connects again.
+  function failure(local: OwnerClient, reason: unknown): CommandError {
+    const error = carriedError(reason);
+    if (!error) forget(local);
+    return error ?? localError('HOST_OFFLINE', 'sameCommand');
+  }
+
+  async function query<M extends OwnerMethodOfKind<'query'>>(
+    company: CompanyAddress, request: Omit<OwnerEnvelope<M>, 'protocolMajor' | 'commandId'>,
+  ): Promise<Outcome<Operations[M]['result']>> {
+    const local = await client(company);
+    if ('code' in local) return { ok: false, error: local };
+    const envelope = { protocolMajor, commandId: randomUUID(), ...request } as OwnerEnvelope<M>;
+    return local.query(envelope).then(
+      value => ({ ok: true as const, value }),
+      reason => ({ ok: false as const, error: failure(local, reason) }),
+    );
+  }
+
+  async function budget(source: BudgetSource): Promise<Outcome<BudgetView>> {
+    if (!('role' in source)) {
+      const read = await query<'budget.read'>(source.company, { method: 'budget.read', target: source.company, params: source.params });
+      return read.ok ? { ok: true, value: { company: source.company, snapshot: read.value } } : read;
+    }
+    const role: RoleAddress = source.role;
+    const company: CompanyAddress = { companyId: role.companyId, deviceId: role.deviceId, instanceId: role.instanceId };
+    const status = await query<'occupancy.status'>(company, { method: 'occupancy.status', target: role, params: {} });
+    if (!status.ok) return status;
+    const binding = status.value.attempt?.binding;
+    if (!binding) return { ok: true, value: { company } };
+    // An empty window list means the account brake does not apply to this round.
+    const windows = new Set(binding.accountWindowIds);
+    const read = await query<'budget.read'>(company, {
+      method: 'budget.read', target: company,
+      params: windows.size === 0 ? { businessId: binding.businessId } : { businessId: binding.businessId, accountRef: binding.accountRef },
+    });
+    if (!read.ok) return read;
+    const accountWindows = read.value.accountWindows.filter(window =>
+      window.scope.windowId !== undefined && windows.has(window.scope.windowId));
+    return { ok: true, value: { company, binding, snapshot: { ...read.value, accountWindows } } };
+  }
+
+  function preview(change: OwnerChange): Outcome<OwnerPreview> {
+    const operation = Object.hasOwn(operations, change.operation) ? operations[change.operation] : undefined;
+    if (!operation) return { ok: false, error: localError('ACCESS_DENIED', 'none') };
+    if (change.company.instanceId !== instance.instanceId) return { ok: false, error: localError('INSTANCE_MISMATCH', 'none') };
+    try {
+      return { ok: true, value: previewChange(change, operation) };
+    } catch {
+      return { ok: false, error: localError('INVALID_ARGUMENT', 'correctInput') };
+    }
+  }
+
+  async function confirm(change: OwnerChange, shownDigest: string): Promise<OwnerResult> {
+    const shown = preview(change);
+    if (!shown.ok) return failed(change.commandId, shown.error);
+    // The owner must have seen this exact change.
+    if (shown.value.digest !== shownDigest) return failed(change.commandId, localError('INVALID_ARGUMENT', 'correctInput'));
+    const local = await client(change.company);
+    if ('code' in local) return failed(change.commandId, local);
+
+    const request = challengeRequest(change, shown.value);
+    const issued = await local.command<'owner.challenge'>({
+      protocolMajor, commandId: randomUUID(), method: 'owner.challenge', target: change.company, params: request,
+    }).catch((reason): FailedReceipt => failed(change.commandId, failure(local, reason)));
+    // Nothing was signed or submitted, so the change itself has no outcome to reconcile.
+    if ('error' in issued) {
+      if (issued.status === 'needsReconciliation') forget(local);
+      return failed(change.commandId, issued.error.code === 'EFFECT_UNKNOWN' ? localError('HOST_OFFLINE', 'sameCommand') : issued.error);
+    }
+    const challenge: OwnerChallenge = issued.result;
+    if (canonicalJson(challenge.request) !== canonicalJson(request) || !sameCompany(challenge.company, change.company)) {
+      return failed(change.commandId, localError('ACCESS_DENIED', 'none'));
+    }
+
+    let answer: SignedProof | 'cancelled';
+    try {
+      answer = await signer.confirmAndSign(challenge, shown.value.digest);
+    } catch (reason) {
+      return failed(change.commandId, nativeFailure(reason, 'desktop.owner-control'));
+    }
+    if (answer === 'cancelled') return { status: 'cancelled' };
+
+    const params = { ...withoutProof(change.params), proof: answer };
+    const receipt = await local.command({
+      protocolMajor, commandId: change.commandId, method: change.operation, target: change.company, params,
+      expectedVersion: change.expectedVersion,
+    }).catch((reason): FailedReceipt => {
+      const error = carriedError(reason);
+      if (error && error.code !== 'EFFECT_UNKNOWN') return failed(change.commandId, error);
+      forget(local);
+      return unknownOutcome(change.commandId, error);
+    });
+    if (receipt.status !== 'needsReconciliation') return receipt;
+    forget(local);
+    return unknownOutcome(change.commandId, receipt.error);
+  }
+
+  return {
+    inboxList: (company, params) => query<'inbox.list'>(company, { method: 'inbox.list', target: company, params }),
+    inboxRead: (company, itemId) => query<'inbox.read'>(company, { method: 'inbox.read', target: company, params: { itemId } }),
+    budget,
+    grants: (company, params) => query<'privacy.listGrants'>(company, { method: 'privacy.listGrants', target: company, params }),
+    prepare: preview,
+    confirm,
+  };
+}
+
+// The signer is the native owner proof loaded in this main process. The renderer only reaches these channels.
+// Desk wiring adds the operations of later desk modules; anything not registered is refused.
+export function mountOwnerControl(
+  shell: Pick<Shell, 'instance' | 'handle'>, connect: ConnectOwner, signer: OwnerControlPort,
+  extraOperations: Readonly<Record<string, OwnerOperation>> = {},
+): void {
+  const control = createOwnerControl(shell.instance, connect, signer, { ...extraOperations, ...ownerOperationsBuiltIn });
+  shell.handle(ownerChannels.inboxList, (_, company: CompanyAddress, params: ListInboxParams) => control.inboxList(company, params));
+  shell.handle(ownerChannels.inboxRead, (_, company: CompanyAddress, itemId: string) => control.inboxRead(company, itemId));
+  shell.handle(ownerChannels.budget, (_, source: BudgetSource) => control.budget(source));
+  shell.handle(ownerChannels.grants, (_, company: CompanyAddress, params: ListGrantsParams) => control.grants(company, params));
+  shell.handle(ownerChannels.prepare, (_, change: OwnerChange) => control.prepare(change));
+  shell.handle(ownerChannels.confirm, (_, change: OwnerChange, digest: string) => control.confirm(change, digest));
+}
