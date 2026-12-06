@@ -1,7 +1,8 @@
-import { execFileSync, type ChildProcess } from 'node:child_process';
+import { installApprovalPrograms } from '../slice-7/approval-programs.js';
+import type { ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
@@ -34,7 +35,7 @@ vi.mock('node:child_process', async original => {
   const run = promisify(actual.execFile);
   const wrapped = (...args: Parameters<typeof actual.execFile>) => actual.execFile(...args);
   Object.defineProperty(wrapped, promisify.custom, { value(file: string, args: string[], ...rest: unknown[]) {
-    if (file === '/usr/sbin/sysctl') return Promise.resolve({ stdout: args[1] === 'kern.bootsessionuuid' ? 'fixture-boot' : '20000\n200000\n2000' });
+    if (process.platform === 'darwin' && file === '/usr/sbin/sysctl') return Promise.resolve({ stdout: args[1] === 'kern.bootsessionuuid' ? 'fixture-boot' : '20000\n200000\n2000' });
     return Reflect.apply(run, undefined, [file, args, ...rest]);
   } });
   return { ...actual, execFile: wrapped, fork(...args: Parameters<typeof actual.fork>) {
@@ -43,9 +44,12 @@ vi.mock('node:child_process', async original => {
     return child;
   }, spawn: (...args: Parameters<typeof actual.spawn>) => {
     const options = args[2];
-    if (typeof args[0] === 'string' && args[0].endsWith('/rawdesk-tree-proxy') && options?.env)
+    if (process.platform === 'darwin' && typeof args[0] === 'string' && args[0].endsWith('/rawdesk-tree-proxy') && options?.env)
       options.env = { ...options.env, DYLD_INSERT_LIBRARIES: join(dirname(args[0]), 'boot-probe.dylib') };
-    return actual.spawn(...args);
+    const child = actual.spawn(...args);
+    if (process.platform === 'win32' && args[0] === process.execPath && Array.isArray(args[1]) && args[1].includes('--shared-host'))
+      hostProcesses.set(child, once(child, 'exit'));
+    return child;
   } };
 });
 
@@ -55,7 +59,7 @@ type Node = ReturnType<typeof createLanNode>;
 function route(node: Node): ReturnType<Parameters<typeof peerRoundRoute>[2]> {
   return { live: node.live, request: (peer, gen, kind, wire, signal) => node.request(peer, kind, wire, undefined, signal, gen) };
 }
-it.runIf(process.platform === 'darwin').each(['codex', 'claude-js', 'claude-native'])('opens %s on its original executor tree', async scenario => {
+it.each(['codex', 'claude-js', 'claude-native'])('opens %s on its original executor tree', async scenario => {
   const claude = scenario.startsWith('claude');
   const driverId = claude ? 'claude' : 'codex';
   const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
@@ -163,6 +167,10 @@ it.runIf(process.platform === 'darwin').each(['codex', 'claude-js', 'claude-nati
       return result.value;
     } finally { socket.destroy(); }
   }
+  async function admittedPid(pid: number) {
+    if (process.platform !== 'win32' || scenario === 'claude-js') return pid;
+    return (await readProcessSnapshot(execRoot)).get(pid)?.parentPid;
+  }
   async function expectExited(inventory: Awaited<ReturnType<typeof readInventory>>) {
     const remaining = await readProcessSnapshot(execRoot);
     for (const entry of inventory) {
@@ -174,12 +182,11 @@ it.runIf(process.platform === 'darwin').each(['codex', 'claude-js', 'claude-nati
   }
   try {
     const source = join(checkout, 'apps/supervisor/test/stage-2/task-wire');
-    symlinkSync(join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy'), join(bin,'rawdesk-tree-proxy'));
-    execFileSync('xcrun', ['clang','-std=c17',join(checkout,'packages/process-platform/native/macos/process-identity.c'),'-lproc','-o',join(bin,'process-identity')]);
-    execFileSync('xcrun', ['clang','-dynamiclib',join(source,'boot-probe.c'),'-o',join(bin,'boot-probe.dylib')]);
+    installApprovalPrograms(checkout, bin);
     writeFileSync(join(bin,'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout,'apps/driver-host/target/src/main.js')).href) + ');');
-    const executable = join(bin, scenario === 'claude-js' ? 'cli.js' : 'vendor');
-    writeFileSync(executable, '#!' + process.execPath + '\n' + readFileSync(join(source, claude ? 'claude-account.cjs' : 'vendor.cjs'), 'utf8'), { mode: 0o700 });
+    const wrapped = process.platform === 'win32' && scenario !== 'claude-js';
+    const executable = join(bin, scenario === 'claude-js' ? 'cli.js' : wrapped ? 'vendor.exe' : 'vendor');
+    writeFileSync(wrapped ? join(bin, 'vendor.cjs') : executable, '#!' + process.execPath + '\n' + readFileSync(join(source, claude ? 'claude-account.cjs' : 'vendor.cjs'), 'utf8'), { mode: 0o700 });
     const driverVersion = claude ? createRequire(join(checkout,'apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk').claudeDriverVersion : 'observed-1';
     writeFileSync(join(execRoot,'workspace-roots.json'), JSON.stringify([{ ownerDeviceId: execution.deviceId, rootId: 'builds', localPath: cwd }]));
     writeFileSync(join(execRoot,'execution.json'), JSON.stringify({ accounts: { official: { executable, configDir: accountRoot,
@@ -222,7 +229,7 @@ it.runIf(process.platform === 'darwin').each(['codex', 'claude-js', 'claude-nati
         expect(controlAcks).toBeGreaterThan(0);
         const prompts = readFileSync(join(accountRoot,'prompts'),'utf8').trim().split('\n').map(line => JSON.parse(line));
         expect(prompts).toHaveLength(1);
-        expect(prompts[0].pid).toBe(fixture.row('execution.send', launch.permit.binding.round.attemptId).identity.agent.pid);
+        expect(await admittedPid(prompts[0].pid)).toBe(fixture.row('execution.send', launch.permit.binding.round.attemptId).identity.agent.pid);
         await fixture.probes.pending(launch.permit.binding.round.role.roleId);
         const inventory = await readInventory(execRoot);
         expect(inventory).toHaveLength(1);
@@ -250,7 +257,7 @@ it.runIf(process.platform === 'darwin').each(['codex', 'claude-js', 'claude-nati
       } else {
         expect(recoveryProbes).toContain(launches[0]!.permit.binding.round.attemptId);
       }
-      expect(inputs.at(-1).pid).toBe(fixture.row('execution.send', launch.permit.binding.round.attemptId).identity.agent.pid);
+      expect(await admittedPid(inputs.at(-1).pid)).toBe(fixture.row('execution.send', launch.permit.binding.round.attemptId).identity.agent.pid);
       expect(await call('lookup', { link: pending.at(-1)!.link, original: launch })).toEqual({ launch, state: 'accepted' });
       expect(fixture.audits(launch.permit.binding.round.attemptId).includes('injected')).toBe(allowed);
       const settings = readFileSync(join(cwd,'session-settings'), 'utf8').trim().split('\n').at(-1)!;
@@ -320,7 +327,7 @@ it.runIf(process.platform === 'darwin').each(['codex', 'claude-js', 'claude-nati
     watchHost.mockRestore();
     if (originalSecret === undefined) delete process.env[secretKey]; else process.env[secretKey] = originalSecret;
     await left?.close(); await right?.close();
-    execRoute.close(); hostRoute.close();
+    await execRoute.close(); await hostRoute.close();
     await Promise.all([guardian,server].map(listener => new Promise<void>(resolve => listener.close(() => resolve()))));
     fixture?.close();
     // Only children forked by this fixture. Proxies and official CLIs are retired by verified tree identity above.

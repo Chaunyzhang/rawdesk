@@ -14,8 +14,14 @@ it('rejects a Git link into a target protected directory before creating the che
     mkdirSync(join(b.files, 'a'));
     writeFileSync(join(b.files, 'a', 'marker.txt'), 'public only on B');
     repository(source);
-    symlinkSync('../../a/marker.txt', join(source, 'link'), 'file');
-    git(source, 'add', 'link');
+    if (process.platform === 'win32') {
+      writeFileSync(join(source, 'link'), '../../a/marker.txt');
+      const blob = git(source, 'hash-object', '-w', '--', 'link');
+      git(source, 'update-index', '--add', '--cacheinfo', '120000,' + blob + ',link');
+    } else {
+      symlinkSync('../../a/marker.txt', join(source, 'link'), 'file');
+      git(source, 'add', 'link');
+    }
     git(source, 'commit', '-m', 'link');
     const location = address(b.peer.address, 'deep/repo');
     const { revision } = await peer.client.query(route(wire(b.peer.address, 'workspaces.list', location), 'Read'), signal) as WorkspaceListing;

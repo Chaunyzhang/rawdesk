@@ -204,6 +204,10 @@
       "complete": true
     },
     "directory": {"volumeId": "volume-2", "fileId": "991"},
+    "revision": {
+      "location": {"holder": {"deviceId": "worker-box", "instanceId": "exec-blue"}, "rootId": "drafts", "relativePath": "."},
+      "version": 3, "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
     "entries": []
   },
   "readFile": {

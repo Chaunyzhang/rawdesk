@@ -13,8 +13,20 @@ if (process.argv[2] === '--lock-fd') {
 }
 const b = JSON.parse(process.env.RAWDESK_TREE_LAUNCH);
 const child = spawn(b.command, b.args, { cwd: b.cwd, env: b.env, detached: true, stdio: ['pipe','pipe','pipe'] });
-function stop() { child.kill(); process.exit(); }
-process.on('SIGTERM', stop);
+const childExited = new Promise(resolve => {
+  child.once('exit', resolve);
+  child.once('error', resolve);
+});
+let stopping = false;
+async function stop(code = 0) {
+  if (stopping) return;
+  stopping = true;
+  child.kill();
+  const force = setTimeout(() => child.kill('SIGKILL'), 1500);
+  try { await childExited; } finally { clearTimeout(force); }
+  process.exit(code);
+}
+process.on('SIGTERM', () => void stop());
 process.on('exit', () => child.kill());
 (async () => {
   await once(child, 'spawn');
@@ -61,7 +73,7 @@ process.on('exit', () => child.kill());
   socket('m-archive', () => {});
   socket('seal', (s, lines) => lines.once('line', () => s.end(JSON.stringify({ tree: b.tree, positions: [], segments: [], gaps: [] }))));
   socket('round', (s, lines) => lines.once('line', line => { round = JSON.parse(line).round; s.end('ok'); }));
-  socket('release', (s, lines) => lines.once('line', () => s.end('ok', stop)));
+  socket('release', (s, lines) => lines.once('line', () => s.end('ok', () => void stop())));
   await Promise.all(servers);
   writeFileSync(join(b.sockets, 'ready'), JSON.stringify({ ...kernel, host: b.hostPid }));
-})().catch(error => { console.error(error); stop(); });
+})().catch(error => { console.error(error); void stop(1); });

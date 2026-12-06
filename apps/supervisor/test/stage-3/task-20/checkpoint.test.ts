@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import { watchFile, unwatchFile } from 'node:fs';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -11,7 +12,7 @@ vi.mock('node:fs', async original => {
 });
 
 it('replays the bound disk outbox in order and unregisters its own file listener on cancellation', async () => {
-  const root = await mkdtemp('/tmp/rd-checkpoint20-');
+  const root = await mkdtemp(join(tmpdir(), 'rd-checkpoint20-'));
   const { frame: { launch }, context: { challenge } } = originalRound();
   const stop = new AbortController(), report = vi.fn(async (_method: string, _params: any) => true);
   const dir = join(root, 'trees', launch.tree.launchId), path = join(dir, 'driver.json');

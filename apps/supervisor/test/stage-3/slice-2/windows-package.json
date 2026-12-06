@@ -1,0 +1,28 @@
+{
+  "point": "BB3zve2IextB/bmnskRDwecY7ZFWV5vo33VrHiXieHume1GPOWD/ibM181xeeiutceNKCXc16oQsPnCbrVQAaBs=",
+  "fingerprint": "sha256:ddc95408bc6bd8720cdbb3726da22f83f5cacaccd131065646785a68dfa6e9e0",
+  "signed": {
+    "manifest": {
+      "arch": "x64",
+      "artifactDigestFormat": "portable-v2",
+      "build": {
+        "artifactDigest": "b6a6143321e1135b91a6b167f4c1359a96076ef5a7001b616f1ad8fcba30d83c",
+        "buildId": "1111111111111111111111111111111111111111"
+      },
+      "engineVersion": 1,
+      "executablePaths": [
+        "bin/rawdesk-launcher.exe",
+        "bin/é工具"
+      ],
+      "platform": "win32",
+      "sourceCommit": "1111111111111111111111111111111111111111",
+      "sourceRepository": "rawdesk/proof",
+      "sourceTree": "2222222222222222222222222222222222222222"
+    },
+    "proof": {
+      "manifestDigest": "3deaa718e1e7135d86fe789f9f1f527b85e0a0362f3f9cccd8cb426912ab3755",
+      "publicKeyRef": "sha256:ddc95408bc6bd8720cdbb3726da22f83f5cacaccd131065646785a68dfa6e9e0",
+      "signature": "MEUCIQCRcKibREL3daOxsp1BQF4ys1DwF0WfnuBz8ICIgIFEggIgfR/V5JYsteYChoT7+EQrY6RvgCkvTKiGKDcErZR336M="
+    }
+  }
+}

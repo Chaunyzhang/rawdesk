@@ -15,7 +15,8 @@ vi.mock('../../../src/host-pool.js', () => ({ HostPool: class {
   async reserve() { return { state: 'reserved', hostLaunchId: 'shared' }; }
 } }));
 
-it('guardian shutdown disconnects the carrier without releasing either bound session', async () => {
+// Stage-2 shipped on macOS. The fixture stubs the Darwin boot query and fork-based host carrier.
+it.runIf(process.platform === 'darwin')('guardian shutdown disconnects the carrier without releasing either bound session', async () => {
   const local = { deviceId: 'device', instanceId: 'prod' };
   const allocate = vendorHosts('/fixture/instances/prod', local);
   const config = { account: { registration: { driverId: 'codex', execution: local } } };

@@ -17,7 +17,7 @@ async function fixture(run: (root: string, data: string) => void | Promise<void>
 it('reserves an absent protected name through the canonical parent before creation', () => fixture((root, data) => {
   const alias = join(root, 'alias'), workspace = join(root, 'work');
   mkdirSync(workspace);
-  symlinkSync(workspace, alias, 'dir');
+  symlinkSync(workspace, alias, process.platform === 'win32' ? 'junction' : 'dir');
   const guard = createPathGuard(data, [join(alias, 'vault')]);
   const dir = guard.open(workspace);
   try {
@@ -32,7 +32,7 @@ it('returns the same denial for existing and missing descendants of a protected 
   const zone = join(root, 'private'), alias = join(root, 'alias');
   mkdirSync(zone);
   writeFileSync(join(zone, 'fixture'), '');
-  symlinkSync(zone, alias, 'dir');
+  symlinkSync(zone, alias, process.platform === 'win32' ? 'junction' : 'dir');
   const guard = createPathGuard(data, [zone]);
   for (const path of [join(alias, 'fixture'), join(alias, 'absent'), join(alias, 'absent', 'child')]) {
     expect(() => guard.open(path)).toThrowError(expect.objectContaining({ code: 'ACCESS_DENIED' }));

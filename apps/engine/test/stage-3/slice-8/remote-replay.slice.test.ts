@@ -1,9 +1,10 @@
-import { execFileSync, type ChildProcess } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import type { ChildProcess } from 'node:child_process';
 
 import { once } from 'node:events';
 import { BroadcastChannel } from 'node:worker_threads';
 import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, watchFile, unwatchFile } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, watchFile, unwatchFile } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -38,7 +39,7 @@ vi.mock('node:child_process', async original => {
   const run = promisify(actual.execFile);
   const wrapped = (...args: Parameters<typeof actual.execFile>) => actual.execFile(...args);
   Object.defineProperty(wrapped, promisify.custom, { value(file: string, args: string[], ...rest: unknown[]) {
-    if (file === '/usr/sbin/sysctl') return Promise.resolve({ stdout: args[1] === 'kern.bootsessionuuid' ? 'fixture-boot' : '20000\n200000\n2000' });
+    if (process.platform === 'darwin' && file === '/usr/sbin/sysctl') return Promise.resolve({ stdout: args[1] === 'kern.bootsessionuuid' ? 'fixture-boot' : '20000\n200000\n2000' });
     return Reflect.apply(run, undefined, [file, args, ...rest]);
   } });
   return { ...actual, execFile: wrapped, fork(...args: Parameters<typeof actual.fork>) {
@@ -47,20 +48,23 @@ vi.mock('node:child_process', async original => {
     return child;
   }, spawn: (...args: Parameters<typeof actual.spawn>) => {
     const options = args[2];
-    if (typeof args[0] === 'string' && args[0].endsWith('/rawdesk-tree-proxy') && options?.env)
+    if (process.platform === 'darwin' && typeof args[0] === 'string' && args[0].endsWith('/rawdesk-tree-proxy') && options?.env)
       options.env = { ...options.env, DYLD_INSERT_LIBRARIES: join(dirname(args[0]), 'boot-probe.dylib') };
-    return actual.spawn(...args);
+    const child = actual.spawn(...args);
+    if (process.platform === 'win32' && args[0] === process.execPath && Array.isArray(args[1]) && args[1].includes('--shared-host'))
+      hostProcesses.set(child, once(child, 'exit'));
+    return child;
   } };
 });
 
 const memory = vi.hoisted(() => ({ available: 1024 ** 3 }));
 vi.mock('node:os', async original => ({ ...await original<typeof import('node:os')>(), freemem: () => memory.available }));
-it.runIf(process.platform === 'darwin').each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])('replays the original vendor terminal and metering after %s replacement without resending input', async scenario => {
+it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])('replays the original vendor terminal and metering after %s replacement without resending input', async scenario => {
   const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
   const load = (path: string) => import(pathToFileURL(join(checkout, 'apps/supervisor', path)).href);
   const [{ peerRoundRoute }, { identity, trust }, { readInventory }] = await Promise.all([
     'src/peer-round-route.ts', 'test/stage-3/task-17/lan-fixture.ts', 'src/inventory.ts'].map(load));
-  const root = mkdtempSync('/tmp/rd-replay20-'), hostRoot = join(root, 'company-device', 'instances', 'instance'), execRoot = join(root, 'executor-device', 'instances', 'blue');
+  const root = mkdtempSync(join(tmpdir(), 'rd-replay20-')), hostRoot = join(root, 'company-device', 'instances', 'instance'), execRoot = join(root, 'executor-device', 'instances', 'blue');
   const bin = join(execRoot, 'bin'), cwd = join(execRoot, 'workspace'), configDir = join(execRoot, 'profile');
   const local = { deviceId: company.deviceId, instanceId: company.instanceId }, execution = { deviceId: 'worker', instanceId: 'blue' };
   const hostEndpoint = { instanceRoot: hostRoot, instanceId: local.instanceId }, endpoint = { instanceRoot: execRoot, instanceId: execution.instanceId };
@@ -128,18 +132,25 @@ it.runIf(process.platform === 'darwin').each(['network', 'writer', 'interrupt', 
   const paths = new Set<string>();
   try {
     const source = join(checkout, 'apps/supervisor/test/stage-2/task-wire');
-    symlinkSync(join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
-    execFileSync('xcrun', ['clang', '-std=c17', join(checkout, 'packages/process-platform/native/macos/process-identity.c'), '-lproc', '-o', join(bin, 'process-identity')]);
-    execFileSync('xcrun', ['clang', '-dynamiclib', join(source, 'boot-probe.c'), '-o', join(bin, 'boot-probe.dylib')]);
+    const { installApprovalPrograms } = await load('test/stage-3/slice-7/approval-programs.ts');
+    installApprovalPrograms(checkout, bin);
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
-    const executable = join(bin, 'vendor');
+    const windows = process.platform === 'win32';
+    const executable = join(bin, windows ? 'vendor.exe' : 'vendor');
     const script = readFileSync(join(source, 'vendor.cjs'), 'utf8');
-    const vendor = scenario === 'interrupt' ? script.replace("body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence'", "body.inputs[0].body === 'one input'") : script.replace("else finish('completed');", `else process.once('SIGUSR2', () => {
-      send({ method: 'thread/tokenUsage/updated', params: { threadId: thread, turnId: turn.id,
-        tokenUsage: { total: { totalTokens: 12, inputTokens: 5, cachedInputTokens: 2, outputTokens: 7 } } } });
-      finish('completed');
-    });`);
-    writeFileSync(executable, '#!' + process.execPath + '\n' + vendor, { mode: 0o700 });
+    const vendor = scenario === 'interrupt' ? script.replace("body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence'", "body.inputs[0].body === 'one input'") : script.replace("else finish('completed');", `else {
+      const gate = join(process.cwd(), 'finish-replay');
+      const finishReplay = () => {
+        if (!existsSync(gate)) return;
+        require('node:fs').unwatchFile(gate, finishReplay);
+        send({ method: 'thread/tokenUsage/updated', params: { threadId: thread, turnId: turn.id,
+          tokenUsage: { total: { totalTokens: 12, inputTokens: 5, cachedInputTokens: 2, outputTokens: 7 } } } });
+        finish('completed');
+      };
+      require('node:fs').watchFile(gate, { interval: 15 }, finishReplay);
+      finishReplay();
+    }`);
+    writeFileSync(windows ? join(bin, 'vendor.cjs') : executable, '#!' + process.execPath + '\n' + vendor, { mode: 0o700 });
     writeFileSync(join(execRoot, 'workspace-roots.json'), JSON.stringify([{ ownerDeviceId: execution.deviceId, rootId: 'builds', localPath: cwd }]));
     writeFileSync(join(execRoot, 'execution.json'), JSON.stringify({ accounts: { official: { executable, configDir, driverId: 'codex',
       driverVersion: 'observed-1', authMode: 'subscription', estimatedMicros: 5, windows: [] } } }));
@@ -196,7 +207,7 @@ it.runIf(process.platform === 'darwin').each(['network', 'writer', 'interrupt', 
     };
     paths.add(record); watchFile(record, { interval: 15 }, observe);
     if (scenario !== 'interrupt') {
-      process.kill(proc.agent.pid, 'SIGUSR2');
+      writeFileSync(join(cwd, 'finish-replay'), '');
       await until(retained.promise, 'retained terminal and usage');
     }
     expect(fixture.row('occupancy.attempt', round.attemptId).terminalSourceId).toBeUndefined();
@@ -246,7 +257,7 @@ it.runIf(process.platform === 'darwin').each(['network', 'writer', 'interrupt', 
       const current = original && remaining.get(original.pid);
       if (current && sameProcess(current, original)) process.kill(original.pid, 'SIGKILL');
     }
-    await left?.close(); await right?.close(); host.close(); worker.close();
+    await left?.close(); await right?.close(); await host.close(); await worker.close();
     await Promise.all([server, guardian].map(s => new Promise<void>(r => s.close(() => r()))));
     fixture?.close(); db?.close(); committed.close();
     for (const child of hostProcesses.keys()) if (child.exitCode === null && child.signalCode === null) child.kill();

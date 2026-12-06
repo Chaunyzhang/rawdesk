@@ -1,3 +1,4 @@
+import { cachedProgram, proxyName } from '../../stage-3/slice-7/approval-programs.js';
 import { execFile, fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -8,8 +9,8 @@ import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 import type { StreamPosition, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { TreeRef } from '@rawdesk/contracts/tree';
-import { nativeProgram } from '@rawdesk/process-platform/process-identity';
-import { readProcessSnapshot } from '@rawdesk/process-platform/darwin/process-identity';
+import { nativeProgram, readProcessSnapshot } from '@rawdesk/process-platform/process-identity';
+import { hostSystemEnvironment } from '../../../src/host-platform.js';
 import { HostPool } from '../../../src/host-pool.js';
 import { readLaunch, saveEntry } from '../../../src/inventory.js';
 import { versionDirectory } from '../../../src/runtime/launcher.js';
@@ -49,8 +50,12 @@ async function setup(root: string, children: Children) {
   const instance = join(root, 'instances', device.instanceId);
   await mkdir(join(root, 'bin'), { recursive: true });
   await copyFile(nativeProgram(), nativeProgram(root));
-  const sampler = fileURLToPath(new URL('../../../../../packages/process-platform/native/macos/process-identity.c', import.meta.url));
-  await execute('/usr/bin/xcrun', ['clang', '-std=c17', sampler, '-lproc', '-o', join(root, 'bin', 'process-identity')]);
+  const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
+  if (process.platform === 'darwin') {
+    await copyFile(cachedProgram(checkout, 'process-identity'), join(root, 'bin/process-identity'));
+  } else {
+    await copyFile(join(checkout, 'apps/tree-proxy/target/release', proxyName), join(root, 'bin', proxyName));
+  }
   const sample = () => readProcessSnapshot(root);
   const pool = new HostPool({ instanceRoot: instance, versionRoot: root, execution: device, processes: sample, bootId: 'fixture-boot' }, {
     hostSessions: () => 2, measure: async () => ({ available: room, idleTree: { bytes: 1, threads: 1, processes: 1, fileDescriptors: 1 }, openRound: { ...room, bytes: 0, threads: 0, processes: 0, fileDescriptors: 0 } }),
@@ -58,7 +63,7 @@ async function setup(root: string, children: Children) {
   const account = { accountRef: 'original-account', version: 1, registration: { execution: device, driverId: 'fixture',
     configRef: 'test-config', authMode: 'subscription' as const } };
   const source = await readFile(new URL('./vendor.cjs', import.meta.url), 'utf8');
-  const version: Ports['version'] = async (path, env) => (await execute(path, ['--version'], { env })).stdout;
+  const version: Ports['version'] = async (path, env) => (await execute(process.execPath, [path, '--version'], { env: { ...hostSystemEnvironment(), ...env }, windowsHide: true })).stdout;
   async function install(n: number) {
     const build = { buildId: 'build-' + n, artifactDigest: String(n).repeat(64) };
     const dir = join(instance, versionDirectory(build));
@@ -72,7 +77,7 @@ async function setup(root: string, children: Children) {
   await writeFile(join(root, 'native-session'), target.vendorSessionId);
   async function launch(ref: TreeRef, v: typeof v1, vendorSessionId: string, env: NodeJS.ProcessEnv, hostProgram = v.executable.path) {
     const allocation = await pool.reserve({ tree: ref, account, compatibilityVersion: v.driverVersion });
-    const peer = fork(hostProgram, ['--host', root, vendorSessionId, v.executable.path], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env, execArgv: [] });
+    const peer = fork(hostProgram, ['--host', root, vendorSessionId, v.executable.path], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env: { ...hostSystemEnvironment(), ...env }, execArgv: [] });
     const live = { peer, exited: once(peer, 'exit'), hello: undefined as Hello | undefined };
     children.set(ref.launchId, live);
     const [hello] = await once(peer, 'message') as [Hello];
@@ -87,7 +92,7 @@ async function setup(root: string, children: Children) {
   }
   const old = await launch(tree('old'), v1, target.vendorSessionId, { DISABLE_AUTOUPDATER: '1' });
   const runtime = { execution: device, driverId: 'fixture', accountRef: account.accountRef, accountConfigVersion: '1',
-    platform: 'darwin', authMode: 'subscription' as const, configurationDigest: 'config',
+    platform: process.platform, authMode: 'subscription' as const, configurationDigest: 'config',
     actualHostBuild: old.hello.actualHostBuild, actualDriverVersion: old.hello.actualDriverVersion,
     actualExecutableVersion: old.hello.program.version };
   const original: Running = { session: old.session, generation: 1, version: v1, runtime, vendorSessionId: old.hello.vendorSessionId,
