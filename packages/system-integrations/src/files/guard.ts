@@ -1,5 +1,6 @@
 import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import type { BigIntStats } from 'node:fs';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -255,42 +256,51 @@ export function createPathGuard(instanceRoot: string, extra: readonly string[] =
       }, root);
     }
   }
-  // Git clones legitimately share immutable objects across repositories. Walk
-  // the metadata without following links and check shared objects against the
-  // protected directories by inode, without reading any protected contents.
-  function checkGitStorage(path: string, sharedObjects = false) {
-    const leaves = new Set<string>();
-    inspect(path, root => {
+  // Only walk the repository's Git metadata. Standard local clones share
+  // object inodes. Refs and worktree records still require all links here.
+  async function checkGitStorage(path: string, sharedObjects = false, signal?: AbortSignal) {
+    let root: OpenObject | undefined;
+    const aliases = new Map<string, { path: string; info: BigIntStats }[]>();
+    try {
+      signal?.throwIfAborted();
+      root = open(path);
       if (!root.info.isDirectory() || root.path !== path) denied();
-      const pending = [path], links: Links = new Map();
+      const pending = [path];
       while (pending.length) {
+        signal?.throwIfAborted();
         const dir = pending.pop()!;
-        const before = lstatSync(dir, { bigint: true });
-        if (!before.isDirectory() || realpathSync.native(dir) !== dir || protectedIds.has(zoneId(before))) denied();
-        for (const name of readdirSync(dir)) {
-          const child = join(dir, name), info = lstatSync(child, { bigint: true });
+        const before = await lstat(dir, { bigint: true });
+        if (!before.isDirectory() || await realpath(dir) !== dir || protectedIds.has(zoneId(before))) denied();
+        for (const name of await readdir(dir)) {
+          signal?.throwIfAborted();
+          const child = join(dir, name), info = await lstat(child, { bigint: true });
           checkName(child);
           if (protectedIds.has(zoneId(info)) || (!info.isFile() && !info.isDirectory())) denied();
           if (info.isDirectory()) pending.push(child);
-          else if (info.nlink > 1n) {
-            if (sharedObjects) leaves.add(zoneId(info));
-            else publicLinks(path, info, links);
+          else if (!sharedObjects && info.nlink > 1n) {
+            const id = key(info), group = aliases.get(id);
+            if (group) group.push({ path: child, info });
+            else aliases.set(id, [{ path: child, info }]);
           }
         }
-        const after = lstatSync(dir, { bigint: true });
+        const after = await lstat(dir, { bigint: true });
         if (key(before) !== key(after) || before.ctimeNs !== after.ctimeNs) conflict();
       }
-    });
-    if (!leaves.size) return;
-    const pending = zones.map(zone => canonicalPrefix(zone)), seen = new Set<string>();
-    while (pending.length) {
-      const path = pending.pop()!, info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-      if (!info) continue;
-      if (leaves.has(zoneId(info))) denied();
-      if (!info.isDirectory() || seen.has(key(info))) continue;
-      seen.add(key(info));
-      for (const name of readdirSync(path)) pending.push(join(path, name));
-    }
+      for (const [id, group] of aliases) for (const { path, info } of group) {
+        signal?.throwIfAborted();
+        permitted(path);
+        if (await realpath(path) !== path) denied();
+        const current = await lstat(path, { bigint: true });
+        if (key(current) !== id || current.nlink !== info.nlink || current.ctimeNs !== info.ctimeNs) conflict();
+        if (current.nlink !== BigInt(group.length)) denied();
+      }
+      root.verify();
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ESTALE') conflict();
+      if (code === 'EACCES' || code === 'EPERM' || code === 'ELOOP') denied();
+      throw error;
+    } finally { root?.close(); }
   }
   function checkIdentity(info: BigIntStats) {
     refresh();

@@ -46,6 +46,14 @@ export function workspaceGit(gitPath: () => Promise<string>) {
     repo.verify();
   }
 
+  async function refreshIndex(repo: Repository, signal: AbortSignal) {
+    await run(repo, ['update-index', '-q', '--refresh'], signal).catch(error => {
+      // Git reports unstaged or missing files with exit 1 and still refreshes
+      // clean entries. A real error must stop the checkout.
+      if (error.code !== 1) throw error;
+    });
+  }
+
   async function updateRef(repo: Repository, ref: string, oid: string, expected: string, detach: boolean,
     apply: () => Promise<void>, signal: AbortSignal) {
     const { child, done } = await start(repo, ['update-ref', '--stdin'], ['pipe', 'pipe', 'ignore'], signal);
@@ -71,7 +79,7 @@ export function workspaceGit(gitPath: () => Promise<string>) {
     }
   }
 
-  return { run, streams, updateRef, async text(...args: Parameters<typeof run>) {
+  return { run, streams, refreshIndex, updateRef, async text(...args: Parameters<typeof run>) {
     return (await run(...args)).toString('utf8').trimEnd();
   } };
 }

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
-import { canonicalJson, type ErrorCode, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { canonicalJson, type CommandError, type ErrorCode, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { ChunkTransferRef, PeerHello } from '@rawdesk/contracts/devices';
 import type { ChunkManifest } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -24,11 +24,15 @@ export function errorCode(error: unknown) {
   return reason?.error?.code ?? reason?.code;
 }
 
-export function problem(error: unknown, id: string) {
+export function problem(error: unknown, id?: string) {
   const code = errorCode(error);
   if (code && ['ACCESS_DENIED', 'INVALID_ARGUMENT', 'WRITE_CONFLICT', 'HOST_OFFLINE', 'NOT_FOUND', 'EXTERNAL_UNAVAILABLE',
     'PEER_IDENTITY_MISMATCH', 'INSTANCE_MISMATCH', 'PROTOCOL_UNSUPPORTED', 'EFFECT_UNKNOWN'].includes(code)) {
-    if ((error as { error?: unknown }).error) return error;
+    const wrapped = (error as { error?: CommandError }).error;
+    if (wrapped) {
+      const correlationId = typeof id === 'string' && id ? id : wrapped.correlationId;
+      return { error: { ...wrapped, correlationId: correlationId || localFailure(code as ErrorCode).error.correlationId } };
+    }
     return localFailure(code as ErrorCode, id);
   }
   if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') return localFailure('WRITE_CONFLICT', id);

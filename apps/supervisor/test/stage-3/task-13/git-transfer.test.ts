@@ -27,6 +27,7 @@ it('moves a Git pack and selected changes, refuses a dirty update and recovers a
     const sourceDraft = join(b.files, 'draft.txt'), destinationDraft = join(a.files, 'checkout', 'draft.txt');
     writeFileSync(sourceDraft, 'first commit\n');
     writeFileSync(join(b.files, 'remove.txt'), 'tracked file\n');
+    writeFileSync(join(b.files, 'untouched.txt'), 'clean indexed file\n');
     git(b.files, 'add', '.');
     git(b.files, 'commit', '-m', 'first');
     const first = git(b.files, 'rev-parse', 'HEAD');
@@ -46,6 +47,7 @@ it('moves a Git pack and selected changes, refuses a dirty update and recovers a
     expect(readFileSync(destinationDraft, 'utf8')).toBe('selected first edit\n');
     expect(existsSync(join(a.files, 'checkout', 'remove.txt'))).toBe(false);
     expect(existsSync(join(a.files, 'checkout', 'unselected.txt'))).toBe(false);
+    expect(git(join(a.files, 'checkout'), 'diff-files', '--name-only').split('\n')).toEqual(['draft.txt', 'remove.txt']);
 
     writeFileSync(sourceDraft, 'second commit\n');
     git(b.files, 'commit', '-m', 'second', '--', 'draft.txt');
@@ -54,10 +56,12 @@ it('moves a Git pack and selected changes, refuses a dirty update and recovers a
     const secondParams = { ...firstParams, source: next, files: [], expectedTargetCommit: first };
     const update = wire(b.peer.address, 'workspaces.transfer', secondParams);
     const send = () => peer.client.command(route(update, 'Write'), signal);
+    const targetIndex = join(a.files, 'checkout', '.git', 'index'), indexBeforeRefusal = readFileSync(targetIndex);
     await expect(send()).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     expect(incoming(a.endpoint.instanceRoot)).toHaveLength(1);
     expect(git(join(a.files, 'checkout'), 'rev-parse', 'HEAD')).toBe(first);
     expect(readFileSync(destinationDraft, 'utf8')).toBe('selected first edit\n');
+    expect(readFileSync(targetIndex)).toEqual(indexBeforeRefusal);
 
     git(join(a.files, 'checkout'), 'restore', '.');
     const index = readFileSync(join(b.files, '.git', 'index'));

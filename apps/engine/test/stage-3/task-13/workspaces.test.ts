@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { linkSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { InstanceAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
@@ -94,11 +94,14 @@ it('pins a Git checkout through restart, compares exact commits and copies only 
   } finally { source.close(); target.close(); rmSync(temp, { recursive: true, force: true }); }
 });
 
-it('uses local-clone objects and reads a full patch larger than one MiB', async () => {
+it('uses local-clone objects with unreadable protected descendants and reads a full patch larger than one MiB', async () => {
   const temp = realpathSync.native(mkdtempSync(join(tmpdir(), 'rawdesk-workspace-s3-13-')));
   const sourceRoot = holder(temp, a), cloneRoot = holder(temp, b);
   const clone = cloneRoot.create();
+  const unreadable = join(cloneRoot.instanceRoot, 'unreadable');
   try {
+    mkdirSync(unreadable);
+    chmodSync(unreadable, 0o000);
     git(sourceRoot.contents, 'init', '--initial-branch=main', '--template=');
     git(sourceRoot.contents, 'config', 'user.email', 'fixture@example.invalid');
     git(sourceRoot.contents, 'config', 'user.name', 'Fixture');
@@ -123,9 +126,16 @@ it('uses local-clone objects and reads a full patch larger than one MiB', async 
     await clone.prepare({ source: listed.revision!, destination: root(a), files: [], targetRef: 'refs/heads/copy' },
       pack, new AbortController().signal);
     expect(readFileSync(pack).subarray(0, 4).toString('ascii')).toBe('PACK');
-    linkSync(object, join(cloneRoot.instanceRoot, 'protected-object'));
+    const protectedObject = join(cloneRoot.instanceRoot, 'protected-object');
+    writeFileSync(protectedObject, 'private fixture');
+    rmSync(object);
+    symlinkSync(protectedObject, object, 'file');
     await expect(clone.list(root(b))).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
-  } finally { clone.close(); rmSync(temp, { recursive: true, force: true }); }
+  } finally {
+    chmodSync(unreadable, 0o700);
+    clone.close();
+    rmSync(temp, { recursive: true, force: true });
+  }
 });
 
 it('rechecks protected source and destination aliases even with a valid historical file revision', async () => {

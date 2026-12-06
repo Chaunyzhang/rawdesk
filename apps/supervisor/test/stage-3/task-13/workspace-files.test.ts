@@ -63,7 +63,9 @@ it('copies a selected directory file and resumes only the missing block through 
     const missing = route(wire(b.peer.address, 'workspaces.list', address(b.peer.address, 'missing')), 'Read');
     await expect(peer.client.query(missing, signal)).rejects.toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     rmSync(b.configPath);
-    await expect(peer.client.query(route(list, 'Read'), signal)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+    await expect(peer.client.query(route(list, 'Read'), signal)).rejects.toMatchObject({
+      error: { code: 'ACCESS_DENIED', correlationId: list.commandId },
+    });
     b.revoke(a.peer);
     await expect(peer.client.query(route(list, 'Read'), signal)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
   } finally { await network.close(); }

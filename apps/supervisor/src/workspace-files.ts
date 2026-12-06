@@ -278,7 +278,7 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
       if (issue) fault(issue, wire?.commandId);
       signal.throwIfAborted();
       switch (wire.method) {
-        case 'workspaces.list': return copy.list(wire.params as ListWorkspaceParams);
+        case 'workspaces.list': return copy.list(wire.params as ListWorkspaceParams, signal);
         case 'workspaces.find': return copy.files.find(wire.params as FindWorkspaceParams);
         case 'workspaces.read': return copy.files.read(wire.params as ReadWorkspaceParams);
         case 'workspaces.diff': return copy.diff(wire.params as FileComparison | CommitComparison, signal);
