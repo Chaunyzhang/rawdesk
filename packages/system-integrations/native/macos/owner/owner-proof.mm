@@ -1,5 +1,8 @@
 #import <Foundation/Foundation.h>
 #include "KeyAgentIPC.h"
+#ifdef RAWDESK_DEVELOPMENT_OWNER
+#include "dev-owner.h"
+#endif
 #include <node_api.h>
 #include <pwd.h>
 #include <unistd.h>
@@ -33,6 +36,26 @@ NSString *instanceRoot(NSString *instance, NSArray<NSString *> *args) {
         throw Failure{"INSTANCE_MISMATCH"};
     return [NSString stringWithFormat:@"%s/Library/Application Support/RawDesk/instances/%@", home, instance];
 }
+
+#ifdef RAWDESK_DEVELOPMENT_OWNER
+const DevOwner &developmentOwner() {
+    static const DevOwner owner = [] {
+        NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
+        NSUInteger instances = 0, roots = 0;
+        for (NSString *arg in args) {
+            if ([arg isEqual:@"--instance"] || [arg hasPrefix:@"--instance="]) ++instances;
+            if ([arg isEqual:@"--instance-root"]) throw Failure{"INSTANCE_MISMATCH"};
+            if ([arg hasPrefix:@"--instance-root="]) ++roots;
+        }
+        if (instances != 1 || roots > 1) throw Failure{"INSTANCE_MISMATCH"};
+        NSString *instance = launchInstance(args);
+        DevOwner verified = devOwner(instance, instanceRoot(instance, args));
+        if (!verified.requirement) throw Failure{"INSTANCE_MISMATCH"};
+        return verified;
+    }();
+    return owner;
+}
+#endif
 
 void check(napi_status status) {
     if (status != napi_ok) throw Failure{"INVALID_ARGUMENT"};
@@ -111,6 +134,9 @@ NSString *snapshot(napi_env env, napi_value challenge) {
 struct Work {
     bool enroll = false, cancelled = false;
     NSString *json = nil, *digest = nil, *control = nil, *endorsement = nil;
+#ifdef RAWDESK_DEVELOPMENT_OWNER
+    NSString *details = nil, *binding = nil;
+#endif
     NSData *output = nil;
     std::string failure;
     uint64_t version = 0, requiredVersion = 0;
@@ -124,6 +150,9 @@ void perform(napi_env, void *data) {
     Work &job = *static_cast<Work *>(data);
     @autoreleasepool {
         try {
+#ifdef RAWDESK_DEVELOPMENT_OWNER
+            xpc_object_t reply = devOwnerCall(developmentOwner(), job.enroll, job.json, job.digest, job.details, job.binding);
+#else
             NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
             NSString *instance = launchInstance(args);
             NSString *root = instanceRoot(instance, args);
@@ -133,6 +162,7 @@ void perform(napi_env, void *data) {
             xpc_object_t reply = rd_key_agent_call(instance.UTF8String, root.UTF8String,
                 RD_KEY_OWNER, RD_KEY_OWNER_VERSION, job.enroll ? "enroll" : "confirm",
                 message.bytes, message.length, job.digest.UTF8String);
+#endif
             if (!xpc_dictionary_get_bool(reply, "ok")) {
                 const char *reason = xpc_dictionary_get_string(reply, "error");
                 if (reason && strcmp(reason, "OWNER_CANCELLED") == 0) job.cancelled = true;
@@ -220,17 +250,31 @@ napi_value start(napi_env env, napi_callback_info info) {
     napi_value promise;
     if (napi_create_promise(env, &job->deferred, &promise) != napi_ok) return nullptr;
     try {
-        napi_value args[2];
-        size_t argc = 2;
+        napi_value args[5]; // Four supported arguments plus one to detect excess input.
+        size_t argc = sizeof(args) / sizeof(args[0]);
         void *mode;
         check(napi_get_cb_info(env, info, &argc, args, nullptr, &mode));
         job->enroll = mode != nullptr;
-        if (job->enroll && argc) {
-            if (argc != 1) throw Failure{"INVALID_ARGUMENT"};
-            job->json = nativeString(env, args[0]);
-            if (job->json.length != 64) throw Failure{"INVALID_ARGUMENT"};
-        } else if (!job->enroll) {
+        if (job->enroll) {
+            if (argc > 1) throw Failure{"INVALID_ARGUMENT"};
+            if (argc == 1) {
+                job->json = nativeString(env, args[0]);
+                NSCharacterSet *hex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"];
+                if (job->json.length != 64 || [job->json rangeOfCharacterFromSet:hex.invertedSet].location != NSNotFound)
+                    throw Failure{"INVALID_ARGUMENT"};
+            }
+        } else {
+#ifdef RAWDESK_DEVELOPMENT_OWNER
+            if (argc != 3 && argc != 4) throw Failure{"INVALID_ARGUMENT"};
+            job->details = nativeString(env, args[2]);
+            if (argc == 4) {
+                napi_valuetype type;
+                check(napi_typeof(env, args[3], &type));
+                if (type != napi_undefined) job->binding = nativeString(env, args[3]);
+            }
+#else
             if (argc != 2) throw Failure{"INVALID_ARGUMENT"};
+#endif
             job->json = snapshot(env, args[0]);
             job->digest = nativeString(env, args[1]);
         }
@@ -247,6 +291,14 @@ napi_value start(napi_env env, napi_callback_info info) {
 } // namespace
 
 NAPI_MODULE_INIT() {
+#ifdef RAWDESK_DEVELOPMENT_OWNER
+    try {
+        @autoreleasepool { developmentOwner(); }
+    } catch (const Failure &error) {
+        napi_throw_error(env, error.reason, error.reason);
+        return nullptr;
+    }
+#endif
     static bool enrollment = true;
     napi_property_descriptor methods[] = {
         {"confirmAndSign", nullptr, start, nullptr, nullptr, nullptr, napi_default, nullptr},

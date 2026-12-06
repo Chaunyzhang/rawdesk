@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isCreateCompanyRequest } from '@rawdesk/contracts/base';
 import type { CommandError, CompanyAddress, FailedReceipt, MessageAuthor, WorkspaceRef } from '@rawdesk/contracts/base';
 import type {
-  OrganizationObject, OrganizationRevision, OrganizationSubject, RevisionList, RoleSettings,
+  OrganizationObject, OrganizationRevision, OrganizationSubject, RevisionList, RoleAvatarRef, RoleSettings,
 } from '@rawdesk/contracts/organization';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { SessionToken } from '@rawdesk/contracts/work';
@@ -10,7 +10,7 @@ import { applyPreset, companyAddressFor, type CompanyPreset, type PresetRole } f
 import {
   organizationObject, organizationRef, organizationValue, organizationWorker, validateOrganizationValues, type OrganizationReader,
 } from '@rawdesk/organization/relations';
-import { validateSettings } from '@rawdesk/organization/settings';
+import { roleAvatarRef, validateSettings } from '@rawdesk/organization/settings';
 import { hasRole } from '@rawdesk/organization/workers';
 import { record } from '@rawdesk/owner-inbox/item';
 import type { CommandHandler } from './execute.js';
@@ -24,6 +24,7 @@ type OrganizationCaller = AuthenticatedCaller & { session?: SessionToken<'wire'>
 type Mutation = OrganizationRequest<'organization.update' | 'organization.archive' | 'organization.reviseSettings'>;
 type RowChange = NonNullable<DomainChanges['rows']>[number];
 type WriteReader = Parameters<CommandHandler['decide']>[0];
+type PrepareAvatar = (bytesBase64: string) => { ref: RoleAvatarRef; publish(): void };
 
 function sameCompany(left: CompanyAddress, right: CompanyAddress) {
   return sameInstance(left, right) && left.companyId === right.companyId;
@@ -47,6 +48,7 @@ function changedFields(previous: OrganizationObject | undefined, state: Organiza
   const after = state.values;
   const fields = new Set([...Object.keys(before), ...Object.keys(after)] as (keyof typeof after)[]);
   const changes: string[] = [...fields].filter(key => !isDeepStrictEqual(before[key], after[key]));
+  if (!isDeepStrictEqual(previous?.avatar, state.avatar)) changes.push('avatar');
   if (previous?.archived !== state.archived && (previous || state.archived)) changes.push('archived');
   const oldSettings = previous?.settings ?? {};
   const newSettings = state.settings ?? {};
@@ -64,6 +66,7 @@ const fieldLabels: Record<string, string> = {
   office: '办公室',
   defaultRoot: '默认工作目录',
   roots: '工作目录',
+  avatar: '头像',
 };
 
 function changeSummary(revisions: readonly OrganizationRevision[], prior: OrganizationObject | undefined) {
@@ -141,7 +144,7 @@ function recordChange(tx: WriteReader, request: { commandId: string }, caller: O
   };
 }
 
-function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCaller) {
+function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCaller, prepareAvatar?: PrepareAvatar) {
   const { target, params, expectedVersion, commandId } = request;
   if (!canAccess(tx, target, caller)) return failure(commandId, 'ACCESS_DENIED', 'organization.caller');
   const { subject } = params;
@@ -150,6 +153,7 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   if (previous.version !== expectedVersion) return failure(commandId, 'WRITE_CONFLICT', 'expectedVersion');
 
   const state = { ...previous, version: previous.version + 1 };
+  let prepared: ReturnType<PrepareAvatar> | undefined;
   const restoredFrom = 'restoreVersion' in params ? params.restoreVersion : undefined;
   let restored: OrganizationObject | undefined;
   if (restoredFrom !== undefined) {
@@ -162,6 +166,30 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   if (request.method === 'organization.archive') {
     state.archived = true;
   } else if (request.method === 'organization.update') {
+    const { avatar } = request.params;
+    const restoredAvatar = restored?.avatar;
+    if ((avatar || restoredAvatar) && subject.kind !== 'role') {
+      return failure(commandId, 'INVALID_ARGUMENT', 'params.avatar.role');
+    }
+    if (restoredAvatar && !isDeepStrictEqual(tx.readRow(roleAvatarRef(restoredAvatar.digest))?.value, restoredAvatar)) {
+      return failure(commandId, 'INVALID_ARGUMENT', 'params.restoreVersion.avatar');
+    }
+    if (avatar || restored) {
+      const bytes = avatar?.bytesBase64;
+      if (bytes !== undefined) {
+        if (!prepareAvatar) throw new Error('Role avatar store is unavailable');
+        try {
+          prepared = prepareAvatar(bytes);
+        } catch (reason) {
+          const error = reason as Partial<CommandError> | null;
+          if (error?.code !== 'INVALID_ARGUMENT' || typeof error.location !== 'string') throw reason;
+          return failure(commandId, error.code, error.location);
+        }
+      }
+      const next = restoredAvatar ?? prepared?.ref;
+      if (next) state.avatar = next;
+      else delete state.avatar;
+    }
     state.values = restored?.values ?? { ...previous.values, ...request.params.changes };
     state.archived = restored?.archived ?? previous.archived;
     if (restored && !state.archived && subject.kind === 'role' && organizationWorker(tx, subject.id)?.archived) {
@@ -183,16 +211,24 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   }
   const change = recordChange(tx, request, caller, [state], previous, restoredFrom);
   if (!change) return failure(commandId, 'INVALID_ARGUMENT', 'organization.sourceRole');
+  const rows = [{ ref: organizationRef(subject), expectedVersion, next: { version: state.version, value: organizationValue(tx, state) } },
+    ...change.changes.rows];
+  if (prepared) {
+    const ref = roleAvatarRef(prepared.ref.digest);
+    if (!tx.readRow(ref)) {
+      prepared.publish();
+      rows.push({ ref, expectedVersion: 0, next: { version: 1, value: prepared.ref } });
+    }
+  }
   return { status: 'applied' as const, result: change.summary, changes: {
-    rows: [{ ref: organizationRef(subject), expectedVersion, next: { version: state.version, value: organizationValue(tx, state) } },
-      ...change.changes.rows],
+    rows,
     events: change.changes.events,
   } };
 }
 
 // Install these handlers with execute() in the company writer. The caller is the
 // authenticated connection or current token, and the preset is loaded before the transaction.
-export function organizationHandlers(preset: CompanyPreset, definitions: readonly PresetRole[]) {
+export function organizationHandlers(preset: CompanyPreset, definitions: readonly PresetRole[], prepareAvatar?: PrepareAvatar) {
   const create: CommandHandler = {
     versionedRow(wire) {
       const request = wire as OrganizationRequest<'organization.create'>;
@@ -260,7 +296,7 @@ export function organizationHandlers(preset: CompanyPreset, definitions: readonl
       versionedRow: wire => organizationRef((wire as Mutation).params.subject),
       decide(tx, wire, caller) {
         if (wire.method !== method) throw new Error('Wrong organization handler');
-        return changeObject(tx, wire as Mutation, caller);
+        return changeObject(tx, wire as Mutation, caller, prepareAvatar);
       },
     };
   }
@@ -307,21 +343,21 @@ export const organizationReadPort: OrganizationReadPort = {
   },
 };
 
-function checkRevisionCaller(tx: OrganizationReader, request: OrganizationRequest<'revisions.list' | 'revisions.read'>,
+function checkOrganizationReader(tx: OrganizationReader, request: OrganizationRequest<'revisions.list' | 'revisions.read' | 'organization.readAvatar'>,
   caller: OrganizationCaller) {
   if (!canAccess(tx, request.target, caller)) throw { error: failure(request.commandId, 'ACCESS_DENIED', 'organization.caller').error };
 }
 
 export const organizationRevisionReaders = {
   'revisions.read'(tx: OrganizationReader, request: OrganizationRequest<'revisions.read'>, caller: OrganizationCaller) {
-    checkRevisionCaller(tx, request, caller);
+    checkOrganizationReader(tx, request, caller);
     const revision = readOrganizationRevision(tx, request.params.subject, request.params.version);
     if (!revision) throw { error: failure(request.commandId, 'NOT_FOUND', 'params.version').error };
     return revision;
   },
   'revisions.list'(tx: OrganizationReader, request: OrganizationRequest<'revisions.list'>, caller: OrganizationCaller,
     watermark: number, connectionGeneration: number): RevisionList {
-    checkRevisionCaller(tx, request, caller);
+    checkOrganizationReader(tx, request, caller);
     const { subject, cursor } = request.params;
     const head = organizationObject(tx, subject)?.version ?? 0;
     const upperBound = cursor === undefined ? head : Number(Buffer.from(cursor, 'base64url').toString('utf8'));
@@ -341,3 +377,13 @@ export const organizationRevisionReaders = {
       snapshotId: request.commandId, complete: !older, ...(older && { nextCursor: Buffer.from(String(version)).toString('base64url') }) } };
   },
 };
+
+export function readOrganizationAvatar(tx: OrganizationReader, request: OrganizationRequest<'organization.readAvatar'>, caller: OrganizationCaller) {
+  checkOrganizationReader(tx, request, caller);
+  const { ref } = request.params;
+  const registered = tx.readRow(roleAvatarRef(ref.digest))?.value;
+  if (!isDeepStrictEqual(registered, ref)) {
+    throw { error: failure(request.commandId, 'NOT_FOUND', 'params.ref').error };
+  }
+  return ref;
+}

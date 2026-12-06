@@ -1,4 +1,6 @@
-import type { SkillRef, RoleSettings } from '@rawdesk/contracts/organization';
+import type { RoleAvatarRef, SkillRef, RoleSettings } from '@rawdesk/contracts/organization';
+
+export const roleAvatarRef = (digest: RoleAvatarRef['digest']) => ({ domain: 'organization.avatarAsset', id: digest });
 
 // The caller supplies the installed-version lookup. The organization never reads a Skill's files.
 export function validateSettings(settings: RoleSettings, hasSkill: (skill: SkillRef) => boolean): string | undefined {

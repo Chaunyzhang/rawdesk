@@ -12,6 +12,7 @@ import {
 import { getValidator } from '@rawdesk/contracts/base/validate';
 import { getValidator as ownerValidator } from '@rawdesk/contracts/owner/validate';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
+import { roleAvatars } from '@rawdesk/artifact-store/role-avatars';
 import type { OrganizationSubject } from '@rawdesk/contracts/organization';
 import { organizationObject } from '@rawdesk/organization/relations';
 import { validateGroupSelection } from '@rawdesk/organization/relations';
@@ -71,11 +72,11 @@ function presetManifest(directory: string): CompanyPreset {
   return JSON.parse(readFileSync(join(directory, 'default', 'company.json'), 'utf8'));
 }
 
-export function mailHandlers(directory: string, company: CompanyAddress) {
+export function mailHandlers(directory: string, company: CompanyAddress, companyDirectory?: string) {
   const preset = presetManifest(directory);
   const roles: PresetRole[] = preset.roles.map(key =>
     JSON.parse(readFileSync(join(directory, 'default', 'roles', key + '.json'), 'utf8')));
-  const organization = organizationHandlers(preset, roles);
+  const organization = organizationHandlers(preset, roles, companyDirectory === undefined ? undefined : roleAvatars(companyDirectory).prepare);
   const send = (systemNotice: boolean): CommandHandler => ({
     versionedRow: request => membershipRef(String(request.params.conversationId)),
     decide(tx, wire, caller) {
@@ -118,7 +119,7 @@ export function mailHandlers(directory: string, company: CompanyAddress) {
   };
 }
 
-if (!isMainThread && workerData?.rawdeskMailWriter) serveCompanyWriter(mailHandlers(workerData.presets, workerData.company));
+if (!isMainThread && workerData?.rawdeskMailWriter) serveCompanyWriter(mailHandlers(workerData.presets, workerData.company, dirname(workerData.path)));
 
 function companyRuntime(company: CompanyAddress, path: string, presets: string, assembly: EngineAssembly): CompanyRuntime {
   const db = { ...assembly.writerData, company, path, presets, rawdeskMailWriter: assembly.writerEntry === undefined };

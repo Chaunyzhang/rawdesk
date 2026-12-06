@@ -149,31 +149,44 @@ func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instan
     return try signature(data)
 }
 
+// v2 is shared by the developer desktop and CLI. Delegation on that protocol
+// is confined to development instances and explicitly confirmed by the owner.
+func enrollOwner(_ data: Data, instanceId: String, cli: Bool, presence: (String) throws -> Void,
+                 registeredPoint: () throws -> Data, signature: (Data) throws -> Data) throws -> Data {
+    let desktop = String(decoding: data, as: UTF8.self)
+    let reason: String
+    if desktop.isEmpty {
+        reason = "为 RawDesk 实例 \(instanceId) 登记本人控制端"
+    } else {
+        guard validHex(desktop, count: 64), !cli || instanceId.hasPrefix("dev-") else { throw Failure("INVALID_ARGUMENT") }
+        reason = cli ? "为开发实例「\(instanceId)」登记预算凭据。持有它的程序可以直接修改这个实例的预算。" :
+            "登记当前 RawDesk 桌面，允许它直接修改预算。凭据授权和不可逆操作仍需本人确认。"
+    }
+    try presence(reason)
+    let pub = try registeredPoint(), id = controlID(pub)
+    var record = ["controlId": id, "publicKey": pub.base64EncodedString()]
+    if !desktop.isEmpty {
+        let bytes = Data(("RawDesk/desktop-budget/v1\n" + id + "\n" + desktop).utf8)
+        record["endorsement"] = try signature(bytes).base64EncodedString()
+    }
+    return try json(record)
+}
+
 func ownerResponse(_ op: String, data: Data, digest shown: String?, vault: Vault, hash: String, cli: Bool = false) throws -> Data {
     let instance = vault.instance
     if op == "enroll" {
         return try withInstallationLock(instance, nonblocking: true) { _ in
-            let desktop = String(decoding: data, as: UTF8.self)
-            if !desktop.isEmpty {
-                guard !cli, validHex(desktop, count: 64) else { throw Failure("INVALID_ARGUMENT") }
-            }
-            let reason = desktop.isEmpty ? "为 RawDesk 实例 \(instance.id) 登记本人控制端" :
-                "登记当前 RawDesk 桌面，允许它直接修改预算。凭据授权和不可逆操作仍需本人确认。"
-            try confirm(reason, instance: instance)
-            var key = try vault.key(.control)
-            if key == nil {
-                try check(try vault.record("control") == nil && !exists(instance.directory.appendingPathComponent("owner-control.json")), "OWNER_KEY_UNAVAILABLE")
-                key = try vault.createKey(.control, hash: hash)
-            }
-            let original = try vault.record("control")
-            let pub = try vault.publicPoint(.control, registered: original)
-            if original == nil { try vault.store(pub, as: "control") }
-            var record = ["controlId": controlID(pub), "publicKey": pub.base64EncodedString()]
-            if !desktop.isEmpty {
-                let bytes = Data(("RawDesk/desktop-budget/v1\n" + controlID(pub) + "\n" + desktop).utf8)
-                record["endorsement"] = try sign(bytes, with: vault.requireKey(.control)).base64EncodedString()
-            }
-            return try json(record)
+            try enrollOwner(data, instanceId: instance.id, cli: cli, presence: { try confirm($0, instance: instance) },
+                            registeredPoint: {
+                let original = try vault.record("control")
+                if try vault.key(.control) == nil {
+                    try check(original == nil && !exists(instance.directory.appendingPathComponent("owner-control.json")), "OWNER_KEY_UNAVAILABLE")
+                    _ = try vault.createKey(.control, hash: hash)
+                }
+                let pub = try vault.publicPoint(.control, registered: original)
+                if original == nil { try vault.store(pub, as: "control") }
+                return pub
+            }, signature: { try sign($0, with: vault.requireKey(.control)) })
         }
     }
     guard op == "confirm" else { throw Failure("INVALID_ARGUMENT") }
