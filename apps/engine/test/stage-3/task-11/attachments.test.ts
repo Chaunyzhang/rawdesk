@@ -3,11 +3,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createChunkReceiver } from '@rawdesk/artifact-store/chunks';
+import { revokeSessionTokens } from '@rawdesk/command-runtime/session-caller';
 import type { CompanyAddress } from '@rawdesk/contracts/base';
 import type { ChunkManifest } from '@rawdesk/contracts/work';
+import { operations as deviceOperations } from '@rawdesk/contracts/devices/operations';
 import { localFailure } from '@rawdesk/device-transport/local';
+import { artifactLeaseCommits } from '../../../src/execution/peer-artifacts.js';
 import { A, B, editor } from '../task-9/fixture.js';
 import { hash, office, peer, wire } from './office.js';
+
+it('uses the devices artifact contracts in the installed CLI catalog', async () => {
+  const { catalog } = await import(new URL('../../../../cli/target/src/tool.js', import.meta.url).href);
+  for (const method of ['artifacts.read', 'artifacts.register'] as const) expect(catalog[method]).toEqual(deviceOperations[method]);
+});
 
 it('files the letter before its bytes and enforces current read and copy authority', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rd-attachment-'));
@@ -39,6 +47,10 @@ it('files the letter before its bytes and enforces current read and copy authori
     const asset = await a.source(bytes);
     const old = await a.call(wire('artifacts.read', A, { ref: asset.version, offset: bytes.length - 10 }));
     expect(Buffer.from(old.bytesBase64, 'base64').toString()).toBe('last-range');
+    for (const target of [{ ...A, deviceId: 'another-device' }, { ...A, instanceId: 'another-instance' }]) {
+      await expect(a.call(wire('artifacts.read', target, { asset, length: 1 }, 'wrong-holder')))
+        .rejects.toMatchObject({ error: { code: 'INSTANCE_MISMATCH', correlationId: 'wrong-holder' } });
+    }
     const dispatch = { workspace: a.workspace, conversationId: 'remote', messageId: 'brief', body: 'material', offeredTo: editor(B) };
     await expect(a.call(wire('assignments.dispatch', a.role, { dispatch, attachments: [join(a.sourceRoot, 'material.bin')] })))
       .rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
@@ -124,6 +136,17 @@ it('files the letter before its bytes and enforces current read and copy authori
     expect(copy.expiresAtMs).toBeGreaterThan(Date.now());
     expect(readFileSync(copy.path)).toEqual(bytes);
     if (process.platform !== 'win32') expect(statSync(copy.path).mode & 0o222).toBe(0);
+    const rejected = wire('fixture.revoke', B, {});
+    const leases = artifactLeaseCommits(b.writer, b.options, B, b.artifacts.unpaired);
+    const receipt = leases.commit(rejected, b.owner, tx => {
+      b.db.exec('SAVEPOINT revoke');
+      tx.apply(revokeSessionTokens(tx, [seat.session.tokenDigest]));
+      b.db.exec('ROLLBACK TO revoke; RELEASE revoke');
+      return { commandId: rejected.commandId, status: 'failed', ...localFailure('WRITE_CONFLICT', rejected.commandId) };
+    });
+    expect(receipt.status).toBe('failed');
+    expect(existsSync(copy.path)).toBe(true);
+    expect(await read(start, seat)).toMatchObject({ bytesBase64: Buffer.from('last').toString('base64') });
     b.revoke(seat.session.tokenDigest);
     expect(existsSync(copy.path)).toBe(false);
     await expect(register(seat)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });

@@ -279,10 +279,9 @@ export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit,
         const observation = change.observation;
         if (active() && change.action === 'changed' && observation?.peer.mode === 'company' && observation.peer.companyId) {
           const paired = readCompanyTrust(reader, observation.peer.address);
-          if (paired && paired.connectionGeneration === observation.connectionGeneration && paired.version === observation.trustVersion)
-            artifacts?.changed(observation);
           if (!paired?.paired || paired.connectionGeneration !== observation.connectionGeneration || paired.version !== observation.trustVersion)
             return result;
+          artifacts?.changed(observation);
           clearRetry(targetKey(companyOf(observation.peer)));
           if (observation.state === 'online') notify();
         }

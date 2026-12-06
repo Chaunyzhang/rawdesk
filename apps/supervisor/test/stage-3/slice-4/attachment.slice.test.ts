@@ -18,7 +18,8 @@ const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
 const wire = (method: string, target: CompanyAddress, params: object, commandId = method) => ({ method, target, params, commandId, protocolMajor: 1 });
 const role = (company: CompanyAddress) => ({ ...company, roleId: 'editor' });
 
-function companyProcess(company: CompanyAddress, other: PeerIdentity, selected: () => Awaited<ReturnType<typeof endpoint>>) {
+function companyProcess(company: CompanyAddress, other: PeerIdentity, selected: () => Awaited<ReturnType<typeof endpoint>>,
+  onWrite?: (offset: number) => Promise<void>) {
   const child = fork(join(repo, 'apps/supervisor/target/test/stage-3/slice-4/company.js'), [repo], {
     execArgv: [], serialization: 'advanced', stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
   const exit = once(child, 'exit');
@@ -29,7 +30,11 @@ function companyProcess(company: CompanyAddress, other: PeerIdentity, selected: 
     if (current.connectionGeneration !== gen) throw localFailure('WRITE_CONFLICT');
     const signal = AbortSignal.timeout(10_000);
     if (method === 'send') return site.pairing.requestOnControl(other, gen, 'command', wire, signal);
-    if (method === 'chunk') return site.pairing.requestOnChunks(other, gen, wire, Buffer.from(bytes ?? []), signal);
+    if (method === 'chunk') {
+      const progress = await site.pairing.requestOnChunks(other, gen, wire, Buffer.from(bytes ?? []), signal);
+      if (wire.method === 'artifacts.chunk.write') await onWrite?.(wire.params.payload.chunk.offset);
+      return progress;
+    }
     throw Error('Unexpected transport method');
   });
   child.on('message', packet => void link.receive(packet as Parameters<typeof link.receive>[0]));
@@ -48,10 +53,14 @@ it('resumes a 4 MiB letter attachment over a new authenticated generation and re
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-s3-11-'));
   const left = companyKeys(A), right = companyKeys(B);
   let a!: Awaited<ReturnType<typeof endpoint>>, b!: typeof a;
-  const one = companyProcess(A, right.peer, () => a), two = companyProcess(B, left.peer, () => b);
   const accepted = Promise.withResolvers<void>(), paused = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const ackArrived = Promise.withResolvers<void>(), acceptAck = Promise.withResolvers<void>();
   const opens: { gen: number; received: number; uploadId: string }[] = [], writes: number[] = [];
+  let partialWriterReports = 0;
+  const one = companyProcess(A, right.peer, () => a, async offset => {
+    writes.push(offset);
+    if (writes.length === 3) { paused.resolve(); await release.promise; }
+  }), two = companyProcess(B, left.peer, () => b);
   const deadline = Promise.withResolvers<never>();
   const timeout = setTimeout(() => deadline.reject(Error('Timed out waiting for attachment progress')), 14_000).unref();
   const guard = async <T>(step: Promise<T>) => Promise.race([step, deadline.promise,
@@ -64,10 +73,7 @@ it('resumes a 4 MiB letter attachment over a new authenticated generation and re
         const progress = args.progress as ChunkProgress;
         if (args.wire.method === 'artifacts.chunk.open') opens.push({ gen: args.hello.connectionGeneration,
           received: progress.received.length, uploadId: progress.uploadId });
-        if (args.wire.method === 'artifacts.chunk.write') {
-          writes.push(args.wire.params.payload.chunk.offset);
-          if (writes.length === 3) { paused.resolve(); await release.promise; }
-        }
+        if (args.wire.method === 'artifacts.chunk.write' && !progress.ready) partialWriterReports++;
       }
       return result;
     }, { reconnect: gen => two.call('reconnect', gen) });
@@ -112,6 +118,7 @@ it('resumes a 4 MiB letter attachment over a new authenticated generation and re
     await guard(accepted.promise);
     expect(await one.call('call', wire('assignments.read', role(A), { original }))).toMatchObject({ attachments: [asset] });
     expect(opens).toEqual([{ gen: 2, received: 0, uploadId: opens[0]!.uploadId }, { gen: 3, received: 3, uploadId: opens[0]!.uploadId }]);
+    expect(partialWriterReports).toBe(0);
     expect(writes).toEqual(Array.from({ length: 16 }, (_, i) => i * 262144));
     expect(await view()).toMatchObject({ attachments: [asset] });
     a.node.disconnect(right.peer);

@@ -34,7 +34,7 @@ export function office(root: string, company: CompanyAddress, other: PeerIdentit
   const store = proofCompany(root, company);
   const { options, db, owner, workspace } = store;
   const state = { active: true, closing: false, relinquished: false };
-  const writer = peerMailCommits(artifactLeaseCommits(store.writer, options, company), () => mail.notify());
+  const writer = peerMailCommits(artifactLeaseCommits(store.writer, options, company, (peer): void => artifacts.unpaired(peer)), () => mail.notify());
   const commit = companyCommit(writer, company, owner);
   const role = editor(company);
   function trust(paired: boolean, generation: number) {

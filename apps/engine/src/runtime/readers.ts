@@ -19,6 +19,7 @@ import {
   type WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
+import { sameInstance } from '@rawdesk/contracts/devices';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import type { OpenRound } from '@rawdesk/contracts/driver';
 import type { ControlReadings, InterruptReceipt, LiveControlReadings } from '@rawdesk/contracts/intervention';
@@ -159,8 +160,9 @@ function workReaders(options: Start, control: ReturnType<typeof controls>, final
     },
     async *'artifacts.read'(wire, ctx) {
       const request = wire as WorkRequest<'artifacts.read'>;
-      const company = ctx.company(request.target.companyId);
       if ('asset' in wire.params) {
+        if (!sameInstance(request.target, options.instance)) throw localFailure('INSTANCE_MISMATCH', wire.commandId);
+        ctx.company(request.target.companyId);
         const { asset } = wire.params as ReadPeerArtifactParams;
         const { deviceId, instanceId, companyId } = request.target;
         const target = { deviceId, instanceId, companyId };
@@ -169,6 +171,7 @@ function workReaders(options: Start, control: ReturnType<typeof controls>, final
         catch (error) { throw failure(error, wire.commandId); }
         return;
       }
+      const company = ctx.company(request.target.companyId);
       try { yield await deliveryStore(options, request.target.companyId, query => company.read(query)).read(request, ctx.caller); }
       catch (error) { throw failure(error, wire.commandId); }
     },

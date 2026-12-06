@@ -59,7 +59,8 @@ export function peerArtifactRoutes(instanceRoot: string) {
         }
         // Even status/open may observe a publication left by an interrupted writer.
         signal.throwIfAborted();
-        await call(company, hello, wire, signal, progress);
+        // The block channel acknowledges individual writes. The mail ledger records checkpoints and publication.
+        if (progress.ready || action !== 'write') await call(company, hello, wire, signal, progress);
         yield progress;
       } catch (reason) {
         if (reason instanceof ChunkReceiveError) throw { error: { code: reason.code, location: reason.location,

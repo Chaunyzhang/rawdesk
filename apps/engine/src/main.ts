@@ -105,7 +105,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const collection = startCollection(finalReaders, options, company, db, bound.transactions);
   if (state.active && !previous) collection.register(identity);
   if (state.active) collection.start();
-  const writer = peerMailCommits(artifactLeaseCommits(collection.writer, options, company), (): void => peerMail.notify());
+  const writer = peerMailCommits(artifactLeaseCommits(collection.writer, options, company, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
   const control = controls(options, workerData.enrollment);
   const committed = new BroadcastChannel(options.launch + '/' + company.companyId);
   const mail = mailHandlers(options.presets, company);
