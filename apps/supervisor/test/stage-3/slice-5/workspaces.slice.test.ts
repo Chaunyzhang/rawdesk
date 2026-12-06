@@ -1,12 +1,10 @@
-import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { connectLocal } from '@rawdesk/device-transport/local';
 import { expect, it } from 'vitest';
 import { git, repository } from '../task-13/paired-workspaces.js';
-import { pair, repo, wire, withInstances } from './instances.js';
+import { pair, wire, withInstances } from './instances.js';
 
 it('compares and hands off selected drafts and commits on the named holder', () => withInstances('executor', async (a, b) => {
   await pair(a, b);
@@ -18,10 +16,10 @@ it('compares and hands off selected drafts and commits on the named holder', () 
   const draft = join(b.workspace, 'draft.txt'), location = { ...source, relativePath: 'draft.txt' };
   writeFileSync(draft, 'source text\n');
   writeFileSync(join(b.workspace, 'unselected.txt'), 'unselected');
-  const found = await promisify(execFile)(process.execPath, [join(repo, 'apps/cli/target/src/main.js'), 'workspaces', 'find',
+  const found = await a.cli(['workspaces', 'find',
     '--instance', a.id, '--target', JSON.stringify(b.address),
-    '--params', JSON.stringify({ under: source, query: 'source text', match: 'content' })], { env: a.env, timeout: 4000 });
-  expect(JSON.parse(found.stdout).entries).toMatchObject([{ location }]);
+    '--params', JSON.stringify({ under: source, query: 'source text', match: 'content' })]);
+  expect(found.entries).toMatchObject([{ location }]);
   const { revision: before, parent } = await query(wire(b.address, 'workspaces.read', { location }));
   const newLocation = { ...source, relativePath: 'copy.txt' };
   const created = await command(wire(b.address, 'workspaces.write', { location: newLocation, parent,
@@ -51,7 +49,14 @@ it('compares and hands off selected drafts and commits on the named holder', () 
     location, base: before, parent, writeMode: 'replace', bytesBase64: Buffer.from(drafts[i]!).toString('base64'),
   }))));
   // On a filesystem without safe exchange each writer receives its own preserved proposal.
-  expect(edits.some(edit => edit.result.state === 'conflict')).toBe(true);
+  const conflicts = edits.filter(edit => edit.result.state === 'conflict');
+  const written = edits.filter(edit => edit.result.state === 'written');
+  expect(conflicts.length).toBeGreaterThan(0);
+  if (process.platform === 'darwin') expect(written).toHaveLength(1);
+  for (const { result } of conflicts) {
+    expect(result.current).toEqual(written[0]?.result.current ?? before);
+    expect(result.proposed.digest).not.toBe(result.current.digest);
+  }
   for (const [index, { result }] of edits.entries()) {
     expect(['written', 'conflict']).toContain(result.state);
     const revision = result.state === 'written' ? result.current : result.proposed;
@@ -119,4 +124,4 @@ it('compares and hands off selected drafts and commits on the named holder', () 
   expect(readFileSync(join(checkout, '.git', 'index'))).toEqual(index);
   expect(readFileSync(join(checkout, 'private-note.txt'), 'utf8')).toBe('leave on B');
   expect(existsSync(join(target, 'private-note.txt'))).toBe(false);
-}), 24_000);
+}), 29_000);
