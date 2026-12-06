@@ -47,7 +47,8 @@ it('rejects foreign ownership without writes and accepts company and legacy busi
     const launch = randomUUID();
     const child = fork(new URL('../../../target/src/main.js', import.meta.url), ['--instance=' + instance.instanceId], {
       cwd: root, execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
-      env: { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: root, PATH: process.env.PATH, TMPDIR: tmpdir() },
+      env: { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: root, USERPROFILE: root, PATH: process.env.PATH,
+        TMPDIR: tmpdir(), TEMP: tmpdir(), TMP: tmpdir() },
     });
     const exited = once(child, 'exit');
     try {

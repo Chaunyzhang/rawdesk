@@ -23,7 +23,7 @@ func load(_ path: String) throws -> Instance {
 }
 func status(_ instance: Instance, _ vault: Vault?) throws {
     var state: Object = ["instanceId": instance.id, "fixed": exists(instance.fixed)]
-    for name in ["updater-installation.json", "key-agent.cdhash", "build-public-key.x963"] {
+    for name in ["updater-installation.json", "key-agent.cdhash", "build-public-key.x963", "device-key.sha256"] {
         state[name] = exists(instance.directory.appendingPathComponent(name))
     }
     if exists(instance.fixed) { state["installedCDHash"] = (try? checkProgram(code(at: instance.fixed), id: agentID)) ?? "unverified" }
@@ -33,6 +33,8 @@ func status(_ instance: Instance, _ vault: Vault?) throws {
             do { state[use.rawValue + "Key"] = try vault.key(use) != nil }
             catch { state[use.rawValue + "Key"] = String(describing: error) }
         }
+        do { state["deviceKey"] = try vault.deviceItem() != nil } catch { state["deviceKey"] = String(describing: error) }
+        do { state["deviceRecord"] = try vault.deviceRecord() != nil } catch { state["deviceRecord"] = String(describing: error) }
         do {
             if let bytes = try vault.record("installation") {
                 state["registration"] = true

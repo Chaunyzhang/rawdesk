@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -105,7 +106,9 @@ it('publishes a committed prebuild twice and discards failed extractions', async
   const { copyOwnerPrebuild } = await import(new URL('../../../../../scripts/package-target.mjs', import.meta.url).href);
   const source = join(repo, 'packages/system-integrations/native/owner/binding.cc');
   await withRoot(async dir => {
-    const output = join(dir, 'rawdesk_owner.node'), expected = await readFile(source);
+    // The committed blob, not the working copy: a Windows checkout may convert line endings.
+    const output = join(dir, 'rawdesk_owner.node');
+    const expected = execFileSync('git', ['cat-file', 'blob', 'HEAD:packages/system-integrations/native/owner/binding.cc'], { cwd: repo });
     expect(() => copyOwnerPrebuild(repo, join(repo, 'missing-prebuild'), output)).toThrow();
     expect(await readdir(dir)).toEqual([]);
     for (let attempt = 0; attempt < 2; attempt++) {

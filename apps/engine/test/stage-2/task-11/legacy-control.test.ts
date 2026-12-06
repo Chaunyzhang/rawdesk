@@ -20,7 +20,7 @@ it('accepts the legacy host’s notSent response before SDK entry and returns th
     const child = fork(new URL('../../../../driver-host/target/src/main.js', import.meta.url), [], {
       stdio: ['ignore', 'ignore', 'inherit', 'ipc'], execArgv: [],
       env: { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: dir, USERPROFILE: dir,
-        HOME: dir, TMPDIR: dir, PATH: dirname(process.execPath) },
+        HOME: dir, TMPDIR: dir, TEMP: dir, TMP: dir, PATH: dirname(process.execPath) },
     });
     const ended = once(child, 'exit');
     const next = () => Promise.race([once(child, 'message').then(([message]) => message),
