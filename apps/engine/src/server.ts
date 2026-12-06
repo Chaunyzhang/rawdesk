@@ -21,7 +21,7 @@ import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import {
-  listenLocal, localFailure, readLocalIdentity, type LocalEndpoint,
+  isWorkspaceOperation, listenLocal, localFailure, readLocalIdentity, type LocalEndpoint,
 } from '@rawdesk/device-transport/local';
 import { localLog } from '@rawdesk/diagnostics/local-log';
 import { companyAddressFor, type CompanyPreset, type PresetRole } from '@rawdesk/organization/preset';
@@ -54,6 +54,7 @@ interface CompanyRuntime extends ReadCompany {
 interface ReadContext {
   caller: AuthenticatedCaller;
   signal: AbortSignal;
+  readonly companyIds?: readonly string[];
   company(id: string): ReadCompany;
 }
 export interface EngineAssembly {
@@ -292,8 +293,14 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
           }
           runtime = openCompany(companyAddressFor(create, caller).companyId, true)!;
         } else {
-          if (!request.target.companyId) throw localFailure('INVALID_ARGUMENT', id);
-          runtime = company(request.target.companyId);
+          const companyId = request.target.companyId ??
+            (isWorkspaceOperation(request.method) && companies.size === 1 ? companies.keys().next().value : undefined);
+          if (!companyId) {
+            const failure = localFailure('INVALID_ARGUMENT', id);
+            if (isWorkspaceOperation(request.method)) failure.error.location = 'workspace.company';
+            throw failure;
+          }
+          runtime = company(companyId);
         }
         const receipt = await runtime.write(request, caller);
         log({ commandId: id, result: 'error' in receipt ? receipt.error.code : receipt.status, durationMs: performance.now() - start });
@@ -302,7 +309,7 @@ export async function startEngine(options: EngineStart, assembly: EngineAssembly
       }
       const read = readers.get(request.method);
       if (!read) throw localFailure('PROTOCOL_UNSUPPORTED', id);
-      for await (const value of read(request, { caller, signal, company })) {
+      for await (const value of read(request, { caller, signal, company, companyIds: [...companies.keys()] })) {
         if (operation.kind === 'query') log({ commandId: id, result: 'read', durationMs: performance.now() - start });
         yield value;
       }

@@ -17,6 +17,7 @@ import { localLog } from '@rawdesk/diagnostics/local-log';
 import { instanceConfiguration, startPairing, type PairOptions } from './pairing.js';
 import { combinePreviewOperations, portPreviewHost } from '@rawdesk/device-transport/port-preview';
 import { listenerReader } from '@rawdesk/system-integrations/ports/listeners';
+import { bindDeviceIdentity } from '@rawdesk/system-integrations/native-owner/service';
 
 export class CandidatePreflightError extends Error {}
 
@@ -87,10 +88,16 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   const config = instanceConfiguration(endpoint, instance);
   const preview = portPreviewHost(instance, listenerReader());
   const basePairing = typeof pairingOptions === 'function' ? pairingOptions(config) : pairingOptions;
+  const identity = basePairing?.identity ?? (config.kind === 'production' && ['win32', 'linux'].includes(process.platform)
+    ? { open: () => bindDeviceIdentity(config, endpoint.instanceRoot).open() } : undefined);
   const pairing = await startPairing(endpoint, config, {
-    ...basePairing, remote: combinePreviewOperations(basePairing?.remote, preview.remote),
+    ...basePairing, ...(identity && { identity }), remote: combinePreviewOperations(basePairing?.remote, preview.remote),
   }, preview);
   const listener = await listenLocal(endpoint, 'supervisor', async function* ({ kind, companyId, mailWriter, request }, source, signal) {
+    if (kind === 'executorSession' && config.mode === 'executor' && basePairing?.sessionRpc) {
+      yield await basePairing.sessionRpc(request, source, signal);
+      return;
+    }
     if (kind === 'discover') {
       if (config.mode === 'executor') throw localFailure('HOST_OFFLINE');
       // A fresh client first discovers the instance without a company. Its old

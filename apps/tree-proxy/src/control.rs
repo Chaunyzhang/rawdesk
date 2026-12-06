@@ -155,6 +155,26 @@ impl Proxy {
         socket_dir: &Path,
         command: &mut Command,
     ) -> io::Result<Arc<Self>> {
+        Self::start_owned(
+            local,
+            tree,
+            config_file,
+            spool_dir,
+            socket_dir,
+            command,
+            None,
+        )
+    }
+
+    pub fn start_owned(
+        local: base::InstanceAddress,
+        tree: TreeRef,
+        config_file: &Path,
+        spool_dir: &Path,
+        socket_dir: &Path,
+        command: &mut Command,
+        origin: Option<RemoteRoundRef>,
+    ) -> io::Result<Arc<Self>> {
         Self::launch(
             local,
             tree,
@@ -163,6 +183,7 @@ impl Proxy {
             socket_dir,
             command,
             process::initialize()?,
+            origin,
         )
     }
 
@@ -174,13 +195,15 @@ impl Proxy {
         socket_dir: &Path,
         command: &mut Command,
         file_descriptor_limit: i64,
+        origin: Option<RemoteRoundRef>,
     ) -> io::Result<Arc<Self>> {
         let config = InstanceConfig::read(config_file)?;
         let endpoints = Endpoints::bind(socket_dir)?;
-        let output = Arc::new(RawOutput::new(Spool::open(
+        let output = Arc::new(RawOutput::new(Spool::open_owned(
             spool_dir,
             tree.clone(),
             &config,
+            origin,
         )?));
         let pipes = Pipes::spawn(command, output.clone())?;
         Ok(Arc::new(Self {
@@ -609,6 +632,7 @@ mod tests {
             &dir,
             &mut cli,
             256,
+            None,
         )?;
         let engine = proxy.attach(binding(Consumer::Engine, 1))?;
         let host = proxy.attach(binding(Consumer::DriverHost, 1))?;

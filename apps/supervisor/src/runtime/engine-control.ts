@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
+import { transferableAbortSignal } from 'node:util';
 import { Worker } from 'node:worker_threads';
 import type { CompanyAddress } from '@rawdesk/contracts/base';
 import type { BuildRef, ProxyWatermark, SignedBuild, UpdateTicket, WriterIdentity } from '@rawdesk/contracts/update';
@@ -8,7 +9,7 @@ import { wrapperMarker } from '@rawdesk/system-integrations/git/resolve';
 import type { startSupervisor } from '../start.js';
 import { installedBuildVerifier, versionDirectory } from './launcher.js';
 
-export type WriterCall = (writer: WriterIdentity, action: string, value?: unknown) => Promise<unknown>;
+export type WriterCall = (writer: WriterIdentity, action: string, value?: unknown, signal?: AbortSignal) => Promise<unknown>;
 
 export function transient(error: unknown) {
   const reason = error as { code?: string; errcode?: number; error?: { code?: string } } | undefined;
@@ -40,12 +41,13 @@ export function startEngineControl(endpoint: LocalEndpoint, versionRoot: string,
     for (const call of calls.values()) call.reject(controlFailure);
     calls.clear();
   });
-  async function call<T>(action: string, value: unknown, options: { stopped?: boolean; positions?: ProxyWatermark[] } = {}): Promise<T> {
+  async function call<T>(action: string, value: unknown, options: { stopped?: boolean; positions?: ProxyWatermark[] } = {}, signal?: AbortSignal): Promise<T> {
     if (controlFailure) throw controlFailure;
     const id = ++nextCall;
     const result = Promise.withResolvers<T>();
     calls.set(id, result);
-    control.postMessage({ id, action, value, ...options });
+    const cancellation = signal && transferableAbortSignal(signal);
+    control.postMessage({ id, action, value, ...options, signal: cancellation }, cancellation ? [cancellation] : []);
     return result.promise;
   }
   const inspect = () => call<{ writers: WriterIdentity[]; initial: CompanyAddress[];
@@ -53,6 +55,6 @@ export function startEngineControl(endpoint: LocalEndpoint, versionRoot: string,
     ticket: UpdateTicket; candidate: BuildRef; initiatingRoleId: string }[] }>('inspect', {});
   const manifestAt = (directory: string) => call<SignedBuild>('manifest', { directory });
   const verifyBuild = installedBuildVerifier(instanceRoot, build => manifestAt(join(instanceRoot, versionDirectory(build))));
-  const writerCall = (writer: WriterIdentity, action: string, value?: unknown) => call('writer', { writer, action, value });
+  const writerCall = (writer: WriterIdentity, action: string, value?: unknown, signal?: AbortSignal) => call('writer', { writer, action, value }, {}, signal);
   return { call, inspect, manifestAt, verifyBuild, writerCall, terminate: () => control.terminate(), get failure() { return controlFailure; } };
 }

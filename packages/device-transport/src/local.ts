@@ -18,12 +18,21 @@ export interface LocalEndpoint { instanceId: string; instanceRoot: string }
 export interface LocalIdentity { instance: InstanceAddress; key: string }
 export interface LocalClient {
   readonly instance: InstanceAddress;
-  command<M extends MethodOfKind<'command'>>(request: CommandEnvelope<M>): Promise<Receipt<OperationTypes[M]['result']>>;
+  command<M extends MethodOfKind<'command'>>(request: CommandEnvelope<M>, signal?: AbortSignal): Promise<Receipt<OperationTypes[M]['result']>>;
   query<M extends MethodOfKind<'query'>>(request: CommandEnvelope<M>): Promise<OperationTypes[M]['result']>;
   subscribe<M extends MethodOfKind<'subscription'>>(request: CommandEnvelope<M>): AsyncIterable<OperationTypes[M]['result']>;
 }
 
 export type ConnectLocal = (endpoint: LocalEndpoint) => Promise<LocalClient>;
+
+export function isWorkspaceTool(method: string) {
+  return ['workspaces.list', 'workspaces.find', 'workspaces.read', 'workspaces.write',
+    'workspaces.diff', 'workspaces.transfer'].includes(method);
+}
+
+export function isWorkspaceOperation(method: string) {
+  return isWorkspaceTool(method) || method === 'workspaces.gitGraph';
+}
 
 export function localFailure(code: ErrorCode, id?: unknown): { error: CommandError } {
   const correlationId = typeof id === 'string' && id.length > 0 ? id : randomUUID();
@@ -128,15 +137,19 @@ function channel(socket: Socket) {
   const lines = input[Symbol.asyncIterator]();
   // A peer can cancel after its reader has closed but before our last write completes.
   socket.on('error', () => input.close());
+  async function readFrame() {
+    const line = await lines.next();
+    if (line.done) throw localFailure('HOST_OFFLINE');
+    return JSON.parse(line.value);
+  }
   return {
+    readFrame,
     send(value: unknown) {
       return new Promise<void>((resolve, reject) =>
         socket.write(JSON.stringify(value) + '\n', error => error ? reject(error) : resolve()));
     },
     async read() {
-      const line = await lines.next();
-      if (line.done) throw localFailure('HOST_OFFLINE');
-      const frame = JSON.parse(line.value);
+      const frame = await readFrame();
       if (frame.error) throw { error: frame.error };
       return frame;
     },
@@ -184,7 +197,8 @@ export async function listenLocal(endpoint: LocalEndpoint, service: string, hand
       }
       if (service !== 'supervisor') {
         const request = frame.request as WireCommandEnvelope | undefined;
-        if (request?.target?.instanceId !== instanceId || request.target.deviceId !== deviceId) {
+        if (!request?.target || (!isWorkspaceOperation(request.method) &&
+          (request.target.instanceId !== instanceId || request.target.deviceId !== deviceId))) {
           throw localFailure('INSTANCE_MISMATCH', request?.commandId);
         }
         if (request.protocolMajor !== 1) throw localFailure('PROTOCOL_UNSUPPORTED', request.commandId);
@@ -248,6 +262,7 @@ function clientFor(endpoint: LocalEndpoint, identity: LocalIdentity, fixedServic
       const service = selected ?? await discover(endpoint, identity, signal, request.target.companyId);
       const connection = await open(endpoint, identity, service, signal);
       socket = connection.socket;
+      signal?.throwIfAborted();
       sent = true;
       await connection.wire.send({ kind, request });
       for (;;) {
@@ -257,7 +272,10 @@ function clientFor(endpoint: LocalEndpoint, identity: LocalIdentity, fixedServic
         if (kind !== 'subscription') return;
       }
     } catch (reason) {
-      if (signal?.aborted) return;
+      if (signal?.aborted) {
+        if (sent && kind === 'command') throw localFailure('EFFECT_UNKNOWN', request.commandId);
+        return;
+      }
       const problem = failure(reason, 'HOST_OFFLINE', request.commandId);
       if (sent && kind === 'command' && problem.error.code === 'HOST_OFFLINE') {
         throw localFailure('EFFECT_UNKNOWN', request.commandId);
@@ -265,28 +283,28 @@ function clientFor(endpoint: LocalEndpoint, identity: LocalIdentity, fixedServic
       throw problem;
     } finally { socket?.destroy(); }
   }
-  async function single(kind: string, request: WireCommandEnvelope, selected?: string) {
-    for await (const value of exchange(kind, request, undefined, selected)) return value;
+  async function single(kind: string, request: WireCommandEnvelope, selected?: string, signal?: AbortSignal) {
+    for await (const value of exchange(kind, request, signal, selected)) return value;
     throw localFailure('HOST_OFFLINE', request.commandId);
   }
   return {
     instance: identity.instance,
-    async command(request: WireCommandEnvelope) {
+    async command(request: WireCommandEnvelope, signal?: AbortSignal) {
       try {
         const mail = !fixedService && (request.method === 'conversation.send' ||
           (request.method === 'session.command' && (request.params.command as WireCommandEnvelope)?.method === 'conversation.send'));
-        const discoverWriter = () => discover(endpoint, identity, undefined, request.target.companyId, true);
+        const discoverWriter = () => discover(endpoint, identity, signal, request.target.companyId, true);
         let selected = mail ? await discoverWriter() : fixedService;
         for (;;) {
           try {
-            const receipt = await single('command', request, selected);
+            const receipt = await single('command', request, selected, signal);
             if (receipt.status === 'failed') throw { error: receipt.error };
             return receipt;
           } catch (reason) {
             const { error } = failure(reason, 'HOST_OFFLINE', request.commandId);
             const writerConflict = error.code === 'WRITE_CONFLICT' && error.location === 'runtime.writer';
             const disconnected = error.location === 'local' && (error.code === 'HOST_OFFLINE' || error.code === 'EFFECT_UNKNOWN');
-            if (!mail || (!writerConflict && !disconnected)) throw reason;
+            if (signal?.aborted || !mail || (!writerConflict && !disconnected)) throw reason;
             // Discovery may have raced the transfer. Only a different writer may
             // reconcile this exact envelope, including an ACK lost with the old socket.
             const next = await discoverWriter();
@@ -339,6 +357,39 @@ export async function connectSupervisor(endpoint: LocalEndpoint): Promise<Superv
     connection.socket.end();
     return clientFor(endpoint, identity, 'supervisor');
   } catch (reason) { throw failure(reason, 'HOST_OFFLINE'); }
+}
+
+export const executorSessionMethod = 'executor.sessionRpc';
+
+export async function connectExecutorSession(endpoint: LocalEndpoint) {
+  let identity: LocalIdentity;
+  try {
+    identity = readLocalIdentity(endpoint);
+    const config = JSON.parse(readFileSync(join(endpoint.instanceRoot, 'instance-config.json'), 'utf8'));
+    if (config?.mode !== 'executor' || config.address?.instanceId !== identity.instance.instanceId ||
+        config.address?.deviceId !== identity.instance.deviceId) throw localFailure('INSTANCE_MISMATCH');
+  } catch (error) { throw failure(error, 'HOST_OFFLINE'); }
+  return { instance: identity.instance, async call(secret: string, command: WireCommandEnvelope) {
+    let socket: Socket | undefined;
+    let sent = false;
+    let reply;
+    try {
+      const connection = await open(endpoint, identity, 'supervisor', AbortSignal.timeout(30_000));
+      socket = connection.socket;
+      sent = true;
+      await connection.wire.send({ kind: 'executorSession', request: { protocolMajor: 1, method: executorSessionMethod,
+        commandId: command.commandId, target: identity.instance, params: { secret, command } } });
+      reply = await connection.wire.readFrame();
+      if (reply === null || typeof reply !== 'object' || Array.isArray(reply)) throw localFailure('EFFECT_UNKNOWN');
+    } catch (error) {
+      if (!sent && error && typeof error === 'object' && 'error' in error) throw error;
+      const problem = localFailure(sent ? 'EFFECT_UNKNOWN' : 'HOST_OFFLINE', command.commandId);
+      if (sent) problem.error.retry = 'reconcileFirst';
+      throw problem;
+    } finally { socket?.destroy(); }
+    if (reply.error) throw { error: reply.error };
+    return reply.value;
+  } };
 }
 
 export async function connectPortPreview(endpoint: LocalEndpoint) {

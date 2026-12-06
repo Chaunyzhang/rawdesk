@@ -11,9 +11,9 @@ import { parseArgs } from 'node:util';
 import type { RequestEnvelope, TargetAddress } from '@rawdesk/contracts/base';
 import { operations as roundOps } from '@rawdesk/contracts/round/operations';
 import { operations as ownerOps } from '@rawdesk/contracts/owner/operations';
-import { connectLocal, connectSupervisor, readLocalIdentity, localInstanceRoot, localFailure, localSocket, managedIoEndpoint } from '@rawdesk/device-transport/local';
+import { connectExecutorSession, connectLocal, connectSupervisor, readLocalIdentity, localInstanceRoot, localFailure, localSocket, managedIoEndpoint } from '@rawdesk/device-transport/local';
 import { pairingCommand, runPairingCli } from './pairing.js';
-import { catalog, runToolCli, sessionTarget } from './tool.js';
+import { catalog, runToolCli, sessionExecutionMode, sessionTarget } from './tool.js';
 import { presentOwner } from './owner-output.js';
 import { runMailCli } from './mail.js';
 
@@ -82,6 +82,9 @@ function openInstance(instanceId: string, instanceRoot = localInstanceRoot(homed
   if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(instanceId)) throw localFailure('INSTANCE_MISMATCH');
   return connectLocal({ instanceId, instanceRoot });
 }
+function scopedEndpoint(instanceId: string) {
+  return { instanceId, instanceRoot: process.env.RAWDESK_INSTANCE_ROOT ?? localInstanceRoot(homedir(), instanceId) };
+}
 const scoped = process.env.RAWDESK_SESSION_TOKEN !== undefined;
 const wrapper = process.argv[2] === '--managed-tool';
 const runtimeArgs = parseArgs({ ...(wrapper && { args: [] }), allowPositionals: true, strict: false, options: { instance: { type: 'string' },
@@ -104,11 +107,22 @@ const runtimeMethod = Object.entries(updateOps).find(([, op]) => op.cli.join(' '
 if (wrapper) {
   process.exitCode = await managedTool(process.argv[3]!, process.argv[4]!, process.argv.slice(5));
 } else if (ownerCommand) {
+  const ownerInstance = typeof requestedId === 'string' ? requestedId : process.env.RAWDESK_INSTANCE_ID ?? process.env.RAWDESK_INSTANCE;
+  if (scoped && ownerInstance) {
+    checkInstance(ownerInstance);
+    if (sessionExecutionMode(scopedEndpoint(ownerInstance)) === 'executor') throw localFailure('ACCESS_DENIED');
+  }
   const { runOwnerCli } = await import('./owner.js');
   process.exitCode = await presentOwner(() => runOwnerCli(process.argv.slice(2), checkInstance), process.argv.includes('--json'));
 } else if (scoped) {
+  const executor = typeof requestedId === 'string' && sessionExecutionMode(scopedEndpoint(requestedId)) === 'executor';
   await runToolCli(async (instanceId, secret) => {
-    const client = await openInstance(instanceId, process.env.RAWDESK_INSTANCE_ROOT);
+    const endpoint = scopedEndpoint(instanceId);
+    if (executor) {
+      const client = await connectExecutorSession(endpoint);
+      return { instance: client.instance, call: command => client.call(secret, command) };
+    }
+    const client = await openInstance(instanceId, endpoint.instanceRoot);
     return { instance: client.instance, async call(command) {
       const kind = catalog[command.method as keyof typeof catalog]?.kind;
       if (kind !== 'command' && kind !== 'query') throw localFailure('ACCESS_DENIED', command.commandId);
@@ -116,7 +130,7 @@ if (wrapper) {
       return send({ protocolMajor: 1, commandId: command.commandId, target: sessionTarget(command, process.env.RAWDESK_ROLE),
         method: 'session.' + kind, params: { secret, command } });
     } };
-  });
+  }, process.argv.slice(2), process.env, executor);
 } else if (pairingCommand(runtimeArgs.positionals[0], runtimeArgs.positionals[1])) {
   await runPairingCli(process.argv.slice(2));
 } else if (runtimeMethod) {

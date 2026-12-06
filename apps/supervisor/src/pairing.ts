@@ -43,6 +43,8 @@ interface PairSettings {
 export interface PairOptions {
   identity?: DeviceIdentityPort; settings?: PairSettings; dial?: DialStream;
   metrics?(company?: CompanyAddress): Promise<Pick<DeviceObservation, 'availableMemoryBytes' | 'activeSessions' | 'reservedBytes' | 'queuedLaunchIds' | 'logins'>>;
+  sessionRpc?(request: WireCommandEnvelope, source: InstanceAddress, signal: AbortSignal): Promise<unknown>;
+  chunksReady?: LanPorts['chunksReady'];
   remote?: Pick<LanPorts, 'operations' | 'deliver'>;
   companyRemote?: Pick<LanPorts, 'operations' | 'deliver'>;
   bindListener?: (listener: ReturnType<typeof createLanNode>, host: string, port: number) => Promise<number>
@@ -97,6 +99,7 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
       reason: node ? 'selfManagedVm' : 'pairingUnconfigured'
     };
   }
+  const linkListeners = new Set<(peer: PeerIdentity, generation: number, online: boolean) => void>();
   const listeners = new Set<() => void>();
   const notify = () => { for (const fn of listeners) fn(); };
   async function read(wire: WireCommandEnvelope, remote?: PeerIdentity, companyId?: string, signal?: AbortSignal) {
@@ -139,9 +142,11 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
       pending.delete(pairingId);
       if (device) device.disconnect(peer, pairingId); else await companyCall({ action: 'disconnect', peer, pairingId });
     },
+    ...(options.chunksReady && { chunksReady: options.chunksReady }),
     changed(subject, binding, online) {
       const item = routes.observed(subject.peer, binding.connectionGeneration, binding.trustVersion, online ? 'online' : 'offline');
       notify();
+      for (const notifyLink of linkListeners) notifyLink(subject.peer, binding.connectionGeneration, online);
       if (item) void publish(item).catch(() => { });
     },
     operations: available,
@@ -328,9 +333,17 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
   }
   return {
     live(address: InstanceAddress) { return node?.live(address); },
-    request(peer: PeerIdentity, generation: number, kind: 'query' | 'command', wire: WireCommandEnvelope, signal?: AbortSignal) {
+    chunk(peer: PeerIdentity, generation: number, wire: WireCommandEnvelope, bytes: Buffer, signal?: AbortSignal) {
       if (!node) throw localFailure('HOST_OFFLINE');
-      return node.request(peer, kind, wire, undefined, signal, generation);
+      return node.request(peer, 'chunk', wire, bytes, signal, generation);
+    },
+    onLink(listener: (peer: PeerIdentity, generation: number, online: boolean) => void) {
+      linkListeners.add(listener);
+      return () => { linkListeners.delete(listener); };
+    },
+    request(peer: PeerIdentity, generation: number, kind: 'query' | 'command', wire: WireCommandEnvelope, signal?: AbortSignal, onSending?: () => void) {
+      if (!node) throw localFailure('HOST_OFFLINE');
+      return node.request(peer, kind, wire, undefined, signal, generation, onSending);
     },
     config, local, preview, handles(method: string) {
       return (method === listPortsMethod && !!previewHost) ||
@@ -340,6 +353,23 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     client(peer: PeerIdentity) {
       if (!node) throw localFailure('HOST_OFFLINE');
       return node.client(peer);
+    },
+    async workspacePeer(target: InstanceAddress, companyId?: string) {
+      if (!node || !self) throw localFailure('HOST_OFFLINE');
+      const local = self;
+      if (companyId !== undefined && (self.mode !== 'company' || companyId !== self.companyId))
+        throw localFailure('ACCESS_DENIED');
+      const record = await ports.read(target);
+      if (!record?.paired) throw localFailure('ACCESS_DENIED');
+      if (!sameInstance(record.peer.address, target)) throw localFailure('PEER_IDENTITY_MISMATCH');
+      if (companyId !== undefined && record.peer.mode === 'executor' &&
+          !record.peer.allowedCompanies?.some(company => sameInstance(company, local.address) && company.companyId === companyId))
+        throw localFailure('ACCESS_DENIED');
+      const link = node.control(record.peer);
+      if (!link) throw localFailure('HOST_OFFLINE');
+      if (link.connectionGeneration !== record.connectionGeneration || link.trustVersion !== record.version)
+        throw localFailure('WRITE_CONFLICT');
+      return { ...link, client: node.client(record.peer), self };
     },
     async companyControl(source: CompanyAddress, target: CompanyAddress) {
       if (!node || self?.mode !== 'company' || self.companyId !== source.companyId || !sameInstance(self.address, source))
@@ -353,6 +383,10 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
       if (link.connectionGeneration !== retained.connectionGeneration || link.trustVersion !== retained.version)
         throw localFailure('WRITE_CONFLICT');
       return link;
+    },
+    requestOnChunks(peer: PeerIdentity, generation: number, wire: WireCommandEnvelope, bytes: Buffer, signal: AbortSignal) {
+      if (!node) throw localFailure('HOST_OFFLINE', wire.commandId);
+      return node.request(peer, 'chunk', wire, bytes, signal, generation);
     },
     requestOnControl(peer: PeerIdentity, generation: number, kind: 'query' | 'command', wire: WireCommandEnvelope, signal: AbortSignal) {
       if (!node) throw localFailure('HOST_OFFLINE', wire.commandId);

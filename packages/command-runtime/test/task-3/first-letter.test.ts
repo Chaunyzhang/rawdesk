@@ -19,7 +19,7 @@ it('passes the default company and its first mail through the synchronous domain
   };
   const organization = applyPreset(create, caller, preset, definitions);
   const { company, workspace, roles } = organization.result;
-  const ceo = roles.find(role => role.displayName === 'CEO')!.address;
+  const ceo = roles.find(role => role.displayName === 'RAW')!.address;
   expect(ceo).toEqual({ ...source, companyId: company.companyId, roleId: 'ceo' });
   const conversationId = `owner/${ceo.roleId}`;
   const sender: MessageAuthor = { ...company, kind: caller.principal, subjectId: caller.subjectId };

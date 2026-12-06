@@ -12,6 +12,10 @@
       "types": "./target/src/darwin/owner-port.d.ts",
       "default": "./target/src/darwin/owner-port.js"
     },
+    "./native-owner/service": {
+      "types": "./target/src/native-owner/service.d.ts",
+      "default": "./target/src/native-owner/service.js"
+    },
     "./git/resolve": {
       "types": "./target/src/git/resolve.d.ts",
       "default": "./target/src/git/resolve.js"
@@ -19,6 +23,10 @@
     "./git/worktree": {
       "types": "./target/src/git/worktree.d.ts",
       "default": "./target/src/git/worktree.js"
+    },
+    "./git/transfer": {
+      "types": "./target/src/git/transfer.d.ts",
+      "default": "./target/src/git/transfer.js"
     },
     "./git/managed-tools": {
       "types": "./target/src/git/managed-tools.d.ts",
