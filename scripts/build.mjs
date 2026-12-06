@@ -55,7 +55,7 @@ export function buildTestFixtures() {
     .find(message => message.profile?.test && message.target.name === 'rawdesk_tree_proxy')?.executable;
   if (!harness) throw Error('Cargo did not emit the tree-proxy proof executable');
   mkdirSync(target, { recursive: true });
-  publishFixtureExecutable(harness, join(target, 'pressure-proof'));
+  publishFixtureExecutable(harness, join(target, process.platform === 'win32' ? 'pressure-proof.exe' : 'pressure-proof'));
 
   if (process.platform !== 'darwin') return;
   const pkg = join(root, 'packages/system-integrations');

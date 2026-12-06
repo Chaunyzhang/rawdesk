@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, fork } from 'node:child_process';
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto';
 import { once } from 'node:events';
-import { chmodSync, constants, copyFileSync, createReadStream, existsSync, lchmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import fs, { chmodSync, constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -36,14 +36,16 @@ const require = createRequire(import.meta.url);
 const engineRequire = createRequire(new URL('../apps/engine/package.json', import.meta.url));
 const updatePorts = await import(pathToFileURL(engineRequire.resolve('@rawdesk/command-runtime/update-ports')));
 const { defaultRollbackWindow, buildManifestFile, runtimeBuildId } = updatePorts;
-const { macOSLayout } = await import('@rawdesk/contracts/base');
+const { platformLayout } = await import('@rawdesk/contracts/base');
+const layout = platformLayout();
+const { selectedDirectory, selectDirectory } = engineRequire('../../apps/supervisor/target/src/runtime/launcher.js');
 const { getValidator } = await import('@rawdesk/contracts/update/validate');
 const { addFormatSample, verifyFormatSample, verifyReaders } = await import('../fixtures/upgrades/format.mjs');
 const fixtureDirectory = fileURLToPath(new URL('../fixtures/upgrades/', import.meta.url));
 
-function retainedBuilds(instance, older, limit, firstInstall) {
+async function retainedBuilds(instance, older, limit, firstInstall) {
   assert.ok(Number.isSafeInteger(limit) && limit >= 1, 'The rollback window must include at least the active build');
-  const current = join(realpathSync(instance), macOSLayout.instanceFiles.current);
+  const current = join(realpathSync(instance), layout.instanceFiles.current);
   if (firstInstall) {
     const versions = join(instance, 'versions');
     const installedManifest = existsSync(versions) &&
@@ -54,7 +56,8 @@ function retainedBuilds(instance, older, limit, firstInstall) {
   }
   const versions = realpathSync(join(instance, 'versions'));
   const retained = new Set();
-  for (const path of [current, ...older]) {
+  const selected = join(instance, await selectedDirectory(instance));
+  for (const path of [selected, ...older]) {
     const directory = realpathSync(path);
     assert.equal(dirname(directory), versions, 'Retained build belongs to a different instance');
     retained.add(directory);
@@ -64,12 +67,12 @@ function retainedBuilds(instance, older, limit, firstInstall) {
 }
 
 function installed(directory) {
-  return { directory, node: join(directory, macOSLayout.versionFiles.node),
-    entry: join(directory, macOSLayout.versionFiles.binaries, 'engine.js'), presets: join(directory, 'presets') };
+  return { directory, node: join(directory, layout.versionFiles.node),
+    entry: join(directory, layout.versionFiles.binaries, 'engine.js'), presets: join(directory, 'presets') };
 }
 
 async function copyCompany(source, instanceRoot, companyId) {
-  const path = join(instanceRoot, macOSLayout.companyDatabase(companyId));
+  const path = join(instanceRoot, layout.companyDatabase(companyId));
   mkdirSync(dirname(path), { recursive: true });
   await backup(source, path);
   return { instanceRoot, path };
@@ -83,9 +86,11 @@ function copyCandidate(source, destination) {
     const from = join(source, entry.name), to = join(destination, entry.name);
     if (entry.isDirectory()) copyCandidate(from, to);
     else if (entry.isSymbolicLink()) {
-      symlinkSync(readlinkSync(from, { encoding: 'buffer' }), to);
+      const type = process.platform === 'win32' && statSync(from, { throwIfNoEntry: false })?.isDirectory() ? 'dir' : 'file';
+      const target = process.platform === 'win32' ? readlinkSync(from) : readlinkSync(from, { encoding: 'buffer' });
+      symlinkSync(target, to, type);
       const mode = lstatSync(from).mode & 0o777;
-      if ((lstatSync(to).mode & 0o111) !== (mode & 0o111)) lchmodSync(to, mode);
+      if (typeof fs.lchmodSync === 'function' && (lstatSync(to).mode & 0o111) !== (mode & 0o111)) fs.lchmodSync(to, mode);
     }
     else {
       assert.ok(entry.isFile(), 'Unsupported candidate entry: ' + from);
@@ -105,13 +110,14 @@ async function verifiedBuild(instanceRoot, directory, stagingRoot) {
     x: point.subarray(1, 33).toString('base64url'), y: point.subarray(33).toString('base64url') } });
   const sha256 = data => createHash('sha256').update(data).digest('hex');
   const signed = JSON.parse(readFileSync(join(directory, buildManifestFile), 'utf8'));
-  assert.ok(getValidator('#/definitions/SignedBuild')(signed), 'Invalid signed build manifest in ' + directory);
+  assert.ok(getValidator('#/definitions/SignedPlatformBuild')(signed), 'Invalid signed build manifest in ' + directory);
+  assert.equal(signed.manifest.platform, process.platform, 'Build targets another platform');
   const bytes = Buffer.from(canonicalOwnerJSON(signed.manifest));
   assert.equal(signed.proof.publicKeyRef, 'sha256:' + sha256(point));
   assert.equal(signed.proof.manifestDigest, sha256(bytes));
   assert.ok(verify('sha256', bytes, key, Buffer.from(signed.proof.signature, 'base64')), 'Invalid build signature');
   const { build } = signed.manifest;
-  const relative = macOSLayout.versionDirectory(build.buildId, build.artifactDigest);
+  const relative = layout.versionDirectory(build.buildId, build.artifactDigest);
   let layoutRoot = stagingRoot ? dirname(dirname(directory)) : instanceRoot;
   if (stagingRoot && directory !== join(layoutRoot, relative)) {
     // The production verifier hashes a canonical versions/<id> directory. For a
@@ -243,7 +249,7 @@ async function checkBuilds(temp, instanceRoot, history, candidateDirectory, sign
   try {
     command = legacyMail(before);
     const { deviceId, companyId, instanceId } = command.target;
-    const live = new DatabaseSync(join(instanceRoot, macOSLayout.companyDatabase(companyId)), { readOnly: true });
+    const live = new DatabaseSync(join(instanceRoot, layout.companyDatabase(companyId)), { readOnly: true });
     try {
       const row = live.prepare('SELECT device_id, instance_id, company_id FROM company_state').get();
       assert.deepEqual([row.device_id, row.instance_id, row.company_id], [deviceId, instanceId, companyId]);
@@ -306,9 +312,25 @@ async function checkBuilds(temp, instanceRoot, history, candidateDirectory, sign
   } finally { db.close(); }
 }
 
+async function verifyRetainedPointer(temp) {
+  assert.deepEqual(await retainedBuilds(temp, [], defaultRollbackWindow, true), []);
+  const build = { buildId: 'first', artifactDigest: 'a'.repeat(64) };
+  const first = join(realpathSync(temp), layout.versionDirectory(build.buildId, build.artifactDigest));
+  mkdirSync(first, { recursive: true });
+  if (process.platform === 'win32') {
+    const { nativeProgram } = createRequire(new URL('../apps/supervisor/package.json', import.meta.url))('@rawdesk/process-platform/process-identity');
+    mkdirSync(join(first, 'bin'));
+    copyFileSync(nativeProgram(), nativeProgram(first));
+  }
+  await selectDirectory(temp, build);
+  assert.deepEqual(await retainedBuilds(temp, [], defaultRollbackWindow, false), [first]);
+  await assert.rejects(() => retainedBuilds(temp, [], defaultRollbackWindow, true));
+}
+
 const temp = mkdtempSync(join(tmpdir(), 'rawdesk-compat-'));
 try {
   if (stage3Only || formatOnly) {
+    await verifyRetainedPointer(temp);
     const stage3 = verifyStage3Fixture(temp, join(root, 'packages/sqlite-store/migrations'),
       engineRequire('@rawdesk/sqlite-store/company-db'), updatePorts);
     console.log(JSON.stringify({ check: 'stage-3-fixtures', ...stage3 }));
@@ -318,17 +340,11 @@ try {
       '--allowImportingTsExtensions', '--module', 'NodeNext', '--target', 'ES2024',
       join(fixtureDirectory, 'previous-reader.ts'), join(fixtureDirectory, 'current-reader.ts')], { stdio: 'inherit' });
     const versions = verifyReaders(temp, join(root, 'packages/sqlite-store/migrations'), updatePorts);
-    assert.deepEqual(retainedBuilds(temp, [], defaultRollbackWindow, true), []);
-    const first = join(realpathSync(temp), 'versions', 'first');
-    mkdirSync(first, { recursive: true });
-    symlinkSync(first, join(temp, macOSLayout.instanceFiles.current));
-    assert.deepEqual(retainedBuilds(temp, [], defaultRollbackWindow, false), [first]);
-    assert.throws(() => retainedBuilds(temp, [], defaultRollbackWindow, true));
     const office = await verifyOfficeFixture(root, join(temp, 'office'));
     console.log(JSON.stringify({ check: 'format-fixtures', ...versions, initialHistory: 0, firstUpgradeHistory: 1, office }));
   } else if (!stage3Only) {
     const instance = realpathSync(values['instance-root']);
-    const history = retainedBuilds(instance, values.retained ?? [], Number(values.window ?? defaultRollbackWindow), values['first-install']);
+    const history = await retainedBuilds(instance, values.retained ?? [], Number(values.window ?? defaultRollbackWindow), values['first-install']);
     const candidateDirectory = values.candidate && realpathSync(values.candidate);
     assert.ok(!history.includes(candidateDirectory), 'Candidate and retained builds must be distinct');
     const signed = candidateDirectory && lstatSync(join(candidateDirectory, buildManifestFile), { throwIfNoEntry: false })

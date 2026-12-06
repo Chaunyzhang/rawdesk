@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { release, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { ProcessIdentity, RoundRef, TreeChallenge, TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
+import { nativeProgram } from '@rawdesk/process-platform/process-identity';
 import { readProcessSnapshot } from '@rawdesk/process-platform/darwin/process-identity';
 import { ColdStarts, directoryIdentity, withAccountConfiguration, type LocalInventory } from '../../../src/cold-start.js';
 import { replyHeader } from '../../../src/control.js';
@@ -45,8 +46,11 @@ async function fixture(run: (root: string, a: LocalInventory, b: LocalInventory,
     execution: { deviceId: 'device', instanceId }, instanceRoot: join(root, 'instances', instanceId),
     versionRoot: root, bootId: 'boot', processes: async () => processes,
   });
-  try { await run(root, local('a'), local('b'), processes); }
-  finally { await rm(root, { recursive: true, force: true }); }
+  try {
+    await mkdir(join(root, 'bin'));
+    await copyFile(nativeProgram(), nativeProgram(root));
+    await run(root, local('a'), local('b'), processes);
+  } finally { await rm(root, { recursive: true, force: true }); }
 }
 
 function account(local: LocalInventory, driverId: string, accountRef: string,
@@ -159,7 +163,6 @@ it('uses only matching installed SDK capacity evidence in the existing allocator
     // Synthetic reader evidence, isolated from published release measurements.
     const build = { source: 'realSdk', driverId: 'claude', compatibilityVersion: '1', sdkVersion: '2.0',
       cliVersion: '3.0', authMode: 'subscription', hostBuild: 'fixture', sessionConfiguration: 'model-a' };
-    await mkdir(join(root, 'bin'));
     const countProbe = (name: string) => 'require("node:fs").appendFileSync(' + JSON.stringify(join(root, name)) + ',"1");';
     await writeFile(join(root, 'bin/driver-host.js'), countProbe('host-probes') + 'console.log(JSON.stringify({actualHostBuild:"fixture",actualDriverVersion:"1",sdkVersion:"2.0"}))');
     const executable = join(root, 'bin/cli');
@@ -372,7 +375,6 @@ async function waitFor<T>(read: () => Promise<T | undefined>): Promise<T> {
 async function withNativeTrees(root: string, a: LocalInventory, b: LocalInventory,
   run: (a: LocalInventory, b: LocalInventory, fixture: ReturnType<typeof nativeLaunches>) => Promise<void>) {
   const identityTool = join(root, 'bin/process-identity');
-  await mkdir(join(root, 'bin'));
   await execute('/usr/bin/xcrun', ['clang', '-std=c17', fileURLToPath(
     new URL('../../../../../packages/process-platform/native/macos/process-identity.c', import.meta.url)),
     '-lproc', '-o', identityTool]);

@@ -279,10 +279,14 @@ export async function proveMailbox(scenario: string) {
     mkdirSync(cfg); mkdirSync(bin); mkdirSync(sockets, { recursive: true });
     writeFileSync(join(bin, 'driver-host.js'), 'import(' + JSON.stringify(pathToFileURL(join(checkout, 'apps/driver-host/target/src/main.js')).href) + ');');
     installed('vendor', join(checkout, scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs' : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
+    const nativeProxy = join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy');
     if (secretForm || scenario === 'versions' || scenario === 'claude-upgrade') {
-      cpSync(join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
+      cpSync(nativeProxy, join(bin, 'rawdesk-tree-proxy'));
       execFileSync('/usr/bin/xcrun', ['clang', '-dynamiclib', join(import.meta.dirname, 'boot-probe.c'), '-o', join(bin, 'boot-probe.dylib')]);
-    } else installed('rawdesk-tree-proxy', join(checkout, 'apps/supervisor/test/stage-2/task-wire/proxy.cjs'));
+    } else {
+      cpSync(nativeProxy, join(bin, 'native-tree-proxy'));
+      installed('rawdesk-tree-proxy', join(checkout, 'apps/supervisor/test/stage-2/task-wire/proxy.cjs'));
+    }
     execFileSync('/usr/bin/xcrun', ['clang', '-std=c17', join(checkout, 'packages/process-platform/native/macos/process-identity.c'),'-lproc','-o',join(bin,'process-identity')]);
     if (['claude-upgrade','versions','versions-refused','versions-credentials','versions-settings','agy-child','agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke'].includes(scenario)) {
       for (const n of [1,2]) {

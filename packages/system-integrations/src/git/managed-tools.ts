@@ -80,7 +80,7 @@ export function validPeerToolPacket(value: unknown) {
     (!vendorTool || fields(vendorTool) && typeof vendorTool.operation === 'string' && fields(vendorTool.parameters)) &&
     (value.beforeWait === undefined || validObservation(value.beforeWait)) &&
     (value.method !== 'record' || validResult(value.result)) &&
-    ['prior', 'admit', 'checkRelease', 'status', 'record', 'closed', 'mergeRead'].includes(String(value.method));
+    typeof value.method === 'string' && ['prior', 'admit', 'checkRelease', 'status', 'record', 'closed', 'mergeRead'].includes(value.method);
 }
 type LookupOriginal = (tx: Parameters<LookupManagedAction>[0], actionId: string) => OriginalToolRequest | undefined;
 

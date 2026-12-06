@@ -134,7 +134,6 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       }
     }
     persist([...batch, report]);
-    if (permissionsClosed && report.kind === 'driver.approvalPending') adapter?.disconnectPermissions(report.header, permissionsClosed);
     if (!sampling && (report.kind === 'driver.cancelReady' || report.kind === 'driver.terminal')) {
       sampling = sample('hot').then(() => {
         if (driver === 'agy' && firstResponse) {
@@ -199,7 +198,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         engine.require(connection, frame.header);
         return { execution: live, link: { ...connection, connectionGeneration: connection.generation } };
       },
-      report: received,
+      report: received, permissionsClosed: () => permissionsClosed,
     });
     reader.write(JSON.stringify({ ...initial.challenge, header: proxyHeader(randomUUID()) }) + '\n');
     async function read() {

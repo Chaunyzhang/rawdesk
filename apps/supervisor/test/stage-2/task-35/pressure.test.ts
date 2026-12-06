@@ -13,10 +13,13 @@ import { commitControlReceipt, type PressureBoundary } from '../../../src/contro
 import { caughtUp, checkStopped } from '../pressure-matrix.js';
 
 const proof = 'control::tests::interrupt_while_pipe_is_waiting_and_replay_from_original_position';
-const executable = fileURLToPath(new URL('../../../../tree-proxy/target/pressure-proof', import.meta.url));
+const binary = process.platform === 'win32' ? 'pressure-proof.exe' : 'pressure-proof';
+const executable = fileURLToPath(new URL('../../../../tree-proxy/target/' + binary, import.meta.url));
 
 it('correlates a control received during the native pipe wait with replay and a durable company commit', async () => {
-  const { stdout } = await promisify(execFile)(executable, ['--exact', proof, '--nocapture']);
+  const { stdout } = await promisify(execFile)(executable, ['--exact', proof, '--nocapture'], {
+    env: { ...process.env, RAWDESK_TEST_NODE: process.execPath },
+  });
   const line = stdout.split('\n').find(s => s.startsWith('task-35 '));
   expect(line).toBeDefined();
   const evidence: { identity: TreeIdentityReport; receipt: TreeControlReceipt; before: PressureBoundary; after: PressureBoundary } =
