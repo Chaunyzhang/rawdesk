@@ -12,6 +12,10 @@
       "types": "./target/src/darwin/owner-port.d.ts",
       "default": "./target/src/darwin/owner-port.js"
     },
+    "./native-owner/service": {
+      "types": "./target/src/native-owner/service.d.ts",
+      "default": "./target/src/native-owner/service.js"
+    },
     "./git/resolve": {
       "types": "./target/src/git/resolve.d.ts",
       "default": "./target/src/git/resolve.js"
