@@ -1,3 +1,4 @@
+import type { BroadcastChannel } from 'node:worker_threads';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import { sameInstance } from '@rawdesk/contracts/devices';
@@ -36,7 +37,7 @@ import { grantRef } from '@rawdesk/privacy/grant';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
-import { explicitProfile, missingAccountNotice, resolveAccountConfig, type LaunchProfile } from './account-config.js';
+import { explicitProfile, missingAccountNotice, resolveAccountConfig, watchExecutionConfig, type LaunchProfile } from './account-config.js';
 import { accountRecheckRef, latestVendorRound, ownerRequestedRecheck } from './account-recovery.js';
 import { restoredRound } from './version-schedule.js';
 import { currentBoundaryCredentials } from './boundary-credentials.js';
@@ -48,6 +49,15 @@ import { attemptRef, pendingOccurrenceSelection, occurrenceSelection, nextMailSe
 export interface IdleRound {
   tree: OpenRound['tree']; generation: number; proxyHeader: OpenRound['header'];
   configuration: string; systemPrompt?: string; through: number; cliSecret: string; occupancyGeneration: number;
+}
+
+// A pending wake can be waiting only for its local launch profile. Recheck it
+// after this writer rescans or another thread publishes a refreshed profile.
+export function watchRoundProfiles(root: string, channel: BroadcastChannel, schedule: () => void) {
+  const profiles = watchExecutionConfig(root, channel);
+  const wake = () => { setImmediate(schedule); };
+  channel.addEventListener('message', wake);
+  return { ...profiles, rescanned() { profiles.publish(); wake(); } };
 }
 
 type LaunchConfig = LaunchProfile;
@@ -80,21 +90,23 @@ export function prepareRound(deps: {
     const snapshot = prior && tx.readRow(accountSnapshot(prior.binding))?.value.contents;
     const frozen: LaunchConfig | undefined = unsent?.launchProfile ?? (typeof snapshot === 'string' ? JSON.parse(snapshot) : undefined);
     const account = resolveAccountConfig(tx, role, scope, local);
-    if (!frozen && account.source === 'missing') {
-      const notice = missingAccountNotice(tx, role, scope);
-      if (notice.rows.length) tx.apply(notice);
+    // The Stage-1 profile describes exactly one local Claude installation. Never
+    // use its executable, price, or credentials for a different registration.
+    const localBinding = account.source === 'explicit' && isDeepStrictEqual(account.account.registration.execution, options.instance);
+    const configured = account.source === 'legacy' ? account.config : localBinding
+      ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection, local) : undefined;
+    const profile: LaunchConfig | undefined = frozen ?? configured;
+    if (!profile) {
+      if (account.source === 'missing' || localBinding) {
+        const notice = missingAccountNotice(tx, role, scope);
+        if (notice.rows.length) tx.apply(notice);
+      }
       return;
     }
-    if (account.source === 'explicit' || account.source === 'legacy') {
+    if (configured) {
       const rows = clearAgentMissing(tx, role, scope);
       if (rows.length) tx.apply({ rows });
     }
-    // The Stage-1 profile describes exactly one local Claude installation. Never
-    // use its executable, price, or credentials for a different registration.
-    const profile = frozen ?? (account.source === 'legacy' ? account.config : account.source === 'explicit' &&
-      isDeepStrictEqual(account.account.registration.execution, options.instance)
-      ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection, local) : undefined) as LaunchConfig | undefined;
-    if (!profile) return;
     const currentSession = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.sessionId;
     const restored = typeof currentSession === 'string' ? restoredRound(tx, role.roleId, currentSession) : undefined;
     const config = restored && restored.runtime.accountRef === profile.accountRef && restored.runtime.accountConfigVersion === profile.accountConfigVersion

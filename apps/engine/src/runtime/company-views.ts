@@ -1,9 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { inboxPage } from '@rawdesk/search-views/inbox-page';
+import { dirname } from 'node:path';
+import { roleAvatars } from '@rawdesk/artifact-store/role-avatars';
 import { inboxViews } from '@rawdesk/command-runtime/inbox-commands';
-import { organizationRevisionReaders } from '@rawdesk/command-runtime/organization-commands';
+import { organizationRevisionReaders, readOrganizationAvatar } from '@rawdesk/command-runtime/organization-commands';
 import type { OrganizationRequest } from '@rawdesk/command-runtime/organization-ports';
 import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-runtime/ports';
+import type { CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
 import type { OperationTypes as Devices } from '@rawdesk/contracts/devices/operations';
 import { peerDeliveryStatus } from '../execution/peer-mail-read.js';
 import type { CommandEnvelope, CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
@@ -12,6 +14,10 @@ import { localFailure } from '@rawdesk/device-transport/local';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
 import { canReadMailSource as canReadEvidence, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
+import { sameCompany } from '@rawdesk/conversations/members';
+import { canReadBlindReply, canReadGroup, isTrustedOwner } from '@rawdesk/conversations/visibility';
+import { conversationGroups } from '@rawdesk/search-views/conversation-groups';
+import { inboxPage } from '@rawdesk/search-views/inbox-page';
 import { activitySnapshot, activityUpdates, readRoleActivity, type ActivityRead } from '@rawdesk/search-views/role-activity';
 import { remoteActivity } from '../execution/remote-evidence.js';
 
@@ -23,6 +29,28 @@ export { canReadEvidence };
 
 export interface PublicRead {
   request: WireCommandEnvelope; caller: AuthenticatedCaller; trustedOwner: boolean; after?: number;
+}
+
+function readConversationGroups(db: DatabaseSync, company: CompanyAddress, query: PublicRead) {
+  const request = query.request as CollaborationRequest<'conversation.list' | 'conversation.members'>;
+  const viewer = conversationViewer(company, query.caller, query.trustedOwner);
+  if (!sameCompany(company, request.target) || (viewer.author.kind === 'owner' && !isTrustedOwner(viewer))) {
+    throw localFailure('ACCESS_DENIED', request.commandId);
+  }
+  const activity = openRoleActivityRead(db, { company }, viewer);
+  const groups = conversationGroups(db, company, {
+    group: membership => canReadGroup(viewer, membership),
+    mail: activity.mailIsVisible,
+    blindReply: reply => canReadBlindReply(viewer, reply),
+  });
+  if (request.method === 'conversation.members') {
+    const snapshot = groups.members(request.params.conversationId);
+    if (!snapshot) throw localFailure('NOT_FOUND', request.commandId);
+    return snapshot;
+  }
+  const list = groups.list(request.params, request.commandId);
+  if (!list) throw { error: { ...localFailure('INVALID_ARGUMENT', request.commandId).error, location: 'params.cursor' } };
+  return list;
 }
 
 export function readCompanyActivity(db: DatabaseSync, company: CompanyAddress, query: PublicRead,
@@ -50,6 +78,14 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
     return organizationRevisionReaders[method](tx, request as OrganizationRequest<typeof method>, caller);
   if (method === 'revisions.list')
     return organizationRevisionReaders[method](tx, request as OrganizationRequest<typeof method>, caller, watermark(db), 1);
+  if (method === 'conversation.list' || method === 'conversation.members')
+    return readConversationGroups(db, company, query);
+  if (method === 'organization.readAvatar') {
+    const ref = readOrganizationAvatar(tx, request as OrganizationRequest<typeof method>, caller);
+    const path = db.location();
+    if (!path) throw localFailure('HOST_OFFLINE', commandId);
+    return roleAvatars(dirname(path)).read(ref);
+  }
   if (method === 'conversation.deliveryStatus') {
     const { target, params } = request as unknown as Pick<Devices[typeof method], 'target' | 'params'>;
     const reader = openRoleActivityRead(db, { company, roleId: target.roleId }, viewer);

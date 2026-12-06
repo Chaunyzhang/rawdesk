@@ -102,50 +102,6 @@ pub enum CloseOccupancyResultState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RegisteredAccount {
-    pub account_ref: String,
-
-    pub registration: AccountRegistration,
-
-    pub version: i64,
-}
-
-/// Reference to the official configuration on its device. Identity evidence may link a
-/// verified account, while aliases without evidence remain separate.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountRegistration {
-    pub auth_mode: AuthMode,
-
-    pub config_ref: String,
-
-    pub driver_id: String,
-
-    pub execution: InstanceAddress,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub identity_evidence_ref: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AuthMode {
-    #[serde(rename = "apiKey")]
-    ApiKey,
-
-    Subscription,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstanceAddress {
-    pub device_id: String,
-
-    pub instance_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct StartOccupancyParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
@@ -677,6 +633,14 @@ pub struct FrameHeader {
     pub request_id: String,
 
     pub sender: InstanceAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1457,4 +1421,142 @@ pub enum OutcomeState {
     NotReceived,
 
     Replied,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentScanTime {
+    pub scanned_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalAgentList {
+    pub agents: Vec<LocalAgent>,
+
+    pub registered: Vec<RegisteredAccount>,
+
+    pub scanned_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalAgent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authenticated: Option<bool>,
+
+    pub config_dir: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_version: Option<String>,
+
+    pub executable: String,
+
+    pub name: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    pub registration: AccountRegistration,
+
+    pub state: LocalAgentState,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+/// Reference to the official configuration on its device. Identity evidence may link a
+/// verified account, while aliases without evidence remain separate.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRegistration {
+    pub auth_mode: AuthMode,
+
+    pub config_ref: String,
+
+    pub driver_id: String,
+
+    pub execution: InstanceAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity_evidence_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthMode {
+    #[serde(rename = "apiKey")]
+    ApiKey,
+
+    Subscription,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LocalAgentState {
+    Available,
+
+    Exhausted,
+
+    #[serde(rename = "loginRequired")]
+    LoginRequired,
+
+    Unavailable,
+
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisteredAccount {
+    pub account_ref: String,
+
+    pub registration: AccountRegistration,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentBindingsParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ExecutionScope>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentBindings {
+    pub roles: Vec<RoleAgentBinding>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAgentBinding {
+    pub binding_version: i64,
+
+    pub display_name: String,
+
+    pub occupancy_generation: i64,
+
+    pub role: RoleAddress,
+
+    pub scope: ExecutionScope,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<HarnessSelection>,
+
+    pub source: Source,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Source {
+    Explicit,
+
+    Legacy,
+
+    Missing,
+
+    #[serde(rename = "suspectedIdentityChange")]
+    SuspectedIdentityChange,
+
+    Unavailable,
 }

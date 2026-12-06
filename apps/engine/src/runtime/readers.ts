@@ -1,3 +1,4 @@
+import { agentReaders } from '../execution/agent-commands.js';
 import { measureChildStop } from '../execution/host-control.js';
 import type { InboxSnapshot, SystemMessagePage } from '@rawdesk/contracts/owner';
 import type { PeerRoute } from '../execution/peer-placement.js';
@@ -250,7 +251,7 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
   };
   const readers: Record<string, Reader> = {
     ...occupancyAssembly.readers, ...controlReaders(options, control, finalReader), ...workReaders(options, control, finalReader),
-    ...workspaceReaders(options),
+    ...workspaceReaders(options), ...agentReaders(options),
     async *'approvals.read'(wire, ctx) {
       const request = wire as WorkRequest<'approvals.read'>;
       ctx.company(request.target.companyId);
@@ -297,7 +298,8 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
     'occupancy.status': view, 'conversation.read': view, 'conversation.deliveryStatus': view, 'activity.query': view,
     'system.messages': view, 'system.subscribe': subscribe, 'inbox.subscribe': subscribe,
     'inbox.list': view, 'inbox.read': view, 'notifications.status': view,
-    'revisions.read': view, 'revisions.list': view,
+    'revisions.read': view, 'revisions.list': view, 'organization.readAvatar': view,
+    'conversation.list': view, 'conversation.members': view,
     async *'wakeups.status'(wire, ctx) {
       const { target, params } = wire as CollaborationRequest<'wakeups.status'>;
       const page = await ctx.company(target.companyId).read({ domains: wakeReadDomains });

@@ -1,0 +1,229 @@
+import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
+import { createValidators } from '@rawdesk/contracts/validation';
+import { localFailure } from '@rawdesk/device-transport/local';
+
+type Get = (ref: string) => ReturnType<typeof baseValidator>;
+type Schema = Parameters<typeof createValidators>[1][number];
+type Issue = NonNullable<ReturnType<Get>['errors']>[number];
+type Fields = Record<string, unknown>;
+
+function escape(key: string) { return key.replaceAll('~', '~0').replaceAll('/', '~1'); }
+function unescape(key: string) { return key.replaceAll('~1', '/').replaceAll('~0', '~'); }
+function object(value: unknown): value is Fields {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function invalid(location: string, commandId: string, hint?: string) {
+  const { error } = localFailure('INVALID_ARGUMENT', commandId);
+  return { error: { ...error, location }, ...(hint && { hint }) };
+}
+
+function fieldIssue(issue: Issue) {
+  const key = issue.params.missingProperty ?? issue.params.additionalProperty;
+  const path = issue.instancePath + (typeof key === 'string' ? '/' + escape(key) : '');
+  const allowed = issue.params.allowedValues ?? issue.params.allowedValue;
+  return { path, hint: allowed === undefined ? issue.message! : 'Expected ' + JSON.stringify(allowed) };
+}
+
+function reject(command: WireCommandEnvelope, { path, hint }: ReturnType<typeof fieldIssue>): never {
+  if (command?.method === 'organization.create') {
+    if (path === '/expectedVersion') hint = '建业务或岗位时，expectedVersion 必须是 0。';
+    if (path === '/params/kind') hint = 'kind 只能是 node 或 role，建业务用 node。';
+    if (path === '/params/displayName') hint = '用 displayName 填写业务或岗位的名称（非空字符串）。';
+  }
+  throw invalid(path || '/', command?.commandId, hint);
+}
+
+const envelope = baseValidator('#/definitions/CommandEnvelope');
+const headerFields = (envelope.schema as Schema).properties!;
+export function validateEnvelope(command: WireCommandEnvelope) {
+  if (!envelope(command)) reject(command, fieldIssue(envelope.errors![0]!));
+}
+
+// Clients receive standalone input schemas. Resolve each reference relative to its
+// source document, retaining a local definition when an input is recursive.
+function inline(input: Schema, file: string, get: Get): Schema {
+  const definitions: Fields = {};
+  const recursive = new Map<string, string>();
+  const visiting = new Set<string>();
+  function expand(schema: unknown, source: string): unknown {
+    if (Array.isArray(schema)) return schema.map(item => expand(item, source));
+    if (!object(schema)) return schema;
+    if (typeof schema.$ref === 'string') {
+      const ref = schema.$ref.startsWith('#') ? source + schema.$ref : schema.$ref;
+      if (visiting.has(ref)) {
+        const name = recursive.get(ref) ?? 'ref' + recursive.size;
+        recursive.set(ref, name);
+        return { $ref: '#/definitions/' + name };
+      }
+      visiting.add(ref);
+      const [document, pointer] = ref.split('#');
+      let target: unknown = get(document!).schema;
+      for (const part of (pointer ?? '').split('/').slice(1)) {
+        if (Array.isArray(target)) target = target[Number(part)];
+        else if (object(target)) target = target[unescape(part)];
+        else throw new Error('Invalid contract reference ' + ref);
+      }
+      if (target === undefined) throw new Error('Unknown contract reference ' + ref);
+      const expanded = expand(target, document!);
+      visiting.delete(ref);
+      const name = recursive.get(ref);
+      if (name === undefined) return expanded;
+      definitions[name] = expanded;
+      return { $ref: '#/definitions/' + name };
+    }
+    return Object.fromEntries(Object.entries(schema).map(([key, val]) => [key, expand(val, source)]));
+  }
+  return { ...expand(input, file) as Schema, ...(recursive.size && { definitions }) };
+}
+
+const descriptions: Record<string, string> = {
+  'organization.create': 'target 用本公司地址（deviceId、instanceId、companyId），expectedVersion 填 0。' +
+    '建业务的 params 示例 {"kind":"node","id":"lab","displayName":"Skill实验室","executionScope":{"scope":"business","companyId":"本公司ID","businessId":"lab"}}。' +
+    '新建业务时 id 与 executionScope.businessId 填同一值。' +
+    '建 Leader、PM、Worker 时沿用这个 executionScope，每次改用 kind="role"、独立 id 和 displayName。',
+  'organization.update': 'target 用本公司地址，expectedVersion 填 subject 当前版本（刚建好是 1）。' +
+    '业务目录示例 params={subject:{kind:"node",id:"lab"},changes:{roots:{preferredRoot:W,roots:[{kind:"folder",workspace:W}]}}}，' +
+    'W={ownerDeviceId:"设备ID",rootId:"已登记的根",relativePath:"."}。公司办公室用 changes.office=W。' +
+    '在业务上设置 changes.relations，例如 [{relationId:"leader-pm",kind:"supervises",from:{kind:"role",id:"leader"},to:{kind:"role",id:"pm"}}]。' +
+    '传该对象的完整关系列表。要恢复历史版本，传 subject 和 restoreVersion。',
+  'occupancy.bindAccount': '给空岗首次选 Agent，target 用该岗位地址（公司地址加 roleId），expectedVersion=0，' +
+    'params={selection:{accountRef:"已登记的Agent引用"},scope:{scope:"business",companyId:"本公司ID",businessId:"lab"},occupancyGeneration:0}。' +
+    '已有绑定填绑定的当前版本。在岗换人填当前代次和 mode（carry 或 clear）。',
+  'inbox.reply': 'Answer a question addressed to you (kind="answer"), or give an invited opinion (kind="opinion").',
+};
+
+function roleInput(method: string, branch: Schema, get: Get, file: string) {
+  if (method === 'organization.create') {
+    branch = (branch.oneOf as Schema[]).find(option => option.properties!.target.$ref === '#/definitions/CompanyAddress')!;
+  }
+  const { method: _method, ...fields } = branch.properties!;
+  // Retain method-level constraints as well as the target/params definitions.
+  // Operation annotations (especially x-result) describe the catalog, not inputs.
+  const constraints = Object.fromEntries(Object.entries(branch).filter(([key]) =>
+    !['properties', 'required', 'description'].includes(key) && !key.startsWith('x-')));
+  const schema = inline({ ...constraints, type: 'object', additionalProperties: false,
+    required: ['target', 'params', ...(branch.required ?? [])],
+    properties: { commandId: headerFields.commandId, expectedVersion: headerFields.expectedVersion, ...fields },
+  }, file, get);
+  if (method === 'inbox.reply') {
+    const params = schema.properties!.params;
+    params.oneOf = params.oneOf.filter((option: Schema) =>
+      option.properties!.kind.enum.some((kind: string) => kind === 'answer' || kind === 'opinion'));
+  }
+  return schema;
+}
+
+function branchShape(schema: Schema, value: Fields): { tagged: boolean; known: number; missing: number } {
+  const variants = (schema.oneOf ?? schema.anyOf) as Schema[] | undefined;
+  if (variants && !schema.properties) return variants.map(s => branchShape(s, value)).sort(compareShape)[0]!;
+  const required: string[] = schema.required ?? [];
+  const keys = new Set([...Object.keys(schema.properties ?? {}), ...required]);
+  return { tagged: schema.properties?.kind?.enum?.includes(value.kind) ?? false,
+    known: [...keys].filter(key => Object.hasOwn(value, key)).length,
+    missing: required.filter(key => !Object.hasOwn(value, key)).length };
+}
+function compareShape(a: ReturnType<typeof branchShape>, b: ReturnType<typeof branchShape>) {
+  return Number(b.tagged) - Number(a.tagged) || b.known - a.known || a.missing - b.missing;
+}
+
+function describeShapes(schema: Schema): string[] {
+  const variants = (schema.oneOf ?? schema.anyOf) as Schema[] | undefined;
+  if (variants && !schema.properties) return variants.flatMap(describeShapes);
+  return [(schema.required ?? Object.keys(schema.properties ?? {})).join(', ')];
+}
+
+// AJV determines acceptance. Only on rejection, inspect the failing subschema and
+// diagnose the variant identified by the caller's tag or supplied fields.
+function diagnose(get: Get, ref: string, schema: Schema, value: unknown, issues: Issue[]): ReturnType<typeof fieldIssue> {
+  if (schema.type === 'object' && !object(value)) return { path: '', hint: 'must be object' };
+  const last = issues.at(-1)!;
+  if (!issues.some(e => ['oneOf', 'anyOf', 'not'].includes(e.keyword))) return fieldIssue(issues[0]!);
+  function inspect(child: Schema, pointer: string, data: unknown, prefix = '') {
+    const id = child.$ref ?? ref + pointer;
+    const check = get(id);
+    if (check(data)) return;
+    const trouble = diagnose(get, id, check.schema as Schema, data, check.errors!);
+    return { ...trouble, path: prefix + trouble.path };
+  }
+  const piece = last.instancePath.split('/')[1];
+  if (piece !== undefined) {
+    const key = unescape(piece);
+    if (object(value) && schema.properties?.[key]) {
+      const trouble = inspect(schema.properties[key], '/properties/' + piece, value[key], '/' + piece);
+      if (trouble) return trouble;
+    }
+    if (Array.isArray(value) && schema.items) {
+      const trouble = inspect(schema.items as Schema, '/items', value[Number(key)], '/' + piece);
+      if (trouble) return trouble;
+    }
+  }
+  if (object(value)) {
+    const variants = schema[last.keyword] as Schema[] | undefined;
+    if (['oneOf', 'anyOf'].includes(last.keyword) && Array.isArray(variants)) {
+      const tags = variants.flatMap(s => s.properties?.kind?.enum ?? []);
+      if (tags.length && Object.hasOwn(value, 'kind') && !tags.includes(value.kind))
+        return { path: '/kind', hint: 'Allowed kind values: ' + tags.join(', ') };
+      if (variants.every(s => Object.keys(s).length === 1 && s.required)) {
+        const groups = variants.map(s => s.required!.join(' + '));
+        return { path: '', hint: (last.keyword === 'oneOf' ? 'Provide exactly one of: ' : 'Provide at least one of: ') + groups.join(', ') };
+      }
+      const ranked = variants.map((s, index) => ({ s, index, ...branchShape(s, value) })).sort(compareShape);
+      const best = ranked[0]!;
+      const closest = best.tagged || best.known > 0 ? ranked.filter(candidate => compareShape(candidate, best) === 0) : ranked;
+      const errors = closest.map(({ s, index }) => inspect(s, '/' + last.keyword + '/' + index, value));
+      const first = errors[0];
+      if (first && errors.every(error => error?.path === first.path && error.hint === first.hint)) return first;
+      // With no distinguishing field, report the alternatives instead of guessing a missing field.
+      const shapes = closest.flatMap(({ s }) => describeShapes(s)).filter(Boolean);
+      return { path: '', hint: 'Choose one input shape' + (shapes.length ? ': ' + shapes.join(' or ') : '') };
+    }
+    if (last.keyword === 'not' && schema.not) {
+      const banned = (schema.not.anyOf ?? [schema.not]) as Schema[];
+      const keys = banned.find(s => s.required?.every((k: string) => Object.hasOwn(value, k)))?.required;
+      if (keys?.length === 1) return { path: '/' + escape(keys[0]!), hint: 'Omit ' + keys[0] + ' for this input' };
+    }
+  }
+  for (const [i, clause] of (schema.allOf ?? []).entries()) {
+    const trouble = inspect(clause, '/allOf/' + i, value);
+    if (trouble) return trouble;
+  }
+  if (schema.if) {
+    const side = get(ref + '/if')(value) ? 'then' : 'else';
+    if (schema[side]) {
+      const trouble = inspect(schema[side], '/' + side, value);
+      if (trouble) return trouble;
+    }
+  }
+  return fieldIssue(issues[0]!);
+}
+
+export type MethodBranch = Schema & {
+  properties: { method: { const: string } };
+};
+const cached = new WeakMap<MethodBranch, ReturnType<typeof buildTool>>();
+interface SessionTool {
+  inputSchema: Record<string, unknown>;
+  description: string;
+  check(command: WireCommandEnvelope): void;
+}
+function buildTool(branch: MethodBranch, get: Get, file: string, fallback: string): SessionTool {
+  const method = branch.properties.method.const;
+  const inputSchema = roleInput(method, branch, get, file);
+  const id = method + '.json';
+  const validate = createValidators(id, [{ ...inputSchema, $id: id }]);
+  const check = validate('#');
+  return { inputSchema, description: descriptions[method] ?? fallback, check(command: WireCommandEnvelope) {
+    const { protocolMajor: _major, method: _method, ...input } = command;
+    if (!check(input)) reject(command, diagnose(validate, '#', inputSchema, input, check.errors!));
+  } };
+}
+export function sessionTool(branch: MethodBranch, get: Get, file: string, fallback: string): SessionTool {
+  let tool = cached.get(branch);
+  if (!tool) {
+    tool = buildTool(branch, get, file, fallback);
+    cached.set(branch, tool);
+  }
+  return tool;
+}
