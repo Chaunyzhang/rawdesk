@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util';
 import { buildTypeScript, root } from './build.mjs';
 import { addOfficeWork, checkUnknown, createOfficeCompany, engineModules, handoffOffice,
   legacyMail, prepareOfficeUpdate, preservedFacts, readBack, runWriter, verifyOfficeFixture, verifyOfficeWork, withOfficeTree } from '../fixtures/upgrades/stage-2.mjs';
+import { addPeerAnchor, verifyPeerAnchor, verifyStage3Fixture } from '../fixtures/upgrades/stage-3.mjs';
 
 // --fixtures runs the format proof. The updater passes the real instance root,
 // its current company DB copy and older retained directories, newest first.
@@ -20,14 +21,17 @@ const { values } = parseArgs({ options: {
   'instance-root': { type: 'string' }, 'database-copy': { type: 'string' },
   candidate: { type: 'string' }, retained: { type: 'string', multiple: true },
   window: { type: 'string' }, 'first-install': { type: 'boolean' }, fixtures: { type: 'boolean' },
+  'stage-3-fixtures': { type: 'boolean' },
 } });
 const formatOnly = values.fixtures;
-if (formatOnly && Object.keys(values).length !== 1) throw new Error('--fixtures takes no instance or build inputs');
-if (!formatOnly && !values['instance-root']) {
+const stage3Only = values['stage-3-fixtures'];
+if ((formatOnly || stage3Only) && Object.keys(values).length !== 1) throw new Error('Fixture modes take no instance or build inputs');
+if (!formatOnly && !stage3Only && !values['instance-root']) {
   throw new Error('Supply --instance-root with --database-copy for an upgrade or --first-install for a new instance. Use --fixtures for the local format proof.');
 }
 
-buildTypeScript(['apps/engine', 'apps/supervisor']);
+// The Stage-3 selector uses the already built native checkout on each site.
+if (!stage3Only) buildTypeScript(['apps/engine', 'apps/supervisor']);
 const require = createRequire(import.meta.url);
 const engineRequire = createRequire(new URL('../apps/engine/package.json', import.meta.url));
 const updatePorts = await import(pathToFileURL(engineRequire.resolve('@rawdesk/command-runtime/update-ports')));
@@ -270,6 +274,7 @@ async function checkBuilds(temp, instanceRoot, history, candidateDirectory, sign
     assert.deepEqual(preservedFacts(db, cut), priorFacts);
     const [receipt] = runWriter(candidate, prepared, [command], installedBuild);
     const sample = addFormatSample(db);
+    const peer = Number(versions.schemaVersion) >= 14 ? addPeerAnchor(db, command.target) : undefined;
     assert.deepEqual(verifyFormatSample(db, sample), versions);
 
     const checked = [];
@@ -287,6 +292,7 @@ async function checkBuilds(temp, instanceRoot, history, candidateDirectory, sign
       try {
         checkUnknown(after, sample, engineModules(directory)('@rawdesk/command-runtime/update-ports'));
         assert.deepEqual(verifyFormatSample(after, sample), versions);
+        if (peer) verifyPeerAnchor(after, peer, engineModules(directory)('@rawdesk/command-runtime/update-ports'));
         assert.deepEqual(preservedFacts(after, cut), priorFacts);
       } finally { after.close(); }
       const { deviceId, instanceId } = command.target;
@@ -302,6 +308,11 @@ async function checkBuilds(temp, instanceRoot, history, candidateDirectory, sign
 
 const temp = mkdtempSync(join(tmpdir(), 'rawdesk-compat-'));
 try {
+  if (stage3Only || formatOnly) {
+    const stage3 = verifyStage3Fixture(temp, join(root, 'packages/sqlite-store/migrations'),
+      engineRequire('@rawdesk/sqlite-store/company-db'), updatePorts);
+    console.log(JSON.stringify({ check: 'stage-3-fixtures', ...stage3 }));
+  }
   if (formatOnly) {
     execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '--noEmit', '--strict', '--skipLibCheck',
       '--allowImportingTsExtensions', '--module', 'NodeNext', '--target', 'ES2024',
@@ -315,7 +326,7 @@ try {
     assert.throws(() => retainedBuilds(temp, [], defaultRollbackWindow, true));
     const office = await verifyOfficeFixture(root, join(temp, 'office'));
     console.log(JSON.stringify({ check: 'format-fixtures', ...versions, initialHistory: 0, firstUpgradeHistory: 1, office }));
-  } else {
+  } else if (!stage3Only) {
     const instance = realpathSync(values['instance-root']);
     const history = retainedBuilds(instance, values.retained ?? [], Number(values.window ?? defaultRollbackWindow), values['first-install']);
     const candidateDirectory = values.candidate && realpathSync(values.candidate);

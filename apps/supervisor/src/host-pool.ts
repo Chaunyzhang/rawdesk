@@ -168,7 +168,7 @@ export class HostPool {
       if (slots === 1) return false;
       this.draining.add(id);
       return true;
-    });
+    }, this.local.versionRoot);
   }
 
   forgetHost(id: string) {
@@ -234,7 +234,7 @@ export class HostPool {
         ...(idleTree && { idleTree }), ...(openRound && { openRound }) } as const;
       await publishRecord(file, allocation);
       return allocation;
-    });
+    }, this.local.versionRoot);
   }
 
   // The assembly uses hostLaunchId to obtain the compatible Task-7 host and
@@ -303,7 +303,7 @@ export class HostPool {
           await readLaunch(this.local.instanceRoot, launchId)) return;
       const { hostLaunchId: _host, idleTree: _idle, openRound: _round, supervisor: _supervisor, ...unstarted } = current;
       await publishRecord(this.file(allocation.execution, launchId), { ...unstarted, state: 'queued' });
-    });
+    }, this.local.versionRoot);
   }
 
   async observe(launchId: string, state: 'openingRound' | 'idle' | 'hot', proof: ReconnectProof) {
@@ -324,7 +324,7 @@ export class HostPool {
       const updated = { ...allocation, state };
       await publishRecord(this.file(execution, launchId), updated);
       return updated;
-    });
+    }, this.local.versionRoot);
   }
 
   async reserveMove(request: HostRequest, previous: string) {
@@ -341,7 +341,7 @@ export class HostPool {
       await publishRecord(this.file(entry.execution, entry.tree.launchId), { ...entry, movingTo: replacement });
       if (measured === undefined && entry.capacityCohort === undefined) this.unmeasuredReplacements.set(replacement, this.buildKey(request));
       return replacement;
-    });
+    }, this.local.versionRoot);
   }
 
   async moveSession(tree: TreeRef, previous: string, replacement: string, cancel = false) {
@@ -353,7 +353,7 @@ export class HostPool {
       }
       const { movingTo: _move, ...rest } = entry;
       await publishRecord(this.file(entry.execution, tree.launchId), { ...rest, hostLaunchId: cancel ? previous : replacement });
-    });
+    }, this.local.versionRoot);
   }
 
   async release(tree: TreeRef) {
@@ -364,6 +364,6 @@ export class HostPool {
       const released = { ...rest, state: 'released' } as const;
       await publishRecord(this.file(allocation.execution, tree.launchId), released);
       return released;
-    });
+    }, this.local.versionRoot);
   }
 }

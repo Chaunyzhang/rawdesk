@@ -29,14 +29,13 @@ import { interruptCommandRef } from '@rawdesk/occupancy/interrupt';
 import { readOriginalGraph, workRecordId, type GraphAccess } from '@rawdesk/search-views/original-links';
 import { sessionBoundaryStatus } from '@rawdesk/occupancy/session-handoff';
 import { boundaryRoundVersion } from '../execution/round-boundary.js';
-import { activitySnapshot, activityUpdates, readRoleActivity } from '@rawdesk/search-views/role-activity';
 import {
   startCompanyThread, companyThreadClient, serveCompanyThread, verifyCompany, watermark, type CompanyDatabase,
 } from '@rawdesk/sqlite-store/company-db';
 import { snapshotReader, type CompanyRead, type CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
 import { type ApprovalReader, lookupTool } from '../execution/approval-commands.js';
 import { mailEvidence } from '../memory/mail-evidence.js';
-import { canReadEvidence, conversationViewer, readCompanyView, type PublicRead } from './company-views.js';
+import { canReadEvidence, conversationViewer, readCompanyActivity, readCompanyView, type PublicRead } from './company-views.js';
 import { failure } from '../execution/broker.js';
 import { peerAssignment, type AssignmentRead } from '../execution/peer-mail-read.js';
 import { readRoundActivity } from '../execution/round-activity.js';
@@ -183,17 +182,13 @@ export function serveFinalReader(options: CompanyDatabase) {
   serveCompanyThread<FinalQuery, unknown>(query => {
     if (query.kind === 'snapshot') return readSnapshot(query.query);
     if (query.kind === 'public' && (query.request.method === 'activity.query' || query.request.method === 'activity.subscribe')) {
-      const { request, caller, trustedOwner, after } = query;
       try {
-        const snapshot = readRoleActivity(db, conversationViewer(company, caller, trustedOwner), {
-          scope: { company, ...(typeof request.params.roleId === 'string' && { roleId: request.params.roleId }) },
-          snapshotId: request.commandId, connectionGeneration: () => row<{ writerEpoch: number }>('runtime.writer', 'current')?.writerEpoch ?? 1,
+        return readCompanyActivity(db, company, query, {
+          connectionGeneration: () => row<{ writerEpoch: number }>('runtime.writer', 'current')?.writerEpoch ?? 1,
           readVersion: round => boundaryRoundVersion(db, { ...tx, commitSequence: watermark(db), findReceipt: () => undefined }, round),
           readHandoff: round => sessionBoundaryStatus(tx, round.role),
-          ...(typeof request.params.cursor === 'string' && { cursor: request.params.cursor }), ...(after !== undefined && { afterSequence: after }),
         });
-        return request.method === 'activity.query' ? activitySnapshot(snapshot) : { position: snapshot.position, events: activityUpdates(snapshot, after ?? 0) };
-      } catch (reason) { throw failure(reason, request.commandId); }
+      } catch (reason) { throw failure(reason, query.request.commandId); }
     }
     if (query.kind === 'graph') {
       const { request } = query;

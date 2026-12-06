@@ -23,6 +23,8 @@ export type ActivityRead = {
   // is insufficient to report a safe release of a recoverable session.
   readVersion?: (round: RoundRef) => object | undefined;
   readHandoff?: (round: RoundRef) => HandoffStatus | undefined;
+  readRoleEvidence?: (role: RoleAddress, round: RoundRef, reader: Reader) => object | undefined;
+  projectEvent?: (event: ActivityEvent, reader: Reader, firstPage: boolean) => ActivityEvent | undefined;
 };
 
 const pageSize = 100;
@@ -44,7 +46,7 @@ function mailChat(mail: MailboxRef): RoleChatAddress {
   return { role: mail.role, conversationId: mail.conversationId, messageId: mail.messageId };
 }
 
-function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readHandoff, readVersion }: ActivityRead) {
+function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readHandoff, readVersion, readRoleEvidence }: ActivityRead) {
   const { role, worker, definition, occupant, attempt, vendor, account, waits, occurrences, resources,
     children, originalRequests, dispatch, processed, exit, deliveries, work } = facts;
   const round = attempt?.binding.round;
@@ -92,6 +94,7 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readH
     else if (waits.length) state = 'waitingCondition';
   }
   const access = { canRead: reader.canRead, canFollow: () => true };
+  const remoteExecution = round && readRoleEvidence?.(role, round, reader);
   return {
     role, chat: chat(role), state, archived,
     displayName: definition?.value.organization?.values.displayName ?? definition?.value.displayName,
@@ -101,6 +104,7 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readH
     vendorConnectionGeneration: vendor?.vendorConnectionGeneration, vendorRound: vendor,
     ...(round && { round, interrupt: reader.controls(role, { attemptId: round.attemptId }) }), attemptState: attempt?.state,
     ...(round && readVersion && { version: readVersion(round) }),
+    ...(remoteExecution && { remoteExecution }),
     terminalSourceId: attempt?.terminalSourceId, verifiedExit: exit, paused: dispatch?.paused,
     accountState: account?.state,
     waits: waits.map(({ waitId, round, seenThrough, nextDueAtMs }) => ({ waitId, round, seenThrough, nextDueAtMs })),
@@ -145,22 +149,23 @@ export interface RoleActivitySnapshot {
   events: ActivityEvent[];
 }
 
-function cursorFor(scope: ActivityScope, watermark: number, event: ActivityEvent) {
+function cursorFor(scope: ActivityScope, watermark: number, event: ActivityEvent, snapshotId: string) {
   return Buffer.from(JSON.stringify([scope.company.deviceId, scope.company.instanceId, scope.company.companyId,
-    scope.roleId ?? null, scope.assignmentId ?? null, watermark, event.commitSequence, event.eventId])).toString('base64url');
+    scope.roleId ?? null, scope.assignmentId ?? null, watermark, event.commitSequence, event.eventId, snapshotId])).toString('base64url');
 }
 
-function eventBoundary(read: ActivityRead, committedThrough: number): { watermark: number; sequence: number; id?: string } {
+function eventBoundary(read: ActivityRead, committedThrough: number): { watermark: number; sequence: number; id?: string; snapshotId?: string } {
   if (read.cursor === undefined) return { watermark: committedThrough, sequence: committedThrough };
   try {
     const { scope } = read;
-    const [deviceId, instanceId, companyId, roleId, assignmentId, watermark, sequence, id] =
+    const [deviceId, instanceId, companyId, roleId, assignmentId, watermark, sequence, id, snapshotId] =
       JSON.parse(Buffer.from(read.cursor, 'base64url').toString());
     if (read.afterSequence === undefined && equal(scope.company, { deviceId, instanceId, companyId }) &&
         roleId === (scope.roleId ?? null) && assignmentId === (scope.assignmentId ?? null) &&
         Number.isSafeInteger(watermark) && watermark <= committedThrough &&
         Number.isSafeInteger(sequence) && sequence > 0 && sequence <= watermark &&
-        typeof id === 'string' && id.length) return { watermark, sequence, id };
+        typeof id === 'string' && id.length && (snapshotId === undefined || typeof snapshotId === 'string' && snapshotId.length))
+      return { watermark, sequence, id, snapshotId };
   } catch { /* Invalid or unrelated cursor. */ }
   throw Object.assign(new Error('params.cursor'), { code: 'INVALID_ARGUMENT', location: 'params.cursor', retry: 'correctInput' });
 }
@@ -176,14 +181,17 @@ function rolesAt(db: DatabaseSync, read: ActivityRead, reader: Reader) {
 export function readRoleActivity(db: DatabaseSync, viewer: Viewer, read: ActivityRead): RoleActivitySnapshot {
   db.exec('BEGIN');
   try {
-    const { scope, snapshotId, cursor, afterSequence } = read;
+    const { scope, cursor, afterSequence } = read;
     const connectionGeneration = typeof read.connectionGeneration === 'function' ? read.connectionGeneration() : read.connectionGeneration;
     const reader = openRoleActivityRead(db, scope, viewer);
     const { committedThrough, collection, organizationVersion } = reader;
     const boundary = eventBoundary(read, committedThrough);
+    const snapshotId = boundary.snapshotId ?? read.snapshotId;
     const events: ActivityEvent[] = [];
     for (const event of reader.events(afterSequence ?? 0, boundary.sequence, boundary.id)) {
-      events.push(event);
+      const projected = read.projectEvent ? read.projectEvent(event, reader, cursor === undefined) : event;
+      if (!projected) continue;
+      events.push(projected);
       if (afterSequence === undefined && events.length > pageSize) break;
     }
     const more = events.length > pageSize && afterSequence === undefined;
@@ -195,7 +203,7 @@ export function readRoleActivity(db: DatabaseSync, viewer: Viewer, read: Activit
       ...(cursor === undefined && collection && { originalsThrough: collection.throughSequence }),
       position: { target: scope.company, filter, snapshotId, connectionGeneration, watermark: boundary.watermark,
         complete: cursor === undefined && !more && afterSequence === undefined,
-        ...(more && { nextCursor: cursorFor(scope, boundary.watermark, events.at(-1)!) }) },
+        ...(more && { nextCursor: cursorFor(scope, boundary.watermark, events.at(-1)!, snapshotId) }) },
       roles: cursor === undefined ? rolesAt(db, read, reader) : [],
       events: events.reverse(),
     };

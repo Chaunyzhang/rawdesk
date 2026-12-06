@@ -96,7 +96,7 @@ export function processIsLive(processes: ReadonlyMap<number, ProcessIdentity>, i
 
 // A kernel lock follows the native helper's file handle. Closing the input
 // (including on guardian death) releases it without a stale PID lockfile.
-export async function withInventoryLock<T>(directory: string, run: () => Promise<T>): Promise<T> {
+export async function withInventoryLock<T>(directory: string, run: () => Promise<T>, versionRoot?: string): Promise<T> {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const path = join(directory, 'write.lock');
   if (process.platform !== 'win32') {
@@ -109,7 +109,7 @@ export async function withInventoryLock<T>(directory: string, run: () => Promise
       return await run();
     } finally { await fd.close(); }
   }
-  const child = spawn(nativeProgram(), ['--lock', path], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn(nativeProgram(versionRoot), ['--lock', path], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
   const closed = once(child, 'close');
   void closed.catch(() => {});
   let completed = false;

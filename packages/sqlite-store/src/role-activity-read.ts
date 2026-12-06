@@ -412,14 +412,32 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
           AND d.id=json_array(event_json ->> '$.data.messageId',?)))
         OR (? IS NOT NULL AND EXISTS (SELECT 1 FROM current_rows m WHERE m.domain='conversations.message'
           AND m.id=event_json ->> '$.data.messageId' AND m.value_json ->> '$.sender.kind'='role'
-          AND m.value_json ->> '$.sender.subjectId'=?)))
+          AND m.value_json ->> '$.sender.subjectId'=?))
+        OR (event_json ->> '$.kind'='devices.deliveryChanged' AND EXISTS (
+          SELECT 1 FROM current_rows m WHERE m.domain='conversations.message' AND m.id IN (
+            SELECT l.value_json ->> '$.messageId' FROM current_rows l WHERE l.domain='devices.peerLetter'
+              AND l.id=json_array(event_json ->> '$.data.mail.source.deviceId', event_json ->> '$.data.mail.source.instanceId',
+                event_json ->> '$.data.mail.source.companyId', event_json ->> '$.data.mail.sourceGeneration',
+                event_json ->> '$.data.mail.commandId')
+            UNION ALL
+            SELECT o.payload_json ->> '$.content.message.messageId' FROM outbox o WHERE o.kind='devices.peerMail'
+              AND o.action_id=json_array(event_json ->> '$.data.mail.source.deviceId', event_json ->> '$.data.mail.source.instanceId',
+                event_json ->> '$.data.mail.source.companyId', event_json ->> '$.data.mail.sourceGeneration',
+                event_json ->> '$.data.mail.commandId', event_json ->> '$.data.mail.target.deviceId',
+                event_json ->> '$.data.mail.target.instanceId', event_json ->> '$.data.mail.target.companyId')
+          ) AND ((m.value_json ->> '$.sender.kind'='role' AND m.value_json ->> '$.sender.subjectId'=?
+              AND m.value_json ->> '$.sender.companyId'=event_json ->> '$.target.companyId'
+              AND m.value_json ->> '$.sender.deviceId'=event_json ->> '$.target.deviceId'
+              AND m.value_json ->> '$.sender.instanceId'=event_json ->> '$.target.instanceId')
+            OR EXISTS (SELECT 1 FROM current_rows d WHERE d.domain='conversations.delivery' AND d.id=json_array(m.id,?)))
+        )))
       AND (? IS NULL OR event_json ->> '$.data.assignmentId'=? OR EXISTS (SELECT 1 FROM current_rows m
         WHERE m.domain='conversations.message' AND m.id=coalesce(event_json ->> '$.data.messageId',event_json ->> '$.causeId')
         AND m.value_json ->> '$.causeKind'='assignment' AND m.value_json ->> '$.causeId'=?))
       ORDER BY commit_sequence DESC,event_id DESC`);
     const roleId = scope.roleId ?? null;
     for (const result of statement.iterate(after, before, before, beforeId ?? null, beforeId ?? null,
-      roleId, roleId, roleId, roleId, roleId, roleId, roleId,
+      roleId, roleId, roleId, roleId, roleId, roleId, roleId, roleId, roleId,
       scope.assignmentId ?? null, scope.assignmentId ?? null, scope.assignmentId ?? null)) {
       const event = JSON.parse(String(result.event_json)) as ActivityEvent;
       const id = eventMessageId(event);
