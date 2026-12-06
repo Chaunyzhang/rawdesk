@@ -2,16 +2,17 @@ import { execFile, execFileSync, fork, spawn, spawnSync } from 'node:child_proce
 import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, relative } from 'node:path';
 import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { afterEach, expect, it, vi } from 'vitest';
-import { macOSLayout } from '@rawdesk/contracts/base';
-import { connectLocal, connectSupervisor, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
+import { macOSLayout, platformLayout } from '@rawdesk/contracts/base';
+import { connectLocal, connectSupervisor, listenLocal, localInstanceRoot, localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { wrapperMarker } from '@rawdesk/system-integrations/git/resolve';
+import { nativeProgram } from '@rawdesk/process-platform/process-identity';
 import { readProcessSnapshot } from '@rawdesk/process-platform/darwin/process-identity';
 import { testEnvironment } from '../../../packages/system-integrations/test/test-environment.mjs';
 import { allocateDevInstance, devCandidateFile, openDevInstance, requestedDevCandidate } from '../src/dev-instance.js';
@@ -23,15 +24,21 @@ import { installLocalIdentity } from '../src/start.js';
 
 const checkout = fileURLToPath(new URL('../../../', import.meta.url));
 
+// These Stage-1 cases exercise the macOS installer, shell launcher or xcrun process sampler.
+const macTest = it.runIf(process.platform === 'darwin');
+const directoryLink = process.platform === 'win32' ? 'junction' : 'dir';
 const cleanup: string[] = [];
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const path of cleanup.splice(0)) await rm(path, { recursive: true, force: true });
 });
 
 async function pair() {
   const home = await mkdtemp(join(tmpdir(), 'two-instances-'));
   cleanup.push(home);
-  const root = (id: string) => macOSLayout.instanceRoot(home, id);
+  if (process.platform === 'win32') vi.stubEnv('LOCALAPPDATA', join(home, 'AppData', 'Local'));
+  if (process.platform === 'linux') vi.stubEnv('XDG_DATA_HOME', join(home, '.local', 'share'));
+  const root = (id: string) => localInstanceRoot(home, id);
   const prod = { instanceId: 'prod', instanceRoot: root('prod') };
   const prodAddress = installLocalIdentity(prod);
   const devId = 'dev-fixture';
@@ -56,7 +63,9 @@ it('keeps identically named objects on their instance and preserves an allocated
   expect(dev.current).toBe(join(dev.instanceRoot, 'current'));
   expect(dev.backups).toBe(join(dev.instanceRoot, 'baselines'));
   expect(dev.sessionDirectory('owner/ceo')).toBe(join(dev.instanceRoot, 'sessions/session-owner%2Fceo'));
-  expect(dev.service).toBe('com.rawdesk.supervisor.dev-fixture');
+  if (process.platform === 'win32') expect(dev.service).toMatch(/^RawDesk-S-\d+(?:-\d+)+-dev-fixture$/);
+  else if (process.platform === 'linux') expect(dev.service).toBe('rawdesk-dev-fixture.service');
+  else expect(dev.service).toBe('com.rawdesk.supervisor.dev-fixture');
   const keyLabel = 'com.rawdesk.keyagent.c2648038c8bc1885711f85302e874c76daa39ab57e75e65293c9da18005a1c78';
   expect(dev.ownerKeyTag('control')).toBe(keyLabel + '/control');
   expect(dev.buildKeyTag).toBe(keyLabel + '/build');
@@ -72,7 +81,7 @@ it('keeps identically named objects on their instance and preserves an allocated
 const mismatch = { error: { code: 'INSTANCE_MISMATCH' } };
 const thrownMismatch = expect.objectContaining({ error: expect.objectContaining(mismatch.error) });
 
-it.skipIf(process.platform !== 'darwin')('runs the first-install compiler outside a Unicode instance root and removes its scratch on failure', { timeout: 30_000 }, async () => {
+macTest('runs the first-install compiler outside a Unicode instance root and removes its scratch on failure', { timeout: 30_000 }, async () => {
   const { home } = await pair();
   const root = join(home, '开发实例 自选目录');
   const { instanceId } = allocateDevInstance(home, root);
@@ -105,7 +114,7 @@ it.skipIf(process.platform !== 'darwin')('runs the first-install compiler outsid
   expect(existsSync(scratch)).toBe(false);
 });
 
-it('resolves a custom root by ID, handshakes on separate sockets and selects only the named development channel', async () => {
+macTest('resolves a custom root by ID, handshakes on separate sockets and selects only the named development channel', async () => {
   const { home, prod, prodAddress } = await pair();
   const root = join(home, '独立的开发目录');
   await mkdir(root);
@@ -141,7 +150,7 @@ it('resolves a custom root by ID, handshakes on separate sockets and selects onl
   } finally { await local.close(); }
 });
 
-it('rejects a dangling installation root, ancestor or existing instance registration with the same error', async () => {
+macTest('rejects a dangling installation root, ancestor or existing instance registration with the same error', async () => {
   const { home } = await pair();
   const missing = join(home, 'uninstalled');
   const alias = join(home, 'dangling');
@@ -155,7 +164,7 @@ it('rejects a dangling installation root, ancestor or existing instance registra
 });
 
 // Allow for native compilation and eight launcher invocations on a busy build host.
-it.skipIf(process.platform !== 'darwin')('launches the desktop at the installed root and starts the newly selected supervisor on its next invocation', { timeout: 120_000 }, async () => {
+macTest('launches the desktop at the installed root and starts the newly selected supervisor on its next invocation', { timeout: 120_000 }, async () => {
   const { home, prod } = await pair();
   const address = allocateDevInstance(home, join(home, 'custom build'));
   const dev = openDevInstance(address.instanceId, home);
@@ -190,7 +199,7 @@ it('prepares managed tools only for the supervisor and removes inherited session
   const foreign = join(prod.instanceRoot, 'wrappers');
   await mkdir(tools);
   await mkdir(foreign);
-  await symlink('missing-marker-target', join(foreign, wrapperMarker));
+  await symlink(join(foreign, 'missing-marker-target'), join(foreign, wrapperMarker), directoryLink);
   const inherited = { PATH: [foreign, tools].join(delimiter), RAWDESK_INSTANCE_ID: 'prod',
     RAWDESK_ROOT: prod.instanceRoot, RAWDESK_SESSION_TOKEN: 'foreign-token', MCP_SESSION_TOKEN: 'foreign-token',
     RAWDESK_SUPERVISOR_LOCK_FD: '99', TMPDIR: prod.instanceRoot, LANG: 'C' };
@@ -206,11 +215,15 @@ it('prepares managed tools only for the supervisor and removes inherited session
     expect(client.env.RAWDESK_SESSION_DIR).toBeUndefined();
   }
   expect(existsSync(dev.wrappers)).toBe(false);
-  for (const tool of ['git', 'gh']) await writeFile(join(tools, tool), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  const toolPath = (name: string) => join(tools, process.platform === 'win32' ? name + '.exe' : name);
+  for (const tool of ['git', 'gh']) {
+    if (process.platform === 'win32') await copyFile(nativeProgram(), toolPath(tool));
+    else await writeFile(toolPath(tool), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  }
   const supervisor = await dev.launch('supervisor', [], undefined, inherited);
   expect(supervisor.env.PATH).toBe([dev.wrappers, tools].join(delimiter));
-  expect(supervisor.env.RAWDESK_GIT).toBe(await realpath(join(tools, 'git')));
-  expect(supervisor.env.RAWDESK_GH).toBe(await realpath(join(tools, 'gh')));
+  expect(supervisor.env.RAWDESK_GIT).toBe(await realpath(toolPath('git')));
+  expect(supervisor.env.RAWDESK_GH).toBe(await realpath(toolPath('gh')));
   expect(supervisor.env.RAWDESK_SESSION_DIR).toBe(join(dev.instanceRoot, 'sessions'));
   expect(existsSync(join(dev.wrappers, wrapperMarker))).toBe(true);
   expect(existsSync(join(dev.instanceRoot, 'tmp'))).toBe(false);
@@ -220,7 +233,7 @@ it('prepares managed tools only for the supervisor and removes inherited session
     for (const field of ['RAWDESK_ROOT', 'RAWDESK_SESSION_TOKEN', 'MCP_SESSION_TOKEN', 'RAWDESK_SUPERVISOR_LOCK_FD', 'TMPDIR']) {
       expect(command.env[field]).toBeUndefined();
     }
-    expect(command.file).toBe(join(macOSLayout.instanceRoot(home, selected.instanceId), 'bin/rawdesk-launcher'));
+    expect(command.file).toBe(join(localInstanceRoot(home, selected.instanceId), platformLayout().instanceFiles.launcher));
   }
   expect(local.args).toEqual(['--instance=dev-fixture', 'cli', ...query]);
   expect(remote.args).toEqual(['--instance=prod', 'cli', ...query]);
@@ -241,7 +254,7 @@ async function copyEntry(build: string) {
   return join(build, src, 'dev-instance.js');
 }
 
-it('executes the installed launcher with its own target or either explicit prod spelling', { timeout: 30_000 }, async () => {
+macTest('executes the installed launcher with its own target or either explicit prod spelling', { timeout: 30_000 }, async () => {
   const { dev, prod, home } = await pair();
   const instances = dirname(dev.instanceRoot);
   const relocated = join(home, 'instance-data');
@@ -275,8 +288,8 @@ it('rejects missing targets, missing identities, files and aliases with the inst
   await expect(dev.connect('other')).rejects.toMatchObject(mismatch);
   expect(() => openDevInstance('absent', home)).toThrow(thrownMismatch);
   expect(() => openDevInstance('DEV-FIXTURE', home)).toThrow(thrownMismatch);
-  const alias = macOSLayout.instanceRoot(home, 'alias');
-  await symlink(dev.instanceRoot, alias);
+  const alias = localInstanceRoot(home, 'alias');
+  await symlink(dev.instanceRoot, alias, directoryLink);
   expect(() => openDevInstance('alias', home)).toThrow(thrownMismatch);
   await rm(join(prod.instanceRoot, 'local-identity.json'));
   await expect(dev.connect('prod')).rejects.toMatchObject(mismatch);
@@ -304,7 +317,7 @@ it('opens a client for prod without creating the development socket directory', 
 it('forwards candidate selection only to the same instance and canonical directory', async () => {
   const { dev, prod, prodAddress, home } = await pair();
   const alias = join(home, 'alternate-home');
-  await symlink(home, alias);
+  await symlink(home, alias, directoryLink);
   const company = { ...dev.instance, companyId: 'company' };
   const build = { buildId: 'first', artifactDigest: 'a'.repeat(64) };
   const prepared: Parameters<RuntimeSupervisor['select']>[0] = {
@@ -333,7 +346,7 @@ it('forwards candidate selection only to the same instance and canonical directo
     expect(() => dev.selectCandidate(misplaced, prepared)).toThrow(thrownMismatch);
     expect(select).not.toHaveBeenCalled();
 
-    const own = new RuntimeSupervisor(macOSLayout.instanceRoot(alias, dev.instance.instanceId), dev.instance, ports);
+    const own = new RuntimeSupervisor(join(alias, relative(home, dev.instanceRoot)), dev.instance, ports);
     await dev.selectCandidate(own, prepared);
     expect(select).toHaveBeenCalledExactlyOnceWith(prepared);
   } finally { select.mockRestore(); }
@@ -343,8 +356,8 @@ it('passes only the executing dev instance’s registered trees to the stop oper
   const { dev, prod, prodAddress } = await pair();
   const tree = { treeId: 'worker', launchId: 'launch', treeGeneration: 1 };
   const entry: InventoryEntry = { tree, execution: dev.instance, controller: dev.instance,
-    executableDigest: 'a'.repeat(64), bootId: 'boot', controlSocket: join(dev.sockets, 'control.sock') };
-  const other = { ...entry, execution: prodAddress, controlSocket: join(socketDirectory(prod), 'control.sock') };
+    executableDigest: 'a'.repeat(64), bootId: 'boot', controlSocket: localIpcPath(join(dev.sockets, tree.launchId), 'control.sock') };
+  const other = { ...entry, execution: prodAddress, controlSocket: localIpcPath(join(socketDirectory(prod), tree.launchId), 'control.sock') };
   await saveEntry(prod.instanceRoot, other, true);
   await saveEntry(dev.instanceRoot, entry, true);
   await saveEntry(dev.instanceRoot, { ...other, tree: { ...tree, launchId: 'foreign' } }, true);
@@ -388,7 +401,7 @@ async function stopFixture() {
   return { dev, home, candidate, bootId, execArgv, entry, env, stop };
 }
 
-it.skipIf(process.platform !== 'darwin')('waits for the selected guardian to exit before stop returns, even with an empty tree inventory', { timeout: 15_000 }, async () => {
+macTest('waits for the selected guardian to exit before stop returns, even with an empty tree inventory', { timeout: 15_000 }, async () => {
   const { dev, home, candidate, bootId, execArgv, entry, env, stop } = await stopFixture();
   const fixture = join(home, 'delayed-guardian.mjs');
   await writeFile(fixture, `
@@ -433,7 +446,7 @@ it.skipIf(process.platform !== 'darwin')('waits for the selected guardian to exi
   } finally { guardian.kill('SIGKILL'); await closed; }
 });
 
-it.skipIf(process.platform !== 'darwin')('stops successfully with reused inventory PIDs and preserves the unrelated processes', { timeout: 15_000 }, async () => {
+macTest('stops successfully with reused inventory PIDs and preserves the unrelated processes', { timeout: 15_000 }, async () => {
   const { dev, bootId, stop } = await stopFixture();
   const children = [0, 1].map(() => spawn('/bin/sleep', ['60'], { detached: true, stdio: 'ignore' }));
   const closed = children.map(child => once(child, 'close'));
@@ -479,7 +492,7 @@ it('finishes independent tree stops and returns each failed launch', async () =>
   for (const launchId of ['bad-a', 'bad-b', 'live']) {
     await saveEntry(dev.instanceRoot, { tree: { treeId: launchId, launchId, treeGeneration: 1 }, execution: dev.instance,
       controller: dev.instance, bootId: 'boot', executableDigest: 'a'.repeat(64),
-      controlSocket: join(dev.sockets, launchId, 'control.sock') }, true);
+      controlSocket: localIpcPath(join(dev.sockets, launchId), 'control.sock') }, true);
   }
   const finished: string[] = [];
   const stopping = dev.stopTrees(async entry => ({ execution: dev.instance, tree: entry.tree,

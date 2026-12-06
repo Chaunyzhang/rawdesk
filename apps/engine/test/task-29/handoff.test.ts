@@ -9,9 +9,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { it, vi } from 'vitest';
-import { macOSLayout, type Receipt } from '@rawdesk/contracts/base';
+import { platformLayout, type Receipt } from '@rawdesk/contracts/base';
 import type { DriverCheckpoint, DriverHandshake, ToolResult } from '@rawdesk/contracts/driver';
-import type { BuildManifest, ManifestSignature, ProxyWatermark, UpdateTicket, VersionSelection, WriterIdentity } from '@rawdesk/contracts/update';
+import type { BuildManifest, BuildTarget, ManifestSignature, ProxyWatermark, UpdateTicket, VersionSelection, WriterIdentity } from '@rawdesk/contracts/update';
 import { admitRound, createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -110,7 +110,8 @@ async function publishUpdate(instanceRoot: string, database: CompanyDatabase, wr
     configurationFile: unused, pinReferences: async files => { assert.equal(files.length, 0); return []; },
     updater: { signBaseline: async manifest => signed(manifest) } }, updateId);
   assert.equal(baseline.state, 'published');
-  const manifest: BuildManifest = { platform: 'darwin', arch: 'arm64', engineVersion, build: next.build,
+  const target = { platform: process.platform, arch: process.arch } as BuildTarget;
+  const manifest: BuildManifest = { ...target, engineVersion, build: next.build,
     sourceRepository: ticket.target.pullRequest.repository, sourceCommit: ticket.mergeReceipt.resultCommit,
     sourceTree: '4'.repeat(40), update: { updateId, firstBaselineDigest: baseline.baseline.proof.manifestDigest } };
   const build = signed(manifest);
@@ -190,7 +191,8 @@ function finishCallback(writer: TransactionPort, work: ReturnType<typeof origina
 const rollbackCuts = ['before acquire', 'at ticket expiry', 'after acquire'] as const;
 it.each(rollbackCuts)('keeps original requests across same-build restart and retries rollback interrupted %s', { timeout: 30_000 }, async cut => {
   const temp = mkdtempSync(join(tmpdir(), 'rawdesk-29-'));
-  const instanceRoot = macOSLayout.instanceRoot(temp, instance.instanceId);
+  const dataHome = join(temp, 'data');
+  const instanceRoot = platformLayout().instanceRoot(temp, instance.instanceId, dataHome);
   mkdirSync(instanceRoot, { recursive: true });
   const database = { path: join(instanceRoot, 'company.sqlite'), company };
   versionFour(database.path);
@@ -268,7 +270,8 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
       const cli = fileURLToPath(new URL('../../../cli/target/src/main.js', import.meta.url));
       const pending = promisify(execFile)(process.execPath, [cli, '--instance', instance.instanceId, 'conversation', 'send',
         '--target', JSON.stringify(company), '--params', JSON.stringify(letter.params), '--command-id', id],
-      { env: { HOME: temp, PATH: process.env.PATH } }).then(({ stdout }) => JSON.parse(stdout));
+      { env: { HOME: temp, USERPROFILE: temp, LOCALAPPDATA: dataHome, XDG_DATA_HOME: dataHome,
+        SystemRoot: process.env.SystemRoot, PATH: process.env.PATH } }).then(({ stdout }) => JSON.parse(stdout));
       await Promise.race([transfer.waiting.promise, pending.then(() => assert.fail('Mail returned before acquisition'))]);
       return async (acquired: WriterIdentity, db: DatabaseSync, writer: TransactionPort) => {
         await serveMail(acquired.engineLaunchId, writer);

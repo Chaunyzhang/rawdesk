@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire, findPackageJSON } from 'node:module';
-import { tmpdir } from 'node:os';
+import { devNull, tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
@@ -19,7 +19,9 @@ import { bindManagedTool, createManagedToolLedger, installManagedTools, observeM
   type ManagedToolReply, type ManagedToolSession, type OriginalToolRequest, type ToolInvocation } from '../../src/git/managed-tools.js';
 import { resolveGitTools, type GitTools } from '../../src/git/resolve.js';
 
-// The shared fixture and the tests both run Git and CLI subprocesses.
+// Stage-1 invokes a shebang gh and PATH wrappers as executables. The report-entry
+// fixture also launches the CLI against a macOS installation under its temporary home.
+const macTest = it.runIf(process.platform === 'darwin');
 vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 const run = promisify(execFile);
@@ -179,7 +181,7 @@ beforeEach(async () => {
   mkdirSync(bin);
   writeFileSync(join(bin, 'gh'), '#!' + process.execPath + '\n' + ghFixture, { mode: 0o755 });
   writeFileSync(join(dir, 'calls'), '');
-  env = { PATH: [bin, '/usr/bin', '/bin'].join(delimiter), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
+  env = { PATH: [bin, '/usr/bin', '/bin'].join(delimiter), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull,
     GIT_TERMINAL_PROMPT: '0', GH_CONFIG_DIR: join(dir, 'gh-config'), FIXTURE_DIR: dir,
     GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
     GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
@@ -223,7 +225,7 @@ beforeEach(async () => {
 });
 afterEach(() => { db.close(); rmSync(dir, { force: true, recursive: true }); });
 
-it.each(['before', 'after'] as const)('accepts a report %s interception through MCP and CLI and refuses the pinned merge', async timing => {
+macTest.each(['before', 'after'] as const)('accepts a report %s interception through MCP and CLI and refuses the pinned merge', async timing => {
   const { withReportEntries } = await import(new URL('report-entry.mjs', import.meta.url).href);
   const target = { kind: 'pullRequestMerge', pullRequest: { repository, number: 22 }, targetBranch: 'main' };
   const params = { operation: 'git.merge', target, report: 'Agent verified both revisions.', options: ['Explain the test'] };
@@ -279,7 +281,7 @@ it.each(['before', 'after'] as const)('accepts a report %s interception through 
   });
 });
 
-it.each(['headSha', 'baseSha'] as const)('retains the registered report and refuses a moved %s on the same PR', async field => {
+macTest.each(['headSha', 'baseSha'] as const)('retains the registered report and refuses a moved %s on the same PR', async field => {
   const { withReportEntries } = await import(new URL('report-entry.mjs', import.meta.url).href);
   const stale = 'f'.repeat(40);
   const target = { kind: 'pullRequestMerge', pullRequest: { repository: 'GitHub.com/Studio/App', number: 22 }, targetBranch: 'main', [field]: stale };
@@ -305,12 +307,12 @@ it.each(['headSha', 'baseSha'] as const)('retains the registered report and refu
   });
 });
 
-it('returns the claim conflict through MCP and CLI, and bounds both MCP round queries by default', async () => {
+macTest('returns the claim conflict through MCP and CLI, and bounds both MCP round queries by default', async () => {
   const { proveReadEntries } = await import(new URL('report-entry.mjs', import.meta.url).href);
   await proveReadEntries({ dir, company, role, round, owner, db, writer });
 });
 
-it.each([false, true])('keeps the PreToolUse callback bound across MCP base supplementation (legacy observation %s)', async legacy => {
+macTest.each([false, true])('keeps the PreToolUse callback bound across MCP base supplementation (legacy observation %s)', async legacy => {
   const { proveVendorReport } = await import(new URL('vendor-report.mjs', import.meta.url).href);
   await proveVendorReport({ db, dir, writer, company, role, owner, worker, round, original, tools, invocation, env, base,
     approve: (card: Parameters<typeof approve>[0], current: LookupManagedAction) => { lookup = current; approve(card); } }, legacy);
@@ -319,7 +321,7 @@ it.each([false, true])('keeps the PreToolUse callback bound across MCP base supp
   expect(puts()).toHaveLength(0);
 });
 
-it('the explicit request and PATH wrapper use one signed decision, a head-conditional PUT and its actual result', async () => {
+macTest('the explicit request and PATH wrapper use one signed decision, a head-conditional PUT and its actual result', async () => {
   const observation = await prepare();
   const { operation, target, parameters } = observation;
   expect(target).toEqual({ kind: 'pullRequestMerge', pullRequest: { repository, number: 22 },
@@ -353,7 +355,7 @@ it('the explicit request and PATH wrapper use one signed decision, a head-condit
   expect(rows('approvals.consumption')).toHaveLength(1);
 });
 
-it('confirms a managed merge into a non-default branch without registering a self-update', async () => {
+macTest('confirms a managed merge into a non-default branch without registering a self-update', async () => {
   const remote = join(dir, 'remote.json');
   await upstream('branch', 'release');
   writeFileSync(remote, JSON.stringify({ ...JSON.parse(readFileSync(remote, 'utf8')), defaultBranch: 'release' }));
@@ -368,7 +370,7 @@ it('confirms a managed merge into a non-default branch without registering a sel
   expect(rows('runtime.updateTicket')).toHaveLength(0);
 });
 
-it('records the atomic head/base refusal on the original card before consumption or PUT', async () => {
+macTest('records the atomic head/base refusal on the original card before consumption or PUT', async () => {
   await prepare(true);
   const reply = await runManagedTool(session, actionId, invocation, true);
   expect(reply).toMatchObject({ kind: 'result', result: { actionId, state: 'notApplied', reason: expect.stringContaining('原子') } });
@@ -380,7 +382,7 @@ it('records the atomic head/base refusal on the original card before consumption
   expect(await upstream('rev-parse', 'main')).toBe(base);
 });
 
-it('reconciles a lost PUT only from the original merged PR and its exact remote result commit', async () => {
+macTest('reconciles a lost PUT only from the original merged PR and its exact remote result commit', async () => {
   remote({ loseReply: true, visible: false });
   await prepare();
   const reply = await runManagedTool(session, actionId, invocation);
@@ -403,7 +405,7 @@ it('reconciles a lost PUT only from the original merged PR and its exact remote 
   expect(rows('approvals.consumption')).toHaveLength(1);
 });
 
-it('uses the same merge operation for a REST CLI request and preserves the remote head-conflict receipt', async () => {
+macTest('uses the same merge operation for a REST CLI request and preserves the remote head-conflict receipt', async () => {
   const pr = await prepare();
   invocation = { tool: 'gh', cwd: dir, args: ['api', '-XPUT', '--hostname=github.com',
     'repos/Studio/App/pulls/22/merge', '-f', 'merge_method=squash'] };
@@ -416,7 +418,7 @@ it('uses the same merge operation for a REST CLI request and preserves the remot
   expect(puts()).toHaveLength(1);
 });
 
-it('re-resolves a changed PR head after the owner decides and before consumption', async () => {
+macTest('re-resolves a changed PR head after the owner decides and before consumption', async () => {
   await prepare();
   session.waitForDecision = async card => { approve(card); remote({ head: base }); };
   const reply = await runManagedTool(session, actionId, invocation);
@@ -425,7 +427,7 @@ it('re-resolves a changed PR head after the owner decides and before consumption
   expect(puts()).toHaveLength(0);
 });
 
-it('runs ordinary Git through PATH and matches a local merge in the repository selected by -C', async () => {
+macTest('runs ordinary Git through PATH and matches a local merge in the repository selected by -C', async () => {
   const repo = join(dir, 'selected checkout');
   const git = (...args: string[]) => run(tools.git, ['-C', repo, ...args], { env });
   await run(tools.git, ['init', '-b', 'main', repo], { env });
@@ -453,7 +455,7 @@ it('runs ordinary Git through PATH and matches a local merge in the repository s
   expect(puts()).toHaveLength(0);
 });
 
-it('refuses another PR or another invocation on the same action ID and preserves the original receipt', async () => {
+macTest('refuses another PR or another invocation on the same action ID and preserves the original receipt', async () => {
   await prepare();
   const first = await runManagedTool(session, actionId, invocation);
   expect(first).toMatchObject({ kind: 'result', exitCode: 0, result: { state: 'confirmed' } });
@@ -471,7 +473,7 @@ it('refuses another PR or another invocation on the same action ID and preserves
   expect(puts()).toHaveLength(1);
 });
 
-it('keeps a pending approval usable when a second command on the same action asks for a different PR', async () => {
+macTest('keeps a pending approval usable when a second command on the same action asks for a different PR', async () => {
   const originalPR = await prepare();
   const pending = await session.ledger.admit(actionId, originalPR);
   expect(pending.kind).toBe('card');
@@ -482,7 +484,7 @@ it('keeps a pending approval usable when a second command on the same action ask
   expect(puts()).toHaveLength(1);
 });
 
-it('uses github.com slugs on gh fallback and refuses an unverifiable PR host before sending', async () => {
+macTest('uses github.com slugs on gh fallback and refuses an unverifiable PR host before sending', async () => {
   const fallback = { ...invocation, args: ['-R', 'GitHub.COM/Studio/App.git', 'issue', 'list'] };
   expect(await observeManagedTool(tools, fallback, env)).toMatchObject({ operation: 'gh.issue.list', parameters: { repository } });
   const template = { ...invocation, args: ['api', '-XPUT', 'repos/{owner}/{repo}/pulls/22/merge', '-f', 'merge_method=squash'] };
@@ -504,7 +506,7 @@ it('uses github.com slugs on gh fallback and refuses an unverifiable PR host bef
   expect(rows('approvals.action')).toHaveLength(0);
 });
 
-it.each([
+macTest.each([
   ['--input', ['repos/studio/app/pulls/22/merge', '--input', 'missing.json']],
   ['query', ['repos/studio/app/pulls/22/merge?other=1']],
   ['indirect head', ['repos/studio/app/pulls/22/merge', '-F', 'sha=@missing']],
@@ -525,7 +527,7 @@ it.each([
   expect(puts()).toHaveLength(0);
 });
 
-it.each([
+macTest.each([
   [['origin', 'topic', 'main'], ['main', 'topic']],
   [['-o', 'ci.skip', 'origin', 'topic:refs/heads/alpha', '+main:refs/heads/main'], ['alpha', 'main']],
   [['--push-option', 'ci.skip', '--receive-pack', 'git-receive-pack', 'origin', 'main'], ['main']],
@@ -558,7 +560,7 @@ it.each([
   expect(rows('approvals.consumption')).toHaveLength(0);
 });
 
-it('attaches a mixed-case git.push report from MCP to the observed repository and rejects malformed IDs', async () => {
+macTest('attaches a mixed-case git.push report from MCP to the observed repository and rejects malformed IDs', async () => {
   const { withReportEntries } = await import(new URL('report-entry.mjs', import.meta.url).href);
   await upstream('remote', 'add', 'origin', 'git@github.com:Studio/App.git');
   setRules([{ ruleId: 'main', operation: 'git.push', repository, targetBranch: 'main' }]);
@@ -580,7 +582,7 @@ it('attaches a mixed-case git.push report from MCP to the observed repository an
   });
 });
 
-it('uses one decision and consumption for a real local push of multiple branches', async () => {
+macTest('uses one decision and consumption for a real local push of multiple branches', async () => {
   const bare = join(dir, 'remote.git');
   await run(tools.git, ['init', '--bare', bare], { env });
   await upstream('remote', 'add', 'origin', bare);
@@ -604,7 +606,7 @@ it('uses one decision and consumption for a real local push of multiple branches
   expect(rows('approvals.consumption')).toHaveLength(1);
 });
 
-it('uses a configured destination for both a named source and a push with no refspec', async () => {
+macTest('uses a configured destination for both a named source and a push with no refspec', async () => {
   await upstream('remote', 'add', 'origin', 'git@github.com:Studio/App.git');
   await upstream('config', 'remote.origin.push', 'refs/heads/topic:refs/heads/main');
   setRules([{ ruleId: 'main', operation: 'git.push', repository, targetBranch: 'main' }]);
@@ -616,7 +618,7 @@ it('uses a configured destination for both a named source and a push with no ref
   expect(omitted.parameters.targetBranches).toEqual(['main']);
 });
 
-it('invalidates a signed --all push when the local branch set changes while waiting', async () => {
+macTest('invalidates a signed --all push when the local branch set changes while waiting', async () => {
   const bare = join(dir, 'all.git');
   await run(tools.git, ['init', '--bare', bare], { env });
   await upstream('remote', 'add', 'origin', bare);
@@ -629,7 +631,7 @@ it('invalidates a signed --all push when the local branch set changes while wait
   expect((await run(tools.git, ['--git-dir', bare, 'for-each-ref'], { env })).stdout).toBe('');
 });
 
-it('passes mirror under a branch rule, and includes its unknown coverage on an operation-wide card', async () => {
+macTest('passes mirror under a branch rule, and includes its unknown coverage on an operation-wide card', async () => {
   const bare = join(dir, 'mirror.git');
   await run(tools.git, ['init', '--bare', bare], { env });
   await upstream('remote', 'add', 'origin', bare);
@@ -645,7 +647,7 @@ it('passes mirror under a branch rule, and includes its unknown coverage on an o
   expect(gate.card.action.coverage).toContainEqual(expect.objectContaining({ outcome: 'unconfirmed', scope: expect.stringContaining('--mirror') }));
 });
 
-it('preserves native PATH lookup in a real Git hook while removing all marked wrapper directories', async () => {
+macTest('preserves native PATH lookup in a real Git hook while removing all marked wrapper directories', async () => {
   const first = join(dir, 'preferred');
   const stale = join(dir, 'old-wrappers');
   mkdirSync(first);

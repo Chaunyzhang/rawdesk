@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { expect, it } from 'vitest';
-import { macOSLayout } from '@rawdesk/contracts/base';
+import { platformLayout } from '@rawdesk/contracts/base';
 import { socketDirectory } from '@rawdesk/device-transport/local';
 import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
 
@@ -16,7 +16,7 @@ it('records a rollback through the supervisor runtime-control worker and the liv
   const instance = { deviceId: 'test', instanceId: basename(root) };
   const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
   const company = { ...instance, companyId: 'studio' };
-  const file = macOSLayout.companyDatabase(root, company.companyId);
+  const file = platformLayout().companyDatabase(root, company.companyId);
   const key = randomUUID();
   const build = { buildId: 'healthy', artifactDigest: 'a'.repeat(64) };
   const launch = randomUUID();
@@ -26,7 +26,9 @@ it('records a rollback through the supervisor runtime-control worker and the liv
   const engine = dirname(findPackageJSON('./', import.meta.url)!);
   const main = join(engine, 'target/src/main.js');
   const child = fork(main, ['--instance=' + instance.instanceId], { cwd: root, execArgv: [],
-    env: { PATH: process.env.PATH, HOME: root, TMPDIR: tmpdir(), RAWDESK_EXECUTION_LINK: key }, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    env: { SystemRoot: process.env.SystemRoot, LOCALAPPDATA: root, USERPROFILE: root,
+      HOME: root, TMPDIR: tmpdir(), PATH: process.env.PATH, RAWDESK_EXECUTION_LINK: key } });
   const exited = once(child, 'exit');
   const unexpectedExit = exited.then(([code, signal]) => { throw Error('Engine exited during rollback proof: ' + (signal ?? code)); });
   let control: Worker | undefined;
