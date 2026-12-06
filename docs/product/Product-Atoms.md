@@ -67,7 +67,7 @@ Status: Confirmed
 
 ### Atom-9
 
-Statement: 默认岗位体系为 CEO → Leader → PM → Worker；注意力逐级提炼，老板只看最值得看的那一页。这是 RawDesk 自带的一份预设，不是引擎写死的结构（见 Atom-37）。
+Statement: 默认岗位体系为 RAW → Leader → PM → Worker；注意力逐级提炼，老板只看最值得看的那一页。这是 RawDesk 自带的一份预设，不是引擎写死的结构（见 Atom-37）。
 Kind: Relationship
 Belongs To: Requirement-3
 Status: Confirmed
@@ -111,7 +111,7 @@ Status: Confirmed
 
 ### Atom-14
 
-Statement: CEO 岗位用全公司的运行数据反哺决策，形成「组织 → 记忆 → 本能 → 再组织」的循环。
+Statement: RAW 岗位用全公司的运行数据反哺决策，形成「组织 → 记忆 → 本能 → 再组织」的循环。
 Kind: Behavior
 Belongs To: Capability — 永动
 Status: Confirmed
@@ -138,7 +138,7 @@ Status: Confirmed
 
 ### Atom-17
 
-Statement: 老板只通过 CEO 一个入口，给自己所有机器上的所有 Agent 下指令。
+Statement: 老板只通过 RAW 一个入口，给自己所有机器上的所有 Agent 下指令。
 Kind: Behavior
 Belongs To: Capability — 多机统一调度
 Status: Confirmed
@@ -154,7 +154,7 @@ Horizon: Future
 Depends On: Atom-17
 
 Representative Example:
-老板有 5 台电脑，上面共有 500 个 Agent，另有一台服务器 24 小时运行 Personal Agent；老板只对 CEO 说话，CEO 调度全部这些 Agent。
+老板有 5 台电脑，上面共有 500 个 Agent，另有一台服务器 24 小时运行 Personal Agent；老板只对 RAW 说话，RAW 调度全部这些 Agent。
 
 ### Atom-19
 
@@ -328,7 +328,7 @@ Related: Atom-5, Atom-14
 
 ### Atom-36
 
-Statement: 老板通过聊天界面和 CEO 说话。聊天界面新写，可以参考现有 RawDesk 界面的风格和实现方式，不用它的代码。
+Statement: 老板通过聊天界面和 RAW 说话。聊天界面新写，可以参考现有 RawDesk 界面的风格和实现方式，不用它的代码。
 Kind: Behavior
 Belongs To: Capability — 聊天入口
 Status: Confirmed
@@ -431,13 +431,13 @@ Rationale: 强行塞进一个文件夹不符合 Agent 的工作习惯；引擎�
 
 ### Atom-46
 
-Statement: 老板的纠偏数据与通用经验在数据量足够后可跨业务复用；第一阶段先落在 CEO 岗位上，用于模拟老板的思考过程与说话语气，其他岗位以后再拓展（底层保持可按岗位拓展）。模拟老板放到首版发布以后做，纠偏数据从第一阶段起照常留存。（2026-12-03 老板定首发顺序：「就只有云服务器那边，我觉得可以后面做。然后本地模型后面做，其他的都还好。」）
+Statement: 老板的纠偏数据与通用经验在数据量足够后可跨业务复用；第一阶段先落在 RAW 岗位上，用于模拟老板的思考过程与说话语气，其他岗位以后再拓展（底层保持可按岗位拓展）。模拟老板放到首版发布以后做，纠偏数据从第一阶段起照常留存。（2026-12-03 老板定首发顺序：「就只有云服务器那边，我觉得可以后面做。然后本地模型后面做，其他的都还好。」）
 Kind: Behavior
 Belongs To: Requirement-12
 Status: Confirmed
 Horizon: Future
 Related: Atom-43, Atom-4
-Rationale: 区别于 Atom-4 隔离的私人生活隐私，工作思考过程、判断标准与说话语气是老板希望公司沉淀的对齐资产；先聚焦 CEO 跑透，底层不写死、方便后续推广到其他岗位。
+Rationale: 区别于 Atom-4 隔离的私人生活隐私，工作思考过程、判断标准与说话语气是老板希望公司沉淀的对齐资产；先聚焦 RAW 跑透，底层不写死、方便后续推广到其他岗位。
 
 ## Product Core — 开放与导出
 
@@ -488,7 +488,7 @@ Rationale: 一直运转意味着唯一能让公司停下来的硬性手段是预
 
 ### Atom-52
 
-Statement: 默认组织按真实人类社会的组织架构来：公司 → 业务 → 部门 → Worker。公司对应 CEO，业务对应 Leader，部门对应 PM，部门下面是干活的 Worker。目前它们之间是上下级关系。
+Statement: 默认组织按真实人类社会的组织架构来：公司 → 业务 → 部门 → Worker。公司对应 RAW，业务对应 Leader，部门对应 PM，部门下面是干活的 Worker。目前它们之间是上下级关系。
 Kind: Relationship
 Belongs To: Requirement-3
 Status: Confirmed
@@ -548,7 +548,7 @@ Rationale: 平台提供的是「上级能查」这只手；替上级决定通知
 
 ### Atom-59
 
-Statement: 上级认为老板的改动和整体需求冲突时，可以问它的直接上级：PM 问 Leader；Leader 直接问老板；CEO 也直接问老板。Leader 到 CEO 这条路先不打通，因为 CEO 管所有业务，不懂具体业务。
+Statement: 上级认为老板的改动和整体需求冲突时，可以问它的直接上级：PM 问 Leader；Leader 直接问老板；RAW 也直接问老板。Leader 到 RAW 这条路先不打通，因为 RAW 管所有业务，不懂具体业务。
 Kind: Relationship
 Belongs To: Requirement-5
 Status: Confirmed
@@ -874,13 +874,13 @@ Related: Atom-82
 
 ### Atom-90
 
-Statement: 局域网多机协作的形态：每台电脑各有一套公司（自己的 CEO 和岗位），彼此能互相发消息、互相读写文件；第一阶段没有一个管所有电脑的总入口。
+Statement: 局域网多机协作的形态：每台电脑各有一套公司（自己的 RAW 和岗位），彼此能互相发消息、互相读写文件；第一阶段没有一个管所有电脑的总入口。
 Kind: Relationship
 Belongs To: Requirement-13
 Status: Confirmed
 Horizon: Current
 Related: Atom-17, Atom-40, Atom-49
-Rationale: 一个 CEO 入口调度所有机器（Atom-17）仍是 Future。
+Rationale: 一个 RAW 入口调度所有机器（Atom-17）仍是 Future。
 
 ### Atom-91
 
@@ -1009,7 +1009,7 @@ Related: Atom-90, Atom-91, Atom-94
 
 ### Atom-103
 
-Statement: 多设备与多公司的演进路径为「平等联邦 → 可选总入口」：第一阶段每台电脑即一家公司、配对后平等协作；后期每台设备仍独立持有本机公司与数据（离线暂不可查），老板可在桌面或手机端查看切换所有在线公司，并可指定一台设备（如 24 小时服务器或主力机）作为总 CEO 入口跨公司统一调度；未来如单机需多公司再挂独立公司空间。
+Statement: 多设备与多公司的演进路径为「平等联邦 → 可选总入口」：第一阶段每台电脑即一家公司、配对后平等协作；后期每台设备仍独立持有本机公司与数据（离线暂不可查），老板可在桌面或手机端查看切换所有在线公司，并可指定一台设备（如 24 小时服务器或主力机）作为总 RAW 入口跨公司统一调度；未来如单机需多公司再挂独立公司空间。
 Kind: Relationship
 Belongs To: Requirement-13
 Status: Confirmed
@@ -1093,7 +1093,7 @@ Related: Atom-61, Atom-97
 
 ### Atom-111
 
-Statement: 旧功能清单 #11「老板资料」不做，指平台把老板偏好拼进提示词。CEO 模仿老板的思考和语气（Atom-46）照做，方式是 CEO 自己查老板的纠偏记录，不靠平台往提示词里塞。
+Statement: 旧功能清单 #11「老板资料」不做，指平台把老板偏好拼进提示词。RAW 模仿老板的思考和语气（Atom-46）照做，方式是 RAW 自己查老板的纠偏记录，不靠平台往提示词里塞。
 Kind: Rule
 Belongs To: Requirement-16
 Status: Confirmed
@@ -1128,7 +1128,7 @@ Kind: Behavior
 Belongs To: Requirement-12
 Status: Confirmed
 Related: Atom-43, Atom-46, Atom-85
-Rationale: 云端的 Claude、Codex 挂不了 LoRA。这个小模型和 CEO 岗位怎么配合（直接担任 CEO，还是给 CEO 当顾问），留到架构阶段再定，不阻塞交接。
+Rationale: 云端的 Claude、Codex 挂不了 LoRA。这个小模型和 RAW 岗位怎么配合（直接担任 RAW，还是给 RAW 当顾问），留到架构阶段再定，不阻塞交接。
 
 ## Current Minimum Complete Outcome — 全量版本与拆分
 
@@ -1237,3 +1237,12 @@ Belongs To: Capability — 多机统一调度
 Status: Confirmed
 Related: Atom-18, Atom-24, Atom-40, Atom-91, Atom-118, Atom-124
 Rationale: 2026-12-02 定；2026-12-03 老板改定云服务器部分：「就只有云服务器那边，我觉得可以后面做。」模型推理在厂商云端，执行机贡献的是官方程序常驻、工具执行（编译、测试、浏览器）和工作目录。官方程序在执行机上由老板自己登录，RawDesk 不搬登录凭据（Atom-118）；开轮先在主机预留预算，审批仍回主机由老板决定，连接断开时按既有规则不执行。哪两台机器配对仍只由老板定（Atom-91）。
+
+### Atom-126
+
+Statement: 默认预设里最上面的岗位叫 RAW（原名 CEO）。老板只对 RAW 说话，RAW 调度下面的 Leader、PM、Worker。这个名字是复合的：一方面是岗位应有的品质，R、A、W 分别是 Reasoning（理解意图、思考、判断）、Agency（自主行动、调用工具、组织 Agent）、World（连到数字世界，逐步延伸到物理世界）；另一方面代表项目本身，Raw 有原始、本真、原生的意思，体现 RawDesk 用原生 Harness、最大程度保留模型能力、不人为限制智能的主旨。只改这个岗位的名字，品牌 RawDesk、引擎、CLI 和命令都不改名。老板原话：「我们把CEO这个岗位改成R.A.W吧，有点类似于贾维斯的感觉」「不用改名不用改名，我们这个品牌和这个命令等等都没问题，只不过这个项目里的这个岗位我们改名而已」「它是一个复合的，你不能说单单的就这个方面。一方面作为他的岗位，他有这些这种品质。一方面他作为这个项目，证明我们项目有这种特征和这种产品的主旨」。
+Kind: Rule
+Belongs To: Requirement-3
+Status: Confirmed
+Related: Atom-4, Atom-9, Atom-17, Atom-37, Atom-121
+Rationale: 2026-12-05 定。名字写作 R.A.W 或 RAW，含义取老板挑定的 Reasoning · Agency · World。RAW 照贾维斯定位的几样做成 RAW 岗位模板里的可选项，老板原话：「都能设置，把这些都做成可选项」。做法：每个开关对应 RAW 系统提示词里的一段或一组 Skill，打开就把原文加进岗位设置，老板看得见、改得了；平台不另往提示词里拼东西（Atom-111）。开关与默认值：说话像贴身管家，主动汇报和提醒（默认开）；不算公司员工、站在老板身边替老板管公司（默认关，默认仍在组织最上面）；也管老板私事（默认关，打开即老板自己放开 Atom-4 的隔离）；一个 RAW 管所有电脑不做开关，总入口仍是 Future（Atom-17）。默认值是研发按现有原则提出的，老板可改。名字首发前要做商标和重名核查。

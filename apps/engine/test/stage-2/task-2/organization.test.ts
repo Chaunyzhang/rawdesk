@@ -319,7 +319,7 @@ it('1. creates the default company with initial revisions and preserves credenti
     }
     assert.equal(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='owner-inbox.item'").get()?.n, 1);
     const notice = reader.readRow({ domain: 'owner-inbox.item', id: initialItem })?.value;
-    assert.equal(notice?.body, '公司建好了，包含 1 个业务和 4 个岗位（CEO、Leader、PM、Worker）。无需你处理。');
+    assert.equal(notice?.body, '公司建好了，包含 1 个业务和 4 个岗位（RAW、Leader、PM、Worker）。无需你处理。');
     assert.equal(notice.status, 'resolved');
 
     const ref = { domain: 'privacy.grant', id: 'existing-grant' };

@@ -20,7 +20,7 @@ it('applies the default business and directed role relations independently of di
   expect(result.company).toMatchObject(target);
   expect(result.company.companyId).not.toBe(target.deviceId);
   expect(changes.rows.find(row => row.ref.domain === 'organization.business')?.next.value).toMatchObject({ workspace });
-  expect(result.roles.map(role => role.displayName)).toEqual(['CEO', 'Leader', 'PM', 'Worker']);
+  expect(result.roles.map(role => role.displayName)).toEqual(['RAW', 'Leader', 'PM', 'Worker']);
   const addresses = result.roles.map(role => role.address);
   expect(changes.rows.filter(row => row.ref.domain === 'organization.relation').map(row => row.next)).toEqual(
     addresses.slice(1).map((to, index) => ({
