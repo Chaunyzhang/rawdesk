@@ -1,7 +1,8 @@
-import { execFile, execFileSync, fork } from 'node:child_process';
+import { cachedProgram } from '../../stage-3/slice-7/approval-programs.js';
+import { execFile, execFileSync, fork, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdirSync, renameSync, symlinkSync, unlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, renameSync, symlinkSync, unlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -19,10 +20,12 @@ import { canonicalOwnerJSON, challengeRequest } from '../../../../../packages/co
 import { deviceInventoryRoot, inventoryKey } from '../../../src/inventory.js';
 import { hostTrees } from '../../../src/host-trees.js';
 import { proveAccountAdmission, provePlacement, proveVendorRecovery } from './placement.js';
-import { reapFixtureProcesses, recordFixtureProcess } from './fixture-processes.js';
+import { reapFixtureProcesses, recordFixtureProcess, witnessFixtureFamily } from './fixture-processes.js';
 import { dispatchControls, hostDispatch } from '../../../src/host-dispatch.js';
 import { launchMessages, reportMessages } from '../../../src/host-messages.js';
 import { hostSessions, type Host } from '../../../src/host-session.js';
+
+const spawnedTrees = vi.hoisted(() => new Map<string, Map<ChildProcess, Promise<void>>>());
 
 const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
 
@@ -101,7 +104,16 @@ vi.mock('node:child_process', async original => {
       const shim = join(dirname(args[0]), 'boot-probe.dylib');
       if (existsSync(shim)) options.env = { ...options.env, DYLD_INSERT_LIBRARIES: shim };
     }
-    return actual.spawn(...args);
+    const child = actual.spawn(...args);
+    if (options?.env?.RAWDESK_TREE_LAUNCH) {
+      const { local } = JSON.parse(options.env.RAWDESK_TREE_LAUNCH);
+      const trees = spawnedTrees.get(local.instanceId);
+      if (trees) {
+        const exited = new Promise<void>(resolve => child.once('close', () => resolve()));
+        trees.set(child, exited);
+      }
+    }
+    return child;
   } };
 });
 
@@ -137,7 +149,10 @@ export async function proveMailbox(scenario: string) {
   const changeAfterCommit = changedCredentials || changedSettings || carrySettings || carryRevoke;
   const versionRoot = (n: number) => join(root, 'versions', 'v' + n + '-' + String(n).repeat(64));
   const registration = { ...local, engineLaunchId: launch };
-  const stopping = () => false;
+  const trees = new Map<ChildProcess, Promise<void>>();
+  spawnedTrees.set(local.instanceId, trees);
+  let closing = false;
+  const stopping = () => closing;
   const errors: unknown[] = [];
   const onError = (error: unknown) => errors.push(String(error));
   const resolvingSeats = new Set();
@@ -281,9 +296,9 @@ export async function proveMailbox(scenario: string) {
     installed('vendor', join(checkout, scenario === 'claude-account' ? 'apps/supervisor/test/stage-2/task-wire/claude-account.cjs' : ['waiting-tool','claude-child'].includes(scenario) ? 'apps/supervisor/test/stage-2/task-wire/background.cjs' : driver === 'claude' ? 'apps/supervisor/test/s1fix/fixture-cli.cjs' : 'apps/supervisor/test/stage-2/task-wire/vendor.cjs'));
     if (secretForm || scenario === 'versions' || scenario === 'claude-upgrade') {
       cpSync(join(checkout, 'apps/tree-proxy/target/release/rawdesk-tree-proxy'), join(bin, 'rawdesk-tree-proxy'));
-      execFileSync('/usr/bin/xcrun', ['clang', '-dynamiclib', join(import.meta.dirname, 'boot-probe.c'), '-o', join(bin, 'boot-probe.dylib')]);
+      copyFileSync(cachedProgram(checkout, 'boot-probe.dylib'), join(bin, 'boot-probe.dylib'));
     } else installed('rawdesk-tree-proxy', join(checkout, 'apps/supervisor/test/stage-2/task-wire/proxy.cjs'));
-    execFileSync('/usr/bin/xcrun', ['clang', '-std=c17', join(checkout, 'packages/process-platform/native/macos/process-identity.c'),'-lproc','-o',join(bin,'process-identity')]);
+    copyFileSync(cachedProgram(checkout, 'process-identity'), join(bin, 'process-identity'));
     if (['claude-upgrade','versions','versions-refused','versions-credentials','versions-settings','agy-child','agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke'].includes(scenario)) {
       for (const n of [1,2]) {
         const directory = versionRoot(n);
@@ -1027,14 +1042,29 @@ export async function proveMailbox(scenario: string) {
     }, { timeout: 10000 });
   } finally {
     if (clockShifted) vi.mocked(Date.now).mockRestore();
+    closing = true;
     launchGate.resolve();
+    await Promise.allSettled([...hosts.values()].map(host => host.start));
     for (const host of hosts.values()) { host.closing = true; host.child.kill?.('SIGTERM'); }
     for (const socket of connections) socket.destroy();
     try {
       await stopEngine();
     } finally {
-      try { await reapFixtureProcesses(root); }
+      try {
+        // Capture even a detached proxy whose first inventory write never finished.
+        for (const child of trees.keys()) {
+          if (child.pid && child.exitCode === null && child.signalCode === null) await witnessFixtureFamily(root, child.pid);
+        }
+        await reapFixtureProcesses(root);
+        await Promise.all([...trees].map(async ([child, exited]) => {
+          if (child.exitCode !== null || child.signalCode !== null) return exited;
+          child.kill();
+          const force = setTimeout(() => child.kill('SIGKILL'), 1500);
+          try { await exited; } finally { clearTimeout(force); }
+        }));
+      }
       finally {
+        spawnedTrees.delete(local.instanceId);
         server.close();
         db?.close();
         rmSync(sockets, { recursive: true, force: true });

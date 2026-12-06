@@ -345,7 +345,7 @@ export async function runRemoteApproval(scenario: string) {
     if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
     if (originalSecret === undefined) delete process.env[secretKey]; else process.env[secretKey] = originalSecret;
     await left?.close(); await right?.close();
-    execRoute.close(); hostRoute.close();
+    await execRoute.close(); await hostRoute.close();
     await Promise.all([guardian,server].map(listener => new Promise<void>(resolve => listener.close(() => resolve()))));
     home?.close(); fixture?.close();
     // Only children forked by this fixture. Proxies and official CLIs are retired by verified tree identity above.

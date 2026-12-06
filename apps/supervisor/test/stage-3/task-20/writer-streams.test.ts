@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import { expect, it, vi } from 'vitest';
 import { peerRoundRoute } from '../../../src/peer-round-route.js';
 import { originalRound } from '../task-17/fixture.js';
@@ -12,7 +13,7 @@ it('cancels the previous writer and closes the final stream when the route shuts
   const peer = { mode: 'company' as const, address: launch.header.sender, companyId: link.company.companyId, fingerprint: 'a'.repeat(64) };
   const subject = { peer, connectionGeneration: link.connectionGeneration };
   const request = vi.fn(async () => ({ request: { header: { ...launch.header, engineLaunchId: engine } }, active: true }));
-  const route = peerRoundRoute({ instanceId: link.execution.instanceId, instanceRoot: '/tmp' }, '/unused', () => ({
+  const route = peerRoundRoute({ instanceId: link.execution.instanceId, instanceRoot: tmpdir() }, '/unused', () => ({
     live: () => ({ ...subject, trustVersion: 1, signal: control.signal, commandVersions: { 'execution.segment': 1 } }), request, chunk: vi.fn()
   }));
   let engine = launch.header.engineLaunchId;
@@ -30,8 +31,8 @@ it('cancels the previous writer and closes the final stream when the route shuts
       protocolMajor: 1, params: { engineLaunchId: engine } }, { source: peer, connectionGeneration: link.connectionGeneration } as Parameters<typeof deliver>[2], control.signal)) {}
     const second = await entered.promise;
     expect(first.aborted).toBe(true);
-    route.close();
+    await route.close();
     expect(second.aborted).toBe(true);
     expect(control.signal.aborted).toBe(false);
-  } finally { route.close(); channel.abort(); control.abort(); }
+  } finally { await route.close(); channel.abort(); control.abort(); }
 });

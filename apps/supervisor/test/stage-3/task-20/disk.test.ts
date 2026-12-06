@@ -1,3 +1,4 @@
+import { tmpdir } from 'node:os';
 import { mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { crc32 } from 'node:zlib';
@@ -14,7 +15,7 @@ function record(sequence: number, flags = 0) {
 }
 
 it.each(['sequence', 'CRC', 'flags', 'multiple segments', 'MCP continuation'])('replays verified disk records after proxy exit (%s)', async fault => {
-  const root = await mkdtemp('/tmp/rd-disk20-');
+  const root = await mkdtemp(join(tmpdir(), 'rd-disk20-'));
   const stop = new AbortController();
   onTestFinished(async () => { stop.abort(); await rm(root, { recursive: true, force: true }); });
   const { frame: { launch }, link } = originalRound();

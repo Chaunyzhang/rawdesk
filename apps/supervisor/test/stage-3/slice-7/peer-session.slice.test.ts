@@ -1,4 +1,5 @@
-import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { installApprovalPrograms, proxyName } from './approval-programs.js';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
@@ -34,7 +35,7 @@ vi.mock('node:child_process', async original => {
   return { ...actual, execFile: wrapped };
 });
 
-it.runIf(process.platform === 'darwin')('keeps a real remote tree, loses one reply, rejects two offline calls and recovers the original receipt', async () => {
+it('keeps a real remote tree, loses one reply, rejects two offline calls and recovers the original receipt', async () => {
   const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
   const { A, B, editor, execution, host, hostSession, launchFor, pairPorts, proofCompany, secret, sha } = await import(
     pathToFileURL(join(repo, 'apps/engine/test/stage-3/task-18/fixture.ts')).href);
@@ -78,22 +79,19 @@ it.runIf(process.platform === 'darwin')('keeps a real remote tree, loses one rep
     return client;
   };
   const envBefore = process.env.RAWDESK_NOFILE;
-  const physical = join(repo, 'apps/tree-proxy/target/release/rawdesk-tree-proxy');
+  const physical = join(bin, proxyName);
   const launch = launchFor();
   const run = promisify(execFile);
   const command = (name: string[], id: string, target: object, params: object, credential = secret) => run(process.execPath,
     [join(repo, 'apps/cli/target/src/main.js'), ...name, '--instance', execution.instanceId, '--command-id', id,
       '--target', JSON.stringify(target), '--params', JSON.stringify(params)], {
-      env: { PATH: process.env.PATH, HOME: root, RAWDESK_INSTANCE: execution.instanceId, RAWDESK_INSTANCE_ROOT: executorRoot,
+      env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, SystemRoot: process.env.SystemRoot, RAWDESK_INSTANCE: execution.instanceId, RAWDESK_INSTANCE_ROOT: executorRoot,
         RAWDESK_SESSION_TOKEN: credential }, timeout: 4_000,
     }).then(({ stdout }) => JSON.parse(stdout));
   const pendingDir = join(executorRoot, 'peer-rpc-pending');
   const abort = new AbortController();
   try {
-    execFileSync('xcrun', ['clang', '-std=c17', join(repo, 'packages/process-platform/native/macos/process-identity.c'),
-      '-lproc', '-o', join(bin, 'process-identity')]);
-    execFileSync('xcrun', ['clang', '-dynamiclib', join(repo, 'apps/supervisor/test/stage-2/task-wire/boot-probe.c'),
-      '-o', join(bin, 'boot-probe.dylib')]);
+    installApprovalPrograms(repo, bin);
     installLocalIdentity(endpoint, execution.deviceId);
     const config = { address: execution, mode: 'executor' as const, kind: 'test' as const };
     writeFileSync(join(executorRoot, 'instance-config.json'), JSON.stringify(config));
@@ -130,13 +128,14 @@ it.runIf(process.platform === 'darwin')('keeps a real remote tree, loses one rep
     mkdirSync(dir, { recursive: true });
     const controlSocket = localIpcPath(dir, 'control.sock');
     const ready = join(dir, 'ready');
-    const child = spawn(physical, [], { env: { DYLD_INSERT_LIBRARIES: join(bin, 'boot-probe.dylib'), RAWDESK_TREE_LAUNCH: JSON.stringify({
+    const child = spawn(physical, [], { env: { SystemRoot: process.env.SystemRoot,
+      ...(process.platform === 'darwin' && { DYLD_INSERT_LIBRARIES: join(bin, 'boot-probe.dylib') }), RAWDESK_TREE_LAUNCH: JSON.stringify({
       local: execution, tree: launch.tree, round: launch.permit.binding.round, header: launch.header,
       supervisorPid: process.pid, hostPid: process.pid, sharedHost: true, sockets: dir,
       ownership: { route: 'remote', tree: launch.tree, company: A, execution },
       spool: join(executorRoot, 'spool'), configFile: join(executorRoot, 'execution.json'),
       identityProgram: join(bin, 'process-identity'), cwd: executorRoot,
-      command: process.execPath, args: ['-e', 'process.stdin.resume()'], env: { PATH: process.env.PATH },
+      command: process.execPath, args: ['-e', 'process.stdin.resume()'], env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
     }) }, stdio: ['ignore', 'ignore', 'pipe'] });
     worker = child;
     gone = once(child, 'exit');
@@ -205,7 +204,7 @@ it.runIf(process.platform === 'darwin')('keeps a real remote tree, loses one rep
     writeFileSync(join(executorRoot, 'owner-control.json'), '{}'); // Neither enroll nor sign with a real helper.
     await expect.soft(run(process.execPath, [join(repo, 'apps/cli/target/src/main.js'), 'owner', 'pair', '--params',
       JSON.stringify({ subject: { peer: heldBy, connectionGeneration: 3 }, pairingId: 'fixture' }), '--expected-version', '0'], {
-      env: { PATH: process.env.PATH, HOME: root, RAWDESK_INSTANCE: execution.instanceId, RAWDESK_INSTANCE_ROOT: executorRoot,
+      env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, SystemRoot: process.env.SystemRoot, RAWDESK_INSTANCE: execution.instanceId, RAWDESK_INSTANCE_ROOT: executorRoot,
         RAWDESK_SESSION_TOKEN: secret }, timeout: 4_000,
     })).rejects.toMatchObject({ stderr: expect.stringContaining('ACCESS_DENIED') });
 
@@ -256,7 +255,7 @@ it.runIf(process.platform === 'darwin')('keeps a real remote tree, loses one rep
           if (process && remaining.has(process.pid)) expect(sameProcess(remaining.get(process.pid)!, process)).toBe(false);
         }
       }
-      aMail.close(); bMail.close();
+      await writerRoute.close(); aMail.close(); bMail.close();
       await Promise.all([supervisor?.close(), left?.close(), right?.close(), peer?.close(), company.close(), counterpart.close()]);
       if (registeredSockets) rmSync(registeredSockets, { recursive: true, force: true });
       rmSync(root, { recursive: true, force: true });

@@ -1,14 +1,13 @@
-import { execFile, fork, spawn } from 'node:child_process';
+import { fork, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createConnection, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import type { DriverCheckpoint, HostSession } from '@rawdesk/contracts/driver';
 import { executionDigest, type ExecutionFrame, type InterveneIntent } from '@rawdesk/contracts/harness';
@@ -20,7 +19,11 @@ import { header, setup } from './fixtures.js';
 import type { Reply, Request } from './sdk-peer.js';
 
 const peer = fileURLToPath(new URL('../../../target/test/stage-2/task-7/sdk-peer.js', import.meta.url));
-const nativeProbe = fileURLToPath(new URL('../../../../../packages/process-platform/native/macos/process-identity.c', import.meta.url));
+async function installSampler(root: string) {
+  const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
+  const { cachedProgram } = await import(new URL('../../../../supervisor/test/stage-3/slice-7/approval-programs.ts', import.meta.url).href);
+  await copyFile(cachedProgram(checkout, 'process-identity'), join(root, 'bin/process-identity'));
+}
 
 const cli = `
 const { randomUUID } = require('node:crypto');
@@ -177,7 +180,7 @@ it('hands off each SDK session at its own safe point and resumes the same CLI pi
   const cleanups: Cleanups = [];
   try {
     await mkdir(join(root, 'bin'));
-    await promisify(execFile)('/usr/bin/xcrun', ['clang', nativeProbe, '-lproc', '-o', join(root, 'bin/process-identity')]);
+    await installSampler(root);
     const a = await treePeer(root, 'A', cleanups), b = await treePeer(root, 'B', cleanups);
     const old = host(root, 'old', cleanups), next = host(root, 'next', cleanups);
     await Promise.all(['A', 'B'].map(async name => {
@@ -271,7 +274,7 @@ it('preserves a pending canUseTool across a planned handoff and withdraws a succ
   const cleanups: Cleanups = [];
   try {
     await mkdir(join(root, 'bin'));
-    await promisify(execFile)('/usr/bin/xcrun', ['clang', nativeProbe, '-lproc', '-o', join(root, 'bin/process-identity')]);
+    await installSampler(root);
     const tree = await treePeer(root, 'C', cleanups);
     const probe = createConnection(join(root, 'C/control.sock'));
     const addresses = { sender: { deviceId: 'one', instanceId: 'supervisor' }, receiver: { deviceId: 'two', instanceId: 'proxy' } };

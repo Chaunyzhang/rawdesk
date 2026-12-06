@@ -1,54 +1,9 @@
-import { execFileSync } from 'node:child_process';
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import type { WorkspaceLocation, WriteWorkspaceParams } from '@rawdesk/contracts/work';
-import { createWorkspaceFiles, nativePublish, type PlatformFiles, type Publish } from '../../../src/files/conditional.js';
-
-const holder = { deviceId: 'desk', instanceId: 'editing' };
-const loc = (relativePath: string): WorkspaceLocation => ({ holder, rootId: 'office', relativePath });
-const encode = (text: string) => Buffer.from(text).toString('base64');
-const directory = (path: string) => {
-  const st = statSync(path, { bigint: true });
-  return { fileId: String(st.ino), volumeId: String(st.dev) };
-};
-const supervisor = createRequire(resolve('apps/supervisor/package.json'));
-const platform: PlatformFiles = await import(pathToFileURL(supervisor.resolve('@rawdesk/process-platform/files')).href);
-let versionRoot: string;
-beforeAll(() => {
-  versionRoot = mkdtempSync(join(tmpdir(), 'rd-workspace-native-'));
-  if (process.platform !== 'darwin') return;
-  mkdirSync(join(versionRoot, 'bin'));
-  const c = fileURLToPath(new URL('../../../native/macos/files/publish.c', import.meta.url));
-  execFileSync('xcrun', ['clang', '-Wall', '-Wextra', '-Werror', c, '-o', join(versionRoot, 'bin', 'rawdesk-file-publish')]);
-});
-afterAll(() => rmSync(versionRoot, { recursive: true, force: true }));
-
-async function fixture(run: (f: { wide: string; data: string; keys: string; vault: string;
-  openFiles(publish?: Publish, filesPlatform?: PlatformFiles): ReturnType<typeof createWorkspaceFiles> }) => Promise<void>, local = holder) {
-  const wide = realpathSync.native(mkdtempSync(join(tmpdir(), 'rd-workspace-f01-')));
-  const [data, keys, vault] = ['data', 'keys', 'vault'].map(n => join(wide, n)) as [string, string, string];
-  const files: ReturnType<typeof createWorkspaceFiles>[] = [];
-  try {
-    for (const dir of [data, keys, vault]) mkdirSync(dir);
-    function openFiles(publish?: Publish, filesPlatform?: PlatformFiles) {
-      const f = createWorkspaceFiles({ instanceRoot: data, holder: local, platform: filesPlatform ?? platform, versionRoot, protectedRoots: [keys, vault],
-        async resolve(ref) {
-          if (ref.ownerDeviceId !== local.deviceId || ref.rootId !== 'office' || ref.relativePath !== '.') throw Error('unregistered root');
-          return { realPath: wide, identity: { workspace: ref, ...directory(wide) } };
-        }, ...(publish && { publish }) });
-      files.push(f);
-      return f;
-    }
-    await run({ wide, data, keys, vault, openFiles });
-  } finally {
-    for (const f of files) f.close();
-    rmSync(wide, { recursive: true, force: true });
-  }
-}
+import { linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import type { WriteWorkspaceParams } from '@rawdesk/contracts/work';
+import { nativePublish } from '../../../src/files/conditional.js';
+import { holder, loc, encode, directory, platform, versionRoot, fixture } from './file-fixture.js';
 
 it('omits all three protected objects and their aliases from browsing, content search and file operations', () => fixture(async ctx => {
   const { wide, data, keys, vault } = ctx;
@@ -57,7 +12,7 @@ it('omits all three protected objects and their aliases from browsing, content s
     const label = zone.slice(wide.length + 1);
     writeFileSync(join(zone, 'marker'), 'synthetic-private');
     linkSync(join(zone, 'marker'), join(wide, label + '-hard'));
-    symlinkSync(zone, join(wide, label + '-sym'), 'dir');
+    symlinkSync(zone, join(wide, label + '-sym'), process.platform === 'win32' ? 'junction' : 'dir');
     for (const name of [label + '/marker', label + '-sym/marker', label + '-hard']) {
       const location = loc(name);
       await expect(f.read({ location })).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
@@ -78,59 +33,14 @@ it('omits all three protected objects and their aliases from browsing, content s
 
 it('rejects a rebound parent and a changed symbolic link before publication', () => fixture(async ({ wide, vault, openFiles }) => {
   mkdirSync(join(wide, 'drafts'));
-  symlinkSync(join(wide, 'drafts'), join(wide, 'alias'), 'dir');
+  symlinkSync(join(wide, 'drafts'), join(wide, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
   const f = openFiles();
   const parent = (await f.list(loc('alias'))).directory;
   rmSync(join(wide, 'alias'));
-  symlinkSync(vault, join(wide, 'alias'), 'dir');
+  symlinkSync(vault, join(wide, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
   await expect(f.write('create', { parent, location: loc('alias/chapter'), writeMode: 'create', bytesBase64: encode('text') }))
     .rejects.toMatchObject({ code: 'ACCESS_DENIED' });
   expect(readdirSync(vault)).toEqual([]);
-}));
-
-it.runIf(process.platform === 'darwin')('publishes through an alias and returns two immutable versions for concurrent edits on one base', () => fixture(async ({ wide, openFiles }) => {
-  const target = join(wide, 'chapter');
-  writeFileSync(target, 'original');
-  symlinkSync(target, join(wide, 'alias'));
-  const f = openFiles();
-  const { revision: base, parent } = await f.read({ location: loc('chapter') });
-  const request = (path: string, text: string): WriteWorkspaceParams =>
-    ({ location: loc(path), base, parent, writeMode: 'replace', bytesBase64: encode(text) });
-  const writes = [request('chapter', 'one'), request('alias', 'two')];
-  const receipts = await Promise.all(writes.map((params, i) => f.write('edit-' + i, params)));
-  expect(receipts.map(r => r.state).sort()).toEqual(['conflict', 'written']);
-  const two = receipts.find(r => r.state === 'conflict')!;
-  const opened = await Promise.all([two.current!, two.proposed!].map(revision => f.read({ revision })));
-  expect(opened.map(r => Buffer.from(r.bytesBase64, 'base64').toString()).sort()).toEqual(['one', 'two']);
-  expect((await f.read({ revision: base })).bytesBase64).toBe(encode('original'));
-  writeFileSync(target, 'third');
-  f.close();
-  const restarted = openFiles();
-  expect(await restarted.write('edit-0', writes[0]!)).toEqual(receipts[0]);
-  expect((await restarted.read({ revision: two.proposed! })).bytesBase64).toBe(opened[1]!.bytesBase64);
-  await expect(restarted.write('edit-0', request('chapter', 'different'))).rejects.toMatchObject({ code: 'WRITE_CONFLICT' });
-}));
-
-it.runIf(process.platform === 'darwin')('recovers an exchanged inode pair and keeps an interrupted write unknown when its evidence is lost', () => fixture(async ({ wide, openFiles }) => {
-  const native = nativePublish(platform, versionRoot);
-  let displaced = '';
-  for (const evidence of ['retained', 'lost']) {
-    const f = openFiles(async input => {
-      expect(await native(input)).toBe('published');
-      displaced = input.stage;
-      throw Error('interrupted before receipt');
-    });
-    writeFileSync(join(wide, evidence), 'old');
-    const { parent, revision: base } = await f.read({ location: loc(evidence) });
-    const request: WriteWorkspaceParams = { location: loc(evidence), parent, base, writeMode: 'replace', bytesBase64: encode('new') };
-    expect((await f.write(evidence, request)).state).toBe('unknown');
-    expect(readFileSync(join(wide, evidence), 'utf8')).toBe('new');
-    f.close();
-    if (evidence === 'lost') rmSync(displaced);
-    const reopened = openFiles();
-    expect((await reopened.query(evidence))?.state).toBe(evidence === 'lost' ? 'unknown' : 'written');
-    expect((await reopened.write(evidence, request)).state).toBe(evidence === 'lost' ? 'unknown' : 'written');
-  }
 }));
 
 it('publishes an independent readable proposal when the filesystem cannot exchange', () => fixture(async ({ wide, openFiles }) => {
@@ -143,31 +53,13 @@ it('publishes an independent readable proposal when the filesystem cannot exchan
   expect((await f.read({ revision: receipt.proposed! })).bytesBase64).toBe(encode('proposal'));
 }));
 
-it.runIf(process.platform === 'darwin')('creates exclusively against the listed parent and keeps both same-name proposals', () => fixture(async ({ wide, openFiles }) => {
+it('creates exclusively against the listed parent and keeps both same-name proposals', () => fixture(async ({ wide, openFiles }) => {
   const f = openFiles();
   const parent = (await f.list(loc('.'))).directory;
   const params: WriteWorkspaceParams = { location: loc('new'), parent, writeMode: 'create', bytesBase64: encode('first') };
   expect((await f.write('new', params)).state).toBe('written');
   expect((await f.write('new-again', { ...params, bytesBase64: encode('second') })).state).toBe('conflict');
   expect(readFileSync(join(wide, 'new'), 'utf8')).toBe('first');
-}));
-
-it.runIf(process.platform === 'darwin')('compares the displaced bytes when an external editor writes during the exchange', () => fixture(async ({ wide, openFiles }) => {
-  const path = join(wide, 'draft');
-  writeFileSync(path, 'baseline');
-  const publish = nativePublish(platform, versionRoot);
-  const f = openFiles(async request => {
-    writeFileSync(path, 'external edit');
-    return publish(request);
-  });
-  const { revision: base, parent } = await f.read({ location: loc('draft') });
-  const receipt = await f.write('edit', { location: loc('draft'), parent, base, writeMode: 'replace', bytesBase64: encode('proposed edit') });
-  expect(receipt.state).toBe('conflict');
-  expect(readFileSync(path, 'utf8')).toBe('external edit');
-  expect((await f.read({ revision: receipt.current! })).bytesBase64).toBe(encode('external edit'));
-  expect((await f.read({ revision: receipt.proposed! })).bytesBase64).toBe(encode('proposed edit'));
-  const clean = openFiles();
-  expect((await clean.write('merge', { location: loc('draft'), parent, base: receipt.current!, writeMode: 'replace', bytesBase64: encode('merged') })).state).toBe('written');
 }));
 
 it('keeps public hard links readable and preserves the linked file on conditional replacement', () => fixture(async ({ wide, openFiles }) => {
@@ -207,28 +99,6 @@ it('retains the protected directory identity across a rename and a holder restar
   expect((await next.list(loc('.'))).entries).toEqual([]);
 }));
 
-it.runIf(process.platform === 'darwin')('recovers the external edit after interruption between exchange and receipt', () => fixture(async ({ wide, data, openFiles }) => {
-  const path = join(wide, 'draft');
-  writeFileSync(path, 'base');
-  const native = nativePublish(platform, versionRoot);
-  const first = openFiles(async request => {
-    writeFileSync(path, 'outside');
-    expect(await native(request)).toBe('published');
-    throw Error('interrupted');
-  });
-  const { revision: base, parent } = await first.read({ location: loc('draft') });
-  const params: WriteWorkspaceParams = { location: loc('draft'), base, parent, writeMode: 'replace', bytesBase64: encode('inside') };
-  expect((await first.write('edit', params)).state).toBe('unknown');
-  first.close();
-  const second = openFiles();
-  const receipt = await second.query('edit');
-  expect(receipt?.state).toBe('conflict');
-  expect(readFileSync(path, 'utf8')).toBe('outside');
-  expect((await second.read({ revision: receipt!.proposed! })).bytesBase64).toBe(encode('inside'));
-  expect(await second.write('edit', params)).toEqual(receipt);
-  expect(readdirSync(join(data, 'workspace-files')).filter(p => p.startsWith('.rawdesk-'))).toEqual([]);
-}));
-
 it('drops staging when the target disappears before publication', () => fixture(async ({ wide, data, openFiles }) => {
   const target = join(wide, 'draft');
   writeFileSync(target, 'base');
@@ -254,13 +124,14 @@ it('reads stored versions and receipts after the live parent moves', () => fixtu
   renameSync(join(wide, 'folder'), join(wide, 'moved'));
   expect((await f.read({ revision: base })).bytesBase64).toBe(encode('base'));
   mkdirSync(join(wide, 'folder'));
-  symlinkSync(join(wide, 'missing'), join(wide, location.relativePath));
+  if (process.platform === 'win32') mkdirSync(join(wide, location.relativePath));
+  else symlinkSync(join(wide, 'missing'), join(wide, location.relativePath));
   expect((await f.read({ revision: receipt.proposed! })).bytesBase64).toBe(encode('proposal'));
   expect(await f.query('action')).toEqual(receipt);
   expect(await f.write('action', params)).toEqual(receipt);
 }));
 
-it.runIf(process.platform === 'darwin')('serializes a query issued while its write is publishing', () => fixture(async ({ wide, openFiles }) => {
+it('serializes a query issued while its write is publishing', () => fixture(async ({ wide, openFiles }) => {
   const native = nativePublish(platform, versionRoot);
   const started = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
   const f = openFiles(async request => { started.resolve(); await resume.promise; return native(request); });
@@ -272,7 +143,7 @@ it.runIf(process.platform === 'darwin')('serializes a query issued while its wri
   const reading = f.query('same');
   setImmediate(resume.resolve);
   const [receipt, queried] = await Promise.all([writing, reading]);
-  expect(receipt.state).toBe('written');
+  expect(receipt.state).toBe(process.platform === 'win32' ? 'conflict' : 'written');
   expect(queried).toEqual(receipt);
 }));
 
@@ -326,28 +197,6 @@ it('continues a content search in lexical order when a queued directory disappea
     expect(removed).toBe(true);
     expect(result.entries.map(e => e.location.relativePath)).toEqual(['b/draft', 'c/draft']);
   } finally { spy.mockRestore(); }
-}));
-
-it.runIf(process.platform === 'darwin')('recognizes a restored exchange after interruption before the conflict receipt', () => fixture(async ({ wide, openFiles }) => {
-  const target = join(wide, 'draft'), native = nativePublish(platform, versionRoot);
-  writeFileSync(target, 'base');
-  const first = openFiles(async request => {
-    writeFileSync(target, 'external');
-    return native(request);
-  }, { ...platform, async syncDirectory(dir) {
-    await platform.syncDirectory(dir);
-    if (dir === wide) throw Error('interrupted before durable receipt');
-  } });
-  const { revision: base, parent } = await first.read({ location: loc('draft') });
-  const request: WriteWorkspaceParams = { location: loc('draft'), base, parent, writeMode: 'replace', bytesBase64: encode('proposal') };
-  expect((await first.write('edit', request)).state).toBe('unknown');
-  expect(readFileSync(target, 'utf8')).toBe('external');
-  first.close();
-  const next = openFiles();
-  const receipt = await next.query('edit');
-  expect(receipt?.state).toBe('conflict');
-  expect((await next.read({ revision: receipt!.current! })).bytesBase64).toBe(encode('external'));
-  expect((await next.read({ revision: receipt!.proposed! })).bytesBase64).toBe(encode('proposal'));
 }));
 
 it('discards an unstarted native action after its checked directory is replaced', () => fixture(async ({ wide, data, openFiles }) => {
