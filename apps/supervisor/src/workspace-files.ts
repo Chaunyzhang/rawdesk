@@ -353,7 +353,7 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
       if (!devicesValidator(operation.result)(answer)) fault('PROTOCOL_UNSUPPORTED', wire.commandId);
       return answer;
     }
-    return { remote, route, async close() {
+    return { copy, remote, route, async close() {
       await Promise.allSettled(active.values());
       db.close();
       copy.close();
@@ -361,6 +361,7 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
   }
 
   return {
+    deliveryAdapter(holder: InstanceAddress) { return (workspace ??= attach(holder)).copy; },
     remote(holder: InstanceAddress, previous?: Remote): Remote {
       workspace ??= attach(holder);
       return {

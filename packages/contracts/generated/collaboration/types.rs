@@ -429,6 +429,9 @@ pub struct VersionedDeliveryParams {
 
     pub assignment_id: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<ScopedArtifactRef>>,
+
     pub body: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -6,7 +6,8 @@ import { readExecutionScope, type CompanyAddress, type ExecutionScope, type Comm
   type RoleAddress, type WireCommandEnvelope, type WorkspaceRef } from '@rawdesk/contracts/base';
 import type { ArtifactVersion, ArtifactVersionRef, Assignment, AssignmentAction, AssignmentParticipant, AssignmentView, Delivery,
   PeerDeliverParams, PeerDispatchParams, RemoteAssignmentRef, SessionToken, Todo, TodoGraph, Worker, WorkerList, WorkerView, Worktree } from '@rawdesk/contracts/work';
-import type { PeerSendParams } from '@rawdesk/contracts/collaboration';
+import { sameInstance } from '@rawdesk/contracts/devices';
+import type { RemoteDeliveryLink, PeerSendParams } from '@rawdesk/contracts/collaboration';
 import type { PeerMailRecord } from '@rawdesk/contracts/devices';
 import { sameCompany } from '@rawdesk/conversations/members';
 import * as work from '@rawdesk/assignments/work';
@@ -38,6 +39,7 @@ interface AssignmentServices {
   sessions: Pick<SessionCallPort, 'revoke'>;
   artifacts: Pick<ArtifactPort, 'registered'>;
   peerMail?: PeerMailServices;
+  executionDelivery?(tx: TransactionReader, wire: WireCommandEnvelope, caller: AuthenticatedCaller, delivery: Delivery): DomainChanges;
 }
 
 function invalid(location: string, message = location) {
@@ -253,6 +255,14 @@ function assignmentAction(tx: TransactionReader, request: CollaborationRequest<'
     receipt: { commandId: request.commandId, commitSequence: tx.commitSequence } }, toRole);
 }
 
+export function needsExecutionDelivery(tx: Pick<TransactionReader, 'company'>, wire: WireCommandEnvelope,
+  caller: AuthenticatedCaller, assignment: Assignment<'wire'>) {
+  if (wire.method !== 'assignments.deliver' || 'original' in wire.params) return false;
+  const p = wire.params as import('@rawdesk/contracts/work').DeliverParams;
+  return !!p.attachments?.length || !!(p.reported?.commit || p.reported?.pullRequest || p.artifacts?.length) &&
+    (!sameInstance(caller.source, tx.company) || assignment.workspace.ownerDeviceId !== tx.company.deviceId);
+}
+
 function registeredArtifacts(tx: TransactionReader, services: AssignmentServices, assignmentId: string, refs: readonly ArtifactVersionRef[]) {
   return refs.map(ref => {
     const item = services.artifacts.registered(tx, ref);
@@ -445,7 +455,10 @@ export function assignmentHandlers(services: AssignmentServices) {
     'assignments.withdraw': handler('assignments.withdraw', assignmentAction),
     'assignments.deliver': handler<'assignments.deliver', Delivery | PeerMailRecord>('assignments.deliver', (tx, request, caller) => {
       const sender = participant(tx, request.target, caller);
-      if ('original' in request.params) return returnPeerDelivery(tx, services, request.commandId, request.params, sender, caller);
+      if ('original' in request.params) {
+        if (request.params.delivery.attachments?.length) throw invalid('params.delivery.attachments');
+        return returnPeerDelivery(tx, services, request.commandId, request.params, sender, caller);
+      }
       const { assignmentId } = request.params;
       const { assignment, version } = work.readAssignment(tx, assignmentId);
       const claim = work.readClaim(tx, assignmentId);
@@ -456,6 +469,11 @@ export function assignmentHandlers(services: AssignmentServices) {
         request.params, artifacts, state);
       const { messageId, conversationId, role } = delivery.result.mail;
       const letter = mail(tx, request, initiator, assignment, { messageId, conversationId, body: request.params.body }, [role], [role]);
+      if (needsExecutionDelivery(tx, request, caller, assignment)) {
+        if (!services.executionDelivery) throw invalid('delivery.hostReceipt');
+        const received = services.executionDelivery(tx, request, caller, delivery.result);
+        return { result: delivery.result, changes: combine(delivery.changes, letter, received) };
+      }
       return { result: delivery.result, changes: combine(delivery.changes, letter) };
     }, request => 'original' in request.params
       ? { domain: 'assignments.peerOriginal', id: remoteAssignmentKey(request.params.original) } : key({ params: request.params })),
@@ -481,7 +499,7 @@ export const workReadDomains = {
   'organization.listWorkers': ['organization.role', 'organization.worker', 'occupancy.current', 'occupancy.attempt', 'occupancy.dispatch'],
   'occupancy.dispatchStatus': ['organization.role', 'occupancy.dispatch'],
   'assignments.read': ['assignments.assignment', 'assignments.claim', 'assignments.state', 'assignments.action', 'assignments.todo',
-    'assignments.graph', 'assignments.delivery', 'artifacts.version', 'workspaces.worktree', 'conversations.message'],
+    'assignments.graph', 'assignments.delivery', 'assignments.remoteDelivery', 'artifacts.version', 'workspaces.worktree', 'conversations.message'],
 } satisfies Record<WorkRead, string[]>;
 
 type Snapshot = { watermark: number; rows: readonly { ref: RowRef; row: VersionedRow }[] };
@@ -540,7 +558,8 @@ export function workViews(snapshot: Snapshot, recordId: (source: Assignment<'wir
         });
         const original = recordId(delivery);
         const message = reader.readRow({ domain: 'conversations.message', id: delivery.mail.messageId })?.value as Message | undefined;
-        return { delivery, artifacts, ...(message && { message }), ...(original && { recordId: original }) };
+        const link = reader.readRow({ domain: 'assignments.remoteDelivery', id: delivery.deliveryId })?.value as RemoteDeliveryLink | undefined;
+        return { delivery, artifacts, ...(message && link?.assignmentId === id && { remoteSource: link.remoteSource }), ...(message && { message }), ...(original && { recordId: original }) };
       });
       const workers = [assignment.offeredTo, claim?.claimant.role, state?.assignee,
         ...actions.flatMap(action => [action.fromRole, action.toRole]), ...deliveries.map(d => d.delivery.sender.role)];

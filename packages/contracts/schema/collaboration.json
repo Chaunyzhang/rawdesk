@@ -481,6 +481,7 @@
         "claimVersion": {"$ref": "work.json#/definitions/DeliverParams/properties/claimVersion"},
         "messageId": {"$ref": "work.json#/definitions/DeliverParams/properties/messageId"},
         "body": {"$ref": "work.json#/definitions/DeliverParams/properties/body"},
+        "attachments": {"$ref": "work.json#/definitions/DeliverParams/properties/attachments"},
         "reported": {"$ref": "work.json#/definitions/DeliverParams/properties/reported"},
         "artifacts": {"$ref": "work.json#/definitions/DeliverParams/properties/artifacts"},
         "stateVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}

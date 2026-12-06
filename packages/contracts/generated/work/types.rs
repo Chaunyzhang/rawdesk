@@ -145,6 +145,9 @@ pub struct DeliverParams {
 
     pub assignment_id: String,
 
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<ScopedArtifactRef>>,
+
     pub body: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -212,6 +215,51 @@ pub struct MailboxRef {
     pub message_id: String,
 
     pub role: RoleAddress,
+}
+
+/// Return bytes with the supplied digest from the original execution workspace. A saved
+/// revision also pins its historical identity and version.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterExecutionFileParams {
+    pub assignment_id: String,
+
+    pub execution_file: ExecutionFileClass,
+}
+
+/// A readable immutable revision on its holder. File and volume identifiers are lossless
+/// strings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecutionFileClass {
+    pub digest: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<FileIdentity>,
+
+    pub location: WorkspaceLocation,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileIdentity {
+    pub file_id: String,
+
+    pub volume_id: String,
+}
+
+/// A path under a registered root on exactly this holding instance. The holder resolves and
+/// authorizes the actual object.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceLocation {
+    pub holder: InstanceAddress,
+
+    pub relative_path: String,
+
+    pub root_id: String,
 }
 
 /// Register only after the receiver verifies a locally durable copy or independently
@@ -1363,14 +1411,6 @@ pub struct WorkspaceListing {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FileIdentity {
-    pub file_id: String,
-
-    pub volume_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct WorkspaceEntry {
     pub entry_kind: EntryKind,
 
@@ -1388,18 +1428,6 @@ pub enum EntryKind {
     Directory,
 
     File,
-}
-
-/// A path under a registered root on exactly this holding instance. The holder resolves and
-/// authorizes the actual object.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceLocation {
-    pub holder: InstanceAddress,
-
-    pub relative_path: String,
-
-    pub root_id: String,
 }
 
 /// The holder pins the location and directory identity, records the exact verified commit
