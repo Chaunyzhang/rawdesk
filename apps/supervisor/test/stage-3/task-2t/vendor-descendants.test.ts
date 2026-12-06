@@ -18,3 +18,11 @@ it('uses start times to distinguish children of old and reused vendor PIDs', () 
   const processes = new Map([replacement, exitedVendorChild, nextChild].map(entry => [entry.pid, entry]));
   expect(vendorDescendants(processes, proxy, vendor, 'win32')).toEqual([exitedVendorChild]);
 });
+
+it.each(['linux', 'darwin'] as const)('rejects descendants of a reused vendor process group on %s', platform => {
+  const leader = { ...vendor, processGroupId: vendor.pid };
+  const replacement = { ...leader, startedAtUnixMicros: 4000 };
+  const child = { pid: 14, parentPid: leader.pid, processGroupId: leader.pid, startedAtUnixMicros: 5000 };
+  const processes = new Map([[replacement.pid, replacement], [child.pid, child]]);
+  expect(vendorDescendants(processes, proxy, leader, platform)).toEqual([]);
+});

@@ -26,7 +26,10 @@ it.each(['same company', 'another company', 'missing directory'])('handles Windo
   const marker = join(dirname(old), 'old-candidate');
   const eperm = Object.assign(new Error('Windows rename denied'), { code: 'EPERM' });
   const reachedSigner = new Error('Reached signing with the new candidate');
-  const signBaseline = vi.fn(async () => { throw reachedSigner; });
+  const signBaseline = vi.fn(async () => {
+    await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+    throw reachedSigner;
+  });
   try {
     const db = openCompanyDatabase(database);
     try {
@@ -55,7 +58,6 @@ it.each(['same company', 'another company', 'missing directory'])('handles Windo
       await expect(prepareBaseline(options, updateId)).rejects.toBe(reachedSigner);
       expect(signBaseline).toHaveBeenCalledWith(expect.objectContaining({ updateId, references: [] }));
       expect(replaceCandidate).toHaveBeenCalledTimes(2);
-      await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
     } else if (residual === 'another company') {
       await expect(prepareBaseline(options, updateId)).rejects.toThrow('Company database address mismatch');
       await expect(readFile(marker, 'utf8')).resolves.toBe('previous candidate');

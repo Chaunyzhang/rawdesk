@@ -137,11 +137,16 @@ export function managedToolShellEnvironment(platform: NodeJS.Platform = process.
     PATHEXT: extensions.toUpperCase().split(';').includes('.CMD') ? extensions : extensions + ';.CMD' };
 }
 
+function searchPathKeys(env: NodeJS.ProcessEnv) {
+  return process.platform === 'win32'
+    ? Object.keys(env).filter(key => key.toUpperCase() === 'PATH' && env[key] !== undefined).sort()
+    : ['PATH'];
+}
+
 async function realToolEnv(env: NodeJS.ProcessEnv, cwd: string): Promise<NodeJS.ProcessEnv> {
   const windows = process.platform === 'win32';
   const path = windows ? win32 : posix;
-  const keys = windows ? Object.keys(env).filter(key => key.toUpperCase() === 'PATH' && env[key] !== undefined).sort() : ['PATH'];
-  const [key, ...aliases] = keys;
+  const [key, ...aliases] = searchPathKeys(env);
   const clean = { ...env };
   if (key === undefined || env[key] === undefined) return clean;
   const dirs = env[key].split(path.delimiter);
@@ -683,7 +688,11 @@ export async function runManagedTool(session: ManagedToolSession, actionId: stri
     if (observed.target.kind === 'pullRequestMerge' && observed.target.baseSha !== undefined) {
       return { kind: 'result', exitCode: 1, result: { actionId, state: 'notApplied', reason: baseConditionRefusal } };
     }
-    if (session.wrapper) return { kind: 'unlisted', executable: tools[invocation.tool], ...(env.PATH !== undefined && { path: env.PATH }) };
+    if (session.wrapper) {
+      const [key] = searchPathKeys(env);
+      const searchPath = key === undefined ? undefined : env[key];
+      return { kind: 'unlisted', executable: tools[invocation.tool], ...(searchPath !== undefined && { path: searchPath }) };
+    }
     return { kind: 'native', exitCode: await nativeTool(tools, invocation, env) };
   }
   const { dispatch } = gate;

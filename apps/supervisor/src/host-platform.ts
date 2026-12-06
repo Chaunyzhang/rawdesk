@@ -39,9 +39,11 @@ export function vendorDescendants(processes: ReadonlyMap<number, ProcessIdentity
   const reusedParent = agentNow && !sameProcess(agentNow, agent) ? agentNow : undefined;
   return [...processes.values()].filter(p => {
     if (p.pid === proxy.pid || p.pid === agent.pid) return false;
-    if (p.parentPid === agent.pid && (!reusedParent || p.startedAtUnixMicros < reusedParent.startedAtUnixMicros)) return true;
-    return p.processGroupId === agent.processGroupId &&
-      (platform !== 'win32' || (sameJob && p.startedAtUnixMicros >= proxy.startedAtUnixMicros));
+    const beforeReuse = !reusedParent || p.startedAtUnixMicros < reusedParent.startedAtUnixMicros;
+    if (p.parentPid === agent.pid && beforeReuse) return true;
+    if (p.processGroupId !== agent.processGroupId) return false;
+    if (platform === 'win32') return sameJob && p.startedAtUnixMicros >= proxy.startedAtUnixMicros;
+    return agent.processGroupId !== agent.pid || beforeReuse;
   });
 }
 

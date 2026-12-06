@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { installManagedTools, observeManagedTool } from '../../../src/git/managed-tools.js';
+import { installManagedTools, observeManagedTool, runManagedTool } from '../../../src/git/managed-tools.js';
 
 const { execute, marker, resolve } = vi.hoisted(() => ({ execute: vi.fn(), marker: vi.fn(), resolve: vi.fn() }));
 vi.mock('node:child_process', async importOriginal => ({ ...await importOriginal<typeof import('node:child_process')>(),
@@ -46,5 +46,28 @@ it('removes quoted Windows wrapper locations from Path for Git and gh observatio
       [tools.gh, 'repo'], [tools.gh, 'pr'], [tools.gh, 'repo'],
     ]);
     for (const [, , options] of execute.mock.calls) expect(options).toEqual({ cwd, env: { Path: gitDirectory }, windowsHide: true });
+  } finally { Object.defineProperty(process, 'platform', platform); }
+});
+
+it('returns the cleaned Windows Path to the unlisted wrapper', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const cwd = 'C:\\工作区', wrapper = 'C:\\RawDesk 工具', gitDirectory = 'C:\\Git\\cmd';
+  const tools = { git: gitDirectory + '\\git.exe', gh: 'C:\\GitHub CLI\\gh.exe' };
+  marker.mockImplementation(async path => {
+    if (path !== wrapper + '\\.rawdesk-wrapper') throw Object.assign(new Error('No wrapper marker'), { code: 'ENOENT' });
+  });
+  resolve.mockResolvedValue(cwd);
+  execute.mockResolvedValue({ stdout: '' });
+  const unexpected = () => { throw new Error('Unexpected wrapper call'); };
+  const admit = vi.fn(() => ({ kind: 'unlisted' as const }));
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  try {
+    await expect(runManagedTool({ tools, environment: { Path: `"${wrapper}";${gitDirectory}` },
+      ledger: { admit, prior: unexpected, record: unexpected }, waitForDecision: unexpected,
+      wrapper: { closed: new AbortController().signal, stdio: unexpected },
+    }, 'status-action', { tool: 'git', cwd, args: ['status'] })).resolves.toEqual({
+      kind: 'unlisted', executable: tools.git, path: gitDirectory,
+    });
+    expect(admit).toHaveBeenCalledWith('status-action', expect.objectContaining({ operation: 'git.status' }));
   } finally { Object.defineProperty(process, 'platform', platform); }
 });

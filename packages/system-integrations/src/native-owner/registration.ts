@@ -36,5 +36,7 @@ export async function publishControlRegistration(root: string, record: Registrat
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     await syncDirectory(root);
   } finally { await rm(staging, { recursive: true, force: true }); }
-  return registeredControl(root).record;
+  const published = registeredControl(root).record;
+  if (published.controlId !== record.controlId || published.publicKey !== record.publicKey) throw new Error('OWNER_KEY_UNAVAILABLE');
+  return published;
 }
