@@ -94,6 +94,7 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readH
     else if (waits.length) state = 'waitingCondition';
   }
   const access = { canRead: reader.canRead, canFollow: () => true };
+  const remoteExecution = round && readRoleEvidence?.(role, round, reader);
   return {
     role, chat: chat(role), state, archived,
     displayName: definition?.value.organization?.values.displayName ?? definition?.value.displayName,
@@ -103,7 +104,7 @@ function projectRole(db: DatabaseSync, reader: Reader, facts: RoleFacts, { readH
     vendorConnectionGeneration: vendor?.vendorConnectionGeneration, vendorRound: vendor,
     ...(round && { round, interrupt: reader.controls(role, { attemptId: round.attemptId }) }), attemptState: attempt?.state,
     ...(round && readVersion && { version: readVersion(round) }),
-    ...(round && readRoleEvidence && { remoteExecution: readRoleEvidence(role, round, reader) }),
+    ...(remoteExecution && { remoteExecution }),
     terminalSourceId: attempt?.terminalSourceId, verifiedExit: exit, paused: dispatch?.paused,
     accountState: account?.state,
     waits: waits.map(({ waitId, round, seenThrough, nextDueAtMs }) => ({ waitId, round, seenThrough, nextDueAtMs })),

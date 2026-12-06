@@ -157,8 +157,11 @@ export function roundWriterActions(deps: {
         setImmediate(schedule);
         return {};
       }
-      if (value.method === 'archiveSegment') return commit('execution.remoteArchive', tx =>
-        archiveRemote(tx, value.peer, value.params.segment, value.params.archived));
+      if (value.method === 'archiveSegment') {
+        const result = commit('execution.remoteArchive', tx => archiveRemote(tx, value.peer, value.params.segment, value.params.archived));
+        committed.postMessage(watermark(db));
+        return result;
+      }
       const result = commit('execution.peerRound', tx => {
         const response = peerRoundAction(tx, db, value.peer, value.launch, value.method, value.params);
         if (value.method === 'issuedIntervention' && response && typeof response === 'object' && 'intent' in response &&

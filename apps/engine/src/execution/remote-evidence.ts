@@ -3,31 +3,37 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { approvalIdFor } from '@rawdesk/approvals/decision';
 import type { StoredReservation } from '@rawdesk/budget/reserve';
 import type { ActionResult, Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
-import type { ActivityEvent, CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
-import { checkPeerIdentity, sameCompany, type DeviceObservation, type PeerMailRecord } from '@rawdesk/contracts/devices';
+import type { ActivityEvent, CompanyAddress, InstanceAddress, Message, RoleAddress } from '@rawdesk/contracts/base';
+import { checkPeerIdentity, peerCommandKey, peerOutboxKey, sameCompany, type DeviceObservation, type PeerAttachmentEvidence, type PeerMailContent, type PeerMailRecord } from '@rawdesk/contracts/devices';
+import type { PeerSendEvidence } from '@rawdesk/command-runtime/peer-outbox';
+import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import type { Reconciliation } from '@rawdesk/contracts/harness';
 import type { BudgetPosting, RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
+import type { PeerDeliveryEvidence } from '@rawdesk/contracts/intervention';
 import type { RemoteArchiveACK } from '@rawdesk/contracts/tree';
-import type { Delivery, ScopedArtifactRef } from '@rawdesk/contracts/work';
+import type { Assignment, Delivery, ScopedArtifactRef } from '@rawdesk/contracts/work';
 import { peerId } from '@rawdesk/devices/routes';
 import { readCompanyTrust } from '@rawdesk/privacy/device-trust';
+import { browserRuntimeReason, grantRef } from '@rawdesk/privacy/grant';
+import { roleDelivery } from '@rawdesk/sqlite-store/group-read';
 import type { InjectionAudit } from '@rawdesk/privacy/injection';
 import type { ActivityRead } from '@rawdesk/search-views/role-activity';
-import { peerDeliveryStatus } from './peer-mail-read.js';
 import type { Launch } from './peer-placement.js';
 import type { MailIntent } from './wake.js';
 
 type Reader = Parameters<NonNullable<ActivityRead['readRoleEvidence']>>[2];
-type Viewer = Parameters<typeof peerDeliveryStatus>[1];
 type DeliveryLink = { deliveryId: string; assignmentId: string; remoteSource: {
   originalRequestId: string; consumptionId: string; origin: RemoteArchiveACK['origin'];
 } };
 type DeliveryReceipt = { attachments: ScopedArtifactRef[]; received?: { asset: ScopedArtifactRef; byteLength: number } |
   { commit: string; ref: string } };
 type StoredApproval = Approval & { decisionId?: string; consumptionId?: string };
+type GrantSelection = { company: CompanyAddress; round: RoundRef; execution: InstanceAddress; businessId?: string;
+  resources: { credentialRef: string; resourceKind: 'credential' | 'browserIdentity'; version: number }[] };
+type FiledLetter = { messageId: string; sourceMessageId: string; attachments: PeerAttachmentEvidence[] };
 
 // Called by the original activity reader in its read transaction.
-export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer: Viewer, roleId?: string) {
+export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer: ConversationViewer) {
   const trusted = viewer.author.kind === 'owner' && viewer.trustedOwner;
   const byKey = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
   const byRound = (domain: string, path: string, id: string) => db.prepare(
@@ -49,14 +55,11 @@ export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer
     const attempt = read<RoundAttempt<'wire'>>('occupancy.attempt', id);
     const intent = read<MailIntent>('execution.mailIntent', id);
     if (!attempt || !intent || !equal(round, attempt.binding.round) || !equal(round, intent.round) ||
-        !reader.canReadId(intent.causeId) || intent.messageIds.some(messageId => !reader.mailIsVisible(messageId))) return;
+        !canReadCause(intent.causeId, reader) || intent.messageIds.some(messageId => !reader.mailIsVisible(messageId))) return;
     const { execution, businessId, accountRef } = launch.permit.binding;
     const { consumptionId } = launch.permit;
     const trust = readCompanyTrust(tx, execution);
-    const observation = read<DeviceObservation>('devices.observation', peerId(execution));
-    const current = trust?.paired && observation && trust.version === observation.trustVersion &&
-      trust.connectionGeneration === observation.connectionGeneration &&
-      !checkPeerIdentity(trust.peer, observation.peer, company) ? observation : undefined;
+    const current = trust?.peer.mode === 'executor' ? peerObservation(execution, company, trust) : undefined;
     const connected = current && { state: current.state, reason: current.reason, connectionGeneration: current.connectionGeneration,
       observedAtMs: current.observedAtMs, ...(trusted && { queuedLaunchIds: current.queuedLaunchIds,
         activeSessions: current.activeSessions, availableMemoryBytes: current.availableMemoryBytes, reservedBytes: current.reservedBytes }) };
@@ -64,20 +67,24 @@ export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer
     const archives = byRound('artifacts.remoteArchive', '$.origin.round.attemptId', id).flatMap(row => {
       const { origin, stream, contiguousThrough, gaps, commitSequence } = JSON.parse(String(row.value_json)) as RemoteArchiveACK;
       if (!equal(origin, { round, execution, tree: launch.tree })) return [];
-      return [{ stream, contiguousThrough, gaps, commitSequence }];
+      return [{ stream, contiguousThrough, executorMayReclaimThrough: contiguousThrough, gaps, commitSequence }];
     });
     const deliveries = byRound('assignments.remoteDelivery', '$.remoteSource.origin.round.attemptId', id).flatMap(row => {
       const { deliveryId, assignmentId, remoteSource } = JSON.parse(String(row.value_json)) as DeliveryLink;
       const delivery = read<Delivery>('assignments.delivery', deliveryId);
       const receipt = read<DeliveryReceipt>('artifacts.deliveryReceipt', deliveryId);
-      if (!delivery || !receipt || !equal(remoteSource.origin, { round, execution, tree: launch.tree }) ||
+      const assignment = read<Assignment>('assignments.assignment', assignmentId);
+      if (!delivery || delivery.assignmentId !== assignmentId || !receipt || !assignment || !equal(remoteSource.origin, { round, execution, tree: launch.tree }) ||
           remoteSource.consumptionId !== consumptionId || !reader.canReadId(assignmentId) ||
-          !reader.canReadId(deliveryId) || !reader.mailIsVisible(delivery.mail.messageId)) return [];
+          !reader.canReadId(deliveryId) || !reader.mailIsVisible(assignment.origin.messageId) ||
+          !reader.mailIsVisible(delivery.mail.messageId)) return [];
       const proof = receipt.received;
+      const attachments = receipt.attachments.filter(asset => canReadAsset(reader, asset));
+      const received = proof && ('asset' in proof
+        ? canReadAsset(reader, proof.asset) && { asset: proof.asset, byteLength: proof.byteLength }
+        : { commit: proof.commit, ref: proof.ref });
       return [{ deliveryId, assignmentId, originalRequestId: remoteSource.originalRequestId, mail: delivery.mail,
-        ...(receipt.attachments.length && { attachments: receipt.attachments }),
-        ...(proof && { received: 'asset' in proof ? { asset: proof.asset, byteLength: proof.byteLength } :
-          { commit: proof.commit, ref: proof.ref } }) }];
+        ...(attachments.length && { attachments }), ...(received && { received }) }];
     });
 
     const audits = byRound('privacy.injectionAudit', '$.attemptId', id).map(row => {
@@ -89,7 +96,7 @@ export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer
       const action = JSON.parse(String(row.value_json)) as ManagedAction;
       const binding = action.binding;
       const { actionId } = binding;
-      if (!reader.canReadAction(actionId) || !reader.canReadSourceRef(id, binding.originalAction.sourceId)) return [];
+      if (!equal(binding.originalAction.round, round) || !reader.canReadAction(actionId) || !reader.canReadSourceRef(id, binding.originalAction.sourceId)) return [];
       const approval = read<StoredApproval>('approvals.approval', approvalIdFor(actionId));
       const result = read<ActionResult>('approvals.result', actionId);
       const decision = approval?.decisionId ? read<ApprovalDecision>('approvals.decision', approval.decisionId) : undefined;
@@ -99,37 +106,101 @@ export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer
           ruleVersion: binding.ruleVersion }) }];
     });
     const postings = byRound('budget.posting', '$.consumptionId', consumptionId).map(row => {
-      const { scope, kind, amount, basis } = JSON.parse(String(row.value_json)) as BudgetPosting;
-      return { scope, kind, amount, basis: basis.kind };
+      const { scope, kind, amount, basis, pricingVersion } = JSON.parse(String(row.value_json)) as BudgetPosting;
+      return { scope, kind, amount, basis: basis.kind, basisReason: basis.reason, pricingVersion };
     });
     const reservation = read<StoredReservation>('budget.reservation', launch.permit.intentId);
     const reconciliation = read<{ decision: Reconciliation; externalEffect: Pick<Reconciliation, 'state'> }>(
       'execution.reconciliation', JSON.stringify([id, intent.intentId, null]));
 
     return { commandId: intent.commandId, round, company, execution, tree: launch.tree,
+      lookup: { method: 'activity.query', params: { roleId: role.roleId }, eventCommandId: intent.commandId },
       launchRequestId: launch.header.requestId, launchConnectionGeneration: launch.header.connectionGeneration,
       connection: connected ?? { state: 'unknown', reason: trust?.paired === false ? 'trustRevoked' : 'connectionNotObserved' },
       roundState: attempt.state, inputState: attempt.inputState, mailIds: intent.messageIds,
-      ...(reconciliation && { reconciliation: { state: reconciliation.decision.state, effect: reconciliation.externalEffect.state } }),
+      ...(reconciliation && equal(reconciliation.decision.round, round) && reconciliation.decision.originalRequestId === intent.intentId && { reconciliation: { state: reconciliation.decision.state, effect: reconciliation.externalEffect.state } }),
       billing: { consumptionId, businessId, accountRef, state: reservation?.state,
-        currency: reservation?.currency, netMicros: reservation?.netMicros, postings }, archives,
-      segmentRelease: 'unknown', audits, approvals, deliveries };
+        currency: reservation?.currency, netMicros: reservation?.netMicros, reservedMicros: reservation?.reservedMicros,
+        estimateBasis: reservation?.basis, pricingVersion: reservation?.pricingVersion, postings }, archives,
+      segmentRelease: 'unknown', audits: [...audits, ...browserAudits(round, execution, businessId)], approvals, deliveries };
+  }
+
+  function canReadCause(id: string, reader: Reader) {
+    return read<Message>('conversations.message', id) ? reader.mailIsVisible(id) : reader.canReadAction(id);
+  }
+  function canReadAsset(reader: Reader, { version }: ScopedArtifactRef) {
+    return reader.canReadId(version.artifactId) && reader.canRead({ holder: version.holder, sourceId: version.artifactId });
+  }
+  function peerObservation(address: InstanceAddress, scope: CompanyAddress, trust: ReturnType<typeof readCompanyTrust>) {
+    const observed = read<DeviceObservation>('devices.observation', peerId(address));
+    return trust?.paired && observed && observed.trustVersion === trust.version &&
+      observed.connectionGeneration === trust.connectionGeneration &&
+      !checkPeerIdentity(trust.peer, observed.peer, scope) ? observed : undefined;
+  }
+  function browserAudits(round: RoundRef, execution: InstanceAddress, businessId?: string) {
+    const selection = read<GrantSelection>('execution.peerGrantSelection', round.attemptId);
+    if (businessId === undefined || !selection || selection.businessId !== businessId ||
+        !sameCompany(selection.company, company) || !equal(selection.execution, execution) || !equal(selection.round, round)) return [];
+    return selection.resources.filter(resource => resource.resourceKind === 'browserIdentity').map(({ credentialRef, version }) => {
+      const grant = tx.readRow(grantRef({ execution, businessId, credentialRef, resourceKind: 'browserIdentity' }));
+      const result = (grant?.version ?? 0) !== version ? 'grantChanged'
+        : grant?.value.granted === true ? browserRuntimeReason : 'notGranted';
+      return { resourceKind: 'browserIdentity', result, ...(trusted && { credentialRef, authorizationVersion: grant?.version ?? 0 }) };
+    });
+  }
+  function deliveryEvent(event: ActivityEvent, reader: Reader, firstPage: boolean) {
+    const historical = event.data as unknown as PeerDeliveryEvidence;
+    const mail = historical.mail;
+    if (!mail?.source || !mail.target) return;
+    const sent = sameCompany(mail.source, company);
+    if (!sent && !sameCompany(mail.target, company)) return;
+    const id = sent ? peerOutboxKey(mail) : peerCommandKey(mail);
+    const outbox = sent ? db.prepare("SELECT payload_json FROM outbox WHERE kind='devices.peerMail' AND action_id=?").get(id) : undefined;
+    const content = outbox && (JSON.parse(String(outbox.payload_json)) as { content: PeerMailContent<'wire'> }).content;
+    const letter = sent ? undefined : read<FiledLetter>('devices.peerLetter', id);
+    const messageId = content?.message.messageId ?? letter?.messageId;
+    if (!messageId || !reader.mailIsVisible(messageId)) return;
+    const visibleAttachments = (items?: PeerAttachmentEvidence[]) => items?.filter(({ asset }) => canReadAsset(reader, asset));
+    if (!firstPage) {
+      const attachments = visibleAttachments(historical.attachments);
+      return attachments ? { ...event, data: { ...event.data, attachments } } : event;
+    }
+
+    const domain = sent ? 'devices.peerOutbox' : 'devices.peerInbox';
+    const storedMail = read<PeerMailRecord>(domain, id);
+    const position = db.prepare(`SELECT p.stream_id,w.confirmed_through FROM peer_mail_positions p
+      LEFT JOIN peer_mail_watermarks w USING(domain,stream_id) WHERE p.domain=? AND p.command_key=?`).get(domain, id);
+    if (!storedMail || !position) return;
+    const gaps = db.prepare('SELECT first_missing,last_missing FROM peer_mail_gaps WHERE domain=? AND stream_id=? ORDER BY first_missing')
+      .all(domain, String(position.stream_id)).map(gap => ({ first: Number(gap.first_missing), last: Number(gap.last_missing) }));
+    const state = sent ? read<PeerSendEvidence>('devices.peerSendState', id) : undefined;
+    const waitingForPeer = sent && storedMail.targetCommitSequence === undefined && state?.status !== 'cancelled' && state?.status !== 'confirmed';
+    let waitingReason: PeerDeliveryEvidence['waitingReason'];
+    if (waitingForPeer) {
+      const trust = readCompanyTrust(tx, mail.target);
+      const observed = peerObservation(mail.target, mail.target, trust);
+      if (trust && (!trust.paired || trust.peer.mode !== 'company')) waitingReason = 'trustRevoked';
+      else if (observed?.reason === 'PROTOCOL_UNSUPPORTED') waitingReason = 'protocolUnsupported';
+      else if (!observed || observed.state === 'unknown') waitingReason = 'connectionNotObserved';
+      else if (observed.state === 'offline') waitingReason = 'peerOffline';
+      else if (state?.status === 'possiblySent' || state?.status === 'needsReconciliation') waitingReason = 'receiptPending';
+    }
+    const message = read<Message<'wire'>>('conversations.message', messageId);
+    const roles = sent ? state?.roles : message?.recipients.flatMap(recipient => {
+      if (!sameCompany(recipient, company)) return [];
+      const receipt = roleDelivery(db, recipient, message);
+      return receipt && letter ? [{ ...receipt, messageId: letter.sourceMessageId }] : [];
+    });
+    const attachments = visibleAttachments(state?.attachments ?? letter?.attachments ??
+      content?.attachments.map(({ asset }) => ({ asset, state: 'pending' })));
+    const evidence: PeerDeliveryEvidence = { mail: storedMail, confirmedThrough: Number(position.confirmed_through ?? 0), gaps,
+      ...(sent && { waitingForPeer }), ...(state && { sendStatus: state.status }), ...(waitingReason && { waitingReason }),
+      ...(roles && { roles }), ...(attachments && { attachments }) };
+    return { ...event, data: evidence };
   }
 
   function projectEvent(event: ActivityEvent, reader: Reader, firstPage: boolean) {
-    if (event.kind === 'devices.deliveryChanged') {
-      const mail = event.data.mail as PeerMailRecord | undefined;
-      if (!mail?.source || !mail.target) return event;
-      // Match the original authenticated source as well as its command id.
-      const lookup = { source: mail.source, sourceGeneration: mail.sourceGeneration, commandId: mail.commandId };
-      const roleIds = roleId === undefined ? reader.roleIds() : [roleId];
-      for (const id of roleIds) {
-        const visible = peerDeliveryStatus(db, viewer, { ...company, roleId: id }, lookup, reader.mailIsVisible);
-        const evidence = visible.peerDeliveries?.filter(entry => sameCompany(entry.mail.target, mail.target));
-        if (evidence?.length) return firstPage ? { ...event, data: { ...event.data, peerDeliveries: evidence } } : event;
-      }
-      return;
-    }
+    if (event.kind === 'devices.deliveryChanged') return deliveryEvent(event, reader, firstPage);
     if (firstPage && event.kind === 'round.dispatch' && typeof event.data.attemptId === 'string' && 'roleId' in event.target) {
       const intent = read<MailIntent>('execution.mailIntent', event.data.attemptId);
       if (intent && intent.commandId === event.commandId) {

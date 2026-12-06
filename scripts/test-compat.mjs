@@ -292,7 +292,7 @@ async function checkBuilds(temp, instanceRoot, history, candidateDirectory, sign
       try {
         checkUnknown(after, sample, engineModules(directory)('@rawdesk/command-runtime/update-ports'));
         assert.deepEqual(verifyFormatSample(after, sample), versions);
-        if (peer) verifyPeerAnchor(after, peer);
+        if (peer) verifyPeerAnchor(after, peer, engineModules(directory)('@rawdesk/command-runtime/update-ports'));
         assert.deepEqual(preservedFacts(after, cut), priorFacts);
       } finally { after.close(); }
       const { deviceId, instanceId } = command.target;
@@ -308,11 +308,12 @@ async function checkBuilds(temp, instanceRoot, history, candidateDirectory, sign
 
 const temp = mkdtempSync(join(tmpdir(), 'rawdesk-compat-'));
 try {
-  if (stage3Only) {
+  if (stage3Only || formatOnly) {
     const stage3 = verifyStage3Fixture(temp, join(root, 'packages/sqlite-store/migrations'),
-      engineRequire('@rawdesk/sqlite-store/company-db'));
+      engineRequire('@rawdesk/sqlite-store/company-db'), updatePorts);
     console.log(JSON.stringify({ check: 'stage-3-fixtures', ...stage3 }));
-  } else if (formatOnly) {
+  }
+  if (formatOnly) {
     execFileSync(process.execPath, [require.resolve('typescript/bin/tsc'), '--noEmit', '--strict', '--skipLibCheck',
       '--allowImportingTsExtensions', '--module', 'NodeNext', '--target', 'ES2024',
       join(fixtureDirectory, 'previous-reader.ts'), join(fixtureDirectory, 'current-reader.ts')], { stdio: 'inherit' });
@@ -325,7 +326,7 @@ try {
     assert.throws(() => retainedBuilds(temp, [], defaultRollbackWindow, true));
     const office = await verifyOfficeFixture(root, join(temp, 'office'));
     console.log(JSON.stringify({ check: 'format-fixtures', ...versions, initialHistory: 0, firstUpgradeHistory: 1, office }));
-  } else {
+  } else if (!stage3Only) {
     const instance = realpathSync(values['instance-root']);
     const history = retainedBuilds(instance, values.retained ?? [], Number(values.window ?? defaultRollbackWindow), values['first-install']);
     const candidateDirectory = values.candidate && realpathSync(values.candidate);

@@ -9,6 +9,7 @@ import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
 import { companyTransactions } from '@rawdesk/sqlite-store/writer';
 import type { TreeRef } from '@rawdesk/contracts/tree';
 import { holderCapacity } from '../../../src/host-capacity.js';
+import { saveEntry } from '../../../src/inventory.js';
 import { HostPool } from '../../../src/host-pool.js';
 import { completeMarker, nativeBuild, rowBytes, treeFixture, untilProgress } from './native-trees.js';
 
@@ -78,28 +79,46 @@ it('pressure: keeps native control usable while the vendor pipe waits and drains
       const reading = await untilProgress(() => tree.boundary(), value => value.pipeWait.waits > value.pipeWait.resumes, signal);
       return reading.pipeWait.stoppedBytes;
     }, 'backpressure');
-    await runPhase(opened, async tree => {
-      const started = controlClockMs();
-      const receipt = await tree.interrupt();
-      if (receipt.outcome !== 'osAcknowledged') throw Error('Interrupt not acknowledged by the OS');
-      const afterControl = controlClockMs();
-      controlMs.push(afterControl - started);
-      const command = { protocolMajor: 1, commandId: receipt.header.requestId, method: 'execution.stageMeasure', target: company, params: {} };
-      const committed = writer.commit(command, actor, tx => {
+    // Seed archive ownership before exercising control. Even a failed interrupt
+    // must leave the original attempt available to the independent archive reader.
+    for (const tree of opened) {
+      const command = { protocolMajor: 1, commandId: tree.header().requestId, method: 'execution.stageMeasure', target: company, params: {} };
+      const result = writer.commit(command, actor, tx => {
         tx.apply({ rows: [{ ref: { domain: 'occupancy.attempt', id: tree.round.attemptId }, expectedVersion: 0,
           next: { version: 1, value: { state: 'inRound', binding: { round: tree.round, scope: 'company', companyId: company.companyId }, tree: tree.tree } } }] });
         return { status: 'applied', commandId: command.commandId, commitSequence: tx.commitSequence, result: {} };
       });
-      if ('error' in committed) throw Error(committed.error.code);
-      commitMs.push(controlClockMs() - afterControl);
+      if ('error' in result) throw Error(result.error.code);
+    }
+    const controls = await runPhase(opened, async tree => {
+      const started = controlClockMs();
+      const receipt = await tree.interrupt();
+      if (receipt.outcome !== 'osAcknowledged') throw Error('Interrupt not acknowledged by the OS');
+      controlMs.push(controlClockMs() - started);
+      return receipt;
     }, 'control');
+    // All socket measurements have finished before the first synchronous fsync.
+    const confirmed = controls.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    await runPhase(confirmed, async receipt => {
+      const command = { protocolMajor: 1, commandId: receipt.header.requestId, method: 'execution.stageMeasure', target: company, params: {} };
+      const started = controlClockMs();
+      const result = writer.commit(command, actor, tx => {
+        tx.apply({ rows: [{ ref: { domain: 'execution.stageControlReceipt', id: command.commandId }, expectedVersion: 0,
+          next: { version: 1, value: receipt } }] });
+        return { status: 'applied', commandId: command.commandId, commitSequence: tx.commitSequence, result: receipt };
+      });
+      if ('error' in result) throw Error(result.error.code);
+      commitMs.push(controlClockMs() - started);
+    }, 'controlCommit');
     const drained = await runPhase(hotTrees, async tree => {
-      let observed: Awaited<ReturnType<typeof tree.output>> | undefined, storedThrough = 0;
+      let observed: Awaited<ReturnType<typeof tree.output>> | undefined, storedThrough = 0, tailSeals = 0;
       const abort = new AbortController();
       const stop = AbortSignal.any([signal, abort.signal]);
       const output = tree.output(rows * rowBytes + completeMarker.length, stop).then(result => { observed = result; return result; });
       const drain = untilProgress(async () => {
-        const sample = await tree.boundary(true);
+        const sealTail = observed !== undefined && tailSeals === 0;
+        if (sealTail) tailSeals++;
+        const sample = await tree.boundary(sealTail);
         if (sample.gaps.length) throw new IncorrectOutput('Proxy reported a source hole during drainage');
         for (const range of sample.segments.filter(segment => segment.last > storedThrough)) {
           const file = range.first.toString(16).padStart(16, '0') + '.seg';
@@ -115,20 +134,28 @@ it('pressure: keeps native control usable while the vendor pipe waits and drains
             await tree.archiveAck({ kind: 'tree.ack', tree: tree.tree, header: tree.header(), position: { ...position, consumer } });
         }
         return sample;
-      }, sample => observed !== undefined && storedThrough === observed.through && sample.segments.length === 0, stop);
+      }, sample => tailSeals === 1 && observed !== undefined && storedThrough === observed.through && sample.segments.length === 0, stop);
       try { await Promise.all([output, drain]); }
       catch (error) { abort.abort(error); await Promise.allSettled([output, drain]); throw error; }
       const result = await output;
       if (result.digest !== expectedDigest || result.bytes !== rows * rowBytes + completeMarker.length)
         throw new IncorrectOutput('Retained output digest differs from the original');
-      return { tree: tree.tree.treeId, outputThrough: result.through, storedThrough, bytes: result.bytes, remainingSegments: 0 };
+      return { tree: tree.tree.treeId, outputThrough: result.through, storedThrough, bytes: result.bytes, tailSeals, remainingSegments: 0 };
     }, 'drain');
     console.log(JSON.stringify({ phase: 'pressure', trees, launched: opened.length, hotTrees: hot, quotaBytes: quota,
       sampleWindowMs: controlClockMs() - windowStart,
       control: summary(controlMs), controlCommit: summary(commitMs), failureCount: failures.length, failures,
       stoppedBytes: pressured.map(result => result.status === 'fulfilled' ? result.value : null),
       drained: drained.flatMap(result => result.status === 'fulfilled' ? [result.value] : []) }));
-    if (smoke) expect(failures).toEqual([]);
+    if (smoke) {
+      expect(failures).toEqual([]);
+      expect(controlMs).toHaveLength(trees);
+      expect(commitMs).toHaveLength(trees);
+      expect(db.prepare("SELECT id FROM current_rows WHERE domain='execution.stageControlReceipt'").all()).toHaveLength(trees);
+      expect(drained).toEqual(Array.from({ length: hot }, () => expect.objectContaining({
+        status: 'fulfilled', value: expect.objectContaining({ tailSeals: 1, remainingSegments: 0 }),
+      })));
+    }
     expect(integrityFailures).toEqual([]);
     expect(drained.some(result => result.status === 'fulfilled')).toBe(true);
   } finally {
@@ -149,7 +176,8 @@ it('capacity: measures test trees and counts reservations, queued launch request
   });
   try {
     const windowStartedMs = controlClockMs();
-    const openingMs: number[] = [], releaseMs: number[] = [];
+    const openingMs: number[] = [], releaseMs: number[] = [], controlMs: number[] = [];
+    let totalReservations = 0, peakReservedBytes = 0;
     const failures: { tree: string; phase: string; reason: string }[] = [];
     const calibration = await group.spawnTree(group.treeRef(0), signal);
     const holder = holderCapacity(instanceRoot, build.root);
@@ -172,7 +200,17 @@ it('capacity: measures test trees and counts reservations, queued launch request
         const allocation = await pool.reserve({ tree, account, compatibilityVersion: 'fixture' });
         if (allocation.state === 'queued') continue;
         if (allocation.state !== 'reserved') throw Error('Fresh tree did not receive a reservation');
-        opened.push(await group.spawnTree(tree, signal));
+        totalReservations++;
+        peakReservedBytes = Math.max(peakReservedBytes, (await pool.liveReservations())
+          .reduce((bytes, row) => bytes + (row.idleTree?.bytes ?? 0), 0));
+        const startedTree = await group.spawnTree(tree, signal);
+        const { identity, round, controlSocket } = startedTree;
+        await saveEntry(instanceRoot, { tree, execution, controller: execution, bootId: identity.bootId,
+          controlSocket, executableDigest: identity.executableDigest, proxy: identity.proxy, ...(identity.agent && { agent: identity.agent }) }, true);
+        const header = startedTree.header();
+        await pool.observe(tree.launchId, 'idle', { binding: { proxyHeader: header, expectedRound: round,
+          request: { kind: 'tree.challenge', challenge: 'capacity', tree, header } } });
+        opened.push(startedTree);
         openingMs.push(controlClockMs() - started);
       } catch (error) { failures.push({ tree: tree.treeId, phase: 'reserve/open', reason: errorName(error) }); }
     }
@@ -183,6 +221,14 @@ it('capacity: measures test trees and counts reservations, queued launch request
       if (!usage) failures.push({ tree: tree.treeId, phase: 'sample', reason: 'ProcessIdentityMissing' });
       measured.push({ tree: tree.treeId, rssBytes: usage?.bytes ?? null, handles: usage?.fileDescriptors ?? null });
     }
+    for (const tree of opened) {
+      try {
+        const started = controlClockMs();
+        const receipt = await tree.interrupt();
+        if (receipt.outcome !== 'osAcknowledged') throw Error('Interrupt not acknowledged by the OS');
+        controlMs.push(controlClockMs() - started);
+      } catch (error) { failures.push({ tree: tree.tree.treeId, phase: 'control', reason: errorName(error) }); }
+    }
     for (const tree of requested) {
       try {
         const started = controlClockMs();
@@ -191,16 +237,21 @@ it('capacity: measures test trees and counts reservations, queued launch request
         releaseMs.push(controlClockMs() - started);
       } catch (error) { failures.push({ tree: tree.treeId, phase: 'release', reason: errorName(error) }); }
     }
+    const idle = inventory.filter(row => row.state === 'idle').length;
     const reserved = inventory.filter(row => row.state === 'reserved');
     const end = await pool.inventory();
     console.log(JSON.stringify({ phase: 'capacity', trees, launched: opened.length, sampleWindowMs: controlClockMs() - windowStartedMs,
       peakOpen: opened.length, idleTree, measured, queued: inventory.filter(row => row.state === 'queued').length,
-      reserved: reserved.length, reservedBytes: reserved.reduce((bytes, row) => bytes + (row.idleTree?.bytes ?? 0), 0),
-      released: end.filter(row => row.state === 'released').length, open: summary(openingMs), release: summary(releaseMs),
+      totalReservations, peakReservedBytes, idle, reserved: reserved.length,
+      reservedBytes: reserved.reduce((bytes, row) => bytes + (row.idleTree?.bytes ?? 0), 0),
+      released: end.filter(row => row.state === 'released').length, open: summary(openingMs), control: summary(controlMs), release: summary(releaseMs),
       failureCount: failures.length, failures }));
     if (smoke) {
       expect(failures).toEqual([]);
-      expect(reserved).toHaveLength(opened.length);
+      expect(totalReservations).toBe(opened.length);
+      expect(idle).toBe(opened.length);
+      expect(reserved).toHaveLength(0);
+      expect(controlMs).toHaveLength(opened.length);
       expect(end.filter(row => row.state !== 'released')).toEqual([]);
     }
     expect(measured.some(tree => tree.rssBytes !== null && tree.handles !== null)).toBe(true);

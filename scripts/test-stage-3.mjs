@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { startVitest } from 'vitest/node';
 import { platformLayout } from '@rawdesk/contracts/base';
+import { setStage3Environment } from './stage-3-environment.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const stage = 'apps/supervisor/test/stage-3/';
@@ -21,6 +22,7 @@ const usage = [
   'node scripts/test-stage-3.mjs --compat',
   'node scripts/test-stage-3.mjs --site native|companies|executor|rollback [--native-build <version-directory>]',
   '  --site also accepts --command-id <marker> --log <local-jsonl> (repeatable), --auth-mode apiKey|subscription and --program-version <observed-version>',
+  '  Windows capacity accepts system Node 24 or the candidate runtime/node.exe with --native-build.',
   '  Use --small for a local fixture. Set --peak-basis to observed or stage-limit and use --trees to record a revised formal size.',
 ];
 const site = {
@@ -62,7 +64,7 @@ if (layout.serviceManager === 'launchd') {
   host.productVersion = execFileSync('/usr/bin/sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim();
 }
 const env = process.env;
-for (const name of Object.keys(env)) if (name.startsWith('RAWDESK_') && !name.startsWith('RAWDESK_S3_')) delete env[name];
+const treeCount = setStage3Environment(selected[0], values, env);
 
 async function candidate(directory) {
   if (!directory) return null;
@@ -73,6 +75,7 @@ async function candidate(directory) {
   const manifest = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).manifest : undefined;
   return { proxySha256: hash.digest('hex'), ...(manifest && {
     declaredBuild: manifest.build?.buildId, declaredCommit: manifest.sourceCommit, declaredPlatform: manifest.platform,
+    declaredArch: manifest.arch, declaredEngineVersion: manifest.engineVersion,
   }) };
 }
 
@@ -124,14 +127,9 @@ switch (selected[0]) {
     if (values.machine && !['host', 'low'].includes(values.machine)) throw Error('Choose host or low');
     if (values['peak-basis'] && !['observed', 'stage-limit'].includes(values['peak-basis'])) throw Error('Unknown peak basis');
     if (values['peak-basis'] === 'observed' && !values.trees) throw Error('Supply the tree count from the observed peak');
-    if (values.small) env.RAWDESK_S3_SAMPLE = 'small';
-    if (values['native-build']) env.RAWDESK_S3_NATIVE_BUILD = values['native-build'];
-    if (values['hot-percent']) env.RAWDESK_S3_HOT_PERCENT = values['hot-percent'];
     const phase = selected[0];
     if (phase !== 'attachment') {
-      const count = values.trees ?? (values.small ? '2' : phase === 'capacity' || values.machine === 'low' ? '20' : '50');
-      env.RAWDESK_S3_TREES = count;
-      console.log(JSON.stringify({ host, phase, candidate: await candidate(env.RAWDESK_S3_NATIVE_BUILD), trees: Number(count),
+      console.log(JSON.stringify({ host, phase, candidate: await candidate(values['native-build']), trees: treeCount,
         machine: values.machine ?? (phase === 'capacity' ? 'low' : 'host'), peakBasis: values.small ? 'fixture' : values['peak-basis'] ?? 'stage-limit',
         authentication: 'simulatedVendor' }));
       await runFiles([trees], '^' + phase + ':');

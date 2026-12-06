@@ -6,7 +6,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { setImmediate } from 'node:timers/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { platformLayout, type CompanyAddress } from '@rawdesk/contracts/base';
 import type { FrameHeader, StreamACK, TreeChallenge, TreeControlReceipt, TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
@@ -14,6 +14,7 @@ import { getValidator } from '@rawdesk/contracts/tree/validate';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import { localIpcPath, socketDirectory } from '@rawdesk/device-transport/local';
 import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
+import { hostSystemEnvironment } from '../../../src/host-platform.js';
 import { challengeTree, replyHeader, type PressureBoundary } from '../../../src/control.js';
 
 const vendor = `
@@ -91,7 +92,7 @@ process.on('disconnect', () => { for (const stop of sessions.values()) stop.abor
 
 function driverProcess() {
   const child = spawn(process.execPath, ['-e', driver], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], windowsHide: true,
-    env: process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {} });
+    env: hostSystemEnvironment() });
   const waiting = new Map<number, ReturnType<typeof Promise.withResolvers<unknown>>>();
   const stopped = (error: Error) => { for (const pending of waiting.values()) pending.reject(error); };
   child.once('error', stopped);
@@ -197,15 +198,14 @@ export async function treeFixture(instanceRoot: string, company: CompanyAddress,
       '--unit=rawdesk-tree-' + randomUUID(), '--', build.proxy] : [];
     const child = spawn(linux ? '/usr/bin/systemd-run' : build.proxy, args,
       { windowsHide: true, stdio: ['ignore', linux ? 'pipe' : 'ignore', 'inherit'], env: {
-      ...(process.env.SystemRoot !== undefined && { SystemRoot: process.env.SystemRoot }),
+      ...hostSystemEnvironment(),
       ...(process.platform === 'darwin' && process.env.RAWDESK_S3_SAMPLE === 'small' &&
         process.env.RAWDESK_S3_BOOT_FIXTURE && { DYLD_INSERT_LIBRARIES: process.env.RAWDESK_S3_BOOT_FIXTURE }),
-      ...(linux && { XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR, DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
-        RAWDESK_REPORT_PROXY_PID: '1' }),
+      ...(linux && { RAWDESK_REPORT_PROXY_PID: '1' }),
       RAWDESK_TREE_LAUNCH: JSON.stringify({ local, tree, round, header: header(), sockets: directory, spool, configFile,
         supervisorPid: process.pid, enginePid: process.pid, hostPid: host.child.pid, sharedHost: true,
         identityProgram: build.identityProgram, command: process.execPath, args: ['-e', vendor], cwd: instanceRoot,
-        env: process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {} }),
+        env: hostSystemEnvironment() }),
     } });
     const ownedTree = { child, tree, round, directory, identity: undefined as TreeIdentityReport | undefined };
     owned.set(treeId, ownedTree);
@@ -223,7 +223,7 @@ export async function treeFixture(instanceRoot: string, company: CompanyAddress,
       if (ownedTree.identity.proxy.pid !== pid || !ownedTree.identity.agent || !equal(ownedTree.identity.activeRound, round))
         throw Error('Native identities differ from the opened tree');
       identities.push(ownedTree.identity);
-    } finally { announcement?.close(); child.off('exit', onExit); }
+    } finally { announcement?.close(); child.off('exit', onExit); child.off('error', onError); }
 
     async function boundary(seal = false): Promise<PressureBoundary> {
       const reply: PressureBoundary = JSON.parse(await request(directory, 'seal.sock', { tree, header: header(), seal }, signal));
@@ -253,7 +253,7 @@ export async function treeFixture(instanceRoot: string, company: CompanyAddress,
       const reply = JSON.parse(await request(directory, ack.position.consumer + '.sock', ack, signal));
       if (!equal(reply, ack)) throw Error('Archive position was not confirmed');
     }
-    return { tree, round, identity: ownedTree.identity, header, spool, boundary, output, sendRows, archiveAck, interrupt };
+    return { tree, round, identity: ownedTree.identity, header, controlSocket, spool, boundary, output, sendRows, archiveAck, interrupt };
   }
 
   async function release(id: string) {
@@ -298,10 +298,12 @@ export async function treeFixture(instanceRoot: string, company: CompanyAddress,
 }
 
 export async function untilProgress<T>(read: () => Promise<T>, done: (reading: T) => boolean, signal: AbortSignal) {
-  for (;;) {
+  // Archive positions are durable, but a pipe waiting for quota is an in-memory
+  // observation. Space the local queries even if the position file stays still.
+  for (let interval = 25; ; interval = Math.min(interval * 2, 100)) {
     signal.throwIfAborted();
     const reading = await read();
     if (done(reading)) return reading;
-    await setImmediate(undefined, { signal });
+    await delay(interval, undefined, { signal });
   }
 }

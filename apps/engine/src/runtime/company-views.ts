@@ -31,7 +31,7 @@ export function readCompanyActivity(db: DatabaseSync, company: CompanyAddress, q
   const viewer = conversationViewer(company, caller, trustedOwner);
   const role = typeof roleId === 'string' ? roleId : undefined;
   const snapshot = readRoleActivity(db, viewer, {
-    ...options, ...remoteActivity(db, company, viewer, role),
+    ...options, ...remoteActivity(db, company, viewer),
     scope: { company, ...(role !== undefined && { roleId: role }) }, snapshotId: request.commandId,
     ...(typeof cursor === 'string' && { cursor }), ...(after !== undefined && { afterSequence: after }),
   });
