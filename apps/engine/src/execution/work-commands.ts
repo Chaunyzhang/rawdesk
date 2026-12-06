@@ -225,9 +225,15 @@ export function workCommands(deps: {
       return { status: 'applied', result: result.receipt, changes: {} };
     } }));
     if (!frame || 'error' in receipt) return receipt;
-    const sent = await Promise.resolve().then(() => broker<SendEvidence>(options, executeOnHost(frame!, stop?.remote)))
-      .catch(error => ({ state: error instanceof BrokerNotConnected ? 'notSent' as const : 'possiblySent' as const, sourceRef: frame!.header.requestId }));
-    const final = commit('execution.childStopSend', tx => ({ result: recordSubagentStopSend(tx, request.params.subagentId, frame!, sent),
+    const issued = frame;
+    let sent: SendEvidence;
+    try {
+      const remote = commit('execution.childStopRoute', tx => controlRoute(tx, issued.target.round, issued.session.tree));
+      sent = await broker<SendEvidence>(options, executeOnHost(issued, remote));
+    } catch (error) {
+      sent = { state: error instanceof BrokerNotConnected ? 'notSent' : 'possiblySent', sourceRef: issued.header.requestId };
+    }
+    const final = commit('execution.childStopSend', tx => ({ result: recordSubagentStopSend(tx, request.params.subagentId, issued, sent),
       commitSequence: tx.commitSequence }));
     committed.postMessage(final.commitSequence);
     return { ...receipt, ...final };

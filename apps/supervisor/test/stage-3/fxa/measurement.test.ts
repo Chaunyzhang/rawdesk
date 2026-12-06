@@ -34,6 +34,7 @@ it('accepts only the signed measured payload of the exact executor, company, run
   const point = Buffer.concat([Buffer.from([4]), Buffer.from(x!, 'base64url'), Buffer.from(y!, 'base64url')]);
   const bytes = Buffer.from(canonicalJson(manifest)), anchor = join(root, 'build-public-key.x963');
   await writeFile(anchor, point, { mode: 0o444 });
+  await chmod(anchor, 0o444);
   const proof = { publicKeyRef: 'sha256:' + hash(point), manifestDigest: hash(bytes), signature: sign('sha256', bytes, privateKey).toString('base64') };
   await writeFile(join(directory, 'build-manifest.json'), JSON.stringify({ manifest, proof }));
   const dir = join(root, 'trees', tree.launchId);

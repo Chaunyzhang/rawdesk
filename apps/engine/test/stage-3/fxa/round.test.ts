@@ -5,7 +5,9 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '@rawdesk/command-runtime/owner-authorize';
 import { executeApprovalOwnerChange, readApprovalCard } from '@rawdesk/command-runtime/managed-action';
-import { trustRef } from '@rawdesk/privacy/device-trust';
+import { reconnectCompanyPeer, trustRef } from '@rawdesk/privacy/device-trust';
+import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
+import { beginRoundReconnect, confirmRoundReconnect } from '../../../src/execution/dispatch.js';
 import { deviceWriter } from '../../../src/runtime/device-routes.js';
 import { takeNativePermissions, nativePermission } from '../../../src/execution/provider-requests.js';
 import { mailSchedule } from '../../../src/execution/schedule.js';
@@ -137,23 +139,37 @@ it('reads stop capability from the opened executor and leaves it unknown on an o
   } finally { await readers.closeFinalReaders(); rmSync(root, { recursive: true, force: true }); }
 });
 
-it('measures the remote runtime before sending a child-only stop to its original executor', async () => {
-  const { f, round, tree, target, runtime, session, commands, header, budget, broker, deps } = remoteRound();
-  commands({ 'harness.execute': 1, 'harness.stopSubagent': 1 });
+it('sends a child-only stop on the new connection when the original executor reconnects during measurement', async () => {
+  const { f, round, tree, target, runtime, session, commands, header, budget, broker, deps, peer } = remoteRound();
+  const versions = { 'harness.execute': 1, 'harness.stopSubagent': 1 };
+  commands(versions);
   f.write(tx => ingestSubagentReport(f.db, tx, budget, link, tree, { kind: 'driver.subagent', session, target,
     header: header('child'), child: { taskId: 'native-child', taskGeneration: 1 }, event: 'start', sourceRef: 'raw/child' }));
   const { subagentId } = sessionResources(f.db, round.sessionId)[0]!;
   broker.mockImplementationOnce(async (_options, payload) => {
-    expect(payload).toMatchObject({ peerExecution: { action: 'childStopMeasurement', session, runtime, round, link: { company, execution } } });
+    expect(payload).toMatchObject({ peerExecution: { action: 'childStopMeasurement', session, runtime, round, link: { company, execution, connectionGeneration: 1 } } });
+    f.write(tx => {
+      const { request, permit } = beginRoundReconnect(tx, round.attemptId, link.engineLaunchId);
+      const { connectionGeneration } = request.header;
+      tx.apply(reconnectCompanyPeer(tx, { peer: peer.subject.peer, connectionGeneration }, company));
+      const identity = tx.readRow({ domain: 'execution.send', id: round.attemptId })!.value.identity as TreeIdentityReport;
+      const replyHeader = { ...request.header, sender: execution, receiver: host };
+      confirmRoundReconnect(tx, round.attemptId, { ...link, connectionGeneration },
+        { ...identity, header: replyHeader, challenge: request.challenge, activeRound: round },
+        { kind: 'driver.checkpoint', tree, header: replyHeader, challenge: request.challenge, driverLaunchId: session.driverLaunchId,
+          positions: [], liveRound: { target, consumptionId: permit.consumptionId, pendingRequests: [] } });
+    });
+    commands(versions, 2);
     return { feature: 'subagent.independentStop', state: 'supported', sourceRef: 'signed-sample', runtime };
   }).mockImplementationOnce(async (_options, payload) => {
-    expect(payload).toMatchObject({ peerExecution: { action: 'execute', round, tree, link: { execution }, frame: { intent: { kind: 'stopSubagent' } } } });
+    expect(payload).toMatchObject({ peerExecution: { action: 'execute', round, tree, link: { execution, connectionGeneration: 2 },
+      frame: { header: { connectionGeneration: 2 }, intent: { kind: 'stopSubagent' } } } });
     return { state: 'vendorAccepted', sourceRef: 'accepted' };
   });
   const work = workCommands({ ...deps, mutations: new Map(), artifactStore: {} as never, decisionsChanged() {} });
   const receipt = await work.handlers.get('occupancy.stopSubagent')!({ method: 'occupancy.stopSubagent', protocolMajor: 1,
     commandId: 'stop-child', target: editor, params: { parent: target, subagentId } }, owner);
-  expect(receipt).toMatchObject({ status: 'applied', result: { impact: 'childOnly' } });
+  expect(receipt).toMatchObject({ status: 'applied', result: { impact: 'childOnly', state: 'requested', sourceRef: 'accepted' } });
   expect(broker).toHaveBeenCalledTimes(2);
 });
 

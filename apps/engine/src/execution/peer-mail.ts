@@ -236,15 +236,15 @@ export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit,
       } catch (error) {
         const failure = error as Partial<CommandError> & { error?: CommandError };
         const { code, location } = failure?.error ?? failure ?? {};
-        const linkChanged = code === 'WRITE_CONFLICT' && (!link || !location?.startsWith('peer.'));
-        if (linkChanged || code === 'EFFECT_UNKNOWN' || (link && code === 'HOST_OFFLINE')) {
-          retry(key);
-          return;
-        }
-        if (code === 'PEER_IDENTITY_MISMATCH' || code === 'INVALID_ARGUMENT' || code === 'WRITE_CONFLICT' && location?.startsWith('peer.')) {
+        const letterConflict = code === 'WRITE_CONFLICT' && (location === 'commandId' || location?.startsWith('peer.'));
+        if (link && (code === 'PEER_IDENTITY_MISMATCH' || code === 'INVALID_ARGUMENT' || letterConflict)) {
           task.halt(code);
           publish(watermark(db));
           continue;
+        }
+        if (code === 'WRITE_CONFLICT' || code === 'EFFECT_UNKNOWN' || (link && code === 'HOST_OFFLINE')) {
+          retry(key);
+          return;
         }
         if (!link || code === 'ACCESS_DENIED' || code === 'PROTOCOL_UNSUPPORTED') {
           clearRetry(key);

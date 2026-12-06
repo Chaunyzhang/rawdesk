@@ -167,7 +167,7 @@ export function confirmPeerCancel(tx: WriteTransaction, mail: PeerMailRecord) {
 
 export function haltPeerSend(tx: WriteTransaction, mail: PeerMailRecord, code: ErrorCode) {
   const id = peerOutboxKey(mail), state = sendState(tx, id);
-  if (state.value.status === 'confirmed' || state.value.status === 'cancelled') return;
+  if (state.value.status !== 'possiblySent' && state.value.status !== 'needsReconciliation') return;
   tx.apply({ rows: [peerChange('devices.peerSendState', id, { status: 'needsReconciliation', permanentError: code }, state.version)],
     events: [deliveryChanged(tx, id, mail, { sendStatus: 'needsReconciliation', waitingForPeer: false })] });
 }
