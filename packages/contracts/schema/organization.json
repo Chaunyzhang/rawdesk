@@ -105,6 +105,18 @@
           "x-owner": "organization",
           "x-callers": ["owner", "role"],
           "x-result": {"$ref": "#/definitions/OrganizationRevision"}
+        },
+        {
+          "description": "Read the copied image bytes for a registered company role avatar.",
+          "properties": {
+            "method": {"const": "organization.readAvatar"},
+            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "params": {"$ref": "#/definitions/ReadRoleAvatarParams"}
+          },
+          "x-kind": "query",
+          "x-owner": "organization",
+          "x-callers": ["owner", "role"],
+          "x-result": {"$ref": "#/definitions/RoleAvatarImage"}
         }
       ]
     }
@@ -256,7 +268,8 @@
         "archived": {"type": "boolean"},
         "values": {"$ref": "#/definitions/OrganizationChanges"},
         "settingsVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
-        "settings": {"$ref": "#/definitions/RoleSettings"}
+        "settings": {"$ref": "#/definitions/RoleSettings"},
+        "avatar": {"$ref": "#/definitions/RoleAvatarRef"}
       },
       "required": ["subject", "version", "archived", "values"],
       "dependencies": {"settings": ["settingsVersion"], "settingsVersion": ["settings"]}
@@ -275,10 +288,47 @@
       "properties": {
         "subject": {"$ref": "#/definitions/OrganizationSubject"},
         "changes": {"$ref": "#/definitions/OrganizationChanges"},
-        "restoreVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991}
+        "restoreVersion": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "avatar": {"$ref": "#/definitions/RoleAvatarChange"}
       },
       "required": ["subject"],
-      "oneOf": [{"required": ["changes"]}, {"required": ["restoreVersion"]}]
+      "oneOf": [{"required": ["changes"]}, {"required": ["restoreVersion"]}, {"required": ["avatar"]}]
+    },
+    "RoleAvatarChange": {
+      "description": "Set a role avatar from base64 image bytes or clear it to use the Agent icon.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bytesBase64": {"type": "string", "minLength": 4, "maxLength": 349528},
+        "clear": {"type": "boolean", "const": true}
+      },
+      "oneOf": [{"required": ["bytesBase64"]}, {"required": ["clear"]}]
+    },
+    "RoleAvatarRef": {
+      "description": "Immutable reference interpreted within the addressed company.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "mediaType": {"type": "string", "enum": ["image/png", "image/jpeg", "image/webp"]},
+        "byteLength": {"type": "integer", "minimum": 1, "maximum": 262144}
+      },
+      "required": ["digest", "mediaType", "byteLength"]
+    },
+    "ReadRoleAvatarParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"ref": {"$ref": "#/definitions/RoleAvatarRef"}},
+      "required": ["ref"]
+    },
+    "RoleAvatarImage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": {"$ref": "#/definitions/RoleAvatarRef"},
+        "bytesBase64": {"$ref": "#/definitions/RoleAvatarChange/properties/bytesBase64"}
+      },
+      "required": ["ref", "bytesBase64"]
     },
     "ReviseSettingsParams": {
       "description": "Apply settings or restore the settings recorded at restoreVersion. The envelope's expectedVersion is the current object version. A restore creates the next object revision and records it as settingsVersion.",

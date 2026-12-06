@@ -1,6 +1,7 @@
 /// Generated from packages/contracts/schema/collaboration.json by scripts/gen-contracts.mjs. Do not edit.
 
 use serde::{Serialize, Deserialize};
+use std::collections::HashMap;
 
 pub type SourceCursor = Option<serde_json::Value>;
 
@@ -232,6 +233,83 @@ pub enum MembershipSnapshotKind {
     Blind,
 
     Group,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ListConversationsParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationMembersParams {
+    pub conversation_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationList {
+    pub items: Vec<ConversationSummary>,
+
+    pub position: SnapshotPosition,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collector: Option<MessageAuthor>,
+
+    pub conversation_id: String,
+
+    /// Absent if the creation time was not recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<i64>,
+
+    pub kind: MembershipSnapshotKind,
+
+    /// Null if there are no visible messages. Absent if the latest visible message has no
+    /// recorded time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_message_at_ms: Option<i64>,
+
+    pub members: Vec<MessageAuthor>,
+
+    pub member_version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotPosition {
+    pub complete: bool,
+
+    pub connection_generation: i64,
+
+    pub filter: HashMap<String, Option<serde_json::Value>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+
+    pub snapshot_id: String,
+
+    pub target: TargetAddress,
+
+    pub watermark: i64,
+}
+
+/// Each operation specifies the address at which its owner accepts the request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TargetAddress {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
+
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_id: Option<String>,
 }
 
 /// Post to the frozen group membership. Only mentions request a wake.
