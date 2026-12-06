@@ -1,3 +1,5 @@
+import { reconcilePeerMail } from '@rawdesk/command-runtime/peer-inbox';
+import { confirmPeerCancel, haltPeerSend } from '@rawdesk/command-runtime/peer-outbox';
 import type { DatabaseSync } from 'node:sqlite';
 import { acknowledgePeerMail, cancelPeerSend, lookupPeerAcknowledgement, preparePeerSend, receivePeerMail, workDirectory, workScope,
   type PeerIntent, type PeerMailIndex, type PeerRoute } from '@rawdesk/command-runtime/assignment-commands';
@@ -45,6 +47,9 @@ export function companyPeerMail(db: DatabaseSync, company: CompanyAddress, write
     index,
     prepare: (link: AuthenticatedMailLink, id: string) => commit('devices.prepareMail', tx => preparePeerSend(tx, index, link, id)),
     cancel: (id: string) => commit('devices.cancelMail', tx => cancelPeerSend(tx, id)),
+    reconcile: (link: AuthenticatedMailLink, mail: PeerMailRecord) => reconcilePeerMail(writer, company, index, link, mail),
+    confirmCancel: (mail: PeerMailRecord) => commit('devices.confirmCancel', tx => confirmPeerCancel(tx, mail)),
+    halt: (mail: PeerMailRecord, code: Parameters<typeof haltPeerSend>[2]) => commit('devices.haltPeerSend', tx => haltPeerSend(tx, mail, code)),
     lookup: (link: AuthenticatedMailLink, mail: PeerMailRecord) =>
       commit('devices.lookupMail', tx => lookupPeerAcknowledgement(tx, index, link, mail)),
     async receive(link: AuthenticatedMailLink, envelope: PeerMailEnvelope<'wire'>) {

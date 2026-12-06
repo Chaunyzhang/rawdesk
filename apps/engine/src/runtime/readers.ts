@@ -1,3 +1,5 @@
+import { measureChildStop } from '../execution/host-control.js';
+import type { PeerRoute } from '../execution/peer-placement.js';
 import { readPeerArtifact, type peerArtifactAccess } from '../execution/peer-artifacts.js';
 import type { ReadPeerArtifactParams } from '@rawdesk/contracts/work';
 import { workspaceAuthority } from '../mcp/peer-rpc.js';
@@ -37,7 +39,6 @@ import { getValidator as roundValidator } from '@rawdesk/contracts/round/validat
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { isWorkspaceTool, localFailure } from '@rawdesk/device-transport/local';
 import type { CompanyRead, CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
-import type { StopMeasurement } from '../execution/subagent-reports.js';
 import type { observedCapabilities } from '../execution/capabilities.js';
 import { observeTool, observationError } from '../execution/approval-commands.js';
 import { type ReadCompany, failure, broker, BrokerNotConnected, deliveryStore } from '../execution/broker.js';
@@ -84,12 +85,12 @@ function controlReaders(options: Start, control: ReturnType<typeof controls>, fi
     if (error) throw localFailure(error, wire.commandId);
     if (request.method === 'occupancy.capabilities') {
       ctx.company(request.target.companyId);
-      const { session, report } = await finalReader(options, request.target.companyId).request({ kind: 'capabilities', request,
-        caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) }) as ReturnType<typeof observedCapabilities>;
+      const { round, session, report, remote } = await finalReader(options, request.target.companyId).request({ kind: 'capabilities', request,
+        caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) }) as ReturnType<typeof observedCapabilities> & { remote?: PeerRoute };
       const { runtime } = report;
       if (runtime.actualHostBuild && runtime.actualDriverVersion && runtime.actualExecutableVersion) {
         const { roleId, ...company } = request.target;
-        const measurement = await broker<StopMeasurement | undefined>(options, { wakeHost: { company, childStopMeasurement: { session, runtime } } }).catch(() => undefined);
+        const measurement = await measureChildStop(options, company, session, runtime, round, remote);
         if (measurement?.feature === 'subagent.independentStop' && isDeepStrictEqual(measurement.runtime, runtime) &&
             measurement.sourceRef && (measurement.state === 'supported' || measurement.state === 'unsupported')) {
           report.subagents.independentStop = { state: measurement.state, sourceRef: measurement.sourceRef };

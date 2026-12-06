@@ -2,6 +2,7 @@ import type { companyArtifacts } from './peer-artifacts.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
+import { peerFailure } from '@rawdesk/command-runtime/peer-outbox';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { CommandError, CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { peerOutboxKey, sameCompany, type AuthenticatedMailLink, type DeviceObservation,
@@ -16,6 +17,7 @@ import { broker, BrokerNotConnected } from './broker.js';
 import type { companyPeerMail } from './peer-receive.js';
 
 const receiveMail = 'devices.receiveMail';
+const reconcileMail = 'devices.reconcileMail';
 const acknowledgeMail = 'devices.acknowledgeMail';
 const validHello = getValidator('#/definitions/PeerHello');
 const validAck = getValidator('#/definitions/PeerMailAcknowledgement');
@@ -68,6 +70,7 @@ export function peerMailCommits(writer: TransactionPort, committed: () => void):
       tx.apply(changes);
       changed ||= Boolean(changes.outbox?.some(action => action.kind === 'devices.peerMail') || changes.rows?.some(({ ref, next }) =>
         ref.domain === 'conversations.delivery' && (next.value.status === 'received' || next.value.status === 'consumed') ||
+        ref.domain === 'devices.peerSendState' && next.value.status === 'needsReconciliation' && !next.value.permanentError ||
         ref.domain === 'devices.peerLetter' && next.version > 1));
     } }));
     if (changed && !('error' in receipt)) committed();
@@ -94,16 +97,16 @@ export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit,
     if (recorded?.paired && peer?.mode === 'company' && peer.companyId && sameCompany({ ...peer.address, companyId: peer.companyId }, target))
       return { source: company, sourceGeneration, target };
   } };
-  const pending = db.prepare(`SELECT o.id, o.value_json FROM current_rows o JOIN current_rows s
+  const pending = db.prepare(`SELECT o.id, o.value_json, s.value_json ->> '$.status' AS status FROM current_rows o JOIN current_rows s
     ON s.domain='devices.peerSendState' AND s.id=o.id WHERE o.domain='devices.peerOutbox'
-    AND s.value_json ->> '$.status' IN ('queued','possiblySent') ORDER BY o.commit_sequence,o.id`);
+    AND s.value_json ->> '$.status' IN ('queued','possiblySent','needsReconciliation') AND s.value_json ->> '$.permanentError' IS NULL ORDER BY o.commit_sequence,o.id`);
   // Only progress beyond the initial receipt is pushed to the original sender.
   const advanced = db.prepare(`SELECT i.id, i.value_json, max(l.commit_sequence,coalesce(max(d.commit_sequence),0)) AS through FROM current_rows i
     JOIN current_rows l ON l.domain='devices.peerLetter' AND l.id=i.id
     LEFT JOIN current_rows d ON d.domain='conversations.delivery' AND d.value_json ->> '$.messageId'=l.value_json ->> '$.messageId'
       AND d.value_json ->> '$.status' IN ('received','consumed')
     LEFT JOIN current_rows s ON s.domain='devices.peerReceiptReport' AND s.id=i.id
-    WHERE i.domain='devices.peerInbox' AND (d.id IS NOT NULL OR l.version>1)
+    WHERE i.domain='devices.peerInbox' AND s.value_json ->> '$.permanentError' IS NULL AND (d.id IS NOT NULL OR l.version>1)
     GROUP BY i.id HAVING through > coalesce(s.value_json ->> '$.through',0) ORDER BY i.commit_sequence,i.id`);
   const lifetime = new AbortController();
   const active = () => state.active && !state.relinquished && !state.closing && !lifetime.signal.aborted;
@@ -122,7 +125,7 @@ export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit,
     if (!validAck(ack)) throw localFailure('INVALID_ARGUMENT');
     const acknowledgement = ack as PeerMailAcknowledgement;
     const id = peerOutboxKey(acknowledgement.mail);
-    if (expectedId !== undefined && id !== expectedId) throw localFailure('WRITE_CONFLICT', acknowledgement.mail.commandId);
+    if (expectedId !== undefined && id !== expectedId) throw peerFailure('WRITE_CONFLICT', 'peer.occurrence');
     const key = { domain: 'devices.peerSendState', id };
     const before = reader.readRow(key);
     await mailbox.acknowledge(link, acknowledgement);
@@ -144,6 +147,7 @@ export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit,
       await applyAck({ source: company, target: source, sourceGeneration, connectionGeneration }, payload);
       return { received: true };
     }
+    if (method === reconcileMail) return mailbox.reconcile({ source, target, sourceGeneration: hello.sourceGeneration, connectionGeneration }, payload as PeerMailRecord);
     if (method !== receiveMail) throw localFailure('PROTOCOL_UNSUPPORTED');
     const envelope = payload as PeerMailEnvelope<'wire'>;
     const before = watermark(db);
@@ -178,17 +182,29 @@ export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit,
     await applyAck(link, reply, id);
   }
 
+  async function reconcile(id: string, mail: PeerMailRecord, { peer, connectionGeneration, trustVersion }: ConnectedPeer) {
+    const reply = await send(mail.target, connectionGeneration, reconcileMail, mail, mail);
+    requireCurrent(peer, connectionGeneration, trustVersion);
+    if (isDeepStrictEqual(reply, { cancelled: mail, connectionGeneration })) {
+      mailbox.confirmCancel(mail);
+      publish(watermark(db));
+    } else await applyAck({ source: company, target: mail.target, sourceGeneration, connectionGeneration }, reply, id);
+  }
+
   async function report(id: string, mail: PeerMailRecord, through: number, { peer, connectionGeneration, trustVersion }: ConnectedPeer) {
     const ack = mailbox.lookup({ source: mail.source, target: company, sourceGeneration: mail.sourceGeneration, connectionGeneration }, mail);
     if (!ack) return;
     const reply = await send(mail.source, connectionGeneration, acknowledgeMail, mail, ack);
     if (!isDeepStrictEqual(reply, { received: true })) throw localFailure('EFFECT_UNKNOWN');
     requireCurrent(peer, connectionGeneration, trustVersion);
+    recordReport(id, through);
+  }
+
+  function recordReport(id: string, through: number, permanentError?: CommandError['code']) {
     commit('devices.reportMailReceipt', tx => {
       const ref = { domain: 'devices.peerReceiptReport', id };
-      const prior = tx.readRow(ref);
-      const version = prior?.version ?? 0;
-      tx.apply({ rows: [{ ref, expectedVersion: version, next: { version: version + 1, value: { through } } }] });
+      const version = tx.readRow(ref)?.version ?? 0;
+      tx.apply({ rows: [{ ref, expectedVersion: version, next: { version: version + 1, value: { through, ...(permanentError && { permanentError }) } } }] });
     });
   }
 
@@ -208,7 +224,7 @@ export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit,
       notify();
     }, delay) });
   }
-  type Work = { target: CompanyAddress; method: string; run(link: ConnectedPeer): Promise<void> };
+  type Work = { target: CompanyAddress; method: string; run(link: ConnectedPeer): Promise<void>; halt(code: CommandError['code']): void };
   async function deliverGroup(key: string, group: Work[]) {
     if (retries.get(key)?.cancel) return;
     for (const task of group) {
@@ -225,6 +241,11 @@ export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit,
           retry(key);
           return;
         }
+        if (code === 'PEER_IDENTITY_MISMATCH' || code === 'INVALID_ARGUMENT' || code === 'WRITE_CONFLICT' && location?.startsWith('peer.')) {
+          task.halt(code);
+          publish(watermark(db));
+          continue;
+        }
         if (!link || code === 'ACCESS_DENIED' || code === 'PROTOCOL_UNSUPPORTED') {
           clearRetry(key);
           return;
@@ -238,19 +259,22 @@ export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit,
     while (kicked && active()) {
       kicked = false;
       const work = new Map<string, Work[]>();
-      function add(target: CompanyAddress, method: string, run: Work['run']) {
-        const key = targetKey(target);
+      function add(target: CompanyAddress, method: string, run: Work['run'], halt: Work['halt']) {
+        const key = targetKey(target) + '/' + method;
         const group = work.get(key) ?? [];
-        group.push({ target, method, run });
+        group.push({ target, method, run, halt });
         work.set(key, group);
       }
       for (const row of pending.all()) {
         const mail = JSON.parse(String(row.value_json)) as PeerMailRecord;
-        add(mail.target, receiveMail, link => deliver(String(row.id), mail, link));
+        const checking = row.status === 'needsReconciliation';
+        const run = checking ? reconcile : deliver;
+        add(mail.target, checking ? reconcileMail : receiveMail, link => run(String(row.id), mail, link), code => mailbox.halt(mail, code));
       }
       for (const row of advanced.all()) {
         const mail = JSON.parse(String(row.value_json)) as PeerMailRecord;
-        add(mail.source, acknowledgeMail, link => report(String(row.id), mail, Number(row.through), link));
+        const id = String(row.id), through = Number(row.through);
+        add(mail.source, acknowledgeMail, link => report(id, mail, through, link), code => recordReport(id, through, code));
       }
       for (const key of retries.keys()) if (!work.has(key)) clearRetry(key);
       await Promise.all([...work].map(([key, group]) => deliverGroup(key, group)));
@@ -282,7 +306,7 @@ export function peerMailWriter({ db, company, sourceGeneration, mailbox, commit,
           if (!paired?.paired || paired.connectionGeneration !== observation.connectionGeneration || paired.version !== observation.trustVersion)
             return result;
           artifacts?.changed(observation);
-          clearRetry(targetKey(companyOf(observation.peer)));
+          for (const method of [receiveMail, acknowledgeMail, reconcileMail]) clearRetry(targetKey(companyOf(observation.peer)) + '/' + method);
           if (observation.state === 'online') notify();
         }
         return result;

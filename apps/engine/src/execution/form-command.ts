@@ -1,3 +1,4 @@
+import { controlRoute, executeOnHost } from './host-control.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BroadcastChannel } from 'node:worker_threads';
@@ -38,7 +39,10 @@ export function inboxFormReplies(options: Start, company: CompanyAddress, db: Da
       if ('error' in receipt || !frame) return receipt;
       committed.postMessage(receipt.commitSequence);
       const issued = frame as ExecutionFrame;
-      const evidence = await broker<SendEvidence>(options, { control: { launchId: issued.session.tree.launchId, message: { method: 'execute', frame: issued } } })
+      const evidence = await Promise.resolve().then(() => {
+        const remote = commit('execution.formRoute', tx => controlRoute(tx, issued.target.round, issued.session.tree));
+        return broker<SendEvidence>(options, executeOnHost(issued, remote));
+      })
         .catch(error => ({ state: error instanceof BrokerNotConnected ? 'notSent' as const : 'possiblySent' as const, sourceRef: issued.header.requestId }));
       const sequence = commit('execution.formReplyReceipt', tx => {
         recordProviderReply(tx, issued, evidence);

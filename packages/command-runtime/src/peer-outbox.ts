@@ -93,6 +93,7 @@ export function peerChange(domain: string, id: string, value: Record<string, unk
 
 export type PeerSendEvidence = {
   status: PeerSendStatus;
+  permanentError?: ErrorCode;
   roles?: RecipientReceipt[];
   attachments?: PeerAttachmentEvidence[];
 };
@@ -145,15 +146,34 @@ export function preparePeerSend(tx: WriteTransaction, index: PeerMailIndex, link
   return { ...intent, protocolMajor: 1, connectionGeneration: link.connectionGeneration };
 }
 
-function cancelDecision(id: string, row: VersionedRow): { status: PeerSendStatus; changes: DomainChanges } {
+function cancelDecision(tx: TransactionReader, id: string, row: VersionedRow): { status: PeerSendStatus; changes: DomainChanges } {
   const value = row.value as PeerSendEvidence;
   if (value.status !== 'queued' && value.status !== 'possiblySent') return { status: value.status, changes: {} };
   const status = value.status === 'queued' ? 'cancelled' : 'needsReconciliation';
-  return { status, changes: { rows: [peerChange('devices.peerSendState', id, { status }, row.version)] } };
+  const mail = tx.readRow({ domain: 'devices.peerOutbox', id })!.value as PeerMailRecord;
+  return { status, changes: { rows: [peerChange('devices.peerSendState', id, { status }, row.version)],
+    events: [deliveryChanged(tx, id, mail, { sendStatus: status, waitingForPeer: status !== 'cancelled' })] } };
+}
+
+export function confirmPeerCancel(tx: WriteTransaction, mail: PeerMailRecord) {
+  const id = peerOutboxKey(mail);
+  if (!isDeepStrictEqual(tx.readRow({ domain: 'devices.peerOutbox', id })?.value, mail)) throw peerFailure('WRITE_CONFLICT', 'peer.occurrence');
+  const state = sendState(tx, id);
+  if (state.value.status === 'cancelled') return;
+  if (state.value.status !== 'needsReconciliation') throw peerFailure('WRITE_CONFLICT', 'peer.sendState');
+  tx.apply({ rows: [peerChange('devices.peerSendState', id, { status: 'cancelled' }, state.version)],
+    events: [deliveryChanged(tx, id, mail, { sendStatus: 'cancelled', waitingForPeer: false })] });
+}
+
+export function haltPeerSend(tx: WriteTransaction, mail: PeerMailRecord, code: ErrorCode) {
+  const id = peerOutboxKey(mail), state = sendState(tx, id);
+  if (state.value.status === 'confirmed' || state.value.status === 'cancelled') return;
+  tx.apply({ rows: [peerChange('devices.peerSendState', id, { status: 'needsReconciliation', permanentError: code }, state.version)],
+    events: [deliveryChanged(tx, id, mail, { sendStatus: 'needsReconciliation', waitingForPeer: false })] });
 }
 
 export function cancelPeerSend(tx: WriteTransaction, id: string) {
-  const { status, changes } = cancelDecision(id, sendState(tx, id));
+  const { status, changes } = cancelDecision(tx, id, sendState(tx, id));
   if (changes.rows) tx.apply(changes);
   return status;
 }
@@ -170,7 +190,7 @@ export const cancelPeerMailHandler: CommandHandler<CancelPeerMailResult> = {
     const id = peerOutboxKey(params);
     const row = tx.readRow({ domain: 'devices.peerSendState', id });
     if (!row) return failed('INVALID_ARGUMENT', 'peer.outbox');
-    const { status, changes } = cancelDecision(id, row);
+    const { status, changes } = cancelDecision(tx, id, row);
     return { status: 'applied', result: { status }, changes };
   },
 };

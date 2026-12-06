@@ -1,3 +1,4 @@
+import { sessionWorkspaceAuthority } from '../mcp/peer-rpc.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalJson } from '@rawdesk/contracts/base';
@@ -242,7 +243,7 @@ export function roundWriterActions(deps: {
     async mcp(value) {
       const { request, digest, link } = value;
       const session = sessions.authenticate(digest, link.peer);
-      return await createSessionServer(tools, sessions, link).forward(request, session);
+      return await createSessionServer(tools, sessions, link, sessionWorkspaceAuthority(commit)).forward(request, session);
     },
     report: value => report(value, false),
     reconnectReport: value => report(value, true),

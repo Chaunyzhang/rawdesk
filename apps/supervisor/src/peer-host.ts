@@ -1,3 +1,5 @@
+import { readChildStopMeasurement } from './version-host.js';
+import { driverDeclaration } from './driver-declaration.js';
 import { hostSystemEnvironment } from './host-platform.js';
 import { peerDecisions } from './peer-decisions.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -17,7 +19,7 @@ import { join } from 'node:path';
 import { freemem } from 'node:os';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
-import type { DeviceObservation } from '@rawdesk/contracts/devices';
+import { sameCompany, sameInstance, type DeviceObservation } from '@rawdesk/contracts/devices';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
@@ -32,7 +34,16 @@ import { probeHostAccount } from './account-probe.js';
 import type { executorSessionRpc } from './peer-rpc.js';
 import type { PeerLaunch, PeerRun } from './peer-executor.js';
 
+const validExecutionFrame = getValidator('#/definitions/ExecutionFrame') as (value: unknown) => value is import('@rawdesk/contracts/harness').ExecutionFrame;
 const validAccount = getValidator('#/definitions/RegisteredAccount');
+
+export function peerScriptInterpreter(executable: string, launch: { command?: unknown; args?: unknown },
+  declaration: { scriptEntryWithNode?: boolean }) {
+  if (declaration.scriptEntryWithNode !== true || executable.startsWith('-') || !/\.(?:[cm]?js|jsx|tsx?)$/.test(executable) ||
+      (launch.command !== 'node' && launch.command !== process.execPath) || !Array.isArray(launch.args) || launch.args[0] !== executable)
+    throw localFailure('ACCESS_DENIED');
+  return process.execPath;
+}
 
 interface Profile extends VendorConfig {
   driverId: string; authMode?: string; accountRef?: string; accountConfigVersion?: string; estimatedMicros: number;
@@ -41,7 +52,7 @@ interface Profile extends VendorConfig {
   resources?: Record<string, { credentialRef: string; resourceKind?: 'credential' | 'browserIdentity' }[]>;
 }
 export function officialPeerHost(root: string, local: InstanceAddress, versionRoot: string, sockets: string,
-  rpc?: Pick<ReturnType<typeof executorSessionRpc>, 'bind' | 'unbind'>) {
+  rpc?: Pick<ReturnType<typeof executorSessionRpc>, 'bind' | 'unbind'>, verifyBuild?: Parameters<typeof readChildStopMeasurement>[2]) {
   const hosts = new Map<string, Host>();
   const decisions = peerDecisions(root, sockets, hosts);
   const connections = new Map<string, { report: PeerReport; signal: AbortSignal; identity: TreeIdentityReport }>();
@@ -72,7 +83,8 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     if (!equal(execution, local)) throw localFailure('INSTANCE_MISMATCH');
     const config = await readRecord<Profile & { accounts?: Record<string,Profile> }>(join(root, 'execution.json'));
     const entry = config?.accounts && Object.hasOwn(config.accounts, configRef) ? config.accounts[configRef] :
-      driverId === 'claude' && authMode === 'subscription' && config?.configDir === configRef && config.accountRef === account.accountRef ? config : undefined;
+      authMode === 'subscription' && config?.configDir === configRef && config.accountRef === account.accountRef &&
+        (await driverDeclaration(versionRoot, driverId)).legacyConfig ? config : undefined;
     if (!entry?.executable || !entry.configDir || !entry.driverVersion || (entry !== config && entry.driverId !== driverId) ||
         (entry.authMode && entry.authMode !== authMode) || !Number.isSafeInteger(entry.estimatedMicros) || entry.estimatedMicros < 0 ||
         !Array.isArray(entry.windows)) throw localFailure('NOT_FOUND');
@@ -183,13 +195,9 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         case 'resource': await messages.resource({ current }, message); return;
         case 'launch': {
           if (!grants || message.params.cwd !== resolved.cwd) throw localFailure('ACCESS_DENIED');
-          const { command, args } = message.params;
-          if (command !== config.executable) {
-            // The Claude SDK invokes Node for script entries. Pin its interpreter before the proxy spawns it.
-            if (account.registration.driverId !== 'claude' || config.executable.startsWith('-') || !/\.(?:[cm]?js|jsx|tsx?)$/.test(config.executable) ||
-                (command !== 'node' && command !== process.execPath) || !Array.isArray(args) || args[0] !== config.executable)
-              throw localFailure('ACCESS_DENIED');
-            message.params.command = process.execPath;
+          if (message.params.command !== config.executable) {
+            const declaration = await driverDeclaration(versionRoot, account.registration.driverId);
+            message.params.command = peerScriptInterpreter(config.executable, message.params, declaration);
           }
           const delivered = Object.keys(grants.environment);
           const supplied = message.params.env as Record<string, string>;
@@ -389,15 +397,21 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     approval: decisions.observe,
     async control(launch: PeerLaunch, link: AuthenticatedExecutionLink, p: Record<string, any>, signal: AbortSignal) {
       const { tree, permit } = launch, round = permit.binding.round;
-      if (!equal(p.tree, tree) || !equal(p.round, round) || typeof p.requestId !== 'string' || !p.requestId) throw localFailure('ACCESS_DENIED');
+      if (!sameCompany(round.role, link.company) || !sameInstance(permit.binding.execution, link.execution) ||
+          !equal(p.tree, tree) || !equal(p.round, round) || typeof p.requestId !== 'string' || !p.requestId) throw localFailure('ACCESS_DENIED');
       const header = { ...launch.header, requestId: p.requestId, engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration };
       const socket = localIpcPath(join(sockets, tree.launchId), 'control.sock');
       signal.throwIfAborted();
+      if (p.action === 'childStopMeasurement') {
+        if (!equal(p.session?.tree, tree) || !equal(p.runtime?.execution, local) || !equal(permit.binding.execution, local)) throw localFailure('ACCESS_DENIED');
+        if (verifyBuild) return readChildStopMeasurement(root, hosts, verifyBuild, versionRoot, link.company, p.session, p.runtime).catch(() => undefined);
+        return;
+      }
       if (p.action === 'interrupt') return interruptTree(socket, { kind: 'tree.interrupt', header, tree, round });
       if (p.action === 'stop') return stopTree(socket, { kind: 'tree.stop', header, tree, round });
-      if (p.action !== 'execute' || !(p.frame?.intent?.kind === 'interrupt' || p.frame?.intent?.kind === 'permissionReply' &&
+      if (p.action !== 'execute' || !validExecutionFrame(p.frame) || !(['interrupt', 'intervene', 'formReply', 'stopSubagent'].includes(p.frame?.intent?.kind) || p.frame?.intent?.kind === 'permissionReply' &&
           link.connectionGeneration === launch.header.connectionGeneration && link.engineLaunchId === launch.header.engineLaunchId) || !equal(p.frame.header, header) ||
-          !equal(p.frame.target?.round, round) || !equal(p.frame.permit, permit)) throw localFailure('ACCESS_DENIED');
+          !equal(p.frame.session?.tree, tree) || !equal(p.frame.target?.round, round) || !equal(p.frame.permit, permit)) throw localFailure('ACCESS_DENIED');
       const child = hosts.get(tree.launchId)?.child;
       if (!child?.connected) return { state: 'notSent', sourceRef: p.requestId };
       const id = randomUUID(), reply = Promise.withResolvers<unknown>();

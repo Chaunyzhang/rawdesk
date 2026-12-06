@@ -1,3 +1,4 @@
+import { executeOnHost } from './host-control.js';
 import type { BroadcastChannel } from 'node:worker_threads';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
 import type { DatabaseSync } from 'node:sqlite';
@@ -12,7 +13,7 @@ import type { InterruptRound, OpenRound } from '@rawdesk/contracts/driver';
 import type { TreeControlEvidence } from '@rawdesk/contracts/intervention';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { broker } from './broker.js';
+import { broker, BrokerNotConnected } from './broker.js';
 import {
   dispatchIntervention, finishTreeControl, interruptUnconfirmed, mailNotSent, mailUnconfirmed,
   recordTreeControl, recordMailSend, takeHarnessMail, takeHarnessInterrupt, takeInterrupt, takeInterventionMail,
@@ -67,9 +68,7 @@ export function roundControls(deps: {
       if (pending.frames.length || pending.deadline) committed.postMessage(watermark(db));
       if (pending.deadline) expiry = setTimeout(permissions, Math.max(0, pending.deadline - Date.now())).unref();
       for (const frame of pending.frames) {
-        void broker<SendEvidence>(options, remote
-          ? { peerExecution: { method: 'control', link: remote, tree, round, action: 'execute', frame, requestId: frame.header.requestId } }
-          : { control: { launchId: tree.launchId, message: { method: 'execute', frame } } })
+        void broker<SendEvidence>(options, executeOnHost(frame, remote))
           .then(receipt => {
             if (state.closing) return;
             commit('execution.providerReceipt', tx => {
@@ -95,9 +94,7 @@ export function roundControls(deps: {
       let evidence: TreeControlEvidence;
       try {
         if (command.kind === 'harness.execute') {
-          const result = await broker<SendEvidence>(options, remote
-            ? { peerExecution: { method: 'control', link: remote, tree, round, action: 'execute', frame: command, requestId } }
-            : { control: { launchId: tree.launchId, message: { method: 'execute', frame: command } } });
+          const result = await broker<SendEvidence>(options, executeOnHost(command, remote));
           if (result.state === 'notSent' && !state.closing) commit('execution.cancelUnknown', tx => interruptUnconfirmed(tx, command));
           return;
         }
@@ -135,18 +132,24 @@ export function roundControls(deps: {
         console.error('Interrupt', round.attemptId, error.message);
         return undefined;
       });
-      if (remote) return interrupt;
       void dispatchIntervention(
         async () => commit('execution.takeMail', tx => {
           const commands = capabilities(tx);
-          if (commands?.['harness.interrupt'] && !commands['harness.intervene']) return takeInterventionMail(db, tx, round, 'nextRound');
+          if (remote && !commands) return;
+          if ((remote || commands?.['harness.interrupt']) && (!commands?.['harness.intervene'] || remote && !commands['harness.execute']))
+            return takeInterventionMail(db, tx, round, 'nextRound');
           if (commands?.['harness.execute'] && currentProviderSession(tx, round.attemptId))
             return takeHarnessMail(db, tx, round, link, 'inRound');
-          return takeInterventionMail(db, tx, round, 'inRound');
+          if (!remote) return takeInterventionMail(db, tx, round, 'inRound');
         }),
         async batch => {
           if ('kind' in batch) {
-            const evidence = await broker<SendEvidence>(options, { control: { launchId: tree.launchId, message: { method: 'execute', frame: batch } } });
+            let evidence: SendEvidence;
+            try { evidence = await broker<SendEvidence>(options, executeOnHost(batch, remote)); }
+            catch (error) {
+              if (!remote || !(error instanceof BrokerNotConnected)) throw error;
+              evidence = { state: 'notSent', sourceRef: batch.header.requestId };
+            }
             if (!state.closing) {
               commit('execution.mailEvidence', tx => recordMailSend(tx, batch, evidence));
               if (evidence.state === 'notSent' && liveControls.get(round.role.roleId)?.attemptId !== round.attemptId)

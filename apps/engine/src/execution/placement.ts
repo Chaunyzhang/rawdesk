@@ -72,6 +72,7 @@ export function companyPlacement({ db, writer, commit, options, peer, closeWorke
       const profile = account ? explicitProfile(root, account, selection, legacy) : legacy;
       if (!profile || selection.accountRef !== profile.accountRef) return;
       const { accountRef, accountConfigVersion, model, driverVersion, contextCapacity } = profile;
+      // Before registered accounts, execution.json described the single Claude subscription.
       const driverId = account?.registration.driverId ?? 'claude';
       const capacity = 'officialDefaultModel' in profile && profile.officialDefaultModel ? undefined : contextCapacity;
       return { ...(workspace && { workspace }), accountRef, accountConfigVersion, driverId, driverVersion, model, execution: options.instance,

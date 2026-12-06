@@ -1,5 +1,5 @@
 import { artifactLeaseCommits, artifactTransport, companyArtifacts } from './execution/peer-artifacts.js';
-import { peerRpcWriter } from './mcp/peer-rpc.js';
+import { peerRpcWriter, sessionWorkspaceAuthority } from './mcp/peer-rpc.js';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
@@ -119,7 +119,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const actor: AuthenticatedCaller = { source: options.instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
   const commit = companyCommit(writer, company, actor);
   const reader = finalReaders.companyReader(options, company.companyId);
-  const devices = deviceWriter(options, company, writer, commit, reader.read, committed);
+  const devices = deviceWriter(options, company, db, writer, commit, reader.read, committed);
   const mailTransport = peerMailTransport(options, company);
   const peerArtifacts = companyArtifacts(options, company, db, writer, state, artifactTransport(options, company, mailTransport.control),
     sequence => committed.postMessage(sequence));
@@ -187,7 +187,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   ]);
   commands.set(privateMethod, writerControl(identity, db, actions));
   commands.set('session.command', (command, caller) => callCli(cliTools, sessions, String(command.params.secret), caller.source,
-    options.instance, command.params.command as WireCommandEnvelope));
+    options.instance, command.params.command as WireCommandEnvelope, sessionWorkspaceAuthority(commit)));
 
   serveWriterCommands(commands, control.forCaller, { state, sockets, close: () => { peerMail.close(); mailWork.close(); },
     pending: work.pending, collection, committed, db });

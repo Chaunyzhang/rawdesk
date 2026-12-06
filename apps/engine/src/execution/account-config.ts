@@ -68,6 +68,7 @@ export function explicitProfile(root: string, account: RegisteredAccount, select
   const entry = Object.hasOwn(document.accounts ?? {}, configRef) ? document.accounts[configRef] : undefined;
   if (entry?.authMode !== undefined && entry.authMode !== authMode) return;
   const identity = { accountRef: account.accountRef, accountConfigVersion: String(account.version) };
+  // Stage-1 execution.json stored the single subscription at the document root.
   const profile = entry?.driverId === driverId ? parseProfile({ ...entry, ...identity, model: selection.model ?? entry.model ?? (selection.model === null ? 'official-default' : undefined) }) :
     driverId === 'claude' && authMode === 'subscription' && local?.configDir === configRef ? local : undefined;
   if (!profile) return;
@@ -93,6 +94,7 @@ export function legacyAccountSelection(tx: TransactionReader, role: RoleAddress,
   const presetRole = typeof company?.presetId === 'string' && definition.presetId === company.presetId;
   const previouslyUsingLegacy = current?.accountRef === config.accountRef &&
     (current.businessId === originalBusiness || (scope.scope === 'company' && current.businessId === undefined));
+  // These unregistered Stage-1 presets used the single Claude subscription.
   if (presetRole || previouslyUsingLegacy) return { accountRef: config.accountRef, driverId: 'claude', model: config.model };
 }
 

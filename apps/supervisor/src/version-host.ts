@@ -1,3 +1,4 @@
+import { sameCompany } from '@rawdesk/contracts/devices';
 import { hostSystemEnvironment, vendorDescendants } from './host-platform.js';
 import { localIpcPath } from '@rawdesk/device-transport/local';
 import { realpath, stat } from 'node:fs/promises';
@@ -51,6 +52,25 @@ export function hostRequest<T>(peer: HostPeer, method: string, reply: string, fi
     if (!peer.connected) return lost();
     peer.send({ ...fields, method, id }, error => { if (error) lost(); });
   });
+}
+
+// Released measurements are part of the verified payload. Absence of an exact
+// tested combination leaves the feature unknown, including on older builds.
+export async function readChildStopMeasurement(root: string, hosts: ReadonlyMap<string, Host>, verify: Ports['verify'],
+  directory: string, company: CompanyAddress, session: HostSession, runtime: RoundOpenedV2['runtime']) {
+  const host = hosts.get(session.tree.launchId);
+  if (!host?.verified || host.closing || !equal(host.tree, session.tree) || !sameCompany(host.seat.role, company)) return;
+  directory = host.versionRoot ?? directory;
+  const opened = currentOpening(await readRecord<Checkpoint>(join(root, 'trees', host.tree.launchId, 'driver.json')));
+  if (!opened || !equal(opened.session, session) || !equal(opened.runtime, runtime)) return;
+  const manifest = await readRecord<{ manifest: { build: BuildRef } }>(join(directory, 'build-manifest.json'));
+  const build = manifest?.manifest.build;
+  if (!build || runtime.actualHostBuild !== build.buildId || (await realpath(join(root, versionDirectory(build)))) !== await realpath(directory)) return;
+  await verify(build);
+  type Sample = { runtime: typeof runtime; feature: string; state: string; sourceRef: string };
+  const samples = await readRecord<Sample[]>(join(directory, 'subagent-stop-measurements.json'));
+  return samples?.find(s => equal(s.runtime, runtime) && s.feature === 'subagent.independentStop' &&
+    ['supported', 'unsupported'].includes(s.state) && typeof s.sourceRef === 'string' && s.sourceRef.length);
 }
 
 export function versionHost(root: string, local: InstanceAddress, sockets: string, hosts: Map<string, Host>,
@@ -195,23 +215,6 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
       }
     }
   }
-  // Released measurements are part of the verified payload. Absence of an exact
-  // tested combination leaves the feature unknown, including on older builds.
-  async function childStopMeasurement(directory: string, company: CompanyAddress, session: HostSession, runtime: RoundOpenedV2['runtime']) {
-    const host = hosts.get(session.tree.launchId);
-    if (!host?.verified || host.closing || !equal(host.tree, session.tree) || host.seat.role.companyId !== company.companyId) return;
-    directory = host.versionRoot ?? directory;
-    const opened = currentOpening(await readRecord<Checkpoint>(path(session.tree.launchId, 'driver.json')));
-    if (!opened || !equal(opened.session, session) || !equal(opened.runtime, runtime)) return;
-    const manifest = await readRecord<{ manifest: { build: BuildRef } }>(join(directory, 'build-manifest.json'));
-    const build = manifest?.manifest.build;
-    if (!build || runtime.actualHostBuild !== build.buildId || join(root, versionDirectory(build)) !== directory) return;
-    await verify(build);
-    type Sample = { runtime: typeof runtime; feature: string; state: string; sourceRef: string };
-    const samples = await readRecord<Sample[]>(join(directory, 'subagent-stop-measurements.json'));
-    return samples?.find(s => equal(s.runtime, runtime) && s.feature === 'subagent.independentStop' &&
-      ['supported', 'unsupported'].includes(s.state) && typeof s.sourceRef === 'string' && s.sourceRef.length);
-  }
   async function replacement(tree: OpenRound['tree'], open: OpenRound) {
     const saved = await origin(tree.launchId);
     if (!saved || !equal(tree, saved.open.tree) || !equal(open.permit.binding.round.role, saved.open.permit.binding.round.role) ||
@@ -219,5 +222,6 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
     await verify(saved.version.build);
     return { directory: join(root, versionDirectory(saved.version.build)), executable: saved.version.executable.path, legacySettings: saved.legacySettings };
   }
-  return { register, replacement, offers, control, childStopMeasurement };
+  return { register, replacement, offers, control, childStopMeasurement: (directory: string, company: CompanyAddress, session: HostSession, runtime: RoundOpenedV2['runtime']) =>
+    readChildStopMeasurement(root, hosts, verify, directory, company, session, runtime).catch(() => undefined) };
 }

@@ -1,3 +1,4 @@
+import { getValidator } from '@rawdesk/contracts/devices/validate';
 import { isDeepStrictEqual } from 'node:util';
 import type { CompanyAddress, ExecutionScope, Message, RecipientReceipt, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import { checkInboundPeerMail, peerCommandKey, type AuthenticatedMailLink, type PeerAttachmentEvidence,
@@ -122,7 +123,7 @@ function incomingDelivery(tx: TransactionReader, mail: PeerMailRecord, content: 
 function fileIncoming(tx: TransactionReader, index: PeerMailIndex, envelope: PeerMailEnvelope<'wire'>, directory: InboxDirectory) {
   const { mail, content } = envelope;
   const { message } = content;
-  if (index.receivedCommand(mail) !== undefined) throw peerFailure('WRITE_CONFLICT', 'peer.sourceSequence');
+  if (index.receivedCommand(mail) !== undefined || tx.readRow(cancelledSequence(mail))) throw peerFailure('WRITE_CONFLICT', 'peer.sourceSequence');
   if (message.scope !== undefined && message.companyId !== mail.source.companyId)
     throw peerFailure('INVALID_ARGUMENT', 'peer.message.companyId');
   checkPeerAudience(content, tx.company);
@@ -190,6 +191,46 @@ export function lookupPeerAcknowledgement(tx: TransactionReader, index: PeerMail
     ...index.receivedPosition(mail), roles, attachments: file.attachments };
 }
 
+function inboxCaller(link: AuthenticatedMailLink) {
+  const { deviceId, instanceId, companyId } = link.source;
+  return { source: { deviceId, instanceId }, principal: 'role' as const,
+    subjectId: JSON.stringify(['devices.peerInbox', deviceId, instanceId, companyId]), sourceGeneration: link.sourceGeneration };
+}
+
+function cancelledSequence(mail: PeerMailRecord) {
+  return { domain: 'devices.peerCancelledSequence', id: peerCommandKey({ ...mail, commandId: String(mail.sourceSequence) }) };
+}
+
+const validRecord = getValidator('#/definitions/PeerMailRecord');
+
+export function reconcilePeerMail(writer: TransactionPort, company: CompanyAddress, index: PeerMailIndex,
+  link: AuthenticatedMailLink, mail: PeerMailRecord) {
+  if (!validRecord(mail) || mail.targetCommitSequence !== undefined) throw peerFailure('INVALID_ARGUMENT', 'peer.occurrence');
+  if (!sameCompany(company, link.target) || sameCompany(company, link.source)) throw peerFailure('PEER_IDENTITY_MISMATCH', 'peer.target');
+  const wire = { protocolMajor: 1 as const, method: 'devices.reconcileMail', commandId: mail.commandId, target: company, params: { mail } };
+  const caller = inboxCaller(link);
+  type Result = PeerMailAcknowledgement | { cancelled: PeerMailRecord; connectionGeneration: number };
+  const result = writer.commit<Result>(wire, caller, tx => {
+    const received = lookupPeerAcknowledgement(tx, index, link, mail);
+    if (received) return { status: 'received', commandId: mail.commandId, commitSequence: tx.commitSequence, result: received };
+    const id = peerCommandKey(mail);
+    const prior = tx.readRow({ domain: 'devices.peerCancelled', id });
+    if (prior && !isDeepStrictEqual(prior.value, mail)) throw peerFailure('WRITE_CONFLICT', 'peer.occurrence');
+    // Reserve the original command key even for readers predating cancellation.
+    return execute<Result>({ commit: (_wire, _caller, run) => run(tx) }, wire, caller, {
+      decide() {
+        const slot = cancelledSequence(mail);
+        if (index.receivedCommand(mail) !== undefined || tx.readRow(slot)) throw peerFailure('WRITE_CONFLICT', 'peer.sourceSequence');
+        return { status: 'applied', result: { cancelled: mail, connectionGeneration: link.connectionGeneration }, changes: {
+          rows: [peerChange('devices.peerCancelled', id, mail), peerChange(slot.domain, slot.id, { commandId: mail.commandId })] } };
+      },
+      projectResult: () => ({ cancelled: mail, connectionGeneration: link.connectionGeneration }),
+    });
+  });
+  if ('error' in result) throw peerFailure(result.error.code, 'peer.occurrence');
+  return result.result;
+}
+
 export function receivePeerMail(writer: TransactionPort, company: CompanyAddress, index: PeerMailIndex,
   directory: InboxDirectory, link: AuthenticatedMailLink, envelope: PeerMailEnvelope<'wire'>): PeerMailAcknowledgement {
   const error = checkInboundPeerMail(link, envelope);
@@ -197,9 +238,7 @@ export function receivePeerMail(writer: TransactionPort, company: CompanyAddress
   if (!sameCompany(company, link.target) || sameCompany(company, link.source)) throw peerFailure('PEER_IDENTITY_MISMATCH', 'peer.target');
   const { mail, content } = envelope;
   // The connection generation was authenticated above. Only stable fields enter the receipt digest.
-  const { deviceId, instanceId, companyId } = link.source;
-  const caller = { source: { deviceId, instanceId }, principal: 'role' as const,
-    subjectId: JSON.stringify(['devices.peerInbox', deviceId, instanceId, companyId]), sourceGeneration: link.sourceGeneration };
+  const caller = inboxCaller(link);
   const receipt = execute<Filed>(writer, { protocolMajor: 1, method: 'devices.receiveMail', target: company,
     commandId: mail.commandId, params: { mail, content } }, caller, {
     decide: tx => fileIncoming(tx, index, envelope, directory),

@@ -1,3 +1,4 @@
+import { executorBuildVerifier } from './runtime/launcher.js';
 import { validPeerToolPacket } from '@rawdesk/system-integrations/git/managed-tools';
 import { segmentArchiver } from '@rawdesk/artifact-store/raw-segments';
 import { join } from 'node:path';
@@ -96,7 +97,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
       const route = pairing();
       return { ...route, onLink: route.onLink ?? (() => () => {}) };
     });
-    const host = mode === 'executor' ? officialPeerHost(endpoint.instanceRoot, local, versionRoot, socketDirectory(endpoint), rpc) : undefined;
+    const host = mode === 'executor' ? officialPeerHost(endpoint.instanceRoot, local, versionRoot, socketDirectory(endpoint), rpc, executorBuildVerifier(endpoint.instanceRoot)) : undefined;
     runtime = host;
     const executor = host && peerExecutor(endpoint.instanceRoot, local, host.run, host);
     const operations = host ? executorOps : companyOps;
@@ -301,7 +302,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
           release: 'execution.release', accountProbe: 'execution.accountProbe' };
         if (!Object.hasOwn(methods, p.method)) throw localFailure('PROTOCOL_UNSUPPORTED');
         const method = methods[p.method as keyof typeof methods];
-        const args = p.method === 'approval' ? p.query : p.method === 'control' ? { tree: p.tree, round: p.round, action: p.action, requestId: p.requestId, frame: p.frame } : p.method === 'connect' ? { account: p.account, model: p.model } : p.method === 'open' ? { frame: p.frame, context: p.context } :
+        const args = p.method === 'approval' ? p.query : p.method === 'control' ? { tree: p.tree, round: p.round, action: p.action, requestId: p.requestId, frame: p.frame, session: p.session, runtime: p.runtime } : p.method === 'connect' ? { account: p.account, model: p.model } : p.method === 'open' ? { frame: p.frame, context: p.context } :
           p.method === 'lookup' ? { original: p.original } : p.method === 'release' ? { seat: p.seat } : { probe: p.probe };
         const result = p.method === 'connect' && (!p.account || !live.commandVersions['execution.describe']) ? {} : await route.request(live.peer, live.connectionGeneration,
           executorOps[method]!.kind === 'query' ? 'query' : 'command', { protocolMajor: 1, commandId: randomUUID(), target: execution, method,

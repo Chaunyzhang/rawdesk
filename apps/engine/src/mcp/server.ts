@@ -188,12 +188,12 @@ export function callCli(tools: ReturnType<typeof createSessionTools>, identity: 
 }
 
 export function createSessionServer(tools: ReturnType<typeof createSessionTools>,
-  identity: Pick<SessionCallPort, 'authenticate' | 'revoke'>, link: AuthenticatedRoundLink) {
+  identity: Pick<SessionCallPort, 'authenticate' | 'revoke'>, link: AuthenticatedRoundLink, verifyWorkspace?: SessionTargetCheck) {
   async function handleHttp(request: MCPRequest, treeSession: SessionToken | undefined) {
     return sessionHttpReply(tools, request, digest => {
       const session = identity.authenticate(sessionDigest(digest), link.peer);
       if (session?.tokenDigest === treeSession?.tokenDigest) return session;
-    });
+    }, verifyWorkspace);
   }
 
   // The receiver looks up this MCP endpoint by the authenticated link's local/peer pair

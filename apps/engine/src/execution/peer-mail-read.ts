@@ -8,7 +8,7 @@ import type { CompanyAddress, Message, RequestEnvelope, RoleAddress } from '@raw
 import { checkPeerIdentity, peerCommandKey, sameCompany, type DeviceObservation, type PeerAttachmentEvidence, type PeerMailContent, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { OperationTypes } from '@rawdesk/contracts/devices/operations';
 import type { DeliveryLookup, DeliveryStatus, PeerDeliveryEvidence, PeerDeliveryLookup, PeerWaitingReason } from '@rawdesk/contracts/intervention';
-import type { Assignment, AssignmentView, RemoteAssignmentRef } from '@rawdesk/contracts/work';
+import type { ArtifactVersion, Delivery, Worktree, Assignment, AssignmentView, RemoteAssignmentRef } from '@rawdesk/contracts/work';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { peerId } from '@rawdesk/devices/routes';
@@ -27,7 +27,7 @@ function readRow<T>(db: DatabaseSync, domain: string, id: string): T | undefined
   return row && JSON.parse(String(row.value_json));
 }
 
-function sendWaitingReason(tx: PrivacyReader, mail: PeerMailRecord, status: PeerSendEvidence['status']): PeerWaitingReason | undefined {
+export function sendWaitingReason(tx: PrivacyReader, mail: PeerMailRecord, status: PeerSendEvidence['status']): PeerWaitingReason | undefined {
   const trust = readCompanyTrust(tx, mail.target);
   if (!trust) return 'connectionNotObserved';
   if (!trust.paired || trust.peer.mode !== 'company' || checkPeerIdentity(trust.peer, trust.peer, mail.target)) return 'trustRevoked';
@@ -79,7 +79,7 @@ export function peerDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer,
       !message.recipients.some(recipient => sameCompany(recipient, role)));
     if (!authored && !roleDelivery(db, role, message)) continue;
     const state = sent ? readRow<PeerSendEvidence>(db, 'devices.peerSendState', id) : undefined;
-    const waitingForPeer = sent && mail.targetCommitSequence === undefined && state?.status !== 'cancelled' && state?.status !== 'confirmed';
+    const waitingForPeer = sent && mail.targetCommitSequence === undefined && !state?.permanentError && state?.status !== 'cancelled' && state?.status !== 'confirmed';
     const waitingReason = waitingForPeer && state ? sendWaitingReason(tx, mail, state.status) : undefined;
     const roles = sent ? state?.roles : message.recipients.flatMap(recipient => {
       if (!sameCompany(recipient, mail.target)) return [];
@@ -125,8 +125,25 @@ export function peerAssignment(db: DatabaseSync, viewer: ConversationViewer, req
     const message = readRow<Message<'wire'>>(db, 'conversations.message', letter.messageId);
     if (message?.causeId !== id || !roleDelivery(db, row.original.assignee, message)) continue;
     const original = reader.messageLink(message);
-    if (original) return { id, received: { assignment: row.assignment, remoteOriginal: row.original, version: row.original.ownershipVersion,
-      deliveries: [], worktrees: [], ...(caller && assignmentAttachments(db, company, caller, row.original, letter.attachments)), ...(original.recordId && { recordId: original.recordId }) } };
+    if (!original) continue;
+    const deliveries: AssignmentView<'wire'>['deliveries'] = [];
+    for (const filed of db.prepare("SELECT value_json FROM current_rows WHERE domain='assignments.peerDelivery' AND value_json->>'$.original.assignmentId'=? ORDER BY commit_sequence,id").iterate(row.original.assignmentId)) {
+      const entry = JSON.parse(String(filed.value_json)) as { original: RemoteAssignmentRef; delivery: Delivery; messageId: string };
+      if (!isDeepStrictEqual(entry.original, row.original) || !reader.mailIsVisible(entry.messageId)) continue;
+      const reply = readRow<Message<'wire'>>(db, 'conversations.message', entry.messageId);
+      const artifacts = entry.delivery.artifacts.flatMap(ref => {
+        const key = JSON.stringify([ref.holder.deviceId, ref.holder.instanceId, ref.artifactId, ref.version]);
+        const item = readRow<ArtifactVersion>(db, 'artifacts.version', key);
+        return item && isDeepStrictEqual(item.ref, ref) && item.assignmentId === entry.delivery.assignmentId ? [item] : [];
+      });
+      deliveries.push({ delivery: entry.delivery, artifacts, ...(reply && { message: reply }) });
+    }
+    const trees = new Set(deliveries.flatMap(d => d.artifacts.map(a => a.worktreeId)));
+    const worktrees = db.prepare(`SELECT value_json FROM current_rows WHERE domain='workspaces.worktree'
+      AND (value_json->>'$.assignmentId'=? OR id IN (SELECT value FROM json_each(?))) ORDER BY id`).all(id, JSON.stringify([...trees]))
+      .map(item => JSON.parse(String(item.value_json)) as Worktree);
+    return { id, received: { assignment: row.assignment, remoteOriginal: row.original, version: row.original.ownershipVersion,
+      deliveries, worktrees, ...(caller && assignmentAttachments(db, company, caller, row.original, letter.attachments)), ...(original.recordId && { recordId: original.recordId }) } };
   }
   throw localFailure('NOT_FOUND', commandId);
 }
