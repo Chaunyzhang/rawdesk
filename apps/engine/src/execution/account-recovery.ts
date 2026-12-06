@@ -186,7 +186,7 @@ export type OfficialObservation = Pick<AccountBudgetState, 'ordinaryUsageAllowed
   { boundUsage: true; state: AccountState; identity?: undefined }
 );
 
-function latestVendorRound(db: DatabaseSync, role: RoleAddress, sessionId: string, generation: number) {
+export function latestVendorRound(db: DatabaseSync, role: RoleAddress, sessionId: string, generation: number) {
   const rows = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.vendorRound'
     AND value_json->>'$.round.role.roleId'=? AND value_json->>'$.round.sessionId'=?
     AND value_json->>'$.round.occupancyGeneration'=? ORDER BY commit_sequence DESC, id DESC`)
@@ -240,9 +240,19 @@ export function applyAccountBalance(tx: WriteTransaction, accountRef: string, ob
 }
 
 // Establish the baseline on the original bound session. A stopped account needs its previous identity.
+export function samplingAccount(tx: TransactionReader, intent: MailIntent) {
+  if (intent.launchProfile?.account) return intent.launchProfile.account;
+  const attempt = tx.readRow(attemptRef(intent.round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+  const binding = attempt?.binding;
+  if (!binding || !equal(binding.round, intent.round) || !equal(binding.execution, intent.execution)) return;
+  const found = readRegisteredAccount(tx, binding.accountRef);
+  if (found && !found.suspectedIdentitySourceRef && String(found.account.version) === binding.accountConfigVersion &&
+      equal(found.account.registration.execution, binding.execution)) return found.account;
+}
+
 export function captureAccountSample(tx: WriteTransaction, intent: MailIntent, observed: OfficialObservation,
   budget: ReturnType<typeof createBudgetPort>) {
-  const account = intent.launchProfile?.account;
+  const account = samplingAccount(tx, intent);
   const target = vendorRound(tx, intent.round.attemptId);
   if (!account || !target || !sameSession(observed.session, target, intent.tree, account) ||
       observed.state.accountRef !== account.accountRef || !getValidator('#/definitions/AccountState')(observed.state)) return;
@@ -293,7 +303,8 @@ function sameSession(verified: SessionEvidence | undefined, original: VendorRoun
     verified.authMode === authMode;
 }
 
-function recheckSelection(db: DatabaseSync, tx: TransactionReader, request: WakeRequest) {
+export type PeerAccountCheck = Pick<WakeRequest, 'round' | 'tree' | 'occurrence'> & { roleInput?: WakeRequest['roleInput'] };
+function recheckSelection(db: DatabaseSync, tx: TransactionReader, request: WakeRequest | PeerAccountCheck) {
   const { round, roleInput } = request;
   const occurrence = request.occurrence && occurrenceSelection(db, tx, round.role, request.occurrence);
   const wake = request.occurrence ? occurrence : nextMailSelection(db, tx, round.role);
@@ -309,7 +320,7 @@ function recheckSelection(db: DatabaseSync, tx: TransactionReader, request: Wake
 // A window reset, reconnect and the owner's Continue action use the same two
 // ports. The probe runs outside the writer and only reads verified official
 // status. The commit checks the original binding again before any reservation.
-export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest, ports: {
+export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest | PeerAccountCheck, ports: {
   write<T>(run: (tx: WriteTransaction) => T): T | Promise<T>;
   readOfficialStatus(target: RecheckTarget): Promise<OfficialObservation | undefined>;
   budget: BudgetPort;
@@ -356,6 +367,7 @@ export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest,
         ownerRequestedRecheck(tx, round.role, prior));
     const state = writeObservation(tx, verifiedLogin ? { ...observed.state, state: 'available' } : observed.state, origin, true);
     if ('observeCredits' in ports.budget) applyAccountBalance(tx, account.accountRef, observed, ports.budget as ReturnType<typeof createBudgetPort>);
+    if (!('estimate' in request)) return;
     const resume = cold ? { vendorSessionId: session.vendorSessionId, generation: session.vendorConnectionGeneration + 1 } : request.resume;
     const intent = prepareBoundaryWake(db, tx, ports.budget, { ...request, ...(cold && equal(tree, originalTree) && { tree: { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 } }), ...(resume && { resume }) });
     if (intent) {

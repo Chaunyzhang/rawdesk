@@ -42,6 +42,7 @@ interface PairSettings {
 }
 export interface PairOptions {
   identity?: DeviceIdentityPort; settings?: PairSettings; dial?: DialStream;
+  metrics?(company?: CompanyAddress): Promise<Pick<DeviceObservation, 'availableMemoryBytes' | 'activeSessions' | 'reservedBytes' | 'queuedLaunchIds' | 'logins'>>;
   remote?: Pick<LanPorts, 'operations' | 'deliver'>;
   companyRemote?: Pick<LanPorts, 'operations' | 'deliver'>;
   bindListener?: (listener: ReturnType<typeof createLanNode>, host: string, port: number) => Promise<number>
@@ -50,6 +51,7 @@ type Snapshot = { peers: RegisteredPeer[]; watermark: number };
 const reads = ['devices.status', 'devices.capabilities'];
 const changes = ['owner.challenge', 'devices.pair', 'devices.unpair'];
 const valid = getValidator();
+const validObservation = getValidator('#/definitions/DeviceObservation');
 const validPeer = getValidator('#/definitions/PeerIdentity');
 
 export async function startPairing(endpoint: LocalEndpoint, config: InstanceConfiguration, options: PairOptions = {},
@@ -154,6 +156,12 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
       }
       if (wire.method === 'pairing.probe') {
         if (Object.keys(wire.params).length) throw localFailure('INVALID_ARGUMENT');
+        if (options.metrics) {
+          const company = hello.source.mode === 'company' && hello.source.companyId ?
+            { ...hello.source.address, companyId: hello.source.companyId } : undefined;
+          yield await options.metrics(company);
+          return;
+        }
         const inventory = await readInventory(endpoint.instanceRoot);
         yield { availableMemoryBytes: freemem(), ...(inventory.length === 0 && { activeSessions: 0 }) };
       } else if (wire.method === 'pairing.watchStatus') {
@@ -297,14 +305,13 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
         if (!record?.paired || !equal(record.peer, p.peer)) throw localFailure('ACCESS_DENIED');
         // Called on wake or a host/network hint. Only fresh authenticated traffic updates the observation.
         const binding = await node.probe(record.peer);
-        const metrics = await node.client(record.peer).query({ ...wire, target: record.peer.address, params: {} }, signal);
-        const sample = metrics as { availableMemoryBytes?: number; activeSessions?: number };
-        if (!sample || !Number.isSafeInteger(sample.availableMemoryBytes) || sample.availableMemoryBytes! < 0 ||
-          sample.activeSessions !== undefined && (!Number.isSafeInteger(sample.activeSessions) || sample.activeSessions < 0))
+        const metrics = await node.request(record.peer, 'query', { ...wire, target: record.peer.address, params: {} }, undefined, signal, binding.connectionGeneration);
+        const sample = metrics as Pick<DeviceObservation, 'availableMemoryBytes' | 'activeSessions' | 'reservedBytes' | 'queuedLaunchIds' | 'logins'>;
+        if (!sample || !Number.isSafeInteger(sample.availableMemoryBytes) ||
+            Object.keys(sample).some(key => !['availableMemoryBytes', 'activeSessions', 'reservedBytes', 'queuedLaunchIds', 'logins'].includes(key)) ||
+            !validObservation({ ...sample, peer: record.peer, ...binding, state: 'online', observedAtMs: Date.now() }))
           throw localFailure('PROTOCOL_UNSUPPORTED');
-        const result = routes.observed(record.peer, binding.connectionGeneration, binding.trustVersion, 'online', {
-          availableMemoryBytes: sample.availableMemoryBytes!, ...(sample.activeSessions !== undefined && { activeSessions: sample.activeSessions }),
-        });
+        const result = routes.observed(record.peer, binding.connectionGeneration, binding.trustVersion, 'online', sample);
         if (!result) throw localFailure('HOST_OFFLINE', wire.commandId);
         notify();
         await publish(result);
@@ -320,6 +327,11 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
     }
   }
   return {
+    live(address: InstanceAddress) { return node?.live(address); },
+    request(peer: PeerIdentity, generation: number, kind: 'query' | 'command', wire: WireCommandEnvelope, signal?: AbortSignal) {
+      if (!node) throw localFailure('HOST_OFFLINE');
+      return node.request(peer, kind, wire, undefined, signal, generation);
+    },
     config, local, preview, handles(method: string) {
       return (method === listPortsMethod && !!previewHost) ||
         reads.includes(method) || method.startsWith('pairing.') || (!!device && changes.includes(method));

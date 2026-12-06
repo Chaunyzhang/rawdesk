@@ -4,6 +4,7 @@ import { checkPeerIdentity, sameCompany, sameInstance, type TrustSubject } from 
 import { checkExecutionPlacement, type AuthenticatedExecutionLink, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import type { HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { OpenRoundRejected } from '@rawdesk/contracts/driver';
+import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import type { TreeRef } from '@rawdesk/contracts/round';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import { placementFailure } from '@rawdesk/command-runtime/occupancy-commands';
@@ -57,29 +58,33 @@ export function remoteProfile(db: DatabaseSync | undefined, tx: TransactionReade
 }
 
 // Supplied by the paired channel. Every operation is addressed to this exact authenticated link.
-export type PeerLink = AuthenticatedExecutionLink & { accountRef: string; subject: TrustSubject; trustVersion: number;
+export type PeerRoute = AuthenticatedExecutionLink & { accountRef: string; subject: TrustSubject; trustVersion: number };
+export type PeerLink = PeerRoute & {
   estimate: Pick<ReservationInput, 'estimatedMicros' | 'windows' | 'tokens' | 'estimatedCredits'>;
-  driverVersion?: string; contextCapacity?: NonNullable<LegacyExecutionConfig['contextCapacity']>; credentialRefs?: Record<string, string[]> };
+  driverVersion?: string; contextCapacity?: NonNullable<LegacyExecutionConfig['contextCapacity']>; credentialRefs?: Record<string, (string | { credentialRef: string; resourceKind?: 'credential' | 'browserIdentity' })[]>;
+  credentialNames?: Record<string, Record<string, string>> };
+export type PeerOpenContext = { account: RegisteredAccount; systemPrompt: string; settingsVersion: string;
+  challenge: TreeChallenge; credentialNames: Record<string, string> };
 export type Launch = RemoteOpenRound['launch'];
 type Outcome = { launch: Launch; state: 'accepted' | 'unknown' } |
   { launch: Launch; state: 'rejected'; rejection: OpenRoundRejected };
 export type ReleaseSeat = { role: RoleAddress; execution: InstanceAddress; occupancyGeneration: number; trees: TreeRef[] };
 export interface PeerExecutionPort {
-  connect(company: CompanyAddress, execution: InstanceAddress, accountRef: string, model?: string): Promise<PeerLink | undefined>;
-  open(link: PeerLink, frame: RemoteOpenRound): Promise<Outcome>;
-  lookup(link: PeerLink, original: Launch): Promise<Outcome>;
+  connect(company: CompanyAddress, execution: InstanceAddress, accountRef: string, model?: string, account?: RegisteredAccount): Promise<PeerLink | undefined>;
+  open(link: PeerLink, frame: RemoteOpenRound, context?: PeerOpenContext): Promise<Outcome>;
+  lookup(link: PeerRoute, original: Launch): Promise<Outcome>;
   release(link: PeerLink, seat: ReleaseSeat): Promise<{ released: ReleaseSeat }>;
 }
 export function supervisorPeerExecution(options: Start): PeerExecutionPort {
-  const call = <T>(method: string, params: object) => broker<T>(options, { peerExecution: { method, ...params } }, AbortSignal.timeout(8000));
-  return { async connect(company, execution, accountRef, model) {
-    const link = await call<PeerLink | undefined>('connect', { company, execution, accountRef, model });
+  const call = <T>(method: string, params: object) => broker<T>(options, { peerExecution: { method, ...params } });
+  return { async connect(company, execution, accountRef, model, account) {
+    const link = await call<PeerLink | undefined>('connect', { company, execution, accountRef, model, account });
     return link?.engineLaunchId === options.launch ? link : undefined;
   },
-    open: (link, frame) => call('open', { link, frame }), lookup: (link, original) => call('lookup', { link, original }),
+    open: (link, frame, context) => call('open', { link, frame, context }), lookup: (link, original) => call('lookup', { link, original }),
     release: (link, seat) => call('release', { link, seat }) };
 }
-export function authenticated(tx: TransactionReader, execution: InstanceAddress, link: PeerLink) {
+export function authenticated(tx: TransactionReader, execution: InstanceAddress, link: PeerRoute) {
   if (!link.company || !link.execution || !link.subject?.peer?.address || !sameCompany(link.company, tx.company) || !sameInstance(link.execution, execution) ||
       !sameInstance(link.subject.peer.address, execution) || link.subject.peer.mode !== 'executor') return false;
   try { requireCompanyPeer(tx, link.subject, tx.company, link); return true; }

@@ -66,6 +66,7 @@ export interface PeerGrantPort extends Placement {
   resident: { placement: Placement; credentials: readonly { credentialRef: string; version: number }[] } | 'unknown';
   // Synchronous acceptance only on this live channel. It must discard a failed
   // handoff; do not queue for reconnection or pass secrets to child sessions.
+  pendingAudit?(credentialRef: string, auditId: string): void;
   inject(credentialRef: string, value: string, version: number): void;
 }
 
@@ -118,6 +119,13 @@ export function injectPeerGrants(tx: WriteTransaction, port: PeerGrantPort,
           if (port.signal.aborted) throw Error('closed');
           port.inject(name, value, version);
         } }, scope, version, resolve);
+      if (port.pendingAudit) {
+        for (const { next } of delivery.changes.rows) {
+          if (next.value.result !== 'injected') continue;
+          port.pendingAudit(credentialRef, next.value.auditId);
+          next.value.result = 'effectUnknown';
+        }
+      }
       tx.apply(delivery.changes);
       const result = delivery.outcomes[0]!.result;
       if (result === 'injected') continue;

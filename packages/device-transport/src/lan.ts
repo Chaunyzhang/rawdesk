@@ -302,6 +302,11 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
   }
   return {
     listen: listener.listen, acceptStream: listener.acceptStream, disconnect, stream,
+    live(address: InstanceAddress) {
+      const ch = links.get(JSON.stringify([address.deviceId, address.instanceId]))?.control;
+      if (!ch || ch.socket.signal.aborted) return;
+      return { ...ch.binding, peer: structuredClone(ch.hello.source), commandVersions: { ...ch.hello.commandVersions }, signal: ch.socket.signal };
+    },
     async candidate(url: string, signal?: AbortSignal) {
       const deadline = AbortSignal.any([lifetime.signal, AbortSignal.timeout(5000), ...(signal ? [signal] : [])]);
       const { socket, peer, untie } = await open(url, undefined, deadline);

@@ -31,6 +31,30 @@ function sharedQueryConfig(config: HolderConfig) {
   return launch;
 }
 
+type RootGrant = { credentialRef: string; version: number };
+type RootBinding = Pick<OpenRound, 'permit' | 'tree' | 'header'>;
+
+// One inventory per logical root in the shared driver host. A previous CLI with
+// no witnessed grant handoff cannot be described as an empty process.
+export function rootCredentialReader(driverLaunchId: string, call: <T>(method: string, params?: unknown) => Promise<T>) {
+  let held: { placement: object; credentials: RootGrant[] } | undefined;
+  return async (open: RootBinding, running: boolean, systemPrompt: string) => {
+    const { header, permit: { binding }, tree } = open;
+    if (isDeepStrictEqual(header.sender, header.receiver))
+      return { environment: await call<Record<string,string>>('credentials'), systemPrompt };
+    const { round, execution, businessId } = binding;
+    const placement = { company: { ...header.sender, companyId: round.role.companyId }, tree, round, execution,
+      ...(businessId !== undefined && { businessId }) };
+    const result = await call<{ environment: Record<string,string>; held: RootGrant[];
+      missing: { credentialRef: string; resourceKind?: string; reason: string }[] }>('credentials', {
+        driverLaunchId, resident: running ? held ?? 'unknown' : { placement, credentials: [] }
+      });
+    held = { placement, credentials: result.held };
+    const missing = result.missing.map(({ credentialRef, resourceKind, reason }) => ({ credentialRef, resourceKind, reason }));
+    return { environment: result.environment, systemPrompt: missing.length ? systemPrompt + '\n本轮缺少的授权资源：' + JSON.stringify(missing) : systemPrompt };
+  };
+}
+
 export interface PreparedOpen {
   record?(state: SessionCheckpoint, live: D.LiveRound): void;
   send(): Promise<SendEvidence>;
@@ -170,7 +194,8 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
     const state = this.store.snapshot();
     const role = binding.round.role;
     if (this.disconnected.signal.aborted || this.handoff?.signal.aborted || (!this.sdk && state.contiguousThrough) ||
-        !isDeepStrictEqual(frame.header.receiver, this.ports.proxy.header(frame.header.requestId).sender) ||
+        !isDeepStrictEqual(frame.header.receiver, this.ports.proxy.header(frame.header.requestId).receiver) ||
+        !isDeepStrictEqual(frame.header.sender, this.ports.proxy.header(frame.header.requestId).sender) ||
         !isDeepStrictEqual(frame.tree, this.ports.proxy.tree) || !isDeepStrictEqual(frame.tree, state.tree) ||
         !isDeepStrictEqual(binding.execution, frame.header.receiver) || frame.workspace.ownerDeviceId !== binding.execution.deviceId ||
         role.deviceId !== frame.header.sender.deviceId || role.instanceId !== frame.header.sender.instanceId ||
@@ -186,6 +211,13 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
         config.driverVersion !== claudeDriverVersion || config.driverVersion !== binding.driverVersion ||
         config.model !== binding.model || (this.config && !isDeepStrictEqual(this.config, config))) {
       throw new Error('Resolved launch configuration does not match the permit or running CLI');
+    }
+    if (!this.sdk && !isDeepStrictEqual(frame.header.sender, frame.header.receiver)) {
+      this.initializing = true;
+      this.config = config;
+      this.owner = binding.round;
+      try { await this.initializeSdk(config, frame, () => {}, current); }
+      finally { this.initializing = false; }
     }
     const promptId = randomUUID();
     const previous = this.sdk && state.admission?.opened;

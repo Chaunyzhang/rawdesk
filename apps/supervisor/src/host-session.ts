@@ -48,7 +48,7 @@ export type OriginalDispatch = {
   meterSource?: { tree: OpenRound['tree']; checkpoint: string };
   resume?: { vendorSessionId: string; generation: number };
   lines: AsyncIterator<string>; workspace: Awaited<ReturnType<typeof resolveWorkspace>>; config: object;
-  enginePid: number; challenge: TreeChallenge; wrapperPath: string;
+  enginePid?: number; ownership?: import('@rawdesk/contracts/devices/execution').TreeOwnership; challenge: TreeChallenge; wrapperPath: string;
 };
 
 export type HostMessage = { method: string; id: string; params: Record<string, unknown> };

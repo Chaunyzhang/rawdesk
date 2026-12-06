@@ -18,6 +18,8 @@ import { companyEngines } from './runtime/company-engines.js';
 import { startEngineControl } from './runtime/engine-control.js';
 import type { RuntimeSupervisor } from './runtime/rollback.js';
 import { resolveWorkspace } from './start-tree.js';
+import { peerRoundRoute } from './peer-round-route.js';
+import type { startPairing } from './pairing.js';
 import { runInstanceMode } from './pairing.js';
 import { deviceDispatch } from './pairing-dispatch.js';
 import { startSupervisor } from './start.js';
@@ -38,11 +40,18 @@ const key = randomBytes(32).toString('hex');
 const runtimeReady = Promise.withResolvers<Pick<RuntimeSupervisor, 'handle' | 'status' | 'restartDesktop'>>();
 const transfers = new Map<string, ReturnType<typeof Promise.withResolvers<WriterIdentity>>>();
 const peerMail = peerMailRoutes();
+let pair: Awaited<ReturnType<typeof startPairing>> | undefined;
+const peerRounds = peerRoundRoute(endpoint, versionRoot, () => {
+  if (!pair) throw localFailure('HOST_OFFLINE');
+  return pair;
+});
 const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.promise, key, companyId => {
   if (companyId) return transfers.get(companyId)?.promise;
   if (transfers.size) return Promise.any([...transfers.values()].map(transfer => transfer.promise));
-}, { companyRemote: peerMail.remote });
+}, config => ({ ...peerRounds.options(config), companyRemote: peerMail.remote }));
+pair = supervisor.pairing;
 await runInstanceMode(supervisor.config, startCompany, () => supervisor.exited);
+peerRounds.close();
 
 async function startCompany() {
   const sockets = socketDirectory(endpoint);
@@ -86,6 +95,11 @@ async function startCompany() {
     key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, recordHost: development?.recordHost,
     handlers: new Map(Object.entries({
       devices, peerMail: peerMail.bind(supervisor.pairing, writers, transfers, writerCall, supervisor.endpointFor), approval: tools.approval,
+      peerExecution: peerRounds.companyDispatch(async (company, launch, value) => {
+        const writer = await (transfers.get(company.companyId)?.promise ?? writers.get(company.companyId));
+        if (!writer || writer.engineLaunchId !== launch) throw localFailure('HOST_OFFLINE');
+        return writerCall(writer, 'peerRound', value);
+      }, local, supervisor.endpointFor),
       original,
       treeControl: trees.treeControl,
       control: deliverControl,

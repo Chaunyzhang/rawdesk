@@ -109,9 +109,9 @@ export function companyPlacement({ db, writer, commit, options, peer, closeWorke
           const prior = readRegisteredAccount(tx, String(seat.accountRef));
           const model = params.selection.model === undefined && prior?.account.registration.driverId === driverId
             ? seat.model : params.selection.model;
-          return { company: tx.company, execution, model: typeof model === 'string' ? model : undefined };
+          return { company: tx.company, execution, account: account.account, model: typeof model === 'string' ? model : undefined };
         });
-        if (target) link = await peer.connect(target.company, target.execution, params.selection.accountRef, target.model).catch(() => undefined);
+        if (target) link = await peer.connect(target.company, target.execution, params.selection.accountRef, target.model, target.account).catch(() => undefined);
       }
     }
     const receipt = link ? await observed.run(link, run, command, caller) : await run(command, caller);

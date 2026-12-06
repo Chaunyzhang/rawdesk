@@ -28,6 +28,7 @@ export const publicGroups = [
     'devices.status': devices['devices.status'],
     'devices.capabilities': devices['devices.capabilities'],
     'devices.attachVm': devices['devices.attachVm'],
+    'devices.cancelMail': devices['devices.cancelMail'],
     'conversation.send': devices['conversation.send'],
     'conversation.deliveryStatus': devices['conversation.deliveryStatus'],
     'assignments.dispatch': devices['assignments.dispatch'],
