@@ -25,6 +25,15 @@ export interface LocalClient {
 
 export type ConnectLocal = (endpoint: LocalEndpoint) => Promise<LocalClient>;
 
+export function isWorkspaceTool(method: string) {
+  return ['workspaces.list', 'workspaces.find', 'workspaces.read', 'workspaces.write',
+    'workspaces.diff', 'workspaces.transfer'].includes(method);
+}
+
+export function isWorkspaceOperation(method: string) {
+  return isWorkspaceTool(method) || method === 'workspaces.gitGraph';
+}
+
 export function localFailure(code: ErrorCode, id?: unknown): { error: CommandError } {
   const correlationId = typeof id === 'string' && id.length > 0 ? id : randomUUID();
   const retry = code === 'EFFECT_UNKNOWN' || code === 'HOST_OFFLINE' ? 'sameCommand' :
@@ -184,7 +193,8 @@ export async function listenLocal(endpoint: LocalEndpoint, service: string, hand
       }
       if (service !== 'supervisor') {
         const request = frame.request as WireCommandEnvelope | undefined;
-        if (request?.target?.instanceId !== instanceId || request.target.deviceId !== deviceId) {
+        if (!request?.target || (!isWorkspaceOperation(request.method) &&
+          (request.target.instanceId !== instanceId || request.target.deviceId !== deviceId))) {
           throw localFailure('INSTANCE_MISMATCH', request?.commandId);
         }
         if (request.protocolMajor !== 1) throw localFailure('PROTOCOL_UNSUPPORTED', request.commandId);

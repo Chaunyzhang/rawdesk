@@ -99,7 +99,9 @@ export function companyTransactions(
 
         checkWriteAuthority(tx, command, caller);
         const target = command.target;
-        if (target.deviceId !== company.deviceId || target.instanceId !== company.instanceId ||
+        const holderTarget = target.companyId === undefined && target.roleId === undefined &&
+          (command.method === 'workspaces.write' || command.method === 'workspaces.transfer');
+        if ((!holderTarget && (target.deviceId !== company.deviceId || target.instanceId !== company.instanceId)) ||
             (target.companyId !== undefined && target.companyId !== company.companyId)) {
           db.exec('ROLLBACK');
           return { commandId: command.commandId, status: 'failed', error: {

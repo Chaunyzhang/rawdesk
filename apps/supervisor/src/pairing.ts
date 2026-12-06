@@ -341,6 +341,23 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
       if (!node) throw localFailure('HOST_OFFLINE');
       return node.client(peer);
     },
+    async workspacePeer(target: InstanceAddress, companyId?: string) {
+      if (!node || !self) throw localFailure('HOST_OFFLINE');
+      const local = self;
+      if (companyId !== undefined && (self.mode !== 'company' || companyId !== self.companyId))
+        throw localFailure('ACCESS_DENIED');
+      const record = await ports.read(target);
+      if (!record?.paired) throw localFailure('ACCESS_DENIED');
+      if (!sameInstance(record.peer.address, target)) throw localFailure('PEER_IDENTITY_MISMATCH');
+      if (companyId !== undefined && record.peer.mode === 'executor' &&
+          !record.peer.allowedCompanies?.some(company => sameInstance(company, local.address) && company.companyId === companyId))
+        throw localFailure('ACCESS_DENIED');
+      const link = node.control(record.peer);
+      if (!link) throw localFailure('HOST_OFFLINE');
+      if (link.connectionGeneration !== record.connectionGeneration || link.trustVersion !== record.version)
+        throw localFailure('WRITE_CONFLICT');
+      return { ...link, client: node.client(record.peer), self };
+    },
     async companyControl(source: CompanyAddress, target: CompanyAddress) {
       if (!node || self?.mode !== 'company' || self.companyId !== source.companyId || !sameInstance(self.address, source))
         throw localFailure('HOST_OFFLINE');

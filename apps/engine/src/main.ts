@@ -49,6 +49,7 @@ import { roundLinkMessages, roundPermitMessages, roundReportMessages } from './e
 import { mailSchedule } from './execution/schedule.js';
 import { prepareBoundaryWake } from './execution/round-boundary.js';
 import { workCommands } from './execution/work-commands.js';
+import { workspaceCommands } from './execution/peer-workspaces.js';
 import { callCli, createSessionTools } from './mcp/server.js';
 import { serveRuntimeControl } from './runtime/control-worker.js';
 import { startCollection } from './runtime/final-collection.js';
@@ -146,7 +147,8 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const work = workCommands({
     options, company, db, writer, commit, mutations, artifactStore, peerArtifacts, liveControls, committed, decisionsChanged, schedule,
   });
-  const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed))]);
+  const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed)),
+    ...workspaceCommands(options, company, writer, work.pending)]);
   writeHandlers.set('devices.attachVm', devices.attach);
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, company, db, writer, committed, decisionsChanged }));
   const cliTools = createSessionTools(groups, writeHandlers);
