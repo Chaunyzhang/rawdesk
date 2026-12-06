@@ -527,9 +527,11 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "afterSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+        "companyId": {"type": "string", "minLength": 1},
         "businessId": {"type": "string", "minLength": 1},
         "scope": {"$ref": "base.json#/definitions/ScopeKind"}
-      }, "required": ["afterSequence"]
+      }, "required": ["afterSequence"],
+      "allOf": [{"$ref": "base.json#/definitions/OptionalScopeOwnership"}]
     },
     "SystemMessageUpdate": {
       "type": "object", "additionalProperties": false,

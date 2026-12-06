@@ -745,6 +745,7 @@ pub enum State {
     Cleared,
 }
 
+/// Some Stage-1 messages and original source references had no ownership fields at all.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscribeSystemParams {
@@ -752,6 +753,9 @@ pub struct SubscribeSystemParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub company_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,

@@ -4,7 +4,8 @@ CREATE VIEW inbox_full_budget AS
 SELECT i.id, e.event_json ->> '$.data.scope.kind' AS kind,
        json_array(e.event_json ->> '$.data.scope.kind', e.event_json ->> '$.data.scope.scopeId',
                   e.event_json ->> '$.data.scope.windowId') AS ledger_id,
-       i.commit_sequence, CASE WHEN json_valid(i.id) THEN json_extract(i.id, '$[3]') END AS cycle
+       i.commit_sequence, CASE WHEN json_valid(i.id) AND json_array_length(i.id)=5
+                               THEN json_extract(i.id, '$[3]') ELSE 0 END AS cycle
 FROM current_rows i JOIN events e ON e.event_id=i.id
 WHERE i.domain='owner-inbox.item' AND i.value_json ->> '$.kind'='budget.alert'
   AND i.value_json ->> '$.status'='open' AND e.event_json ->> '$.data.threshold'=100;
@@ -75,6 +76,17 @@ WHERE domain='owner-inbox.item' AND id IN (
   WHERE s.value_json ->> '$.state'='available' AND s.commit_sequence>=r.commit_sequence
 );
 CREATE TRIGGER inbox_legacy_account_recovered AFTER UPDATE ON current_rows
+WHEN NEW.domain='occupancy.accountStatus' AND NEW.value_json ->> '$.state'='available'
+BEGIN
+  UPDATE current_rows SET version=version+1,value_json=json_set(value_json,'$.status','resolved'),commit_sequence=NEW.commit_sequence
+    WHERE domain='owner-inbox.item' AND value_json ->> '$.status'='open'
+      AND value_json ->> '$.kind' IN ('execution.ACCOUNT_LOGIN_REQUIRED','execution.ACCOUNT_QUOTA_EXHAUSTED') AND id IN (
+      SELECT id FROM inbox_legacy_account_reminders WHERE account_ref=NEW.id
+      UNION ALL SELECT json_array('execution.ACCOUNT_LOGIN_REQUIRED','account',NEW.id)
+      UNION ALL SELECT json_array('execution.ACCOUNT_QUOTA_EXHAUSTED','account',NEW.id));
+END;
+
+CREATE TRIGGER inbox_legacy_account_first_observation AFTER INSERT ON current_rows
 WHEN NEW.domain='occupancy.accountStatus' AND NEW.value_json ->> '$.state'='available'
 BEGIN
   UPDATE current_rows SET version=version+1,value_json=json_set(value_json,'$.status','resolved'),commit_sequence=NEW.commit_sequence

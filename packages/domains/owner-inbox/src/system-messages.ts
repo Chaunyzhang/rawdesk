@@ -44,7 +44,8 @@ export const detailsRef = (id: string) => ({ domain: 'owner-inbox.systemDetails'
 export function clearReminder(tx: Reader, id: string, kind: SystemMessage['kind']) {
   const ref = { domain: 'owner-inbox.item', id };
   const row = tx.readRow(ref);
-  return row?.value.kind === kind && row.value.status === 'open' ? [{ ref, expectedVersion: row.version,
+  // The binding or ledger trigger may already have applied this same transition in this transaction.
+  return row?.value.kind === kind && row.value.status === 'open' ? [{ ref,
     next: { version: row.version + 1, value: { ...row.value, status: 'resolved' } } }] : [];
 }
 
@@ -52,7 +53,7 @@ export function clearAgentMissing(tx: Reader, role: RoleAddress, scope: { busine
   return clearReminder(tx, JSON.stringify(['execution.accountMissing', scope.businessId ?? null, role.roleId]), 'execution.accountMissing');
 }
 
-// Called before the budget change is applied, using the original threshold event's identity.
+// Use the original threshold event's identity when the ledger's brake is lifted.
 export function clearBudgetReminder(tx: Reader, scope: LedgerScope) {
   const ledgerId = JSON.stringify([scope.kind, scope.scopeId, scope.windowId ?? null]);
   const id = tx.readRow({ domain: 'owner-inbox.budgetActive', id: ledgerId })?.value.itemId;

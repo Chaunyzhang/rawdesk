@@ -450,9 +450,13 @@ export type SystemMessageKind = "runtime.failed" | "runtime.buildFailed" | "exec
 
 export type State = "active" | "cleared";
 
+/**
+ * Some Stage-1 messages and original source references had no ownership fields at all.
+ */
 export type SubscribeSystemParams<View extends "legacy" | "wire" = "legacy"> = {
     afterSequence: number;
     businessId?:   string;
+    companyId?:    string;
     scope?:        ScopeKind;
 } & (View extends "legacy" ? { scope?: "business" } : {})
 

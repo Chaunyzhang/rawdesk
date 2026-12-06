@@ -1,12 +1,14 @@
 import { expect, it } from 'vitest';
+import { ledgerId, limitTargetId, setLimit } from '@rawdesk/budget/limits';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { inboxHandlers, publishInboxChanges } from '@rawdesk/command-runtime/inbox-commands';
 import type { InboxItem, InboxSnapshot, SystemMessagePage } from '@rawdesk/contracts/owner';
 import { getValidator } from '@rawdesk/contracts/owner/validate';
-import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
+import { accountBindingChange } from '@rawdesk/occupancy/accounts';
+import { clearAgentMissing, clearBudgetReminder } from '@rawdesk/owner-inbox/system-messages';
 import { readCompanyView } from '../../../src/runtime/company-views.js';
 import { put } from '../../../src/execution/wake.js';
-import { business, company, editor, fixture, owner } from '../../stage-2/task-4/fixture.js';
+import { business, ceo, company, editor, fixture, owner } from '../../stage-2/task-4/fixture.js';
 
 function setup() {
   const f = fixture();
@@ -26,6 +28,95 @@ function setup() {
   });
   return { ...f, read, old, save, envelope };
 }
+
+it('only lists and streams role-to-owner questions to the owner', () => {
+  const f = setup();
+  try {
+    const ask = inboxHandlers({ trustedOwner: caller => caller.principal === 'owner', canReadSource: () => true })['inbox.ask'];
+    const boss = { ...company, kind: 'owner' as const, subjectId: owner.subjectId };
+    const colleague = { ...company, kind: 'role' as const, subjectId: ceo.roleId };
+    const fromEditor = { ...owner, principal: 'role' as const, subjectId: editor.roleId };
+    const { position } = f.read('inbox.list') as InboxSnapshot<'wire'>;
+    for (const [id, caller, recipient] of [
+      ['owner-to-role', owner, colleague], ['role-to-role', fromEditor, colleague],
+      ['role-to-owner', fromEditor, boss], ['owner-to-owner', owner, boss],
+    ] as const) {
+      const request = { ...f.envelope('inbox.ask', { itemId: id, conversationId: 'chat/' + id, messageId: 'mail/' + id,
+        body: '有进展吗？', recipient }), target: editor, commandId: 'ask/' + id };
+      expect(execute(f.writer, request, caller, ask)).toMatchObject({ status: 'applied', result: { itemId: id, recipient } });
+    }
+    const list = f.read('inbox.list') as InboxSnapshot<'wire'>;
+    const stream = f.read('inbox.subscribe', { afterSequence: position.watermark }, position.watermark) as InboxSnapshot<'wire'>;
+    expect(list.items.map(item => item.itemId)).toEqual(['role-to-owner']);
+    expect(stream.items).toEqual(list.items);
+  } finally { f.db.close(); }
+});
+
+it('validates the same scope filter on both lists and their subscriptions', () => {
+  const f = setup();
+  try {
+    const validate = getValidator();
+    for (const method of ['system.messages', 'system.subscribe', 'inbox.list', 'inbox.subscribe']) {
+      const page = method.endsWith('.subscribe') ? { afterSequence: 0 } : {};
+      for (const filter of [{}, { businessId: 'a' }, business('a'), { scope: 'company', companyId: company.companyId }])
+        expect(validate(f.envelope(method, { ...filter, ...page })), method).toBe(true);
+      for (const filter of [{ scope: 'business', businessId: 'a' }, { scope: 'company', companyId: company.companyId, businessId: 'a' }])
+        expect(validate(f.envelope(method, { ...filter, ...page })), method).toBe(false);
+    }
+  } finally { f.db.close(); }
+});
+
+it.each(['business first', 'reminder first'])('commits an effective binding and clears its reminder (%s)', order => {
+  const f = setup();
+  try {
+    const scope = business('a');
+    const id = JSON.stringify(['execution.accountMissing', 'a', editor.roleId]);
+    f.save([f.old(id, 'execution.accountMissing')]);
+    const binding = { role: editor, scope, selection: { accountRef: 'agent' }, version: 1, occupancyGeneration: 0 };
+    const main = accountBindingChange(binding).rows;
+    f.write(tx => {
+      const clear = clearAgentMissing(tx, editor, scope);
+      expect(clear).toHaveLength(1);
+      expect(clear[0]).not.toHaveProperty('expectedVersion');
+      tx.apply({ rows: order === 'business first' ? [...main, ...clear] : [...clear, ...main] });
+    });
+    f.write(tx => {
+      expect(tx.readRow(main[0]!.ref)?.value).toEqual(binding);
+      expect(tx.readRow({ domain: 'owner-inbox.item', id })).toMatchObject({ version: 2, value: { status: 'resolved' } });
+      expect(clearAgentMissing(tx, editor, scope)).toEqual([]);
+    });
+  } finally { f.db.close(); }
+});
+
+it.each(['business first', 'reminder first'])('commits a raised budget limit and clears its reminder (%s)', order => {
+  const f = setup();
+  try {
+    const scope = { kind: 'company' as const, scopeId: company.companyId, currency: 'USD' };
+    const ledger = ledgerId(scope);
+    const id = JSON.stringify(['budget.threshold', ledger, 1, 100]);
+    f.write(tx => {
+      put(tx, { domain: 'budget.limit', id: ledger }, { scope, limit: 100 });
+      put(tx, { domain: 'budget.ledger', id: ledger }, { scope, used: 100, reserved: 0, limitVersion: 1 });
+      put(tx, { domain: 'owner-inbox.item', id }, f.old(id, 'budget.alert'));
+      tx.apply({ events: [{ eventId: id, kind: 'budget.threshold', target: editor, commandId: 'spend', data: { scope, threshold: 100 } }] });
+    });
+    f.write(tx => {
+      const main = setLimit(tx, { scope, limit: 200 }, { operation: 'budget.setLimit', targetId: limitTargetId(scope),
+        targetVersion: 1, decisionId: 'raise', commandId: 'raise-limit', controlId: 'owner', challengeId: 'challenge',
+        operationDigest: 'a'.repeat(64), decidedAtMs: 1 });
+      const clear = clearBudgetReminder(tx, scope);
+      expect(clear).toHaveLength(1);
+      expect(clear[0]).not.toHaveProperty('expectedVersion');
+      tx.apply({ ...main, rows: order === 'business first' ? [...main.rows, ...clear] : [...clear, ...main.rows] });
+    });
+    f.write(tx => {
+      expect(tx.readRow({ domain: 'budget.limit', id: ledger })).toMatchObject({ version: 2, value: { limit: 200 } });
+      expect(tx.readRow({ domain: 'budget.ledger', id: ledger })?.value.limitVersion).toBe(2);
+      expect(tx.readRow({ domain: 'owner-inbox.item', id })).toMatchObject({ version: 2, value: { status: 'resolved' } });
+      expect(clearBudgetReminder(tx, scope)).toEqual([]);
+    });
+  } finally { f.db.close(); }
+});
 
 it('projects legacy rows through separate feeds, including private messages and reminder clearance at the next watermark', () => {
   const f = setup();

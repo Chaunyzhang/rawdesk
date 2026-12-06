@@ -122,9 +122,10 @@ it('uses authenticated role tools and the public engine for group mail, revision
         expect(JSON.stringify(round).includes('secret score')).toBe(id !== 'leader');
       }
       const subject = { kind: 'role', id: 'ceo' };
-      const snapshot = await call('system.messages', company, {}, { query: true }) as { position: { watermark: number } };
+      const filter = { scope: 'business', companyId: company.companyId, businessId: 'business' };
+      const snapshot = await call('system.messages', company, filter, { query: true }) as { position: { watermark: number } };
       const changes = client.subscribe({ protocolMajor: 1, commandId: 'watch-system', target: company,
-        method: 'system.subscribe', params: { afterSequence: snapshot.position.watermark } })[Symbol.asyncIterator]();
+        method: 'system.subscribe', params: { ...filter, afterSequence: snapshot.position.watermark } })[Symbol.asyncIterator]();
       try {
         const pushed = changes.next();
         expect(await call('organization.update', company, { subject, changes: { displayName: '总编' } }, { role: 'ceo', version: 1 }))
