@@ -10,7 +10,10 @@ use rawdesk_tree_proxy::{
     base::InstanceAddress,
     control::{Binding, Connection, Identity, Proxy},
     spool::mcp::Endpoint,
-    tree::{Consumer, FrameHeader, McpReply, ProcessIdentity, RoundRef, StreamAck, TreeRef},
+    tree::{
+        Consumer, FrameHeader, McpReply, ProcessIdentity, RoundRef, Route, StreamAck,
+        TreeOwnership, TreeRef,
+    },
 };
 use serde::Deserialize;
 use std::{
@@ -34,7 +37,8 @@ struct Launch {
     host_pid: i32,
     #[serde(default)]
     shared_host: bool,
-    engine_pid: i32,
+    engine_pid: Option<i32>,
+    ownership: Option<TreeOwnership>,
     sockets: PathBuf,
     spool: PathBuf,
     config_file: PathBuf,
@@ -175,7 +179,7 @@ impl Peer {
 
 struct Controller {
     guardian: Peer,
-    engine: Peer,
+    engine: Option<Peer>,
     header: FrameHeader,
     control: Connection,
     archive: Connection,
@@ -195,7 +199,12 @@ fn binding(header: &FrameHeader, consumer: Consumer) -> Binding {
 }
 
 impl Controller {
-    fn new(proxy: &Proxy, guardian: Peer, engine: Peer, header: FrameHeader) -> io::Result<Self> {
+    fn new(
+        proxy: &Proxy,
+        guardian: Peer,
+        engine: Option<Peer>,
+        header: FrameHeader,
+    ) -> io::Result<Self> {
         let control = proxy.attach(binding(&header, Consumer::Engine))?;
         let archive = proxy.attach(binding(&header, Consumer::Archive))?;
         Ok(Self {
@@ -209,7 +218,8 @@ impl Controller {
     }
 
     fn header_for(&self, pid: i32) -> Option<FrameHeader> {
-        (self.guardian.matches(pid) || self.engine.matches(pid)).then(|| self.header.clone())
+        (self.guardian.matches(pid) || self.engine.as_ref().is_some_and(|peer| peer.matches(pid)))
+            .then(|| self.header.clone())
     }
 }
 
@@ -227,7 +237,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let seat = (launch.round.role.clone(), launch.round.occupancy_generation);
     let host_exit = watch_exit(launch.host_pid)?;
     let guardian = Peer::new(launch.supervisor_pid)?;
-    let original_engine = Peer::new(launch.engine_pid)?;
+    let remote = launch
+        .ownership
+        .as_ref()
+        .is_some_and(|owner| matches!(owner.route, Route::Remote));
+    if let Some(owner) = &launch.ownership {
+        let role = &launch.round.role;
+        if owner.company.company_id != role.company_id
+            || owner.company.device_id != role.device_id
+            || owner.company.instance_id != role.instance_id
+            || owner.execution.device_id != launch.local.device_id
+            || owner.execution.instance_id != launch.local.instance_id
+            || !rawdesk_tree_proxy::same_tree(&owner.tree, &launch.tree)
+            || launch.header.sender.device_id != role.device_id
+            || launch.header.sender.instance_id != role.instance_id
+            || launch.header.receiver.device_id != launch.local.device_id
+            || launch.header.receiver.instance_id != launch.local.instance_id
+            || remote
+                == (role.device_id == launch.local.device_id
+                    && role.instance_id == launch.local.instance_id)
+        {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+        }
+    }
+    let original_engine = if remote {
+        let services = launch
+            .sockets
+            .parent()
+            .ok_or("missing instance socket directory")?;
+        if launch.engine_pid.is_some()
+            || peer_pid(&LocalStream::connect(services.join("s.sock"))?)? != launch.supervisor_pid
+        {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+        }
+        None
+    } else {
+        Some(Peer::new(
+            launch.engine_pid.ok_or("missing local enginePid")?,
+        )?)
+    };
     let mut cli = Command::new(&launch.command);
     cli.args(&launch.args)
         .current_dir(&launch.cwd)
@@ -301,7 +349,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if writeln!(&mut socket, "{}", link.connection_generation).is_err() {
                     return;
                 }
-            } else if !owners.engine.matches(pid) {
+            } else if !owners.engine.as_ref().is_some_and(|peer| peer.matches(pid)) {
                 return;
             }
             drop(owners);
@@ -457,11 +505,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 return Err(io::ErrorKind::PermissionDenied.into());
             }
-            let engine_pid = peer_pid(&LocalStream::connect(
-                services.join(format!("e-{}.sock", next.engine_launch_id)),
-            )?)?;
+            let engine_pid = if remote {
+                None
+            } else {
+                Some(peer_pid(&LocalStream::connect(
+                    services.join(format!("e-{}.sock", next.engine_launch_id)),
+                )?)?)
+            };
             if !owners.guardian.matches(pid)
-                || !owners.engine.matches(engine_pid)
+                || engine_pid.is_some_and(|pid| {
+                    !owners.engine.as_ref().is_some_and(|peer| peer.matches(pid))
+                })
                 || old.connection_generation != next.connection_generation
                 || old.engine_launch_id != next.engine_launch_id
             {
@@ -470,7 +524,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
-                *owners = Controller::new(&p, Peer::new(pid)?, Peer::new(engine_pid)?, next)?;
+                *owners = Controller::new(
+                    &p,
+                    Peer::new(pid)?,
+                    engine_pid.map(Peer::new).transpose()?,
+                    next,
+                )?;
             }
             let driver = driver.lock().unwrap();
             Ok(if running(&driver.exit) { driver.pid } else { 0 })

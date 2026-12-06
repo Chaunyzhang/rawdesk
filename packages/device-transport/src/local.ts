@@ -10,6 +10,9 @@ import {
 } from '@rawdesk/contracts/base';
 
 import type { UpdateLookup, UpdateStatus, WatchStatusParams } from '@rawdesk/contracts/update';
+import type { OpenPortPreviewParams } from '@rawdesk/contracts/devices';
+import type { PreviewChannel } from './port-preview.js';
+export type { PortPreviewSession } from './port-preview.js';
 
 export interface LocalEndpoint { instanceId: string; instanceRoot: string }
 export interface LocalIdentity { instance: InstanceAddress; key: string }
@@ -153,8 +156,9 @@ function verify(actual: unknown, expected: string) {
 
 type Handle = (frame: { kind: string; companyId?: string; mailWriter?: boolean; request: WireCommandEnvelope }, source: InstanceAddress,
   signal: AbortSignal) => AsyncIterable<unknown>;
+type HandlePreview = (request: WireCommandEnvelope, wire: PreviewChannel, signal: AbortSignal) => Promise<void>;
 
-export async function listenLocal(endpoint: LocalEndpoint, service: string, handle: Handle) {
+export async function listenLocal(endpoint: LocalEndpoint, service: string, handle: Handle, preview?: HandlePreview) {
   const identity = readLocalIdentity(endpoint);
   const sockets = new Set<Socket>();
   const server = createServer(socket => {
@@ -174,6 +178,10 @@ export async function listenLocal(endpoint: LocalEndpoint, service: string, hand
       verify((await wire.read()).proof, proof(identity, service, hello.nonce, nonce, 'client'));
       await wire.send({ ready: true });
       const frame = await wire.read();
+      if (service === 'supervisor' && frame.kind === 'portPreview' && preview) {
+        await preview(frame.request, wire, stop.signal);
+        return;
+      }
       if (service !== 'supervisor') {
         const request = frame.request as WireCommandEnvelope | undefined;
         if (request?.target?.instanceId !== instanceId || request.target.deviceId !== deviceId) {
@@ -332,3 +340,38 @@ export async function connectSupervisor(endpoint: LocalEndpoint): Promise<Superv
     return clientFor(endpoint, identity, 'supervisor');
   } catch (reason) { throw failure(reason, 'HOST_OFFLINE'); }
 }
+
+export async function connectPortPreview(endpoint: LocalEndpoint) {
+  let identity: LocalIdentity;
+  try { identity = readLocalIdentity(endpoint); }
+  catch (reason) { throw failure(reason, 'HOST_OFFLINE'); }
+  const { listPortsMethod, openPreviewMethod, openPreviewSession, readListenerSnapshot } = await import('./port-preview.js');
+  async function supervisor(signal?: AbortSignal) {
+    try { return await open(endpoint, identity, 'supervisor', signal); }
+    catch (reason) { throw failure(reason, 'HOST_OFFLINE'); }
+  }
+  return {
+    instance: identity.instance,
+    async listPorts(target: InstanceAddress, signal?: AbortSignal) {
+      const request = { method: listPortsMethod, protocolMajor: 1, commandId: randomUUID(), target, params: {} };
+      const { socket, wire } = await supervisor(signal);
+      try {
+        await wire.send({ kind: 'query', request });
+        return readListenerSnapshot(target, (await wire.read()).value);
+      } catch (reason) { throw failure(reason, 'HOST_OFFLINE', request.commandId); }
+      finally { socket.destroy(); }
+    },
+    async openPortPreview(target: InstanceAddress, params: OpenPortPreviewParams, signal?: AbortSignal) {
+      const request = { method: openPreviewMethod, protocolMajor: 1, commandId: randomUUID(), target, params };
+      const { socket, wire } = await supervisor(signal);
+      try {
+        await wire.send({ kind: 'portPreview', request });
+        return await openPreviewSession(request, wire, () => socket.destroy());
+      } catch (reason) {
+        socket.destroy();
+        throw failure(reason, 'HOST_OFFLINE', request.commandId);
+      }
+    },
+  };
+}
+export type PortPreviewClient = Awaited<ReturnType<typeof connectPortPreview>>;

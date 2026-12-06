@@ -11,6 +11,29 @@ type PositiveSequence = number;
 type LocalProofBinding = unknown;
 
 /**
+ * The original directed outbox identity, independent of the current connection and the
+ * cancellation command ID.
+ */
+export type CancelPeerMailParams = {
+    commandId:        string;
+    source:           CompanyAddress;
+    sourceGeneration: number;
+    target:           CompanyAddress;
+}
+
+export type CompanyAddress = {
+    companyId:  string;
+    deviceId:   string;
+    instanceId: string;
+}
+
+export type CancelPeerMailResult = {
+    status: PeerSendStatus;
+}
+
+export type PeerSendStatus = "queued" | "possiblySent" | "needsReconciliation" | "cancelled" | "confirmed";
+
+/**
  * Check the presented TLS key against the registered peer, selected target and current
  * trust before opening either channel. Reconnect keeps the source generation; the new
  * connection generation invalidates old frames.
@@ -44,12 +67,6 @@ export type PeerIdentity = {
 }
 
 export type InstanceAddress = {
-    deviceId:   string;
-    instanceId: string;
-}
-
-export type CompanyAddress = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
 }
@@ -668,7 +685,9 @@ export type PeerDeliveryEvidence = {
     gaps?:             GapElement[];
     mail:              DataMail;
     roles?:            RecipientReceipt[];
+    sendStatus?:       PeerSendStatus;
     waitingForPeer?:   boolean;
+    waitingReason?:    PeerWaitingReason;
 }
 
 /**
@@ -694,6 +713,12 @@ export type DataMail = {
     target:                CompanyAddress;
     targetCommitSequence?: number;
 }
+
+/**
+ * Latest evidence explaining the wait. A missing current connection observation does not
+ * prove the peer offline.
+ */
+export type PeerWaitingReason = "peerOffline" | "trustRevoked" | "protocolUnsupported" | "connectionNotObserved" | "receiptPending";
 
 export type DeliveryChangedKind = "devices.deliveryChanged";
 

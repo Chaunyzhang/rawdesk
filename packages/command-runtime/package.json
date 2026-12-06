@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./peer-outbox": {
+      "types": "./target/src/peer-outbox.d.ts",
+      "default": "./target/src/peer-outbox.js"
+    },
     "./ports": {
       "types": "./target/src/ports.d.ts",
       "default": "./target/src/ports.js"
@@ -31,6 +35,10 @@
     "./assignment-commands": {
       "types": "./target/src/assignment-commands.d.ts",
       "default": "./target/src/assignment-commands.js"
+    },
+    "./peer-inbox": {
+      "types": "./target/src/peer-inbox.d.ts",
+      "default": "./target/src/peer-inbox.js"
     },
     "./session-caller": {
       "types": "./target/src/session-caller.d.ts",

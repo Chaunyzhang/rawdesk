@@ -174,7 +174,13 @@ pub struct PeerDeliveryEvidence {
     pub roles: Option<Vec<RecipientReceipt>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub send_status: Option<PeerSendStatus>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub waiting_for_peer: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting_reason: Option<PeerWaitingReason>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -338,6 +344,43 @@ pub enum Status {
     Pending,
 
     Received,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PeerSendStatus {
+    Cancelled,
+
+    Confirmed,
+
+    #[serde(rename = "needsReconciliation")]
+    NeedsReconciliation,
+
+    #[serde(rename = "possiblySent")]
+    PossiblySent,
+
+    Queued,
+}
+
+/// Latest evidence explaining the wait. A missing current connection observation does not
+/// prove the peer offline.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PeerWaitingReason {
+    #[serde(rename = "connectionNotObserved")]
+    ConnectionNotObserved,
+
+    #[serde(rename = "peerOffline")]
+    PeerOffline,
+
+    #[serde(rename = "protocolUnsupported")]
+    ProtocolUnsupported,
+
+    #[serde(rename = "receiptPending")]
+    ReceiptPending,
+
+    #[serde(rename = "trustRevoked")]
+    TrustRevoked,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

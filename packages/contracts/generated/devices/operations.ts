@@ -130,6 +130,24 @@ export const operations = {
     ],
     "mcp": "conversation_send"
   },
+  "devices.cancelMail": {
+    "description": "Cancel an unsent cross-company letter or restrict a possibly sent letter to original receipt lookup.",
+    "kind": "command",
+    "owner": "devices",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/RoleAddress",
+    "params": "#/definitions/CancelPeerMailParams",
+    "result": "#/definitions/CancelPeerMailResult",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "devices",
+      "cancel-mail"
+    ],
+    "mcp": "devices_cancel_mail"
+  },
   "conversation.deliveryStatus": {
     "description": "Read delivery evidence by local lookup or by qualified peer command.",
     "kind": "query",
@@ -484,6 +502,11 @@ export interface OperationTypes {
     target: import("../base/types.js").CompanyAddress;
     params: import("./types.js").SendMailParams;
     result: import("./types.js").SendMailResult;
+  };
+  "devices.cancelMail": {
+    target: import("../base/types.js").RoleAddress;
+    params: import("./types.js").CancelPeerMailParams;
+    result: import("./types.js").CancelPeerMailResult;
   };
   "conversation.deliveryStatus": {
     target: import("../base/types.js").RoleAddress;

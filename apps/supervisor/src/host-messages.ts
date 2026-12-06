@@ -7,16 +7,17 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
-import type { HostMessageHandler } from './host-session.js';
+import type { HostMessageHandler, HostSession, HostMessage, OriginalDispatch } from './host-session.js';
 import type { hostTools } from './host-tools.js';
 import type { WriterCall } from './runtime/engine-control.js';
 import { nativeProgram } from '@rawdesk/process-platform/process-identity';
 import { managedToolShellEnvironment } from '@rawdesk/system-integrations/git/managed-tools';
 import { startTree } from './start-tree.js';
 
-export function launchMessages(deps: { local: InstanceAddress; instanceRoot: string; stopping(): boolean }): Record<string, HostMessageHandler> {
+export function holderLaunchMessages(deps: { local: InstanceAddress; instanceRoot: string; stopping(): boolean }) {
   const { local, instanceRoot, stopping } = deps;
-  const launch: HostMessageHandler = async ({ current, previous, original, versionRoot, dir, send }, message) => {
+  type LaunchSession = Pick<HostSession, 'current' | 'previous' | 'versionRoot' | 'dir' | 'send'> & { original?: Omit<OriginalDispatch, 'lines'> | undefined };
+  const launch = async ({ current, previous, original, versionRoot, dir, send }: LaunchSession, message: HostMessage) => {
     const { child: host, tree: { launchId }, open } = current;
     try {
       if (!original) throw new Error('Retained host has no open dispatch');
@@ -46,7 +47,7 @@ export function launchMessages(deps: { local: InstanceAddress; instanceRoot: str
       }
       const bootstrap = {
         ...start, local, header: challenge.header, tree: open.tree, round: open.permit.binding.round,
-        sharedHost: !!current.vendor, supervisorPid: process.pid, hostPid: host.pid, enginePid, sockets: dir,
+        sharedHost: !!current.vendor, supervisorPid: process.pid, hostPid: host.pid, enginePid, ...(original.ownership && { ownership: original.ownership }), sockets: dir,
         spool: join(instanceRoot, 'trees', launchId, 'spool'), configFile: join(instanceRoot, 'execution.json'),
         ...(process.platform === 'darwin' && { identityProgram: join(versionRoot, 'bin/process-identity') }),
       };
@@ -75,7 +76,7 @@ export function launchMessages(deps: { local: InstanceAddress; instanceRoot: str
       if (host.connected) host.send({ id: message.id, error: String(error) });
     }
   };
-  const resource: HostMessageHandler = async ({ current }, message) => {
+  const resource = async ({ current }: Pick<HostSession, 'current'>, message: HostMessage) => {
     try {
       if (!current.vendor) throw Error('Missing vendor allocation');
       const { phase, version, milestone } = message.params;
@@ -85,7 +86,11 @@ export function launchMessages(deps: { local: InstanceAddress; instanceRoot: str
       current.child.send({ id: message.id, result: true });
     } catch (error) { current.child.send({ id: message.id, error: String(error) }); }
   };
-  return { resource, opened: session => session.opened(), launch, resume: launch };
+  return { resource, opened: (session: HostSession) => session.opened(), launch, resume: launch };
+}
+
+export function launchMessages(deps: Parameters<typeof holderLaunchMessages>[0]): Record<string, HostMessageHandler> {
+  return holderLaunchMessages(deps);
 }
 
 export function reportMessages(deps: {

@@ -18,15 +18,22 @@ import { getValidator as workValidator } from '@rawdesk/contracts/work/validate'
 
 // The collaboration branches include both the original inputs and the new variants.
 const { 'conversation.send': _send, ...baseMethods } = base;
-const { 'occupancy.interruptStatus': _status, ...interventionMethods } = intervention;
+const { 'occupancy.interruptStatus': _status, 'conversation.deliveryStatus': _deliveryStatus, ...interventionMethods } = intervention;
 export { accountingVariants } from '@rawdesk/command-runtime/pricing-ports';
 export { getValidator as accountingValidator } from '@rawdesk/contracts/accounting/validate';
-const { 'assignments.deliver': _deliver, 'occupancy.close': _close, 'organization.spawnWorker': _spawn, ...workMethods } = work;
+const { 'assignments.deliver': _deliver, 'assignments.dispatch': _dispatch, 'assignments.read': _read, 'occupancy.close': _close, 'organization.spawnWorker': _spawn, ...workMethods } = work;
+const { 'conversation.send': _variantSend, 'assignments.deliver': _variantDeliver, ...variants } = collaborationVariants;
 export const publicGroups = [
   { operations: {
     'devices.status': devices['devices.status'],
     'devices.capabilities': devices['devices.capabilities'],
     'devices.attachVm': devices['devices.attachVm'],
+    'devices.cancelMail': devices['devices.cancelMail'],
+    'conversation.send': devices['conversation.send'],
+    'conversation.deliveryStatus': devices['conversation.deliveryStatus'],
+    'assignments.dispatch': devices['assignments.dispatch'],
+    'assignments.deliver': devices['assignments.deliver'],
+    'assignments.read': devices['assignments.read'],
     'devices.pair': devices['devices.pair'],
     'devices.unpair': devices['devices.unpair'],
     'organization.spawnWorker': devices['organization.spawnWorker'],
@@ -38,7 +45,7 @@ export const publicGroups = [
   { operations: interventionMethods, getValidator: interventionValidator },
   { operations: workMethods, getValidator: workValidator },
   { operations: organization, getValidator: organizationValidator },
-  { operations: { ...collaboration, ...collaborationVariants }, getValidator: collaborationValidator },
+  { operations: { ...collaboration, ...variants }, getValidator: collaborationValidator },
   { operations: {
     'occupancy.capacity': harness['occupancy.capacity'],
     'occupancy.capabilities': harness['occupancy.capabilities'],

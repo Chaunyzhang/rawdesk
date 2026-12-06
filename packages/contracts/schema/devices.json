@@ -51,6 +51,12 @@
         "x-kind": "command", "x-owner": "conversations", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/SendMailResult"}
       },
       {
+        "description": "Cancel an unsent cross-company letter or restrict a possibly sent letter to original receipt lookup.",
+        "properties": {"method": {"const": "devices.cancelMail"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/CancelPeerMailParams"}},
+        "not": {"required": ["expectedVersion"]},
+        "x-kind": "command", "x-owner": "devices", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/CancelPeerMailResult"}
+      },
+      {
         "description": "Read delivery evidence by local lookup or by qualified peer command.",
         "properties": {"method": {"const": "conversation.deliveryStatus"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/MailDeliveryLookup"}},
         "x-kind": "query", "x-owner": "conversations", "x-callers": ["owner", "role"], "x-result": {"$ref": "intervention.json#/definitions/DeliveryStatus"}
@@ -164,6 +170,20 @@
       {"$ref": "intervention.json#/definitions/PeerDeliveryLookup"},
       {"$ref": "intervention.json#/definitions/DeliveryLookup"}
     ]},
+    "CancelPeerMailParams": {
+      "description": "The original directed outbox identity, independent of the current connection and the cancellation command ID.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "source": {"$ref": "base.json#/definitions/CompanyAddress"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "sourceGeneration": {"$ref": "#/definitions/PositiveSequence"}, "commandId": {"$ref": "#/definitions/Id"}
+      },
+      "required": ["source", "target", "sourceGeneration", "commandId"]
+    },
+    "CancelPeerMailResult": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"status": {"$ref": "intervention.json#/definitions/PeerSendStatus"}},
+      "required": ["status"]
+    },
     "DispatchAssignmentParams": {"oneOf": [
       {"$ref": "work.json#/definitions/PeerDispatchParams"},
       {"$ref": "work.json#/definitions/DispatchParams"}
