@@ -1,4 +1,4 @@
-import { hostSystemEnvironment } from './host-platform.js';
+import { hostSystemEnvironment, vendorDescendants } from './host-platform.js';
 import { driverDeclaration } from './driver-declaration.js';
 import { execFile } from 'node:child_process';
 import { join } from 'node:path';
@@ -49,7 +49,7 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
         binding?.accountRef !== account.accountRef || binding.accountConfigVersion !== String(account.version) ||
         !equal(binding.execution, execution) || checkpoint.vendorSessionId !== session.vendorSessionId ||
         checkpoint.vendorConnectionGeneration !== session.vendorConnectionGeneration ||
-        [...processes.values()].some(p => p.parentPid === entry.agent!.pid || p.processGroupId === entry.agent!.processGroupId)) return;
+        vendorDescendants(processes, entry.proxy, entry.agent).length) return;
     const cfg = { driverId, accountRef: account.accountRef, executable: profile.executable, configDir: profile.configDir };
     const { stdout } = await promisify(execFile)(process.execPath, [join(versionRoot, 'bin/driver-host.js'), '--account-status', JSON.stringify(cfg)],
       { cwd: instanceRoot, env: { ...hostSystemEnvironment(), PATH: process.env.PATH }, windowsHide: true, signal, timeout: 7500 });

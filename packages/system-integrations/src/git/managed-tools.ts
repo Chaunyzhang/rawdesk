@@ -3,7 +3,7 @@ import type { Readable, Stream } from 'node:stream';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, lstat, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { constants } from 'node:os';
-import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { delimiter, join, posix, resolve, win32 } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 import type { ActionResult, ApprovalCard as Card, MergeTarget, Strategy } from '@rawdesk/contracts/approval';
 import type { CommandError, CompanyAddress } from '@rawdesk/contracts/base';
@@ -24,7 +24,7 @@ type ApprovalCard = Card<'wire'>;
 
 export class ExternalUnavailable extends Error {}
 async function runGh(gh: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {
-  try { return await run(gh, args, options); }
+  try { return await run(gh, args, { ...options, windowsHide: true }); }
   catch (error) { throw new ExternalUnavailable((error as Error).message, { cause: error }); }
 }
 
@@ -94,7 +94,8 @@ export function bindManagedTool(original: OriginalToolRequest, observed: ToolObs
 // optional fixed arguments). The bridge receives tool, argv, and the actual cwd.
 export async function installManagedTools(directory: string, bridge: readonly [string, ...string[]],
   searchPath = process.env.PATH ?? '', platform: NodeJS.Platform = process.platform): Promise<string> {
-  if (!isAbsolute(directory) || !isAbsolute(bridge[0])) throw new Error('Expected absolute wrapper and bridge paths');
+  const path = platform === 'win32' ? win32 : posix;
+  if (!path.isAbsolute(directory) || !path.isAbsolute(bridge[0])) throw new Error('Expected absolute wrapper and bridge paths');
   const quote = (word: string) => "'" + word.replaceAll("'", "'\\''") + "'";
   await mkdir(directory, { recursive: true });
   await writeFile(join(directory, wrapperMarker), '');
@@ -136,17 +137,30 @@ export function managedToolShellEnvironment(platform: NodeJS.Platform = process.
     PATHEXT: extensions.toUpperCase().split(';').includes('.CMD') ? extensions : extensions + ';.CMD' };
 }
 
+function searchPathKeys(env: NodeJS.ProcessEnv) {
+  return process.platform === 'win32'
+    ? Object.keys(env).filter(key => key.toUpperCase() === 'PATH' && env[key] !== undefined).sort()
+    : ['PATH'];
+}
+
 async function realToolEnv(env: NodeJS.ProcessEnv, cwd: string): Promise<NodeJS.ProcessEnv> {
-  if (env.PATH === undefined) return { ...env };
-  const dirs = env.PATH.split(delimiter);
+  const windows = process.platform === 'win32';
+  const path = windows ? win32 : posix;
+  const [key, ...aliases] = searchPathKeys(env);
+  const clean = { ...env };
+  if (key === undefined || env[key] === undefined) return clean;
+  const dirs = env[key].split(path.delimiter);
   const marked = await Promise.all(dirs.map(async dir => {
-    try { await lstat(join(resolve(cwd, dir), wrapperMarker)); return true; }
+    const directory = windows ? dir.replace(/^"(.*)"$/, '$1') : dir;
+    try { await lstat(path.join(path.resolve(cwd, directory), wrapperMarker)); return true; }
     catch (error) {
       if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'ELOOP', 'ENAMETOOLONG'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
       throw error;
     }
   }));
-  return { ...env, PATH: dirs.filter((_, i) => !marked[i]).join(delimiter) };
+  for (const alias of aliases) delete clean[alias];
+  clean[key] = dirs.filter((_, i) => !marked[i]).join(path.delimiter);
+  return clean;
 }
 
 const values = new Map(Object.entries({
@@ -399,7 +413,7 @@ export async function observeManagedTool(tools: GitTools, { tool, cwd, args }: T
 
   const { prefix, command, operands } = tool === 'git' ? gitArguments(args) : { prefix: [], command: undefined, operands: [] };
   async function git(...arguments_: string[]) {
-    try { return (await run(tools.git, [...prefix, ...arguments_], { cwd, env })).stdout.trimEnd(); }
+    try { return (await run(tools.git, [...prefix, ...arguments_], { cwd, env, windowsHide: true })).stdout.trimEnd(); }
     catch (error) { if (typeof (error as { code?: unknown }).code === 'number') return ''; throw error; }
   }
   const [common, branch, head] = await Promise.all([
@@ -409,7 +423,7 @@ export async function observeManagedTool(tools: GitTools, { tool, cwd, args }: T
   let repository: string, targetBranch = branch, targetBranches: string[] | undefined;
   if (gh) {
     const requested = gh.get('repo') ?? env.GH_REPO;
-    const { stdout } = gh.words.length ? await run(tools.gh, ['repo', 'view', ...(requested ? [requested] : []), '--json', 'url'], { cwd, env })
+    const { stdout } = gh.words.length ? await run(tools.gh, ['repo', 'view', ...(requested ? [requested] : []), '--json', 'url'], { cwd, env, windowsHide: true })
       .catch((error: { code?: unknown }) => { if (typeof error.code === 'number') return { stdout: '' }; throw error; }) : { stdout: '' };
     const requestedSlug = requested && (/^github\.com\//i.test(requested) || !env.GH_HOST || env.GH_HOST.toLowerCase() === 'github.com')
       ? repositorySlug(requested.replace(/^github\.com\//i, '')) : undefined;
@@ -674,7 +688,11 @@ export async function runManagedTool(session: ManagedToolSession, actionId: stri
     if (observed.target.kind === 'pullRequestMerge' && observed.target.baseSha !== undefined) {
       return { kind: 'result', exitCode: 1, result: { actionId, state: 'notApplied', reason: baseConditionRefusal } };
     }
-    if (session.wrapper) return { kind: 'unlisted', executable: tools[invocation.tool], ...(env.PATH !== undefined && { path: env.PATH }) };
+    if (session.wrapper) {
+      const [key] = searchPathKeys(env);
+      const searchPath = key === undefined ? undefined : env[key];
+      return { kind: 'unlisted', executable: tools[invocation.tool], ...(searchPath !== undefined && { path: searchPath }) };
+    }
     return { kind: 'native', exitCode: await nativeTool(tools, invocation, env) };
   }
   const { dispatch } = gate;
