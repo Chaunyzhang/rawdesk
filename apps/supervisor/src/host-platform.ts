@@ -33,9 +33,18 @@ export function directVendorProcess(processes: ReadonlyMap<number, ProcessIdenti
 
 export function vendorDescendants(processes: ReadonlyMap<number, ProcessIdentity>, proxy: ProcessIdentity,
   agent: ProcessIdentity, platform: NodeJS.Platform = process.platform) {
-  return [...processes.values()].filter(p => p.pid !== proxy.pid && p.pid !== agent.pid &&
-    (p.parentPid === agent.pid || (p.processGroupId === agent.processGroupId &&
-      (platform !== 'win32' || (agent.processGroupId === proxy.pid && p.startedAtUnixMicros >= proxy.startedAtUnixMicros)))));
+  const proxyNow = processes.get(proxy.pid);
+  const agentNow = processes.get(agent.pid);
+  const sameJob = agent.processGroupId === proxy.pid && (!proxyNow || sameProcess(proxyNow, proxy));
+  const reusedParent = agentNow && !sameProcess(agentNow, agent) ? agentNow : undefined;
+  return [...processes.values()].filter(p => {
+    if (p.pid === proxy.pid || p.pid === agent.pid) return false;
+    const beforeReuse = !reusedParent || p.startedAtUnixMicros < reusedParent.startedAtUnixMicros;
+    if (p.parentPid === agent.pid && beforeReuse) return true;
+    if (p.processGroupId !== agent.processGroupId) return false;
+    if (platform === 'win32') return sameJob && p.startedAtUnixMicros >= proxy.startedAtUnixMicros;
+    return agent.processGroupId !== agent.pid || beforeReuse;
+  });
 }
 
 export function windowsVendorJobMembers(processes: ReadonlyMap<number, ProcessIdentity>, proxy: ProcessIdentity,

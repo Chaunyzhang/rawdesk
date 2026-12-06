@@ -1,6 +1,6 @@
 import { replaceFile, syncDirectory } from '@rawdesk/process-platform/files';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -129,7 +129,11 @@ async function prepareSignedCandidate(options: BaselinePreparation, updateId: st
     try {
       await rename(temporary, directory);
     } catch (error) {
-      if (!['ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform === 'win32' && code === 'EPERM') {
+        const existing = await lstat(directory).catch(() => undefined);
+        if (!existing?.isDirectory()) throw error;
+      } else if (code !== 'ENOTEMPTY' && code !== 'EEXIST') throw error;
       const old = openBaselineCopy(join(directory, filename));
       try { verifyCompany(old, database.company); } finally { old.close(); }
       if (await readSignedFile(directory)) throw new Error('Baseline already signed');

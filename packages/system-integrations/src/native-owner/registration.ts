@@ -1,6 +1,8 @@
 import { createPublicKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { link, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { syncDirectory } from '@rawdesk/process-platform/files';
 import { sha256 } from './challenge.js';
 
 export type Registration = { controlId: string; publicKey: string };
@@ -23,4 +25,18 @@ export function registeredControl(root: string) {
     if (stored.controlId !== material.record.controlId || stored.publicKey !== material.record.publicKey) throw Error();
     return material;
   } catch { throw new Error('OWNER_KEY_UNAVAILABLE'); }
+}
+
+export async function publishControlRegistration(root: string, record: Registration) {
+  const staging = await mkdtemp(join(root, '.owner-control-'));
+  try {
+    const staged = join(staging, 'owner-control.json');
+    await writeFile(staged, JSON.stringify(record), { mode: 0o600, flag: 'wx', flush: true });
+    try { await link(staged, join(root, 'owner-control.json')); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    await syncDirectory(root);
+  } finally { await rm(staging, { recursive: true, force: true }); }
+  const published = registeredControl(root).record;
+  if (published.controlId !== record.controlId || published.publicKey !== record.publicKey) throw new Error('OWNER_KEY_UNAVAILABLE');
+  return published;
 }
