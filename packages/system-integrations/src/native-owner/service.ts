@@ -1,5 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createPrivateKey, createPublicKey, verify } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalJson, type InstanceConfiguration } from '@rawdesk/contracts/base';
 import { ownerChallengeBytes } from '@rawdesk/contracts/owner';
@@ -7,7 +9,7 @@ import type { OwnerControlPort } from '../darwin/owner-port.js';
 import { checkExpiry, inspectChallenge, sha256, type Challenge, type ConfirmationPacket } from './challenge.js';
 import { systemKeys, type OwnerReply } from './helper.js';
 import { locate } from './key-agent.js';
-import { controlPoint, registeredControl } from './registration.js';
+import { controlPoint, publishControlRegistration, registeredControl } from './registration.js';
 
 type Invoke = (executable: string, args: string[], input: string, timeout?: number) => Promise<OwnerReply>;
 const runHelper: Invoke = (executable, args, input, timeout) => new Promise((resolve, reject) => {
@@ -56,15 +58,21 @@ export function bindOwnerClient(instance: InstanceConfiguration, root: string,
     return { challenge: original.challenge as T, signature: reply.signature };
   }
 
+  async function enroll() {
+    const reply = await command('enroll');
+    if ('error' in reply) throw new Error(reply.error);
+    if (!('registration' in reply)) throw new Error('OWNER_KEY_UNAVAILABLE');
+    const record = controlPoint(Buffer.from(reply.registration.publicKey, 'base64')).record;
+    if (record.controlId !== reply.registration.controlId || record.publicKey !== reply.registration.publicKey)
+      throw new Error('OWNER_KEY_UNAVAILABLE');
+    return record;
+  }
+
   return {
-    async enroll() {
-      const reply = await command('enroll');
-      if ('error' in reply) throw new Error(reply.error);
-      if (!('registration' in reply)) throw new Error('OWNER_KEY_UNAVAILABLE');
-      const record = controlPoint(Buffer.from(reply.registration.publicKey, 'base64')).record;
-      if (record.controlId !== reply.registration.controlId || record.publicKey !== reply.registration.publicKey)
-        throw new Error('OWNER_KEY_UNAVAILABLE');
-      return record;
+    enroll,
+    async ensureRegistration() {
+      if (existsSync(join(location.root, 'owner-control.json'))) return registeredControl(location.root).record;
+      return publishControlRegistration(location.root, await enroll());
     },
     confirm,
     // The existing desktop port supplies the digest of the displayed operation.

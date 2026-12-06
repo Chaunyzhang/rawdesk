@@ -1,8 +1,9 @@
 // Run with cwd set to the requested directory. The relative operation below
 // uses the child's actual cwd, including if its original pathname is rebound.
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { FileIdentity } from '@rawdesk/contracts/work';
+import { syncDirectory } from '@rawdesk/process-platform/files';
 
 const [volume, inode, operation, name, arg] = process.argv.slice(2);
 if (!name || name === '.' || name === '..' || name !== basename(name) || name.includes('\0')) process.exit(1);
@@ -68,10 +69,7 @@ try {
   } else if (staged) {
     process.stdout.write(JSON.stringify(staged));
   }
-  if (process.platform !== 'win32') {
-    const directory = openSync('.', constants.O_RDONLY);
-    try { fsyncSync(directory); } finally { closeSync(directory); }
-  }
+  await syncDirectory('.');
 } catch (error) {
   const code = (error as NodeJS.ErrnoException).code;
   process.exit(code === 'EEXIST' ? 3 : code === 'ENOENT' ? 5 : code === 'EXDEV' ? 2 : 1);
