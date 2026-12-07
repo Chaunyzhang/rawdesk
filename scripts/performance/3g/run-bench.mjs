@@ -55,6 +55,7 @@ function runWorkerProcess({ nodePath, workerPath, repoRoot, artifactRoot, dbDir,
     '--op', op,
     '--iters', String(cold ? 1 : iters),
     '--warmup', String(cold ? 0 : warmup),
+    '--timeout-ms', String(timeoutMs),
   ];
   if (cold) args.push('--cold');
   if (noQueryStats) args.push('--no-query-stats');
@@ -129,6 +130,8 @@ function aggregateBatches({ tier, op, coldProbe, batches }) {
     const totalSumm = summarizePercentilesAcrossBatches(entries.map(e => e.totalMsRaw ?? e.totalMs));
     writerSegments[wOp] = {
       count: entries.reduce((acc, e) => acc + (e.count ?? 0), 0),
+      rollbackCount: entries.reduce((acc, e) => acc + (e.rollbackCount ?? 0), 0),
+      commitSequences: entries.flatMap(e => e.commitSequences ?? []),
       timingSource: entries[0].timingSource,
       waitLockMs: waitSumm.rounded,
       sqlMs: sqlSumm.rounded,
@@ -145,6 +148,19 @@ function aggregateBatches({ tier, op, coldProbe, batches }) {
   const peakHeapUsedMBRaw = median(batches.map(b => b.memory.peakHeapUsedMBRaw ?? b.memory.peakHeapUsedMB));
   const peakSampledRssMB = median(batches.map(b => b.memory.peakSampledRssMB));
 
+  const sendCommitSequences = batches.flatMap(b => b.sendCommitSequences ?? []);
+  const batchLoads = batches.map(b => b.load).filter(Boolean);
+  let resultSummary = firstOk.resultSummary;
+  if (op.startsWith('subscribe_push_') && batches.some(b => b.resultSummary?.emptyPacketCount !== undefined)) {
+    resultSummary = {
+      measuredIters: batches.reduce((acc, b) => acc + (b.resultSummary?.measuredIters ?? 0), 0),
+      emptyPacketCount: batches.reduce((acc, b) => acc + (b.resultSummary?.emptyPacketCount ?? 0), 0),
+      nonEmptyPacketCount: batches.reduce((acc, b) => acc + (b.resultSummary?.nonEmptyPacketCount ?? 0), 0),
+      totalMessages: batches.reduce((acc, b) => acc + (b.resultSummary?.totalMessages ?? 0), 0),
+      totalDeliveries: batches.reduce((acc, b) => acc + (b.resultSummary?.totalDeliveries ?? 0), 0),
+    };
+  }
+
   return {
     tier,
     op,
@@ -159,10 +175,13 @@ function aggregateBatches({ tier, op, coldProbe, batches }) {
     timingMs: timingSummary.rounded,
     timingMsRaw: timingSummary.raw,
     rawTimingsMs: batches.flatMap(b => b.rawTimingsMs ?? []),
+    rawTimingsMsRaw: batches.flatMap(b => b.rawTimingsMsRaw ?? b.rawTimingsMs ?? []),
     ...(Object.keys(subMetrics).length && { subMetrics, subMetricsRaw }),
     ...(Object.keys(writerSegments).length && { writerSegments }),
+    ...(sendCommitSequences.length && { sendCommitSequences }),
+    ...(batchLoads.length && { batchLoads }),
     queryStats: batches.find(b => b.queryStats)?.queryStats ?? null,
-    resultSummary: firstOk.resultSummary,
+    resultSummary,
     memory: {
       maxRssMB: Number(maxRssMBRaw.toFixed(2)),
       maxRssMBRaw,
@@ -196,9 +215,8 @@ export async function runBench(options = {}) {
     skipSeed = false,
     skipEquivalence = false,
     skipExplain = false,
-    allowUnverifiedRevision = false,
     overwrite = false,
-    requireAllStandardTiers = false,
+    requireAllStandardTiers = (!requestedTiers?.length && !requestedOps?.length),
     beforeBaseline = BEFORE_BASELINE,
     thresholds = CONTRACT_THRESHOLDS,
     verbose = true,
@@ -218,9 +236,8 @@ export async function runBench(options = {}) {
   if (referencePath) assertAllowedPath(referencePath, 'reference');
 
   // 1. Verify artifact identity before any seeding or sampling
-  const beforeIdentity = identifyArtifact(artifactRoot, {
+  const beforeIdentity = await identifyArtifact(artifactRoot, {
     expectedRevision: revision,
-    allowUnverifiedRevision,
   });
 
   const referenceReport = inlineReferenceReport
@@ -391,9 +408,8 @@ export async function runBench(options = {}) {
     }
 
     // 6. Verify artifact identity AFTER sampling
-    const afterIdentity = identifyArtifact(artifactRoot, {
+    const afterIdentity = await identifyArtifact(artifactRoot, {
       expectedRevision: revision,
-      allowUnverifiedRevision,
     });
     assertSameArtifactIdentity(beforeIdentity, afterIdentity);
 
@@ -414,8 +430,6 @@ export async function runBench(options = {}) {
         expectedRevision: beforeIdentity.expectedRevision,
         resolvedRevision: beforeIdentity.resolvedRevision,
         revisionMatch: beforeIdentity.revisionMatch && afterIdentity.revisionMatch,
-        sourceKind: beforeIdentity.sourceKind,
-        gitDirtyCount: beforeIdentity.gitDirtyCount,
         beforeDigest: beforeIdentity.artifactDigest,
         afterDigest: afterIdentity.artifactDigest,
         verifiedBefore: true,
@@ -483,9 +497,8 @@ if (isMainModule(import.meta.url)) {
     skipSeed: options['skip-seed'] === true,
     skipEquivalence: options['skip-equivalence'] === true,
     skipExplain: options['skip-explain'] === true,
-    allowUnverifiedRevision: options['allow-unverified-revision'] === true,
     overwrite: options.overwrite === true,
-    requireAllStandardTiers: options['require-all-tiers'] === true,
+    requireAllStandardTiers: options['require-all-tiers'] === true || (!tiers.length && !ops.length),
     verbose: options.quiet !== true,
   });
 

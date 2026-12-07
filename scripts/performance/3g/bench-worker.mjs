@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   aggregateWriterSamples,
   assertAllowedPath,
+  captureLoadSnapshot,
   defaultRepoRoot,
   instrumentQueryStats,
   instrumentWriterDatabase,
@@ -14,6 +15,7 @@ import {
   percentiles,
   readDatabaseMetrics,
   resolvePresetsDir,
+  round3,
 } from './lib.mjs';
 
 function buildRoundOpenedV2Report({ dispatch, intent, startOptions, instance, target, round }) {
@@ -54,6 +56,7 @@ export async function runBenchWorker(options) {
     cold = false,
     iters: requestedIters = 20,
     warmup: requestedWarmup = 1,
+    timeoutMs = 180_000,
     collectStats = true,
   } = options;
 
@@ -187,9 +190,12 @@ export async function runBenchWorker(options) {
   const timings = [];
   const subRaw = {};
   const writerMeasuredSamples = [];
+  const sendCommitSequences = [];
   let lastResultSummary = {};
   let queryStats = null;
   let hotRu = null;
+  let loadBefore = null;
+  let loadAfter = null;
   let workDirToCleanup;
 
   try {
@@ -365,6 +371,7 @@ export async function runBenchWorker(options) {
         if (recordMetrics) {
           timings.push(tEnd - tStart);
           tx_conversation_send.push(tSend1 - tSend0);
+          sendCommitSequences.push(Number(sendRcpt.commitSequence));
           tx_recover_wake.push(tr1 - tr0);
           tx_execution_prepare.push(tp1 - tp0);
           tx_session_issue.push(ts1 - ts0);
@@ -374,11 +381,13 @@ export async function runBenchWorker(options) {
         }
       };
 
+      loadBefore = captureLoadSnapshot();
       for (let i = 0; i < warmup + iters; i += 1) {
         const recordMetrics = i >= warmup;
         await executeWakeIteration(i, recordMetrics);
         sampleMem();
       }
+      loadAfter = captureLoadSnapshot();
       hotRu = process.resourceUsage();
 
       subRaw.tx_conversation_send = tx_conversation_send;
@@ -391,13 +400,21 @@ export async function runBenchWorker(options) {
       writerInst.restore();
 
       const meanMs = timings.reduce((a, b) => a + b, 0) / Math.max(1, timings.length);
-      if (collectStats && meanMs < 2000) {
-        const qs = instrumentQueryStats(db);
-        wiring = createWakeWiring();
-        qs.reset();
-        await executeWakeIteration(warmup + iters, false);
-        queryStats = qs.snapshot();
-        qs.restore();
+      if (collectStats) {
+        const diagBudgetMs = timeoutMs / 4;
+        if (meanMs > diagBudgetMs) {
+          queryStats = {
+            skipped: true,
+            reason: `mean iteration ${round3(meanMs)}ms exceeded diagnostic pass guard ${round3(diagBudgetMs)}ms (timeoutMs=${timeoutMs})`,
+          };
+        } else {
+          const qs = instrumentQueryStats(db);
+          wiring = createWakeWiring();
+          qs.reset();
+          await executeWakeIteration(warmup + iters, false);
+          queryStats = qs.snapshot();
+          qs.restore();
+        }
       }
       db.close();
     } else if (op.startsWith('subscribe_push_')) {
@@ -425,6 +442,11 @@ export async function runBenchWorker(options) {
         : { conversationId: 'owner/ceo', afterSequence: after });
 
       const tx_conversation_send = [];
+      let emptyPacketCount = 0;
+      let nonEmptyPacketCount = 0;
+      let totalMessagesReceived = 0;
+      let totalDeliveriesReceived = 0;
+
       const executePushIteration = (i, recordMetrics) => {
         const prevWatermark = mods.worldDb.watermark(readDb);
         const sendWrapper = fn => (recordMetrics
@@ -466,14 +488,34 @@ export async function runBenchWorker(options) {
         if (recordMetrics) {
           timings.push(t1 - t0);
           tx_conversation_send.push(tSend1 - tSend0);
-          lastResultSummary = { messages: res.messages.length, deliveries: res.deliveries.length };
+          sendCommitSequences.push(Number(rcpt.commitSequence));
+          const msgCount = res.messages.length;
+          const delivCount = res.deliveries.length;
+          totalMessagesReceived += msgCount;
+          totalDeliveriesReceived += delivCount;
+          if (msgCount === 0 && delivCount === 0 && (res.replies?.length ?? 0) === 0) {
+            emptyPacketCount += 1;
+          } else {
+            nonEmptyPacketCount += 1;
+          }
+          lastResultSummary = {
+            measuredIters: emptyPacketCount + nonEmptyPacketCount,
+            emptyPacketCount,
+            nonEmptyPacketCount,
+            totalMessages: totalMessagesReceived,
+            totalDeliveries: totalDeliveriesReceived,
+            messages: msgCount,
+            deliveries: delivCount,
+          };
         }
       };
 
+      loadBefore = captureLoadSnapshot();
       for (let i = 0; i < warmup + iters; i += 1) {
         executePushIteration(i, i >= warmup);
         sampleMem();
       }
+      loadAfter = captureLoadSnapshot();
       hotRu = process.resourceUsage();
 
       subRaw.tx_conversation_send = tx_conversation_send;
@@ -481,13 +523,21 @@ export async function runBenchWorker(options) {
       writerInst.restore();
 
       const meanMs = timings.reduce((a, b) => a + b, 0) / Math.max(1, timings.length);
-      if (collectStats && meanMs < 2000) {
-        const qsRead = instrumentQueryStats(readDb);
-        wiring = createPushWiring();
-        qsRead.reset();
-        executePushIteration(warmup + iters, false);
-        queryStats = qsRead.snapshot();
-        qsRead.restore();
+      if (collectStats) {
+        const diagBudgetMs = timeoutMs / 4;
+        if (meanMs > diagBudgetMs) {
+          queryStats = {
+            skipped: true,
+            reason: `mean iteration ${round3(meanMs)}ms exceeded diagnostic pass guard ${round3(diagBudgetMs)}ms (timeoutMs=${timeoutMs})`,
+          };
+        } else {
+          const qsRead = instrumentQueryStats(readDb);
+          wiring = createPushWiring();
+          qsRead.reset();
+          executePushIteration(warmup + iters, false);
+          queryStats = qsRead.snapshot();
+          qsRead.restore();
+        }
       }
       readDb.close();
       writeDb.close();
@@ -607,6 +657,7 @@ export async function runBenchWorker(options) {
         throw new Error(`Unknown op: ${op}`);
       };
 
+      loadBefore = captureLoadSnapshot();
       for (let i = 0; i < warmup + iters; i += 1) {
         const t0 = performance.now();
         const summary = runOnce(i);
@@ -617,16 +668,25 @@ export async function runBenchWorker(options) {
           lastResultSummary = summary;
         }
       }
+      loadAfter = captureLoadSnapshot();
       hotRu = process.resourceUsage();
 
       const meanMs = timings.reduce((a, b) => a + b, 0) / Math.max(1, timings.length);
-      if (collectStats && meanMs < 2000) {
-        const qs = instrumentQueryStats(db);
-        const diagCtx = makeReadCtx(db);
-        qs.reset();
-        runOnce(warmup + iters, diagCtx);
-        queryStats = qs.snapshot();
-        qs.restore();
+      if (collectStats) {
+        const diagBudgetMs = timeoutMs / 4;
+        if (meanMs > diagBudgetMs) {
+          queryStats = {
+            skipped: true,
+            reason: `mean iteration ${round3(meanMs)}ms exceeded diagnostic pass guard ${round3(diagBudgetMs)}ms (timeoutMs=${timeoutMs})`,
+          };
+        } else {
+          const qs = instrumentQueryStats(db);
+          const diagCtx = makeReadCtx(db);
+          qs.reset();
+          runOnce(warmup + iters, diagCtx);
+          queryStats = qs.snapshot();
+          qs.restore();
+        }
       }
       db.close();
     }
@@ -672,9 +732,12 @@ export async function runBenchWorker(options) {
     timingMs: percentiles(timings, { round: true }),
     timingMsRaw: percentiles(timings, { round: false }),
     rawTimingsMs: timings.map(x => Number(x.toFixed(3))),
+    rawTimingsMsRaw: [...timings],
     ...(Object.keys(subMetrics).length && { subMetrics, subMetricsRaw }),
     ...(writerSegments && { writerSegments }),
+    ...(sendCommitSequences.length && { sendCommitSequences }),
     ...(queryStats && { queryStats }),
+    load: { before: loadBefore, after: loadAfter },
     resultSummary: lastResultSummary,
     memory: {
       maxRssKB: ru.maxRSS,
@@ -708,6 +771,7 @@ if (isMainModule(import.meta.url)) {
     cold: options.cold === true || options.cold === 'true',
     ...(options.iters !== undefined && { iters: Number(options.iters) }),
     ...(options.warmup !== undefined && { warmup: Number(options.warmup) }),
+    ...(options['timeout-ms'] !== undefined && { timeoutMs: Number(options['timeout-ms']) }),
     collectStats: options['no-query-stats'] !== true,
   });
   console.log(JSON.stringify(res));

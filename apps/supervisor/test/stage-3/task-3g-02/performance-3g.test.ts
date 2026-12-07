@@ -1,5 +1,4 @@
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -28,10 +27,11 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
     expect('sessionHandoff' in mods).toBe(false);
   });
 
-  it('rejects any reference or path inside the historical probe directory', async () => {
+  it('rejects historical probe paths and preserves root-level non-existent basenames', async () => {
     const lib = await importPerfModule('lib.mjs');
     const forbidden = join('/tmp/rawdesk-build/task-plan-s4b', '\u5b9e\u6d4b', 'results.json');
     expect(() => lib.assertAllowedPath(forbidden, 'output')).toThrow(lib.ForbiddenProbePathError);
+    expect(lib.assertAllowedPath('/nonexistent/subdir/file.json', 'output')).toBe(resolve('/nonexistent/subdir/file.json'));
 
     for (const file of [
       'lib.mjs',
@@ -45,47 +45,62 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
     ]) {
       const content = readFileSync(join(PERF_3G_DIR, file), 'utf8');
       expect(content.includes('/tmp/rawdesk-build/task-plan-s4b/\u5b9e\u6d4b')).toBe(false);
+      expect(content.includes('build-metadata.json')).toBe(false);
     }
   });
 
-  it('detects artifact revision mismatch and mid-run file tampering cleanly', async () => {
+  it('verifies candidate identity via F11 identify(), full SHA equality, and build-manifest tampering rejection', async () => {
     const lib = await importPerfModule('lib.mjs');
-    const before = lib.identifyArtifact(REPO_ROOT, { expectedRevision: 'HEAD' });
-    expect(before.revisionMatch).toBe(true);
-    expect(before.fileCount).toBe(Object.keys(lib.ENGINE_MODULE_PATHS).length);
+    const { host } = await import(/* @vite-ignore */ pathToFileURL(join(REPO_ROOT, 'scripts/test-3f-performance.mjs')).href);
+    const { artifactDigest } = await import(/* @vite-ignore */ pathToFileURL(join(REPO_ROOT, 'apps/supervisor/target/src/runtime/artifact-digest.js')).href);
 
-    expect(() => lib.identifyArtifact(REPO_ROOT, { expectedRevision: '0000000deadbeef' })).toThrow(lib.ArtifactIdentityError);
+    const before = await lib.identifyArtifact(REPO_ROOT);
+    expect(before.resolvedRevision).toMatch(/^[0-9a-f]{40}$/);
 
-    // Create a minimal synthetic artifact directory with build-metadata.json to verify tampering checks cleanly
-    const tempArtifact = mkdtempSync(join(tmpdir(), 'rd-3g-artifact-'));
+    const exact = await lib.identifyArtifact(REPO_ROOT, { expectedRevision: before.resolvedRevision });
+    expect(exact.revisionMatch).toBe(true);
+
+    // Reject short prefixes, symbolic refs, and wrong full SHAs
+    await expect(lib.identifyArtifact(REPO_ROOT, { expectedRevision: before.resolvedRevision.slice(0, 7) })).rejects.toThrow(lib.ArtifactIdentityError);
+    await expect(lib.identifyArtifact(REPO_ROOT, { expectedRevision: 'HEAD' })).rejects.toThrow(lib.ArtifactIdentityError);
+    await expect(lib.identifyArtifact(REPO_ROOT, { expectedRevision: '0'.repeat(40) })).rejects.toThrow(lib.ArtifactIdentityError);
+
+    // Packaged candidate using build-manifest.json
+    const tempPkg = mkdtempSync(join(tmpdir(), 'rd-3g-pkg-'));
     try {
-      for (const relPath of Object.values(lib.ENGINE_MODULE_PATHS) as string[]) {
-        const dst = join(tempArtifact, relPath);
-        mkdirSync(dirname(dst), { recursive: true });
-        writeFileSync(dst, `// stub ${relPath}\nexport const ok = true;\n`);
-      }
-      writeFileSync(join(tempArtifact, 'build-metadata.json'), JSON.stringify({ revision: 'abc123456789' }));
+      const proxyName = `rawdesk-tree-proxy${process.platform === 'win32' ? '.exe' : ''}`;
+      mkdirSync(join(tempPkg, 'bin'), { recursive: true });
+      writeFileSync(join(tempPkg, 'bin/engine.js'), 'export const v = 1;\n');
+      writeFileSync(join(tempPkg, 'bin/driver-host.js'), 'export const d = 1;\n');
+      writeFileSync(join(tempPkg, 'bin', proxyName), '#!/bin/sh\nexit 0\n');
+      chmodSync(join(tempPkg, 'bin', proxyName), 0o755);
 
-      const idBefore = lib.identifyArtifact(tempArtifact, { expectedRevision: 'abc1234' });
-      expect(idBefore.revisionMatch).toBe(true);
-      expect(idBefore.sourceKind).toBe('build-metadata');
+      const digestFormat = { artifactDigestFormat: 'portable-v2', executablePaths: [`bin/${proxyName}`] };
+      const digest = await artifactDigest(tempPkg, digestFormat);
+      const fakeSha = 'a'.repeat(40);
+      writeFileSync(join(tempPkg, 'build-manifest.json'), JSON.stringify({
+        manifest: {
+          sourceCommit: fakeSha,
+          platform: host.platform,
+          arch: host.arch,
+          ...digestFormat,
+          build: { artifactDigest: digest },
+        },
+      }));
 
-      // Mutate a single built module file after before-check
-      const tamperedRel = Object.values(lib.ENGINE_MODULE_PATHS)[0] as string;
-      writeFileSync(join(tempArtifact, tamperedRel), `// tampered\nexport const ok = false;\n`);
+      const pkgBefore = await lib.identifyArtifact(tempPkg, { expectedRevision: fakeSha });
+      expect(pkgBefore.artifactDigest).toBe(digest);
 
-      const idAfter = lib.identifyArtifact(tempArtifact, { expectedRevision: 'abc1234' });
-      expect(() => lib.assertSameArtifactIdentity(idBefore, idAfter)).toThrow(lib.ArtifactTamperedError);
+      // Mutate bin/engine.js without updating build-manifest.json -> immediate rejection
+      writeFileSync(join(tempPkg, 'bin/engine.js'), 'export const v = 2;\n');
+      await expect(lib.identifyArtifact(tempPkg, { expectedRevision: fakeSha })).rejects.toThrow(lib.ArtifactIdentityError);
 
-      // Declared SHA mismatch in build-metadata.json must also reject immediately
-      const expectedSha = createHash('sha256').update('// original').digest('hex');
-      writeFileSync(
-        join(tempArtifact, 'build-metadata.json'),
-        JSON.stringify({ revision: 'abc1234', artifactDigest: 'x'.repeat(64), files: [{ path: tamperedRel, sha256: expectedSha }] }),
-      );
-      expect(() => lib.identifyArtifact(tempArtifact, { expectedRevision: 'abc1234' })).toThrow(lib.ArtifactTamperedError);
+      // Assert digest drift detection helper
+      expect(() =>
+        lib.assertSameArtifactIdentity(pkgBefore, { ...pkgBefore, artifactDigest: 'b'.repeat(64) }),
+      ).toThrow(lib.ArtifactTamperedError);
     } finally {
-      rmSync(tempArtifact, { recursive: true, force: true });
+      rmSync(tempPkg, { recursive: true, force: true });
     }
   });
 
@@ -117,9 +132,11 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
     });
     expect(lib.BEFORE_BASELINE.subMetrics.tx_conversation_send['1k-5'].status).toBe('untested');
     expect(lib.BEFORE_BASELINE.subMetrics.tx_envelope_delete['100k-500'].status).toBe('untested');
+    expect((lib.CONTRACT_THRESHOLDS.subMetrics.tx_envelope_delete as any).rssMB).toBeUndefined();
+    expect((lib.CONTRACT_THRESHOLDS.subMetrics.tx_envelope_delete as any).heapMB).toBeUndefined();
   });
 
-  it('validates writer 4-timestamp segments without subtracting percentiles', async () => {
+  it('validates writer 4-timestamp segments, handles rollbacks/exceptions cleanly, and keeps independent percentiles', async () => {
     const lib = await importPerfModule('lib.mjs');
     expect(lib.WRITER_TX_OPS).toEqual([
       'conversation.send',
@@ -140,77 +157,127 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
       }),
     ).toThrow(/non-monotonic/);
 
-    // Construct samples with asymmetric waitLock / sql / fsync so P95(total) != P95(wait)+P95(sql)+P95(fsync)
+    // Asymmetric waitLock / sql / fsync so P95(total) != P95(wait)+P95(sql)+P95(fsync), plus a rollback sample
     const rawSamples = [
       { op: 'driver.consumed', beginImmediateAtMs: 100, lockAcquiredAtMs: 100.2, commitCalledAtMs: 105.2, commitReturnedAtMs: 106.2, commitSequence: 1 },
       { op: 'driver.consumed', beginImmediateAtMs: 200, lockAcquiredAtMs: 204.0, commitCalledAtMs: 205.0, commitReturnedAtMs: 206.0, commitSequence: 2 },
       { op: 'driver.consumed', beginImmediateAtMs: 300, lockAcquiredAtMs: 300.1, commitCalledAtMs: 300.6, commitReturnedAtMs: 310.6, commitSequence: 3 },
+      { op: 'driver.consumed', committed: false, commitSequence: 99, beginImmediateAtMs: 400, lockAcquiredAtMs: 400.1, commitCalledAtMs: 490.0, commitReturnedAtMs: 491.0 },
     ];
     const agg = lib.aggregateWriterSamples(rawSamples);
     const stats = agg['driver.consumed'];
     expect(stats.count).toBe(3);
-    // totals are [6.2, 6.0, 10.6] -> p95=10.6; p95(wait)=4.0, p95(sql)=5.0, p95(fsync)=10.0 -> sum=19.0 != 10.6
+    expect(stats.rollbackCount).toBe(1);
+    expect(stats.commitSequences).toEqual([1, 2, 3]);
+    expect(stats.rollbacks).toHaveLength(1);
+    expect(stats.rollbacks[0]).toMatchObject({ committed: false, commitSequence: null });
+    // Rollback (totalMs=91ms) MUST NOT pollute committed totals [6.2, 6.0, 10.6] -> p95=10.6
     expect(stats.waitLockMs.p95).toBeCloseTo(4.0, 3);
     expect(stats.sqlMs.p95).toBeCloseTo(5.0, 3);
     expect(stats.fsyncMs.p95).toBeCloseTo(10.0, 3);
     expect(stats.totalMs.p95).toBeCloseTo(10.6, 3);
 
-    // Test instrumentWriterDatabase against an in-memory SQLite transaction
     const db = new DatabaseSync(':memory:');
     try {
       db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, v TEXT)');
       const inst = lib.instrumentWriterDatabase(db);
       const insert = db.prepare('INSERT INTO items (id, v) VALUES (?, ?)');
+      let seq = 41;
+
+      // 1. Multi-transaction inside one runTransaction -> 2 distinct samples
       inst.runTransaction('envelope.delete', () => {
         db.exec('BEGIN IMMEDIATE');
-        insert.run(1, 'hello');
+        insert.run(1, 'a');
+        seq += 1;
         db.exec('COMMIT');
-      }, () => 42);
+
+        db.exec('BEGIN IMMEDIATE');
+        insert.run(2, 'b');
+        seq += 1;
+        db.exec('COMMIT');
+      }, () => seq);
+
+      // 2. Rollback inside runTransaction -> recorded as uncommitted with commitSequence=null
+      inst.runTransaction('conversation.send', () => {
+        db.exec('BEGIN IMMEDIATE');
+        db.exec('ROLLBACK');
+      }, () => seq);
+
+      // 3. Throwing fn -> produces zero samples
+      expect(() =>
+        inst.runTransaction('execution.prepare', () => {
+          db.exec('BEGIN IMMEDIATE');
+          throw new Error('boom');
+        }, () => seq),
+      ).toThrow('boom');
+      // Roll back the dangling SQLite tx left by simulated crash
+      db.exec('ROLLBACK');
+
       const samples = inst.samples();
-      expect(samples).toHaveLength(1);
-      expect(samples[0]).toMatchObject({ op: 'envelope.delete', commitSequence: 42, timingSource: 'sqlite-exec-4ts' });
-      expect(samples[0].waitLockMs + samples[0].sqlMs + samples[0].fsyncMs).toBeCloseTo(samples[0].totalMs, 6);
+      expect(samples).toHaveLength(3);
+      expect(samples[0]).toMatchObject({ op: 'envelope.delete', committed: true, commitSequence: 42, timingSource: 'sqlite-exec-4ts' });
+      expect(samples[1]).toMatchObject({ op: 'envelope.delete', committed: true, commitSequence: 43, timingSource: 'sqlite-exec-4ts' });
+      expect(samples[2]).toMatchObject({ op: 'conversation.send', committed: false, commitSequence: null, timingSource: 'sqlite-rollback-4ts' });
+      expect(samples.filter((s: any) => s.op === 'execution.prepare')).toHaveLength(0);
       inst.restore();
     } finally {
       db.close();
     }
   });
 
-  it('collects query call counts, returned row counts, and EXPLAIN QUERY PLAN scan detection', async () => {
+  it('collects bound-parameter EXPLAIN plans, maps aliases dynamically, excludes virtual tables, and exposes fullIndexScans', async () => {
     const lib = await importPerfModule('lib.mjs');
     const db = new DatabaseSync(':memory:');
     try {
       db.exec(`
         CREATE TABLE current_rows (domain TEXT NOT NULL, id TEXT NOT NULL, commit_sequence INTEGER NOT NULL, value_json TEXT NOT NULL, PRIMARY KEY (domain, id));
         CREATE TABLE events (event_id TEXT PRIMARY KEY, commit_sequence INTEGER NOT NULL, event_json TEXT NOT NULL);
-        CREATE TABLE outbox (action_id TEXT PRIMARY KEY, command_id TEXT NOT NULL, kind TEXT NOT NULL, payload_json TEXT NOT NULL, commit_sequence INTEGER NOT NULL);
-        CREATE TABLE command_receipts (command_id TEXT PRIMARY KEY);
-        CREATE TABLE conversations_blind_reply (conversation_id TEXT NOT NULL, reply_id TEXT NOT NULL, commit_sequence INTEGER NOT NULL, PRIMARY KEY (conversation_id, reply_id));
+        CREATE INDEX idx_partial_domain ON current_rows(id) WHERE domain = 'hot';
+        CREATE INDEX idx_events_seq ON events(commit_sequence);
       `);
-      db.prepare("INSERT INTO current_rows VALUES ('t', 'a', 1, '{}'), ('t', 'b', 2, '{}'), ('u', 'c', 3, '{}')").run();
+      db.prepare("INSERT INTO current_rows VALUES ('hot', 'a', 1, '{\"tags\":[\"x\",\"y\"]}'), ('cold', 'b', 2, '{\"tags\":[]}'), ('cold', 'c', 3, '{\"tags\":[]}')").run();
+      db.prepare("INSERT INTO events VALUES ('e1', 1, '{}'), ('e2', 2, '{}')").run();
 
       const qs = lib.instrumentQueryStats(db);
-      const stmtIdx = db.prepare('SELECT id FROM current_rows WHERE domain=? AND id=?');
-      const stmtScan = db.prepare('SELECT id FROM current_rows WHERE commit_sequence > ?');
 
-      expect(stmtIdx.get('t', 'a')).toMatchObject({ id: 'a' });
-      expect(stmtScan.all(0)).toHaveLength(3);
+      // 1. Partial index WHERE domain=? ONLY uses SEARCH USING INDEX when bound to 'hot' on first execution
+      const stmtPartial = db.prepare('SELECT id FROM current_rows WHERE domain=? AND id=?');
+      expect(stmtPartial.get('hot', 'a')).toMatchObject({ id: 'a' });
+
+      // 2. Aliased table full scan + json_each virtual table -> maps 'm' -> 'current_rows', excludes json_each 'r'
+      const stmtAliasVirtual = db.prepare('SELECT m.id, r.value FROM current_rows m JOIN json_each(m.value_json, \'$.tags\') r WHERE m.commit_sequence > ?');
+      expect(stmtAliasVirtual.all(0)).toHaveLength(2);
+
+      // 3. Full index scan via covering index -> reported in fullIndexScans / hasFullIndexScan
+      const stmtFullIdx = db.prepare('SELECT commit_sequence FROM events ORDER BY commit_sequence');
+      const iterated = [...stmtFullIdx.iterate()];
+      expect(iterated).toHaveLength(2);
 
       const snap = qs.snapshot();
-      expect(snap.queryCalls).toBe(2);
-      expect(snap.rowsReturned).toBe(4);
-      expect(snap.fullScanTables).toContain('current_rows');
+      expect(snap.queryCalls).toBe(3);
+      expect(snap.rowsReturned).toBe(5);
+      // Table scan on aliased 'm' maps back to 'current_rows' (cardinality 3) and json_each virtual table 'r' is excluded
+      expect(snap.fullScanTables).toEqual(['current_rows']);
       expect(snap.estimatedFullScanRowsVisited).toBe(3);
+      expect(snap.hasFullIndexScan).toBe(true);
+      expect(snap.fullIndexScanTables).toEqual(['events']);
+      expect(snap.tableCounts).toMatchObject({ current_rows: 3, events: 2 });
 
-      const idxPlan = lib.explainQuery(db, 'SELECT id FROM current_rows WHERE domain=? AND id=?', ['t', 'a']);
-      expect(idxPlan.hasFullTableScan).toBe(false);
+      const partialEntry = snap.queries.find((q: any) => q.sqlPreview.includes('domain=? AND id=?'));
+      expect(partialEntry.hasFullTableScan).toBe(false);
+      const aliasEntry = snap.queries.find((q: any) => q.sqlPreview.includes('json_each'));
+      expect(aliasEntry.virtualTableScans.length).toBeGreaterThan(0);
+      expect(aliasEntry.fullTableScans).toEqual([expect.objectContaining({ table: 'current_rows', alias: 'm' })]);
+      const idxEntry = snap.queries.find((q: any) => q.sqlPreview.includes('FROM events'));
+      expect(idxEntry.hasFullIndexScan).toBe(true);
+      expect(idxEntry.fullIndexScans[0].table).toBe('events');
       qs.restore();
     } finally {
       db.close();
     }
   });
 
-  it('evaluates full Stage-3G contract checks and catches regressions across thresholds, hard caps, growth, memory, and 2ms floor', async () => {
+  it('evaluates strict Stage-3G verdict checks across missing evidence, cold probe, unrounded hard caps, --reference, and growth formulas', async () => {
     const lib = await importPerfModule('lib.mjs');
 
     function makeSyntheticRun(tier: string, op: string): Record<string, any> {
@@ -224,7 +291,8 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
         timingMs: { n: 20, min: baseLat, p50: baseLat, p95: baseLat + 0.5, p99: baseLat + 1, max: baseLat + 2, mean: baseLat },
         timingMsRaw: { n: 20, min: baseLat, p50: baseLat, p95: baseLat + 0.5, p99: baseLat + 1, max: baseLat + 2, mean: baseLat },
         rawTimingsMs: [baseLat, baseLat + 2],
-        coldProbe: { timingMs: { max: baseLat + 2 } },
+        rawTimingsMsRaw: [baseLat, baseLat + 2],
+        coldProbe: { timingMs: { max: baseLat + 2 }, timingMsRaw: { max: baseLat + 2 }, rawTimingsMsRaw: [baseLat + 2] },
         memory: { maxRssMB: 120, maxRssMBRaw: 120, peakHeapUsedMB: 30, peakHeapUsedMBRaw: 30 },
       };
       if (op === 'wake') {
@@ -255,6 +323,7 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
         run.writerSegments = {
           'conversation.send': {
             sqlMsRaw: { n: 20, p50: is100k ? 0.8 : 0.4, p95: is100k ? 0.95 : 0.4 },
+            totalMsRaw: { n: 20, p50: 3, p95: 4 },
           },
         };
       }
@@ -269,8 +338,15 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
         }
       }
       return {
-        identity: { verifiedBefore: true, verifiedAfter: true, beforeDigest: 'aa', afterDigest: 'aa', expectedRevision: '1f5ab8d', revisionMatch: true },
+        identity: { verifiedBefore: true, verifiedAfter: true, beforeDigest: 'aa', afterDigest: 'aa', expectedRevision: 'a'.repeat(40), revisionMatch: true },
         equivalence: { allExact: true, mismatchCount: 0 },
+        explain: {
+          tiers: (lib.STANDARD_TIERS as string[]).map(tier => ({
+            tier,
+            queryCount: 1,
+            queries: [{ name: '1. check', planDetails: ['SEARCH current_rows USING PRIMARY KEY'] }],
+          })),
+        },
         runs,
       };
     };
@@ -283,36 +359,60 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
 
     // Baseline synthetic report passes completely
     const clean = buildFullReport();
-    // Set 1k-5 system_messages P50/P95 to 1.9ms: BEFORE was 0.49/0.59, 2ms floor allows <= 2ms
-    const sys1k5 = findRun(clean, '1k-5', 'system_messages');
-    sys1k5.timingMsRaw.p50 = 1.9;
-    sys1k5.timingMsRaw.p95 = 2.0;
-
+    findRun(clean, '1k-5', 'system_messages').timingMsRaw.p50 = 1.9;
+    findRun(clean, '1k-5', 'system_messages').timingMsRaw.p95 = 2.0;
     const okVerdict = lib.evaluateStage3gVerdict(clean, { requireAllStandardTiers: true });
     expect(okVerdict.passed).toBe(true);
     expect(okVerdict.failureCount).toBe(0);
 
-    // 1. Exceed 2ms floor on system_messages
+    // 1. Missing identity, missing explain, explain query error, and missing wake writerSegments all FAIL
+    const noIdentity = buildFullReport();
+    delete (noIdentity as any).identity;
+    expect(lib.evaluateStage3gVerdict(noIdentity).failures.join('\n')).toMatch(/Missing artifact identity/);
+
+    const noExplain = buildFullReport();
+    (noExplain as any).explain = null;
+    expect(lib.evaluateStage3gVerdict(noExplain).failures.join('\n')).toMatch(/Missing EXPLAIN QUERY PLAN/);
+
+    const errExplain = buildFullReport();
+    const firstExplainTier = errExplain.explain.tiers[0];
+    if (!firstExplainTier) throw new Error('Missing explain tier');
+    firstExplainTier.queries[0] = { name: '1. broken', error: 'no such index' } as any;
+    expect(lib.evaluateStage3gVerdict(errExplain).failures.join('\n')).toMatch(/EXPLAIN QUERY PLAN failed/);
+
+    const missingSeg = buildFullReport();
+    delete findRun(missingSeg, '1k-5', 'wake').writerSegments['execution.prepare'];
+    expect(lib.evaluateStage3gVerdict(missingSeg).failures.join('\n')).toMatch(/missing required writerSegments for execution\.prepare/);
+
+    // 2. Exceed 2ms floor on system_messages
     const badNoiseFloor = buildFullReport();
     findRun(badNoiseFloor, '1k-5', 'system_messages').timingMsRaw.p50 = 2.1;
     expect(lib.evaluateStage3gVerdict(badNoiseFloor).failures.join('\n')).toMatch(/system_messages p50=2\.1 exceeded non-regression cap 2/);
 
-    // 2. Exceed 100k single-sample hard cap (250ms on read_owner_ceo cold probe) even with P50/P95 low
-    const badHardCap = buildFullReport();
-    findRun(badHardCap, '100k-5', 'read_owner_ceo').coldProbe.timingMs.max = 260;
-    expect(lib.evaluateStage3gVerdict(badHardCap).failures.join('\n')).toMatch(/single-sample max=260ms exceeded 100k hard upper bound 250ms/);
+    // 3. Missing 100k coldProbe AND unrounded 250.0004 > 250 single-sample hard cap fail
+    const missingCold = buildFullReport();
+    findRun(missingCold, '100k-5', 'read_owner_ceo').coldProbe = null;
+    expect(lib.evaluateStage3gVerdict(missingCold).failures.join('\n')).toMatch(/missing valid un-warmed cold probe/);
 
-    // 3. Exceed write tx SQL 1ms-floored scaling growth (0.45ms -> 1.2ms at 100k)
+    const badUnroundedHardCap = buildFullReport();
+    findRun(badUnroundedHardCap, '100k-5', 'read_owner_ceo').rawTimingsMs = [250];
+    findRun(badUnroundedHardCap, '100k-5', 'read_owner_ceo').rawTimingsMsRaw = [250.0004];
+    expect(lib.evaluateStage3gVerdict(badUnroundedHardCap).failures.join('\n')).toMatch(/exceeded 100k hard upper bound 250ms/);
+
+    // 4. Write tx SQL 1ms-floored scaling growth & RSS 1.5x growth
     const badSqlGrowth = buildFullReport();
     findRun(badSqlGrowth, '100k-5', 'wake').writerSegments['execution.prepare'].sqlMsRaw.p95 = 1.2;
     expect(lib.evaluateStage3gVerdict(badSqlGrowth).failures.join('\n')).toMatch(/sql p95=1\.2ms exceeded 1ms-floored scaling cap 1ms/);
 
-    // 4. Exceed RSS scaling growth (> 1.5x 1k)
     const badMemGrowth = buildFullReport();
     findRun(badMemGrowth, '100k-5', 'read_group0').memory.maxRssMBRaw = 190;
     expect(lib.evaluateStage3gVerdict(badMemGrowth).failures.join('\n')).toMatch(/maxRSS=190MB exceeded 1\.5x1k cap 180MB/);
 
-    // 5. Same-tier reference tightening vs relaxing (raise 1k p95 to 3.6 so 1k->100k growth cap is 7.2, isolating --reference)
+    // 5. Same-tier --reference missing cell fails as对照缺证; valid reference scales cap cleanly
+    const partialRef = buildFullReport();
+    partialRef.runs = partialRef.runs.filter(r => !(r.tier === '100k-5' && r.op === 'subscribe_push_relevant'));
+    expect(lib.evaluateStage3gVerdict(clean, { referenceReport: partialRef }).failures.join('\n')).toMatch(/missing valid reference evidence/);
+
     const relaxedByRef = buildFullReport();
     findRun(relaxedByRef, '1k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 3.6;
     findRun(relaxedByRef, '100k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 7.0;
@@ -320,9 +420,7 @@ describe('stage-3g performance harness unit contracts (task-3g-02)', () => {
     const refReport = buildFullReport();
     findRun(refReport, '1k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 3.6;
     findRun(refReport, '100k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 6.0;
-    // max(L=6, 1.2 * 6 = 7.2) allows 7.0!
     expect(lib.evaluateStage3gVerdict(relaxedByRef, { referenceReport: refReport }).passed).toBe(true);
-    // And raising candidate above 7.2 fails!
     findRun(relaxedByRef, '100k-5', 'subscribe_push_relevant').timingMsRaw.p95 = 7.5;
     expect(lib.evaluateStage3gVerdict(relaxedByRef, { referenceReport: refReport }).passed).toBe(false);
   });

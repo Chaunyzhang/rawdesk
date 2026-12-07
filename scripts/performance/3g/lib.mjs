@@ -1,9 +1,8 @@
-import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { arch, cpus, freemem, loadavg, platform, release, totalmem, uptime } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { identify } from '../../test-3f-performance.mjs';
 
 const FORBIDDEN_PROBE_PATTERN = /[\\/]task-plan-s4b[\\/]\u5b9e\u6d4b(?:[\\/]|$)/;
 
@@ -38,7 +37,7 @@ function realpathAncestor(targetPath) {
   while (!existsSync(cur)) {
     const parent = dirname(cur);
     if (parent === cur) break;
-    suffix.unshift(cur.slice(parent.length + 1));
+    suffix.unshift(basename(cur));
     cur = parent;
   }
   const realBase = existsSync(cur) ? realpathSync(cur) : cur;
@@ -109,7 +108,6 @@ export function resolvePathArg(value, baseDir) {
 export function resolvePresetsDir(artifactRoot, repoRoot = defaultRepoRoot()) {
   const candidates = [
     join(artifactRoot, 'presets'),
-    join(artifactRoot, 'Contents/Resources/app/presets'),
     join(repoRoot, 'presets'),
   ];
   for (const dir of candidates) {
@@ -163,131 +161,31 @@ export const ENGINE_MODULE_PATHS = Object.freeze({
 
 export function resolveArtifactModulePath(artifactRoot, relPath) {
   const root = assertAllowedPath(artifactRoot, 'artifactRoot');
-  const candidates = [
-    join(root, relPath),
-    join(root, 'Contents/Resources/app', relPath),
-  ];
-  for (const p of candidates) {
-    if (existsSync(p)) return p;
-  }
+  const p = join(root, relPath);
+  if (existsSync(p)) return p;
   throw new ArtifactIdentityError(`Missing built artifact module ${relPath} under ${artifactRoot}`);
 }
 
-function readOptionalBuildMetadata(artifactRoot) {
-  const candidates = [
-    join(artifactRoot, 'build-metadata.json'),
-    join(artifactRoot, 'target/build-metadata.json'),
-    join(artifactRoot, 'Contents/Resources/app/build-metadata.json'),
-    join(artifactRoot, 'Contents/Resources/build-metadata.json'),
-  ];
-  for (const path of candidates) {
-    if (!existsSync(path)) continue;
-    try {
-      const parsed = JSON.parse(readFileSync(path, 'utf8'));
-      return { path, parsed };
-    } catch (error) {
-      throw new ArtifactIdentityError(`Invalid build metadata at ${path}: ${error.message}`);
-    }
-  }
-  return null;
-}
-
-function readGitRevision(dir) {
-  if (!existsSync(join(dir, '.git'))) return null;
-  try {
-    const head = execFileSync('git', ['-C', dir, 'rev-parse', 'HEAD'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    const dirty = execFileSync('git', ['-C', dir, 'status', '--porcelain'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    return { head, dirtyCount: dirty ? dirty.split('\n').length : 0 };
-  } catch {
-    return null;
-  }
-}
-
-function revisionsMatch(artifactRoot, actualRevision, expectedRevision) {
-  const a = String(actualRevision).trim().toLowerCase();
-  const e = String(expectedRevision).trim().toLowerCase();
-  if (!a || !e) return false;
-  if (a === e || a.startsWith(e) || e.startsWith(a)) return true;
-  if (existsSync(join(artifactRoot, '.git'))) {
-    try {
-      const resolvedExpected = execFileSync('git', ['-C', artifactRoot, 'rev-parse', '--verify', expectedRevision], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim().toLowerCase();
-      return resolvedExpected === a;
-    } catch {
-      return false;
-    }
-  }
-  return false;
-}
-
-export function identifyArtifact(artifactRoot, options = {}) {
+export async function identifyArtifact(artifactRoot, options = {}) {
   const root = assertAllowedPath(artifactRoot, 'artifactRoot');
   if (!existsSync(root)) {
     throw new ArtifactIdentityError(`Artifact root does not exist: ${root}`);
   }
-  const { expectedRevision, allowUnverifiedRevision = false } = options;
-
-  const entries = Object.entries(ENGINE_MODULE_PATHS).sort(([a], [b]) => a.localeCompare(b));
-  const hasher = createHash('sha256');
-  const fileManifest = [];
-  for (const [key, relPath] of entries) {
-    const resolved = resolveArtifactModulePath(root, relPath);
-    const bytes = readFileSync(resolved);
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
-    fileManifest.push({ key, relPath, size: bytes.length, sha256 });
-    hasher.update(`${relPath}\0${bytes.length}\0${sha256}\n`);
+  const { expectedRevision } = options;
+  let candidate;
+  try {
+    candidate = await identify(root);
+  } catch (error) {
+    throw new ArtifactIdentityError(error.message);
   }
-
-  const metadata = readOptionalBuildMetadata(root);
-  if (metadata) {
-    const rawMeta = readFileSync(metadata.path);
-    const metaHash = createHash('sha256').update(rawMeta).digest('hex');
-    hasher.update(`metadata:${metadata.path}\0${metaHash}\n`);
-  }
-
-  const gitInfo = readGitRevision(root);
-  const metadataRevision = metadata?.parsed?.revision
-    ?? metadata?.parsed?.gitRevision
-    ?? metadata?.parsed?.commit
-    ?? null;
-  const resolvedRevision = metadataRevision ?? gitInfo?.head ?? null;
-  const sourceKind = metadata ? 'build-metadata' : gitInfo ? 'git-checkout' : 'unversioned-dir';
-
-  if (metadata?.parsed?.artifactDigest && typeof metadata.parsed.artifactDigest === 'string') {
-    if (metadata.parsed.files && Array.isArray(metadata.parsed.files)) {
-      for (const f of metadata.parsed.files) {
-        if (f?.path && f?.sha256) {
-          const full = join(root, f.path);
-          if (!existsSync(full)) {
-            throw new ArtifactIdentityError(`Declared artifact file missing: ${full}`);
-          }
-          const actualSha = createHash('sha256').update(readFileSync(full)).digest('hex');
-          if (actualSha !== f.sha256) {
-            throw new ArtifactTamperedError(`Artifact file digest mismatch for ${f.path}`);
-          }
-        }
-      }
+  const resolvedRevision = candidate.revision;
+  if (expectedRevision !== undefined && expectedRevision !== null && expectedRevision !== '') {
+    if (!/^(?:[\da-f]{40}|[\da-f]{64})$/.test(expectedRevision)) {
+      throw new ArtifactIdentityError(
+        `Invalid revision "${expectedRevision}": expected exact full 40- or 64-char hex SHA`,
+      );
     }
-  }
-
-  let revisionMatch = true;
-  if (expectedRevision) {
-    if (!resolvedRevision) {
-      if (!allowUnverifiedRevision) {
-        throw new ArtifactIdentityError(
-          `Cannot verify revision=${expectedRevision}: no build-metadata.json or .git found at ${root}`,
-        );
-      }
-      revisionMatch = false;
-    } else if (!revisionsMatch(root, resolvedRevision, expectedRevision)) {
+    if (expectedRevision !== resolvedRevision) {
       throw new ArtifactIdentityError(
         `Revision mismatch for ${root}: expected=${expectedRevision}, actual=${resolvedRevision}`,
       );
@@ -296,14 +194,10 @@ export function identifyArtifact(artifactRoot, options = {}) {
 
   return {
     artifactRoot: root,
-    artifactDigest: hasher.digest('hex'),
+    artifactDigest: candidate.artifactDigest,
     expectedRevision: expectedRevision ?? null,
     resolvedRevision,
-    revisionMatch,
-    sourceKind,
-    gitDirtyCount: gitInfo?.dirtyCount ?? null,
-    fileCount: fileManifest.length,
-    metadataPath: metadata?.path ?? null,
+    revisionMatch: expectedRevision ? expectedRevision === resolvedRevision : true,
   };
 }
 
@@ -416,7 +310,7 @@ export function setupInstanceRoot(root, instance, executionConfig) {
   mkdirSync(join(root, 'repo'), { recursive: true });
   const profile = {
     driverId: 'claude',
-    executable: '/usr/bin/true',
+    executable: process.execPath,
     configDir: join(root, 'account'),
     driverVersion: '2.1.0',
     model: 'claude-sonnet-4-5',
@@ -641,9 +535,11 @@ export function validateWriterSample(sample) {
 export function computeWriterSegments(sample) {
   validateWriterSample(sample);
   const op = sample.op ?? sample.method;
+  const committed = sample.committed !== false;
   return {
     op,
-    commitSequence: sample.commitSequence ?? null,
+    committed,
+    commitSequence: committed ? (sample.commitSequence ?? null) : null,
     timingSource: sample.timingSource ?? 'writer-4ts',
     beginImmediateAtMs: sample.beginImmediateAtMs,
     lockAcquiredAtMs: sample.lockAcquiredAtMs,
@@ -661,26 +557,43 @@ export function aggregateWriterSamples(samples, { round = true } = {}) {
   const byOp = new Map();
   for (const raw of samples) {
     const seg = computeWriterSegments(raw);
-    let list = byOp.get(seg.op);
-    if (!list) {
-      list = [];
-      byOp.set(seg.op, list);
+    let bucket = byOp.get(seg.op);
+    if (!bucket) {
+      bucket = { committed: [], rollbacks: [] };
+      byOp.set(seg.op, bucket);
     }
-    list.push(seg);
+    if (seg.committed === false) {
+      bucket.rollbacks.push(seg);
+    } else {
+      bucket.committed.push(seg);
+    }
   }
   const aggregated = {};
-  for (const [op, list] of byOp) {
+  for (const [op, { committed, rollbacks }] of byOp) {
     aggregated[op] = {
-      count: list.length,
-      timingSource: list[list.length - 1]?.timingSource ?? 'writer-4ts',
-      waitLockMs: percentiles(list.map(x => x.waitLockMs), { round }),
-      sqlMs: percentiles(list.map(x => x.sqlMs), { round }),
-      fsyncMs: percentiles(list.map(x => x.fsyncMs), { round }),
-      totalMs: percentiles(list.map(x => x.totalMs), { round }),
-      sqlMsRaw: percentiles(list.map(x => x.sqlMs), { round: false }),
-      totalMsRaw: percentiles(list.map(x => x.totalMs), { round: false }),
-      waitLockMsRaw: percentiles(list.map(x => x.waitLockMs), { round: false }),
-      fsyncMsRaw: percentiles(list.map(x => x.fsyncMs), { round: false }),
+      count: committed.length,
+      rollbackCount: rollbacks.length,
+      commitSequences: committed.map(x => x.commitSequence).filter(s => s != null),
+      ...(rollbacks.length > 0 && {
+        rollbacks: rollbacks.map(r => ({
+          committed: false,
+          commitSequence: null,
+          timingSource: r.timingSource,
+          waitLockMs: round ? round3(r.waitLockMs) : r.waitLockMs,
+          sqlMs: round ? round3(r.sqlMs) : r.sqlMs,
+          fsyncMs: round ? round3(r.fsyncMs) : r.fsyncMs,
+          totalMs: round ? round3(r.totalMs) : r.totalMs,
+        })),
+      }),
+      timingSource: committed[committed.length - 1]?.timingSource ?? rollbacks[rollbacks.length - 1]?.timingSource ?? 'writer-4ts',
+      waitLockMs: percentiles(committed.map(x => x.waitLockMs), { round }),
+      sqlMs: percentiles(committed.map(x => x.sqlMs), { round }),
+      fsyncMs: percentiles(committed.map(x => x.fsyncMs), { round }),
+      totalMs: percentiles(committed.map(x => x.totalMs), { round }),
+      sqlMsRaw: percentiles(committed.map(x => x.sqlMs), { round: false }),
+      totalMsRaw: percentiles(committed.map(x => x.totalMs), { round: false }),
+      waitLockMsRaw: percentiles(committed.map(x => x.waitLockMs), { round: false }),
+      fsyncMsRaw: percentiles(committed.map(x => x.fsyncMs), { round: false }),
     };
   }
   return aggregated;
@@ -693,76 +606,80 @@ export function instrumentWriterDatabase(db) {
 
   db.exec = function patchedExec(sql) {
     const trimmed = String(sql).trim().toUpperCase();
-    if (trimmed === 'BEGIN IMMEDIATE') {
+    if (trimmed === 'BEGIN IMMEDIATE' || trimmed === 'BEGIN') {
       const tBefore = performance.now();
-      if (active && active.beginImmediateAtMs === undefined) {
-        active.beginImmediateAtMs = tBefore;
+      if (active) {
+        if (!active.currentTx || active.currentTx.lockAcquiredAtMs !== undefined) {
+          active.currentTx = { beginImmediateAtMs: tBefore, lockAcquiredAtMs: undefined };
+        }
       }
       const res = origExec(sql);
-      if (active) {
-        active.lockAcquiredAtMs = performance.now();
+      if (active?.currentTx) {
+        active.currentTx.lockAcquiredAtMs = performance.now();
       }
       return res;
     }
-    if (trimmed === 'COMMIT') {
+    if (trimmed === 'COMMIT' || trimmed === 'COMMIT TRANSACTION') {
+      const txState = active?.currentTx ?? null;
       const tBeforeCommit = performance.now();
-      if (active) {
-        active.commitCalledAtMs = tBeforeCommit;
-      }
       const res = origExec(sql);
       const tAfterCommit = performance.now();
-      if (active) {
-        active.commitReturnedAtMs = tAfterCommit;
-        active.committed = true;
+      if (active && txState && txState.beginImmediateAtMs !== undefined && txState.lockAcquiredAtMs !== undefined) {
+        active.txSamples.push({
+          op: active.op,
+          committed: true,
+          timingSource: 'sqlite-exec-4ts',
+          commitSequence: active.getCommitSequence ? active.getCommitSequence() : null,
+          beginImmediateAtMs: txState.beginImmediateAtMs,
+          lockAcquiredAtMs: txState.lockAcquiredAtMs,
+          commitCalledAtMs: tBeforeCommit,
+          commitReturnedAtMs: tAfterCommit,
+        });
+        active.currentTx = null;
       }
       return res;
     }
-    if (trimmed === 'ROLLBACK') {
-      if (active) active.rolledBack = true;
-      return origExec(sql);
+    if (trimmed === 'ROLLBACK' || trimmed === 'ROLLBACK TRANSACTION') {
+      const txState = active?.currentTx ?? null;
+      const tCalled = performance.now();
+      const res = origExec(sql);
+      const tReturned = performance.now();
+      if (active && txState && txState.beginImmediateAtMs !== undefined) {
+        active.txSamples.push({
+          op: active.op,
+          committed: false,
+          timingSource: 'sqlite-rollback-4ts',
+          commitSequence: null,
+          beginImmediateAtMs: txState.beginImmediateAtMs,
+          lockAcquiredAtMs: txState.lockAcquiredAtMs ?? txState.beginImmediateAtMs,
+          commitCalledAtMs: tCalled,
+          commitReturnedAtMs: tReturned,
+        });
+        active.currentTx = null;
+      }
+      return res;
     }
     return origExec(sql);
   };
 
   return {
     runTransaction(op, fn, getCommitSequence) {
-      const state = { op, beginImmediateAtMs: undefined, lockAcquiredAtMs: undefined, commitCalledAtMs: undefined, commitReturnedAtMs: undefined, committed: false, rolledBack: false };
+      const state = { op, getCommitSequence, currentTx: null, txSamples: [] };
       const prev = active;
       active = state;
-      const tOuter0 = performance.now();
+      let threw = false;
       try {
         return fn();
+      } catch (error) {
+        threw = true;
+        throw error;
       } finally {
-        const tOuter1 = performance.now();
         active = prev;
-        let sample;
-        if (state.beginImmediateAtMs !== undefined && state.lockAcquiredAtMs !== undefined && state.commitCalledAtMs !== undefined && state.commitReturnedAtMs !== undefined) {
-          sample = {
-            op,
-            timingSource: 'sqlite-exec-4ts',
-            commitSequence: getCommitSequence ? getCommitSequence() : null,
-            beginImmediateAtMs: state.beginImmediateAtMs,
-            lockAcquiredAtMs: state.lockAcquiredAtMs,
-            commitCalledAtMs: state.commitCalledAtMs,
-            commitReturnedAtMs: state.commitReturnedAtMs,
-          };
-        } else {
-          // Read-only rollback or fallback (e.g. non-BEGIN IMMEDIATE wrapper): synthesize non-decreasing outer frame explicitly labeled.
-          const beginAt = state.beginImmediateAtMs ?? tOuter0;
-          const lockAt = state.lockAcquiredAtMs ?? beginAt;
-          const commitAt = state.commitCalledAtMs ?? Math.max(lockAt, tOuter1);
-          const doneAt = state.commitReturnedAtMs ?? Math.max(commitAt, tOuter1);
-          sample = {
-            op,
-            timingSource: state.rolledBack ? 'sqlite-no-write-rollback' : 'outer-fallback',
-            commitSequence: getCommitSequence ? getCommitSequence() : null,
-            beginImmediateAtMs: beginAt,
-            lockAcquiredAtMs: lockAt,
-            commitCalledAtMs: commitAt,
-            commitReturnedAtMs: doneAt,
-          };
+        if (!threw) {
+          for (const sample of state.txSamples) {
+            completed.push(computeWriterSegments(sample));
+          }
         }
-        completed.push(computeWriterSegments(sample));
       }
     },
     pushNativeSample(sample) {
@@ -781,26 +698,122 @@ export function instrumentWriterDatabase(db) {
 // Query plan + per-statement call/row instrumentation
 // ---------------------------------------------------------------------------
 
-export function classifyPlanRows(planRows) {
-  const details = planRows.map(r => String(r.detail ?? r));
-  const fullTableScans = [];
-  const fullIndexScans = [];
-  for (const d of details) {
-    if (/\bSCAN\s+([A-Za-z0-9_]+)/.test(d)) {
-      const m = d.match(/\bSCAN\s+([A-Za-z0-9_]+)/);
-      const table = m?.[1] ?? 'unknown';
-      if (d.includes('USING INDEX') || d.includes('USING COVERING INDEX') || d.includes('USING INTEGER PRIMARY KEY')) {
-        fullIndexScans.push({ table, detail: d });
-      } else if (!table.startsWith('sqlite_') && !d.includes('CONSTANT ROW') && !d.includes('SUBQUERY')) {
-        fullTableScans.push({ table, detail: d });
+const SQL_CLAUSE_STOP_WORDS = new Set([
+  'ON', 'WHERE', 'USING', 'SET', 'VALUES', 'ORDER', 'GROUP', 'HAVING', 'LIMIT',
+  'OFFSET', 'UNION', 'ALL', 'EXCEPT', 'INTERSECT', 'WINDOW', 'RETURNING',
+  'CROSS', 'LEFT', 'RIGHT', 'INNER', 'OUTER', 'FULL', 'NATURAL', 'JOIN',
+  'AS', 'AND', 'OR', 'WHEN', 'THEN', 'ELSE', 'END', 'SELECT', 'WITH',
+]);
+
+export function parseSqlAliases(sql) {
+  const cleaned = String(sql)
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/'(?:''|[^'])*'/g, "''")
+    .replace(/"(?:""|[^"])*"/g, '""');
+
+  const cteNames = new Set();
+  for (const m of cleaned.matchAll(/\b(?:WITH(?:\s+RECURSIVE)?|,)\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\)\s*)?AS\s*(?:(?:NOT\s+)?MATERIALIZED\s*)?\(/gi)) {
+    cteNames.add(m[1]);
+  }
+
+  const aliasMap = new Map();
+  const tokens = cleaned.match(/[A-Za-z_][A-Za-z0-9_]*|[(),;]/g) ?? [];
+  const fromDepthStack = [];
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const upper = tok.toUpperCase();
+    if (tok === '(') {
+      fromDepthStack.push(false);
+      continue;
+    }
+    if (tok === ')') {
+      if (fromDepthStack.length) fromDepthStack.pop();
+      continue;
+    }
+    if (tok === ';' || (SQL_CLAUSE_STOP_WORDS.has(upper) && upper !== 'AS' && upper !== 'JOIN' && upper !== 'ON' && upper !== 'USING' && !['CROSS', 'LEFT', 'RIGHT', 'INNER', 'OUTER', 'FULL', 'NATURAL'].includes(upper))) {
+      if (upper === 'WHERE' || upper === 'GROUP' || upper === 'ORDER' || upper === 'HAVING' || upper === 'LIMIT' || upper === 'UNION' || upper === 'INTERSECT' || upper === 'EXCEPT' || upper === 'SET' || upper === 'VALUES' || upper === 'WINDOW' || upper === 'RETURNING' || tok === ';') {
+        if (fromDepthStack.length) fromDepthStack[fromDepthStack.length - 1] = false;
+      }
+      continue;
+    }
+
+    const topInFrom = fromDepthStack.length ? fromDepthStack[fromDepthStack.length - 1] : false;
+    const isFrom = upper === 'FROM';
+    const isJoin = upper === 'JOIN';
+    const isCommaInFrom = tok === ',' && topInFrom;
+
+    if (isFrom || isJoin || isCommaInFrom) {
+      if (isFrom) {
+        if (fromDepthStack.length === 0) fromDepthStack.push(true);
+        else fromDepthStack[fromDepthStack.length - 1] = true;
+      }
+      const tbl = tokens[i + 1];
+      if (!tbl || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(tbl) || tokens[i + 2] === '(' || SQL_CLAUSE_STOP_WORDS.has(tbl.toUpperCase())) {
+        continue;
+      }
+      aliasMap.set(tbl, tbl);
+      i += 1;
+      let nextIdx = i + 1;
+      if (tokens[nextIdx]?.toUpperCase() === 'AS') {
+        nextIdx += 1;
+      }
+      const maybeAlias = tokens[nextIdx];
+      if (maybeAlias && /^[A-Za-z_][A-Za-z0-9_]*$/.test(maybeAlias) && !SQL_CLAUSE_STOP_WORDS.has(maybeAlias.toUpperCase())) {
+        aliasMap.set(maybeAlias, tbl);
+        i = nextIdx;
       }
     }
   }
+
+  return { aliasMap, cteNames };
+}
+
+export function classifyPlanRows(planRows, sqlInfo = {}) {
+  const { aliasMap, cteNames } = sqlInfo;
+  const details = planRows.map(r => String(r.detail ?? r));
+  const fullTableScans = [];
+  const fullIndexScans = [];
+  const virtualTableScans = [];
+  const cteScans = [];
+
+  for (const d of details) {
+    if (/\bVIRTUAL\s+TABLE\b/i.test(d)) {
+      virtualTableScans.push({ detail: d });
+      continue;
+    }
+    const scanMatch = d.match(/\bSCAN\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+AS\s+([A-Za-z_][A-Za-z0-9_]*))?/i);
+    if (!scanMatch) continue;
+    const firstIdent = scanMatch[1];
+    const explicitAlias = scanMatch[2];
+    if (firstIdent === 'CONSTANT' || firstIdent === 'SUBQUERY' || /\bCONSTANT\s+ROW\b/i.test(d)) {
+      continue;
+    }
+
+    const resolvedTable = explicitAlias ? firstIdent : (aliasMap?.get(firstIdent) ?? firstIdent);
+    const alias = explicitAlias ?? (resolvedTable !== firstIdent ? firstIdent : undefined);
+    const isIndexScan = /\bUSING\s+(?:COVERING\s+)?INDEX\b|\bUSING\s+INTEGER\s+PRIMARY\s+KEY\b/i.test(d);
+
+    if (cteNames?.has(resolvedTable) || cteNames?.has(firstIdent)) {
+      cteScans.push({ cte: resolvedTable, ...(alias && { alias }), detail: d });
+      continue;
+    }
+    if (isIndexScan) {
+      fullIndexScans.push({ table: resolvedTable, ...(alias && { alias }), detail: d });
+    } else if (!resolvedTable.startsWith('sqlite_')) {
+      fullTableScans.push({ table: resolvedTable, ...(alias && { alias }), detail: d });
+    }
+  }
+
   return {
     details,
     fullTableScans,
     fullIndexScans,
+    virtualTableScans,
+    cteScans,
     hasFullTableScan: fullTableScans.length > 0,
+    hasFullIndexScan: fullIndexScans.length > 0,
   };
 }
 
@@ -809,7 +822,7 @@ export function explainQuery(db, sql, params = []) {
   const rows = Array.isArray(params) ? stmt.all(...params) : stmt.all(params);
   return {
     rows: rows.map(r => ({ id: Number(r.id), parent: Number(r.parent), detail: String(r.detail) })),
-    ...classifyPlanRows(rows),
+    ...classifyPlanRows(rows, parseSqlAliases(sql)),
   };
 }
 
@@ -819,9 +832,12 @@ export function instrumentQueryStats(db) {
 
   function tableCountsMap() {
     const out = {};
-    for (const table of ['current_rows', 'events', 'outbox', 'command_receipts', 'conversations_blind_reply']) {
+    const tableRows = rawPrepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
+    for (const row of tableRows) {
+      const table = String(row.name);
+      const quoted = `"${table.replace(/"/g, '""')}"`;
       try {
-        out[table] = Number(rawPrepare(`SELECT count(*) AS n FROM ${table}`).get()?.n ?? 0);
+        out[table] = Number(rawPrepare(`SELECT count(*) AS n FROM ${quoted}`).get()?.n ?? 0);
       } catch {
         out[table] = 0;
       }
@@ -830,30 +846,33 @@ export function instrumentQueryStats(db) {
   }
 
   let cachedTableCounts = null;
-  function getEntry(sql) {
-    const normalized = String(sql).replace(/\s+/g, ' ').trim();
+  function getEntry(rawSql) {
+    const normalized = String(rawSql).replace(/\s+/g, ' ').trim();
     let entry = bySql.get(normalized);
     if (!entry) {
-      let plan = { details: [], fullTableScans: [], fullIndexScans: [], hasFullTableScan: false };
-      if (!/^EXPLAIN\b/i.test(normalized) && !/^PRAGMA\b/i.test(normalized)) {
-        try {
-          const rows = rawPrepare(`EXPLAIN QUERY PLAN ${sql}`).all();
-          plan = classifyPlanRows(rows);
-        } catch {
-          // Some virtual/parameterized explain plans might require bindings skipped here
-        }
-      }
       entry = {
+        rawSql: String(rawSql),
         sql: normalized,
+        sqlInfo: parseSqlAliases(rawSql),
         calls: 0,
         rowsReturned: 0,
         rowsModified: 0,
         totalTimeMs: 0,
-        plan,
+        plan: null,
       };
       bySql.set(normalized, entry);
     }
     return entry;
+  }
+
+  function ensurePlanOnFirstExecution(entry, args) {
+    if (entry.plan !== null) return;
+    if (/^(?:EXPLAIN|PRAGMA|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|CREATE|DROP|ALTER)\b/i.test(entry.sql)) {
+      entry.plan = { details: [], fullTableScans: [], fullIndexScans: [], virtualTableScans: [], cteScans: [], hasFullTableScan: false, hasFullIndexScan: false };
+      return;
+    }
+    const explainRows = rawPrepare(`EXPLAIN QUERY PLAN ${entry.rawSql}`).all(...args);
+    entry.plan = classifyPlanRows(explainRows, entry.sqlInfo);
   }
 
   db.prepare = function patchedPrepare(sql) {
@@ -861,6 +880,7 @@ export function instrumentQueryStats(db) {
     const entry = getEntry(sql);
     return {
       all(...args) {
+        ensurePlanOnFirstExecution(entry, args);
         const t0 = performance.now();
         const rows = stmt.all(...args);
         entry.totalTimeMs += performance.now() - t0;
@@ -869,6 +889,7 @@ export function instrumentQueryStats(db) {
         return rows;
       },
       get(...args) {
+        ensurePlanOnFirstExecution(entry, args);
         const t0 = performance.now();
         const row = stmt.get(...args);
         entry.totalTimeMs += performance.now() - t0;
@@ -877,6 +898,7 @@ export function instrumentQueryStats(db) {
         return row;
       },
       run(...args) {
+        ensurePlanOnFirstExecution(entry, args);
         const t0 = performance.now();
         const info = stmt.run(...args);
         entry.totalTimeMs += performance.now() - t0;
@@ -885,10 +907,16 @@ export function instrumentQueryStats(db) {
         return info;
       },
       *iterate(...args) {
+        ensurePlanOnFirstExecution(entry, args);
         entry.calls += 1;
-        for (const row of stmt.iterate(...args)) {
-          entry.rowsReturned += 1;
-          yield row;
+        const t0 = performance.now();
+        try {
+          for (const row of stmt.iterate(...args)) {
+            entry.rowsReturned += 1;
+            yield row;
+          }
+        } finally {
+          entry.totalTimeMs += performance.now() - t0;
         }
       },
       columns: () => stmt.columns(),
@@ -907,7 +935,9 @@ export function instrumentQueryStats(db) {
         e.rowsReturned = 0;
         e.rowsModified = 0;
         e.totalTimeMs = 0;
+        e.plan = null;
       }
+      cachedTableCounts = null;
     },
     snapshot() {
       if (!cachedTableCounts) cachedTableCounts = tableCountsMap();
@@ -916,16 +946,25 @@ export function instrumentQueryStats(db) {
       let totalRowsReturned = 0;
       let totalRowsModified = 0;
       let estimatedFullScanRowsVisited = 0;
+      let fullIndexScanQueryCount = 0;
       const fullScanTables = new Set();
+      const fullIndexScanTables = new Set();
 
       for (const e of bySql.values()) {
         if (e.calls === 0) continue;
         totalCalls += e.calls;
         totalRowsReturned += e.rowsReturned;
         totalRowsModified += e.rowsModified;
-        for (const scan of e.plan.fullTableScans) {
+        const plan = e.plan ?? { details: [], fullTableScans: [], fullIndexScans: [], virtualTableScans: [], cteScans: [], hasFullTableScan: false, hasFullIndexScan: false };
+        for (const scan of plan.fullTableScans) {
           fullScanTables.add(scan.table);
           estimatedFullScanRowsVisited += (cachedTableCounts[scan.table] ?? 0) * e.calls;
+        }
+        if (plan.hasFullIndexScan) {
+          fullIndexScanQueryCount += 1;
+          for (const idxScan of plan.fullIndexScans) {
+            fullIndexScanTables.add(idxScan.table);
+          }
         }
         queries.push({
           sqlPreview: e.sql.length > 180 ? `${e.sql.slice(0, 177)}...` : e.sql,
@@ -933,8 +972,12 @@ export function instrumentQueryStats(db) {
           rowsReturned: e.rowsReturned,
           rowsModified: e.rowsModified,
           totalTimeMs: round3(e.totalTimeMs),
-          hasFullTableScan: e.plan.hasFullTableScan,
-          planDetails: e.plan.details,
+          hasFullTableScan: plan.hasFullTableScan,
+          fullTableScans: plan.fullTableScans,
+          hasFullIndexScan: plan.hasFullIndexScan,
+          fullIndexScans: plan.fullIndexScans,
+          ...(plan.virtualTableScans.length > 0 && { virtualTableScans: plan.virtualTableScans }),
+          planDetails: plan.details,
         });
       }
       queries.sort((a, b) => b.totalTimeMs - a.totalTimeMs || b.calls - a.calls);
@@ -943,8 +986,12 @@ export function instrumentQueryStats(db) {
         rowsReturned: totalRowsReturned,
         rowsModified: totalRowsModified,
         fullScanTables: [...fullScanTables].sort(),
+        fullIndexScanTables: [...fullIndexScanTables].sort(),
+        fullIndexScanQueryCount,
+        hasFullIndexScan: fullIndexScanQueryCount > 0,
         estimatedFullScanRowsVisited,
-        estimatedNote: 'estimatedFullScanRowsVisited sums table cardinality * calls only when EXPLAIN QUERY PLAN shows a table SCAN without index',
+        tableCounts: cachedTableCounts,
+        estimatedNote: 'estimatedFullScanRowsVisited sums sqlite_master table cardinality * calls when EXPLAIN QUERY PLAN shows a physical table SCAN without index (virtual tables excluded, aliases mapped to physical tables)',
         queries,
       };
     },
@@ -1194,7 +1241,7 @@ export const CONTRACT_THRESHOLDS = Object.freeze({
     tx_session_issue: { p50: 8, p95: 20, kind: 'write-tx', txOp: 'session.issue' },
     tx_driver_consumed: { p50: 16, p95: 40, kind: 'write-tx', txOp: 'driver.consumed' },
     tx_driver_terminal: { p50: 20, p95: 55, kind: 'write-tx', txOp: 'driver.terminal' },
-    tx_envelope_delete: { p50: 16, p95: 40, rssMB: 192, heapMB: 80, kind: 'write-tx', txOp: 'envelope.delete' },
+    tx_envelope_delete: { p50: 16, p95: 40, kind: 'write-tx', txOp: 'envelope.delete' },
   },
   singleSample100kHardCapsMs: {
     read_owner_ceo: 250,
@@ -1255,36 +1302,93 @@ function evaluateStandardOrRefMetric({ scope, metric, actual, baseLimit, refVal,
   }
 }
 
+const EXPECTED_SUBMETRICS_BY_OP = Object.freeze({
+  wake: [
+    'tx_recoverWakeWork',
+    'tx_conversation_send',
+    'tx_execution_prepare',
+    'tx_session_issue',
+    'tx_driver_consumed',
+    'tx_driver_terminal',
+  ],
+  subscribe_push_relevant: ['tx_conversation_send'],
+  subscribe_push_whole: ['tx_conversation_send'],
+  subscribe_push_unrelated: ['tx_conversation_send'],
+});
+
+const EXPECTED_WRITER_SEGMENTS_BY_OP = Object.freeze({
+  wake: ['conversation.send', 'execution.prepare', 'session.issue', 'driver.consumed', 'driver.terminal'],
+  subscribe_push_relevant: ['conversation.send'],
+  subscribe_push_whole: ['conversation.send'],
+  subscribe_push_unrelated: ['conversation.send'],
+});
+
 export function evaluateStage3gVerdict(report, options = {}) {
   const {
     referenceReport = null,
     beforeBaseline = BEFORE_BASELINE,
     thresholds = CONTRACT_THRESHOLDS,
     requireAllStandardTiers = false,
+    allowMissingExplain = false,
   } = options;
 
   const failures = [];
   const warnings = [];
   const checks = [];
 
-  if (report?.identity) {
-    if (report.identity.verifiedBefore === false || report.identity.verifiedAfter === false) {
+  if (!report || typeof report !== 'object') {
+    failures.push('Missing benchmark report object');
+    return { passed: false, failureCount: 1, warningCount: 0, checkCount: 0, failures, warnings, checks };
+  }
+
+  if (!report.identity || typeof report.identity !== 'object') {
+    failures.push('Missing artifact identity verification in report');
+  } else {
+    if (report.identity.verifiedBefore !== true || report.identity.verifiedAfter !== true) {
       failures.push('Artifact identity verification incomplete');
     }
-    if (report.identity.beforeDigest && report.identity.afterDigest && report.identity.beforeDigest !== report.identity.afterDigest) {
+    if (!report.identity.beforeDigest || !report.identity.afterDigest) {
+      failures.push('Missing before/after artifact digest in report.identity');
+    } else if (report.identity.beforeDigest !== report.identity.afterDigest) {
       failures.push('Artifact digest changed between before/after sampling');
     }
-    if (report.identity.expectedRevision && report.identity.revisionMatch === false) {
+    if (report.identity.expectedRevision && report.identity.revisionMatch !== true) {
       failures.push(`Artifact revision mismatch: expected=${report.identity.expectedRevision} actual=${report.identity.resolvedRevision}`);
     }
   }
 
-  if (report?.equivalence && report.equivalence.allExact === false) {
+  if (report.equivalence && report.equivalence.allExact === false) {
     failures.push(`Seeding equivalence check failed (${report.equivalence.mismatchCount ?? 'unknown'} mismatches)`);
+  }
+
+  const runs = Array.isArray(report.runs) ? report.runs : [];
+  if (runs.length === 0) {
+    failures.push('Benchmark report has no recorded runs');
   }
 
   const runsByKey = indexRunsByTierOp(report);
   const refByKey = indexRunsByTierOp(referenceReport);
+
+  if (!allowMissingExplain) {
+    const explainTiers = report.explain?.tiers;
+    if (!report.explain || !Array.isArray(explainTiers) || explainTiers.length === 0) {
+      failures.push('Missing EXPLAIN QUERY PLAN evidence (report.explain)');
+    } else {
+      const explainByTier = new Map(explainTiers.map(t => [t.tier, t]));
+      const runTiers = new Set(runs.map(r => r?.tier).filter(Boolean));
+      for (const t of runTiers) {
+        const expTier = explainByTier.get(t);
+        if (!expTier || !Array.isArray(expTier.queries) || expTier.queries.length === 0) {
+          failures.push(`Missing EXPLAIN QUERY PLAN results for tier ${t}`);
+          continue;
+        }
+        const badQueries = expTier.queries.filter(q => q.error);
+        if (badQueries.length > 0) {
+          failures.push(`EXPLAIN QUERY PLAN failed on tier ${t} (${badQueries.length} query error(s), first: ${badQueries[0].name}: ${badQueries[0].error})`);
+        }
+      }
+    }
+  }
 
   if (requireAllStandardTiers) {
     for (const tier of STANDARD_TIERS) {
@@ -1296,8 +1400,8 @@ export function evaluateStage3gVerdict(report, options = {}) {
     }
   }
 
-  for (const run of report?.runs ?? []) {
-    const scope = `${run.tier}::${run.op}`;
+  for (const run of runs) {
+    const scope = `${run?.tier ?? 'unknown'}::${run?.op ?? 'unknown'}`;
     if (run.error) {
       failures.push(`${scope} failed with error: ${run.error}`);
       continue;
@@ -1305,12 +1409,16 @@ export function evaluateStage3gVerdict(report, options = {}) {
     const spec = resolveOpThreshold(run.op, parseTierRoleCount(run), thresholds);
     const metrics = extractRunMetrics(run);
     if (!spec || !metrics) {
-      warnings.push(`${scope} missing spec or metrics`);
+      failures.push(`${scope} missing contract threshold spec or timing/memory metrics`);
       continue;
     }
 
-    const refRun = refByKey.get(scope);
+    const refRun = referenceReport ? refByKey.get(scope) : null;
     const refMetrics = refRun && !refRun.error ? extractRunMetrics(refRun) : null;
+    if (referenceReport && spec.kind !== 'record-only' && (!refRun || refRun.error || !refMetrics)) {
+      failures.push(`${scope} missing valid reference evidence in --reference report`);
+      continue;
+    }
 
     if (spec.kind === 'record-only') {
       checks.push({ scope, metric: 'record-only', p50: round3(metrics.p50), p95: round3(metrics.p95), ok: true });
@@ -1348,31 +1456,62 @@ export function evaluateStage3gVerdict(report, options = {}) {
       evaluateStandardOrRefMetric({ scope, metric: 'peakHeapMB', actual: metrics.peakHeapMB, baseLimit: spec.heapMB, refVal: refMetrics?.peakHeapMB, failures, checks });
     }
 
-    // 100k single-sample hard caps (check cold probe + all hot samples)
+    // 100k single-sample hard caps (must have valid cold probe + check unrounded samples)
     const is100k = String(run.tier).startsWith('100k-') || Number(run?.counts?.msgCount ?? 0) >= 100000;
     const hardCap = thresholds.singleSample100kHardCapsMs[run.op];
     if (is100k && hardCap !== undefined) {
-      const allSamples = [
-        ...(run.coldProbe?.timingMs?.max != null ? [run.coldProbe.timingMs.max] : []),
-        ...(run.rawTimingsMs ?? []),
-        ...(run.batches ? run.batches.flatMap(b => b.rawTimingsMs ?? []) : []),
-      ];
-      const worst = allSamples.length ? Math.max(...allSamples) : metrics.max;
-      const ok = worst <= hardCap;
-      checks.push({ scope, metric: 'singleSampleHardCapMs', actual: round3(worst), limit: hardCap, ok });
-      if (!ok) {
-        failures.push(`${scope} single-sample max=${round3(worst)}ms exceeded 100k hard upper bound ${hardCap}ms`);
+      const coldMax = run.coldProbe && !run.coldProbe.error
+        ? (run.coldProbe.timingMsRaw?.max ?? run.coldProbe.rawTimingsMsRaw?.[0] ?? run.coldProbe.timingMs?.max)
+        : null;
+      if (coldMax == null || !Number.isFinite(coldMax)) {
+        failures.push(`${scope} missing valid un-warmed cold probe for 100k hard cap ${hardCap}ms`);
+      }
+      const hotSamples = run.rawTimingsMsRaw
+        ?? (run.batches ? run.batches.flatMap(b => b.rawTimingsMsRaw ?? b.rawTimingsMs ?? []) : null)
+        ?? run.rawTimingsMs
+        ?? [];
+      if (hotSamples.length === 0 && coldMax == null) {
+        failures.push(`${scope} missing sample timings for 100k hard cap ${hardCap}ms`);
+      } else {
+        const allSamples = [
+          ...(coldMax != null && Number.isFinite(coldMax) ? [coldMax] : []),
+          ...hotSamples,
+        ];
+        const worst = Math.max(...allSamples);
+        const ok = worst <= hardCap;
+        checks.push({ scope, metric: 'singleSampleHardCapMs', actual: round3(worst), limit: hardCap, ok });
+        if (!ok) {
+          failures.push(`${scope} single-sample max=${round3(worst)}ms exceeded 100k hard upper bound ${hardCap}ms`);
+        }
       }
     }
 
-    // Check sub-metrics (tx_recoverWakeWork, tx_conversation_send, tx_execution_prepare, tx_session_issue, tx_driver_consumed, tx_driver_terminal, tx_envelope_delete)
+    // Required sub-metrics & writer 4-timestamp segments completeness
     const activeSubs = run.subMetricsRaw ?? run.subMetrics;
+    const expectedSubs = EXPECTED_SUBMETRICS_BY_OP[run.op] ?? [];
+    for (const reqSub of expectedSubs) {
+      if (!activeSubs?.[reqSub]) {
+        failures.push(`${scope} missing required subMetric ${reqSub}`);
+      }
+    }
+    const expectedWriterOps = EXPECTED_WRITER_SEGMENTS_BY_OP[run.op] ?? [];
+    for (const reqWriterOp of expectedWriterOps) {
+      const seg = run.writerSegments?.[reqWriterOp];
+      if (!seg || !(seg.sqlMsRaw ?? seg.sqlMs) || !(seg.totalMsRaw ?? seg.totalMs)) {
+        failures.push(`${scope} missing required writerSegments for ${reqWriterOp}`);
+      }
+    }
+
     if (activeSubs) {
       for (const [subKey, subStats] of Object.entries(activeSubs)) {
         const subSpec = thresholds.subMetrics[subKey];
         if (!subSpec || !subStats) continue;
         const subScope = `${scope}#${subKey}`;
         const refSub = refRun?.subMetricsRaw?.[subKey] ?? refRun?.subMetrics?.[subKey];
+        if (referenceReport && !refSub) {
+          failures.push(`${subScope} missing subMetric reference evidence in --reference report`);
+          continue;
+        }
         evaluateStandardOrRefMetric({ scope: subScope, metric: 'p50', actual: subStats.p50, baseLimit: subSpec.p50, refVal: refSub?.p50, failures, checks });
         evaluateStandardOrRefMetric({ scope: subScope, metric: 'p95', actual: subStats.p95, baseLimit: subSpec.p95, refVal: refSub?.p95, failures, checks });
       }
