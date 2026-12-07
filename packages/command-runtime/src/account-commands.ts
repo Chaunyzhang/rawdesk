@@ -1,4 +1,4 @@
-import type { ErrorCode, ExecutionScope, FailedReceipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { ErrorCode, ExecutionScope, FailedReceipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { readExecutionScope } from '@rawdesk/contracts/base';
 import { getValidator as getBaseValidator } from '@rawdesk/contracts/base/validate';
 import type { AccountBinding, AccountRegistration, AgentRef, AgentSelectionReceipt, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
@@ -19,7 +19,9 @@ type AccountMethod = 'occupancy.registerAccount' | 'occupancy.bindAccount';
 
 export interface AccountCommandPorts {
   agentLogin?(tx: TransactionReader, agent: AgentRef, previous?: HarnessSelection):
-    { registration: AccountRegistration } | undefined;
+    { registration: AccountRegistration; legacyLoginRef?: string } | undefined;
+  // Retained solely while frozen field regression U17 pins handwritten Stage-1 profile inheritance.
+  legacySelection?(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): HarnessSelection | undefined;
   identityEvidence?(tx: TransactionReader, sourceRef: string): AccountIdentityEvidence | undefined;
   // Task-25 durably starts the handoff in the same command transaction and
   // publishes the new binding only when it publishes the new occupancy generation.
@@ -108,7 +110,7 @@ export function accountHandlers(ports: AccountCommandPorts) {
       }
       const decision = bindRegisteredAccount(commandId, readRegisteredAccount(tx, selection.accountRef),
         { role: target, scope, selection, version: expectedVersion + 1, occupancyGeneration },
-        () => readAccountBinding(tx, target, scope)?.selection);
+        () => readAccountBinding(tx, target, scope)?.selection ?? ports.legacySelection?.(tx, target, scope));
       if ('error' in decision) return decision;
       // Publishing the effective binding resolves its exact missing-Agent reminder
       // in the same SQLite transaction (015), including writes from an older engine.
@@ -119,7 +121,8 @@ export function accountHandlers(ports: AccountCommandPorts) {
       const originalScope: ExecutionScope = typeof current.businessId === 'string'
         ? { scope: 'business', worldId: target.worldId, businessId: current.businessId }
         : { scope: 'world', worldId: target.worldId };
-      const previousSelection = readAccountBinding(tx, target, originalScope)?.selection;
+      const previousSelection = readAccountBinding(tx, target, originalScope)?.selection ??
+        ports.legacySelection?.(tx, target, originalScope);
       const handoff = ports.handoff(tx, { request, caller, binding, mode, originalOccupant: current,
         ...(previousSelection && { previousSelection }) });
       if ('error' in handoff) return handoff;
@@ -139,10 +142,10 @@ export function accountHandlers(ports: AccountCommandPorts) {
       const { commandId, target, params: { agent, scope, occupancyGeneration, mode, model } } = request;
       const denied = checkHarnessCaller(request, caller);
       if (denied) return failure(commandId, denied, 'target');
-      const prior = readAccountBinding(tx, target, scope)?.selection;
+      const prior = readAccountBinding(tx, target, scope)?.selection ?? ports.legacySelection?.(tx, target, readExecutionScope(tx.world.worldId, scope));
       const login = ports.agentLogin?.(tx, agent, prior);
       if (!login || !sameAgent(agent, login.registration)) return failure(commandId, 'NOT_FOUND', 'params.agent');
-      const registered = registerAccount(tx, login.registration);
+      const registered = registerAccount(tx, login.registration, undefined, login.legacyLoginRef);
       if (registered.pending) return failure(commandId, 'EFFECT_UNKNOWN', 'agent.login');
       // The registration and the seat change commit together. A rejected or
       // replayed selection cannot leave an orphan login or start a second handoff.

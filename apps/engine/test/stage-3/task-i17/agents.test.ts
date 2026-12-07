@@ -19,7 +19,7 @@ import { rehearseMigration } from '@rawdesk/sqlite-store/writer-epoch';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { observeDiscoveredLogin } from '../../../src/execution/account-recovery.js';
 import { agentReaders, worldAgentProfiles, rescanAgents } from '../../../src/execution/agent-commands.js';
-import { refreshExecutionConfig, explicitProfile, selectLocalLogin } from '../../../src/execution/account-config.js';
+import { refreshExecutionConfig, explicitProfile, legacyAccountSelection, readLegacyExecutionConfig, selectLocalLogin } from '../../../src/execution/account-config.js';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { nextMailSelection, prepareMailWake, put } from '../../../src/execution/wake.js';
@@ -167,6 +167,36 @@ it.each(['clear', 'carry'] as const)('publishes an occupied Agent change using t
     expect(generations).toEqual([1]);
     expect(f.write(tx => readAgentBinding(tx, ceo, global))).toMatchObject({ version: 2, occupancyGeneration: 2, model: 'new-model', agent: request.params.agent });
   } finally { f.db.close(); }
+});
+
+it('keeps the ledger ID and configuration revision of a handwritten single-login installation when its role selects Claude', () => {
+  const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-handwritten-'));
+  const f = fixture();
+  try {
+    const legacy = { executable: join(root, 'claude'), configDir: join(root, '.claude'), accountRef: 'original-ledger',
+      accountConfigVersion: 'original-rev', model: 'manual', currency: 'USD', estimatedMicros: 10, estimateSource: 'original',
+      driverVersion: 'original-sdk', windows: [{ windowId: 'week', reservedBps: 1 }] };
+    const agent = { execution: host, driverId: 'claude' };
+    writeFileSync(join(root, 'execution.json'), JSON.stringify({ ...legacy, localAgents: [{ name: 'Claude Code', ...legacy, state: 'available',
+      registration: { ...agent, configRef: 'discovery-key', authMode: 'subscription' } }] }));
+    f.write(tx => {
+      for (const ref of [{ domain: 'organization.world', id: world.worldId }, { domain: 'organization.role', id: ceo.roleId }])
+        put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
+      expect(legacyAccountSelection(tx, ceo, global, readLegacyExecutionConfig(root))).toMatchObject({ accountRef: 'original-ledger' });
+    });
+    const h = accountHandlers({ agentLogin: (tx, agent, prior) => selectLocalLogin(root, tx, agent, prior),
+      legacySelection: (tx, role, scope) => legacyAccountSelection(tx, role, scope, readLegacyExecutionConfig(root)) });
+    const receipt = execute(f.writer, { method: 'occupancy.selectAgent', target: ceo, commandId: 'select', protocolMajor: 1, expectedVersion: 0,
+      params: { agent, scope: global, occupancyGeneration: 0 } }, owner, h['occupancy.selectAgent']);
+    expect(receipt.status).toBe('applied');
+    const commit = worldCommit(f.writer, world, owner);
+    const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'l', buildId: 'b',
+      presets: '', build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, previous: [] };
+    f.post(global, 'original-mail');
+    const wake = prepareRound({ options, world, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo);
+    expect(wake?.config).toMatchObject(legacy);
+    expect(explicitProfile(root, wake!.config.account!, { accountRef: 'original-ledger' }, legacy)?.configDir).toBe(legacy.configDir);
+  } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
 const scan = vi.hoisted(() => vi.fn());

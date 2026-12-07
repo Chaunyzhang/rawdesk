@@ -43,7 +43,7 @@ export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'o
   const account = !unsent ? roleAgent(tx, role, scope, undefined, true) : undefined;
   const localBinding = account?.source === 'explicit' && isDeepStrictEqual(account.execution, options.instance);
   const configured = localBinding
-    ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection) : undefined;
+    ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection, local) : undefined;
   const profile: LaunchProfile | undefined = unsent ? frozen : configured;
   if (!profile) {
     if (account?.source === 'missing' || account?.source === 'unavailable' || localBinding) {

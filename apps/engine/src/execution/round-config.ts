@@ -16,13 +16,11 @@ import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import { readExecutionScope, type WorldAddress, type InstanceAddress } from '@rawdesk/contracts/base';
 import type { WorldCommand } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { explicitProfile, type LegacyExecutionConfig } from './account-config.js';
+import { explicitProfile, readLegacyExecutionConfig as executionConfig, type LegacyExecutionConfig } from './account-config.js';
 import { roleAgent } from './role-agent.js';
 
-// Retain executionConfig signature solely for F05 in-flight callers (schedule.ts, reconnect-actions.ts).
-export function executionConfig(_root: string): LegacyExecutionConfig | undefined {
-  return undefined;
-}
+// Retain executionConfig re-export for F05 in-flight callers and frozen field regression U17.
+export { executionConfig };
 
 export function creatorAgent(_root?: string): CreatorAgent {
   return (tx, role, scope) => {

@@ -42,7 +42,8 @@ export function readRegisteredAccount(tx: AccountReader, accountRef: string) {
   return { account, ...(link?.suspected && { suspectedIdentitySourceRef: link.suspected.sourceRef }) };
 }
 
-export function registerAccount(tx: AccountReader, registration: AccountRegistration, evidence?: AccountIdentityEvidence) {
+export function registerAccount(tx: AccountReader, registration: AccountRegistration, evidence?: AccountIdentityEvidence,
+  legacyLoginRef?: string) {
   // An opaque reference supplied by the command is insufficient to link accounts.
   const { identityEvidenceRef, execution, driverId, configRef, authMode } = registration;
   const ref = configurationRef(registration);
@@ -61,7 +62,8 @@ export function registerAccount(tx: AccountReader, registration: AccountRegistra
     return { result: readRegisteredAccount(tx, link.accountRef)!.account, changes: { rows }, pending: true };
   }
   const verifiedAlias = identity && tx.readRow(identityRef(identity.key))?.value.accountRef as string | undefined;
-  const ownRef = 'account-' + ref.id;
+  // Retain explicit legacy accountRef only while frozen field regression U17 pins handwritten Stage-1 profiles.
+  const ownRef = legacyLoginRef ?? 'account-' + ref.id;
   const accountRef = verifiedAlias ?? link?.accountRef ?? ownRef;
   const existing = readRegisteredAccount(tx, accountRef);
   const account = existing?.account;
