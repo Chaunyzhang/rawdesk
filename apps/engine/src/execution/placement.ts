@@ -56,7 +56,7 @@ export function companyPlacement({ db, writer, commit, options, peer, closeWorke
     closeWorker,
     identityEvidence: (tx, id) => tx.readRow({ domain: 'execution.accountIdentityEvidence', id })?.value as AccountIdentityEvidence | undefined,
     legacySelection(tx, role, scope) {
-      const agent = roleAgent(tx, role, scope, readLegacyExecutionConfig(root));
+      const agent = roleAgent(tx, role, scope, readLegacyExecutionConfig(root), true);
       return agent.source === 'legacy' ? agent.selection : undefined;
     },
     resolveTarget(tx, target) {

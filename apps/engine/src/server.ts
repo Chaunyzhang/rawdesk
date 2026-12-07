@@ -86,16 +86,25 @@ export function mailHandlers(directory: string, company: CompanyAddress, company
     const { recipients, conversationId } = (wire as LocalSend).params;
     return directConversation({ ...tx.company, kind: caller.principal, subjectId: caller.subjectId }, recipients, conversationId, tx.readRow);
   }
+  function invalidArgument(reason: unknown, commandId: string) {
+    const domain = reason as Partial<CommandError> | null;
+    if (domain?.code !== 'INVALID_ARGUMENT' || typeof domain.location !== 'string') throw reason;
+    const error = { ...localFailure(domain.code, commandId).error, location: domain.location };
+    return { commandId, status: 'failed' as const, error };
+  }
   const send = (systemNotice: boolean): CommandHandler => ({
-    versionedRow: (request, caller, tx) => membershipRef(mailConversation(request, caller, tx, systemNotice)),
+    versionedRow(request, caller, tx) {
+      try { return membershipRef(mailConversation(request, caller, tx, systemNotice)); }
+      catch (reason) { return invalidArgument(reason, request.commandId); }
+    },
     decide(tx, wire, caller) {
       const request = wire as LocalSend;
       const session = (caller as AuthenticatedCaller & { session?: SessionToken<'wire'> }).session;
+      const conversationId = mailConversation(request, caller, tx, systemNotice);
       const role = request.params.recipients[0];
       const explicit = request.params.scope || request.params.businessId || request.params.companyId;
       const owner = workScope(tx, explicit ? request.params : session ?? {}, role);
       const directory = workDirectory(tx, owner, role, request.params.workspace);
-      const conversationId = mailConversation(request, caller, tx, systemNotice);
       const membership = tx.readRow(membershipRef(conversationId));
       const params = { ...request.params, ...(explicit || session?.scope ? owner : {}), conversationId };
       const decision = sendMessage({ ...request, params }, {
@@ -120,10 +129,7 @@ export function mailHandlers(directory: string, company: CompanyAddress, company
       if (!isDeepStrictEqual(company, tx.company)) return { commandId: request.commandId, status: 'failed',
         error: localFailure('ACCESS_DENIED', request.commandId).error };
       try { return handler.decide(tx, request, caller); } catch (reason) {
-        const domain = reason as Partial<CommandError> | null;
-        if (domain?.code !== 'INVALID_ARGUMENT' || typeof domain.location !== 'string') throw reason;
-        const error = { ...localFailure(domain.code, request.commandId).error, location: domain.location };
-        return { commandId: request.commandId, status: 'failed', error };
+        return invalidArgument(reason, request.commandId);
       }
     } } satisfies CommandHandler;
   };

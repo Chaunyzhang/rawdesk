@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
@@ -59,10 +60,14 @@ export function roleAgentBindings(root: string, company: CompanyAddress, page: C
     const { current } = occupancyOf(tx, role, false);
     const scope = requestedScope ? readExecutionScope(company.companyId, requestedScope) :
       current?.sessionId && (current.scope || current.businessId) ? readExecutionScope(company.companyId, current) : workScope(tx, {}, role);
-    const effective = roleAgent(tx, role, scope, legacy);
+    let effective = roleAgent(tx, role, scope, legacy);
+    if (!requestedScope && effective.source === 'missing' && !('inherited' in effective)) {
+      const home = workScope(tx, {}, role);
+      if (!isDeepStrictEqual(scope, home)) effective = roleAgent(tx, role, home, legacy);
+    }
     const binding = 'binding' in effective ? effective.binding : undefined;
     const selection = binding?.selection ?? (effective.source === 'legacy' ? effective.selection : undefined);
-    roles.push({ role, scope, displayName: info.values.displayName ?? '未命名岗位', source: effective.source,
+    roles.push({ role, scope: effective.selectionScope, displayName: info.values.displayName ?? '未命名岗位', source: effective.source,
       ...(selection && { selection }), bindingVersion: binding?.version ?? 0,
       occupancyGeneration: current?.sessionId ? Number(current.occupancyGeneration) : 0 });
   }

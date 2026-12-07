@@ -121,11 +121,6 @@ it.each(['legacy', 'explicit'] as const)('runs a new business from the owner thr
     const spawned = (await manager.tool('organization_spawn_worker', pm, { presetRoleKey: 'worker', displayName: '验收员' })).result;
     expect(spawned).toMatchObject({ businessId: scope.businessId, parent: pm });
     const worker: RoleAddress = spawned.role;
-    const bindings = (await query('agents.bindings', company, { scope })).roles;
-    for (const who of [leader, pm, worker]) expect(bindings).toContainEqual(expect.objectContaining({
-      role: who, source, bindingVersion: source === 'explicit' ? 1 : 0,
-      selection: expect.objectContaining({ accountRef, driverId: 'claude' }),
-    }));
     const sub = (await manager.tool('assignments_dispatch', pm,
       { ...task, workspace, offeredTo: worker, conversationId: 'owner/ceo', causeId: parent.assignmentId })).result.assignment;
     await manager.finish();
@@ -147,6 +142,13 @@ it.each(['legacy', 'explicit'] as const)('runs a new business from the owner thr
     expect(final.received).toMatchObject({ causeId: parent.assignmentId, conversationId: parent.origin.conversationId });
     expect(await final.tool('conversation_send', company, { ...report, recipients: [] })).toMatchObject({ result: { deliveries: [] } });
     await final.finish();
+    for (const params of [{}, { scope }]) {
+      const bindings = (await query('agents.bindings', company, params)).roles;
+      for (const who of [leader, pm, worker]) expect(bindings).toContainEqual(expect.objectContaining({
+        role: who, scope, source, bindingVersion: source === 'explicit' ? 1 : 0,
+        selection: expect.objectContaining({ accountRef, driverId: 'claude' }),
+      }));
+    }
 
     for (const [who, letters, assignments] of [
       [raw, [start, offer, welcome, accepted, delivery, report], [parent]],

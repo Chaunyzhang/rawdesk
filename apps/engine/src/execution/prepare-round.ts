@@ -79,7 +79,7 @@ export function prepareRound(deps: {
     const { scope, workspace } = selected;
     const snapshot = prior && tx.readRow(accountSnapshot(prior.binding))?.value.contents;
     const frozen: LaunchConfig | undefined = unsent?.launchProfile ?? (typeof snapshot === 'string' ? JSON.parse(snapshot) : undefined);
-    const account = roleAgent(tx, role, scope, local, !unsent && !trigger);
+    const account = roleAgent(tx, role, scope, local, true);
     if (!frozen && account.source === 'missing') {
       const notice = missingAccountNotice(tx, role, scope);
       if (notice.rows.length) tx.apply(notice);

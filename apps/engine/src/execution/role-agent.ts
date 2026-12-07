@@ -17,13 +17,14 @@ function scopedAgent(tx: TransactionReader, role: RoleAddress, scope: ExecutionS
 }
 
 export function roleAgent(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope,
-  legacy: LegacyExecutionConfig | undefined, directedWork = false) {
-  const selected = scopedAgent(tx, role, scope, legacy);
-  if (!directedWork || 'binding' in selected || 'inherited' in selected) return selected;
+  legacy: LegacyExecutionConfig | undefined, useHomeScope = false) {
+  const at = (selectionScope: ExecutionScope) => ({ ...scopedAgent(tx, role, selectionScope, legacy), selectionScope });
+  const selected = at(scope);
+  if (!useHomeScope || 'binding' in selected || 'inherited' in selected) return selected;
   const home = organizationObject(tx, { kind: 'role', id: role.roleId })?.values.executionScope;
   if (!home || home.scope === scope.scope && home.businessId === scope.businessId) return selected;
-  // A directed letter keeps its own budget, roots and grants. The recipient
-  // can use its appointed Agent when this work scope has no separate binding.
-  const appointed = scopedAgent(tx, role, readExecutionScope(tx.company.companyId, home), legacy);
-  return appointed.source === 'missing' && !('inherited' in appointed) ? selected : appointed;
+  // Work keeps its own budget, roots and grants even when the Agent is appointed at home.
+  const appointed = at(readExecutionScope(tx.company.companyId, home));
+  return appointed.source === 'missing' && !('inherited' in appointed)
+    ? selected : appointed;
 }
