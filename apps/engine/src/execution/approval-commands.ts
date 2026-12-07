@@ -213,14 +213,21 @@ export function approvalDecisionCommands(deps: {
   decisionsChanged: ReturnType<typeof notifyDecisions>; schedule(): void;
 }): Record<string, WorldCommand> {
   const { options, world, db, writer, committed, decisionsChanged, schedule } = deps;
+  const receiptExists = db.prepare(`SELECT 1 FROM command_receipts WHERE world_id=? AND source_device_id=?
+    AND principal=? AND subject_id=? AND source_generation=? AND command_id=?`);
   const decideApproval: WorldCommand = async (command, caller, registered) => {
     const request = command as WorkRequest<'approvals.approve' | 'approvals.reject'>;
+    if (caller.principal === 'role') {
+      // The owner writer only needs the role identity for its denial audit.
+      // A revoked session cannot authorize writes and must not prevent that audit.
+      const { source, principal, subjectId, sourceGeneration } = caller;
+      return executeApprovalOwnerChange(writer, request, { source, principal, subjectId, sourceGeneration },
+        undefined, lookupTool());
+    }
     let source: ToolObservation = null;
     // The owner writer still authenticates the caller and checks the full request digest on replay.
-    const hasReceipt = () => worldCommit(writer, world, caller)('approvals.findReceipt', tx => Boolean(tx.findReceipt({
-      worldId: tx.world.worldId, sourceDeviceId: caller.source.deviceId, principal: caller.principal,
-      subjectId: caller.subjectId, sourceGeneration: caller.sourceGeneration, commandId: command.commandId,
-    })));
+    const hasReceipt = () => receiptExists.get(world.worldId, caller.source.deviceId, caller.principal,
+      caller.subjectId, caller.sourceGeneration, command.commandId);
     if (command.method === 'approvals.approve' && !hasReceipt()) {
       const row = db.prepare("SELECT value_json->>'$.binding.target.baseSha' AS base FROM current_rows WHERE domain='approvals.action' AND id=?")
         .get(request.params.actionId);

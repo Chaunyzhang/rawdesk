@@ -24,7 +24,7 @@ function mailPair() {
   const calls: string[] = [];
   const paired = pairPorts(a, [identity(B)]);
   pairPorts(b, [identity(A)]);
-  const versions = { 'devices.receiveMail': 1, 'devices.reconcileMail': 0, 'devices.lookupMail': 0 };
+  const versions = { 'devices.receiveMail': 1, 'devices.reconcileMail': 0, 'devices.lookupMail': 1 };
   const scheduleRetry = vi.fn(() => () => {});
   const transport = { async control(target) {
     const trust = paired.read(target);
@@ -102,8 +102,7 @@ it('keeps unsent mail queued across a pairing mismatch and delivers it after the
 });
 
 it('halts only the conflicting commandId and delivers the following letter to the same peer in the same scan', async () => {
-  const { left, right, sender, queue, status, link, versions, calls, scheduleRetry } = mailPair();
-  versions['devices.lookupMail'] = 1;
+  const { left, right, sender, queue, status, link, calls, scheduleRetry } = mailPair();
   const late = queue('late');
   const envelope = left.prepare(link, peerOutboxKey(late))!;
   right.reconcile(link, late);

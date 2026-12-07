@@ -44,7 +44,7 @@ const digest = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 const manifest: ChunkManifest = { uploadId: 'upload-brief', byteLength: 3, chunks: [{ offset: 0, length: 3, digest }],
   asset: { scope: { scope: 'world', worldId: A.worldId }, version: { artifactId: 'brief', version: 1, holder: authorA.peer.address, digest } } };
 const presets = resolve(import.meta.dirname, '../../../../../presets');
-const { peerMailRoutes } = await import(new URL('../../../../supervisor/target/src/peer-mail.js', import.meta.url).href);
+const { peerMailRoutes } = await import(new URL('../../../../supervisor/src/peer-mail.ts', import.meta.url).href);
 const withoutWriter: Pick<LanPorts, 'operations' | 'deliver'> = peerMailRoutes().remote;
 
 function open(root: string, local: ReturnType<typeof identity>, remote: ReturnType<typeof identity>,

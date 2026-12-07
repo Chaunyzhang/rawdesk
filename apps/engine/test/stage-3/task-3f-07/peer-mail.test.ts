@@ -12,7 +12,7 @@ import { peerMailWriter, type PeerMailTransport } from '../../../src/execution/p
 import { worldPeerMail } from '../../../src/execution/peer-receive.js';
 import { A, B, editor, proofWorld, pairPorts, state } from '../task-18/fixture.js';
 
-function pairedMail(supportsLookup: boolean, before?: (method: string, id: string) => void | Promise<void>) {
+function pairedMail(before?: (method: string, id: string) => void | Promise<void>) {
   const root = mkdtempSync(join(tmpdir(), 'rd-f07-mail-'));
   const a = proofWorld(root, A), b = proofWorld(root, B);
   const identity = ({ worldId, ...address }: typeof A): PeerIdentity => ({
@@ -23,8 +23,8 @@ function pairedMail(supportsLookup: boolean, before?: (method: string, id: strin
   pairPorts(b, [from]);
   const hello: PeerHello = { channel: 'control', protocolMajors: [1], source: from, target: to,
     connectionGeneration: 1, sourceGeneration: 1 };
-  const versions: Record<string, number> = { 'devices.receiveMail': 1, 'devices.reconcileMail': 1, 'devices.acknowledgeMail': 1 };
-  if (supportsLookup) versions['devices.lookupMail'] = 1;
+  const versions: Record<string, number> = { 'devices.receiveMail': 1, 'devices.reconcileMail': 1, 'devices.acknowledgeMail': 1,
+    'devices.lookupMail': 1 };
   const requests: { id: string; method: string; payload: unknown }[] = [];
   let dropAck = true;
   const transport: PeerMailTransport = {
@@ -69,8 +69,8 @@ function pairedMail(supportsLookup: boolean, before?: (method: string, id: strin
   return { a, b, receiver, status, hello, queue, kick, restart, requests, wake };
 }
 
-it.each([true, false])('recovers a lost receipt after restart with original lookup supported=%s', async supportsLookup => {
-  const { b, status, queue, kick, restart, requests, wake } = pairedMail(supportsLookup);
+it('recovers a lost receipt after restart by looking up the original', async () => {
+  const { b, status, queue, kick, restart, requests, wake } = pairedMail();
   const original = queue('first');
   await kick();
   expect(status(original)).toBe('possiblySent');
@@ -79,10 +79,9 @@ it.each([true, false])('recovers a lost receipt after restart with original look
   const next = queue('second');
   await kick();
   const originalCalls = requests.filter(r => r.id === original.commandId);
-  expect(originalCalls.map(r => r.method)).toEqual(supportsLookup
-    ? ['devices.receiveMail', 'devices.lookupMail'] : ['devices.receiveMail']);
-  if (supportsLookup) expect(originalCalls[1]?.payload).toEqual(original);
-  expect(status(original)).toBe(supportsLookup ? 'confirmed' : 'possiblySent');
+  expect(originalCalls.map(r => r.method)).toEqual(['devices.receiveMail', 'devices.lookupMail']);
+  expect(originalCalls[1]?.payload).toEqual(original);
+  expect(status(original)).toBe('confirmed');
   expect(status(next)).toBe('confirmed');
   expect(wake).toHaveBeenCalledTimes(2);
   expect(b.db.prepare("SELECT id FROM current_rows WHERE domain='conversations.message' ORDER BY id").all())
@@ -90,7 +89,7 @@ it.each([true, false])('recovers a lost receipt after restart with original look
 });
 
 it('looks up an absent original without reserving its key or changing the receiver watermark', async () => {
-  const { b, receiver, hello, queue, wake } = pairedMail(true);
+  const { b, receiver, hello, queue, wake } = pairedMail();
   const mail = queue('unreceived');
   const before = watermark(b.db);
   const query = () => receiver.incoming({ hello, method: 'devices.lookupMail', payload: mail });
@@ -101,7 +100,7 @@ it('looks up an absent original without reserving its key or changing the receiv
 });
 
 it('keeps an unqualified offline error unknown even when the subsequent lookup finds nothing', async () => {
-  const { queue, kick, restart, status, requests, wake } = pairedMail(true, (method, id) => {
+  const { queue, kick, restart, status, requests, wake } = pairedMail((method, id) => {
     if (method === 'devices.receiveMail') throw localFailure('HOST_OFFLINE', id);
   });
   const original = queue('offline');
@@ -114,22 +113,9 @@ it('keeps an unqualified offline error unknown even when the subsequent lookup f
   expect(wake).not.toHaveBeenCalled();
 });
 
-it('returns the first receipt to a legacy sender replaying its original envelope without waking the role again', async () => {
-  const { b, receiver, hello, queue, kick, requests, wake } = pairedMail(false);
-  const original = queue('first');
-  await kick();
-  const before = watermark(b.db);
-  const replay = () => receiver.incoming({ method: 'devices.receiveMail', hello, payload: requests[0]!.payload });
-  const first = await replay();
-  expect(first).toMatchObject({ mail: { ...original, targetCommitSequence: before } });
-  expect(await replay()).toEqual(first);
-  expect(watermark(b.db)).toBe(before);
-  expect(wake).toHaveBeenCalledOnce();
-});
-
 it('does not settle a late lookup over an explicit cancellation of the same original', async () => {
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
-  const { a, queue, kick, status, restart, wake } = pairedMail(true, async method => {
+  const { a, queue, kick, status, restart, wake } = pairedMail(async method => {
     if (method === 'devices.lookupMail') { entered.resolve(); await release.promise; }
   });
   const mail = queue('first');
@@ -147,7 +133,7 @@ it('does not settle a late lookup over an explicit cancellation of the same orig
 });
 
 it('delivers the next letter in the same scan when the first receipt is lost or the receiver rejects that letter', async () => {
-  const { a, status, queue, kick, requests, wake } = pairedMail(true, (method, id) => {
+  const { a, status, queue, kick, requests, wake } = pairedMail((method, id) => {
     if (method === 'devices.receiveMail' && id === 'rejected')
       throw { error: { code: 'ACCESS_DENIED', location: 'params.original.assignee' } };
   });

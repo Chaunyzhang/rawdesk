@@ -2,6 +2,10 @@ import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import type { BroadcastChannel } from 'node:worker_threads';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '@rawdesk/command-runtime/owner-authorize';
+import { checkPlacementWrite } from '@rawdesk/command-runtime/occupancy-commands';
+import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
+import { revokeSessionTokens } from '@rawdesk/command-runtime/session-caller';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { readApprovalCard } from '@rawdesk/command-runtime/managed-action';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { trustRef } from '@rawdesk/privacy/device-trust';
@@ -17,11 +21,12 @@ import { editor, fixture, host, link, opened, owner, route, world } from '../tas
 async function pending() {
   const f = fixture();
   onTestFinished(() => f.db.close());
-  const { round, tree, launch, permit } = opened(f);
+  const { round, tree, launch, permit, caller } = opened(f);
   const peer = route(link.connectionGeneration, link.engineLaunchId, permit.binding.accountRef);
   const options = { launch: link.engineLaunchId, instance: host } as Start;
   const committed = { postMessage: vi.fn() } as unknown as BroadcastChannel;
-  const deps = { options, world, db: f.db, writer: f.writer, commit: worldCommit(f.writer, world, owner), committed };
+  const writer = worldTransactions(f.db, world, checkPlacementWrite);
+  const deps = { options, world, db: f.db, writer, commit: worldCommit(writer, world, owner), committed };
   const approvals = managedToolActions(deps);
   const actionId = JSON.stringify([round.attemptId, 'action', tree.launchId, 'call']);
   const source: ManagedToolSource = { tree, round, coverage: [], binding: { actionId, parameterDigest: 'original',
@@ -42,7 +47,8 @@ async function pending() {
   }
   const changed = vi.fn();
   const decisions = approvalDecisionCommands({ ...deps, decisionsChanged: changed, schedule() {} });
-  const send = (command: WireCommandEnvelope) => decisions[command.method]!(command, owner, control);
+  const send = (command: WireCommandEnvelope, actor: AuthenticatedCaller = owner) =>
+    decisions[command.method]!(command, actor, actor.principal === 'owner' ? control : undefined);
   expect(await send(signed('approvals.setRules', 'approvals.rules:' + world.worldId, 0, { rules: [{ operation: source.observed.operation, ruleId: 'count' }] })))
     .toMatchObject({ status: 'applied' });
   expect(await approvals.peerManagedTool!({ peer, launch, value: { method: 'admit', source } }))
@@ -51,19 +57,37 @@ async function pending() {
   const { version, approval: { approvalId }, action: { bindingDigest } } = card();
   const approve = signed('approvals.approve', approvalId, version, { approvalId, actionId, bindingDigest });
   changed.mockClear(); broker.mockClear();
-  return { f, observed, actionId, deps, permit, broker, control, send, signed, card, changed, approve };
+  return { f, caller, observed, actionId, deps, permit, broker, control, send, signed, card, changed, approve };
 }
 
 it('returns the authenticated original approval receipt after the peer goes offline, without notifying a second time', async () => {
-  const { f, approve, send, broker, changed } = await pending();
+  const { f, approve, send, broker, changed, deps } = await pending();
+  const writes = vi.spyOn(deps.writer, 'commit');
   const first = await send(approve);
   expect(first).toMatchObject({ status: 'applied', result: { decisionId: expect.any(String), outcome: 'approved' } });
   broker.mockRejectedValue(new transport.BrokerNotConnected('offline'));
   expect(await send(approve)).toEqual(first);
   expect(await send({ ...approve, params: { ...approve.params, bindingDigest: 'different' } })).toMatchObject({ status: 'failed' });
+  expect(writes.mock.calls.map(([command]) => command.method)).toEqual(Array(3).fill('approvals.approve'));
   expect(broker).toHaveBeenCalledTimes(1);
   expect(changed).toHaveBeenCalledTimes(1);
   expect(f.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='approvals.decision'").get()?.n).toBe(1);
+});
+
+it('audits an approve request from a role with a revoked token and returns a failed receipt', async () => {
+  const { f, caller, send, approve, card, changed, broker } = await pending();
+  f.write(tx => tx.apply(revokeSessionTokens(tx, [caller.session.tokenDigest])));
+  expect(await send(approve, caller)).toEqual({ commandId: approve.commandId, status: 'failed',
+    error: { code: 'ACCESS_DENIED', location: 'owner.control', retry: 'none', correlationId: approve.commandId } });
+  const audits = f.db.prepare(`SELECT value_json FROM current_rows WHERE domain='owner.audit'
+    AND value_json->>'$.commandId'=?`).all(approve.commandId);
+  expect(audits.map(row => JSON.parse(String(row.value_json)))).toEqual([expect.objectContaining({
+    identityKind: 'role', subjectId: caller.subjectId, operation: 'approvals.approve',
+    targetRef: approve.params.approvalId, result: 'denied',
+  })]);
+  expect(card().approval.state).toBe('pending');
+  expect(changed).not.toHaveBeenCalled();
+  expect(broker).not.toHaveBeenCalled();
 });
 
 it('closes an in-flight approval in the unpair commit before a late original observation can release it', async () => {
@@ -90,11 +114,14 @@ it('closes an in-flight approval in the unpair commit before a late original obs
 });
 
 it('requires the budget consumption for the same attempt before a peer approval can release', async () => {
-  const { f, observed, permit, send, approve, broker, card } = await pending();
+  const { f, observed, deps, permit, send, approve, broker, card } = await pending();
   // The reattached host presents a launch with the right permit ID but the wrong consumption.
   // Keep the actual reservation and its single consumption intact.
   const launch = { ...observed.launch, permit: { ...permit, consumptionId: 'other-charge' } };
   f.write(tx => put(tx, { domain: 'execution.remoteLaunch', id: observed.source.round.attemptId }, launch));
+  await expect(managedToolActions(deps).peerManagedTool!({
+    peer: observed.peer, launch, value: { method: 'admit', source: observed.source },
+  })).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
   broker.mockResolvedValue({ ...observed, launch });
   expect(await send(approve)).toMatchObject({ status: 'failed' });
   expect(card().decision).toBeUndefined();
