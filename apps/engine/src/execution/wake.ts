@@ -17,8 +17,8 @@ import type { BudgetPort } from '@rawdesk/command-runtime/round-ports';
 import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { bind } from '@rawdesk/occupancy/attempt';
 import { grantRef } from '@rawdesk/privacy/grant';
-import { membershipRef, sendMessage, withinWorkspace, type ConversationMembership } from '@rawdesk/conversations/mailbox';
-import { addressedMembers, asMember, requestsWake } from '@rawdesk/conversations/members';
+import { withinWorkspace } from '@rawdesk/conversations/mailbox';
+import { requestsWake } from '@rawdesk/conversations/members';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
@@ -390,28 +390,6 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   if (marker && mail.some(message => mailWakesRole(db, round.role, message)))
     put(tx, mailWakeupRef(round.role), { ...marker.value, status: 'inRound' });
   return intent;
-}
-
-// The terminal ingestion path supplies the triggering letter, never a letter that
-// was picked up on the side. Explicit groups keep the triggering audience.
-export function terminalMail(tx: TransactionReader, intent: MailIntent, messageId: string, body: string) {
-  const { role } = intent.round;
-  const sender = asMember(role);
-  const origin = intent.occurrence ? undefined :
-    tx.readRow({ domain: 'conversations.message', id: intent.causeId })?.value as Message<'wire'> | undefined;
-  if (!intent.occurrence && origin?.conversationId !== intent.conversationId) throw new Error('Missing triggering letter');
-  const snapshot = origin && tx.readRow(membershipVersionRef(origin.conversationId, origin.memberVersion))?.value as MembershipSnapshot | undefined;
-  const legacy = tx.readRow(membershipRef(intent.conversationId));
-  const membership = snapshot ? { version: snapshot.memberVersion, value: snapshot } :
-    legacy && { version: legacy.version, value: legacy.value as ConversationMembership };
-  const recipients = membership?.value.kind ? addressedMembers(membership.value, sender) : origin?.sender.kind === 'role' && origin.sender.subjectId !== role.roleId
-    ? [{ ...tx.world, roleId: origin.sender.subjectId }] : [];
-  return sendMessage({ method: 'conversation.send', protocolMajor: 1, target: tx.world, commandId: intent.commandId,
-    params: { conversationId: intent.conversationId, workspace: intent.workspace, ...(intent.scope ?? {}), causeKind: origin ? 'message' : 'action',
-      causeId: intent.causeId, messageId, recipients, body } }, {
-    workspace: intent.workspace, sender, commitSequence: tx.commitSequence, ...(membership && { membership }),
-    hasRole: recipient => !!tx.readRow({ domain: 'organization.role', id: recipient.roleId }),
-  }).changes;
 }
 
 export function occupancyStatus(snapshot: WorldSnapshot, role: RoleAddress): OccupancyStatus<'wire'> {

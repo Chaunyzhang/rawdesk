@@ -1,6 +1,7 @@
 import { performanceScript } from './test-field-regressions.mjs';
 
 export const commonTests = [
+  'apps/engine/test/stage-3/task-i18/relay.test.ts',
   'apps/engine/test/s1view/round-history.test.ts',
   'apps/engine/test/stage-2/task-4/world-evidence.test.ts',
   'apps/engine/test/stage-2/task-11/provider-requests.test.ts',

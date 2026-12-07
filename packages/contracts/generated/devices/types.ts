@@ -11,24 +11,25 @@ type PositiveSequence = number;
 type LocalProofBinding = unknown;
 
 /**
- * Local direct mail without a conversation ID. A single recipient addresses a role. A role
- * uses an empty list to address the owner.
+ * Local direct mail. The engine selects a dialogue from the participating roles. An empty
+ * list from a role addresses the owner.
  *
  * Some Stage-1 messages and original source references had no ownership fields at all.
  */
 export type DirectMessageParams<View extends "legacy" | "wire" = "legacy"> = {
-    body:        string;
-    businessId?: string;
-    causeId?:    string;
-    causeKind?:  MessageCauseKind;
-    groupId?:    string;
-    mentions?:   RoleAddress[];
-    messageId:   string;
-    recipients:  RoleAddress[];
-    relationId?: string;
-    scope?:      ScopeKind;
-    workspace?:  WorkspaceRef;
-    worldId?:    string;
+    body:            string;
+    businessId?:     string;
+    causeId?:        string;
+    causeKind?:      MessageCauseKind;
+    conversationId?: string;
+    groupId?:        string;
+    mentions?:       RoleAddress[];
+    messageId:       string;
+    recipients:      RoleAddress[];
+    relationId?:     string;
+    scope?:          ScopeKind;
+    workspace?:      WorkspaceRef;
+    worldId?:        string;
 } & (View extends "legacy" ? { scope?: "business" } : {})
 
 /**

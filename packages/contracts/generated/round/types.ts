@@ -21,7 +21,9 @@ export type ActivityDetail = {
     kind:              ActivityDetailKind;
     parentToolCallId?: string;
     /**
-     * Provenance in the round read view. A reply is the copy delivered to the conversation.
+     * In the round view, message identifies an explicit outgoing letter. A reply is the final
+     * text of the round, shown in the reporting role’s owner conversation without mail delivery
+     * or wakeup.
      */
     speechSource?: SpeechSource;
     taskId?:       string;
@@ -33,7 +35,9 @@ export type ActivityDetail = {
 export type ActivityDetailKind = "speech" | "toolCall" | "command" | "toolResult" | "fileChange" | "subagent" | "backgroundTask" | "approval" | "intervention" | "interrupt" | "message" | "terminal" | "vendorEvent";
 
 /**
- * Provenance in the round read view. A reply is the copy delivered to the conversation.
+ * In the round view, message identifies an explicit outgoing letter. A reply is the final
+ * text of the round, shown in the reporting role’s owner conversation without mail delivery
+ * or wakeup.
  */
 export type SpeechSource = "action" | "reply" | "message";
 

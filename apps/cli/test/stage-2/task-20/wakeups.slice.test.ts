@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { macOSLayout, type WorldAddress, type RoleAddress, type TargetAddress } from '@rawdesk/contracts/base';
+import { macOSLayout, type ConversationSnapshot, type WorldAddress, type RoleAddress, type TargetAddress } from '@rawdesk/contracts/base';
 import type { ScheduleRule, SourceDefinition, WaitParams, WakeOccurrence, WakeStatus, WakeStatusParams } from '@rawdesk/contracts/collaboration';
 import type { OccupancyStatus } from '@rawdesk/contracts/round';
 import { engineAt, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
@@ -181,6 +181,10 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
         return occurrence;
       });
       expect((await status(role, { occurrenceId: occurrence.occurrenceId })).occurrences).toEqual([occurrence]);
+      // #18: scheduled and wait-triggered turns both report into the role's owner chat.
+      const reports = await cli<ConversationSnapshot>(['conversation', 'read'], role, { conversationId: 'owner/' + role.roleId });
+      expect(reports.replies).toContainEqual(expect.objectContaining({ round: occurrence.round, body: 'reviewed' }));
+      expect(reports.messages.some(mail => mail.body === 'reviewed')).toBe(false);
       return occurrence;
     }
 

@@ -67,7 +67,10 @@ export type RoundActivityItem = {
     activity:          ActivityDetail;
     body:              string;
     commitSequence:    number;
+    conversationId?:   string;
     holder:            InstanceAddress;
+    messageId?:        string;
+    recipients?:       RoleAddress[];
     recordId:          string;
     relatedSourceIds?: string[];
     round:             RoundRef;
@@ -84,7 +87,9 @@ export type ActivityDetail = {
     kind:              ActivityKind;
     parentToolCallId?: string;
     /**
-     * Provenance in the round read view. A reply is the copy delivered to the conversation.
+     * In the round view, message identifies an explicit outgoing letter. A reply is the final
+     * text of the round, shown in the reporting role’s owner conversation without mail delivery
+     * or wakeup.
      */
     speechSource?: SpeechSource;
     taskId?:       string;
@@ -96,13 +101,22 @@ export type ActivityDetail = {
 export type ActivityKind = "speech" | "toolCall" | "command" | "toolResult" | "fileChange" | "subagent" | "backgroundTask" | "approval" | "intervention" | "interrupt" | "message" | "terminal" | "vendorEvent";
 
 /**
- * Provenance in the round read view. A reply is the copy delivered to the conversation.
+ * In the round view, message identifies an explicit outgoing letter. A reply is the final
+ * text of the round, shown in the reporting role’s owner conversation without mail delivery
+ * or wakeup.
  */
 export type SpeechSource = "action" | "reply" | "message";
 
 export type InstanceAddress = {
     deviceId:   string;
     instanceId: string;
+}
+
+export type RoleAddress = {
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+    worldId:    string;
 }
 
 /**
@@ -115,13 +129,6 @@ export type RoundRef = {
     role:                RoleAddress;
     roundId:             string;
     sessionId:           string;
-}
-
-export type RoleAddress = {
-    deviceId:   string;
-    instanceId: string;
-    roleId:     string;
-    worldId:    string;
 }
 
 /**

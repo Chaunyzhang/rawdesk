@@ -22,7 +22,7 @@ export function queuedDelivery(mail: Message<'wire'>, role: RoleAddress): Messag
 export function correctionSource(tx: Reader, id: string, recordId?: string): OriginalSource | undefined {
   const driver = tx.readRow({ domain: 'memory.roundSource', id })?.value as OriginalSource | undefined;
   if (driver) return driver;
-  const record = (tx.readRow({ domain: 'execution.mailSource', id })?.value ??
+  const record = (tx.readRow({ domain: 'execution.finalEvidence', id })?.value ?? tx.readRow({ domain: 'execution.mailSource', id })?.value ??
     (recordId && tx.readRow({ domain: 'memory.original', id: recordId })?.value)) as OriginalRecord | undefined;
   if (!record?.round || record.sourceId !== id) return;
   const { sourceId, holder, commandId, round } = record;

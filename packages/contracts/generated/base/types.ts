@@ -331,8 +331,9 @@ export type SendMessageParams<View extends "legacy" | "wire" = "legacy"> = {
 export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
 
 export type SentMessage = {
-    deliveries: RecipientReceipt[];
-    messageId:  string;
+    conversationId?: string;
+    deliveries:      RecipientReceipt[];
+    messageId:       string;
 }
 
 export type RecipientReceipt = {
@@ -374,6 +375,7 @@ export type ConversationSnapshot<View extends "legacy" | "wire" = "legacy"> = {
     itemIds?:      string[];
     messages:      Message<View>[];
     position:      SnapshotPosition;
+    replies?:      RoundReply[];
     speechDraft?:  SpeechDraft;
 }
 
@@ -467,6 +469,33 @@ export type SnapshotPosition = {
     watermark:            number;
 }
 
+export type RoundReply = {
+    body:           string;
+    commitSequence: number;
+    conversationId: string;
+    round:          RoundRef;
+    sourceId:       string;
+}
+
+/**
+ * Original RawDesk round attempt. The role address names the holding world. The execution
+ * endpoint is bound independently.
+ */
+export type RoundRef = {
+    attemptId:           string;
+    occupancyGeneration: number;
+    role:                RoleClass;
+    roundId:             string;
+    sessionId:           string;
+}
+
+export type RoleClass = {
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+    worldId:    string;
+}
+
 export type SpeechDraft = {
     roundId:  string;
     sequence: number;
@@ -483,6 +512,7 @@ export type ConversationUpdate<View extends "legacy" | "wire" = "legacy"> = {
     draftCleared?: boolean;
     itemIds?:      string[];
     messages:      Message<View>[];
+    replies?:      RoundReply[];
     roundChanges?: RoundChange[];
     speechDraft?:  SpeechDraft;
     timing?:       Timing;

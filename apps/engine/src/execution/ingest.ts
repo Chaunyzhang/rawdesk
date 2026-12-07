@@ -9,9 +9,11 @@ import { rejectRound, settleRound } from '@rawdesk/command-runtime/admit-round';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort, type DriverReport } from '@rawdesk/command-runtime/round-ports';
 import { agentName, failureBody, organizationName, openReminder } from '@rawdesk/owner-inbox/system-messages';
+import type { SourceKey } from '@rawdesk/memory/originals';
+import { messageSource } from './message-source.js';
 import { record } from '@rawdesk/owner-inbox/item';
 import { observeProviderRequest, observeProviderSession, publicForm, closeProviderRequests } from './provider-requests.js';
-import { advanceMailPosition, attemptRef, deliveryRef, inputRef, intentRef, put, refreshWake, requeueUnsentMail, terminalMail, type MailIntent } from './wake.js';
+import { advanceMailPosition, attemptRef, deliveryRef, inputRef, intentRef, put, refreshWake, requeueUnsentMail, type MailIntent } from './wake.js';
 
 type Report = Exclude<DriverReport, D.DriverCheckpoint> | D.RoundOpenedV2 | D.FormPending | D.SubagentReport | D.UsageReport;
 export const batchRef = (promptId: string) => ({ domain: 'execution.mailBatch', id: promptId });
@@ -137,7 +139,7 @@ function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent,
 }
 
 function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttempt<'wire'>, report: Report,
-  sourceRef: string, kind: 'action' | 'result' | 'reply', body: string, occurredAtMs: number, activity?: D.ActivityDetail) {
+  sourceRef: string, kind: 'action' | 'result' | 'reply', body: string, occurredAtMs: number, activity?: D.ActivityDetail, replyTo?: SourceKey) {
   const toolId = 'toolCallId' in report ? report.toolCallId : null;
   const identity = [intent.round.attemptId, kind, sourceRef, toolId];
   if (report.kind === 'driver.formPending') identity.push(report.kind, report.vendorRequestId);
@@ -149,11 +151,10 @@ function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttemp
   const owner = readExecutionScope(intent.round.role.worldId, attempt.binding);
   const source: OriginalSource<'wire'> = { ...(attempt.binding.scope && owner), sourceId, originalRef: sourceRef, commandId: intent.commandId, causeId: intent.causeId,
     holder: attempt.binding.execution, round: intent.round, settingsVersion: attempt.binding.settingsVersion };
-  // Replies are already collected from their committed mailbox row. Its immutable
-  // context lets the collector resolve the reply without collecting a second source.
-  const ref = { domain: kind === 'reply' ? 'execution.mailSource' : 'execution.finalEvidence', id: sourceId };
+  // A final reply has a round source and an owner-chat projection, with no mail delivery.
+  const ref = { domain: 'execution.finalEvidence', id: sourceId };
   const record = { ...source, kind, body, ...(activity && { activity }), ...(owner.scope === 'business' ? { businessId: owner.businessId } : owner),
-    conversationId: intent.conversationId, occurredAtMs };
+    ...(replyTo && { replyTo }), conversationId: kind === 'reply' ? 'owner/' + intent.round.role.roleId : intent.conversationId, occurredAtMs };
   const previous = tx.readRow(ref);
   if (previous) {
     if (!isDeepStrictEqual(previous.value, { ...record, occurredAtMs: previous.value.occurredAtMs }))
@@ -301,8 +302,8 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
         tx.apply({ rows: closeProviderRequests(db, tx, intent.round.attemptId, occurredAtMs) });
         if (report.error) notifyFailure(tx, intent, permit, report.error, report.sourceRef);
         if (report.finalText !== undefined) {
-          const replyId = original(tx, intent, attempt, report, report.sourceRef, 'reply', report.finalText, occurredAtMs);
-          tx.apply(terminalMail(tx, intent, replyId, report.finalText));
+          original(tx, intent, attempt, report, report.sourceRef, 'reply', report.finalText, occurredAtMs, undefined,
+            intent.occurrence ? undefined : messageSource(db, tx.world, intent.causeId));
         }
         if (tx.readRow({ domain: 'occupancy.current', id: intent.round.role.roleId })?.value.attemptId === id)
           refreshWake(db, tx, intent.round.role);

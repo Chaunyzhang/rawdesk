@@ -80,7 +80,7 @@ export function sendMessage(command: CommandEnvelope<'conversation.send', 'wire'
   const deliveries: RecipientReceipt[] = localRecipients.map(recipient => ({
     messageId: message.messageId, memberVersion, recipient, commitSequence, status: 'pending',
   }));
-  const result: SentMessage = { messageId: message.messageId, deliveries };
+  const result: SentMessage = { conversationId: message.conversationId, messageId: message.messageId, deliveries };
   const rows = [
     ...(expanded ? [{
       ref: membershipRef(message.conversationId), expectedVersion: previousVersion,
