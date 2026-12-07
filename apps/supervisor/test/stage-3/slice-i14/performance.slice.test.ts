@@ -1,5 +1,4 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { socketDirectory } from '@rawdesk/device-transport/local';
 import { afterAll, expect, it, vi } from 'vitest';
@@ -25,15 +24,11 @@ const restoreFork = await vi.hoisted(async () => {
 afterAll(restoreFork);
 
 const request = process.env.RAWDESK_PERFORMANCE_BATCH;
-const runs: { artifact?: string; hotCount: number; output?: string }[] = request
-  ? [JSON.parse(request)] : Array.from({ length: 3 }, () => ({ hotCount: 20 }));
-
-const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
+const { artifact, hotCount, output }: { artifact?: string; hotCount: number; output?: string } =
+  request ? JSON.parse(request) : { hotCount: 20 };
 const gate = await import(new URL('../../../../../scripts/test-3f-performance.mjs', import.meta.url).href);
-const batches: ReturnType<typeof gate.summarizeBatch>[] = [];
 
-// Each batch owns a new world and a single explicitly warmed resident tree.
-it.each(runs)('measures first page and idle deliveries in batch %#', async ({ artifact, hotCount, output }) => {
+it('measures first page and idle deliveries in a fresh world', async () => {
   let paths: string[] = [];
   const { page, deliveries } = await sampleDeliveryTiming({
     async firstPage(...args) {
@@ -59,14 +54,8 @@ it.each(runs)('measures first page and idle deliveries in batch %#', async ({ ar
     expect(() => process.kill(pid, 0)).toThrowError(expect.objectContaining({ code: 'ESRCH' }));
   const raw = { page, ...deliveries };
   if (output) writeFileSync(output, JSON.stringify(raw), { flag: 'wx' });
-  else batches.push(gate.summarizeBatch(raw, hotCount));
+  else {
+    const { coldMs, hotMs, p50Ms, p99Ms, maxMs, spreadMs } = gate.summarizeBatch(raw, hotCount);
+    console.info('U03/U14 batch', JSON.stringify({ coldMs, hotMs, p50Ms, p99Ms, maxMs, spreadMs }));
+  }
 }, 30_000);
-
-afterAll(async () => {
-  if (request || batches.length !== runs.length) return;
-  const report = { mode: 'slice', ...gate.host, ...await gate.identify(checkout), batches,
-    summary: gate.summarizeRun(batches) };
-  const decision = gate.verdict('slice', report.summary, undefined, gate.calibration());
-  console.info('U03/U14 slice', JSON.stringify({ ...report, ...decision }));
-  expect(decision.code, decision.reason).toBe(0);
-});

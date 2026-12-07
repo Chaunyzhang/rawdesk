@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, constants, existsSync, globSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { arch, cpus, hostname, loadavg, platform, tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import path, { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -15,6 +15,11 @@ export const host = { platform: platform(), arch: arch(), node: process.version,
 export const calibration = () => json(join(root, fixture, 'performance-health.json')).find(entry =>
   Object.keys(host).every(key => entry[key] === host[key]));
 const percentile = (samples, p) => [...samples].sort((a, b) => a - b)[Math.ceil(samples.length * p) - 1];
+
+export function checkoutFileNames(directory, absolutePaths, paths = path) {
+  const names = absolutePaths.map(file => paths.relative(directory, file).split(paths.sep).join('/'));
+  return [...new Set(names)].sort();
+}
 
 export async function identify(directory) {
   directory = realpathSync(directory);
@@ -40,35 +45,28 @@ export async function identify(directory) {
     'packages/sqlite-store/migrations/*.sql', ...projects.flatMap(p => [p + '/package.json', p + '/target/src/**/*.js',
       p + '/target/generated/**/*.{js,json}'])];
   const files = globSync(patterns, { cwd: directory, withFileTypes: true })
-    .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name).slice(directory.length + 1));
+    .filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name));
   const hash = createHash('sha256');
-  for (const name of [...new Set([...files, ...entries])].sort()) {
-    hash.update(JSON.stringify([name.replaceAll('\\', '/'), sha(readFileSync(join(directory, name)))]));
+  for (const name of checkoutFileNames(directory, [...files, ...entries.map(name => join(directory, name))])) {
+    hash.update(JSON.stringify([name, sha(readFileSync(join(directory, name)))]));
   }
-  // An exported source archive carries the commit and digest recorded at build time.
   const artifactDigest = hash.digest('hex');
-  const registration = join(directory, 'performance-artifact.json');
-  if (!existsSync(join(directory, '.git')) && existsSync(registration)) {
-    const saved = json(registration);
-    const frozen = calibration();
-    if (saved.artifactDigest !== artifactDigest || frozen?.artifactDigest !== artifactDigest || saved.revision !== frozen.revision) throw Error('归档工作树产物摘要不符');
-    return { revision: saved.revision, artifactDigest };
-  }
   const git = arg => execFileSync('git', ['-C', directory, 'rev-parse', arg], { encoding: 'utf8' }).trim();
   if (realpathSync(git('--show-toplevel')) !== directory) throw Error('候选不是已构建工作树根');
   return { revision: git('HEAD'), artifactDigest };
 }
 
 export function summarizeBatch(raw, count) {
-  const { page, creation, warmup, hot } = raw;
+  const { page, creation, warmup, hot } = raw ?? {};
   const required = ['conversation.read', 'inbox.list', 'occupancy.status', 'organization.listWorkers', 'organization.read'];
   if (!page?.commandId || creation?.commandId !== page.commandId || creation.status !== 'applied' ||
       !Number.isSafeInteger(creation.commitSequence) || creation.commitSequence <= 0 ||
       !page.world?.worldId || creation.result?.world?.worldId !== page.world.worldId ||
-      new Set(page.reads.map(r => r.commandId)).size !== 5 || page.reads.some(r => !r.commandId) ||
-      !Number.isFinite(page.receivedMs) || !(page.startedMs <= page.receivedMs && page.receivedMs <= page.receiptMs) ||
+      !Array.isArray(page.reads) || page.reads.some(r => !r?.commandId) || new Set(page.reads.map(r => r.commandId)).size !== 5 ||
+      ![page.startedMs, page.receivedMs, page.receiptMs].every(Number.isFinite) || !(page.startedMs <= page.receivedMs && page.receivedMs <= page.receiptMs) ||
       JSON.stringify(page.reads.map(r => r.method).sort()) !== JSON.stringify(required) ||
       page.reads.some(r => !Number.isFinite(r.returnedMs) || r.returnedMs < page.receiptMs)) throw Error('U03 创建回执或五读时刻不全');
+  if (!Array.isArray(hot)) throw Error('U14 热样本缺失');
   const deliveries = [warmup, ...hot];
   if (hot.length !== count || new Set(deliveries.map(d => d?.messageId)).size !== count + 1 ||
       new Set(deliveries.map(d => d?.attemptId)).size !== count + 1) throw Error('U14 预热、热样本或轮号不全');
@@ -124,7 +122,7 @@ function sample(artifact, hotCount, temp) {
   } finally { rmSync(output, { force: true }); }
 }
 
-export async function runPerformance({ mode, revision, artifact, output, reference }, readBatch = sample) {
+export async function runPerformance({ mode, revision, artifact, output, reference }, readBatch = sample, readCalibration = calibration) {
   if (!output || existsSync(output)) throw Error('请指定新的测速输出路径');
   const started = performance.now();
   const report = { mode, revision, ...host, startedAt: new Date().toISOString(), loadAverage: loadavg(),
@@ -138,7 +136,7 @@ export async function runPerformance({ mode, revision, artifact, output, referen
     if (revision !== candidate.revision) throw Error('请求提交与候选产物不符');
     report.artifactDigest = candidate.artifactDigest;
     report.calibration = null;
-    try { report.calibration = calibration() ?? null; }
+    try { report.calibration = readCalibration() ?? null; }
     catch (err) { report.calibrationError = String(err.message); }
     // An unusable reference leaves confirm pending. Still collect and validate
     // every candidate batch so a missing candidate receipt always fails.

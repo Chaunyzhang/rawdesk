@@ -4,18 +4,29 @@ const fs = require('node:fs');
 const { syncBuiltinESMExports } = require('node:module');
 if (require('node:worker_threads').isMainThread) {
   const original = readline.createInterface;
+  const inputs = new Set();
+  let recorded = false;
+  function onClose() {
+    this.off('line', onLine);
+    inputs.delete(this);
+  }
+  function onLine(line) {
+    if (recorded || !line.includes('"organization.create"')) return;
+    let frame;
+    try { frame = JSON.parse(line); } catch { return; }
+    if (frame?.kind !== 'command' || frame.request?.method !== 'organization.create') return;
+    const receivedMs = Number(process.hrtime.bigint()) / 1e6;
+    fs.writeFileSync('create-received.json', JSON.stringify({ commandId: frame.request.commandId, receivedMs }), { flag: 'wx' });
+    recorded = true;
+    for (const input of inputs) input.off('line', onLine).off('close', onClose);
+    inputs.clear();
+    readline.createInterface = original;
+    syncBuiltinESMExports();
+  }
   readline.createInterface = function (...args) {
     const input = original.apply(this, args);
-    input.on('line', line => {
-      if (!line.includes('"organization.create"')) return;
-      const { kind, request } = JSON.parse(line);
-      if (kind !== 'command' || request?.method !== 'organization.create') return;
-      const receivedMs = Number(process.hrtime.bigint()) / 1e6;
-      fs.writeFileSync('create-received.json', JSON.stringify({ commandId: request.commandId, receivedMs }), { flag: 'wx' });
-      readline.createInterface = original;
-      syncBuiltinESMExports();
-    });
-    return input;
+    inputs.add(input);
+    return input.on('line', onLine).once('close', onClose);
   };
   syncBuiltinESMExports();
 }

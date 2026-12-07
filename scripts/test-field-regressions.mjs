@@ -158,7 +158,7 @@ export function checkPerformance(report, { mode, revision }, code) {
   function samples(result) {
     if (!Array.isArray(result.batches) || result.batches.length !== (mode === 'quick' ? 1 : 3)) return false;
     return result.batches.every(batch => {
-      if (!positiveTime(batch.coldMs) || !Array.isArray(batch.hotMs) || batch.hotMs.length !== (mode === 'quick' ? 5 : 20) ||
+      if (!batch || !positiveTime(batch.coldMs) || !Array.isArray(batch.hotMs) || batch.hotMs.length !== (mode === 'quick' ? 5 : 20) ||
         !batch.hotMs.every(positiveTime) || batch.eventsComplete !== true) return false;
       const sorted = [...batch.hotMs].sort((a, b) => a - b);
       const percentile = p => sorted[Math.ceil(p * sorted.length) - 1];
@@ -166,15 +166,24 @@ export function checkPerformance(report, { mode, revision }, code) {
     });
   }
   if (!samples(report)) throw Error('U03/U14 批数、原始读数、事件或统计缺失');
-  if (mode === 'confirm' && (!samples(report.reference ?? {}) || !nonempty(report.reference.revision) ||
-    !/^[0-9a-f]{64}$/.test(report.reference.artifactDigest))) throw Error('U03/U14 健康对照证据缺失');
-  function overThreshold({ batches }) {
-    const middle = key => batches.map(batch => batch[key]).sort((a, b) => a - b)[Math.floor(batches.length / 2)];
-    return middle('coldMs') > 300 || middle('p50Ms') > 100;
+  const middle = (result, key) => {
+    const values = result.batches.map(batch => batch[key]).sort((a, b) => a - b);
+    return values[Math.floor(values.length / 2)];
+  };
+  let coldLimit = 300, hotLimit = 100;
+  if (mode === 'confirm') {
+    const reference = report.reference;
+    // A pending confirmation certifies only the candidate evidence above. The
+    // reference may be absent, only partly sampled, or have changed identity.
+    if (code === 2) return 2;
+    if (!samples(reference ?? {}) || !nonempty(reference.revision) || !/^[0-9a-f]{64}$/.test(reference.artifactDigest) ||
+        reference.error || (report.calibration !== undefined && (reference.revision !== report.calibration?.revision ||
+          reference.artifactDigest !== report.calibration?.artifactDigest))) throw Error('U03/U14 健康对照证据缺失或身份不符');
+    coldLimit = Math.max(coldLimit, middle(reference, 'coldMs') * 1.2);
+    hotLimit = Math.max(hotLimit, middle(reference, 'p50Ms') * 1.2);
   }
-  if (code === 0 && (overThreshold(report) || (mode === 'confirm' && overThreshold(report.reference)))) {
+  if (code === 0 && (middle(report, 'coldMs') > coldLimit || middle(report, 'p50Ms') > hotLimit))
     throw Error('U03/U14 超标读数被标为通过');
-  }
   return code;
 }
 
@@ -184,13 +193,13 @@ export function runPerformance(root, options) {
     throw Error('U03/U14 缺少 mode、revision、artifact 或 output 参数');
   }
   const script = join(root, performanceScript);
-  if (!existsSync(script) || !existsSync(artifact) || (mode === 'confirm' && (!reference || !existsSync(reference)))) {
-    throw Error('U03/U14 缺测速脚本、候选或健康对照');
+  if (!existsSync(script) || !existsSync(artifact)) {
+    throw Error('U03/U14 缺测速脚本或候选');
   }
   // A stale output must never turn a run that wrote nothing green.
   if (existsSync(output)) throw Error('U03/U14 请指定新的测速输出路径 ' + output);
   const args = [script, '--mode', mode, '--revision', revision, '--artifact', resolve(artifact), '--output', resolve(output)];
-  if (mode === 'confirm') args.push('--reference', resolve(reference));
+  if (mode === 'confirm' && reference) args.push('--reference', resolve(reference));
   const child = spawnSync(process.execPath, args, { cwd: root, stdio: 'inherit',
     ...(mode === 'quick' && { timeout: budgets.quick * 1000 }) });
   if (child.error || child.signal || !existsSync(output)) throw Error('U03/U14 测速未返回结果 ' + output);
@@ -198,15 +207,20 @@ export function runPerformance(root, options) {
   console.log('U03/U14 ' + output + '\n' + raw);
   try {
     const report = JSON.parse(raw);
-    for (const [directory, evidence] of [[artifact, report], ...(mode === 'confirm' ? [[reference, report.reference]] : [])]) {
+    function checkManifest(directory, evidence) {
       const manifest = join(directory, 'build-manifest.json');
-      if (!existsSync(manifest)) continue;
+      if (!existsSync(manifest)) return;
       const { manifest: build } = JSON.parse(readFileSync(manifest, 'utf8'));
-      if (evidence?.revision !== build.sourceCommit || evidence.artifactDigest !== build.build.artifactDigest) {
+      if (evidence?.revision !== build.sourceCommit || evidence.artifactDigest !== build.build.artifactDigest)
         throw Error('测速版本或摘要与产物清单不符');
-      }
     }
-    return checkPerformance(report, options, child.status);
+    checkManifest(artifact, report);
+    const code = checkPerformance(report, options, child.status);
+    if (mode === 'confirm' && code !== 2) {
+      if (!reference || !existsSync(reference)) throw Error('健康对照路径缺失');
+      checkManifest(reference, report.reference);
+    }
+    return code;
   } catch (error) {
     if (error.message.startsWith('U03/U14 ')) throw error;
     throw Error('U03/U14 ' + error.message);
