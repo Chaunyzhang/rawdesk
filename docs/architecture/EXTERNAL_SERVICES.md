@@ -103,6 +103,8 @@ Codex 的 `thread/resume` 响应在 `thread.turns` 返回历史轮。首个新�
 
 每个登录由官方程序维护。额度上限、预留和已用量沿用原登录的账本标识。升级时保留已有岗位的模型、登录源和手写执行档案。老板从 `agents.login` 取得当前执行机的程序、参数、工作目录和环境，在交互终端完成官方登录，再重新查找。密码、令牌和 Cookie 始终由官方程序或浏览器处理。
 
+重新查找和活轮探测分别记录登录、额度窗口和余额的来源与时间。Claude 的官方状态确认原主体已登录后可以解除失登提醒，仍然耗尽的额度保留自己的提醒。Codex 的身份回包可以确认登录，额度取对应窗口的读数。agy 的用量回包可以确认原设备绑定的订阅槽，厂商未给账号主体时保留未知。工作台恢复等待中的来信时还要核对原任命、会话和执行目录。
+
 - **Claude Code** 沿用官方登录。默认目录省略 `CLAUDE_CONFIG_DIR`，自定义官方目录显式传入。SDK 设置 `settingSources: []`、`strictMcpConfig: true`、`mcpServers: {}` 和 `autoMemoryEnabled: false`，工作台通过原有 SDK 接口注入岗位工具与审批回调。实验 03 验证了全局 MCP 的屏蔽。个人规则、技能、插件及强制策略的实际覆盖范围需按厂商版本和平台验证。[Claude Agent SDK 参数](https://code.claude.com/docs/en/agent-sdk/typescript)
 - **Codex** 的 app-server 通过 `-c` 合并配置。新发现的 Agent 以实例内的独立 `HOME` 运行工作会话和状态探测。老板从工作台打开官方 `codex login`，在独立的 `CODEX_HOME` 下登录一次。交互登录保留宿主浏览器环境，探测和工作会话沿用该登录根。工作线程有各自的工具端点和执行作用域。旧手写档案和已绑定登录保留原 `CODEX_HOME` 以便续接。[Codex 配置位置](https://developers.openai.com/codex/config-advanced) · [Codex 官方登录](https://developers.openai.com/codex/auth)
 - **agy** 在实例内有独立的用户配置主目录。macOS 实测同一台设备的官方订阅共用一个登录。新实例通过现有设备订阅槽定位官方数据目录，升级沿用已固定的目录。交互登录保留宿主浏览器环境，通过 `--app-data-dir` 选择官方数据目录。工作会话使用 `--app-data-dir` 和 `--include-default-customizations=false`。实验 03 观察到仅传后一个参数仍会拉起全局 MCP。状态探测只用已验证零轮次的版本与命令，ACP 握手无法证明订阅身份。[Antigravity 自定义配置查找](https://antigravity.google/docs/customization-discovery/) · [Antigravity CLI 参数](https://antigravity.google/docs/cli/reference/)

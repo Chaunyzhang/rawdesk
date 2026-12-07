@@ -67,5 +67,6 @@ it('carries login trust only alongside the matching private probe evidence', () 
   expect(loginObservationFor({ ...reading, subjectId: 'subject' }, declaration)).toBeUndefined();
   expect(loginObservationFor({ ...reading, authenticated: false, boundUsage: true }, declaration)).toBeUndefined();
   expect(loginObservationFor({ ...reading, state: { state: 'unknown', accountRef: 'slot' }, boundUsage: true }, declaration)).toBeUndefined();
+  expect(loginObservationFor({ ...reading, boundUsage: true, state: { ...reading.state!, state: 'loginRequired' } }, declaration)).toBeUndefined();
   expect(reading.state?.state).toBe('unknown');
 });

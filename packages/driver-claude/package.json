@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./login-observation": {
+      "types": "./target/src/login-observation.d.ts",
+      "default": "./target/src/login-observation.js"
+    },
     "./sdk": {
       "types": "./target/src/sdk.d.ts",
       "default": "./target/src/sdk.js"

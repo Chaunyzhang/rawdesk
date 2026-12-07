@@ -1,15 +1,15 @@
 import { readFileSync, unwatchFile, watchFile } from 'node:fs';
 import type { BroadcastChannel } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import type { PriceTable } from '@rawdesk/budget/settle';
 import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
-import type { AgentRef, HarnessSelection, LocalAgent, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { AgentRef, HarnessSelection, LocalAgent, LoginObservationCapabilities, RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import type { WindowReservation } from '@rawdesk/contracts/round';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
-import { readAccountBinding, readAgentBinding, readRegisteredAccount, sameAgent } from '@rawdesk/occupancy/accounts';
+import { readAppointmentBinding, readRegisteredAccount, sameAgent } from '@rawdesk/occupancy/accounts';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { canAppointRole } from '@rawdesk/organization/workers';
 import { openReminder, organizationName } from '@rawdesk/owner-inbox/system-messages';
@@ -36,6 +36,7 @@ export interface LegacyExecutionConfig {
 type ExecutionDocument = Record<string, unknown> & {
   localAgents?: LocalAgent[];
   agentBalances?: Record<string, Pick<AccountBudgetState, 'ordinaryUsageAllowed' | 'credits'>>;
+  agentLoginObservations?: Record<string, { sourceRef: string; observedAtMs: number; capabilities: LoginObservationCapabilities }>;
   agentSubjects?: Record<string, { subjectId: string; sourceRef: string }>;
   accounts?: Record<string, Partial<LegacyExecutionConfig> & { driverId?: string; authMode?: string; sharedRoot?: string; discovered?: boolean }>;
 };
@@ -115,18 +116,27 @@ export function legacyLogin(root: string, installed: LocalAgent) {
     return { registration: { ...installed.registration, configRef: legacy.configDir }, legacyLoginRef: legacy.accountRef };
 }
 
+// Only directory-valued legacy references follow native path rules. Named slots stay exact.
+function sameLoginDirectory(a: string, b: string) {
+  return a === b || process.platform === 'win32' && win32.isAbsolute(a) && win32.isAbsolute(b) && win32.relative(a, b) === '';
+}
+
 export function defaultLogin(root: string, installed: LocalAgent): { registration: LocalAgent['registration']; legacyLoginRef?: string } {
   const legacy = legacyLogin(root, installed);
-  return legacy?.registration.configRef === installed.configDir ? legacy : { registration: installed.registration };
+  return legacy && sameLoginDirectory(legacy.registration.configRef, installed.configDir) ? legacy : { registration: installed.registration };
 }
 
 export function discoveredLogin(root: string, login: RegisteredAccount) {
   const agent = installedAgent(root, login.registration);
   if (!agent || agent.registration.authMode !== login.registration.authMode || agent.registration.configRef !== login.registration.configRef &&
-      defaultLogin(root, agent).registration.configRef !== login.registration.configRef) return;
+      !sameLoginDirectory(defaultLogin(root, agent).registration.configRef, login.registration.configRef)) return;
   const key = agent.registration.configRef;
   const document = cachedConfig(root).document;
-  return { agent, subject: document?.agentSubjects?.[key], balance: document?.agentBalances?.[key] };
+  const evidence = document?.agentLoginObservations?.[key];
+  const capabilities = evidence && evidence.sourceRef === agent.observation?.sourceRef &&
+    evidence.observedAtMs === agent.observation?.observedAtMs ? evidence.capabilities : undefined;
+  return { agent, capabilities, legacyReady: document?.agentLoginObservations === undefined && agent.state === 'available',
+    subject: document?.agentSubjects?.[key], balance: document?.agentBalances?.[key] };
 }
 
 export function selectLocalLogin(root: string, tx: TransactionReader, ref: AgentRef, previous?: HarnessSelection) {
@@ -172,7 +182,7 @@ export function explicitProfile(root: string, account: RegisteredAccount, select
     !entry && local?.accountRef === account.accountRef ? local.accountConfigVersion : String(account.version) };
   // Stage-1 execution.json stored the single subscription at the document root.
   const profile = entry?.driverId === driverId ? parseProfile({ ...entry, ...identity, model: selection.model ?? entry.model ?? (selection.model === null ? 'official-default' : undefined) }) :
-    driverId === 'claude' && authMode === 'subscription' && local?.configDir === configRef ? local : undefined;
+    driverId === 'claude' && authMode === 'subscription' && local && sameLoginDirectory(local.configDir, configRef) ? local : undefined;
   if (!profile) return;
   return { ...profile, ...identity, account, authMode, model: selection.model ?? profile.model,
     ...((selection.model === null || selection.model === undefined && profile.model === 'official-default') && { officialDefaultModel: true }), ...(entry?.sharedRoot && { sharedRoot: entry.sharedRoot }) };
@@ -203,11 +213,12 @@ export function legacyAccountSelection(tx: TransactionReader, role: RoleAddress,
 export function resolveAccountConfig(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope,
   legacy: LegacyExecutionConfig | undefined) {
   if (!sameWorld(tx, role, scope)) return { source: 'missing' } as const;
-  const binding = readAccountBinding(tx, role, scope);
+  const { binding, appointed } = readAppointmentBinding(tx, role, scope);
+  if (appointed && !binding) return { source: 'unavailable', binding, agent: appointed.agent, version: appointed.version, model: appointed.model } as const;
   if (binding) {
     const registered = readRegisteredAccount(tx, binding.selection.accountRef);
-    const agent = readAgentBinding(tx, role, scope)?.agent;
-    if (!registered || agent && !sameAgent(agent, registered.account.registration)) return { source: 'unavailable', binding } as const;
+    const agent = appointed?.agent;
+    if (!registered || agent && !sameAgent(agent, registered.account.registration)) return { source: 'unavailable', binding, agent, version: binding.version, model: binding.selection.model } as const;
     if (registered.suspectedIdentitySourceRef) {
       return { source: 'suspectedIdentityChange', binding, ...registered } as const;
     }

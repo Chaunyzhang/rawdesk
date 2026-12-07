@@ -69,7 +69,7 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
     identityEvidence: (tx, id) => tx.readRow({ domain: 'execution.accountIdentityEvidence', id })?.value as AccountIdentityEvidence | undefined,
     legacySelection(tx, role, scope) {
       const agent = roleAgent(tx, role, scope, readLegacyExecutionConfig(root), true);
-      return agent.source === 'legacy' ? agent.selection : undefined;
+      return agent.source === 'legacy' || agent.source === 'explicit' ? agent.selection : undefined;
     },
     resolveTarget(tx, target) {
       const { account, selection, deviceId, instanceId, workspace } = target;

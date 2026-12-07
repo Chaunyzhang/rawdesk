@@ -8,7 +8,6 @@ import {
   accountBindingChange, accountBindingRef, agentBindingRef, readAccountBinding, readRegisteredAccount, registerAccount, sameAgent, selectAccount,
   type AccountIdentityEvidence,
 } from '@rawdesk/occupancy/accounts';
-import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { organizationObject } from '@rawdesk/organization/relations';
 import { canAppointRole } from '@rawdesk/organization/workers';
@@ -112,7 +111,9 @@ export function accountHandlers(ports: AccountCommandPorts) {
         { role: target, scope, selection, version: expectedVersion + 1, occupancyGeneration },
         () => readAccountBinding(tx, target, scope)?.selection ?? ports.legacySelection?.(tx, target, scope));
       if ('error' in decision) return decision;
-      if (!occupied) return { ...decision, changes: { rows: [...clearAgentMissing(tx, target, scope), ...decision.changes.rows] } };
+      // Publishing the effective binding resolves its exact missing-Agent reminder
+      // in the same SQLite transaction (015), including writes from an older engine.
+      if (!occupied) return decision;
       const binding = decision.result;
       if (!mode) return failure(commandId, 'INVALID_ARGUMENT', 'params.mode');
       if (!ports.handoff) return failure(commandId, 'PROTOCOL_UNSUPPORTED', 'occupancy.handoff');

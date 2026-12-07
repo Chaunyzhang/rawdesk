@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { localFailure } from '@rawdesk/device-transport/local';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import type { LocalAgentList } from '@rawdesk/contracts/harness';
@@ -13,10 +13,15 @@ type Profile = Record<string, unknown>;
 
 type Defaults = { models: Record<string, string>; currency: string; estimatedMicros: number; estimateSource: string; reservedBps: number };
 
+function sameInstalledPath(a: unknown, b: string) {
+  return a === b || typeof a === 'string' && process.platform === 'win32' &&
+    win32.isAbsolute(a) && win32.isAbsolute(b) && win32.relative(a, b) === '';
+}
+
 async function publishProfiles(root: string, versionRoot: string, found: Found) {
   const path = join(root, 'execution.json');
   const [prior, defaults] = await Promise.all([
-    readRecord<{ accounts?: Record<string, Profile>; localAgents?: Inventory['agents']; agentSubjects?: unknown; agentBalances?: unknown }>(path),
+    readRecord<{ accounts?: Record<string, Profile>; localAgents?: Inventory['agents']; agentLoginObservations?: unknown; agentSubjects?: unknown; agentBalances?: unknown }>(path),
     readRecord<Defaults>(join(versionRoot, 'presets/default/agent-profiles.json')),
   ]);
   if (!found.length && !prior?.localAgents?.length) return;
@@ -27,14 +32,20 @@ async function publishProfiles(root: string, versionRoot: string, found: Found) 
   }
   const accounts = { ...prior?.accounts };
   for (const { agent, windowIds } of found) {
-    const { configRef, driverId, authMode } = agent.registration;
+    const { driverId, authMode } = agent.registration;
+    let { configRef } = agent.registration;
     if (agent.state === 'unavailable' || !agent.version || !agent.driverVersion) continue;
     // Retain existing registration keys, pricing, and model choices for this installation.
+    const priorAgent = prior?.localAgents?.find(old => old.registration.driverId === driverId && old.registration.authMode === authMode &&
+      isDeepStrictEqual(old.registration.execution, agent.registration.execution) && sameInstalledPath(old.configDir, agent.configDir));
+    if (priorAgent && accounts[priorAgent.registration.configRef]?.discovered === true)
+      agent.registration.configRef = configRef = priorAgent.registration.configRef;
     const manual = Object.entries(accounts).filter(([, profile]) => profile && !profile.discovered &&
       profile.driverId === driverId && (profile.authMode ?? 'subscription') === authMode &&
-      profile.configDir === agent.configDir && profile.executable === agent.executable &&
+      sameInstalledPath(profile.configDir, agent.configDir) && sameInstalledPath(profile.executable, agent.executable) &&
       typeof profile.driverVersion === 'string' && typeof profile.model === 'string' && Array.isArray(profile.windows) &&
       typeof profile.currency === 'string' && typeof profile.estimatedMicros === 'number' && typeof profile.estimateSource === 'string');
+    if (manual.some(([ref]) => ref === configRef)) continue;
     if (!Object.hasOwn(accounts, configRef) && manual.length === 1) {
       agent.registration.configRef = manual[0]![0];
       continue;
@@ -53,11 +64,15 @@ async function publishProfiles(root: string, versionRoot: string, found: Found) 
     };
   }
   const localAgents = found.map(({ agent }) => agent);
+  const agentLoginObservations = Object.fromEntries(found.flatMap(({ agent, loginObservation }) =>
+    loginObservation && agent.observation ? [[agent.registration.configRef, { sourceRef: agent.observation.sourceRef,
+      observedAtMs: agent.observation.observedAtMs, capabilities: loginObservation }]] : []));
   const agentSubjects = Object.fromEntries(found.flatMap(({ agent, subject }) => subject ? [[agent.registration.configRef, subject]] : []));
   const agentBalances = Object.fromEntries(found.flatMap(({ agent, balance }) => balance ? [[agent.registration.configRef, balance]] : []));
   if (!isDeepStrictEqual(accounts, prior?.accounts) || !isDeepStrictEqual(localAgents, prior?.localAgents) ||
+      !isDeepStrictEqual(agentLoginObservations, prior?.agentLoginObservations) ||
       !isDeepStrictEqual(agentSubjects, prior?.agentSubjects) || !isDeepStrictEqual(agentBalances, prior?.agentBalances))
-    await publishRecord(path, { ...prior, accounts, localAgents, agentSubjects, agentBalances });
+    await publishRecord(path, { ...prior, accounts, localAgents, agentSubjects, agentBalances, agentLoginObservations });
 }
 
 export function startAgentInventory(root: string, versionRoot: string, instance: InstanceAddress,

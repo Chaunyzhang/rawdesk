@@ -105,15 +105,30 @@ export function readAgentBinding(tx: AccountReader, role: RoleAddress, scope: Ac
   return tx.readRow(agentBindingRef(role, scope))?.value as AgentBinding | undefined;
 }
 
-export function readAccountBinding(tx: AccountReader, role: RoleAddress, scope: AccountBinding['scope']) {
+export function readAppointmentBinding(tx: AccountReader, role: RoleAddress, scope: AccountBinding['scope']) {
   const ref = accountBindingRef(role, scope);
-  const bound = readAgentBinding(tx, role, scope);
-  if (!bound) return tx.readRow(ref)?.value as AccountBinding | undefined;
-  const { agent: { execution, driverId }, model, ...placement } = bound;
+  const appointed = readAgentBinding(tx, role, scope);
+  if (!appointed) return { appointed, binding: tx.readRow(ref)?.value as AccountBinding | undefined };
+  const { agent: { execution, driverId }, model, ...placement } = appointed;
   const id = JSON.stringify([execution.deviceId, execution.instanceId, driverId, ref.id]);
-  const loginRef = tx.readRow({ domain: 'occupancy.agentLoginRoute', id })?.value.loginRef;
-  if (typeof loginRef !== 'string') return;
-  return { ...placement, selection: { accountRef: loginRef, driverId, ...(model !== undefined && { model }) } } satisfies AccountBinding;
+  const route = tx.readRow({ domain: 'occupancy.agentLoginRoute', id });
+  const loginRef = route?.version === appointed.version ? route.value.loginRef : undefined;
+  const binding: AccountBinding | undefined = typeof loginRef === 'string' ? { ...placement,
+    selection: { accountRef: loginRef, driverId, ...(model !== undefined && { model }) } } : undefined;
+  return { appointed, binding };
+}
+
+export function readAccountBinding(tx: AccountReader, role: RoleAddress, scope: AccountBinding['scope']) {
+  return readAppointmentBinding(tx, role, scope).binding;
+}
+
+// Creation and a later explicit reappointment can choose the very same login.
+// Keep the creation provenance outside the binding that previous releases read.
+export const inheritedBindingRef = (role: RoleAddress, scope: AccountBinding['scope']) =>
+  ({ domain: 'organization.inheritedAgent', id: accountBindingRef(role, scope).id });
+
+export function inheritedBindingChange(role: RoleAddress, scope: AccountBinding['scope']) {
+  return rowChange(inheritedBindingRef(role, scope), 0, { bindingVersion: 1 });
 }
 
 // The first idle binding and Task-25's placement publication use the same

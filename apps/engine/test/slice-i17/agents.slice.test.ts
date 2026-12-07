@@ -14,7 +14,7 @@ import { worldPlacement } from '../../src/execution/placement.js';
 import { prepareRound } from '../../src/execution/prepare-round.js';
 import { prepareMailWake } from '../../src/execution/wake.js';
 import { worldCommit } from '../../src/runtime/writer-commands.js';
-import { ceo, world, fixture, global, host, owner } from '../stage-2/task-4/fixture.js';
+import { business, ceo, editor, world, fixture, global, host, owner, repo } from '../stage-2/task-4/fixture.js';
 
 const scan = vi.hoisted(() => vi.fn());
 vi.mock('../../src/execution/broker.js', async original => ({ ...await original<object>(), broker: scan }));
@@ -93,6 +93,11 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
         const role = (await view('agents.bindings', { view: 'agents' })).roles.find(b => b.role.roleId === ceo.roleId);
         expect(role).toMatchObject({ agent, model: 'work-model', bindingVersion: 1 });
         expect(role).not.toHaveProperty('selection');
+        const binding = (await view('agents.bindings', {})).roles.find(b => b.role.roleId === ceo.roleId)!;
+        expect(binding).toMatchObject({ scope: global, bindingVersion: 1 });
+        expect((await view('agents.bindings', { scope: global })).roles).toContainEqual(binding);
+        expect((await view('agents.bindings', { scope: business('b') })).roles.find(b => b.role.roleId === ceo.roleId))
+          .toMatchObject({ scope: business('b'), source: 'missing' });
         expect(wake()).toBeUndefined();
         expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.ACCOUNT_LOGIN_REQUIRED', status: 'open', body: expect.stringContaining(found.name + ' 需要重新登录') }));
         expect(read({ domains: ['budget.reservation'] }).rows).toHaveLength(0);
@@ -130,10 +135,29 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
         expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.ACCOUNT_LOGIN_REQUIRED', status: 'resolved' }));
         if (driverId === 'agy')
           expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.ACCOUNT_QUOTA_EXHAUSTED', status: 'resolved' }));
+        if (driverId === 'claude') {
+          rmSync(join(found.configDir, 'fixture-signed-in'));
+          expect((await refresh('lost-again')).status).toBe('applied');
+          expect((await view('agents.list', { view: 'agents' })).catalog!.find(a => a.agent.driverId === driverId))
+            .toMatchObject({ authenticated: false, state: 'loginRequired', defaultLoginRef: binding.selection!.accountRef });
+          expect(wake()).toBeUndefined();
+          expect(read({ domains: ['budget.reservation'] }).rows).toHaveLength(0);
+          const relogin = await view('agents.login', { agent, loginRef: login.loginRef });
+          await run(relogin.executable, relogin.args, { env: relogin.env, cwd: relogin.cwd, timeout: 3500 });
+          expect((await refresh('relogin')).status).toBe('applied');
+          expect(notices().filter(n => n.kind === 'execution.ACCOUNT_LOGIN_REQUIRED')).toMatchObject([{ status: 'resolved' }]);
+        }
         const started = wake();
         expect(started?.config).toMatchObject({ executable: found.executable, configDir: found.configDir, model: 'work-model', accountRef: login.loginRef });
         expect(started?.intent.messageIds).toEqual(['waiting']);
         expect(notices().some(n => n.kind === 'execution.accountMissing' && n.status === 'open')).toBe(false);
+        if (driverId === 'claude') {
+          expect(f.post(business('a'), 'neighbor-waiting', repo, editor).status).toBe('received');
+          expect(prepareRound({ options, world, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, editor)).toBeUndefined();
+          expect((await refresh('neighbor')).status).toBe('applied');
+          expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.accountMissing', sourceRole: editor, businessId: 'a', status: 'open' }));
+          expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.accountMissing', sourceRole: ceo, scope: 'world', status: 'resolved' }));
+        }
       } finally { profiles.close(); f.db.close(); }
     }
   } finally {
