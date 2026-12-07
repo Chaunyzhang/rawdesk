@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { createHash, randomBytes, verify } from 'node:crypto';
+import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -45,9 +45,9 @@ function reviewCases() {
     const text = canonicalJson({ method: 'owner.applySettings', target, params: { changes, ...extraParams } });
     return { details: text, challenge: canonicalJson({ ...envelope, request: settingsChallengeRequest(target, text, hash(text)) }) };
   };
-  function single(scope: object, targetId: string, limit: unknown = null) {
-    const method = 'budget.setLimit', details = canonicalJson({ method, target, expectedVersion: 3, params: { limit: { scope, limit } } });
-    return { details, challenge: canonicalJson({ company: target, controlId: 'owner', challengeId: 'n', expiresAtMs: Number.MAX_SAFE_INTEGER,
+  function single(scope: object, targetId: string, limit: unknown = null, company = target) {
+    const method = 'budget.setLimit', details = canonicalJson({ method, target: company, expectedVersion: 3, params: { limit: { scope, limit } } });
+    return { details, challenge: canonicalJson({ company, controlId: 'owner', challengeId: 'n', expiresAtMs: Number.MAX_SAFE_INTEGER,
       request: { operation: method, targetVersion: 3, targetId, operationDigest: hash(details) } }) };
   }
   const companyScope = { ...scope, kind: 'company', scopeId: 'studio' };
@@ -61,7 +61,10 @@ function reviewCases() {
   const grantEdit = (from: object, to: object = grant) => ({ method: 'privacy.setGrant', expectedVersion: 1,
     before: { grant: from }, params: { grant: to } });
   const devGrant = { ...grant, execution: { ...grant.execution, instanceId: 'dev-84a3c0eb-4d55-4ae3-bd9c-ca060927e855' } };
+  const uuid = '84a3c0eb-4d55-4ae3-bd9c-ca060927e855';
   const accepted = [
+    { ...single({ ...companyScope, scopeId: uuid }, 'budget.limit:company:' + uuid, null, { ...target, companyId: uuid }),
+      prompt: '所选公司的预算设置（实例「test」，版本 3）\n公司预算上限改为不限' },
     { ...one, prompt: title + '公司预算上限改为不限' },
     { ...single(scope, 'budget.limit:business:销售', 'unlimited'), prompt: title + '业务「销售」预算上限改为不限' },
     { ...single(window, 'budget.limit:accountWindow:甲:每周'), prompt: title + 'Agent「甲」的「每周」额度上限改为不限' },
@@ -69,12 +72,17 @@ function reviewCases() {
     { ...batch([grantEdit({ ...devGrant, granted: false }, { ...devGrant, resourceKind: 'credential' })]),
       prompt: '保存公司「studio」的设置\n业务「销售」在设备「笔记本」的实例「开发实例」使用凭据「报价」从不允许改为允许' },
   ];
+  const singleEnvelope = JSON.parse(one.challenge);
+  accepted.push({ ...one, challenge: canonicalJson({ ...singleEnvelope, extra: ['future', 1] }), prompt: title + '公司预算上限改为不限' });
+  const extraDetails = canonicalJson({ ...JSON.parse(details), extra: true });
   const invalid = [
     single(companyScope, 'budget.limit:company:别家'), single({ ...companyScope, scopeId: '别家' }, 'budget.limit:company:别家'),
     single(window, 'budget.limit:accountWindow:甲:每天'), single({ ...scope, kind: 'accountMoney' }, 'budget.limit:accountMoney:销售'),
     single({ ...scope, kind: 'accountCredits' }, 'budget.limit:accountCredits:销售'),
     { ...one, challenge: canonicalJson({ ...JSON.parse(one.challenge), kind: 'settings' }) },
-    { ...one, challenge: canonicalJson({ ...JSON.parse(one.challenge), extra: true }) },
+    { ...one, challenge: canonicalJson({ ...singleEnvelope, request: { ...singleEnvelope.request, extra: true } }) },
+    { ...one, challenge: canonicalJson({ ...singleEnvelope, device: config.address }) },
+    { details: extraDetails, challenge: canonicalJson({ ...envelope, request: settingsChallengeRequest(target, extraDetails, hash(extraDetails)) }) },
     batch([edit], { extra: 1 }), batch([{ ...edit, extra: 1 }]), batch([{ ...edit, expectedVersion: undefined }]),
     batch([{ ...edit, expectedVersion: true }]), batch([{ ...edit, expectedVersion: 1.5 }]),
     batch([{ ...edit, before: { enabled: 'false', sound: 0 } }]), batch([{ ...edit, params: { ...edit.params, extra: true } }]),
@@ -97,7 +105,10 @@ it('reviews every signed setting in the native Windows/Linux embedded program', 
   try {
     const header = join(dir, 'review.h');
     execFileSync(process.execPath, [fileURLToPath(new URL('../../../native/owner/embed-review.cjs', import.meta.url)), header]);
-    const source = readFileSync(header, 'utf8').split('R"RAWOWNER(')[1]!.split(')RAWOWNER"')[0]!;
+    const declaration = readFileSync(header, 'utf8').split('static constexpr char enrollmentSource')[0]!;
+    const chunks = Array.from(declaration.matchAll(/R"RAWOWNER\(([\s\S]*?)\)RAWOWNER"/g), match => match[1]!);
+    expect(Math.max(...chunks.map(chunk => Buffer.byteLength(chunk)))).toBeLessThan(16380);
+    const source = chunks.join('');
     const swift = join(dir, 'EmbeddedSettingsReview.swift');
     execFileSync(process.execPath, [fileURLToPath(new URL('../../../native/owner/embed-review.cjs', import.meta.url)), '--swift', swift]);
     expect(readFileSync(swift, 'utf8')).toBe(readFileSync(new URL('../../../native/macos/key-agent/Sources/RawDeskKeyAgent/EmbeddedSettingsReview.swift', import.meta.url), 'utf8').replace(/\r\n/g, '\n'));
@@ -130,6 +141,19 @@ it.runIf(process.platform === 'darwin')('reviews the same bytes in the macOS sig
     expect(refused, c.details).toMatchObject({ signed: false, error: expect.any(String) });
     expect(refused).not.toHaveProperty('prompt');
   }
+  const extended = canonicalJson({ ...JSON.parse(challenge), extra: ['future', 1] });
+  const proof = review({ challenge: extended, shown: hash(details), signWithTestKey: true });
+  const point = Buffer.from(proof.publicKey, 'base64');
+  const key = createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256',
+    x: point.subarray(1, 33).toString('base64url'), y: point.subarray(33).toString('base64url') } });
+  expect(proof.prompt).toBe(expected);
+  expect(verify('sha256', Buffer.from(extended), key, Buffer.from(proof.signature, 'base64'))).toBe(true);
+  expect(verify('sha256', Buffer.from(challenge), key, Buffer.from(proof.signature, 'base64'))).toBe(false);
+  const single = vectors.accepted.find(c => JSON.parse(c.challenge).extra)!;
+  expect(review({ challenge: single.challenge, shown: hash(single.details) })).toEqual({
+    signed: true, bytes: Buffer.from(single.challenge).toString('base64'),
+    prompt: '确认 budget.setLimit，目标 budget.limit:company:studio，版本 3（实例 test）',
+  });
   const { kind, ...legacy } = JSON.parse(challenge);
   expect(review({ challenge: canonicalJson(legacy), shown: hash(details) })).toMatchObject({ signed: false });
 });
@@ -156,15 +180,18 @@ it.runIf(process.platform === 'darwin')('enrolls a desktop credential and signs 
     expect(enrollment).toMatchObject(registered.record);
     expect(verify('sha256', Buffer.from(desktopEnrollmentBytes(enrollment.controlId, credentialDigest)), registered.publicKey,
       Buffer.from(enrollment.endorsement, 'base64'))).toBe(true);
-    const original: OwnerChallenge = { ...JSON.parse(challenge), controlId: enrollment.controlId };
+    const original = { ...JSON.parse(challenge), controlId: enrollment.controlId, extra: ['future', 1] } as OwnerChallenge & { extra: unknown };
+    const { extra, ...withoutExtension } = original;
     const proof = await client.confirm(original, details);
     expect(verify('sha256', ownerChallengeBytes(original), registered.publicKey, Buffer.from(proof.signature, 'base64'))).toBe(true);
+    expect(proof.challenge).toEqual(original);
+    expect(verify('sha256', ownerChallengeBytes(withoutExtension), registered.publicKey, Buffer.from(proof.signature, 'base64'))).toBe(false);
     const enrollmentPrompt = '为实例「test」登记预算凭据\n持有它的程序可以直接修改这个实例的预算。凭据授权和不可逆操作仍需本人确认。';
     expect(readFileSync(review, 'utf8')).toBe([enrollmentPrompt, enrollmentPrompt, expected, ''].join('\n'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-it.runIf(process.platform === 'darwin')('rejects macOS native enrollment and signing cancellations and omits unknown protocol versions', () => {
+it.runIf(process.platform === 'darwin')('returns cancelled for macOS native enrollment and signing and omits unknown protocol versions', () => {
   const dir = mkdtempSync(join(tmpdir(), 'rd-i13-mac-reply-'));
   try {
     const mac = fileURLToPath(new URL('../../../native/macos/', import.meta.url));
@@ -176,13 +203,12 @@ it.runIf(process.platform === 'darwin')('rejects macOS native enrollment and sig
       const owner = require(process.argv[1]);
       for (const call of [() => owner.enrollControl(), () => owner.enrollControl('b'.repeat(64)),
         () => owner.confirmAndSign({}, 'digest'), () => owner.enrollControl('a'.repeat(64))]) {
-        try { console.log(await call()); } catch (error) {
+        try { console.log(JSON.stringify(await call())); } catch (error) {
           console.log(JSON.stringify({ code: error.code, message: error.message, version: error.version, requiredVersion: error.requiredVersion }));
         }
       }
     })()`, '--', addon, '--instance=test', '--instance-root=' + dir], { encoding: 'utf8' });
-    const cancelled = { code: 'OWNER_CANCELLED', message: 'OWNER_CANCELLED' };
-    expect(results.trim().split('\n').map(line => JSON.parse(line))).toEqual([cancelled, cancelled, cancelled,
+    expect(results.trim().split('\n').map(line => JSON.parse(line))).toEqual(['cancelled', 'cancelled', 'cancelled',
       { code: 'PROTOCOL_UNSUPPORTED', message: 'PROTOCOL_UNSUPPORTED' }]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { canonicalJson, type InstanceConfiguration } from '@rawdesk/contracts/base';
 import { getValidator as approvalSchema } from '@rawdesk/contracts/approval/validate';
 import { getValidator as deviceSchema } from '@rawdesk/contracts/devices/validate';
-import { isChallengeControl, ownerChallengeBytes, scopeGrantKeys, type BudgetLimitEdit, type DeviceOwnerChallenge,
+import { isChallengeControl, ownerChallengeBytes, ownerChallengeFields, scopeGrantKeys, type BudgetLimitEdit, type DeviceOwnerChallenge,
   type OwnerChallenge, type ScopeGrant } from '@rawdesk/contracts/owner';
 import { reviewOperation } from './review.js';
 import { getValidator as ownerSchema } from '@rawdesk/contracts/owner/validate';
@@ -26,7 +26,7 @@ export function checkExpiry(challenge: Challenge, now: number) {
 export function inspectChallenge(instance: InstanceConfiguration, controlId: string, packet: ConfirmationPacket) {
   const challenge: Challenge = parse(packet.challenge);
   const company = instance.mode === 'company';
-  if (!ownerSchema(company ? '#/definitions/OwnerChallenge' : '#/definitions/DeviceOwnerChallenge')(challenge)) invalid();
+  if (!ownerSchema(company ? '#/definitions/OwnerChallenge' : '#/definitions/DeviceOwnerChallenge')(ownerChallengeFields(challenge))) invalid();
   const issuer = 'company' in challenge ? challenge.company : challenge.device;
   if (!isChallengeControl({ principal: 'owner', address: instance.address, controlId }, issuer, challenge))
     throw new Error('INSTANCE_MISMATCH');

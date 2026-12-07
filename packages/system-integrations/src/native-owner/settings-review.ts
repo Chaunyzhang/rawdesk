@@ -117,9 +117,11 @@ export function settingsReview(raw: string, details: string, detailsHash: string
   }
 
   const challenge = JSON.parse(raw), change = JSON.parse(details);
+  check(challenge && typeof challenge === 'object' && !Array.isArray(challenge));
+  check(['challengeId', 'controlId', 'company', 'request', 'expiresAtMs'].every(key => Object.hasOwn(challenge, key)));
   const { request, company: issuer } = challenge;
   const batch = request?.operation === 'owner.applySettings';
-  fields(challenge, ['challengeId', 'controlId', 'company', 'request', 'expiresAtMs', ...(batch ? ['kind'] : [])]);
+  check(!('device' in challenge) && (batch ? challenge.kind === 'settings' : !('kind' in challenge)));
   fields(request, ['operation', 'operationDigest', 'targetId', 'targetVersion', ...(batch ? ['settingsBytes'] : [])]);
   fields(issuer, ['deviceId', 'instanceId', 'companyId']);
   name(challenge.challengeId); name(challenge.controlId); name(issuer.deviceId);
@@ -130,7 +132,7 @@ export function settingsReview(raw: string, details: string, detailsHash: string
     request.operationDigest === detailsHash && change.method === request.operation &&
     canonicalJson(change.target) === canonicalJson(issuer), 'OWNER_DIGEST_MISMATCH');
   if (batch) {
-    check(challenge.kind === 'settings' && request.settingsBytes === details && request.targetVersion === 0 &&
+    check(request.settingsBytes === details && request.targetVersion === 0 &&
       request.targetId === 'owner.settings:' + issuer.companyId, 'OWNER_DIGEST_MISMATCH');
     fields(change.params, ['changes']);
     check(Array.isArray(change.params.changes) && change.params.changes.length);
@@ -144,7 +146,7 @@ export function settingsReview(raw: string, details: string, detailsHash: string
   const { subject, amount } = budget(edit, false);
   const { kind, scopeId, windowId } = edit.scope;
   check(request.targetId === ['budget.limit', kind, scopeId, ...(windowId ? [windowId] : [])].join(':'), 'OWNER_DIGEST_MISMATCH');
-  const title = '公司「' + company + '」的预算设置（实例「' + instance + '」，版本 ' + request.targetVersion + '）';
+  const title = (company === '所选项目' ? '所选公司的预算设置' : '公司「' + company + '」的预算设置') + '（实例「' + instance + '」，版本 ' + request.targetVersion + '）';
   return title + '\n' + subject + '上限改为' + amount +
     (kind === 'accountCredits' ? '\n允许动用 credits：' + (edit.creditsEnabled ? '开启' : '关闭') : '');
 }

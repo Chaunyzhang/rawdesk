@@ -112,7 +112,7 @@ it.each(['win32', 'linux'] as const)('%s signs only the confirmed original bytes
     await expect(client.confirm(challenge, details)).rejects.toThrow('OWNER_KEY_LOCKED');
     f.vault.locked = false;
     f.vault.verdict = platform === 'win32' ? 6 : 'dismissed';
-    await expect(client.forOperation(details).confirmAndSign(challenge, challenge.request.operationDigest)).rejects.toThrow('OWNER_CANCELLED');
+    await expect(client.forOperation(details).confirmAndSign(challenge, challenge.request.operationDigest)).resolves.toBe('cancelled');
 
     f.vault.verdict = platform === 'win32' ? 0 : 'authorized';
     await expect(other.client.confirm(challenge, details)).rejects.toThrow('INSTANCE_MISMATCH');

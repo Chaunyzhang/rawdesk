@@ -7,6 +7,14 @@ export function ownerChallengeBytes(challenge: OwnerChallenge | DeviceOwnerChall
   return new TextEncoder().encode(canonicalJson(challenge));
 }
 
+// An older signer validates the fields it understands, but hashes and returns
+// the original envelope, including future metadata from the issuing engine.
+export function ownerChallengeFields(challenge: OwnerChallenge | DeviceOwnerChallenge) {
+  if (!challenge || typeof challenge !== 'object' || !('company' in challenge) || 'device' in challenge) return challenge;
+  const { challengeId, controlId, company, request, expiresAtMs } = challenge;
+  return { challengeId, controlId, company, request, expiresAtMs, ...('kind' in challenge && { kind: challenge.kind }) };
+}
+
 // Supplied by the authenticated local connection after looking up its registered
 // control key. A peer device key and a role/session token are ineligible.
 export interface LocalOwnerControl {

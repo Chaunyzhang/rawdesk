@@ -132,7 +132,7 @@ NSString *snapshot(napi_env env, napi_value challenge) {
 }
 
 struct Work {
-    bool enroll = false;
+    bool enroll = false, cancelled = false;
     NSString *json = nil, *digest = nil, *control = nil, *endorsement = nil;
 #ifdef RAWDESK_DEVELOPMENT_OWNER
     NSString *details = nil, *binding = nil;
@@ -165,9 +165,12 @@ void perform(napi_env, void *data) {
 #endif
             if (!xpc_dictionary_get_bool(reply, "ok")) {
                 const char *reason = xpc_dictionary_get_string(reply, "error");
-                job.failure = reason ? reason : "OWNER_AUTH_UNAVAILABLE";
-                job.version = xpc_dictionary_get_uint64(reply, "version");
-                job.requiredVersion = xpc_dictionary_get_uint64(reply, "requiredVersion");
+                if (reason && strcmp(reason, "OWNER_CANCELLED") == 0) job.cancelled = true;
+                else {
+                    job.failure = reason ? reason : "OWNER_AUTH_UNAVAILABLE";
+                    job.version = xpc_dictionary_get_uint64(reply, "version");
+                    job.requiredVersion = xpc_dictionary_get_uint64(reply, "requiredVersion");
+                }
                 return;
             }
             size_t length = 0;
@@ -220,7 +223,8 @@ void complete(napi_env env, napi_status status, void *data) {
         if (status != napi_ok) throw Failure{"OWNER_AUTH_UNAVAILABLE"};
         if (!job->failure.empty()) throw Failure{job->failure.c_str()};
         napi_value result;
-        if (job->enroll) {
+        if (job->cancelled) result = jsString(env, @"cancelled");
+        else if (job->enroll) {
             napi_value jwk;
             check(napi_create_object(env, &jwk));
             check(napi_set_named_property(env, jwk, "kty", jsString(env, @"EC")));

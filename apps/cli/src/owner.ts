@@ -6,7 +6,7 @@ import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import { getValidator as approvalSchema } from '@rawdesk/contracts/approval/validate';
 import { trustChallengeRequest } from '@rawdesk/contracts/devices';
 import { getValidator as deviceSchema } from '@rawdesk/contracts/devices/validate';
-import { ownerOperationBytes, scopeGrantKeys, settingsChallengeRequest, type ApplySettingsParams, type BudgetLimitEdit, type DeviceOwnerChallenge, type OwnerChallenge } from '@rawdesk/contracts/owner';
+import { ownerChallengeFields, ownerOperationBytes, scopeGrantKeys, settingsChallengeRequest, type ApplySettingsParams, type BudgetLimitEdit, type DeviceOwnerChallenge, type OwnerChallenge } from '@rawdesk/contracts/owner';
 import { getValidator as ownerSchema } from '@rawdesk/contracts/owner/validate';
 import { localInstanceRoot, connectLocal, connectSupervisor, localFailure } from '@rawdesk/device-transport/local';
 import { ensureOwnerRegistration, signOwnerChallenge } from './owner-service.js';
@@ -113,7 +113,7 @@ export async function runOwnerCli(args: string[], checkInstance: (id: string) =>
   if (trust || batch) {
     if (batch && challenge.kind !== 'settings') throw localFailure('PROTOCOL_UNSUPPORTED');
     const definition = values.company === undefined ? 'DeviceOwnerChallenge' : 'OwnerChallenge';
-    if (!ownerSchema('#/definitions/' + definition)(challenge) || !isDeepStrictEqual(challenge.request, request) ||
+    if (!ownerSchema('#/definitions/' + definition)(ownerChallengeFields(challenge)) || !isDeepStrictEqual(challenge.request, request) ||
         !isDeepStrictEqual('company' in challenge ? challenge.company : challenge.device, target)) throw localFailure('ACCESS_DENIED');
   }
   const proof = await services.signOwnerChallenge(endpoint, challenge, details, change.binding);

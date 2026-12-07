@@ -115,13 +115,11 @@ func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instan
     }
     let version = try integer(request["targetVersion"]), expiry = try integer(challenge["expiresAtMs"])
     var reason = "确认 \(operation)，目标 \(target)，版本 \(version)（实例 \(instanceId)）"
-    if settings || operation == "budget.setLimit" {
+    if settings || (cliPacket != nil && operation == "budget.setLimit") {
         let details: String
         if let cliPacket {
             details = try nonempty(cliPacket["details"])
         } else {
-            // Single-budget v1 challenges carry only a hash. They cannot show or verify the scope and amount.
-            guard settings else { throw Failure("PROTOCOL_UNSUPPORTED") }
             try check(shown == request["operationDigest"] as? String, "OWNER_DIGEST_MISMATCH")
             details = try nonempty(request["settingsBytes"])
         }
@@ -130,6 +128,8 @@ func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instan
         reason += "\n" + (try cliSummary(cliPacket, request: request, issuer: issuer)) + "\n" + (try displayJSON(issuer))
     } else {
         try check(shown != nil && validHex(shown!, count: 64) && request["operationDigest"] as? String == shown, "OWNER_DIGEST_MISMATCH")
+        // Only the details-bearing protocol can display the signed credits switch.
+        if operation == "budget.setLimit" && target.hasPrefix("budget.limit:accountCredits:") { throw Failure("PROTOCOL_UNSUPPORTED") }
     }
     func fresh() throws { try check(Date().timeIntervalSince1970 * 1000 < Double(expiry), "OWNER_CHALLENGE_EXPIRED") }
     try fresh()
