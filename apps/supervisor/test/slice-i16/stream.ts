@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ConversationUpdate } from '@rawdesk/contracts/base';
-import { expect, it } from 'vitest';
+import type { ActivityEvent, ConversationUpdate } from '@rawdesk/contracts/base';
+import { expect, it, vi } from 'vitest';
 import { runMailbox } from '../stage-2/task-wire/mailbox-proof.js';
 
 export function streamProof(driver: 'claude' | 'codex' | 'agy') {
@@ -84,6 +84,116 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
         expect(db.prepare("SELECT COUNT(*) n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.speechDraft'").get()?.n).toBe(0);
         console.log(driver, 'latencies-ms', JSON.stringify(samples));
       } finally { await events.return(); }
+    } });
+  }, 30_000);
+
+  it.runIf(process.platform === 'darwin')('attributes ' + driver + ' ack-only receipts, wakes activity.subscribe, preserves spoken speech on interrupt and catches up on reconnect', async () => {
+    await runMailbox('stream', { driver, program: fileURLToPath(new URL('./vendor.cjs', import.meta.url)), async run({ client, world, role, workspace, scope, root, db }) {
+      const request = (method: string, params: Record<string, unknown>, target: Record<string, unknown> = role) =>
+        ({ protocolMajor: 1, commandId: randomUUID(), method, target, params });
+      const query = (method: string, params: Record<string, unknown>, target: Record<string, unknown> = role) =>
+        client.query(request(method, params, target) as Parameters<typeof client.query>[0]);
+      const conversationId = 'owner/' + role.roleId;
+      const read = () => query('conversation.read', { conversationId, includeRoundActivity: true });
+      const initial = await read();
+      const events = client.subscribe(request('conversation.subscribe', {
+        conversationId, includeRoundActivity: true, includeTiming: true, afterSequence: initial.position.watermark,
+      }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
+      const actEvents = client.subscribe(request('activity.subscribe', {
+        roleId: role.roleId, afterSequence: initial.position.watermark,
+      }, world) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
+
+      async function nextWithTimeout<T>(iter: AsyncIterator<T>, label: string, timeoutMs = 8000): Promise<T> {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          const step = await Promise.race([
+            iter.next(),
+            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(Error(label + ' timed out')), timeoutMs); }),
+          ]);
+          if (step.done) throw Error(label + ' ended unexpectedly');
+          return step.value;
+        } finally { clearTimeout(timer); }
+      }
+      async function until(label: string, match: (update: ConversationUpdate<'wire'>) => boolean, timeoutMs = 8000) {
+        for (;;) {
+          const update = await nextWithTimeout(events as AsyncIterator<ConversationUpdate<'wire'>>, label, timeoutMs);
+          if (match(update)) return update;
+        }
+      }
+
+      try {
+        await until('initial snapshot', u => u.draftCleared === true);
+        const id = 'interrupt-mail-1';
+        writeFileSync(join(root, 'current-mail'), id);
+        const gate = (step: string) => writeFileSync(join(root, id + '-' + step), '');
+        const sent = await client.command(request('conversation.send', {
+          ...scope, workspace, recipients: [role], mentions: [role], messageId: id, conversationId, body: id,
+        }, world) as Parameters<typeof client.command>[0]);
+        expect(sent.status).toBe('received');
+
+        // Wait until the stdin frame has genuinely reached the vendor process, BEFORE vendor ack is released.
+        await vi.waitFor(() => expect(existsSync(join(root, id + '-stdin'))).toBe(true), { timeout: 10_000, interval: 10 });
+        expect(db.prepare("SELECT COUNT(*) n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.accepted'").get()?.n).toBe(0);
+        expect(db.prepare("SELECT COUNT(*) n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.consumed'").get()?.n).toBe(0);
+
+        // Release vendor acknowledgement and verify only this acknowledged message is attributed.
+        gate('ack');
+        await until('vendor delivery', u => u.deliveries.some(d => d.messageId === id && d.status === 'received'));
+        await vi.waitFor(() => {
+          const accepted = db.prepare("SELECT value_json->>'$.fact.messageIds' AS ids FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.accepted'").all() as { ids: string }[];
+          expect(accepted.map(r => JSON.parse(r.ids))).toEqual([[id]]);
+        }, { timeout: 5000, interval: 15 });
+
+        // Release partial speech delta and verify conversation.subscribe + conversation.read observe live draft,
+        // while activity.subscribe wakes on round activity without emitting raw speechDraft frames.
+        gate('write');
+        const first = await until('partial speechDraft', u => u.speechDraft?.text === '说了一半');
+        expect((await read()).speechDraft).toEqual(first.speechDraft);
+        const firstAct = await nextWithTimeout(actEvents as AsyncIterator<ActivityEvent>, 'activity.subscribe wake');
+        expect(firstAct).toHaveProperty('eventId');
+
+        const beforeInterrupt = (await query('activity.query', { roleId: role.roleId }, world) as { position: { watermark: number } }).position.watermark;
+        await actEvents.return?.();
+
+        // Interrupt via public occupancy.interrupt using live RoundRef.
+        const occ = await query('occupancy.status', {}) as { attempt?: { binding: { round: Record<string, unknown> } } };
+        const roundRef = occ.attempt!.binding.round;
+        const interruptReceipt = await client.command(request('occupancy.interrupt', { round: roundRef }, role) as Parameters<typeof client.command>[0]);
+        expect('error' in interruptReceipt).toBe(false);
+
+        const stopped = await until('interrupt terminal', u =>
+          u.roundChanges?.some(c => c.attemptId === roundRef.attemptId && ['idle', 'released', 'terminated'].includes(c.state)) === true);
+        expect(stopped.roundChanges?.some(c => c.attemptId === roundRef.attemptId)).toBe(true);
+        expect((await read()).speechDraft).toBeUndefined();
+
+        const history = await query('conversation.readRounds', { attemptId: roundRef.attemptId }) as {
+          rounds: { items: { body?: string; activity?: { kind?: string } }[] }[];
+        };
+        expect(history.rounds[0]!.items).toContainEqual(expect.objectContaining({
+          activity: expect.objectContaining({ kind: 'speech' }), body: '说了一半',
+        }));
+
+        // Reconnect both activity.subscribe and conversation.subscribe from beforeInterrupt watermark.
+        const resumedAct = client.subscribe(request('activity.subscribe', {
+          roleId: role.roleId, afterSequence: beforeInterrupt,
+        }, world) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
+        const resumedConv = client.subscribe(request('conversation.subscribe', {
+          conversationId, includeRoundActivity: true, afterSequence: beforeInterrupt,
+        }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
+        try {
+          const resumedActEvent = await nextWithTimeout(resumedAct as AsyncIterator<ActivityEvent>, 'resumed activity.subscribe');
+          expect(resumedActEvent).toHaveProperty('eventId');
+          const resumedConvUpdate = await nextWithTimeout(resumedConv as AsyncIterator<ConversationUpdate<'wire'>>, 'resumed conversation.subscribe');
+          expect(resumedConvUpdate.speechDraft).toBeUndefined();
+          expect(resumedConvUpdate.roundChanges?.length).toBeGreaterThan(0);
+        } finally {
+          await resumedAct.return?.();
+          await resumedConv.return?.();
+        }
+      } finally {
+        await actEvents.return?.();
+        await events.return?.();
+      }
     } });
   }, 30_000);
 }

@@ -52,7 +52,7 @@ export function observeActivity(msg: SDKMessage, sequence: number, active?: Targ
         add(target, suffix, id ? { kind: 'toolResult', toolCallId: id } : { kind: 'vendorEvent' }, JSON.stringify(block));
       }
     }
-  } else if (msg.type === 'user' && Array.isArray(msg.message.content) && !('isReplay' in msg && msg.isReplay)) {
+  } else if (msg.type === 'user' && Array.isArray(msg.message?.content) && !('isReplay' in msg && msg.isReplay)) {
     for (const block of msg.message.content) {
       if (block.type !== 'tool_result') continue;
       const id = block.tool_use_id;

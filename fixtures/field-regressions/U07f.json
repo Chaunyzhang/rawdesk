@@ -5,7 +5,10 @@
   "observed": "开发桌面把对端身份不符显示成难懂的内部文案。",
   "status": "externalProductPending",
   "owner": "F08",
-  "b": null,
+  "b": {
+    "path": "apps/supervisor/test/stage-3/task-3f-08/field.test.ts",
+    "name": "U07f returns stable PEER_IDENTITY_MISMATCH error code and location fields across LAN and trust boundaries"
+  },
   "assertion": "新增公开边界，身份不符返回稳定错误码及定位字段。",
   "d": "产品，用开发桌面触发对端身份不符，核用户可读文案。",
   "f": {
@@ -19,5 +22,9 @@
     "revision": null,
     "caseName": null,
     "result": null
+  },
+  "proof": {
+    "red": "6fd7476：node scripts/test.mjs --built --changed build/int2 --owner F08 失败退出（exit 1）：Error: U07f 缺公开边界断言；尚无跨 createLanNode / checkPeerIdentity / openDeviceTrust 的 PEER_IDENTITY_MISMATCH 与定位字段公开边界测试。",
+    "green": "6fd7476 + Task-F08 交付工作树：保持 status=externalProductPending 与 product.*=null，补充 apps/supervisor/test/stage-3/task-3f-08/field.test.ts 公开边界回归并通过。"
   }
 }

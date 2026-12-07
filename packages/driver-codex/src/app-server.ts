@@ -117,6 +117,7 @@ export class CodexAppServer implements TrustedExecutionPort {
   readonly meter: CodexMeter;
   private readonly pending = new Map<string, Pending>();
   private readonly interrupts = new Map<string, Promise<SendEvidence>>();
+  private readonly speechDrafts = new Map<string, Map<string, string>>();
   private starting = 0;
   private readonly awaitingBinding: { frame: Fields; evidence: Evidence }[] = [];
   account?: AccountSnapshot;
@@ -248,9 +249,12 @@ export class CodexAppServer implements TrustedExecutionPort {
     }
     if (typeof turnId !== 'string' || p.threadId !== this.threadId) return [vendorEvent(frame, binding.target, evidence)];
     if (method === 'model/rerouted' && typeof p.toModel === 'string') this.host.bindTurn({ ...binding, model: p.toModel });
-    const reports = turnObservations(method, p, binding, this.meter, this.host.session, evidence, frame);
+    let drafts = this.speechDrafts.get(turnId);
+    if (!drafts) { drafts = new Map(); this.speechDrafts.set(turnId, drafts); }
+    const reports = turnObservations(method, p, { ...binding, speechDrafts: drafts }, this.meter, this.host.session, evidence, frame);
     if (reports.some(report => report.kind === 'driver.terminal')) {
       this.interrupts.delete(turnId);
+      this.speechDrafts.delete(turnId);
       // Retain the original binding for a later serverRequest/resolved notification.
       for (const request of this.pending.values()) {
         if (request.report.kind === 'driver.formPending' && request.report.target.vendorRoundId === turnId) request.closed = true;

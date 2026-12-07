@@ -3,9 +3,12 @@
   "source": "真实使用 · #12",
   "operation": "向各家 Agent 发输入并观察收到状态。",
   "observed": "输入已交厂商，界面仍显示排队直至模型动手。",
-  "status": "pendingOwner",
+  "status": "enforced",
   "owner": "F08",
-  "b": null,
+  "b": {
+    "path": "apps/driver-host/test/stage-3/task-3f-08/field.test.ts",
+    "name": "U12 attributes vendor receipts only to the acknowledged input across Claude, Codex and Agy and leaves unacknowledged writes pending"
+  },
   "assertion": "新增，逐家给单条可归因回执，只有该输入被标收到，单有写入仍未知。",
   "d": "厂商，真宿主分别走三家受控协议的接收回执。",
   "f": {
@@ -13,5 +16,9 @@
     "evidence": null,
     "required": "三家各自同一原输入的写入时间及可归因的厂商回执，缺项记未知。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "6fd7476：node scripts/test.mjs --built --changed build/int2 --owner F08 失败退出（exit 1）：U12 F08 交付仍缺 B 断言；此前三家驱动缺乏统一校验「单有写入保持未知，仅对应厂商回执标收到且不提前消费」的 B 层回归断言。",
+    "green": "6fd7476 + Task-F08 交付工作树：新增 apps/driver-host/test/stage-3/task-3f-08/field.test.ts 具名回归（Claude/Codex/Agy 全通过），node scripts/test.mjs --built --changed build/int2 通过。"
+  }
 }
