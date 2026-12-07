@@ -13,13 +13,12 @@ import type { InboxItem } from '@rawdesk/contracts/owner';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
-import { canReadMailSource as canReadEvidence, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
+import { canReadMailSource as canReadEvidence } from '@rawdesk/sqlite-store/source-visibility';
+import { readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
 import { sameWorld } from '@rawdesk/conversations/members';
 import { canReadBlindReply, canReadGroup, isTrustedOwner } from '@rawdesk/conversations/visibility';
 import { conversationGroups } from '@rawdesk/search-views/conversation-groups';
 import { inboxPage } from '@rawdesk/search-views/inbox-page';
-import { activitySnapshot, activityUpdates, readRoleActivity, type ActivityRead } from '@rawdesk/search-views/role-activity';
-import { remoteActivity } from '../execution/remote-evidence.js';
 import { changedRounds, followsRounds, type RoundUpdates } from './round-updates.js';
 
 export function conversationViewer(world: WorldAddress, caller: AuthenticatedCaller, trustedOwner: boolean) {
@@ -54,20 +53,7 @@ function readConversationGroups(db: DatabaseSync, world: WorldAddress, query: Pu
   return list;
 }
 
-export function readWorldActivity(db: DatabaseSync, world: WorldAddress, query: PublicRead,
-  options: Pick<ActivityRead, 'connectionGeneration' | 'readVersion' | 'readHandoff'>) {
-  const { request, caller, trustedOwner, after } = query;
-  const { roleId, cursor } = request.params;
-  const viewer = conversationViewer(world, caller, trustedOwner);
-  const role = typeof roleId === 'string' ? roleId : undefined;
-  const snapshot = readRoleActivity(db, viewer, {
-    ...options, ...remoteActivity(db, world, viewer),
-    scope: { world, ...(role !== undefined && { roleId: role }) }, snapshotId: request.commandId,
-    ...(typeof cursor === 'string' && { cursor }), ...(after !== undefined && { afterSequence: after }),
-  });
-  return request.method === 'activity.query' ? activitySnapshot(snapshot) :
-    { position: snapshot.position, events: activityUpdates(snapshot, after ?? 0) };
-}
+export { readWorldActivity } from './activity-page.js';
 
 // Called inside one world read transaction so both views refer to the same item version.
 export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'world' | 'readRow'>, query: PublicRead, live?: RoundUpdates) {

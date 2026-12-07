@@ -37,7 +37,8 @@ import {
 import { snapshotReader, type WorldRead, type WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import { type ApprovalReader, lookupTool } from '../execution/approval-commands.js';
 import { mailEvidence } from '../memory/mail-evidence.js';
-import { canReadEvidence, conversationViewer, readWorldActivity, readWorldView, type PublicRead } from './world-views.js';
+import { readWorldActivity } from './activity-page.js';
+import { canReadEvidence, conversationViewer, readWorldView, type PublicRead } from './world-views.js';
 import { failure } from '../execution/broker.js';
 import { peerAssignment, type AssignmentRead } from '../execution/peer-mail-read.js';
 import { readRoundActivity } from '../execution/round-activity.js';

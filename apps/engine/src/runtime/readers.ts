@@ -20,7 +20,7 @@ import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import { operations as approvalOps } from '@rawdesk/contracts/approval/operations';
 import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
 import {
-  type ActivitySnapshot, type CommandEnvelope, type WorldAddress, type ConversationSnapshot, type ConversationUpdate,
+  type CommandEnvelope, type WorldAddress, type ConversationSnapshot, type ConversationUpdate,
   type WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
@@ -52,6 +52,7 @@ import { createSessionIdentity } from '../mcp/identity.js';
 import { callCli, createSessionTools } from '../mcp/server.js';
 import { readRoster, type EngineAssembly } from '../server.js';
 import type { FinalReaders } from './final-reader.js';
+import { activityReaders } from './activity-page.js';
 import type { OwnerCommand, controls } from './owner-control.js';
 import { publicGroups, accountingVariants, accountingValidator } from './operation-groups.js';
 import type { Start } from './writer-config.js';
@@ -222,30 +223,24 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
   };
   const view: Reader = async function* (wire, ctx) { yield await projection(wire, ctx); };
   const subscribe: Reader = async function* (wire, context) {
-    const { target, params } = wire as CommandEnvelope<'conversation.subscribe' | 'activity.subscribe'>;
+    const { target, params } = wire as CommandEnvelope<'conversation.subscribe'>;
     const world = context.world(target.worldId);
     const channel = new BroadcastChannel(options.launch + '/' + target.worldId);
     let committed = new AbortController();
     const rounds = wire.method === 'conversation.subscribe' && wire.params.includeRoundActivity === true;
-    const activity = wire.method === 'activity.subscribe';
     let lastDraft: string | undefined;
     channel.onmessage = ({ data }) => {
       if (data?.kind === 'speechDraft' && (!rounds || data.roleId !== wire.target.roleId)) return;
-      if (data?.kind === 'roundChanged') {
-        if (activity) {
-          if (wire.params.roleId !== undefined && data.roleId !== wire.params.roleId) return;
-        } else if (!rounds || data.roleId !== wire.target.roleId) return;
-      }
+      if (data?.kind === 'roundChanged' && (!rounds || data.roleId !== wire.target.roleId)) return;
       committed.abort(); committed = new AbortController();
     };
     let after = params.afterSequence;
     try {
       while (!context.signal.aborted) {
         const wake = AbortSignal.any([context.signal, world.changed, committed.signal]);
-        const page = await projection(wire, context, after) as (ConversationSnapshot<'wire'> & Partial<ConversationUpdate<'wire'>>) | ActivitySnapshot | InboxSnapshot<'wire'> | SystemMessagePage;
+        const page = await projection(wire, context, after) as (ConversationSnapshot<'wire'> & Partial<ConversationUpdate<'wire'>>) | InboxSnapshot<'wire'> | SystemMessagePage;
         after = Math.max(after, page.position.watermark);
-        if ('events' in page) yield* page.events;
-        else if ('items' in page) {
+        if ('items' in page) {
           if (page.items.length) yield { items: page.items, commitSequence: after };
         } else if (!('deliveries' in page)) {
           if (page.messages.length) yield { messages: page.messages, commitSequence: after };
@@ -269,7 +264,7 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
   };
   const readers: Record<string, Reader> = {
     ...occupancyAssembly.readers, ...controlReaders(options, control, finalReader), ...workReaders(options, control, finalReader),
-    ...workspaceReaders(options), ...agentReaders(options),
+    ...activityReaders(options, control, finalReader), ...workspaceReaders(options), ...agentReaders(options),
     async *'approvals.read'(wire, ctx) {
       const request = wire as WorkRequest<'approvals.read'>;
       ctx.world(request.target.worldId);
@@ -313,7 +308,7 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
           rows.find(item => item.ref.domain === ref.domain && item.ref.id === ref.id)?.row }, command);
       });
     },
-    'occupancy.status': view, 'conversation.read': view, 'conversation.deliveryStatus': view, 'activity.query': view,
+    'occupancy.status': view, 'conversation.read': view, 'conversation.deliveryStatus': view,
     'system.messages': view, 'system.subscribe': subscribe, 'inbox.subscribe': subscribe,
     'inbox.list': view, 'inbox.read': view, 'notifications.status': view,
     'revisions.read': view, 'revisions.list': view, 'organization.readAvatar': view,
@@ -323,7 +318,7 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
       const page = await ctx.world(target.worldId).read({ domains: wakeReadDomains });
       yield wakeStatus(page, { ...options.instance, worldId: target.worldId }, target, params);
     },
-    'conversation.subscribe': subscribe, 'activity.subscribe': subscribe,
+    'conversation.subscribe': subscribe,
     async *'occupancy.recoveryStatus'(wire, context) {
       const request = wire as HarnessRequest<'occupancy.recoveryStatus'>;
       context.world(request.target.worldId);

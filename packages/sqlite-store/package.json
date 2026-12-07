@@ -32,6 +32,10 @@
       "types": "./target/src/group-read.d.ts",
       "default": "./target/src/group-read.js"
     },
+    "./source-visibility": {
+      "types": "./target/src/source-visibility.d.ts",
+      "default": "./target/src/source-visibility.js"
+    },
     "./role-activity-read": {
       "types": "./target/src/role-activity-read.d.ts",
       "default": "./target/src/role-activity-read.js"
