@@ -5,7 +5,10 @@
   "observed": "开发桌面把对端身份不符显示成难懂的内部文案。",
   "status": "externalProductPending",
   "owner": "F08",
-  "b": null,
+  "b": {
+    "path": "apps/supervisor/test/stage-3/task-3f-08/field.test.ts",
+    "name": "U07f returns stable PEER_IDENTITY_MISMATCH error code and location fields across LAN and trust boundaries"
+  },
   "assertion": "新增公开边界，身份不符返回稳定错误码及定位字段。",
   "d": "产品，用开发桌面触发对端身份不符，核用户可读文案。",
   "f": {
@@ -19,5 +22,9 @@
     "revision": null,
     "caseName": null,
     "result": null
+  },
+  "proof": {
+    "red": "无法在本开源仓历史提交上复跑该断言失败：peer identity 校验自首提交 d325b14（「不含 apps/desktop，不带旧历史」）起已返回 PEER_IDENTITY_MISMATCH，原现场故障属于闭源 rawdesk-desktop 对公开错误码的前端文案映射，且 184d375 之前使用旧 company 契约名无法直接复用当前 world 断言；184d375 后基线 6fd7476 可复现的失败为 node scripts/test.mjs --built --changed build/int2 --owner F08 退出 exit 1（Error: U07f 缺公开边界断言）。",
+    "green": "e4cd7c2 + Task-F08 交付工作树：保持 status=externalProductPending 与 product.*=null，补充 apps/supervisor/test/stage-3/task-3f-08/field.test.ts 公开边界回归并通过。"
   }
 }

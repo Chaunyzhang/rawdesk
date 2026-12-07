@@ -21,11 +21,16 @@ function gate(id, step) {
     check();
   });
 }
+let activeInterrupt;
 async function turn(frame) {
   const id = readFileSync(join(root, 'current-mail'), 'utf8');
+  const interruptMode = id.startsWith('interrupt-');
+  const turnId = randomUUID(), itemId = randomUUID();
+  let onInterrupt;
+  const interrupted = interruptMode ? new Promise(resolve => { onInterrupt = resolve; }) : undefined;
+  if (interruptMode) activeInterrupt = { turnId, resolve: () => onInterrupt?.() };
   const input = claude ? frame.message.content : (codex ? frame.params.input : frame.params.prompt)[0].text;
   if (!JSON.stringify(input).includes(id)) throw Error('Input does not contain the addressed opening mail');
-  const turnId = randomUUID(), itemId = randomUUID();
   const refs = { threadId: session, turnId };
   const item = { type: 'agentMessage', id: itemId, phase: 'final_answer', text: '收到。' };
   const update = data => send({ method: 'session/update', params: { sessionId: session, update: data } });
@@ -35,6 +40,10 @@ async function turn(frame) {
     else if (codex) send({ method: 'item/agentMessage/delta', params: { ...refs, itemId, delta: text } });
     else update({ sessionUpdate: 'agent_message_chunk', messageId: itemId, content: { type: 'text', text } });
   };
+  if (interruptMode) {
+    writeFileSync(join(root, id + '-stdin'), '');
+    await gate(id, 'ack');
+  }
   if (claude) {
     if (!process.argv.includes('--replay-user-messages') || !process.argv.includes('--include-partial-messages')) throw Error('Missing stream flags');
     session = frame.session_id;
@@ -49,6 +58,17 @@ async function turn(frame) {
   }
   await gate(id, 'write');
   writeFileSync(join(root, id + '-began'), String(Date.now()));
+  if (interruptMode) {
+    if (claude) sdk({ type: 'stream_event', event: { type: 'message_start', message: { id: itemId } } });
+    delta('说了一半');
+    await interrupted;
+    activeInterrupt = undefined;
+    if (claude) sdk({ type: 'result', subtype: 'error_during_execution', terminal_reason: 'aborted_streaming',
+      user_message_uuid: frame.uuid, num_turns: 0, is_error: true, errors: [], usage: {}, modelUsage: {}, permission_denials: [] });
+    else if (codex) send({ method: 'turn/completed', params: { ...refs, turn: { id: turnId, status: 'interrupted', items: [] } } });
+    else send({ id: frame.id, result: { stopReason: 'cancelled' } });
+    return;
+  }
   delta('收');
   await gate(id, 'more');
   delta('到');
@@ -68,10 +88,20 @@ createInterface({ input: process.stdin }).on('line', line => {
   const frame = JSON.parse(line), { id, method, params } = frame;
   if (frame.type === 'control_request') {
     const response = frame.request.subtype === 'mcp_set_servers' ? { added: ['rawdesk'], removed: [], errors: {} }
+      : frame.request.subtype === 'interrupt' ? { cancelled: [], still_queued: [] }
       : { commands: [], agents: [], models: [], account: {}, output_style: 'default', available_output_styles: ['default'] };
-    return send({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response } });
+    send({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response } });
+    if (frame.request.subtype === 'interrupt') activeInterrupt?.resolve();
+    return;
   }
   const reply = result => send({ id, result });
+  if (method === 'turn/interrupt') {
+    if (params?.threadId !== session || !activeInterrupt || params?.turnId !== activeInterrupt.turnId) throw Error('Wrong turn/interrupt');
+    reply({});
+    activeInterrupt.resolve();
+    return;
+  }
+  if (method === 'session/cancel') { if (params.sessionId !== session) throw Error('Wrong cancel session'); activeInterrupt?.resolve(); return; }
   if (method === 'initialize') return reply(codex ? { userAgent: 'fixture' } : { protocolVersion: 1, agentInfo: { version: '1.5.22' },
     agentCapabilities: { sessionCapabilities: { resume: {} }, _meta: { antigravity: { systemPrompt: { append: true } } } } });
   if (method === 'account/read') return reply({ requiresOpenaiAuth: true, account: { type: 'chatgpt', email: 'fixture@example.test' } });

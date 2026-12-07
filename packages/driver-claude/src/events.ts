@@ -27,6 +27,7 @@ export function usageEpoch(sessionId: string, generation: number) {
 
 export interface ClaudeRound {
   streamMessageId?: string;
+  streamDrafts?: Record<string, string>;
   live: D.LiveRound;
   openRequestId: string;
   promptId: string;
@@ -207,18 +208,38 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
     reports.push({ kind: 'driver.cancelReady', target, evidenceRef: sourceRef });
   }
   if (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'message_start') {
+    if (round.streamDrafts) {
+      const prefix = msg.event.message.id + ':';
+      for (const key of Object.keys(round.streamDrafts)) {
+        if (!key.startsWith(prefix)) delete round.streamDrafts[key];
+      }
+      if (!Object.keys(round.streamDrafts).length) delete round.streamDrafts;
+    }
     round.streamMessageId = msg.event.message.id;
   }
   if (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'content_block_delta' &&
       msg.event.delta.type === 'text_delta' && msg.event.delta.text) {
-    reports.push({ kind: 'driver.speechDraft', target, segmentId: round.streamMessageId ? round.streamMessageId + ':' + msg.event.index : String(msg.event.index),
+    const segmentId = round.streamMessageId ? round.streamMessageId + ':' + msg.event.index : String(msg.event.index);
+    (round.streamDrafts ??= {})[segmentId] = (round.streamDrafts[segmentId] ?? '') + msg.event.delta.text;
+    reports.push({ kind: 'driver.speechDraft', target, segmentId,
       delta: msg.event.delta.text, sequence, observedAtMs });
+  }
+  if (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'message_stop') {
+    delete round.streamMessageId;
   }
   reports.push(...observeActivity(msg, sequence, target, owners));
   if (msg.type === 'assistant') {
     if (msg.parent_tool_use_id == null) {
       if (msg.error) round.assistantFailure = { reason: msg.error, ...(msg.request_id && { requestId: msg.request_id }) };
       else delete round.assistantFailure;
+      if (round.streamDrafts && Array.isArray(msg.message?.content) &&
+          msg.message.content.some(block => block.type === 'text' && block.text)) {
+        const prefix = msg.message.id + ':';
+        for (const key of Object.keys(round.streamDrafts)) {
+          if (key.startsWith(prefix) || !key.includes(':')) delete round.streamDrafts[key];
+        }
+        if (!Object.keys(round.streamDrafts).length) delete round.streamDrafts;
+      }
     }
     reports.push(...assistantUsage(round, msg, sequence, observedAtMs));
   }
@@ -247,6 +268,14 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
     for (const modelReading of resultReadings?.(snapshot) ?? []) {
       reports.push({ kind: 'driver.usage', target, reading: modelReading });
     }
+    if (round.streamDrafts) {
+      for (const [segmentId, body] of Object.entries(round.streamDrafts)) {
+        if (body) reports.push({ kind: 'driver.activity', target, sourceRef: sourceRef + '/speech/' + segmentId,
+          activity: { kind: 'speech' }, body });
+      }
+      delete round.streamDrafts;
+    }
+    delete round.streamMessageId;
     reports.push({ kind: 'driver.terminal', target, sourceRef, state, activityVersion: 1,
       ...(state === 'failed' && { error: terminalFailure(round, msg) }),
       ...(msg.subtype === 'success' && { finalText: msg.result }),

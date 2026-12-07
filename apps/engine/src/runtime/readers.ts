@@ -227,9 +227,15 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
     const channel = new BroadcastChannel(options.launch + '/' + target.worldId);
     let committed = new AbortController();
     const rounds = wire.method === 'conversation.subscribe' && wire.params.includeRoundActivity === true;
+    const activity = wire.method === 'activity.subscribe';
     let lastDraft: string | undefined;
     channel.onmessage = ({ data }) => {
-      if ((data?.kind === 'speechDraft' || data?.kind === 'roundChanged') && (!rounds || data.roleId !== wire.target.roleId)) return;
+      if (data?.kind === 'speechDraft' && (!rounds || data.roleId !== wire.target.roleId)) return;
+      if (data?.kind === 'roundChanged') {
+        if (activity) {
+          if (wire.params.roleId !== undefined && data.roleId !== wire.params.roleId) return;
+        } else if (!rounds || data.roleId !== wire.target.roleId) return;
+      }
       committed.abort(); committed = new AbortController();
     };
     let after = params.afterSequence;
@@ -246,7 +252,7 @@ export function worldReaders(options: Start, control: ReturnType<typeof controls
         }
         else {
           const { position, speechDraft, ...changes } = page;
-          const revision = speechDraft ? JSON.stringify([speechDraft.roundId, speechDraft.sequence]) : '';
+          const revision = speechDraft ? JSON.stringify([speechDraft.roundId, speechDraft.sequence, speechDraft.text]) : '';
           const draftChanged = rounds && lastDraft !== revision;
           if (changes.timing && !(draftChanged && speechDraft)) {
             delete changes.timing.firstDeltaAtMs;
