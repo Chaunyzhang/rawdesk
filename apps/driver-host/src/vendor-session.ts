@@ -5,15 +5,15 @@ import { installedDriver } from './installed-runtime.js';
 import { agyChildren, childForTool, codexChildNotification, codexChildren, observeChild } from './child-observations.js';
 import { agyAccountStatus } from './account-probe.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { dirname, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createConnection, type Socket } from 'node:net';
-import { tmpdir, userInfo } from 'node:os';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import type { EngineEndpointRegistration } from '@rawdesk/contracts/base';
 import type { DriverHandshake, DriverHandshakeACK, FrameHeader, HostSession, ResolvedWorkspace } from '@rawdesk/contracts/driver';
-import { checkExecutionFrame, executionDigest, type ExecutionFrame, type LiveExecution, type OpenRound as HarnessOpen, type RegisteredAccount,
+import { checkExecutionFrame, executionDigest, officialEnvironment, type ExecutionFrame, type LiveExecution, type OpenRound as HarnessOpen, type RegisteredAccount,
   type SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
 import { agyArguments } from '@rawdesk/driver-agy/capabilities';
@@ -45,6 +45,7 @@ function immutableConfig({ systemPrompt: _prompt, settingsVersion: _settings, ..
 export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, call: Call, lost: (error: unknown) => void,
   engineDetached?: () => void) {
   let boot = initial;
+  const instanceRoot = resolve(dirname(initial.checkpoint), '..', '..');
   let permissionsClosed: 'cancelled' | 'disconnected' | undefined;
   const { tree } = initial.open;
   const store = await CheckpointFile.load(initial.checkpoint, tree, initial.boundary?.generation ?? initial.resume?.generation ?? 1, initial.resume?.vendorSessionId);
@@ -154,11 +155,11 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   const readCredentials = rootCredentialReader(hosts.driverLaunchId, call);
   async function start() {
     const { environment: credentials, systemPrompt } = await readCredentials(boot.open, !!input || !!boot.boundary, config.systemPrompt);
+    const env = await officialEnvironment(driver, config.configDir, instanceRoot);
     const args = driver === 'codex' ? await codexLaunchArgs(config.configDir, ['rawdesk']) :
       [...agyArguments, '--app-data-dir', config.configDir];
-    const { homedir, username } = userInfo();
     const url = await call<string>('launch', { command: config.executable, args, cwd: boot.cwd,
-      env: { PATH: process.env.PATH, ...(driver === 'codex' && { CODEX_HOME: config.configDir }), ...credentials, HOME: homedir, USER: username, LOGNAME: username, TMPDIR: tmpdir() } });
+      env: { ...credentials, ...env } });
     input = createConnection(localIpcPath(boot.sockets, 'input-ack.sock'));
     input.on('error', fail);
     await once(input, 'connect');
@@ -357,7 +358,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     },
     async accountStatus() {
       if (config.account.registration.authMode !== 'subscription') return;
-      const sample = driver === 'agy' && runtime?.version ? await agyAccountStatus({ ...config, accountRef: config.account.accountRef }, boot.cwd, runtime.version) :
+      const sample = driver === 'agy' && runtime?.version ? await agyAccountStatus({ ...config, accountRef: config.account.accountRef }, boot.cwd, runtime.version, instanceRoot) :
         await adapter?.accountStatus();
       return sample && { ...sample, account: config.account, tree, resumable: runtime?.resumable, vendorSessionId: runtime?.sessionId };
     },

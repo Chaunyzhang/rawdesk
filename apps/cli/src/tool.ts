@@ -31,6 +31,8 @@ export const catalog = { ...base, ...accounting, ...round, ...owner, ...work, ..
   'devices.cancelMail': devices['devices.cancelMail'],
   'artifacts.read': devices['artifacts.read'],
   'artifacts.register': devices['artifacts.register'],
+  'agents.login': harness['agents.login'],
+  'occupancy.selectAgent': harness['occupancy.selectAgent'],
   'agents.rescan': harness['agents.rescan'],
   'agents.list': harness['agents.list'],
   'agents.bindings': harness['agents.bindings'],

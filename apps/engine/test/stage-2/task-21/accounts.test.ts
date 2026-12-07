@@ -67,7 +67,7 @@ function fixture(directory: string, legacy?: LegacyExecutionConfig, overrides?: 
       commandId, target: role, expectedVersion, params: { scope, selection, occupancyGeneration: 0, ...options } };
     return execute(writer, request, owner, handlers[request.method]);
   }
-  function route(request: WireCommandEnvelope, method: keyof typeof handlers, caller = owner) {
+  function route(request: WireCommandEnvelope, method: 'occupancy.registerAccount' | 'occupancy.bindAccount', caller = owner) {
     return execute<AccountBinding | RegisteredAccount>(writer, request, caller, handlers[method]);
   }
   function place(accountRef: string, sessionId: string) {
@@ -292,7 +292,7 @@ it('keeps the upgraded company-scope preset role on the original account and fil
       expect(resolveAccountConfig(tx, newRole, companyScope, legacy).source).toBe('missing');
       const notice = missingAccountNotice(tx, newRole, companyScope);
       expect(notice.rows[0]?.next.value).toMatchObject({ companyId: company.companyId, scope: 'company',
-        visibility: 'company', body: '这个岗位 还没连上 Agent，暂时不能开始工作。', sourceRole: newRole });
+        visibility: 'company', body: '这个岗位还没选 Agent。选好后就能开工。', sourceRole: newRole });
       expect(notice.rows[0]?.next.value).not.toHaveProperty('businessId');
       tx.apply(notice);
       expect(missingAccountNotice(tx, newRole, companyScope).rows).toEqual([]);

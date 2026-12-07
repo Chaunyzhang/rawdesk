@@ -397,7 +397,7 @@ pub struct AccountState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_ref: Option<String>,
 
-    pub state: AccountStateEnum,
+    pub state: StateState,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub windows: Option<Vec<WindowReading>>,
@@ -405,7 +405,7 @@ pub struct AccountState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum AccountStateEnum {
+pub enum StateState {
     Available,
 
     Cooldown,
@@ -1425,6 +1425,101 @@ pub enum OutcomeState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SelectAgentParams {
+    pub agent: AgentRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+
+    pub occupancy_generation: i64,
+
+    pub scope: ExecutionScope,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRef {
+    pub driver_id: String,
+
+    pub execution: InstanceAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentBinding {
+    pub agent: AgentRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+
+    pub occupancy_generation: i64,
+
+    pub role: RoleAddress,
+
+    pub scope: ExecutionScope,
+
+    pub version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSelectionReceipt {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_id: Option<String>,
+
+    pub occupancy_generation: i64,
+
+    pub role: RoleAddress,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+
+    pub state: AgentSelectionReceiptState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentSelectionReceiptState {
+    Active,
+
+    #[serde(rename = "pendingHandoff")]
+    PendingHandoff,
+
+    Selected,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLoginParams {
+    pub agent: AgentRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_ref: Option<String>,
+}
+
+/// Run directly in the owner's interactive terminal on this execution instance. No login
+/// output passes through the engine.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentLoginLaunch {
+    pub args: Vec<String>,
+
+    pub cwd: String,
+
+    pub env: HashMap<String, String>,
+
+    pub executable: String,
+
+    pub execution: InstanceAddress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentScanTime {
     pub scanned_at_ms: i64,
 }
@@ -1433,6 +1528,9 @@ pub struct AgentScanTime {
 #[serde(rename_all = "camelCase")]
 pub struct LocalAgentList {
     pub agents: Vec<LocalAgent>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<Vec<AgentStatus>>,
 
     pub registered: Vec<RegisteredAccount>,
 
@@ -1453,6 +1551,9 @@ pub struct LocalAgent {
     pub executable: String,
 
     pub name: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observation: Option<AccountState>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -1508,6 +1609,72 @@ pub enum LocalAgentState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AgentStatus {
+    pub agent: AgentRef,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authenticated: Option<bool>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_login_ref: Option<String>,
+
+    pub installed: bool,
+
+    pub logins: Vec<AgentLoginStatus>,
+
+    pub name: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+
+    pub state: AgentStatusState,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentLoginStatus {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authenticated: Option<bool>,
+
+    pub auth_mode: AuthMode,
+
+    pub login_ref: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placements: Option<Vec<Placement>>,
+
+    pub state: AccountState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Placement {
+    pub role: RoleAddress,
+
+    pub scope: ExecutionScope,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentStatusState {
+    Available,
+
+    Cooldown,
+
+    Exhausted,
+
+    #[serde(rename = "loginRequired")]
+    LoginRequired,
+
+    Unavailable,
+
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RegisteredAccount {
     pub account_ref: String,
 
@@ -1517,9 +1684,24 @@ pub struct RegisteredAccount {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentListParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<View>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum View {
+    Agents,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentBindingsParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ExecutionScope>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<View>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1530,9 +1712,15 @@ pub struct AgentBindings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleAgentBinding {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentRef>,
+
     pub binding_version: i64,
 
     pub display_name: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 
     pub occupancy_generation: i64,
 
