@@ -6,6 +6,7 @@ import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-port
 import { sameInstance, sessionCaller, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import { sessionOperations, type SessionCallPort } from '@rawdesk/command-runtime/work-ports';
 import { isWorkspaceTool, localFailure } from '@rawdesk/device-transport/local';
+import { mcpToolCommand, mcpToolResult, requireClaimVersion } from '../runtime/operation-groups.js';
 import { invalid, sessionTool, validateEnvelope, type MethodBranch } from './tool-schema.js';
 import { authenticateSession, checkProxyRequest } from './identity.js';
 
@@ -48,9 +49,7 @@ export function createSessionTools(groups: readonly SessionOperationGroup[], han
       validateEnvelope(command);
       const entry = byMethod.get(command.method);
       if (!entry) throw localFailure('ACCESS_DENIED', command.commandId);
-      if (command.method === 'assignments.claim' && command.expectedVersion === undefined) {
-        throw { error: { code: 'WRITE_CONFLICT', location: 'expectedVersion', retry: 'reconcileFirst', correlationId: command.commandId } };
-      }
+      requireClaimVersion(command, command.commandId);
       entry.check(command);
       const { target } = command;
       if (!isWorkspaceTool(command.method) && !sameInstance(target, session.role))
@@ -95,16 +94,9 @@ async function rpc(tools: ReturnType<typeof createSessionTools>, session: Sessio
       }
       const command = { commandId, ...args, protocolMajor: 1, method };
       try {
-        const wire = command as WireCommandEnvelope;
-        if (method === 'conversation.readRounds' && object(wire.params) &&
-            wire.params.maxBytes === undefined) {
-          wire.params = { ...wire.params, maxBytes: 16000 };
-        }
+        const wire = mcpToolCommand(command as WireCommandEnvelope);
         const result = await tools.call(wire, session, verifyWorkspace);
-        const payload = method === 'organization.update' && object(result) && object(result.error) &&
-          result.error.code === 'INVALID_ARGUMENT' && result.error.location === 'params.changes.office' &&
-          object(wire.params.subject) && wire.params.subject.kind === 'node'
-          ? { ...result, hint: '给业务设工作目录请用 changes.roots，填写 preferredRoot 和 roots 列表。' } : result;
+        const payload = mcpToolResult(wire, result);
         return reply({ content: [{ type: 'text', text: JSON.stringify(payload) }],
           isError: object(result) && (result.status === 'failed' || result.status === 'needsReconciliation') });
       } catch (reason) {

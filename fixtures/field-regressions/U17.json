@@ -1,0 +1,20 @@
+{
+  "id": "U17",
+  "source": "真实使用 · #17",
+  "operation": "直接为岗位选 Agent，查看登录去向并任命，重开旧绑定。",
+  "observed": "给岗位选 Agent 仍需先登记账号和配置目录。",
+  "status": "enforced",
+  "owner": "F04",
+  "b": {
+    "path": "apps/engine/test/stage-3/task-i17/agents.test.ts",
+    "name": "keeps the ledger ID and configuration revision of a handwritten single-login installation when its role selects Claude"
+  },
+  "assertion": "已有，直接选 Agent 能取得登录去向并任命，旧绑定兼容。",
+  "d": "登录，从已合入的 016 读写同一岗位，重登后再开轮。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "三家官方登录去向、任命版本与登录后的实际开轮。"
+  },
+  "applicableFrom": "184d375"
+}

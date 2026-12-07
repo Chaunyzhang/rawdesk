@@ -1,0 +1,17 @@
+{
+  "id": "U12",
+  "source": "真实使用 · #12",
+  "operation": "向各家 Agent 发输入并观察收到状态。",
+  "observed": "输入已交厂商，界面仍显示排队直至模型动手。",
+  "status": "pendingOwner",
+  "owner": "F08",
+  "b": null,
+  "assertion": "新增，逐家给单条可归因回执，只有该输入被标收到，单有写入仍未知。",
+  "d": "厂商，真宿主分别走三家受控协议的接收回执。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "三家各自同一原输入的写入时间及可归因的厂商回执，缺项记未知。"
+  },
+  "applicableFrom": "184d375"
+}

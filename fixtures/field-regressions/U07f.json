@@ -1,0 +1,23 @@
+{
+  "id": "U07f",
+  "source": "真实使用 · 桌面 #7 跟进、协调353/379",
+  "operation": "开发桌面连接身份不符的对端并查看错误提示。",
+  "observed": "开发桌面把对端身份不符显示成难懂的内部文案。",
+  "status": "externalProductPending",
+  "owner": "F08",
+  "b": null,
+  "assertion": "新增公开边界，身份不符返回稳定错误码及定位字段。",
+  "d": "产品，用开发桌面触发对端身份不符，核用户可读文案。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "产品仓锁定提交、触发对端身份不符的用例和实际显示的文案。"
+  },
+  "applicableFrom": "184d375",
+  "product": {
+    "owner": "rawdesk-desktop 产品维护者",
+    "revision": null,
+    "caseName": null,
+    "result": null
+  }
+}

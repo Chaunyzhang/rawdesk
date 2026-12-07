@@ -1,0 +1,17 @@
+{
+  "id": "U14",
+  "source": "真实使用 · #14",
+  "operation": "向空闲常驻 Agent 发一封信，测引擎收到到原树写完输入。",
+  "observed": "空闲常驻 Agent 接到老板的话需 0.21–0.42 秒。",
+  "status": "pendingOwner",
+  "owner": "F11",
+  "b": null,
+  "assertion": "新增，快测五热，引擎至原树写完输入的 P50 ≤100 ms。",
+  "d": "测速，三批各 20 次，核原号与五段读数，厂商确收另在 F 验。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "原空闲 Claude 岗位的同号引擎收信、原树写入和可观测的厂商确收时间。"
+  },
+  "applicableFrom": "184d375"
+}

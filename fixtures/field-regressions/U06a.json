@@ -1,0 +1,17 @@
+{
+  "id": "U06a",
+  "source": "真实使用 · #6",
+  "operation": "慢机首装，观察更新器实际启动哪些检查。",
+  "observed": "慢机五次首装都被全套研发测试挡住。",
+  "status": "pendingOwner",
+  "owner": "F09",
+  "b": null,
+  "assertion": "新增，正式首装计划只调用兼容自检，整仓研发测试调用数为零。",
+  "d": "安装，记录更新器实际子进程参数并完成首装。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "慢机首装实际调用的自检命令和完成回执。"
+  },
+  "applicableFrom": "184d375"
+}

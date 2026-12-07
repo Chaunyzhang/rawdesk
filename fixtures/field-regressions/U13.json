@@ -1,0 +1,20 @@
+{
+  "id": "U13",
+  "source": "真实使用 · #13",
+  "operation": "本人授权后将一项已设的预算上限清回不限。",
+  "observed": "设了上限不能再清回不限。",
+  "status": "enforced",
+  "owner": "F09",
+  "b": {
+    "path": "packages/command-runtime/test/stage-3/task-i13/settings.test.ts",
+    "name": "clears 'business' without losing the rule version or used balance"
+  },
+  "assertion": "已有，用同一授权做单项清上限，读回不限。",
+  "d": "安装，正式本人确认端口接测试身份后提交清限，核预算生效。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "单项预算原授权、本人确认回执和重开的不限状态。"
+  },
+  "applicableFrom": "184d375"
+}

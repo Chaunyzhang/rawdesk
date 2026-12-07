@@ -1,0 +1,20 @@
+{
+  "id": "U07d",
+  "source": "真实使用 · #7 评论3、i10 附注及回复",
+  "operation": "读出通知设置版本，修改设置后保存。",
+  "observed": "用刚读到的版本改通知仍报写冲突。",
+  "status": "enforced",
+  "owner": "F08",
+  "b": {
+    "path": "apps/engine/test/stage-3/task-i10/system-messages.test.ts",
+    "name": "applies two settings changes with freshly read versions and rejects a stale version"
+  },
+  "assertion": "已有，用读口给出的设置版本改通知，合法操作提交一次。",
+  "d": "读侧，从实际读取到保存再订阅，钉住同一版本。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "读出的设置版本、保存回执以及订阅看到的新版本。"
+  },
+  "applicableFrom": "184d375"
+}

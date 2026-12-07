@@ -1,0 +1,17 @@
+{
+  "id": "U02",
+  "source": "真实使用 · #2",
+  "operation": "仅从开源仓打首装包和换版包。",
+  "observed": "开源包首装、换版打包时找不到桌面组件。",
+  "status": "pendingOwner",
+  "owner": "F09",
+  "b": null,
+  "assertion": "新增，开源单仓输入产生的打包计划不含未安装的桌面清单路径。",
+  "d": "安装，实际无桌面组件的包能生成并被安装器接受。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "单开源仓生成的包和无桌面组件的安装回执。"
+  },
+  "applicableFrom": "184d375"
+}

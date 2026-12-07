@@ -1,0 +1,17 @@
+{
+  "id": "U03",
+  "source": "真实使用 · #3",
+  "operation": "创建新世界并首次打开含五次查询的首页。",
+  "observed": "新世界首写 1043 ms，首轮五读又等约 525 ms。",
+  "status": "pendingOwner",
+  "owner": "F11",
+  "b": null,
+  "assertion": "新增，快测一冷，验证真实五读均完成且总耗时 ≤300 ms。",
+  "d": "测速，每批新世界对照五种返回和分段时刻。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "原机建世界提交、首页五次首次返回和分段时间。"
+  },
+  "applicableFrom": "184d375"
+}

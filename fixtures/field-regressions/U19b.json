@@ -1,0 +1,20 @@
+{
+  "id": "U19b",
+  "source": "真实使用 · ichain 现场1、作者回复",
+  "operation": "给仅在业务内任命的 PM 发世界范围派单，观察领单开轮。",
+  "observed": "同一单已经入库并点名 PM，却长期 queued、没人领。",
+  "status": "enforced",
+  "owner": "F04",
+  "b": {
+    "path": "apps/engine/test/stage-3/task-ichain/appointments.test.ts",
+    "name": "redeems an existing queued Stage-1 dispatch in owner/ceo using the preset PM’s Agent and the original scope"
+  },
+  "assertion": "已有，世界来信给业务岗，开轮实际命中业务范围任命。",
+  "d": "派单，在世界级发信后观察业务 PM 领单并开轮。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "原世界派单号、业务任命和 PM 领单开轮记录。"
+  },
+  "applicableFrom": "184d375"
+}

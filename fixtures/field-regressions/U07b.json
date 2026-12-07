@@ -1,0 +1,17 @@
+{
+  "id": "U07b",
+  "source": "真实使用 · #7",
+  "operation": "在开发桌面发起需要本人确认的授权。",
+  "observed": "开发窗口无法做本人确认，审批和授权入口都不可用。",
+  "status": "pendingOwner",
+  "owner": "F09",
+  "b": null,
+  "assertion": "新增，开发安装布局解析出可加载的本人模块及对应架构。",
+  "d": "安装，跑已有 owner-proof-dev.slice.test.ts 加载实际模块，验证挑战。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "开发桌面本人确认挑战、加载模块架构及办理结果。"
+  },
+  "applicableFrom": "184d375"
+}

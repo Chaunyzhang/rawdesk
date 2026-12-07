@@ -1,0 +1,17 @@
+{
+  "id": "U21",
+  "source": "桌面 #18，2026-12-06",
+  "operation": "Leader 用 conversation_send 让临时 Worker 回「你好」，再向老板汇报。",
+  "observed": "轮末回复自动发回，给老板的汇报送错人，Leader 和 Worker 来回叫醒。",
+  "status": "pendingOwner",
+  "owner": "i18",
+  "b": null,
+  "assertion": "按收件人和原信核对传话、回复和给老板的汇报。",
+  "d": "Leader 给临时 Worker 传话，核显式回复、汇报各自送达和双方唤醒。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "Leader 原信、Worker 显式回复、老板实际收到的汇报及两岗唤醒记录。"
+  },
+  "applicableFrom": "7afd04b"
+}

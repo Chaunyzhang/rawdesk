@@ -1,0 +1,17 @@
+{
+  "id": "U01",
+  "source": "真实使用 · #1",
+  "operation": "在 macOS 26.3 首次安装并打开实例。",
+  "observed": "macOS 26.3 首装在发布目录时报没有权限，实例没有当前版本。",
+  "status": "pendingOwner",
+  "owner": "F09",
+  "b": null,
+  "assertion": "新增，给发布及续封的真实文件操作端口注入记录器，断言改名落位后才封顶层。",
+  "d": "安装，在临时目录实际发布并续封，已封目录重开可读。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "macOS 26.3 首装回执、发布目录权限及当前版本。"
+  },
+  "applicableFrom": "184d375"
+}

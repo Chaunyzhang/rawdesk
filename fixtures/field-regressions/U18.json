@@ -1,0 +1,20 @@
+{
+  "id": "U18",
+  "source": "真实使用 · iorg 现场、ichain 现场3、协调347",
+  "operation": "RAW 用最少参数建立「Skill实验室」，核查错误目标的提示。",
+  "observed": "RAW 建「Skill实验室」试三次都报目标字段错，误以为无权限。",
+  "status": "enforced",
+  "owner": "F08",
+  "b": {
+    "path": "apps/engine/test/stage-3/task-iorg/organization.test.ts",
+    "name": "RAW builds Skill实验室 and its reporting lines, appoints an Agent and delivers mail to the new Leader"
+  },
+  "assertion": "已有，岗位用最少参数建业务，参数错时指出正确分支。",
+  "d": "派单，RAW 从正式 MCP 建业务再按公开接口核实。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "老板原信、RAW 工具回执、重开后「Skill实验室」业务版本。"
+  },
+  "applicableFrom": "184d375"
+}
