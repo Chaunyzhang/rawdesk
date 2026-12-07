@@ -19,7 +19,7 @@ import { rehearseMigration } from '@rawdesk/sqlite-store/writer-epoch';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { observeDiscoveredLogin } from '../../../src/execution/account-recovery.js';
 import { agentReaders, worldAgentProfiles, rescanAgents } from '../../../src/execution/agent-commands.js';
-import { refreshExecutionConfig, explicitProfile, legacyAccountSelection, readLegacyExecutionConfig, selectLocalLogin } from '../../../src/execution/account-config.js';
+import { refreshExecutionConfig, explicitProfile, selectLocalLogin } from '../../../src/execution/account-config.js';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { nextMailSelection, prepareMailWake, put } from '../../../src/execution/wake.js';
@@ -169,36 +169,6 @@ it.each(['clear', 'carry'] as const)('publishes an occupied Agent change using t
   } finally { f.db.close(); }
 });
 
-it('keeps the ledger ID and configuration revision of a handwritten single-login installation when its role selects Claude', () => {
-  const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-handwritten-'));
-  const f = fixture();
-  try {
-    const legacy = { executable: join(root, 'claude'), configDir: join(root, '.claude'), accountRef: 'original-ledger',
-      accountConfigVersion: 'original-rev', model: 'manual', currency: 'USD', estimatedMicros: 10, estimateSource: 'original',
-      driverVersion: 'original-sdk', windows: [{ windowId: 'week', reservedBps: 1 }] };
-    const agent = { execution: host, driverId: 'claude' };
-    writeFileSync(join(root, 'execution.json'), JSON.stringify({ ...legacy, localAgents: [{ name: 'Claude Code', ...legacy, state: 'available',
-      registration: { ...agent, configRef: 'discovery-key', authMode: 'subscription' } }] }));
-    f.write(tx => {
-      for (const ref of [{ domain: 'organization.world', id: world.worldId }, { domain: 'organization.role', id: ceo.roleId }])
-        put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
-      expect(legacyAccountSelection(tx, ceo, global, readLegacyExecutionConfig(root))).toMatchObject({ accountRef: 'original-ledger' });
-    });
-    const h = accountHandlers({ agentLogin: (tx, agent, prior) => selectLocalLogin(root, tx, agent, prior),
-      legacySelection: (tx, role, scope) => legacyAccountSelection(tx, role, scope, readLegacyExecutionConfig(root)) });
-    const receipt = execute(f.writer, { method: 'occupancy.selectAgent', target: ceo, commandId: 'select', protocolMajor: 1, expectedVersion: 0,
-      params: { agent, scope: global, occupancyGeneration: 0 } }, owner, h['occupancy.selectAgent']);
-    expect(receipt.status).toBe('applied');
-    const commit = worldCommit(f.writer, world, owner);
-    const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'l', buildId: 'b',
-      presets: '', build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, previous: [] };
-    f.post(global, 'original-mail');
-    const wake = prepareRound({ options, world, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo);
-    expect(wake?.config).toMatchObject(legacy);
-    expect(explicitProfile(root, wake!.config.account!, { accountRef: 'original-ledger' }, legacy)?.configDir).toBe(legacy.configDir);
-  } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
-});
-
 const scan = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/execution/broker.js', async original => ({ ...await original<object>(), broker: scan }));
 
@@ -214,16 +184,16 @@ function publicReaders(root: string, f: ReturnType<typeof fixture>) {
   } };
 }
 
-it('opens the specified legacy or alternate login on a cold cache and refuses keys and foreign references', async () => {
+it('opens the specified default or alternate login on a cold cache and refuses keys and foreign references', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-login-')), f = fixture();
   try {
     vi.stubEnv('HOME', root); vi.stubEnv('USERPROFILE', root);
     const { read } = publicReaders(root, f);
     const agent = { execution: host, driverId: 'claude' };
     const reg = { ...agent, configRef: 'default', authMode: 'subscription' as const };
-    const profile = { configDir: join(root, 'legacy'), executable: join(root, 'legacy-cli'), model: 'manual',
+    const profile = { configDir: join(root, 'default'), executable: join(root, 'claude'), model: 'manual',
       windows: [], driverVersion: '1', currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture' };
-    const installed = { registration: reg, state: 'available', name: 'Claude Code', configDir: join(root, 'default'), executable: join(root, 'claude') };
+    const installed = { registration: reg, state: 'available', name: 'Claude Code', configDir: profile.configDir, executable: profile.executable };
     scan.mockResolvedValue({ scannedAtMs: 1, agents: [installed] });
     const known = (cfg: typeof reg | Omit<typeof reg, 'authMode'> & { authMode: 'apiKey' }) => f.write(tx => {
       const saved = registerAccount(tx, cfg);
@@ -231,19 +201,19 @@ it('opens the specified legacy or alternate login on a cold cache and refuses ke
     });
     const alt = known({ ...reg, configRef: 'alternate' }), key = known({ ...reg, configRef: 'key', authMode: 'apiKey' });
     const foreign = known({ ...reg, driverId: 'codex' });
-    expect(readLegacyExecutionConfig(root)).toBeUndefined();
-    const doc = { ...profile, accountRef: 'old', accountConfigVersion: '5', localAgents: [installed], accounts: {
+    const doc = { localAgents: [installed], accounts: {
+      default: { ...profile, driverId: 'claude' },
       alternate: { ...profile, driverId: 'claude', configDir: join(root, 'alternate') },
       key: { ...profile, driverId: 'claude', authMode: 'apiKey' } } };
     writeFileSync(join(root, 'execution.json'), JSON.stringify(doc));
     const login = (loginRef: string) => read('agents.login', { agent, loginRef });
-    expect(await login('old')).toMatchObject({ executable: profile.executable, env: { CLAUDE_CONFIG_DIR: profile.configDir } });
+    const defaultAlias = known(reg);
+    expect(await login(defaultAlias)).toMatchObject({ executable: profile.executable, env: { CLAUDE_CONFIG_DIR: profile.configDir } });
     expect(await login(alt)).toMatchObject({ env: { CLAUDE_CONFIG_DIR: doc.accounts.alternate.configDir } });
     await expect(login(key)).rejects.toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
     for (const ref of [foreign, 'absent']) await expect(login(ref)).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
-    const alias = known({ ...reg, configRef: profile.configDir });
     const list = await read('agents.list', { view: 'agents' }) as LocalAgentList;
-    expect(list.catalog![0]!.logins.filter(l => l.loginRef === alias)).toHaveLength(1);
+    expect(list.catalog![0]!.logins.filter(l => l.loginRef === defaultAlias)).toHaveLength(1);
   } finally { vi.unstubAllEnvs(); f.db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -266,7 +236,8 @@ it('projects a verified Claude login before writer refresh and blocks a changed 
       const agent: LocalAgent = { ...profile, name: 'Claude Code', state: 'available', registration: reg, authenticated: true,
         observation: { accountRef: configRef, state: 'unknown', observedAtMs: time, sourceRef } };
       writeFileSync(join(root, 'execution.json'), JSON.stringify({ localAgents: [agent], accounts: { claude: profile },
-        agentSubjects: { claude: { subjectId, sourceRef } } }));
+        agentSubjects: { claude: { subjectId, sourceRef } },
+        agentLoginObservations: { claude: { sourceRef, observedAtMs: time, capabilities: { loginOnlyRecovery: true } } } }));
       scan.mockResolvedValue({ scannedAtMs: time, agents: [agent] });
     }
     const status = async () => ((await read('agents.list', { view: 'agents' })) as LocalAgentList).catalog![0];

@@ -11,14 +11,14 @@ import { mailHandlers } from '../../../src/server.js';
 import { put } from '../../../src/execution/wake.js';
 import { business, world, editor, fixture, host, office, owner } from '../task-4/fixture.js';
 
-it.each(['codex', 'claude'])('F-08 spawns a Worker with the explicit %s parent account, including migrated subscriptions', driverId => {
+it.each(['codex', 'claude'])('F-08 spawns a Worker with the explicit %s parent account', driverId => {
   const f = fixture();
   onTestFinished(() => f.db.close());
   const root = mkdtempSync(join(tmpdir(), 'ov2-account-'));
   try {
     const scope = business('a');
     const selection = f.write(tx => {
-      const registered = registerAccount(tx, { driverId, configRef: driverId === 'claude' ? root : 'profile', authMode: 'subscription', execution: host });
+      const registered = registerAccount(tx, { driverId, configRef: 'profile', authMode: 'subscription', execution: host });
       tx.apply(registered.changes);
       const selection = { accountRef: registered.result.accountRef, driverId, model: 'chosen' };
       tx.apply(accountBindingChange({ role: editor, scope, selection, version: 1, occupancyGeneration: 1 }));
@@ -26,9 +26,7 @@ it.each(['codex', 'claude'])('F-08 spawns a Worker with the explicit %s parent a
     });
     const profile = { executable: 'fixture', configDir: root, currency: 'USD', estimatedMicros: 1,
       estimateSource: 'fixture', windows: [], driverVersion: 'v1', model: 'chosen' };
-    const config = driverId === 'claude' ? { ...profile, accountRef: 'legacy', accountConfigVersion: 'v1' }
-      : { accounts: { profile: { driverId, ...profile } } };
-    writeFileSync(join(root, 'execution.json'), JSON.stringify(config));
+    writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { profile: { driverId, ...profile } } }));
     const spawn = assignmentHandlers({ settingsFor: assignmentSettings({ instance: host, endpoint: { instanceRoot: root } } as never, world),
       sessions: {} as never, artifacts: {} as never })['organization.spawnWorker'];
     const receipt = execute(f.writer, { protocolMajor: 1, commandId: 'spawn', method: 'organization.spawnWorker', target: editor,

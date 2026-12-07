@@ -10,7 +10,7 @@ import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands
 import { execute } from '@rawdesk/command-runtime/execute';
 import type { RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
-import { registerAccount } from '@rawdesk/occupancy/accounts';
+import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { trustRef } from '@rawdesk/privacy/device-trust';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
@@ -129,8 +129,16 @@ export function setup() {
         workspace: studio } }, owner, mail);
   }
   function localConfig() {
-    writeFileSync(join(hostRoot, 'execution.json'), JSON.stringify({ executable: 'fixture', configDir: 'local', model: 'local-model',
-      accountRef: 'legacy', accountConfigVersion: '1', driverVersion: 'local', currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture', windows: [] }));
+    writeFileSync(join(hostRoot, 'execution.json'), JSON.stringify({ accounts: { local: {
+      driverId: 'claude', executable: 'fixture', configDir: 'local', model: 'local-model',
+      driverVersion: 'local', currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture', windows: [] } } }));
+    commit('bindLocal', tx => {
+      const a = registerAccount(tx, { execution: host, driverId: 'claude', authMode: 'subscription', configRef: 'local' });
+      tx.apply(a.changes);
+      tx.apply(accountBindingChange({ role: editor, scope: business('a'), version: 1, occupancyGeneration: 0,
+        selection: { accountRef: a.result.accountRef } }));
+      return a.result.accountRef;
+    });
   }
   const deps = { peer, options, world, db, commit, state, prepareWake: prepareMailWake, idle: new Map() };
   return { run, row, post, connects, link, frames, lookups, behavior, hostRoot, localConfig, db, writer, commit, deps, selection,

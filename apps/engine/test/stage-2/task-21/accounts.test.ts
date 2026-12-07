@@ -14,14 +14,13 @@ import type { ExecutionScope, Receipt, WireCommandEnvelope } from '@rawdesk/cont
 import type { RoundRef, RoundTerminal } from '@rawdesk/contracts/driver';
 import type { AccountBinding, AccountRegistration, HarnessSelection, RegisteredAccount } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
-import { selectAccount, readAccountBinding, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
+import { accountBindingChange, selectAccount, readAccountBinding, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { closeOccupant } from '@rawdesk/occupancy/close-worker';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
-import { legacyAccountSelection, missingAccountNotice, readLegacyExecutionConfig, resolveAccountConfig,
-  type LegacyExecutionConfig } from '../../../src/execution/account-config.js';
+import { explicitProfile, missingAccountNotice, refreshExecutionConfig, resolveAccountConfig } from '../../../src/execution/account-config.js';
 import { confirmTree, consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
 import { ingestReport } from '../../../src/execution/ingest.js';
 import { deliveryRef, prepareMailWake, put } from '../../../src/execution/wake.js';
@@ -43,12 +42,10 @@ function outcome<T extends Record<string, unknown>>(receipt: Receipt<T>) {
   return receipt.result;
 }
 
-function fixture(directory: string, legacy?: LegacyExecutionConfig, overrides?: AccountCommandPorts) {
+function fixture(directory: string, overrides?: AccountCommandPorts) {
   const db = openWorldDatabase({ world, path: join(directory, 'world.sqlite') });
   const writer = worldTransactions(db, world, checkSessionWrite);
-  const handlers = accountHandlers({
-    legacySelection: (tx, role, scope) => legacyAccountSelection(tx, role, scope, legacy), ...overrides,
-  });
+  const handlers = accountHandlers({ ...overrides });
   function write<T>(fn: (tx: WriteTransaction) => T): T {
     let result!: T;
     writer.commit({ protocolMajor: 1, method: 'execution.test', commandId: 'local', target: world, params: {} }, owner, tx => {
@@ -91,60 +88,58 @@ function fixture(directory: string, legacy?: LegacyExecutionConfig, overrides?: 
         { address: role, businessId: scope.businessId, presetId: 'default' });
       put(tx, { domain: 'organization.role', id: 'new-role' }, { businessId: scope.businessId });
     });
-    return { db, write, register, bind, route, place, send, resolve: () => write(tx => resolveAccountConfig(tx, role, scope, legacy)) };
+    return { db, write, register, bind, route, place, send, resolve: () => write(tx => resolveAccountConfig(tx, role, scope)) };
   } catch (error) {
     db.close();
     throw error;
   }
 }
 
-function withWorld(run: (f: ReturnType<typeof fixture>, directory: string, legacy: LegacyExecutionConfig | undefined) => void,
-  options: { legacy?: boolean; config?: unknown; ports?: AccountCommandPorts } = {}) {
+function withWorld(run: (f: ReturnType<typeof fixture>, directory: string) => void,
+  options: { config?: unknown; ports?: AccountCommandPorts } = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'rawdesk-task-21-'));
   try {
-    if (options.legacy) {
-      writeFileSync(join(directory, 'execution.json'), JSON.stringify({
-        executable: '/fixture/claude', configDir: 'old-profile', model: 'old-model', accountRef: 'old-ledger-id',
-        accountConfigVersion: 'original-cfg', driverVersion: 'sdk', currency: 'USD', estimatedMicros: 10,
-        estimateSource: 'legacy-estimate', windows: [{ windowId: 'old-window', reservedBps: 1 }],
-        credentials: { original: { 'fixture-key-ref': 'VENDOR_API_KEY' } },
-        password: 'fixture-password-value', refreshToken: 'fixture-refresh-value', cookie: 'fixture-cookie-value',
-      }));
-      writeFileSync(join(directory, 'auth.json'), 'fixture-auth-file-marker');
-    } else if (options.config !== undefined) {
+    if (options.config !== undefined) {
       writeFileSync(join(directory, 'execution.json'), JSON.stringify(options.config));
     }
-    const legacy = readLegacyExecutionConfig(directory);
-    const f = fixture(directory, legacy, options.ports);
-    try { run(f, directory, legacy); }
+    refreshExecutionConfig(directory);
+    const f = fixture(directory, options.ports);
+    try { run(f, directory); }
     finally { f.db.close(); }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 }
 
-it('retains the old account and org scope, then applies only explicit, versioned selections', () => {
-  withWorld((f, directory, legacy) => {
-    expect(f.resolve()).toMatchObject({ source: 'legacy', selection: { accountRef: 'old-ledger-id', model: 'old-model' },
-      config: { accountConfigVersion: 'original-cfg', windows: [{ windowId: 'old-window', reservedBps: 1 }],
-        credentials: { original: { 'fixture-key-ref': 'VENDOR_API_KEY' } } } });
-    f.write(tx => {
-      expect(resolveAccountConfig(tx, role, { ...scope, businessId: 'new-business' }, legacy).source).toBe('missing');
-      expect(resolveAccountConfig(tx, { ...role, roleId: 'new-role' }, scope, legacy).source).toBe('missing');
-    });
+it('requires explicit registered selections per scope and strips credential secrets from cached profiles', () => {
+  const profile = {
+    driverId: 'claude', executable: '/fixture/claude', configDir: 'old-profile', model: 'old-model',
+    driverVersion: 'sdk', currency: 'USD', estimatedMicros: 10, estimateSource: 'profile-estimate',
+    windows: [{ windowId: 'old-window', reservedBps: 1 }],
+    credentials: { original: { 'fixture-key-ref': 'VENDOR_API_KEY' } },
+    password: 'fixture-password-value', refreshToken: 'fixture-refresh-value', cookie: 'fixture-cookie-value',
+  };
+  withWorld((f, directory) => {
+    writeFileSync(join(directory, 'auth.json'), 'fixture-auth-file-marker');
+    expect(f.resolve()).toEqual({ source: 'missing' });
 
     const first = f.register('reg-a', registration('profile-a'));
-    const a = outcome(first).accountRef;
+    const registeredA = outcome(first);
+    const a = registeredA.accountRef;
     expect(f.register('reg-a', registration('profile-a'))).toEqual(first);
     expect(outcome(f.register('reg-a-again', registration('profile-a'))).accountRef).toBe(a);
     const b = outcome(f.register('reg-b', registration('profile-b'))).accountRef;
     const api = outcome(f.register('reg-api', registration('profile-a', 'apiKey'))).accountRef;
     expect(new Set([a, b, api]).size).toBe(3);
-    expect(f.resolve().source).toBe('legacy');
-    const firstBinding = f.bind('bind-a', { accountRef: a }, 0);
+
+    const firstBinding = f.bind('bind-a', { accountRef: a, model: 'old-model' }, 0);
     expect(outcome(firstBinding)).toMatchObject({ version: 1, selection: { model: 'old-model' } });
-    expect(f.bind('bind-a', { accountRef: a }, 0)).toEqual(firstBinding);
+    expect(f.bind('bind-a', { accountRef: a, model: 'old-model' }, 0)).toEqual(firstBinding);
     expect(f.bind('stale', { accountRef: b }, 0)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+    f.write(tx => {
+      expect(resolveAccountConfig(tx, role, { ...scope, businessId: 'new-business' }).source).toBe('missing');
+      expect(resolveAccountConfig(tx, { ...role, roleId: 'new-role' }, scope).source).toBe('missing');
+    });
 
     expect(outcome(f.bind('default', { accountRef: a, model: null }, 1)).selection.model).toBeNull();
     expect(outcome(f.bind('unchanged', { accountRef: a }, 2)).selection.model).toBeNull();
@@ -152,12 +147,15 @@ it('retains the old account and org scope, then applies only explicit, versioned
     expect(outcome(f.bind('api', { accountRef: api, model: 'requested-model' }, 3)).selection.model).toBe('requested-model');
     expect(f.resolve()).toMatchObject({ source: 'explicit', binding: { version: 4, selection: { accountRef: api } },
       account: { registration: { authMode: 'apiKey' } } });
-    expect(JSON.stringify(legacy)).not.toMatch(/fixture-(password|refresh|cookie)-value/);
+    const loaded = explicitProfile(directory, registeredA, { accountRef: a });
+    expect(loaded).toMatchObject({ configDir: 'old-profile', windows: [{ windowId: 'old-window', reservedBps: 1 }],
+      credentials: { original: { 'fixture-key-ref': 'VENDOR_API_KEY' } } });
+    expect(JSON.stringify(loaded)).not.toMatch(/fixture-(password|refresh|cookie)-value/);
     const persisted = JSON.stringify([f.db.prepare('SELECT * FROM current_rows').all(),
       f.db.prepare('SELECT * FROM command_receipts').all()]);
     expect(persisted).not.toMatch(/fixture-(password|refresh|cookie)-value|fixture-auth-file-marker/);
     expect(readdirSync(directory).filter(name => name === 'auth.json')).toEqual(['auth.json']);
-  }, { legacy: true });
+  }, { config: { accounts: { 'profile-a': profile } } });
 });
 
 it('uses trusted evidence to link aliases and holds the original binding on conflicting identity', () => {
@@ -264,8 +262,7 @@ it('keeps an exhausted account and delegates only an explicit live switch with t
 
 it('treats proxy-quota-only configuration as missing account and leaves the proxy setting readable', () => {
   const proxyConfig = { treeUnconfirmedBytes: 262144 };
-  withWorld((f, directory, legacy) => {
-    expect(legacy).toBeUndefined();
+  withWorld((f, directory) => {
     expect(f.resolve()).toEqual({ source: 'missing' });
     expect(f.send('quota-only-mail').status).toBe('received');
     f.write(tx => tx.apply(missingAccountNotice(tx, role, scope)));
@@ -276,20 +273,22 @@ it('treats proxy-quota-only configuration as missing account and leaves the prox
   }, { config: proxyConfig });
 });
 
-it('keeps the upgraded world-scope preset role on the original account and files a notice for the new role', () => {
+it('keeps the explicit world-scope role isolated and files a world-scoped missing notice for a new role', () => {
   const ceo = { ...world, roleId: 'ceo' };
   const newRole = { ...world, roleId: 'new-world-role' };
   const worldScope = { worldId: world.worldId, scope: 'world' } as const;
-  withWorld((f, _directory, legacy) => {
+  withWorld(f => {
+    const accountRef = outcome(f.register('reg-ceo', registration('ceo-profile'))).accountRef;
     f.write(tx => {
       put(tx, { domain: 'organization.role', id: ceo.roleId }, { address: ceo, scope: 'world', presetId: 'default' });
       put(tx, { domain: 'organization.role', id: newRole.roleId }, { address: newRole, scope: 'world' });
+      tx.apply(accountBindingChange({ role: ceo, scope: worldScope, selection: { accountRef }, version: 1, occupancyGeneration: 0 }));
     });
     f.write(tx => {
-      expect(resolveAccountConfig(tx, ceo, worldScope, legacy)).toMatchObject({ source: 'legacy',
-        selection: { accountRef: 'old-ledger-id' }, config: { accountConfigVersion: 'original-cfg' } });
-      expect(resolveAccountConfig(tx, role, worldScope, legacy).source).toBe('missing');
-      expect(resolveAccountConfig(tx, newRole, worldScope, legacy).source).toBe('missing');
+      expect(resolveAccountConfig(tx, ceo, worldScope)).toMatchObject({ source: 'explicit',
+        binding: { selection: { accountRef } } });
+      expect(resolveAccountConfig(tx, role, worldScope).source).toBe('missing');
+      expect(resolveAccountConfig(tx, newRole, worldScope).source).toBe('missing');
       const notice = missingAccountNotice(tx, newRole, worldScope);
       expect(notice.rows[0]?.next.value).toMatchObject({ worldId: world.worldId, scope: 'world',
         visibility: 'world', body: '这个岗位还没选 Agent。选好后就能开工。', sourceRole: newRole });
@@ -297,7 +296,7 @@ it('keeps the upgraded world-scope preset role on the original account and files
       tx.apply(notice);
       expect(missingAccountNotice(tx, newRole, worldScope).rows).toEqual([]);
     });
-  }, { legacy: true });
+  });
 });
 
 it('binds a closed placement with the public empty generation and rejects a stale carry request', () => {
@@ -344,7 +343,7 @@ it('drops a previous driver model on a switch while honoring an explicitly reque
 
     const omitted = { accountRef: agy, driverId: 'agy', model: undefined } as unknown as HarnessSelection;
     expect(selectAccount(omitted, { accountRef: codex, driverId: 'codex', model: 'codex-model' })).not.toHaveProperty('model');
-  }, { legacy: true });
+  });
 });
 
 it('checks the entry method, accepts a same-world session and rejects foreign or revoked tokens', () => {

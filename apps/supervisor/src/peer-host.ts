@@ -81,11 +81,9 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     if (!validAccount(account)) throw localFailure('INVALID_ARGUMENT');
     const { configRef, driverId, authMode, execution } = account.registration;
     if (!equal(execution, local)) throw localFailure('INSTANCE_MISMATCH');
-    const config = await readRecord<Profile & { accounts?: Record<string,Profile> }>(join(root, 'execution.json'));
-    const entry = config?.accounts && Object.hasOwn(config.accounts, configRef) ? config.accounts[configRef] :
-      authMode === 'subscription' && config?.configDir === configRef && config.accountRef === account.accountRef &&
-        (await driverDeclaration(versionRoot, driverId)).legacyConfig ? config : undefined;
-    if (!entry?.executable || !entry.configDir || !entry.driverVersion || (entry !== config && entry.driverId !== driverId) ||
+    const config = await readRecord<{ accounts?: Record<string, Profile> }>(join(root, 'execution.json'));
+    const entry = config?.accounts && Object.hasOwn(config.accounts, configRef) ? config.accounts[configRef] : undefined;
+    if (!entry?.executable || !entry.configDir || !entry.driverVersion || entry.driverId !== driverId ||
         (entry.authMode && entry.authMode !== authMode) || !Number.isSafeInteger(entry.estimatedMicros) || entry.estimatedMicros < 0 ||
         !Array.isArray(entry.windows)) throw localFailure('NOT_FOUND');
     return { ...entry, model: model ?? entry.model, account, accountRef: account.accountRef, accountConfigVersion: String(account.version),

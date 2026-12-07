@@ -241,8 +241,6 @@ it('replays a downgraded open and the negotiated richer evidence under their ori
     throw Error('Missing negotiated open');
   expect(old.report.header.requestId).toBe(raw.openRequestId);
   expect(fresh.report.header.requestId).not.toBe(old.report.header.requestId);
-  // Receipts predating this engine have no openInput lookup row.
-  f.db.prepare("DELETE FROM current_rows WHERE domain='execution.openInput' AND id=?").run(f.round.attemptId);
   expect(f.check('input/' + f.round.attemptId)).toMatchObject({ result: { state: 'confirmed', sourceRef: 'echo/' + f.round.attemptId } });
   const oldSequence = f.report(old.report).commitSequence;
   const newSequence = f.report(fresh.report).commitSequence;

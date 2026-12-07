@@ -1,7 +1,7 @@
 import { hostSystemEnvironment, vendorDescendants } from './host-platform.js';
 import { driverDeclaration } from './driver-declaration.js';
 import { probeOutput } from './probe-process.js';
-import { join, win32 } from 'node:path';
+import { join } from 'node:path';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
@@ -37,17 +37,11 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
   const treeExited = !alive(entry.agent) && !alive(entry.proxy);
   const current = () => host && hosts.get(tree.launchId) === host && !host.closing && host.verified && !signal.aborted;
   let sample: (AccountProbeResult & Record<string, unknown>) | undefined;
-  const installed = await readRecord<{ accounts?: Record<string, { executable: string; configDir: string; driverId: string; authMode?: string }>;
-    executable?: string; configDir?: string; accountConfigVersion?: string; accountRef?: string }>(join(instanceRoot, 'execution.json'));
+  const installed = await readRecord<{ accounts?: Record<string, { executable: string; configDir: string; driverId: string; authMode?: string }> }>(
+    join(instanceRoot, 'execution.json'));
   const policy = await driverDeclaration(host?.versionRoot ?? versionRoot, driverId);
-  const legacyDir = installed?.configDir;
-  const matchesLegacy = legacyDir === configRef || typeof legacyDir === 'string' && process.platform === 'win32' &&
-    win32.isAbsolute(legacyDir) && win32.isAbsolute(configRef) && win32.relative(legacyDir, configRef) === '';
-  const named = installed?.accounts && Object.hasOwn(installed.accounts, configRef);
-  const configVersion = !named && policy.legacyConfig && matchesLegacy && installed?.accountRef === account.accountRef &&
-    typeof installed.accountConfigVersion === 'string' ? installed.accountConfigVersion : String(account.version);
-  const profile = named ? installed.accounts![configRef] :
-    policy.legacyConfig && matchesLegacy ? { ...installed, driverId, authMode } : undefined;
+  const configVersion = String(account.version);
+  const profile = installed?.accounts && Object.hasOwn(installed.accounts, configRef) ? installed.accounts[configRef] : undefined;
   if (!profile?.executable || !profile.configDir || profile.driverId !== driverId || (profile.authMode && profile.authMode !== authMode)) return;
   if (policy.singleDeviceSubscription) {
     // The device has a single official subscription slot. A quota snapshot proves use of this bound slot,

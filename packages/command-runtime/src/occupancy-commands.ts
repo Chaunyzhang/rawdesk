@@ -61,9 +61,9 @@ function combine(...changes: DomainChanges[]): DomainChanges {
     outbox: changes.flatMap(c => c.outbox ?? []) };
 }
 
-function previousSelection(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope, services: OccupancyCommandPorts, current?: Occupant) {
+function previousSelection(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope, current?: Occupant) {
   const binding = readAccountBinding(tx, role, scope);
-  const selected = binding?.selection ?? services.legacySelection?.(tx, role, scope);
+  const selected = binding?.selection;
   if (!current) return selected;
   if (selected?.accountRef === current.accountRef) return binding ? selected : { ...selected, model: current.model };
   const driverId = readRegisteredAccount(tx, current.accountRef)?.account.registration.driverId;
@@ -105,19 +105,17 @@ export function occupancyHandlers(services: OccupancyCommandPorts) {
       const previous = explicit ? readAccountBinding(tx, role, oldScope)?.selection ??
         (occupied && { accountRef: occupied.accountRef, model: occupied.model,
           ...(previousDriver && { driverId: previousDriver }) }) :
-        previousSelection(tx, role, oldScope, services, occupied);
+        previousSelection(tx, role, oldScope, occupied);
       const requested = accountIntent?.selection ?? ('selection' in params ? params.selection : undefined) ?? previous;
       if (!requested) return fail('NOT_FOUND', 'params.selection.accountRef');
       const registered = readRegisteredAccount(tx, requested.accountRef);
       if (qualifiedRemote && !registered)
         return fail('NOT_FOUND', 'params.selection.accountRef');
       const existingBinding = readAccountBinding(tx, role, scope);
-      const legacyAccount = !registered && !existingBinding ? services.legacySelection?.(tx, role, scope) : undefined;
-      if (!registered && (existingBinding || (requested.accountRef !== legacyAccount?.accountRef && requested.accountRef !== occupied?.accountRef)))
+      if (!registered && (existingBinding || requested.accountRef !== occupied?.accountRef))
         return fail('NOT_FOUND', 'params.selection.accountRef');
       if (registered?.suspectedIdentitySourceRef) return fail('EFFECT_UNKNOWN', 'account.identity');
-      const driverId = registered?.account.registration.driverId ??
-        (legacyAccount?.accountRef === requested.accountRef ? legacyAccount.driverId : previous?.driverId);
+      const driverId = registered?.account.registration.driverId ?? previous?.driverId;
       if (requested.driverId !== undefined && driverId !== requested.driverId) return fail('INVALID_ARGUMENT', 'params.selection.driverId');
       const selection = accountIntent?.selection ?? selectAccount({ ...requested, ...(driverId && { driverId }) },
         previous?.driverId === driverId || requested.accountRef === previous?.accountRef ? previous : undefined);

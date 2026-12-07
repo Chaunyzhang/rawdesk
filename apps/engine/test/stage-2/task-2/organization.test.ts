@@ -31,8 +31,7 @@ const readPreset = <T>(path: string): T => JSON.parse(readFileSync(new URL(path,
   '../../../../../presets/default/', import.meta.url)), 'utf8'));
 const defaultPreset = readPreset<WorldPreset>('world.json');
 const presets = [
-  { preset: defaultPreset, legacy: true },
-  { preset: { ...defaultPreset, id: 'flat', roles: ['editor', 'reviewer'], relations: [] }, legacy: false },
+  { preset: { ...defaultPreset, id: 'flat', roles: ['editor', 'reviewer'], relations: [] } },
 ];
 function makeRequest<M extends string, T extends TargetAddress, P extends object>(
   method: M, target: T, commandId: string, params: P, expectedVersion?: number,
@@ -63,13 +62,12 @@ function failure(receipt: Receipt) {
   return receipt.error;
 }
 
-for (const { preset, legacy } of presets) {
+for (const { preset } of presets) {
   it(`preserves organization revisions, work and mail for the ${preset.id} organization`, async () => {
     const directory = mkdtempSync(join(tmpdir(), 'organization-proof-'));
     try {
-      const definitions = legacy ? preset.roles.map(id => readPreset<PresetRole>('roles/' + id + '.json')) :
-        preset.roles.map(key => ({ key, displayName: key, responsibility: key, scope: 'world',
-          contextHint: '按需要工作。', escalationHint: '', permissionTags: [], terminal: false }));
+      const definitions = preset.roles.map(key => ({ key, displayName: key, responsibility: key, scope: 'world',
+        contextHint: '按需要工作。', escalationHint: '', permissionTags: [], terminal: false }));
       const create = makeRequest('organization.create', instance, 'world-' + preset.id, { presetId: preset.id, workspace });
       const world = worldAddressFor(create, owner);
       const worldSubject = { kind: 'world' as const, id: world.worldId };
@@ -106,22 +104,12 @@ for (const { preset, legacy } of presets) {
         };
         const read = (domain: string, id: string) => reader.readRow({ domain, id })?.value;
         const count = (domain: string) => db.prepare('SELECT count(*) AS n FROM current_rows WHERE domain=?').get(domain)?.n;
-        if (legacy) {
-          const seeded = applyPreset(create, owner, preset, definitions).changes;
-          // The deployed legacy row has only the old fields and separate edge rows.
-          const worldRow = seeded.rows.find(row => row.ref.domain === 'organization.world')!;
-          delete worldRow.next.value.organization;
-          delete worldRow.next.value.office;
-          privateWrite(seeded);
-          assert.deepEqual(revisions(worldSubject).revisions, []);
-        } else {
-          assert.ok(validateBase(baseOperations['organization.create'].result)(success(run(create))));
-          const itemCount = count('owner-inbox.item');
-          assert.equal(run(create).status, 'applied');
-          assert.equal(count('owner-inbox.item'), itemCount);
-          assert.equal(revision(worldSubject, 1).state.values.relations!.length, 0);
-        }
-        assert.equal(organizationReadPort.relations(reader, worldSubject)!.value.length, legacy ? 3 : 0);
+        assert.ok(validateBase(baseOperations['organization.create'].result)(success(run(create))));
+        const itemCount = count('owner-inbox.item');
+        assert.equal(run(create).status, 'applied');
+        assert.equal(count('owner-inbox.item'), itemCount);
+        assert.equal(revision(worldSubject, 1).state.values.relations!.length, 0);
+        assert.equal(organizationReadPort.relations(reader, worldSubject)!.value.length, 0);
         assert.deepEqual(organizationReadPort.office(reader)!.value, workspace);
         assert.deepEqual(organizationReadPort.roots(reader, businessScope)!.value.preferredRoot, workspace);
 
@@ -134,7 +122,7 @@ for (const { preset, legacy } of presets) {
         assert.equal(failure(run(create, leadCaller)).code, 'ACCESS_DENIED');
         const subject = roleSubject('assistant');
         const add = makeRequest('organization.create', world, 'add-role',
-          { ...subject, displayName: '助手', executionScope: legacy ? businessScope : worldScope }, 0);
+          { ...subject, displayName: '助手', executionScope: worldScope }, 0);
         const wrongWorld = { ...leadCaller, session: { ...leadCaller.session, role: { ...lead, worldId: 'foreign' } } };
         assert.equal(failure(run(add, wrongWorld)).code, 'ACCESS_DENIED');
         assert.equal(read('organization.role', subject.id), undefined);
@@ -163,7 +151,7 @@ for (const { preset, legacy } of presets) {
         assert.deepEqual(run(update, leadCaller), won);
         assert.equal(count('owner-inbox.item'), items);
         const notice = read('owner-inbox.item', change.itemId) as InboxItem;
-        assert.equal(notice.body, (legacy ? 'RAW' : 'editor') + '更新了岗位「助手」的组织关系。');
+        assert.equal(notice.body, 'editor更新了岗位「助手」的组织关系。');
         assert.equal(notice.status, 'resolved');
         assert.equal(notice.sourceRole.roleId, lead.roleId);
         assert.equal(notice.conversationId, 'owner/' + lead.roleId);
@@ -178,7 +166,7 @@ for (const { preset, legacy } of presets) {
           next: { version: 1, value: { ...skill, digest: 'f'.repeat(64), installedPath: 'skills/review/1',
             source: workspace, roleIds: [], name: '审稿', purpose: '人工校验' } } }] });
         assert.equal(success(run(revise)).version, 3);
-        assert.deepEqual(organizationReadPort.settings(reader, role(subject.id), legacy ? businessScope : worldScope),
+        assert.deepEqual(organizationReadPort.settings(reader, role(subject.id), worldScope),
           { version: 3, value: settings });
         const settings2 = makeRequest('organization.reviseSettings', world, 'prompt-edit', { subject, settings: { prompt: '新提示' } }, 3);
         assert.equal(success(run(settings2)).version, 4);
@@ -234,7 +222,6 @@ for (const { preset, legacy } of presets) {
           { kind: 'repository', workspace: third }] };
         const officeEdit = makeRequest('organization.update', world, 'office', { subject: worldSubject, changes: { office: third } }, 1);
         assert.equal(success(run(officeEdit)).version, 2);
-        if (legacy) assert.equal(revision(worldSubject, 1).summary.changedFields.length, 0);
         assert.deepEqual(revision(worldSubject, 1).state.values.office, workspace);
         assert.deepEqual(organizationReadPort.office(reader)!.value, third);
         assert.equal(success(run(makeRequest('organization.update', world, 'multi-root', { subject: node, changes: { roots } }, 1))).version, 2);

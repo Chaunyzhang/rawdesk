@@ -1,9 +1,10 @@
 import { BroadcastChannel, parentPort, workerData } from 'node:worker_threads';
-import { readLegacyExecutionConfig, watchExecutionConfig } from '../../target/src/execution/account-config.js';
+import { explicitProfile, watchExecutionConfig } from '../../target/src/execution/account-config.js';
 
-const channel = new BroadcastChannel(workerData);
-const profiles = watchExecutionConfig(workerData, channel);
-const report = () => parentPort.postMessage(readLegacyExecutionConfig(workerData)?.model);
+const { root, account } = workerData;
+const channel = new BroadcastChannel(root);
+const profiles = watchExecutionConfig(root, channel);
+const report = () => parentPort.postMessage(explicitProfile(root, account, { accountRef: account.accountRef })?.model);
 channel.addEventListener('message', report);
 parentPort.on('message', action => {
   if (action === 'publish') {

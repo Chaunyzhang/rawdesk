@@ -64,11 +64,6 @@ export function sessionBoundaryBlockers(db: DatabaseSync, tx: TransactionReader,
     const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
     return intent && abandonedRequest(tx, round, intent.intentId);
   }
-  // Retained engines can have an accepted opening input but no execution.openInput index.
-  const legacyOpening = db.prepare(`SELECT r.value_json ->> '$.fact.vendorRequestId' AS request
-    FROM current_rows r, json_each(r.value_json, '$.fact.messageIds') m
-    WHERE r.domain='execution.report' AND r.id>=? AND r.id<? AND m.value=?
-    AND r.value_json ->> '$.fact.kind' IN ('driver.accepted','driver.consumed')`);
   const inputs = db.prepare(`SELECT value_json FROM current_rows WHERE domain='conversations.roundDelivery'
     AND value_json ->> '$.round.sessionId'=? AND value_json ->> '$.state' IN ('dispatching','vendorAccepted','needsReconciliation')`);
   for (const row of inputs.iterate(sessionId)) {
@@ -80,11 +75,6 @@ export function sessionBoundaryBlockers(db: DatabaseSync, tx: TransactionReader,
     const initial = !prompt && intent?.messageIds.includes(m.message.messageId);
     const request = initial ? tx.readRow({ domain: 'execution.openInput', id: round.attemptId })?.value.vendorRequestId : prompt;
     if (abandonedRound(round) || (typeof request === 'string' && abandonedRequest(tx, round, request))) continue;
-    if (initial && !request) {
-      const key = JSON.stringify([round.attemptId]);
-      if (legacyOpening.all(key.slice(0, -1) + ',', key, m.message.messageId)
-        .some(r => abandonedRequest(tx, round, String(r.request)))) continue;
-    }
     resources.push({ target: vendor(round), kind: 'queuedInput', state: 'unconfirmed',
       requestId: m.message.messageId, sourceRef: m.evidenceRef ?? m.commandId });
   }

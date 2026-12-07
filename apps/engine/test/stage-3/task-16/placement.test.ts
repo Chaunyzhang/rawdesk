@@ -15,7 +15,7 @@ import { dispatchStatus, setDispatch } from '@rawdesk/occupancy/close-worker';
 import { scanSchedules, triggerHandlers, recoverWakeWork } from '../../../src/execution/triggers.js';
 import { execute } from '@rawdesk/command-runtime/execute';
 import type { Receipt, RoleAddress } from '@rawdesk/contracts/base';
-import { registerAccount } from '@rawdesk/occupancy/accounts';
+import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { readAccountStatus } from '@rawdesk/occupancy/account-status';
 import { invalidReportItemId } from '../../../src/execution/ingest.js';
 import { trustRef } from '@rawdesk/privacy/device-trust';
@@ -33,7 +33,7 @@ function applied(receipt: Receipt) {
   return receipt.result;
 }
 
-it('opens legacy local work and explicitly replaces an offline remote seat before its first send', async () => {
+it('opens local work and explicitly replaces an offline remote seat before its first send', async () => {
   const f = setup();
   f.localConfig();
   const worker = applied(await f.run('organization.spawnWorker', editor, f.spawn)).role as RoleAddress;

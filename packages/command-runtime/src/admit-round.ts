@@ -29,21 +29,22 @@ export type ReadBudgetAccountState = (tx: TransactionReader, accountRef: string)
 const committedAccountState: ReadBudgetAccountState = (tx, id) =>
   tx.readRow({ domain: 'occupancy.accountStatus', id })?.value as AccountBudgetState | undefined;
 
-export function transactionPrices(tx: TransactionReader, legacy: PriceLookup): PriceLookup {
+export function transactionPrices(tx: TransactionReader, prices?: PriceLookup): PriceLookup {
   return (binding, currency, version, atMs, model) => {
     const vendor = readRegisteredAccount(tx, binding.accountRef)?.account.registration.driverId;
-    return localPrices(tx, vendor, legacy)(binding, currency, version, atMs, model);
+    return localPrices(tx, vendor)(binding, currency, version, atMs, model) ?? prices?.(binding, currency, version, atMs, model);
   };
 }
 
-export function createBudgetPort(prices: PriceLookup, readState: ReadBudgetAccountState = committedAccountState, history?: PricingHistory) {
+export function createBudgetPort(prices?: PriceLookup, readState: ReadBudgetAccountState = committedAccountState, history?: PricingHistory) {
   return {
     reserve(tx: TransactionReader, input: ReservationInput): ReservationDecision {
       if (!isDeepStrictEqual(bind(tx, input.binding.round), input.binding)) throw budgetConflict('occupancy.binding');
       const { binding, currency } = input;
       const registration = readRegisteredAccount(tx, binding.accountRef)?.account.registration;
       const status = readState(tx, binding.accountRef);
-      const table = localPrices(tx, registration?.driverId, prices)(binding, currency, input.pricingVersion, input.basis.observedAtMs);
+      const table = localPrices(tx, registration?.driverId)(binding, currency, input.pricingVersion, input.basis.observedAtMs)
+        ?? prices?.(binding, currency, input.pricingVersion, input.basis.observedAtMs);
       let estimate = input;
       if (input.tokens) {
         const quote = priceUsage(input.binding.model, input.tokens, input.currency, input.basis, input.estimatedMicros, table);

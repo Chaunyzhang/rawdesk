@@ -22,7 +22,7 @@ async function observe<T>(file: string, label: string, read: () => T | undefined
   } finally { clearTimeout(timer); unwatchFile(file, progress); }
 }
 
-it.each(['legacy', 'explicit'] as const)('runs a new business from the owner through RAW, PM and a temporary worker and back with Agent source %s', async source => {
+it('runs a new business from the owner through RAW, PM and a temporary worker and back with explicit Agent', async () => {
   await proveWorldChain(async ({ world, workspace, client, cfg }) => {
     const role = (roleId: string): RoleAddress => ({ ...world, roleId });
     const raw = role('ceo'), pm = role('studio-pm'), leader = role('studio-leader');
@@ -81,18 +81,15 @@ it.each(['legacy', 'explicit'] as const)('runs a new business from the owner thr
     const welcome = letter('请 Leader 确认工作室就绪。'), ready = letter('工作室已就绪。');
     const accepted = letter('PM 已领单并安排执行。'), task = letter('请 Worker 核对样本甲。');
     const product = letter('样本甲核对通过。'), delivery = letter('PM 已验收样本甲。'), report = letter('工作室已交付验收记录。');
-    let accountRef = 'legacy-agent';
-    if (source === 'explicit') {
-      const { deviceId, instanceId } = world;
-      const registration = await client.command(wire('occupancy.registerAccount', world,
-        { execution: { deviceId, instanceId }, driverId: 'claude', configRef: 'official', authMode: 'subscription' }) as any);
-      expect(registration.status).toBe('applied');
-      accountRef = (registration as { result: { accountRef: string } }).result.accountRef;
-      const home = (await query('agents.bindings', world)).roles.find((entry: any) => entry.role.roleId === raw.roleId);
-      const bound = await client.command({ ...wire('occupancy.bindAccount', raw,
-        { scope: home.scope, selection: { accountRef }, occupancyGeneration: home.occupancyGeneration }), expectedVersion: home.bindingVersion } as any);
-      expect(bound.status).toBe('applied');
-    }
+    const { deviceId, instanceId } = world;
+    const registration = await client.command(wire('occupancy.registerAccount', world,
+      { execution: { deviceId, instanceId }, driverId: 'claude', configRef: 'official', authMode: 'subscription' }) as any);
+    expect(registration.status).toBe('applied');
+    const accountRef = (registration as { result: { accountRef: string } }).result.accountRef;
+    const home = (await query('agents.bindings', world)).roles.find((entry: any) => entry.role.roleId === raw.roleId);
+    const bound = await client.command({ ...wire('occupancy.bindAccount', raw,
+      { scope: home.scope, selection: { accountRef }, occupancyGeneration: home.occupancyGeneration }), expectedVersion: home.bindingVersion } as any);
+    expect(bound.status).toBe('applied');
     const first = await client.command(wire('conversation.send', world, { ...start, workspace, recipients: [raw],
       conversationId: 'owner/ceo' }) as any);
     expect(first).toMatchObject({ result: { deliveries: [{ status: 'pending' }] } });
@@ -147,7 +144,7 @@ it.each(['legacy', 'explicit'] as const)('runs a new business from the owner thr
     for (const params of [{}, { scope }]) {
       const bindings = (await query('agents.bindings', world, params)).roles;
       for (const who of [leader, pm, worker]) expect(bindings).toContainEqual(expect.objectContaining({
-        role: who, scope, source, bindingVersion: source === 'explicit' ? 1 : 0,
+        role: who, scope, source: 'explicit', bindingVersion: 1,
         selection: expect.objectContaining({ accountRef, driverId: 'claude' }),
       }));
     }

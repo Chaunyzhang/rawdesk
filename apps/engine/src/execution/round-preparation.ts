@@ -40,10 +40,10 @@ export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'o
   // Early Stage-1 writers only recorded the local profile ID and version.
   const frozen = original?.profile ?? (original && local?.accountRef === original.binding.accountRef &&
     local.accountConfigVersion === original.binding.accountConfigVersion ? local : undefined);
-  const account = !unsent ? roleAgent(tx, role, scope, local, true) : undefined;
+  const account = !unsent ? roleAgent(tx, role, scope, undefined, true) : undefined;
   const localBinding = account?.source === 'explicit' && isDeepStrictEqual(account.execution, options.instance);
-  const configured = account?.source === 'legacy' ? account.config : localBinding
-    ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection, local) : undefined;
+  const configured = localBinding
+    ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection) : undefined;
   const profile: LaunchProfile | undefined = unsent ? frozen : configured;
   if (!profile) {
     if (account?.source === 'missing' || account?.source === 'unavailable' || localBinding) {

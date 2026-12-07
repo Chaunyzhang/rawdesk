@@ -5,7 +5,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { probeHostAccount } from '../../../src/account-probe.js';
 import { publishRecord, saveEntry } from '../../../src/inventory.js';
 
-vi.mock('../../../src/driver-declaration.js', () => ({ driverDeclaration: async () => ({ legacyConfig: true }) }));
+vi.mock('../../../src/driver-declaration.js', () => ({ driverDeclaration: async () => ({}) }));
 vi.mock('@rawdesk/process-platform/process-identity', async original => ({
   ...await original<object>(), readProcessSnapshot: async () => new Map(),
 }));
@@ -34,9 +34,9 @@ it('checks the frozen revision of a root handwritten profile and the registratio
     return probeHostAccount(root, root, new Map(), { account, tree, session, recovery: true }, new AbortController().signal);
   };
   await publishRecord(config, profile);
-  expect(await check('rev-A')).toMatchObject({ treeExited: true, authenticated: true });
-  expect(await check('rev-B')).toBeUndefined();
-  await publishRecord(config, { ...profile, accounts: { [configDir]: profile } });
+  expect(await check('rev-A')).toBeUndefined();
+  expect(await check('1')).toBeUndefined();
+  await publishRecord(config, { accounts: { [configDir]: profile } });
   expect(await check('rev-A')).toBeUndefined();
   expect(await check('1')).toMatchObject({ treeExited: true, authenticated: true });
 });

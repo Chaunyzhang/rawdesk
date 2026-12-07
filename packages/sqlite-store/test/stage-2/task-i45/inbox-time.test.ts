@@ -69,7 +69,7 @@ it('reads legacy inbox rows and timestamps changes even when written in the old 
     expect(inboxRows()).toEqual(rowsBefore);
     const validate = getValidator('#/definitions/InboxItem');
     expect(validate(legacy)).toBe(false);
-    expect(read(legacy.itemId)).toEqual({ ...legacy, status: 'resolved', createdAtMs: 0 });
+    expect(read(legacy.itemId)).toEqual({ ...legacy, createdAtMs: 0 });
     expect(validate(read(legacy.itemId))).toBe(true);
     expect(read(roleItem.itemId)).toEqual({ ...roleItem, createdAtMs: 0 });
     expect(read(unknownItem.itemId)).toEqual({ ...unknownItem, createdAtMs: 0 });

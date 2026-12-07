@@ -42,8 +42,7 @@ export function readRegisteredAccount(tx: AccountReader, accountRef: string) {
   return { account, ...(link?.suspected && { suspectedIdentitySourceRef: link.suspected.sourceRef }) };
 }
 
-export function registerAccount(tx: AccountReader, registration: AccountRegistration, evidence?: AccountIdentityEvidence,
-  legacyLoginRef?: string) {
+export function registerAccount(tx: AccountReader, registration: AccountRegistration, evidence?: AccountIdentityEvidence) {
   // An opaque reference supplied by the command is insufficient to link accounts.
   const { identityEvidenceRef, execution, driverId, configRef, authMode } = registration;
   const ref = configurationRef(registration);
@@ -62,7 +61,7 @@ export function registerAccount(tx: AccountReader, registration: AccountRegistra
     return { result: readRegisteredAccount(tx, link.accountRef)!.account, changes: { rows }, pending: true };
   }
   const verifiedAlias = identity && tx.readRow(identityRef(identity.key))?.value.accountRef as string | undefined;
-  const ownRef = legacyLoginRef ?? 'account-' + ref.id;
+  const ownRef = 'account-' + ref.id;
   const accountRef = verifiedAlias ?? link?.accountRef ?? ownRef;
   const existing = readRegisteredAccount(tx, accountRef);
   const account = existing?.account;

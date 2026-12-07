@@ -106,8 +106,8 @@ it('releases a failed cold start only when the recorded vendor process is gone, 
     const cold = new ColdStarts(a);
     const other = new ColdStarts(b);
     const first = tree('first');
-    expect((await cold.claim(first, root)).kind).toBe('start');
-    expect((await other.claim(tree('second'), root)).kind).toBe('queued');
+    expect((await cold.claim(first, root, 'agy')).kind).toBe('start');
+    expect((await other.claim(tree('second'), root, 'agy')).kind).toBe('queued');
     const proxy = ownProcess(203);
     const agent = { ...ownProcess(204), parentPid: proxy.pid };
     processes.set(proxy.pid, proxy);
@@ -116,14 +116,14 @@ it('releases a failed cold start only when the recorded vendor process is gone, 
       bootId: a.bootId, controlSocket: join(root, 'unused.sock'), executableDigest: 'digest' };
     await saveEntry(a.instanceRoot, row, true);
     processes.delete(proxy.pid);
-    expect((await other.claim(tree('second'), root)).kind).toBe('queued');
+    expect((await other.claim(tree('second'), root, 'agy')).kind).toBe('queued');
     await saveEntry(a.instanceRoot, { ...row, agent }, false);
-    expect((await other.claim(tree('second'), root)).kind).toBe('queued');
+    expect((await other.claim(tree('second'), root, 'agy')).kind).toBe('queued');
     processes.set(agent.pid, { ...agent, startedAtUnixMicros: 100 });
-    expect((await cold.claim(first, root)).kind).toBe('existing');
+    expect((await cold.claim(first, root, 'agy')).kind).toBe('existing');
     expect((await cold.read(first.launchId))?.phase).toBe('exited');
     expect(await coldHolder(a, root)).toBeUndefined();
-    expect((await other.claim(tree('second'), root)).kind).toBe('start');
+    expect((await other.claim(tree('second'), root, 'agy')).kind).toBe('start');
   }));
 
 it('serializes official configuration aliases across instances and binds a single agy subscription source', () =>
