@@ -1,5 +1,6 @@
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { roleAvatars } from '@rawdesk/artifact-store/role-avatars';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
@@ -7,7 +8,7 @@ import { sessionCaller, tokenRef } from '@rawdesk/command-runtime/session-caller
 import type { RoleAvatarRef } from '@rawdesk/contracts/organization';
 import { operations } from '@rawdesk/contracts/organization/operations';
 import { getValidator } from '@rawdesk/contracts/organization/validate';
-import type { WorldPreset } from '@rawdesk/organization/preset';
+import { loadWorldPresetDirectory, type WorldPreset } from '@rawdesk/organization/preset';
 import { roleAvatarRef } from '@rawdesk/organization/settings';
 import { worldProof } from './world.js';
 
@@ -82,7 +83,7 @@ it('applies existing organization access rules to any role and rejects non-role 
 it('returns image validation failures directly from the organization handler', async () => {
   const f = worldProof();
   const subject = role(f.roleIdOf('leader'));
-  const preset: WorldPreset = JSON.parse(readFileSync(new URL('../../../../../presets/default/world.json', import.meta.url), 'utf8'));
+  const preset: WorldPreset = loadWorldPresetDirectory(fileURLToPath(new URL('../../../../../presets', import.meta.url)), 'default');
   const handler = organizationHandlers(preset, roleAvatars(f.directory).prepare)['organization.update'];
   const update = (bytesBase64: string, expectedVersion = 1) =>
     f.request('organization.update', { subject, avatar: { bytesBase64 } }, expectedVersion);

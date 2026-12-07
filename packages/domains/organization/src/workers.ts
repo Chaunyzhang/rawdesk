@@ -45,10 +45,8 @@ export function roleBusiness(tx: OrganizationReader, role: RoleAddress, executio
 
 export function businessWorkspace(tx: OrganizationReader, businessId: string): WorkspaceRef {
   const preferred = organizationObject(tx, { kind: 'node', id: businessId })?.values.roots?.preferredRoot;
-  if (preferred) return preferred;
-  const business = tx.readRow({ domain: 'organization.business', id: businessId });
-  if (!business?.value.workspace) throw invalid('organization.business');
-  return business.value.workspace as WorkspaceRef;
+  if (!preferred) throw invalid('organization.business');
+  return preferred;
 }
 
 function resolveTemplateRoleId(tx: OrganizationReader, presetRoleKey: string, businessId: string): string | undefined {

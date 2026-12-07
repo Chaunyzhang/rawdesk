@@ -143,7 +143,7 @@ function commandErrorFailure(commandId: string, reason: unknown): FailedReceipt 
 function withProvenance(tx: OrganizationReader, state: OrganizationObject): OrganizationObject {
   const provenance = readPresetProvenance(tx, state.subject);
   if (provenance) return { ...state, provenance: toContractProvenance(provenance) };
-  return state.provenance ? state : state;
+  return state;
 }
 
 function assertWorldPresetsRestorable(tx: OrganizationReader, restored: OrganizationObject | undefined) {
@@ -232,7 +232,8 @@ function changeObject(tx: WriteReader, request: Mutation, caller: OrganizationCa
   if (restoredFrom !== undefined) {
     restored = readOrganizationRevision(tx, subject, restoredFrom)?.state;
     if (!restored && restoredFrom === previous.version) {
-      restored = organizationObject(tx, subject, { includeWorkerClosure: false });
+      const fallback = organizationObject(tx, subject, { includeWorkerClosure: false });
+      if (fallback) restored = withProvenance(tx, fallback);
     }
     if (!restored) return failure(commandId, 'NOT_FOUND', 'params.restoreVersion');
     if (subject.kind === 'world') {

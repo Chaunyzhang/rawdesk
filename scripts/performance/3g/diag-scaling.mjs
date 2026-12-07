@@ -167,8 +167,7 @@ export async function runDiagScaling(options = {}) {
         const lastStmt = db.prepare(`SELECT max(m.commit_sequence) AS seq ${mailRows}
           AND m.commit_sequence > ? AND (? IS NULL OR m.commit_sequence < ?)`);
 
-        const rawRoleRow = db.prepare("SELECT id FROM current_rows WHERE domain='organization.role' AND id IN ('raw','ceo') ORDER BY CASE id WHEN 'raw' THEN 0 ELSE 1 END LIMIT 1").get();
-        const rawId = rawRoleRow ? String(rawRoleRow.id) : 'raw';
+        const rawId = 'raw';
         const tg0 = performance.now();
         const gapRes = gapStmt.get(rawId, rawId, ws.world_id, ws.device_id, ws.instance_id);
         const gapMs = performance.now() - tg0;

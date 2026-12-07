@@ -4,7 +4,9 @@ const { appendFileSync, existsSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 let thread = randomUUID();
 const roleIdFor = (worldId, key) => createHash('sha256').update(JSON.stringify([worldId, 'default', 'role', key])).digest('hex');
-const isLeaderRole = self => self.roleId === 'leader' || self.roleId === roleIdFor(self.worldId, 'leader');
+const isLeaderRole = self => self.roleId === roleIdFor(self.worldId, 'leader');
+const interruptRoles = new Set((process.env.RAWDESK_INTERRUPT_ROLES ?? '').split(',').filter(Boolean));
+const isInterruptRole = self => isLeaderRole(self) || interruptRoles.has('*') || interruptRoles.has(self.roleId);
 const grants = () => [process.env.SOURCE_ALLOWED === 'fixture-allowed', process.env.SOURCE_DENIED !== undefined];
 const codex = process.argv[2] === 'app-server';
 const send = frame => process.stdout.write(JSON.stringify(codex ? frame : { jsonrpc: '2.0', ...frame }) + '\n');
@@ -125,8 +127,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       require('node:fs').renameSync(join(process.env.CODEX_HOME, 'fixture-next-status'), join(process.env.CODEX_HOME, 'fixture-status'));
       send({ method: 'account/rateLimits/updated', params: { rateLimits: {} } });
     }
-    const item = body.inputs[0].body === 'mail-leader' ||
-        isLeaderRole(body.self) && body.inputs[0].body === 'mail-' + body.self.roleId
+    const item = isLeaderRole(body.self) && body.inputs[0].body === 'mail-' + body.self.roleId
       ? { type: 'userMessage', id: randomUUID(), content: params.input }
       : { type: 'agentMessage', id: randomUUID(), text: 'reviewed' };
     // #18: Codex includes a completed final_answer in the terminal turn for these wakeups.
@@ -185,7 +186,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       }
       const timer = setInterval(() => { if (!existsSync(gate)) { clearInterval(timer); finish('completed'); } }, 10);
     } else if (body.inputs[0].body === 'callbacks') callbacks(turn.id, () => finish('completed'));
-    else if (isLeaderRole(body.self) && body.inputs[0].kind !== 'occurrence') interrupt = (p, acknowledge) => {
+    else if (isInterruptRole(body.self) && body.inputs[0].kind !== 'occurrence') interrupt = (p, acknowledge) => {
       if (p.threadId !== thread || p.turnId !== turn.id) throw Error('Wrong original Codex turn');
       acknowledge({});
       log('interrupts', { thread, status: 'interrupted' });
@@ -193,7 +194,19 @@ createInterface({ input: process.stdin }).on('line', line => {
     };
     else if (body.inputs[0].body === 'ordinary') send({ method: 'turn/completed', params: { threadId: thread, turnId: turn.id,
       turn: { ...turn, status: 'failed', error: { codexErrorInfo: 'usageLimitExceeded', message: 'fixture ordinary quota exhausted' } } } });
-    else finish('completed');
+    else if (process.env.RAWDESK_FINISH_GATE === '1') {
+      const fs = require('node:fs');
+      const gate = join(process.cwd(), 'finish-replay');
+      const finishReplay = () => {
+        if (!fs.existsSync(gate)) return;
+        fs.unwatchFile(gate, finishReplay);
+        send({ method: 'thread/tokenUsage/updated', params: { threadId: thread, turnId: turn.id,
+          tokenUsage: { total: { totalTokens: 12, inputTokens: 5, cachedInputTokens: 2, outputTokens: 7 } } } });
+        finish('completed');
+      };
+      fs.watchFile(gate, { interval: 15 }, finishReplay);
+      finishReplay();
+    } else finish('completed');
   } else {
     if (body.inputs[0].body === 'start-child') {
       childSession = 'native-child';
@@ -230,7 +243,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     else if (body.inputs[0].body === 'agy-exhausted') send({ id, error: { code: 429, message: 'quota exhausted' } });
     else if (body.inputs[0].body === 'provider error') send({ id, error: { code: 400, message: 'Invalid argument at fixture.field' } });
     else if (body.inputs[0].body === 'callbacks') callbacks(undefined, () => response({ stopReason: 'end_turn' }));
-    else if (isLeaderRole(body.self) && body.inputs[0].messageId !== 'resume-mail' && body.inputs[0].kind !== 'occurrence') interrupt = p => {
+    else if (isInterruptRole(body.self) && body.inputs[0].messageId !== 'resume-mail' && body.inputs[0].kind !== 'occurrence') interrupt = p => {
       if (p.sessionId !== thread) throw Error('Wrong original ACP session');
       log('interrupts', { thread, status: 'cancelled' });
       response({ stopReason: 'cancelled' });

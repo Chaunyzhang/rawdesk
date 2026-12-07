@@ -114,7 +114,7 @@ test('ordinary CLI receives a durable original-ID OS reply with the SDK stopped,
     };
     const readyRounds = () => db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.cancelReady'")
       .all().map(r => JSON.parse(r.value_json).target.round);
-    const mail = () => cli('conversation.send', world, { messageId: randomUUID(), conversationId: 'owner/pm',
+    const mail = () => cli('conversation.send', world, { messageId: randomUUID(), conversationId: `owner/${role.roleId}`,
       workspace: workspaceRef, recipients: [role], body: 'Run the local fixture' });
     const read = round => {
       const result = cli('occupancy.controlReadings', role, { round });

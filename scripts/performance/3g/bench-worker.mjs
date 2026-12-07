@@ -84,9 +84,8 @@ export async function runBenchWorker(options) {
     const roleByKey = key => {
       for (const r of roles) {
         const val = JSON.parse(String(r.value_json));
-        const orgKey = val?.organization?.values?.presetRoleKey;
         const displayName = val?.organization?.values?.displayName ?? val?.displayName;
-        if (r.id === key || orgKey === key || displayName?.toLowerCase() === key) return String(r.id);
+        if (r.id === key || val?.key === key || displayName?.toLowerCase() === key) return String(r.id);
       }
       throw new Error(`Missing role for preset key ${key}`);
     };

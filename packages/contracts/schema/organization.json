@@ -151,7 +151,33 @@
         "selection": {"$ref": "base.json#/definitions/HarnessSelection"}
       },
       "required": ["kind", "id", "displayName", "executionScope"],
-      "if": {"required": ["selection"]}, "then": {"properties": {"kind": {"const": "role"}}}
+      "if": {"required": ["selection"]},
+      "then": {"properties": {"kind": {"const": "role"}}},
+      "allOf": [
+        {
+          "if": {"properties": {"kind": {"const": "node"}}, "required": ["kind"]},
+          "then": {
+            "not": {
+              "anyOf": [
+                {"required": ["presetRoleKey"]},
+                {"required": ["permissionTags"]},
+                {"required": ["defaultRoot"]}
+              ]
+            }
+          }
+        },
+        {
+          "if": {"properties": {"kind": {"const": "role"}}, "required": ["kind"]},
+          "then": {
+            "not": {
+              "anyOf": [
+                {"required": ["nodeKind"]},
+                {"required": ["roots"]}
+              ]
+            }
+          }
+        }
+      ]
     },
     "CreatedMember": {
       "description": "The stable ID and first committed version of the new node or role.",

@@ -450,8 +450,7 @@ export function collectExplainPlans(options) {
         throw new Error(`No message rows found in tier ${tier} at ${dir}`);
       }
       const after = Math.max(0, meta.finalWatermark - 10);
-      const rawRoleRow = db.prepare("SELECT id FROM current_rows WHERE domain='organization.role' AND id IN ('raw','ceo') ORDER BY CASE id WHEN 'raw' THEN 0 ELSE 1 END LIMIT 1").get();
-      const rawId = rawRoleRow ? String(rawRoleRow.id) : 'raw';
+      const rawId = 'raw';
       const queries = buildHotExplainQueries({ meta, sampleMsg, after, rawId });
 
       textLines.push('====================================================================');

@@ -7,6 +7,7 @@ import {
   loadWorldPresetDirectory,
   presetConfigDocument,
   parseWorldPreset,
+  toContractProvenance,
   type InstantiatedWorldPreset,
   type ParsedWorldPreset,
   type WorldPreset,
@@ -45,11 +46,37 @@ export function applyWorldPreset(
   const world = worldAddressFor(command, caller);
   const { workspace } = command.params;
   const instantiated = instantiateWorldPreset(preset, { world, office: workspace });
+  const installedPresets = instantiated.world.installedPresets.map(entry => ({
+    presetId: entry.presetId,
+    version: entry.version,
+    manifest: entry.manifest,
+  }));
+  const relationProvenances = instantiated.relations.map(edge => ({
+    relation: edge.relation,
+    ...edge.provenance,
+  }));
   const objects = [
-    instantiated.world.organization,
-    instantiated.raw.organization,
-    ...instantiated.nodes.map(node => node.organization),
-    ...instantiated.roles.map(role => role.organization),
+    {
+      ...instantiated.world.organization,
+      provenance: toContractProvenance({
+        kind: 'world',
+        worldId: world.worldId,
+        builtinRawRoleId: instantiated.world.builtinRawRoleId,
+        installedPresets: installedPresets.map(({ presetId, version }) => ({ presetId, version })),
+      }),
+    },
+    {
+      ...instantiated.raw.organization,
+      provenance: toContractProvenance({
+        kind: 'role',
+        roleId: instantiated.raw.id,
+        origin: 'builtin',
+        owner: 'world',
+        ...(instantiated.raw.overlayProvenance !== undefined && { rawOverlay: instantiated.raw.overlayProvenance }),
+      }),
+    },
+    ...instantiated.nodes.map(node => ({ ...node.organization, provenance: toContractProvenance(node.provenance) })),
+    ...instantiated.roles.map(role => ({ ...role.organization, provenance: toContractProvenance(role.provenance) })),
   ];
   const roles: CreatedOrganization['roles'] = [
     { address: instantiated.raw.address, displayName: instantiated.raw.organization.values.displayName! },
@@ -62,15 +89,8 @@ export function applyWorldPreset(
     roles,
     structure: {
       objects,
-      installedPresets: instantiated.world.installedPresets.map(entry => ({
-        presetId: entry.presetId,
-        version: entry.version,
-        manifest: entry.manifest,
-      })),
-      relationProvenances: instantiated.relations.map(edge => ({
-        relation: edge.relation,
-        ...edge.provenance,
-      })),
+      installedPresets,
+      ...(relationProvenances.length > 0 && { relationProvenances }),
     },
   };
   const events: Omit<ActivityEvent, 'commitSequence'>[] = [{

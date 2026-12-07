@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,7 @@ import type {
   WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import type { RevisionSummary } from '@rawdesk/contracts/organization';
+import { getValidator } from '@rawdesk/contracts/organization/validate';
 import type { SystemMessagePage } from '@rawdesk/contracts/owner';
 import {
   BUILTIN_RAW_DEFAULT_PROMPT,
@@ -20,8 +21,11 @@ import {
   BUILTIN_RAW_DISPLAY_NAME,
   BUILTIN_RAW_OWNER_CONVERSATION_ID,
   BUILTIN_RAW_ROLE_ID,
+  defaultWorldPreset,
   loadWorldPresetDirectory,
+  presetConfigDocument,
   stablePresetObjectId,
+  stampCreatedMember,
   type WorldPreset,
 } from '@rawdesk/organization/world-preset';
 import { worldAddressFor } from '@rawdesk/organization/preset';
@@ -183,6 +187,7 @@ function createWorldHarness(preset: WorldPreset, seedPresetsDir = presetsDir) {
     startOptions,
     run,
     reopen,
+    read: txReader,
     readCurrentRoster,
     readView,
     readActivity,
@@ -193,21 +198,57 @@ function createWorldHarness(preset: WorldPreset, seedPresetsDir = presetsDir) {
 describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () => {
   it('creates company & minimal 0-node worlds, preserves RAW & overlay boundaries across reopen, and replays world creation identically', async () => {
     const companyPreset = loadWorldPresetDirectory(presetsDir, 'default');
+    expect(companyPreset).toEqual(defaultWorldPreset);
     expect(companyPreset.rawOverlay?.contextHint).toBeTruthy();
+
+    // Directory format reads role/rawOverlay copy strictly from roles/*.json and keeps presetConfigDocument aligned.
+    const editedPresetsDir = mkdtempSync(join(tmpdir(), 'rd-3g04-presets-'));
+    cleanup.push(() => rmSync(editedPresetsDir, { recursive: true, force: true }));
+    cpSync(presetsDir, editedPresetsDir, { recursive: true });
+    const updatedRawDoc = JSON.stringify({ key: 'raw', rawOverlay: { contextHint: '覆盖后的默认 RAW 提示' } });
+    writeFileSync(join(editedPresetsDir, 'default/roles/raw.json'), updatedRawDoc);
+    const updatedLeaderDoc = JSON.stringify({
+      ...JSON.parse(readFileSync(join(editedPresetsDir, 'default/roles/leader.json'), 'utf8')),
+      contextHint: '覆盖后的 Leader 提示',
+    });
+    writeFileSync(join(editedPresetsDir, 'default/roles/leader.json'), updatedLeaderDoc);
+    const editedPreset = loadWorldPresetDirectory(editedPresetsDir, 'default');
+    expect(editedPreset.rawOverlay?.contextHint).toBe('覆盖后的默认 RAW 提示');
+    expect(editedPreset.roles.find(r => r.key === 'leader')?.contextHint).toBe('覆盖后的 Leader 提示');
+    expect(presetConfigDocument(editedPresetsDir, 'default', '3', 'raw')).toBe(updatedRawDoc);
+    expect(presetConfigDocument(editedPresetsDir, 'default', '3', 'leader')).toBe(updatedLeaderDoc);
+    expect(presetConfigDocument(editedPresetsDir, 'default', '3')).toBe(
+      readFileSync(join(editedPresetsDir, 'default/world.json'), 'utf8'),
+    );
+
+    const inlineRoleDir = join(editedPresetsDir, 'inline-role');
+    mkdirSync(inlineRoleDir, { recursive: true });
+    writeFileSync(join(inlineRoleDir, 'world.json'), JSON.stringify({ ...minimalZeroNodePreset, id: 'inline-role', roles: [{ key: 'x', displayName: 'X' }] }));
+    expect(() => loadWorldPresetDirectory(editedPresetsDir, 'inline-role')).toThrow(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'preset.roles[0]' }),
+    );
+    const inlineOverlayDir = join(editedPresetsDir, 'inline-overlay');
+    mkdirSync(inlineOverlayDir, { recursive: true });
+    writeFileSync(join(inlineOverlayDir, 'world.json'), JSON.stringify({ ...minimalZeroNodePreset, id: 'inline-overlay', rawOverlay: { contextHint: 'bad' } }));
+    expect(() => loadWorldPresetDirectory(editedPresetsDir, 'inline-overlay')).toThrow(
+      expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'preset.rawOverlay' }),
+    );
 
     const company = createWorldHarness(companyPreset);
     const createdCompany = company.run('create-default', 'organization.create', instance, company.createRequest.params);
     expect(createdCompany).toMatchObject({ status: 'applied', result: { world: company.world, version: 1 } });
+    const createdOrg = (createdCompany as unknown as { result: CreatedOrganization }).result;
 
     // Exact command replay yields identical CreatedOrganization receipt and never writes a second world.
     const replayCompany = execute(
       company.writer,
       company.createRequest,
       owner,
-      organizationHandlers(companyPreset) as never,
+      organizationHandlers(companyPreset)['organization.create'],
     );
     expect(replayCompany).toEqual(createdCompany);
     expect(company.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='organization.world'").get()).toEqual({ n: 1 });
+    expect(company.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='privacy.grant'").get()).toEqual({ n: 0 });
 
     // Confirm raw storage omitted retired world.roleIds / businessId and persisted installedPresets.
     const worldRow = JSON.parse(
@@ -250,6 +291,14 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
       },
     });
 
+    const companyWorldObj = companyRoster.structure!.objects.find(obj => obj.subject.kind === 'world' && obj.subject.id === company.world.worldId)!;
+    expect(companyWorldObj.provenance).toEqual({
+      kind: 'world',
+      worldId: company.world.worldId,
+      builtinRawRoleId: BUILTIN_RAW_ROLE_ID,
+      installedPresets: [{ presetId: 'default', version: companyPreset.version }],
+    });
+
     const businessId = stablePresetObjectId(company.world.worldId, 'default', 'node', 'business');
     const businessObj = companyRoster.structure!.objects.find(obj => obj.subject.kind === 'node' && obj.subject.id === businessId)!;
     expect(businessObj.provenance).toEqual({
@@ -261,6 +310,27 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
       nodeKind: 'business',
       nodeKey: 'business',
     });
+    for (const roleDef of companyPreset.roles) {
+      const roleId = stablePresetObjectId(company.world.worldId, 'default', 'role', roleDef.key);
+      const roleObj = companyRoster.structure!.objects.find(obj => obj.subject.kind === 'role' && obj.subject.id === roleId)!;
+      expect(roleObj.provenance).toEqual({
+        kind: 'role',
+        roleId,
+        origin: 'preset',
+        presetId: 'default',
+        presetVersion: companyPreset.version,
+        roleKey: roleDef.key,
+      });
+      expect(roleObj.values.permissionTags).toBeUndefined();
+      expect(roleObj.settings?.prompt).toContain(roleDef.contextHint!);
+      expect(roleObj.settings?.prompt).toContain(roleDef.escalationHint!);
+    }
+    const createdBySubject = new Map(createdOrg.structure!.objects.map(obj => [`${obj.subject.kind}:${obj.subject.id}`, obj]));
+    for (const rosterObj of companyRoster.structure!.objects) {
+      expect(createdBySubject.get(`${rosterObj.subject.kind}:${rosterObj.subject.id}`)).toEqual(rosterObj);
+    }
+    expect(createdOrg.structure!.installedPresets).toEqual(companyRoster.structure!.installedPresets);
+    expect(createdOrg.structure!.relationProvenances).toEqual(companyRoster.structure!.relationProvenances);
     expect(companyRoster.roles.map(r => r.address.roleId)).toEqual(
       expect.arrayContaining([
         BUILTIN_RAW_ROLE_ID,
@@ -274,12 +344,16 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
 
     // Minimal 0-node preset world has unique builtin RAW, 0 business nodes, 0 supervision edges, and NO company overlay.
     const minimal = createWorldHarness(minimalZeroNodePreset);
-    expect(minimal.run(minimal.createRequest.commandId, 'organization.create', instance, minimal.createRequest.params)).toMatchObject({
+    const createdMinimal = minimal.run(minimal.createRequest.commandId, 'organization.create', instance, minimal.createRequest.params);
+    expect(createdMinimal).toMatchObject({
       status: 'applied',
       result: { world: minimal.world, version: 1, roles: [{ address: { ...minimal.world, roleId: BUILTIN_RAW_ROLE_ID }, displayName: 'RAW' }] },
     });
+    expect((createdMinimal as unknown as { result: CreatedOrganization }).result.structure?.relationProvenances).toBeUndefined();
     minimal.reopen();
     const minimalRoster = await minimal.readCurrentRoster();
+    expect((createdMinimal as unknown as { result: CreatedOrganization }).result.structure?.objects.find(o => o.subject.id === BUILTIN_RAW_ROLE_ID)?.provenance)
+      .toEqual(minimalRoster.structure?.objects.find(o => o.subject.id === BUILTIN_RAW_ROLE_ID)?.provenance);
     expect(minimalRoster.roles).toEqual([{ address: { ...minimal.world, roleId: BUILTIN_RAW_ROLE_ID }, displayName: BUILTIN_RAW_DISPLAY_NAME }]);
     expect(minimalRoster.structure?.objects.map(obj => obj.subject)).toEqual([
       { kind: 'role', id: BUILTIN_RAW_ROLE_ID },
@@ -352,8 +426,15 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
       error: { code: 'INVALID_ARGUMENT', location: 'params.changes.permissionTags' },
     });
 
+    // Restoring previous.version on a world lacking revision rows must preserve installedPresets provenance via withProvenance.
+    expect(h.run('restore-current-without-revision', 'organization.update', h.world, {
+      subject: { kind: 'world', id: h.world.worldId },
+      restoreVersion: 1,
+    }, 1)).toMatchObject({ status: 'applied', result: { version: 2 } });
+    // World version bumped to 2; keep world at v2 while verifying subsequent tampered revision without installedPresets is rejected.
+
     // Simulate a revision missing installedPresets and ensure world restore rejects dropping installedPresets.
-    const worldRev1 = h.readRevision({ kind: 'world', id: h.world.worldId }, 1);
+    const worldRev1 = h.readRevision({ kind: 'world', id: h.world.worldId }, 2);
     const badRev = { ...worldRev1, state: { ...worldRev1.state, provenance: undefined } };
     h.writer.commit(
       { protocolMajor: 1, commandId: 'tamper-rev', method: 'fixture.rev', target: h.world, params: {} },
@@ -366,7 +447,7 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
     expect(h.run('restore-drop-preset', 'organization.update', h.world, {
       subject: { kind: 'world', id: h.world.worldId },
       restoreVersion: 99,
-    }, 1)).toMatchObject({
+    }, 2)).toMatchObject({
       status: 'failed',
       error: { code: 'INVALID_ARGUMENT', location: 'params.restoreVersion.installedPresets' },
     });
@@ -398,6 +479,25 @@ describe('Task-G04 world creation to live roster unit proofs (task-3g-04)', () =
     expect(h.run('create-minimal-zero', 'organization.create', instance, h.createRequest.params).status).toBe('applied');
 
     const worldScope = { scope: 'world' as const, worldId: h.world.worldId };
+    const validateMemberParams = getValidator('#/definitions/CreateMemberParams');
+    for (const [badInput, expectedLoc] of [
+      [{ kind: 'node' as const, id: 'bad-node-1', displayName: 'Bad1', executionScope: worldScope, presetRoleKey: 'pm' }, 'params.presetRoleKey'],
+      [{ kind: 'node' as const, id: 'bad-node-2', displayName: 'Bad2', executionScope: worldScope, permissionTags: ['read'] }, 'params.permissionTags'],
+      [{ kind: 'node' as const, id: 'bad-node-3', displayName: 'Bad3', executionScope: worldScope, defaultRoot: h.workspace }, 'params.defaultRoot'],
+      [{ kind: 'node' as const, id: 'bad-node-4', displayName: 'Bad4', executionScope: worldScope, selection: { accountRef: 'acc', driverId: 'codex', model: 'm' } }, 'params.selection'],
+      [{ kind: 'role' as const, id: 'bad-role-1', displayName: 'BadR1', executionScope: worldScope, nodeKind: 'business' }, 'params.nodeKind'],
+      [{ kind: 'role' as const, id: 'bad-role-2', displayName: 'BadR2', executionScope: worldScope, roots: { preferredRoot: h.workspace, roots: [{ kind: 'folder' as const, workspace: h.workspace }] } }, 'params.roots'],
+    ] as const) {
+      expect(validateMemberParams(badInput)).toBe(false);
+      expect(() => stampCreatedMember(h.read(), badInput as never)).toThrow(
+        expect.objectContaining({ code: 'INVALID_ARGUMENT', location: expectedLoc }),
+      );
+      expect(h.run('reject-' + badInput.id, 'organization.create', h.world, badInput as never, 0)).toMatchObject({
+        status: 'failed',
+        error: { code: 'INVALID_ARGUMENT', location: expectedLoc },
+      });
+    }
+
     const createCustom = h.run('create-custom', 'organization.create', h.world, {
       kind: 'role',
       id: 'scout',

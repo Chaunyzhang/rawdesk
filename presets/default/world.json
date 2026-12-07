@@ -13,38 +13,8 @@
       "executionScope": { "kind": "node", "nodeKey": "business" }
     }
   ],
-  "rawOverlay": {
-    "contextHint": "关注这个世界的整体目标和各项业务的进展摘要。分活时优先派岗位 Worker，通常不推荐使用厂商原生子代理。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。"
-  },
-  "roles": [
-    {
-      "key": "leader",
-      "displayName": "Leader",
-      "executionScope": { "kind": "node", "nodeKey": "business" },
-      "terminal": false,
-      "responsibility": "对本业务的结果负责，把需求交给相应部门，汇总进展。",
-      "contextHint": "围绕本业务的目标和材料工作，按需查部门的原始记录。分活时优先派岗位 Worker，通常不推荐使用厂商原生子代理。本轮回复只进你和老板的对话。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。",
-      "escalationHint": "老板的改动与业务需求有冲突时，可直接问老板。遇到不可逆动作前，建议先在聊天里向老板汇报做了什么、为什么这样做、测试结果和风险。"
-    },
-    {
-      "key": "pm",
-      "displayName": "PM",
-      "executionScope": { "kind": "node", "nodeKey": "business" },
-      "terminal": false,
-      "responsibility": "组织本部门的执行工作，向 Worker 交代任务并判断交货。",
-      "contextHint": "关注本部门承担的任务与交付材料。分活时优先派岗位 Worker，通常不推荐使用厂商原生子代理。本轮回复只进你和老板的对话。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。",
-      "escalationHint": "遇到需求冲突，可向交办或协调方核对。遇到不可逆动作前，建议先在聊天里向老板汇报做了什么、为什么这样做、测试结果和风险。"
-    },
-    {
-      "key": "worker",
-      "displayName": "Worker",
-      "executionScope": { "kind": "node", "nodeKey": "business" },
-      "terminal": true,
-      "responsibility": "自己执行领到的工作，把成果交回交办岗位。",
-      "contextHint": "围绕手头的任务和交付材料工作。本预设中 Worker 是执行末端。优先亲自执行，通常不推荐使用厂商原生子代理。需要使用时，结果仍由你交回交办岗位。本轮回复只进你和老板的对话。给其他岗位（包括叫醒你的岗位）传结果，用 conversation_send 写明收件人；在群里发言用 conversation_send 的 kind=post。",
-      "escalationHint": "需要澄清任务时，可联系交办岗位。遇到不可逆动作前，建议先在聊天里向老板汇报做了什么、为什么这样做、测试结果和风险。"
-    }
-  ],
+  "rawOverlay": true,
+  "roles": ["leader", "pm", "worker"],
   "relations": [
     {
       "kind": "supervises",

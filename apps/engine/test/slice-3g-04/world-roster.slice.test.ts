@@ -118,6 +118,13 @@ describe('Task-G04 real engine world creation to roster slice (slice-3g-04)', ()
     })) as { worlds: CreatedOrganization[] };
     expect(roster1.worlds).toHaveLength(1);
     const org1 = roster1.worlds[0]!;
+    const createdOrg1 = (created as { result: CreatedOrganization }).result;
+    const createdBySubject = new Map(createdOrg1.structure!.objects.map(o => [`${o.subject.kind}:${o.subject.id}`, o]));
+    for (const obj of org1.structure!.objects) {
+      expect(obj.provenance).toBeDefined();
+      expect(createdBySubject.get(`${obj.subject.kind}:${obj.subject.id}`)).toEqual(obj);
+    }
+    expect(createdOrg1.structure?.relationProvenances).toEqual(org1.structure?.relationProvenances);
     expect(org1.structure?.installedPresets).toEqual([
       { presetId: 'default', version: 3, manifest: expect.objectContaining({ id: 'default', version: 3 }) },
     ]);
@@ -233,7 +240,9 @@ describe('Task-G04 real engine world creation to roster slice (slice-3g-04)', ()
       params: { presetId: 'default', workspace },
     };
     const world = worldAddressFor(createCmd, { source: instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 });
-    expect(await engine.client.command(createCmd)).toMatchObject({ status: 'applied', result: { world, version: 1 } });
+    const createdMinimal = await engine.client.command(createCmd);
+    expect(createdMinimal).toMatchObject({ status: 'applied', result: { world, version: 1 } });
+    expect((createdMinimal as { result: CreatedOrganization }).result.structure?.relationProvenances).toBeUndefined();
 
     const rosterInitial = (await engine.client.query({
       protocolMajor: 1, commandId: 'q-min-1', method: 'organization.read', target: instance, params: {},
