@@ -27,12 +27,15 @@ export function asMember({ deviceId, instanceId, worldId, roleId }: RoleAddress)
 // (including slashes), and sorting gives both callers the same dialogue.
 export function directConversation(sender: MessageAuthor, recipients: readonly RoleAddress[], requested: string | undefined,
   read: (ref: ReturnType<typeof membershipRef>) => { value: Record<string, unknown> } | undefined): string {
+  if (sender.kind === 'role' && recipients.every(role => sameWorld(sender, role))) {
+    if (!recipients.length) return 'owner/' + sender.subjectId;
+    const ids = [sender.subjectId, ...recipients.map(role => role.roleId)];
+    const participants = (recipients.length === 1 ? ids : [...new Set(ids)]).sort();
+    return 'direct/' + JSON.stringify(participants);
+  }
   const other = recipients[0];
-  let direct: string | undefined;
-  if (recipients.length === 1 && other && sameWorld(sender, other)) {
-    if (sender.kind === 'role') direct = 'direct/' + JSON.stringify([sender.subjectId, other.roleId].sort());
-    else if (sender.kind === 'owner') direct = 'owner/' + other.roleId;
-  } else if (!recipients.length && sender.kind === 'role') direct = 'owner/' + sender.subjectId;
+  const direct = sender.kind === 'owner' && recipients.length === 1 && other && sameWorld(sender, other)
+    ? 'owner/' + other.roleId : undefined;
   if (!requested && !direct) throw Object.assign(new Error('请选择要发信的岗位或会话。'), {
     code: 'INVALID_ARGUMENT', location: 'params.conversationId', retry: 'correctInput',
   });

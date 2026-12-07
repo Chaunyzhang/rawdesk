@@ -162,10 +162,11 @@
       {"$ref": "#/definitions/DirectMessageParams"}
     ]},
     "DirectMessageParams": {
-      "description": "Local direct mail without a conversation ID. A single recipient addresses a role. A role uses an empty list to address the owner.",
+      "description": "Local direct mail. The engine selects a dialogue from the participating roles. An empty list from a role addresses the owner.",
       "type": "object", "additionalProperties": false,
       "properties": {
-        "recipients": {"type": "array", "maxItems": 1, "items": {"$ref": "base.json#/definitions/RoleAddress"}},
+        "conversationId": {"$ref": "#/definitions/Id"},
+        "recipients": {"type": "array", "uniqueItems": true, "items": {"$ref": "base.json#/definitions/RoleAddress"}},
         "messageId": {"$ref": "#/definitions/Id"}, "body": {"type": "string"},
         "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
         "scope": {"$ref": "base.json#/definitions/ScopeKind"}, "worldId": {"$ref": "#/definitions/Id"}, "businessId": {"$ref": "#/definitions/Id"},
@@ -175,7 +176,10 @@
       },
       "required": ["messageId", "body", "recipients"],
       "dependencies": {"causeKind": ["causeId"]},
-      "allOf": [{"$ref": "base.json#/definitions/OptionalScopeOwnership"}]
+      "allOf": [
+        {"$ref": "base.json#/definitions/OptionalScopeOwnership"},
+        {"if": {"required": ["conversationId"]}, "then": {"not": {"anyOf": [{"required": ["workspace"]}, {"required": ["scope"]}]}}}
+      ]
     },
     "SendMailResult": {"oneOf": [
       {"$ref": "#/definitions/PeerMailRecord"},

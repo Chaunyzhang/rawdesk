@@ -97,7 +97,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
         }
         if (ref.domain === 'memory.roundSource' || ref.domain === 'approvals.action' || ref.domain === 'approvals.decision')
           sourceChanged = true;
-        // Assignment and terminal-reply handlers also write wake markers. Each
+        // Explicit mail and assignment handlers write wake markers. Each
         // actually addressed letter must be available to the active round.
         if (ref.domain === 'wakeups.mail' && next.value.status === 'pending' && typeof next.value.messageId === 'string') {
           const role = next.value.recipient as RoleAddress;

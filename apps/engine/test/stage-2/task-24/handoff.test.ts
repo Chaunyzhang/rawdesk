@@ -17,7 +17,7 @@ import { prepareHandoffMaterial } from '../../../src/execution/handoff-material.
 import { ingestInterventionReport } from '../../../src/execution/intervene.js';
 import { put } from '../../../src/execution/wake.js';
 import { committedMail, resolveFinalChange } from '../../../src/memory/consume-final.js';
-import { mailEvidence } from '../../../src/memory/mail-evidence.js';
+import { roundReplyEntry } from '../../../src/execution/message-source.js';
 import { business, ceo, world, editor, fixture, host, owner, shop, studio } from '../task-4/fixture.js';
 
 const author = (role = ceo): MessageAuthor => ({ ...world, kind: 'role', subjectId: role.roleId });
@@ -275,9 +275,9 @@ it('automatically collects scoped assignments, related originals, constraints, c
       ...(state === 'completed' && { finalText: '这是完整轮次的最终回答' }),
     }, 7));
     if (state === 'completed') {
-      const messageId = JSON.stringify([round.attemptId, 'reply', terminal.requestId, null]);
-      const sequence = watermark(f.db);
-      const entry = committedMail(f.db, messageId, sequence, mailEvidence(f.db, world.worldId)(messageId, sequence));
+      // #18 keeps the reply edge for handoff, independently of the mailbox.
+      const replyId = JSON.stringify([round.attemptId, 'reply', terminal.requestId, null]);
+      const entry = roundReplyEntry(f.db, world, replyId)!;
       expect(entry.relations).toMatchObject([{ kind: 'reply' }]);
       const causeId = entry.record.causeId!;
       const originalMail = f.db.prepare("SELECT commit_sequence FROM current_rows WHERE domain='conversations.message' AND id=?").get(causeId)!;

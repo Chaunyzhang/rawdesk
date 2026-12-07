@@ -55,6 +55,9 @@
       "properties": {
         "round": {"$ref": "round.json#/definitions/RoundRef"},
         "sourceId": {"type": "string"},
+        "messageId": {"type": "string"},
+        "recipients": {"type": "array", "items": {"$ref": "base.json#/definitions/RoleAddress"}},
+        "conversationId": {"type": "string"},
         "relatedSourceIds": {"type": "array", "items": {"type": "string"}},
         "recordId": {"type": "string"},
         "holder": {"$ref": "base.json#/definitions/InstanceAddress"},

@@ -196,8 +196,9 @@ it('retains individual evidence across a missing receipt, a later consumed lette
     first = batch;
     throw new Error('lost reply');
   }, async batch => f.write(tx => mailUnconfirmed(tx, batch.promptId)))).rejects.toThrow('lost reply');
+  // #18 normalizes a role sender's legacy conversation hint.
   expect(first.inputs).toEqual([
-    { messageId: 'superior', body: 'superior 原话。\n第二行', conversationId: 'role/worker',
+    { messageId: 'superior', body: 'superior 原话。\n第二行', conversationId: 'direct/["leader","worker"]',
       sender: { ...world, kind: 'role', subjectId: 'leader' } },
     { messageId: 'owner', body: 'owner 原话。\n第二行', conversationId: 'owner/worker',
       sender: { ...world, kind: 'owner', subjectId: 'owner' } },
@@ -251,8 +252,9 @@ it('sends once at cancelReady and retains an independent terminal before a late 
   f.write(tx => interruptUnconfirmed(tx, command));
   expect(await f.query('occupancy.interruptStatus', 'cancel')).toMatchObject({ cancelState: 'unconfirmed' });
   f.report({ kind: 'driver.terminal', target, header: header('terminal'), sourceRef: 'natural', state: 'completed', finalText: '完成' });
-  expect(f.read('conversations.message', JSON.stringify([round.attemptId, 'reply', 'natural', null])))
-    .toMatchObject({ causeKind: 'message', causeId: 'first', body: '完成' });
+  // #18: a late natural completion keeps the reply on its own round.
+  expect(f.read('execution.finalEvidence', JSON.stringify([round.attemptId, 'reply', 'natural', null])))
+    .toMatchObject({ conversationId: 'owner/' + role.roleId, causeId: 'first', body: '完成' });
   const next = { ...round, attemptId: 'next-attempt', roundId: 'next-round' };
   f.mail('follow-up');
   f.prepare(next, 'next-wake');

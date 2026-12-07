@@ -354,8 +354,12 @@ it('freezes only the two addressed worlds when a conversation is shared with a t
   const dispatch = { conversationId: 'project', messageId: 'other-brief', body: '另一份原稿', offeredTo: { ...C, roleId: 'editor' },
     workspace: first.workspace };
   const localReader = { ...A, roleId: 'reader' };
-  result(first.call('conversation.send', 'initial', { destination: C, message: { conversationId: 'project', messageId: 'start',
+  // #18: paired worlds share an explicitly named conversation and reconcile the original occurrence.
+  const initial = result<PeerMailRecord>(first.call('conversation.send', 'initial', { destination: C, message: { conversationId: 'project', messageId: 'start',
     recipients: [localReader, dispatch.offeredTo], body: '讨论两份原稿', workspace: first.workspace } }));
+  const prepared = first.mailbox.prepare(ac, peerOutboxKey(initial))!;
+  expect(prepared.mail).toEqual(initial);
+  expect(prepared.content.message.conversationId).toBe('project');
   result(first.call('assignments.dispatch', 'assign-c', { dispatch }));
   const next = first.call('assignments.dispatch', 'assign-b', { dispatch: { ...dispatch, offeredTo: b, messageId: 'brief' } });
   expect(result<{ remoteOriginal: RemoteAssignmentRef }>(next).remoteOriginal.participants).toEqual([a, b, localReader]);

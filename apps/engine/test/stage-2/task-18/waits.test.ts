@@ -217,11 +217,13 @@ it('combines world-wide delivery and todo facts without counting the original di
   const targetStatus = JSON.stringify([assignmentId, 'review', 'accepted by editor']);
   const condition: WaitCondition = { kind: 'allOf', conditions: [quorum([assignmentId], 1), quorum([targetStatus], 1, 'status')] };
   expect(f.register('work', condition, reviewer, roleCaller(reviewer), null)).toMatchObject({ result: { status: 'pending', seenSources: [] } });
-  expect(f.register('offered', quorum([assignmentId], 1), editor, roleCaller(editor), 'offers'))
+  // #18: waits for dispatch and delivery follow the original assignment's actual conversation.
+  const chat = (offered.result as AssignmentView<'wire'>).assignment.origin.conversationId;
+  expect(f.register('offered', quorum([assignmentId], 1), editor, roleCaller(editor), chat))
     .toMatchObject({ result: { status: 'pending', seenSources: [] } });
   expect(f.work('assignments.deliver', 'delivery', { assignmentId, messageId: 'delivery', body: 'ready', artifacts: [] }, 1).status)
     .toBe('applied');
-  expect(f.register('dedupe-delivery', quorum([assignmentId], 2, 'replyId'), ceo, roleCaller(ceo), 'offers'))
+  expect(f.register('dedupe-delivery', quorum([assignmentId], 2, 'replyId'), ceo, roleCaller(ceo), chat))
     .toMatchObject({ result: { status: 'pending', seenSources: [assignmentId] } });
   expect(f.post(business('a'), 'todo-source', studio, editor).status).toBe('received');
   const todo = { assignmentId, todoId: 'review', title: 'Review', source: { conversationId: 'desk/editor', role: editor, messageId: 'todo-source' } };

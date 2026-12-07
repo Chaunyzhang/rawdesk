@@ -79,7 +79,7 @@ export function indexRoundControls(db: DatabaseSync, tx: WriteTransaction, owner
   put(tx, marker, { indexed: true });
 }
 
-type Source = Pick<RoundActivityItem, 'round' | 'holder' | 'sourceId' | 'body'> & {
+type Source = Pick<RoundActivityItem, 'round' | 'holder' | 'sourceId' | 'body' | 'conversationId'> & {
   kind: OriginalRecord['kind']; sourceSequence?: number; activity?: ActivityDetail; originalRef?: string; author?: OriginalRecord['author'];
 };
 
@@ -395,6 +395,10 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     const domain = source.kind === 'delivery' ? 'assignments.delivery' : source.kind === 'rejection' ? 'approvals.decision' : 'conversations.message';
     return originalCommit.get(domain, source.sourceId)?.commit_sequence;
   }
+  const sentLetter = db.prepare(`SELECT m.value_json FROM current_rows m JOIN command_receipts c
+    ON c.commit_sequence=m.commit_sequence AND c.command_id=m.value_json ->> '$.commandId'
+    WHERE c.request_json ->> '$.method'='conversation.send' AND m.domain='conversations.message' AND m.id=? AND m.value_json ->> '$.sender.kind'='role'
+    AND m.value_json ->> '$.sender.subjectId'=? AND m.value_json ->> '$.sender.worldId'=?`);
   let progressCommit: number | undefined;
   for (const r of rows) {
     if (r.domain === 'execution.toolProgress') {
@@ -425,7 +429,15 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     const activity = detail(source);
     if (activity.kind === 'speech' && (source.kind === 'action' || source.kind === 'reply' || source.kind === 'message'))
       activity.speechSource = source.kind;
-    group.items.set(recordId, { round: source.round, holder: source.holder, sourceId: source.sourceId, recordId,
+    // A message with an explicit cause may be indexed as a reply in the memory graph.
+    // Only a committed outgoing letter supplies the routing fields in the round view.
+    const letterRow = activity.kind === 'speech' && r.domain === 'memory.original' &&
+      (source.kind === 'message' || source.kind === 'reply') && sentLetter.get(source.sourceId, role, target.worldId);
+    const letter = letterRow ? JSON.parse(String(letterRow.value_json)) as Message : undefined;
+    if (letter) activity.speechSource = 'message';
+    const conversationId = letter?.conversationId ?? (activity.speechSource === 'reply' ? source.conversationId : undefined);
+    group.items.set(recordId, { ...(letter && { messageId: letter.messageId, recipients: letter.recipients }),
+      ...(conversationId && { conversationId }), round: source.round, holder: source.holder, sourceId: source.sourceId, recordId,
       commitSequence: Number(source.sourceSequence ?? (r.domain === 'memory.original' ? sourceSequence(source) : undefined) ?? r.commit_sequence), activity, body: source.body });
   }
   const changed = [];

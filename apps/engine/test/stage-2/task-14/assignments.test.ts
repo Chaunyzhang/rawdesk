@@ -213,9 +213,10 @@ it('uses the graph author, role and implicit ownership when another role trigger
   });
   const event = f.db.prepare('SELECT event_json FROM events WHERE event_id=?').get(childId);
   expect(JSON.parse(String(event?.event_json))).toMatchObject({ kind: 'assignments.dispatched', target: ceo, causeId: assignmentId });
+  // #18: delivery follows the dispatch's actual two-role conversation.
   expect(f.command('assignments.deliver', 'graph-delivery', reviewer, {
     assignmentId: childId, messageId: 'artwork', body: 'Artwork is ready', artifacts: [],
-  }, undefined, roleCaller(reviewer))).toMatchObject({ result: { mail: { role: ceo, conversationId: dispatch.conversationId } } });
+  }, undefined, roleCaller(reviewer))).toMatchObject({ result: { mail: { role: ceo, conversationId: 'direct/["ceo","reviewer"]' } } });
   expect(f.read(roundDeliveryRef('artwork', ceo))).toMatchObject({ state: 'queued' });
   expect(f.read(roundDeliveryRef('artwork', editor))).toBeUndefined();
 }));

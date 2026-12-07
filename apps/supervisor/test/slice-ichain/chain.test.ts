@@ -104,7 +104,9 @@ it.each(['legacy', 'explicit'] as const)('runs a new business from the owner thr
     const offered = await query('conversation.read', pm);
     expect(offered.messages).toContainEqual(expect.objectContaining({ ...offer, conversationId: parent.origin.conversationId }));
     expect(offered.deliveries).toContainEqual(expect.objectContaining({ messageId: offer.messageId, status: 'pending' }));
-    await ceo.tool('conversation_send', world, { ...welcome, workspace, recipients: [leader], conversationId: 'owner/ceo' }, 0);
+    // #18: old hints are accepted, and the receipt identifies the actual two-role chat.
+    expect(await ceo.tool('conversation_send', world, { ...welcome, workspace, recipients: [leader], conversationId: 'owner/ceo' }, 0))
+      .toMatchObject({ result: { conversationId: 'direct/["ceo","studio-leader"]' } });
     await ceo.finish();
     const lead = await open(leader, welcome);
     expect(await lead.tool('conversation_send', world, { ...ready, recipients: [] })).toMatchObject({ result: { deliveries: [] } });
@@ -167,6 +169,14 @@ it.each(['legacy', 'explicit'] as const)('runs a new business from the owner thr
       for (const { assignmentId } of assignments) expect(work.assignments).toContainEqual(expect.objectContaining({ assignmentId }));
       const history = await query('conversation.readRounds', who);
       expect(history.rounds.some((entry: any) => entry.terminalSourceId && entry.round.role.roleId === who.roleId)).toBe(true);
+    }
+    // #18: the public round view exposes the committed send and its real recipients.
+    const history = await query('conversation.readRounds', raw);
+    const items = history.rounds.flatMap((r: any) => r.items);
+    for (const [sent, recipients, conversationId] of [[welcome, [leader], 'direct/["ceo","studio-leader"]'],
+      [report, [], 'owner/ceo']] as const) {
+      expect(items).toContainEqual(expect.objectContaining({ activity: { kind: 'speech', speechSource: 'message' },
+        body: sent.body, messageId: sent.messageId, recipients, conversationId }));
     }
     for (const [original, result] of [[parent, delivery], [sub, product]] as const) {
       const work = await query('assignments.read', world, { assignmentId: original.assignmentId });

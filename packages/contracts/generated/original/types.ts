@@ -67,7 +67,10 @@ export type RoundActivityItem = {
     activity:          ActivityDetail;
     body:              string;
     commitSequence:    number;
+    conversationId?:   string;
     holder:            InstanceAddress;
+    messageId?:        string;
+    recipients?:       RoleAddress[];
     recordId:          string;
     relatedSourceIds?: string[];
     round:             RoundRef;
@@ -105,6 +108,13 @@ export type InstanceAddress = {
     instanceId: string;
 }
 
+export type RoleAddress = {
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+    worldId:    string;
+}
+
 /**
  * Original RawDesk round attempt. The role address names the holding world. The execution
  * endpoint is bound independently.
@@ -115,13 +125,6 @@ export type RoundRef = {
     role:                RoleAddress;
     roundId:             string;
     sessionId:           string;
-}
-
-export type RoleAddress = {
-    deviceId:   string;
-    instanceId: string;
-    roleId:     string;
-    worldId:    string;
 }
 
 /**

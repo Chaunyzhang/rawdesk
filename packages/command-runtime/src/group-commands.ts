@@ -42,6 +42,8 @@ function hasMember(membership: ConversationMembership, author: MessageAuthor) {
 
 function setMembership(tx: TransactionReader, request: CollaborationRequest<'conversation.open' | 'conversation.setMembers'>, now: () => number) {
   const { members, conversationId } = request.params;
+  if (conversationId.startsWith('owner/') || conversationId.startsWith('direct/['))
+    return failed(request.commandId, 'INVALID_ARGUMENT', 'params.conversationId');
   const current = request.method === 'conversation.setMembers' ? currentMembership(tx, conversationId) : undefined;
   if (request.method === 'conversation.setMembers' && !current)
     return failed(request.commandId, 'INVALID_ARGUMENT', 'params.conversationId');
@@ -104,7 +106,7 @@ function authoredEvidence(tx: TransactionReader, sender: MessageAuthor, ref: Rec
   const original = tx.readRow({ domain: 'memory.original', id })?.value as OriginalRecord<'wire'> | undefined;
   if (original) return originalId(original) === id && memberKey(original.author) === memberKey(sender);
   const live = (tx.readRow({ domain: 'memory.roundSource', id: ref.sourceId })?.value ??
-    tx.readRow({ domain: 'execution.mailSource', id: ref.sourceId })?.value) as OriginalSource<'wire'> | undefined;
+    tx.readRow({ domain: 'execution.finalEvidence', id: ref.sourceId })?.value ?? tx.readRow({ domain: 'execution.mailSource', id: ref.sourceId })?.value) as OriginalSource<'wire'> | undefined;
   return !!live && originalId(live) === id && memberKey(asMember(live.round.role)) === memberKey(sender);
 }
 
@@ -143,6 +145,7 @@ function sendGroup(tx: TransactionReader, request: CollaborationRequest<'convers
       return failed(commandId, 'INVALID_ARGUMENT', 'params.sourceRefs');
     return fileBlindReply(tx, params, sender, commandId, now());
   }
+  if (sender.kind === 'role' && !hasMember(membership, sender)) return failed(commandId, 'ACCESS_DENIED', 'params.conversationId');
   const recipients = addressedMembers(membership, sender);
   if (params.mentions?.some(role => !recipients.some(recipient => isDeepStrictEqual(role, recipient))))
     return failed(commandId, 'INVALID_ARGUMENT', 'params.mentions');

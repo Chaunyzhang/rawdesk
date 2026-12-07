@@ -146,24 +146,23 @@ function fixture() {
   return { read, messages, deliveryStatus, sendMail, startPm, workerReply, prepare, open, finish, consumeIntervention };
 }
 
-it('folds the terminal reply into an explicit wake without changing its cause or waking the Worker back', async () => {
+// Desktop #18: final reports stay in the reporting role's owner conversation.
+it('keeps the wake cause and delivers only the explicit Worker letter', async () => {
   const f = fixture();
   const ownerReply = f.finish(f.startPm(), '已收到老板的要求。');
-  expect(await f.messages(pm, conversationId)).toContainEqual(expect.objectContaining({ messageId: ownerReply, conversationId,
-    body: '已收到老板的要求。', causeId: 'owner-start', sender: { ...world, kind: 'role', subjectId: 'pm' } }));
+  const reply = (id: string) => f.read({ domain: 'execution.finalEvidence', id })?.value;
+  expect(reply(ownerReply)).toMatchObject({ conversationId, body: '已收到老板的要求。', causeId: 'owner-start', round: { role: pm } });
   const pmWake = f.read(mailWakeupRef(pm));
   const { messageId: workerReply, conversationId: workerChat } = f.workerReply();
   expect(workerChat).not.toBe(conversationId);
   expect(f.read(mailWakeupRef(pm))).toEqual(pmWake);
   const next = makeRound(pm, 'pm-2');
   expect(f.prepare(next)).toBeUndefined();
-  const terminal = expect.objectContaining({ messageId: workerReply, conversationId: workerChat,
-    body: '派单已处理。', causeId: 'dispatch' });
-  expect(await f.messages(pm)).toContainEqual(terminal);
-  expect(await f.messages(pm, workerChat)).toContainEqual(terminal);
-  expect(await f.messages(pm, conversationId)).not.toContainEqual(expect.objectContaining({ messageId: workerReply }));
+  expect(reply(workerReply)).toMatchObject({ conversationId: 'owner/worker', body: '派单已处理。', causeId: 'dispatch' });
+  for (const chat of [undefined, workerChat, conversationId])
+    expect(await f.messages(pm, chat)).not.toContainEqual(expect.objectContaining({ messageId: workerReply }));
   const receipt = deliveryRef(workerReply, pm.roleId);
-  expect(f.read(receipt)?.value.status).toBe('pending');
+  expect(f.read(receipt)).toBeUndefined();
   expect(await f.deliveryStatus(pm, workerChat)).toMatchObject({ messages: [] });
   expect(await f.deliveryStatus(pm, conversationId)).toMatchObject({
     messages: [{ state: 'consumed', message: { messageId: 'owner-start' } }],
@@ -172,86 +171,85 @@ it('folds the terminal reply into an explicit wake without changing its cause or
   f.sendMail('explicit-message', pm, asRole(worker), workerChat);
   expect(f.read(mailWakeupRef(pm))?.value).toMatchObject({ status: 'pending', messageId: 'explicit-message' });
   const source = { conversationId: workerChat, causeId: 'explicit-message', commandId: 'send/explicit-message' };
-  expect(f.prepare(next)).toMatchObject({ ...source, messageIds: [workerReply, 'explicit-message'] });
+  expect(f.prepare(next)).toMatchObject({ ...source, messageIds: ['explicit-message'] });
   f.open(next);
-  expect(f.read(receipt)?.value.status).toBe('consumed');
+  expect(f.read(receipt)).toBeUndefined();
   const workerWake = f.read(mailWakeupRef(worker));
   const pmReply = f.finish(next, '老板，您要选哪个方案？');
   expect(f.read(mailWakeupRef(worker))).toEqual(workerWake);
   expect(f.prepare(makeRound(worker, 'worker-2'))).toBeUndefined();
-  expect(f.read(deliveryRef(pmReply, worker.roleId))?.value.status).toBe('pending');
-  expect(await f.messages(pm, workerChat)).toContainEqual(expect.objectContaining({ ...source, messageId: pmReply,
-    body: '老板，您要选哪个方案？' }));
+  expect(f.read(deliveryRef(pmReply, worker.roleId))).toBeUndefined();
+  expect(reply(pmReply)).toMatchObject({ ...source, conversationId, body: '老板，您要选哪个方案？' });
 });
 
+// #18 preserves the triggering letter as cause, without delivering the report.
 it('keeps a later owner round and its final reply attached to the new owner message', async () => {
   const f = fixture();
   f.finish(f.startPm(), '已派单。');
-  const { messageId: workerReply } = f.workerReply();
+  f.workerReply();
   f.sendMail('owner-choice', pm);
   const next = makeRound(pm, 'pm-2');
   const source = { conversationId, causeId: 'owner-choice', commandId: 'send/owner-choice' };
-  expect(f.prepare(next)).toMatchObject({ ...source, messageIds: [workerReply, 'owner-choice'] });
+  expect(f.prepare(next)).toMatchObject({ ...source, messageIds: ['owner-choice'] });
   f.open(next);
   const final = f.finish(next, '老板，已按您的选择继续。');
-  expect(await f.messages(pm, conversationId)).toContainEqual(expect.objectContaining({ ...source, messageId: final,
-    body: '老板，已按您的选择继续。', recipients: [] }));
+  expect(f.read({ domain: 'execution.finalEvidence', id: final })?.value).toMatchObject({ ...source, body: '老板，已按您的选择继续。' });
   expect(f.read(deliveryRef(final, worker.roleId))).toBeUndefined();
 });
 
-it('advances the cursor through a terminal reply that was committed after its wake once both are consumed', () => {
+// #18: only real deliveries participate in the consumption cursor.
+it('advances the cursor only through the wake when the Worker reports later', () => {
   const f = fixture();
   const running = f.startPm();
   f.sendMail('owner-next', pm);
   const wakeSequence = Number(f.read(messageRef('owner-next'))!.value.commitSequence);
   const { messageId: workerReply } = f.workerReply();
-  const replySequence = f.read(messageRef(workerReply))!.value.commitSequence;
-  expect(replySequence).toBeGreaterThan(wakeSequence);
   expect(f.read(mailWakeupRef(pm))?.value.throughSequence).toBe(wakeSequence);
   f.finish(running, '已派单。');
 
   const next = makeRound(pm, 'pm-2');
   expect(f.prepare(next)).toMatchObject({ conversationId, causeId: 'owner-next', commandId: 'send/owner-next',
-    messageIds: ['owner-next', workerReply] });
+    messageIds: ['owner-next'] });
   f.open(next);
-  expect(f.read(deliveryRef(workerReply, pm.roleId))?.value.status).toBe('consumed');
-  expect(f.read({ domain: 'conversations.consumePosition', id: pm.roleId })?.value.throughSequence).toBe(replySequence);
+  expect(f.read(deliveryRef(workerReply, pm.roleId))).toBeUndefined();
+  expect(f.read({ domain: 'conversations.consumePosition', id: pm.roleId })?.value.throughSequence).toBe(wakeSequence);
 });
 
-it('keeps the cursor before an earlier pending terminal reply when a later live intervention is consumed', () => {
+// #18: only real deliveries participate in the consumption cursor.
+it('advances the live intervention cursor past unrelated Worker output', () => {
   const f = fixture();
   const running = f.startPm();
-  const lastConsumed = f.read(messageRef('owner-start'))!.value.commitSequence;
   const { messageId: workerReply } = f.workerReply();
   f.sendMail('owner-intervene', pm);
   f.consumeIntervention(running, 'owner-intervene');
   expect(f.read(deliveryRef('owner-intervene', pm.roleId))?.value.status).toBe('consumed');
-  expect(f.read({ domain: 'conversations.consumePosition', id: pm.roleId })?.value.throughSequence).toBe(lastConsumed);
+  expect(f.read({ domain: 'conversations.consumePosition', id: pm.roleId })?.value.throughSequence).toBe(f.read(messageRef('owner-intervene'))!.value.commitSequence);
   f.finish(running, '已处理插话。');
   expect(f.read(mailWakeupRef(pm))?.value).toMatchObject({ status: 'idle', messageId: 'owner-intervene' });
   expect(f.prepare(makeRound(pm, 'pm-2'))).toBeUndefined();
-  expect(f.read(deliveryRef(workerReply, pm.roleId))?.value.status).toBe('pending');
+  expect(f.read(deliveryRef(workerReply, pm.roleId))).toBeUndefined();
 });
 
-it('consumes an older terminal reply once on a wake in another conversation and replies to the trigger', () => {
+// #18: an alternate incoming conversation does not redirect the final report.
+it('keeps an alternate owner wake and cursor while routing the report to the owner chat', () => {
   const f = fixture();
   f.finish(f.startPm(), '已派单。');
   const { messageId: workerReply } = f.workerReply();
   f.sendMail('owner-other', pm, owner, 'conv-other');
   const other = makeRound(pm, 'pm-2');
   expect(f.prepare(other)).toMatchObject({ conversationId: 'conv-other', causeId: 'owner-other',
-    commandId: 'send/owner-other', messageIds: [workerReply, 'owner-other'] });
+    commandId: 'send/owner-other', messageIds: ['owner-other'] });
   f.open(other);
   const final = f.finish(other, '已在另一对话回复。');
-  expect(f.read(messageRef(final))?.value).toMatchObject({ conversationId: 'conv-other', causeId: 'owner-other' });
+  expect(f.read({ domain: 'execution.finalEvidence', id: final })?.value).toMatchObject({ conversationId, causeId: 'owner-other' });
   const throughSequence = f.read(messageRef('owner-other'))!.value.commitSequence;
   expect(f.read({ domain: 'conversations.consumePosition', id: pm.roleId })?.value.throughSequence).toBe(throughSequence);
-  expect(f.read(deliveryRef(workerReply, pm.roleId))?.value.status).toBe('consumed');
+  expect(f.read(deliveryRef(workerReply, pm.roleId))).toBeUndefined();
   const back = makeRound(pm, 'pm-3');
   expect(f.prepare(back)).toBeUndefined();
   f.sendMail('owner-return', pm);
   expect(f.prepare(back)).toMatchObject({ conversationId, causeId: 'owner-return',
     commandId: 'send/owner-return', messageIds: ['owner-return'] });
   f.open(back);
-  expect(f.read(deliveryRef(workerReply, pm.roleId))?.value.status).toBe('consumed');
+  expect(f.read(deliveryRef(workerReply, pm.roleId))).toBeUndefined();
 });
