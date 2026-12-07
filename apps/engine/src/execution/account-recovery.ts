@@ -63,8 +63,8 @@ export function resumeAccountCommand(base: CommandHandler): CommandHandler {
 }
 
 function writeObservation(tx: WriteTransaction, observed: AccountState, origin: Origin | undefined, verifiedRecovery = false,
-  reportedState = observed.state, authenticated?: boolean, verifiedQuota = verifiedRecovery) {
-  const { account, changes, priorState, quota, quotaRecovered } = observeAccountStatus(tx, observed, verifiedRecovery, reportedState, authenticated, verifiedQuota);
+  reportedState = observed.state, authenticated?: boolean, quotaRecovery: boolean | 'retry' = verifiedRecovery) {
+  const { account, changes, priorState, quota, quotaRecovered } = observeAccountStatus(tx, observed, verifiedRecovery, reportedState, authenticated, quotaRecovery);
   if (changes.rows.length) tx.apply(changes);
   if (origin?.attemptId && account.sourceRef === observed.sourceRef &&
       ['loginRequired', 'cooldown', 'exhausted'].includes(account.state)) {
@@ -344,14 +344,24 @@ export function applyAccountBalance(tx: WriteTransaction, accountRef: string, ob
   const ref = accountStatusRef(accountRef);
   const row = tx.readRow(ref)?.value ?? { accountRef, state: 'unknown' };
   const previousCredits = row.credits as AccountBudgetState['credits'];
-  const creditChanged = credits && credits.basis.observedAtMs > (previousCredits?.basis.observedAtMs ?? -1);
+  const creditTime = Math.max(Number(row.creditsObservedAtMs ?? -1), previousCredits?.basis.observedAtMs ?? -1);
+  const creditChanged = credits && credits.basis.observedAtMs > creditTime;
   const ordinaryTime = Number(row.ordinaryObservedAtMs ?? (typeof row.ordinaryUsageAllowed === 'boolean' ? row.balanceObservedAtMs : undefined) ?? -1);
   const ordinaryChanged = typeof ordinaryUsageAllowed === 'boolean' && (state.observedAtMs > ordinaryTime ||
     state.observedAtMs === ordinaryTime && !ordinaryUsageAllowed && row.ordinaryUsageAllowed === true);
-  if (!creditChanged && !ordinaryChanged) return;
+  // A complete limits read carries the window list (possibly empty). Partial
+  // ordinary-usage updates and exhausted-account reports need not carry credits.
+  const clearCredits = !credits && ordinaryUsageAllowed === true && state.state === 'available' && state.windows !== undefined &&
+    state.observedAtMs > creditTime && (ordinaryChanged || state.observedAtMs === ordinaryTime && row.ordinaryUsageAllowed === true);
+  if (!creditChanged && !ordinaryChanged && !clearCredits) return;
   if (creditChanged) tx.apply(budget.observeCredits(tx, accountRef, credits));
-  put(tx, ref, { ...row, ...(ordinaryChanged && { ordinaryUsageAllowed, ordinaryObservedAtMs: state.observedAtMs }),
-    ...(creditChanged && { credits }), balanceObservedAtMs: Math.max(state.observedAtMs, Number(row.balanceObservedAtMs ?? -1)) });
+  const next = { ...row, ...(ordinaryChanged && { ordinaryUsageAllowed, ordinaryObservedAtMs: state.observedAtMs }),
+    ...(creditChanged && { credits }), balanceObservedAtMs: Math.max(state.observedAtMs, Number(row.balanceObservedAtMs ?? -1)) };
+  if (clearCredits) {
+    delete next.credits;
+    Object.assign(next, { creditsObservedAtMs: state.observedAtMs });
+  }
+  put(tx, ref, next);
 }
 
 export const accountProfileSnapshotRef = (binding: Pick<LaunchProfile, 'accountRef' | 'accountConfigVersion'>) =>
@@ -471,7 +481,7 @@ export function captureAccountSample(tx: WriteTransaction, intent: MailIntent, o
   const prior = readAccountStatus(tx, account.accountRef);
   const loginOnly = trust?.loginOnlyRecovery && prior.state === 'loginRequired' && observed.state.state === 'unknown';
   writeObservation(tx, loginOnly ? { ...observed.state, state: 'available' } : observed.state, origin,
-    true, observed.state.state, observed.authenticated);
+    true, observed.state.state, observed.authenticated ?? true);
   applyAccountBalance(tx, account.accountRef, observed, budget);
 }
 
@@ -549,10 +559,13 @@ export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest 
     const cold = session && originalTree && (observed.treeExited || !equal(originalTree, tree));
     if (cold && !observed.resumable) return;
     const prior = readAccountStatus(tx, account.accountRef);
-    const verifiedLogin = trust?.loginOnlyRecovery && observed.state.state === 'unknown' &&
-      (prior.state === 'loginRequired' || prior.state === 'cooldown' && prior.retryAtMs !== undefined && Date.now() >= prior.retryAtMs ||
+    const unknown = observed.state.state === 'unknown';
+    const retry = unknown && observed.authenticated === true &&
+      (prior.state === 'cooldown' && prior.retryAtMs !== undefined && Date.now() >= prior.retryAtMs ||
         ownerRequestedRecheck(tx, round.role, prior));
-    const state = writeObservation(tx, verifiedLogin ? { ...observed.state, state: 'available' } : observed.state, origin, true, observed.state.state, observed.authenticated ?? (observed.identity || boundUsage ? true : undefined));
+    const loginOnly = unknown && trust?.loginOnlyRecovery && prior.state === 'loginRequired';
+    const state = writeObservation(tx, retry || loginOnly ? { ...observed.state, state: 'available' } : observed.state,
+      origin, true, observed.state.state, observed.authenticated ?? true, retry ? 'retry' : true);
     if ('observeCredits' in ports.budget) applyAccountBalance(tx, account.accountRef, observed, ports.budget as ReturnType<typeof createBudgetPort>);
     if (!('estimate' in request)) return;
     const resume = cold ? { vendorSessionId: session.vendorSessionId, generation: session.vendorConnectionGeneration + 1 } : request.resume;

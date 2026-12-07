@@ -38,12 +38,15 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
   const current = () => host && hosts.get(tree.launchId) === host && !host.closing && host.verified && !signal.aborted;
   let sample: (AccountProbeResult & Record<string, unknown>) | undefined;
   const installed = await readRecord<{ accounts?: Record<string, { executable: string; configDir: string; driverId: string; authMode?: string }>;
-    executable?: string; configDir?: string }>(join(instanceRoot, 'execution.json'));
+    executable?: string; configDir?: string; accountConfigVersion?: string; accountRef?: string }>(join(instanceRoot, 'execution.json'));
   const policy = await driverDeclaration(host?.versionRoot ?? versionRoot, driverId);
   const legacyDir = installed?.configDir;
   const matchesLegacy = legacyDir === configRef || typeof legacyDir === 'string' && process.platform === 'win32' &&
     win32.isAbsolute(legacyDir) && win32.isAbsolute(configRef) && win32.relative(legacyDir, configRef) === '';
-  const profile = installed?.accounts && Object.hasOwn(installed.accounts, configRef) ? installed.accounts[configRef] :
+  const named = installed?.accounts && Object.hasOwn(installed.accounts, configRef);
+  const configVersion = !named && policy.legacyConfig && matchesLegacy && installed?.accountRef === account.accountRef &&
+    typeof installed.accountConfigVersion === 'string' ? installed.accountConfigVersion : String(account.version);
+  const profile = named ? installed.accounts![configRef] :
     policy.legacyConfig && matchesLegacy ? { ...installed, driverId, authMode } : undefined;
   if (!profile?.executable || !profile.configDir || profile.driverId !== driverId || (profile.authMode && profile.authMode !== authMode)) return;
   if (policy.singleDeviceSubscription) {
@@ -60,7 +63,7 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
       checkpointPath);
     const binding = checkpoint?.admission?.permit.binding;
     if (!checkpoint || !equal(checkpoint.tree, tree) || !equal(binding?.round, session.round) ||
-        binding?.accountRef !== account.accountRef || binding.accountConfigVersion !== String(account.version) ||
+        binding?.accountRef !== account.accountRef || binding.accountConfigVersion !== configVersion ||
         !equal(binding.execution, execution) || checkpoint.vendorSessionId !== session.vendorSessionId ||
         checkpoint.vendorConnectionGeneration !== session.vendorConnectionGeneration ||
         vendorDescendants(processes, entry.proxy, entry.agent).length) return;
@@ -71,7 +74,7 @@ export async function probeHostAccount(instanceRoot: string, versionRoot: string
     sample = { ...reading, resumable: checkpoint.resumableSession === session.vendorSessionId };
   } else {
     if (!probe.liveProbe || !host || !current() || !equal(host.tree, tree) || !equal(host.open.permit.binding.round, session.round) ||
-        host.open.permit.binding.accountRef !== account.accountRef || host.open.permit.binding.accountConfigVersion !== String(account.version) ||
+        host.open.permit.binding.accountRef !== account.accountRef || host.open.permit.binding.accountConfigVersion !== configVersion ||
         !equal(host.open.permit.binding.execution, execution)) return;
     const challenge = { kind: 'tree.challenge' as const, tree, challenge: randomUUID(), header: { ...host.header, requestId: randomUUID() } };
     const reply = await challengeTree(entry.controlSocket, challenge);

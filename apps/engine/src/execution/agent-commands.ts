@@ -40,7 +40,7 @@ export function worldAgentProfiles(options: Start, db: DatabaseSync, commit: Com
         for (const row of bindings.iterate()) {
           const binding = JSON.parse(String(row.value_json)) as AccountBinding;
           const appointed = roleAgent(tx, binding.role, readExecutionScope(tx.world.worldId, binding.scope), legacy);
-          if (appointed.selection) placements.set(appointed.selection.accountRef, binding);
+          if (appointed.source === 'explicit') placements.set(appointed.account.accountRef, binding);
           roles.set(binding.role.roleId, binding.role);
         }
         // An appointment can serve mail outside its home business. Use the same
@@ -197,7 +197,7 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
           if (ref.domain !== 'occupancy.accountBinding') return [];
           const { role, scope } = row.value as AccountBinding;
           const appointment = roleAgent(tx, role, readExecutionScope(tx.world.worldId, scope));
-          return 'binding' in appointment && appointment.binding ? [appointment.binding] : [];
+          return (appointment.source === 'explicit' || appointment.source === 'suspectedIdentityChange') && appointment.binding ? [appointment.binding] : [];
         });
         catalogView = catalog(options.endpoint.instanceRoot, tx, inventory.agents, registered, bindings);
       }

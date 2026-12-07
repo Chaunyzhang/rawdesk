@@ -75,7 +75,7 @@ const quotaState = (state: AccountState['state']) => state === 'available' || st
 
 // Login, quota, and each individual window can be reported independently.
 export function observeAccountStatus(tx: Reader, observed: AccountState, verifiedRecovery = false,
-  reportedState = observed.state, authenticated?: boolean, verifiedQuota = verifiedRecovery) {
+  reportedState = observed.state, authenticated?: boolean, quotaRecovery: boolean | 'retry' = verifiedRecovery) {
   if (!getValidator('#/definitions/AccountState')(observed) ||
       observed.windows?.some(window => window.accountRef !== observed.accountRef) ||
       new Set(observed.windows?.map(window => window.windowId)).size !== (observed.windows?.length ?? 0))
@@ -91,13 +91,20 @@ export function observeAccountStatus(tx: Reader, observed: AccountState, verifie
   const login = signIn !== undefined && sample.sourceRef && at !== undefined &&
     (at > (priorLogin?.observedAtMs ?? -1) || at === priorLogin?.observedAtMs && priorLogin.authenticated && !signIn)
     ? { authenticated: signIn, sourceRef: sample.sourceRef, observedAtMs: at } : priorLogin;
-  const priorQuota = quotaState(before.state) && row?.value.loginOnlySourceRef !== before.sourceRef ? before :
-    row?.value.quotaEvidence as StatusEvidence | undefined;
-  const quota = quotaState(reportedState) ? mergeState(priorQuota ?? { state: 'unknown' },
-    { ...sample, state: reportedState }, verifiedQuota) : priorQuota;
+  const savedQuota = row?.value.quotaEvidence as StatusEvidence | undefined;
+  const priorQuota = quotaState(before.state) && row?.value.loginOnlySourceRef !== before.sourceRef &&
+    (!savedQuota || savedQuota.sourceRef !== before.sourceRef || savedQuota.observedAtMs !== before.observedAtMs) ? before : savedQuota;
+  const verifiedQuota = quotaRecovery === true;
+  // A fresh authorized retry retires the stop without claiming vendor quota or ordinary usage.
+  const retry = quotaRecovery === 'retry' && signIn === true && login?.authenticated && at !== undefined &&
+    at > Math.max(before.observedAtMs ?? -1, priorQuota?.observedAtMs ?? -1) && at >= login.observedAtMs;
+  let quota = priorQuota;
+  if (quotaState(reportedState))
+    quota = mergeState(priorQuota ?? { state: 'unknown' }, { ...sample, state: reportedState }, verifiedQuota);
+  else if (retry && priorQuota?.state !== 'available') quota = { ...sample, state: 'unknown' };
   let effective = mergeState(before, sample, verifiedRecovery);
   if (reportedState === 'loginRequired' && login?.authenticated) effective = before;
-  if (quota && effective.state !== 'loginRequired') {
+  if (quota && quota.state !== 'unknown' && effective.state !== 'loginRequired') {
     // A sign-in has no authority to retire an existing quota stop. Likewise a
     // quota-only report cannot sign a logged-out account back in.
     if (quota.state === 'exhausted' || quota.state === 'cooldown' || quotaState(reportedState) ||
@@ -113,15 +120,19 @@ export function observeAccountStatus(tx: Reader, observed: AccountState, verifie
   const { state, sourceRef, observedAtMs, retryAtMs, windows: _windows, loginEvidence, quotaEvidence, ...extensions } = rest;
   const quotaRecovered = verifiedQuota && !!sample.sourceRef && at !== undefined && reportedState === 'available' &&
     quota?.state === 'available' && quota.sourceRef === sample.sourceRef && quota.observedAtMs === at;
-  const loginOnly = account.state === 'loginRequired' || quotaRecovered && account.sourceRef === sample.sourceRef ? undefined :
+  const loginOnly = retry || account.state === 'loginRequired' || quotaRecovered && account.sourceRef === sample.sourceRef ? undefined :
     verifiedRecovery && reportedState !== 'available' && login?.sourceRef === observed.sourceRef ? account.sourceRef :
     account.sourceRef === before.sourceRef ? loginOnlySourceRef : undefined;
   const value = { ...extensions, ...account, ...(quota && { quotaEvidence: quota }), ...(login && { loginEvidence: login }),
     ...(loginOnly !== undefined && { loginOnlySourceRef: loginOnly }),
     ...(ordinaryUsageAllowed !== undefined && { ordinaryUsageAllowed }) };
-  if (quotaRecovered && ordinaryUsageAllowed !== undefined &&
-      at > Number(row?.value.ordinaryObservedAtMs ?? row?.value.balanceObservedAtMs ?? -1))
-    Object.assign(value, { ordinaryUsageAllowed: true, ordinaryObservedAtMs: at });
+  if ((quotaRecovered || retry && ordinaryUsageAllowed === false) && ordinaryUsageAllowed !== undefined &&
+      at !== undefined && at > Number(row?.value.ordinaryObservedAtMs ?? row?.value.balanceObservedAtMs ?? -1)) {
+    // Retire the old credit-only restriction on Continue. Only reported quota proves ordinary usage.
+    if (retry) delete value.ordinaryUsageAllowed;
+    else value.ordinaryUsageAllowed = true;
+    Object.assign(value, { ordinaryObservedAtMs: at });
+  }
   const unchanged = equal(value, row?.value ?? previous);
   const version = row?.version ?? 0;
   return { account, authenticated: login?.authenticated, priorState: before.state, quota, quotaRecovered,

@@ -39,3 +39,31 @@ it.each([true, false])('keeps one Windows installation and its original login re
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it('reuses the Windows discovery key after an intervening empty scan', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rd-f04-rescan-'));
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  const stop = new AbortController();
+  try {
+    const execution = { deviceId: 'dev', instanceId: 'test' };
+    const registration = { driverId: 'claude', execution, authMode: 'subscription' as const, configRef: 'first' };
+    const agent: LocalAgent = { registration, name: 'Claude Code', state: 'unknown', version: '1', driverVersion: 'driver',
+      configDir: 'C:\\Fixture\\Claude', executable: 'C:\\Programs\\Claude.exe' };
+    const path = join(root, 'execution.json');
+    mkdirSync(join(root, 'presets', 'default'), { recursive: true });
+    writeFileSync(join(root, 'presets', 'default', 'agent-profiles.json'), JSON.stringify({ models: { claude: 'default' } }));
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    const alternate = { ...agent, configDir: agent.configDir.toUpperCase() + '\\', registration: { ...registration, configRef: 'variant' } };
+    const scans = [[agent], [], [alternate]];
+    const inventory = startAgentInventory(root, root, execution, stop.signal, async () => scans.shift()!.map(agent =>
+      ({ agent, subject: undefined, loginObservation: undefined, balance: undefined, windowIds: undefined })));
+    expect((await inventory.list()).agents[0]?.registration.configRef).toBe('first');
+    expect((await inventory.rescan()).agents).toEqual([]);
+    expect((await inventory.rescan()).agents[0]?.registration.configRef).toBe('first');
+    expect(Object.keys(JSON.parse(readFileSync(path, 'utf8')).accounts)).toEqual(['first']);
+  } finally {
+    stop.abort();
+    Object.defineProperty(process, 'platform', platform);
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -40,6 +40,11 @@ async function publishProfiles(root: string, versionRoot: string, found: Found) 
       isDeepStrictEqual(old.registration.execution, agent.registration.execution) && sameInstalledPath(old.configDir, agent.configDir));
     if (priorAgent && accounts[priorAgent.registration.configRef]?.discovered === true)
       agent.registration.configRef = configRef = priorAgent.registration.configRef;
+    else if (!Object.hasOwn(accounts, configRef)) {
+      const matches = Object.entries(accounts).filter(([, profile]) => profile?.discovered === true &&
+        profile.driverId === driverId && profile.authMode === authMode && sameInstalledPath(profile.configDir, agent.configDir));
+      if (matches.length === 1) agent.registration.configRef = configRef = matches[0]![0];
+    }
     const manual = Object.entries(accounts).filter(([, profile]) => profile && !profile.discovered &&
       profile.driverId === driverId && (profile.authMode ?? 'subscription') === authMode &&
       sameInstalledPath(profile.configDir, agent.configDir) && sameInstalledPath(profile.executable, agent.executable) &&
