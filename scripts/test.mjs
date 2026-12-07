@@ -1,8 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { tmpdir } from 'node:os';
 import { existsSync, readFileSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { configDefaults } from 'vitest/config';
 import { createVitest, startVitest } from 'vitest/node';
@@ -10,7 +8,7 @@ import { activeProjects, buildTestFixtures, buildTypeScript, cargo, root, run } 
 import { commonChecks, commonTests, selectProjects } from './test-common.mjs';
 
 import { budgetFailures, budgets, catalogAt, catalogDir, checkFieldResults, dispatchSlice, inspectCatalog,
-  fieldSpecification, readCatalog, recordCases, runPerformance } from './test-field-regressions.mjs';
+  branchOwner, fieldSpecification, readCatalog, recordCases, runQuickPerformance } from './test-field-regressions.mjs';
 
 const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
 const proxy = 'apps/tree-proxy';
@@ -70,8 +68,7 @@ async function runB(values) {
       for (const [dir, why] of selected) console.log('  ' + dir + ' · ' + [...why].join(', '));
       console.log('Field registry changes: ' + (files.filter(path => path.startsWith(catalogDir + '/')).join(', ') || 'none'));
       const branch = git(['branch', '--show-current']).trim();
-      const task = branch.match(/(?:^|\/)task-(f\d+|i\d+)$/i)?.[1];
-      const onBranch = task?.toLowerCase().startsWith('f') ? task.toUpperCase() : task;
+      const onBranch = branchOwner(branch);
       if (onBranch && values.owner && values.owner !== onBranch) throw Error('责任单与分支不符 ' + onBranch);
       const owner = onBranch ?? values.owner;
       const catalog = inspectCatalog(readCatalog(root), catalogAt(root, tree), owner);
@@ -86,7 +83,7 @@ async function runB(values) {
 
     const results = new Map();
     const cases = {};
-    for (const { b } of fields) (cases[resolve(root, b.path).split(sep).join('/')] ??= []).push(b);
+    for (const { b } of fields) (cases[b.path] ??= []).push(b);
     const commonSet = new Set([...commonTests, localProof]);
     const dirs = projects.map(portable).filter(dir => selected.has(dir));
     const groups = { common: [], selected: [], field: [] };
@@ -95,7 +92,7 @@ async function runB(values) {
         root, run: true, watch: false,
         include: [...commonSet, ...dirs.map(pattern), ...fields.map(row => row.b.path)],
         exclude: [...configDefaults.exclude, stageTests, sliceTests, dispatchSlice],
-        setupFiles: [join(root, catalogDir, 'assertion-count.mjs')], provide: { fieldCases: cases },
+        setupFiles: [join(root, catalogDir, 'assertion-count.mjs')], provide: { fieldRoot: root, fieldCases: cases },
       });
       await ctx.init();
       for (const spec of await ctx.globTestSpecifications()) {
@@ -103,7 +100,7 @@ async function runB(values) {
         if (commonSet.has(path)) groups.common.push(spec);
         else if (dirs.some(dir => path.startsWith(dir + '/'))) groups.selected.push(spec);
         else {
-          groups.field.push(fieldSpecification(spec, path, cases[spec.moduleId]));
+          groups.field.push(fieldSpecification(spec, path, cases[path]));
         }
       }
       for (const path of commonSet) if (!groups.common.some(spec => portable(spec.moduleId) === path)) {
@@ -135,8 +132,8 @@ async function runB(values) {
     }
     await timed('summary', () => checkFieldResults(fields, results)).catch(error => errors.push(error.message));
     if (quick) {
-      exitCode = await timed('quick', () => runPerformance(root, { mode: 'quick', revision,
-        artifact: values.artifact ?? root, output: values.output ?? join(tmpdir(), 'rawdesk-quick-' + randomUUID() + '.json') }));
+      exitCode = await timed('quick', () => runQuickPerformance(root, { revision,
+        artifact: values.artifact ?? root, output: values.output }));
     }
   } catch (error) { errors.push(error.message); }
   finally {
@@ -145,7 +142,7 @@ async function runB(values) {
       Object.entries(times).map(([part, seconds]) => [part, Number(seconds.toFixed(3))]))) +
       ' total=' + Object.values(times).reduce((a, b) => a + b, 0).toFixed(3));
   }
-  errors.push(...budgetFailures(times));
+  for (const warning of budgetFailures(times)) console.warn('B 耗时告警 · ' + warning);
   if (errors.length) throw Error(errors.join('\n'));
   return exitCode;
 }

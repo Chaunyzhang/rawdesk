@@ -7,7 +7,7 @@
   "owner": "F08",
   "b": {
     "path": "apps/engine/test/stage-3/task-i10/system-messages.test.ts",
-    "name": "only lists and streams role-to-owner questions to the owner"
+    "name": "projects legacy rows through separate feeds, including private messages and reminder clearance at the next watermark"
   },
   "assertion": "已有，系统提醒与 Agent 发起的待办按来源分类。",
   "d": "读侧，依次产生系统提醒、岗位待办，列表和推送各归其位。",

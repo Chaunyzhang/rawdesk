@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { budgetFailures, budgets, catalogDir, checkFieldResults, checkPerformance, inspectCatalog,
+import { branchOwner, budgetFailures, budgets, catalogDir, checkFieldResults, checkPerformance, inspectCatalog,
   initial } from '../../../test-field-regressions.mjs';
 import { selectProjects } from '../../../test-common.mjs';
 
@@ -31,7 +31,7 @@ it('selects workspace tests for product inputs when the gate itself also changes
   ];
   const gate = ['scripts/test.mjs', 'scripts/test-common.mjs', 'scripts/test-field-regressions.mjs',
     'scripts/test/stage-3/task-3f-03/field.test.ts', 'scripts/test/slice-3f-03/field-probe.mjs',
-    'scripts/test/slice-3f-03/gate.slice.test.ts'];
+    'scripts/test/slice-3f-03/gate.slice.test.ts', 'scripts/test-3f-performance.mjs'];
   const selected = (...files: string[]) => [...selectProjects([...gate, ...files], workspace).keys()].sort();
   expect(selected()).toEqual([]);
   expect(selected('packages/provider/src/index.ts')).toEqual(['packages/consumer', 'packages/provider']);
@@ -40,6 +40,9 @@ it('selects workspace tests for product inputs when the gate itself also changes
 });
 
 it('keeps outstanding owners visible, enforces their delivery window and requires product evidence', () => {
+  expect(branchOwner('build/task-I18')).toBe('i18');
+  expect(branchOwner('build/task-f04')).toBe('F04');
+  expect(branchOwner('build/int2')).toBeUndefined();
   const messages: string[] = [];
   inspectCatalog(rows, rows, undefined, line => messages.push(line));
   expect(messages).toContainEqual(expect.stringMatching(/U21 pendingOwner i18/));
@@ -65,7 +68,7 @@ it('checks each exact module and case result, including zero executed assertions
   expect(() => checkFieldResults([row], new Map(), quiet)).toThrow(/U05.*选中 0/);
 });
 
-it('charges each segment once and rejects both a segment and a total over budget', () => {
+it('reports both a segment and total above budget from controlled readings', () => {
   expect(budgetFailures(budgets)).toEqual([]);
   for (const [part, limit] of Object.entries(budgets)) {
     expect(budgetFailures({ ...budgets, [part]: limit + 0.001 })).toEqual([expect.stringContaining(part), 'B 总计超出 120 秒']);

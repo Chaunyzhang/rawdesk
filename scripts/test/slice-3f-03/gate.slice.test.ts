@@ -1,15 +1,16 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { expect, it } from 'vitest';
-import { performanceScript, runPerformance } from '../../test-field-regressions.mjs';
+import { expect, it, vi } from 'vitest';
+import { performanceScript, runPerformance, runQuickPerformance } from '../../test-field-regressions.mjs';
 
 it('reports deleted paths, renamed cases, failing assertions, zero selections, skips and empty bodies', () => {
   const root = mkdtempSync(join(tmpdir(), 'field-gate-'));
   try {
     symlinkSync(resolve(import.meta.dirname, '../../../node_modules'), join(root, 'node_modules'), 'junction');
-    const path = 'sample.test.ts';
+    mkdirSync(join(root, 'nested'));
+    const path = 'nested/sample.test.ts';
     const broken = `import { describe, it, expect } from 'vitest';
       it('renamed', () => expect(1).toBe(1));
       it('wrong', () => expect(1).toBe(2));
@@ -73,10 +74,26 @@ it('passes the frozen arguments to a stand-in and preserves review, failure and 
         reference: v.reference && { ...evidence, revision: 'healthy', batches: Array(3).fill({ ...batch, coldMs: v.revision === 'uncalibrated' ? 381 : 200 }) }, durationMs: 7, status: ['passed','failed','pending'][code] }));
       process.exitCode = code;`);
     for (const [mode, revision, code] of [['quick', 'pass', 0], ['quick', 'review', 2], ['confirm', 'over', 1], ['confirm', 'uncalibrated', 2], ['slice', 'slice', 0]] as const) {
-      expect(runPerformance(root, { ...options, mode, revision, reference, output: join(root, revision + '.json') })).toBe(code);
+      const output = join(root, revision + '.json');
+      const result = mode === 'quick' ? runQuickPerformance(root, { artifact, revision, output }) :
+        runPerformance(root, { ...options, mode, revision, reference, output });
+      expect(result).toBe(code);
+      expect(existsSync(output)).toBe(true);
     }
     for (const revision of ['missing', 'stale']) {
-      expect(() => runPerformance(root, { ...options, revision, output: join(root, revision + '.json') })).toThrow(/U03\/U14/);
+      expect(() => runPerformance(root, { ...options, revision, output: join(root, revision + '.json') }))
+        .toThrow(/^U03\/U14 (?!U03\/U14)/);
     }
-  } finally { rmSync(root, { recursive: true, force: true }); }
+    for (const key of ['TMPDIR', 'TMP', 'TEMP']) vi.stubEnv(key, root);
+    const outputs = () => readdirSync(root).filter(name => name.startsWith('rawdesk-quick-'));
+    expect(runQuickPerformance(root, { artifact, revision: 'pass' })).toBe(0);
+    expect(outputs()).toHaveLength(0);
+    expect(runQuickPerformance(root, { artifact, revision: 'review' })).toBe(2);
+    expect(outputs()).toHaveLength(1);
+    expect(() => runQuickPerformance(root, { artifact, revision: 'stale' })).toThrow(/^U03\/U14 测速身份/);
+    expect(outputs()).toHaveLength(2);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

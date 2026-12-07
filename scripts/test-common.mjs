@@ -1,3 +1,5 @@
+import { performanceScript } from './test-field-regressions.mjs';
+
 export const commonTests = [
   'apps/engine/test/s1view/round-history.test.ts',
   'apps/engine/test/stage-2/task-4/world-evidence.test.ts',
@@ -23,7 +25,7 @@ export const commonChecks = [
 const proxy = 'apps/tree-proxy';
 // These inputs are exercised by the gate and its own proofs. Build and
 // packaging scripts remain shared inputs to the workspace projects.
-const gateScripts = new Set(['scripts/test.mjs', 'scripts/test-common.mjs', 'scripts/test-field-regressions.mjs']);
+const gateScripts = new Set(['scripts/test.mjs', 'scripts/test-common.mjs', 'scripts/test-field-regressions.mjs', performanceScript]);
 
 export function selectProjects(files, workspace) {
   const reasons = new Map();

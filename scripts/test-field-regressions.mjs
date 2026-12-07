@@ -1,7 +1,8 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { platform } from 'node:os';
+import { platform, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -17,6 +18,11 @@ export const initial = {
   pendingOwner: 'U01 U02 U03 U06a U06b U06c U07b U12 U14 U16 U19a U21',
   externalProductPending: 'U07f U07g',
 };
+
+export function branchOwner(branch) {
+  const task = branch.match(/(?:^|\/)task-(f\d+|i\d+)$/i)?.[1];
+  if (task) return task[0].toLowerCase() === 'f' ? task.toUpperCase() : task.toLowerCase();
+}
 
 export function catalogAt(root, tree) {
   const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8' });
@@ -189,7 +195,17 @@ export function runPerformance(root, options) {
       }
     }
     return checkPerformance(report, options, child.status);
-  } catch (error) { throw Error('U03/U14 ' + error.message); }
+  } catch (error) {
+    if (error.message.startsWith('U03/U14 ')) throw error;
+    throw Error('U03/U14 ' + error.message);
+  }
+}
+
+export function runQuickPerformance(root, { revision, artifact, output }) {
+  const path = output ?? join(tmpdir(), 'rawdesk-quick-' + randomUUID() + '.json');
+  const code = runPerformance(root, { mode: 'quick', revision, artifact, output: path });
+  if (output === undefined && code === 0) unlinkSync(path);
+  return code;
 }
 
 if (import.meta.main) {

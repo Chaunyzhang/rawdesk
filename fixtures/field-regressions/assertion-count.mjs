@@ -1,12 +1,14 @@
 // Record assertions only for the named field cases, including when a whole
 // affected file runs. Two legacy organization cases use node:assert/strict.
 import assert from 'node:assert/strict';
+import { relative, sep } from 'node:path';
 import { afterEach, beforeEach, expect, inject, vi } from 'vitest';
 
+const root = inject('fieldRoot');
 const fields = inject('fieldCases');
 const probes = new WeakMap();
 beforeEach(({ task }) => {
-  const path = task.file.filepath.replaceAll('\\', '/');
+  const path = relative(root, task.file.filepath).split(sep).join('/');
   const entry = fields[path]?.find(entry => entry.name === task.fullTestName);
   if (!entry) return;
   const spies = (entry.nodeAssertMethods ?? []).map(method => vi.spyOn(assert, method));

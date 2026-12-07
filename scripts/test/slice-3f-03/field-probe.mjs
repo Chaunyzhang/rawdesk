@@ -8,18 +8,21 @@ import { checkFieldResults, fieldSpecification, recordCases } from '../../test-f
 
 const root = process.argv[2];
 const rows = JSON.parse(readFileSync(join(root, 'rows.json'), 'utf8'));
+const portable = path => relative(root, path).split(sep).join('/');
 const cases = {};
-for (const { b } of rows) (cases[join(root, b.path).split(sep).join('/')] ??= []).push(b);
+for (const { b } of rows) (cases[b.path] ??= []).push(b);
 const ctx = await createVitest('test', { root, run: true, watch: false, maxWorkers: 1,
   include: rows.map(row => row.b.path), setupFiles: [fileURLToPath(new URL('../../../fixtures/field-regressions/assertion-count.mjs', import.meta.url))],
-  provide: { fieldCases: cases },
+  provide: { fieldRoot: root, fieldCases: cases },
 });
 try {
   await ctx.init();
-  const specs = (await ctx.globTestSpecifications()).map(spec =>
-    fieldSpecification(spec, relative(root, spec.moduleId), cases[spec.moduleId]));
+  const specs = (await ctx.globTestSpecifications()).map(spec => {
+    const path = portable(spec.moduleId);
+    return fieldSpecification(spec, path, cases[path]);
+  });
   const run = await ctx.runTestSpecifications(specs);
   const results = new Map();
-  for (const mod of run.testModules) recordCases(results, relative(root, mod.moduleId), mod);
+  for (const mod of run.testModules) recordCases(results, portable(mod.moduleId), mod);
   checkFieldResults(rows, results);
 } finally { await ctx.close(); }

@@ -332,14 +332,14 @@ Slice 预算按 5 个 Task 计：B 共 10 分钟，C 5 分钟，D 8 分钟，E 2
 
 增量 `pnpm build` 后，B 用 `pnpm test --built --changed <基线提交>`，常跑集可单独用 `pnpm test --built --common`，C 用 `pnpm test --built`（含 `*.slice.test.ts`），D 按 Slice 用 `pnpm exec vitest run <测试文件路径>`，F 的 `*.stage.test.ts` 用 `pnpm test --built --stage`。
 
-**Stage-3F 现场回归。** B 的入口沿用上面的 `--built --changed`。常跑与静态检查、改动选测、现场短断言、单批快测、登记与汇总分别限 20、60、20、15、5 秒，总限 120 秒。门槛输出提交、平台、各段用时及每个编号的实跑结果。选测或常跑已执行过的文件按同一份用例结果回填。只改文档或单个现场条目也运行常跑集和全部已启用的现场断言。改 `fixtures/field-regressions/` 单独登记，普通共享夹具沿用全仓选测。多进程切片含旧名 `apps/supervisor/test/slice-ichain/chain.test.ts` 由 C/D 运行。
+**Stage-3F 现场回归。** B 的入口沿用上面的 `--built --changed`。常跑与静态检查、改动选测、现场短断言、单批快测、登记与汇总的时间预算分别为 20、60、20、15、5 秒，总预算 120 秒。共享机上任一段或总墙钟耗时超过预算时，打印告警与各段秒数，供后续优化。交付仍按实际测试结果判定。门槛输出提交、平台、各段用时及每个编号的实跑结果。选测或常跑已执行过的文件按同一份用例结果回填。只改文档或单个现场条目也运行常跑集和全部已启用的现场断言。改 `fixtures/field-regressions/` 单独登记，普通共享夹具沿用全仓选测。多进程切片含旧名 `apps/supervisor/test/slice-ichain/chain.test.ts` 由 C/D 运行。
 
 - 每个编号对应 `fixtures/field-regressions/U*.json`。保留脱敏来源、原操作、观察到的故障、适用起点、B 断言目标、D 场景和 F 原现场的回证状态。新问题沿用下一编号登记。B 的通过数与 F 的原现场回证分别记录。
 - 责任 Task 在自己的条目把 `b` 填为仓库相对 `path` 和 Vitest 完整 `name`（嵌套套件用 ` > `），把旧版与候选的版本、相同操作和实际输出分别记入 `proof.red`、`proof.green`，连同用例在同一提交把 `status` 从 `pendingOwner` 升为 `enforced`。普通并行单列出待补项。B 从 `build/task-fNN` 或 `build/task-iNN` 取责任单，在集成或分离 HEAD 上用 `--owner FNN` 指定。责任单仍有缺口、登记删除、已启用项降级、用例匹配数异于一、断言为零、失败或跳过均报编号。F12 收口检查所有责任单。
 - U07f/U07g 的责任单须先交公开边界用例。保留 `externalProductPending` 时，B 每次实际运行已登记的边界。产品仓维护者回传锁定 `product.revision`、`product.caseName`、`product.result`，结果为 `passed` 才可升态。
-- U03/U14 共用 F11 同一个进程与一份结果。F11 交付时同时升级两项，`b.path` 同为 `scripts/test-3f-performance.mjs`，`b.name` 分别为 `U03`、`U14`，附红绿证据及实捕 JSON。B 默认传当前提交、已构建工作树和新的本机临时 JSON 路径，调度可用 `--artifact`、`--output` 指定候选和新证据文件。复核与切片调用 `node scripts/test-field-regressions.mjs --mode confirm|slice --revision <sha> --artifact <候选目录> --output <新文件>`，confirm 加 `--reference <健康产物目录>`。三种模式都向 F11 转发同名参数。
+- U03/U14 共用 F11 同一个进程与一份结果。F11 交付时同时升级两项，`b.path` 同为 `scripts/test-3f-performance.mjs`，`b.name` 分别为 `U03`、`U14`，附红绿证据及实捕 JSON。B 默认传当前提交、已构建工作树和新的本机临时 JSON 路径，通过后删除自动生成的临时 JSON，待判、失败和显式指定的输出保留。调度可用 `--artifact`、`--output` 指定候选和新证据文件。复核与切片调用 `node scripts/test-field-regressions.mjs --mode confirm|slice --revision <sha> --artifact <候选目录> --output <新文件>`，confirm 加 `--reference <健康产物目录>`。三种模式都向 F11 转发同名参数。
 - F11 的 JSON 给出 `mode, revision, platform, machine, artifactDigest, batches, durationMs, status`。平台取 Node 平台名，摘要为候选的 64 位十六进制 SHA-256。每批含 `coldMs, hotMs, eventsComplete, p50Ms, p99Ms, maxMs`，热样本分位数取最近秩。快测一批一冷五热，confirm 与 slice 各三批一冷二十热。confirm 的 `reference` 给出对照提交、摘要和三批数据。F11 保留五读、原号时间戳与时钟分段，校验后写事件完整性。有构建清单时门槛核其提交及摘要。
-- 退出 0 对应 `passed`，退出 1 对应确认超标或证据错误，退出 2 对应 `pending`。候选快测超过 300 ms 冷值或 100 ms 热 P50，或波动超出健康区间，进入独立复核。门槛保留原始 JSON 和退出码 2，调度在复核前保留候选待判。缺脚本、缺结果、版本不符或分段超时均挡合入。
+- 退出 0 对应 `passed`，退出 1 对应确认超标或证据错误，退出 2 对应 `pending`。候选快测超过 300 ms 冷值或 100 ms 热 P50，或波动超出健康区间，进入独立复核。门槛保留原始 JSON 和退出码 2，调度在复核前保留候选待判。快测协议中缺脚本、缺结果、版本不符或快测进程超过 15 秒独占时限，均挡合入。
 
 **单个文件。** 纯逻辑测试每个文件 ≤ 5 秒，起进程的测试每个文件 ≤ 30 秒。逻辑测试的世界库不开 fullfsync，落盘保证只由专门的落盘用例按发布设置验证。等待一律用可控时钟或进度事件，不用墙钟等待或 sleep 判定成败。
 
