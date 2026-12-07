@@ -347,6 +347,22 @@ it('rejects standalone privacy.setGrant challenges with legacy businessId, bad s
         request.details, digest(request.details), '', digest(''))).toThrow('OWNER_DIGEST_MISMATCH');
       await expect(client.confirm(request.challenge, request.details)).rejects.toThrow(clientCode);
     }
+
+    // Pairing requires pairingId on devices.pair and rejects it on devices.unpair; standalone approvals.setRules rejects invalid rules or targetId.
+    const pairTarget = 'devices.trust:' + JSON.stringify([peer.peer.address.deviceId, peer.peer.address.instanceId]);
+    for (const [op, targetId, params, err] of [
+      ['devices.pair', pairTarget, { subject: peer }, 'INVALID_ARGUMENT'],
+      ['devices.pair', pairTarget, { subject: peer, pairingId: '' }, 'INVALID_ARGUMENT'],
+      ['devices.unpair', pairTarget, { subject: peer, pairingId }, 'INVALID_ARGUMENT'],
+      ['approvals.setRules', 'approvals.rules:studio', { businessId: 'news', rules: [{ ruleId: 'r1', operation: 'publish' }] }, 'INVALID_ARGUMENT'],
+      ['approvals.setRules', 'approvals.rules:studio', { rules: [{ operation: 'publish' }] }, 'INVALID_ARGUMENT'],
+      ['approvals.setRules', 'approvals.rules:other-world', { rules: [{ ruleId: 'r1', operation: 'publish' }] }, 'OWNER_DIGEST_MISMATCH'],
+    ] as const) {
+      const request = worldRequest(record.controlId, op, targetId, params);
+      expect(() => reviewOperation(canonicalJson(local), record.controlId, JSON.stringify(request.challenge),
+        request.details, digest(request.details), '', digest(''))).toThrow(err);
+      await expect(client.confirm(request.challenge, request.details)).rejects.toThrow(err);
+    }
     expect(f.vault.prompts).toHaveLength(before);
   } finally { f.close(); }
 });

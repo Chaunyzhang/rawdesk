@@ -67,9 +67,19 @@ it.runIf(process.platform === 'darwin')('carries enrollment, approval bindings, 
       '-framework', 'CoreFoundation', '-o', program]);
     const hash = (value: string) => createHash('sha256').update(value).digest('hex');
     const world = { instanceId: 'test', deviceId: 'D', worldId: 'C' };
-    const binding = canonicalJson({ actionId: 'action', operation: 'merge', target: { repository: 'org/example' } });
+    const role = { ...world, roleId: 'editor' };
+    const address = { instanceId: world.instanceId, deviceId: world.deviceId };
+    const binding = canonicalJson({
+      actionId: 'action', execution: address,
+      mailbox: { role, conversationId: 'conv', messageId: 'msg' },
+      originalAction: { round: { role, occupancyGeneration: 1, sessionId: 'sess', roundId: 'round', attemptId: 'att' },
+        holder: address, sourceId: 'tool', commandId: 'cmd', causeId: 'cause', settingsVersion: '1', originalRef: 'orig',
+        scope: 'world', worldId: 'C' },
+      scope: 'world', worldId: 'C', operation: 'merge', target: { repository: 'org/example' },
+    });
     const method = 'approvals.approve';
-    const details = canonicalJson({ method, target: world, expectedVersion: 1, params: { actionId: 'action', bindingDigest: hash(binding) } });
+    const details = canonicalJson({ method, target: world, expectedVersion: 1,
+      params: { approvalId: 'row', actionId: 'action', bindingDigest: hash(binding) } });
     const digest = hash(details);
     const challenge = canonicalJson({ world, controlId: 'owner', challengeId: 'nonce', expiresAtMs: Number.MAX_SAFE_INTEGER,
       request: { operation: method, operationDigest: digest, targetId: 'row', targetVersion: 1 } });
@@ -83,6 +93,14 @@ it.runIf(process.platform === 'darwin')('carries enrollment, approval bindings, 
     expect(verify({ presenceError: 'OWNER_CANCELLED' })).toMatchObject({ signed: false, error: 'OWNER_CANCELLED' });
     const altered = invoke(program, { instance: 'test', challenge, digest, details, binding: binding + ' ' });
     expect(verify({ packet: altered.packet })).toMatchObject({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
+    const legacyBinding = canonicalJson({ actionId: 'action', operation: 'merge', target: { repository: 'org/example' } });
+    const legacyDetails = canonicalJson({ method, target: world, expectedVersion: 1,
+      params: { actionId: 'action', bindingDigest: hash(legacyBinding) } });
+    const legacyChallenge = canonicalJson({ world, controlId: 'owner', challengeId: 'nonce', expiresAtMs: Number.MAX_SAFE_INTEGER,
+      request: { operation: method, operationDigest: hash(legacyDetails), targetId: 'row', targetVersion: 1 } });
+    const legacyWire = invoke(program, { instance: world.instanceId, challenge: legacyChallenge, digest: hash(legacyDetails),
+      details: legacyDetails, binding: legacyBinding });
+    expect(invoke(verifier, { challenge: legacyChallenge, packet: legacyWire.packet })).toMatchObject({ signed: false });
 
     const credentialDigest = 'ab'.repeat(32), instance = 'dev-wire';
     const enroll = invoke(program, { instance, operation: 'enroll', credentialDigest });

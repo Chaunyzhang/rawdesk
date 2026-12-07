@@ -62,7 +62,7 @@ def install_clients(f):
     return updater, other
 
 
-def challenge(f, control, *, target='proof-target', lifetime=60, **patch):
+def challenge(f, control, *, target='budget.limit:world:proof', lifetime=60, **patch):
     shown = hashlib.sha256(f'budget.setLimit/{target}/7'.encode()).hexdigest()
     doc = {'world': {'instanceId': f.id, 'worldId': 'proof', 'deviceId': 'local'}, 'controlId': control['controlId'],
            'request': {'operation': 'budget.setLimit', 'targetId': target, 'targetVersion': 7, 'operationDigest': shown},
@@ -75,7 +75,7 @@ def message(doc):
     return json.dumps(doc, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
 
 
-def sign_challenge(f, control, *, target='proof-target', timeout=60):
+def sign_challenge(f, control, *, target='budget.limit:world:proof', timeout=60):
     doc, shown = challenge(f, control, target=target, lifetime=timeout)
     data = message(doc)
     args = f.client_args(f.desktop, 'owner', 'confirm', shown=shown)
@@ -161,7 +161,7 @@ def independent_queues(f, control):
             while not prompt.exists():
                 assert time.monotonic() < until and pending.poll() is None, 'Owner prompt did not arrive'
                 time.sleep(0.02)
-            assert prompt.read_text() == f'确认 budget.setLimit，目标 proof-target，版本 7（实例 {f.id}）'
+            assert prompt.read_text() == f'确认 budget.setLimit，目标 budget.limit:world:proof，版本 7（实例 {f.id}）'
             manifest = b'\x00\xfeunknown schema'
             signature_bytes = run(*f.client_args(f.bootstrap, 'build', 'manifest'), data=manifest, timeout=10).stdout
             verify(f.root, (f.root / 'build-public-key.x963').read_bytes(), manifest, signature_bytes)
@@ -351,9 +351,9 @@ def exec_owner(f, control, requirement):
     procs = []
     try:
         # The owner listener's serial queue waits on this authorized confirmation.
-        holder, _ = pending('proof-exec-hold')
+        holder, _ = pending('budget.limit:node:proof-exec-hold')
         procs.append(holder)
-        doc, shown = challenge(f, control, target='proof-exec-desktop')
+        doc, shown = challenge(f, control, target='budget.limit:node:proof-exec-desktop')
         forged = impostor(f, 'owner', 'confirm', message(doc), f.desktop, requirement, shown)
         procs.append(forged)
         assert holder.poll() is None and not prompt.exists(), 'Owner queue was free before exec finished'
@@ -364,13 +364,13 @@ def exec_owner(f, control, requirement):
         assert not prompt.exists(), 'Impostor confirmation reached the owner prompt'
         stop_hold(forged)
         # Control 1: the signed desktop's unanswered request without exec reaches the prompt.
-        sender = unanswered(f.desktop, 'proof-exec-noexec', '-')
+        sender = unanswered(f.desktop, 'budget.limit:node:proof-exec-noexec', '-')
         procs.append(sender)
-        wait_prompt('proof-exec-noexec', sender)
+        wait_prompt('budget.limit:node:proof-exec-noexec', sender)
         answer(b'cancel')
         stop_hold(sender)
         # Control 2: the ordinary production call signs and the signature verifies.
-        allowed, data = pending('proof-exec-control')
+        allowed, data = pending('budget.limit:node:proof-exec-control')
         procs.append(allowed)
         answer(b'allow')
         out, err = allowed.communicate(timeout=12)
@@ -379,12 +379,12 @@ def exec_owner(f, control, requirement):
         print('PASS owner exec: impostor confirmation never reached the owner prompt and returned no signature; '
               'the signed desktop reached the prompt sending the same way without exec, and its normal call verified under the control key', flush=True)
         # Observation only: the signed desktop's own send-then-exec.
-        sender = unanswered(f.desktop, 'proof-exec-self', f.desktop)
+        sender = unanswered(f.desktop, 'budget.limit:node:proof-exec-self', f.desktop)
         procs.append(sender)
         time.sleep(3)
         reached = prompt.exists()
         if reached:
-            assert prompt.read_text() == text('proof-exec-self')
+            assert prompt.read_text() == text('budget.limit:node:proof-exec-self')
             prompt.unlink()
             answer(b'cancel')
         stop_hold(sender)
@@ -1016,12 +1016,12 @@ def system_presence(k):
     point = base64.b64decode(control['publicKey'], validate=True)
     assert len(point) == 65 and point[0] == 4 and control['controlId'] == 'control-' + hashlib.sha256(point).hexdigest()
     print('PASS 2/5 控制端号与登记公钥匹配', flush=True)
-    for step, target in [(3, 'proof-budget-1'), (4, 'proof-budget-2')]:
+    for step, target in [(3, 'budget.limit:node:proof-budget-1'), (4, 'budget.limit:node:proof-budget-2')]:
         print(f'{step}/5 请确认 budget.setLimit，目标 {target}，版本 7。', flush=True)
         sign_challenge(f, control, target=target, timeout=180)
         print(f'PASS {step}/5 {target} 的完整挑战已用登记公钥验签', flush=True)
-    print('5/5 目标 proof-budget-cancel，请在系统框点取消。', flush=True)
-    doc, shown = challenge(f, control, target='proof-budget-cancel', lifetime=180)
+    print('5/5 目标 budget.limit:node:proof-budget-cancel，请在系统框点取消。', flush=True)
+    doc, shown = challenge(f, control, target='budget.limit:node:proof-budget-cancel', lifetime=180)
     result = deny(*f.client_args(f.desktop, 'owner', 'confirm', shown=shown), data=message(doc), reason='OWNER_CANCELLED', timeout=180)
     assert not result.stdout, 'Cancelled system operation returned signature bytes'
     print('PASS 5/5 OWNER_CANCELLED，返回 0 字节签名', flush=True)

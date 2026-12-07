@@ -53,7 +53,7 @@ it.runIf(process.platform === 'darwin')('shows the signed peer fingerprint, role
     expect(confirm(root, challenge, details.replace(subject.peer.fingerprint, '0'.repeat(64)))).toEqual({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
     expect(confirm(root, { ...challenge, request: { ...request, targetId: 'devices.trust:["other","pair"]' } }, details))
       .toEqual({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
-    expect(confirm(root, { ...challenge, world, kind: 'device', device: endpoint }, details)).toEqual({ signed: false, error: 'INVALID_ARGUMENT' });
+    expect(confirm(root, { ...challenge, world, kind: 'device', device: endpoint }, details)).toEqual({ signed: false, error: 'INSTANCE_MISMATCH' });
   }
 }));
 
