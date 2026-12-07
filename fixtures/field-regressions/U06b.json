@@ -3,9 +3,12 @@
   "source": "真实使用 · #6",
   "operation": "在慢机回收岗位进程，再从信箱收信。",
   "observed": "同一机器偶发回收或信箱用例墙钟超时。",
-  "status": "pendingOwner",
+  "status": "enforced",
   "owner": "F10",
-  "b": null,
+  "b": {
+    "path": "apps/supervisor/test/stage-3/task-3f-10/field.test.ts",
+    "name": "U06b completes recycle only on the replacement carrier and original adopt request"
+  },
   "assertion": "新增，进展事件推进回收，只有对应代次的回收回执才可完成。",
   "d": "回收，换代后原信只读一次，退出时按 PID 清理。",
   "f": {
@@ -13,5 +16,9 @@
     "evidence": null,
     "required": "原机器回收代次、进展、PID 与接回后的信箱。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "7fa5aba 的 SharedTreePeer 和 hostRequest 原实现，同一 field.test.ts 在换代后收到 still waiting on old generation，1 failed。",
+    "green": "e8a1140 + F10，pnpm exec vitest run apps/supervisor/test/stage-3/task-3f-10/field.test.ts，1 passed。旧宿主退出前只接受新连接上本次 adoptLive 的 adopted 回执。"
+  }
 }

@@ -16,3 +16,5 @@
 同日真实 app-server 的 thread/start 返回 dangerFullAccess、untrusted、user。空配置根添加两个本地 MCP，用各子进程报告的 PID 和父 PID 核对。保留 selected 并传入 `-c mcp_servers.unused.enabled=false` 后，只启动 selected。又用四个服务验证了正式参数的内联表写法，逐名列出三个 enabled=false 项（其中两个名称含点），只启动 selected。thread/start 注入岗位端点配置后，可同时启动所选服务与岗位服务。用本机脚本化模型请求执行另一个本地脚本，宿主收到 item/commandExecution/requestApproval，原请求回 accept 后脚本成功退出。
 
 CLI 类型声明里有 collabAgentToolCall，现有录制没有真实父子调用。子项启动、输出、终态、审批覆盖、单独停止和与父轮用量的关系均待 Slice-8 实测。
+
+late-item.jsonl 第 4 帧是第二轮工具的 declined 结果，第 5 帧才是该轮的 completed 终态。第一轮的 interrupted 和迟到的工具退出各自保留原轮号。F10 回放用生产解码器分别核这三件事。公共信箱中的 CLI 是合成对端，故意把 interrupted 改成 completed 用于验证回归能报错。管道丢失后的厂商终态没有录制，保持未知。

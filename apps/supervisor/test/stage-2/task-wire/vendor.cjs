@@ -17,6 +17,7 @@ if (process.argv[2] === 'usage') {
 }
 if (process.argv[2] === '--version') { process.stdout.write('agy 1.5.22'); return; }
 let interrupt, steer, permission;
+let initialized = false, childSession;
 function callbacks(turnId, finish) {
   const ask = id => {
     const operation = id === 101 ? 'inspect' : 'publish';
@@ -24,7 +25,11 @@ function callbacks(turnId, finish) {
     else send({ id, method: 'session/request_permission', params: { sessionId: thread, toolCall: { toolCallId: 'tool-' + id,
       name: 'shell', rawInput: { command: operation } }, options: [{ kind: 'allow_once', optionId: 'yes' }, { kind: 'reject_once', optionId: 'no' }] } });
   };
+  let expected = 101;
   permission = (id, result) => {
+    if (id !== expected) throw Error('Permission reply belongs to another call');
+    if (id === 101) expected = 102;
+    else permission = undefined;
     log('permission-replies', { id, result, thread });
     if (id === 101) ask(102);
     else finish();
@@ -33,7 +38,14 @@ function callbacks(turnId, finish) {
 }
 createInterface({ input: process.stdin }).on('line', line => {
   const { id, method, params, result } = JSON.parse(line);
-  if (!method && permission) return permission(id, result);
+  if (!method) {
+    if (!permission) throw Error('Reply without a pending server request');
+    return permission(id, result);
+  }
+  if (method === 'initialize') {
+    if (initialized) throw Error('Connection already initialized');
+    initialized = true;
+  } else if (!initialized) throw Error('Initialize this connection first');
   const response = result => send({ id, result });
   if (codex && method) appendFileSync(join(process.env.CODEX_HOME, 'codex-protocol'),
     JSON.stringify({ pid: process.pid, method, attached: !!process.env.RAWDESK_ROLE }) + '\n');
@@ -81,17 +93,19 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   if (method === 'session/new' && existsSync(join(process.cwd(), 'missing-native'))) log('carry-settings', { params, thread });
   if (['session/new','session/resume','session/load'].includes(method)) return response({ sessionId: thread, models: { currentModelId: 'fixture-model', availableModels: [{ modelId: 'fixture-model' }] } });
-  if (method === 'session/cancel' && params.sessionId === 'native-child') {
+  if (method === 'session/cancel' && childSession && params.sessionId === childSession) {
     log('child-stops', { child: params.sessionId, parent: thread });
     return;
   }
   if (method === 'turn/interrupt' || method === 'session/cancel') {
-    if (codex) response({});
-    interrupt(params);
+    if (!interrupt) throw Error('No active input to interrupt');
+    interrupt(params, response);
+    interrupt = undefined;
     return;
   }
   if (method === 'turn/steer') { steer(params); response({}); return; }
   if (!['turn/start','session/prompt'].includes(method)) return;
+  if ((codex ? params.threadId : params.sessionId) !== thread) throw Error('Input addressed another session');
   const body = JSON.parse((codex ? params.input : params.prompt)[0].text);
   appendFileSync(join(process.cwd(), 'vendor-inputs'), JSON.stringify({ body, pid: process.pid, thread, grants: grants(),
     identity: ['HOME','USER','LOGNAME','TMPDIR'].every(name => !!process.env[name]),
@@ -121,7 +135,11 @@ createInterface({ input: process.stdin }).on('line', line => {
           senderThreadId: thread, receiverThreadIds: ['native-child'], agentsStates: { 'native-child': {
             status: start ? 'running' : 'completed', message: start ? 'working' : 'finished' } } } } });
     }
-    const finish = status => send({ method: 'turn/completed', params: { threadId: thread, turnId: turn.id, turn: { ...turn, status } } });
+    const finish = status => {
+      steer = undefined;
+      interrupt = undefined;
+      send({ method: 'turn/completed', params: { threadId: thread, turnId: turn.id, turn: { ...turn, status } } });
+    };
     steer = params => {
       if (params.expectedTurnId !== turn.id || params.threadId !== thread) throw Error('Steer addressed another turn');
       log('steered', { turn: turn.id, text: params.input[0].text });
@@ -133,6 +151,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       permission = (id, result) => {
         if (id !== 310 || JSON.stringify(result) !== JSON.stringify({ answers: { key: { answers: ['fixture-allowed'] } } }))
           throw Error('Unexpected Codex form response');
+        permission = undefined;
         log('form-replies', id);
         send({ method: 'serverRequest/resolved', params: { threadId: thread, requestId: id } });
         finish('completed');
@@ -149,6 +168,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       if (existsSync(join(process.env.CODEX_HOME, 'version-test'))) {
         permission = (id, result) => {
           if (id !== 410 || result.decision !== 'decline') throw Error('Wrong original permission');
+          permission = undefined;
           log('old-effect', { pid: process.pid, decision: result.decision });
           require('node:fs').unlinkSync(gate);
         };
@@ -156,8 +176,9 @@ createInterface({ input: process.stdin }).on('line', line => {
       }
       const timer = setInterval(() => { if (!existsSync(gate)) { clearInterval(timer); finish('completed'); } }, 10);
     } else if (body.inputs[0].body === 'callbacks') callbacks(turn.id, () => finish('completed'));
-    else if (body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence') interrupt = p => {
+    else if (body.self.roleId === 'leader' && body.inputs[0].kind !== 'occurrence') interrupt = (p, acknowledge) => {
       if (p.threadId !== thread || p.turnId !== turn.id) throw Error('Wrong original Codex turn');
+      acknowledge({});
       log('interrupts', { thread, status: 'interrupted' });
       finish('interrupted');
     };
@@ -166,13 +187,18 @@ createInterface({ input: process.stdin }).on('line', line => {
     else finish('completed');
   } else {
     if (body.inputs[0].body === 'start-child') {
+      childSession = 'native-child';
       const toolCallId = randomUUID();
       for (const update of [{ sessionUpdate: 'tool_call', title: 'invoke_subagent', status: 'in_progress', toolCallId },
         { sessionUpdate: 'tool_call_update', status: 'completed', toolCallId, rawOutput: { conversationId: 'native-child' } }])
         send({ method: 'session/update', params: { sessionId: thread, update } });
     }
     if (body.inputs[0].body === 'finish-child') {
+      let expected = 222;
       permission = (id, result) => {
+        if (id !== expected) throw Error('Reply belongs to another child permission');
+        if (id === 222) expected = 223;
+        else permission = undefined;
         log('late-permission', { id, result });
         if (id === 222) send({ id: 223, method: 'session/request_permission', params: { sessionId: thread,
           toolCall: { toolCallId: 'native-child/publish', name: 'shell', rawInput: { command: 'publish' } },

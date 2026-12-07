@@ -1,3 +1,4 @@
+import { replayProgress } from '../task-3f-10/replay-progress.js';
 import { tmpdir } from 'node:os';
 import type { ChildProcess } from 'node:child_process';
 
@@ -84,6 +85,8 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
   const consumed = Promise.withResolvers<void>(), terminal = Promise.withResolvers<void>();
   const ready = Promise.withResolvers<void>();
   const reports: string[] = [];
+  let progress: ReturnType<typeof replayProgress>;
+  let messageId: string;
   let opened: Parameters<ReturnType<typeof worldForPeer>['callback']> | undefined;
   let engine: string | undefined = 'host-process';
   let replacement: ReturnType<typeof roundWriterActions> | undefined;
@@ -94,6 +97,9 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
     if (scenario === 'tree-interrupt' && v.method === 'report' && v.params.kind === 'driver.commandCapabilities')
       delete v.params.commandVersions['harness.interrupt'];
     const answer = replacement ? await replacement.peerRound!(v) : await fixture!.callback(v.peer, v.launch, v.method, v.params);
+    const kind = (v.params?.report ?? v.params)?.kind;
+    if (!progress?.observe(v.launch.header.requestId, v.peer.connectionGeneration, v.peer.engineLaunchId,
+      [v.method, kind].filter(Boolean).join('/'))) return answer;
     if (v.method === 'report' && v.params.kind === 'driver.roundOpenedV2') opened = [v.peer, v.launch, v.method, v.params];
     if (scenario === 'interrupt' && v.method === 'reconnectCheckpoint') {
       const round = v.launch.permit.binding.round;
@@ -106,7 +112,7 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
       child.kill('SIGKILL'); await exit;
     }
     if (v.method === 'report' && v.params.kind === 'driver.cancelReady') ready.resolve();
-    if (v.method === 'report' && v.params.kind === 'driver.consumed') consumed.resolve();
+    if (v.method === 'report' && v.params.kind === 'driver.consumed' && v.params.messageIds.includes(messageId)) consumed.resolve();
     if (v.method === 'reconnectReport' || v.method === 'retainedReport') {
       const kind = (v.params.report ?? v.params).kind;
       reports.push(kind);
@@ -165,22 +171,25 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
     await left.connect('wss://127.0.0.1', executor);
     fixture = worldForPeer(hostRoot, executor, 2, {
       connect: (world, execution, accountRef, model, account) => call('connect', { world, execution, accountRef, model, account }),
-      open(link, frame, context) { launch = frame.launch; return call('open', { link, frame, context }); },
+      open(link, frame, context) {
+        launch = frame.launch;
+        const input = frame.inputs[0];
+        if (!('messageId' in input)) throw Error('Expected original mailbox input');
+        messageId = input.messageId;
+        progress = replayProgress(launch.header.requestId, link.connectionGeneration, link.engineLaunchId);
+        return call('open', { link, frame, context });
+      },
       lookup: (link, original) => call('lookup', { link, original }),
       release: (link, seat) => call('release', { link, seat }),
     });
     await fixture.wake();
     expect(launch).toBeDefined();
-    async function until<T>(p: Promise<T>, step: string) {
-      const timer = AbortSignal.timeout(5000);
-      return Promise.race([p, once(timer, 'abort').then(() => { throw Error('Missing ' + step + ': ' + reports.join(', ')); })]);
-    }
-    await until(consumed.promise, 'original consumption');
+    await progress!.until(consumed.promise, 'original consumption');
     const original = launch!, { round } = original.permit.binding;
     const record = join(execRoot, 'trees', original.tree.launchId, 'driver.json');
     const proc = fixture.row('execution.send', round.attemptId).identity;
     if (scenario === 'tree-interrupt') {
-      await until(ready.promise, 'original interrupt readiness');
+      await progress!.until(ready.promise, 'original interrupt readiness');
       db = openWorldDatabase({ path: join(hostRoot, 'world.sqlite'), world });
       expect(execute(worldTransactions(db, world), { protocolMajor: 1, method: 'occupancy.interrupt', target: round.role,
         commandId: 'tree-stop', params: { round } }, owner, interruptHandler)).toMatchObject({ result: { cancelState: 'awaitingReady' } });
@@ -195,20 +204,24 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
       expect(fixture.liveControls.has(round.role.roleId)).toBe(false);
       return;
     }
-    if (scenario === 'interrupt') await until(ready.promise, 'original interrupt readiness');
+    if (scenario === 'interrupt') await progress!.until(ready.promise, 'original interrupt readiness');
     if (scenario !== 'writer') left.disconnect(executor);
     else engine = undefined;
     const retained = Promise.withResolvers<void>();
     const observe = () => {
       if (!existsSync(record)) return;
       const saved = JSON.parse(readFileSync(record, 'utf8'));
+      if (saved.admission?.requestId !== original.header.requestId || saved.admission?.digest !== original.parameterDigest) return;
       const facts = [...saved.reports, ...saved.extraReports ?? []].map(e => e.report.kind);
+      for (const fact of facts) progress.observe(original.header.requestId, original.header.connectionGeneration,
+        original.header.engineLaunchId, 'retained/' + fact);
       if (facts.includes('driver.terminal') && facts.includes('driver.meterReading')) retained.resolve();
     };
     paths.add(record); watchFile(record, { interval: 15 }, observe);
+    observe();
     if (scenario !== 'interrupt') {
       writeFileSync(join(cwd, 'finish-replay'), '');
-      await until(retained.promise, 'retained terminal and usage');
+      await progress!.until(retained.promise, 'retained terminal and usage');
     }
     expect(fixture.row('occupancy.attempt', round.attemptId).terminalSourceId).toBeUndefined();
     db = openWorldDatabase({ path: join(hostRoot, 'world.sqlite'), world });
@@ -218,9 +231,11 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
         method: 'occupancy.interrupt', params: { round } }, owner, interruptHandler)).toMatchObject({ result: { cancelState: 'awaitingReady' } });
     if (scenario !== 'writer') {
       commit('test.reconnect', tx => tx.apply(reconnectWorldPeer(tx, { peer: executor, connectionGeneration: 3 }, world)));
+      progress = replayProgress(original.header.requestId, 3, original.header.engineLaunchId);
       await left.connect('wss://127.0.0.1', executor, 3);
     } else {
       engine = 'replacement';
+      progress = replayProgress(original.header.requestId, original.header.connectionGeneration, engine);
       const identity = { world, engineLaunchId: engine, writerEpoch: 2, build: { buildId: 'engine-build', artifactDigest: 'a'.repeat(64) } };
       const options = { instance: local, endpoint: hostEndpoint, launch: engine, buildId: 'engine-build' } as Start;
       const liveControls = new Map(), schedule = () => {};
@@ -228,9 +243,9 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
         state: { active: true, closing: false, relinquished: false } });
       replacement = roundWriterActions({ db, root: hostRoot, commit, identity, liveControls, controlForRound,
         sessions: worldSessions(db), tools: createSessionTools(groups, new Map()), committed, schedule });
-      await until(host.reconnect({ reattach: async () => {}, reconnectHosts: async () => {} }, new Map(), () => replacement!.reconnectRounds!({})).reattach(identity), 'writer reattachment');
+      await progress!.until(host.reconnect({ reattach: async () => {}, reconnectHosts: async () => {} }, new Map(), () => replacement!.reconnectRounds!({})).reattach(identity), 'writer reattachment');
     }
-    await until(terminal.promise, 'replayed terminal');
+    await progress!.until(terminal.promise, 'replayed terminal');
     if (scenario === 'interrupt') {
       expect(reports).toContain('issuedIntervention/undefined');
       expect(JSON.parse(readFileSync(join(cwd, 'interrupts'), 'utf8')).status).toBe('interrupted');
