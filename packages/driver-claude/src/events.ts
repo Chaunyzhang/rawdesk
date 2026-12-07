@@ -208,6 +208,13 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
     reports.push({ kind: 'driver.cancelReady', target, evidenceRef: sourceRef });
   }
   if (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'message_start') {
+    if (round.streamDrafts) {
+      const prefix = msg.event.message.id + ':';
+      for (const key of Object.keys(round.streamDrafts)) {
+        if (!key.startsWith(prefix)) delete round.streamDrafts[key];
+      }
+      if (!Object.keys(round.streamDrafts).length) delete round.streamDrafts;
+    }
     round.streamMessageId = msg.event.message.id;
   }
   if (msg.type === 'stream_event' && !msg.parent_tool_use_id && msg.event.type === 'content_block_delta' &&
@@ -224,15 +231,14 @@ export function translateMessage(round: ClaudeRound, config: AppliedConfig, msg:
   if (msg.type === 'assistant') {
     if (msg.parent_tool_use_id == null) {
       if (msg.error) round.assistantFailure = { reason: msg.error, ...(msg.request_id && { requestId: msg.request_id }) };
-      else {
-        delete round.assistantFailure;
-        if (round.streamDrafts && (msg.message.content ?? []).some(block => block.type === 'text' && block.text)) {
-          const prefix = msg.message.id + ':';
-          for (const key of Object.keys(round.streamDrafts)) {
-            if (key.startsWith(prefix) || !key.includes(':')) delete round.streamDrafts[key];
-          }
-          if (!Object.keys(round.streamDrafts).length) delete round.streamDrafts;
+      else delete round.assistantFailure;
+      if (round.streamDrafts && Array.isArray(msg.message?.content) &&
+          msg.message.content.some(block => block.type === 'text' && block.text)) {
+        const prefix = msg.message.id + ':';
+        for (const key of Object.keys(round.streamDrafts)) {
+          if (key.startsWith(prefix) || !key.includes(':')) delete round.streamDrafts[key];
         }
+        if (!Object.keys(round.streamDrafts).length) delete round.streamDrafts;
       }
     }
     reports.push(...assistantUsage(round, msg, sequence, observedAtMs));

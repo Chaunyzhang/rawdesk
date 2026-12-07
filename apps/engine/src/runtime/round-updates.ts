@@ -66,7 +66,7 @@ function roundClosure(db: DatabaseSync, attemptId: string, after: number, supers
   const rows = db.prepare(`SELECT value_json->>'$.body' AS body FROM current_rows
     WHERE domain='execution.finalEvidence' AND commit_sequence>? AND value_json->>'$.round.attemptId'=?
       AND value_json->>'$.activity.kind'='speech' AND value_json->>'$.activity.parentToolCallId' IS NULL
-    ORDER BY commit_sequence,id`).all(after, attemptId);
+    ORDER BY commit_sequence,rowid`).all(after, attemptId);
   if (!rows.length) return 'open';
   const pending = [...superseded];
   for (const row of rows) {
@@ -92,14 +92,14 @@ export class RoundUpdates {
     if (last?.attemptId === draft.round.attemptId) delete last.publishedAt;
   }
 
-  private publish(draft: LiveDraft) {
+  private publish(draft: LiveDraft, emit = true) {
     const roleId = draft.round.role.roleId;
     clearTimeout(draft.timer);
     delete draft.timer;
     this.lastDelta.get(roleId)!.publishedAt = Date.now();
     draft.publishedSegmentId = draft.segmentId;
     draft.published = snapshot(draft);
-    this.notify({ kind: 'speechDraft', roleId });
+    if (emit) this.notify({ kind: 'speechDraft', roleId });
     return draft.published;
   }
 
@@ -168,18 +168,13 @@ export class RoundUpdates {
       if (terminal) {
         if (commitSequence > draft.baseWatermark) this.clear(draft);
       } else if (draft.superseded.length && speechBodies?.length) {
+        const beforeWatermark = draft.speechWatermark;
         let cleared = false;
         for (const body of speechBodies) {
           if (draft.superseded.length && draft.superseded[0] === body) {
             draft.superseded.shift();
-            draft.speechWatermark = Math.max(draft.speechWatermark, commitSequence);
-            if (draft.publishedSegmentId && draft.publishedSegmentId !== draft.segmentId) {
-              delete draft.published;
-              delete draft.publishedSegmentId;
-              this.notify({ kind: 'speechDraft', roleId });
-            }
           } else {
-            if (commitSequence > draft.speechWatermark) {
+            if (commitSequence > beforeWatermark) {
               this.clear(draft);
               cleared = true;
             }
@@ -189,6 +184,10 @@ export class RoundUpdates {
         if (cleared) {
           this.notify({ kind: 'roundChanged', roleId });
           continue;
+        }
+        draft.speechWatermark = Math.max(beforeWatermark, commitSequence);
+        if (draft.publishedSegmentId && draft.publishedSegmentId !== draft.segmentId) {
+          this.publish(draft, false);
         }
       } else if (commitSequence > draft.speechWatermark) {
         this.clear(draft);

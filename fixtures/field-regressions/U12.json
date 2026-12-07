@@ -18,7 +18,7 @@
   },
   "applicableFrom": "184d375",
   "proof": {
-    "red": "6fd7476：node scripts/test.mjs --built --changed build/int2 --owner F08 失败退出（exit 1）：U12 F08 交付仍缺 B 断言；此前三家驱动缺乏统一校验「单有写入保持未知，仅对应厂商回执标收到且不提前消费」的 B 层回归断言。",
-    "green": "6fd7476 + Task-F08 交付工作树：新增 apps/driver-host/test/stage-3/task-3f-08/field.test.ts 具名回归（Claude/Codex/Agy 全通过），node scripts/test.mjs --built --changed build/int2 通过。"
+    "red": "无法在未修历史提交上直接复跑同一 world 契约用例：开源仓首提交 d325b14（「不含 apps/desktop，不带旧历史」）起已含 Claude/Codex driver.accepted，Agy 的 driver.accepted 发射与 vendor-adapter 转发则在 i16 提交 945c3d5 补齐（945c3d5~1 的 acp.ts 与 vendor-adapter.ts 均无 driver.accepted），但 945c3d5~1 处于 184d375 company→world 改名之前且本条 applicableFrom 为 184d375，无法跨契约改名直接执行同一具名断言；184d375 后基线 6fd7476 可复现的失败为 node scripts/test.mjs --built --changed build/int2 --owner F08 退出 exit 1（U12 F08 交付仍缺 B 断言）。",
+    "green": "e4cd7c2 + Task-F08 交付工作树：apps/driver-host/test/stage-3/task-3f-08/field.test.ts 具名回归（Claude/Codex/Agy 20 项子断言 + agy modelActivity=false 校验）与 node scripts/test.mjs --built --changed build/int2 全绿通过。"
   }
 }

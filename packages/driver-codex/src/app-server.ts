@@ -250,8 +250,11 @@ export class CodexAppServer implements TrustedExecutionPort {
     if (typeof turnId !== 'string' || p.threadId !== this.threadId) return [vendorEvent(frame, binding.target, evidence)];
     if (method === 'model/rerouted' && typeof p.toModel === 'string') this.host.bindTurn({ ...binding, model: p.toModel });
     let drafts = this.speechDrafts.get(turnId);
-    if (!drafts) { drafts = new Map(); this.speechDrafts.set(turnId, drafts); }
-    const reports = turnObservations(method, p, { ...binding, speechDrafts: drafts }, this.meter, this.host.session, evidence, frame);
+    if (!drafts && method === 'item/agentMessage/delta') {
+      drafts = new Map();
+      this.speechDrafts.set(turnId, drafts);
+    }
+    const reports = turnObservations(method, p, { ...binding, ...(drafts && { speechDrafts: drafts }) }, this.meter, this.host.session, evidence, frame);
     if (reports.some(report => report.kind === 'driver.terminal')) {
       this.interrupts.delete(turnId);
       this.speechDrafts.delete(turnId);

@@ -18,7 +18,7 @@
   },
   "applicableFrom": "184d375",
   "proof": {
-    "red": "6fd7476（Task-F08 修复前）：具名 B 用例实测失败：(1) round-updates.ts 在两段相同正文连续切换时清空在途草稿（expected undefined to deeply equal { roundId, sequence: 3, text: '同文' }）；(2) readers.ts activity.subscribe 未被 roundChanged 唤醒超时（Test timed out in 5000ms）；(3) driver-claude 与 driver-codex 在流式半句被打断且无正式 assistant/completed 帧时丢失已说内容（expected [ 'driver.terminal' ] to include 'driver.activity'）。",
-    "green": "6fd7476 + Task-F08 交付工作树：修复 round-updates.ts、readers.ts、driver-claude 与 driver-codex 后，U16 与打断保留用例及 D 层切片全部通过。"
+    "red": "6fd7476（初修前）及 e4cd7c2（Neon r1 复审前）实测失败：(1) 6fd7476 下 round-updates.ts 两段同文切换清空草稿（expected undefined to deeply equal { text: '同文' }）、activity.subscribe 未唤醒超时（5000ms）及 Claude/Codex 流式打断丢失已说正文（expected ['driver.terminal'] to deeply equal ['driver.activity','driver.terminal']）；(2) e4cd7c2 上 r1 新增回归全部实测红测失败：committed() 后定时器前立即订阅 read() 返回 undefined 误闪 draftCleared、同事务 speechBodies ['第一段','第二段'] 未清当前草稿、roundClosure 按 id 序错排 '/block/10' 早于 '/block/2'、Claude 重试流泄漏与带 error assistant 重发、Codex 刷出 activity 复用 terminal.header.requestId。",
+    "green": "e4cd7c2 + Task-F08 返工交付工作树：修复 round-updates.ts、readers.ts、driver-claude 与 driver-codex 后，全部具名 B 层用例、Engine 停启切片及三家 D 层切片通过。"
   }
 }

@@ -17,14 +17,15 @@ import { collectRoundNotice, RoundUpdates, type DraftInput, type RoundNotice } f
 import { groups, worldReaders, worldSessions } from '../../../src/runtime/readers.js';
 import { conversationViewer, readWorldView } from '../../../src/runtime/world-views.js';
 import { mailHandlers } from '../../../src/server.js';
-import { business, ceo, editor, fixture, host, office, owner, repo, world } from '../../stage-2/task-4/fixture.js';
+import { ceo, editor, host, owner, repo, world } from '../../stage-2/task-4/fixture.js';
 import { header, link, running } from '../../stage-2/task-11/fixture.js';
 
 it('U16 streams same-round incremental drafts before terminal, survives fast multi-segment commits of identical text and retains spoken content after interrupt', () => {
   const f = running();
   f.write(tx => put(tx, { domain: 'execution.hostCommands', id: f.frame.tree.launchId }, { link, tree: f.frame.tree }));
   const viewer = conversationViewer(world, owner, true);
-  const updates = new RoundUpdates(() => {});
+  const signals: string[] = [];
+  const updates = new RoundUpdates(s => signals.push(s.kind));
   vi.useFakeTimers();
   const readSub = (after: number) => f.write(tx => readWorldView(f.db, tx, {
     caller: owner, trustedOwner: true, after,
@@ -57,9 +58,12 @@ it('U16 streams same-round incremental drafts before terminal, survives fast mul
     f.report({ kind: 'driver.activity', target: f.target, header: header('seg-1'), sourceRef: 'seg-1/speech',
       activity: { kind: 'speech' }, body: '同文段落' });
     const seq1 = watermark(f.db);
+    signals.length = 0;
     updates.committed({ changes: [...notices.values()], commitSequence: seq1, committedAtMs: 200 });
+    // Before the 35ms timer fires, subscription reads must switch straight to Segment 2 without emitting undefined/draftCleared flicker.
+    expect(updates.read(f.db, editor, viewer, true, false).speechDraft).toEqual({ roundId: f.round.roundId, sequence: 3, text: '同文' });
+    expect(signals).toEqual(['roundChanged']);
     vi.advanceTimersByTime(35);
-    // Segment 1's commit MUST NOT wipe Segment 2's live draft!
     expect(updates.read(f.db, editor, viewer, true, false).speechDraft).toEqual({ roundId: f.round.roundId, sequence: 3, text: '同文' });
 
     // Segment 2 finishes with the same text '同文段落' and settles cleanly.
@@ -101,7 +105,64 @@ it('U16 streams same-round incremental drafts before terminal, survives fast mul
       ['同文段落', 'action'], ['同文段落', 'action'], ['被打断的已说内容', 'action'],
     ]);
     expect(new Set(speeches.map(s => s.sourceId)).size).toBe(3);
+    expect(history.rounds[0]!.unavailable).toEqual([]);
   } finally { updates.close(); vi.useRealTimers(); }
+});
+
+it('clears current draft when superseded and current speech commit in one transaction', () => {
+  const f = running();
+  f.write(tx => put(tx, { domain: 'execution.hostCommands', id: f.frame.tree.launchId }, { link, tree: f.frame.tree }));
+  const viewer = conversationViewer(world, owner, true);
+  const updates = new RoundUpdates(() => {});
+  vi.useFakeTimers();
+  const draft = (segmentId: string, sequence: number, text: string) => {
+    const input: DraftInput = {
+      attemptId: f.round.attemptId, tree: f.frame.tree, link,
+      report: { kind: 'driver.speechDraft', target: f.target, header: header('d-' + sequence), segmentId, sequence, delta: text, observedAtMs: 100 + sequence },
+    };
+    f.write(tx => updates.receive({ ...tx, commitSequence: watermark(f.db) }, input));
+  };
+  try {
+    // Case 1: same-tx multi-segment speechBodies: ['第一段', '第二段'] must clear current draft ('第二段').
+    draft('seg-1', 1, '第一段');
+    vi.advanceTimersByTime(0);
+    draft('seg-2', 2, '第二段');
+    const row1 = { ref: { domain: 'execution.finalEvidence', id: JSON.stringify([f.round.attemptId, 'action', 'seg-1/speech', null]) },
+      expectedVersion: 0, next: { version: 1, value: { round: f.round, activity: { kind: 'speech' }, body: '第一段' } } };
+    const row2 = { ref: { domain: 'execution.finalEvidence', id: JSON.stringify([f.round.attemptId, 'action', 'seg-2/speech', null]) },
+      expectedVersion: 0, next: { version: 1, value: { round: f.round, activity: { kind: 'speech' }, body: '第二段' } } };
+    const sameTxNotices = new Map<string, RoundNotice>();
+    collectRoundNotice(sameTxNotices, row1);
+    collectRoundNotice(sameTxNotices, row2);
+    f.report({ kind: 'driver.activity', target: f.target, header: header('b1'), sourceRef: 'seg-1/speech', activity: { kind: 'speech' }, body: '第一段' });
+    updates.committed({ changes: [...sameTxNotices.values()], commitSequence: watermark(f.db), committedAtMs: 200 });
+    expect(updates.read(f.db, editor, viewer, false, false).speechDraft).toBeUndefined();
+  } finally { updates.close(); vi.useRealTimers(); }
+});
+
+it('preserves rowid insert order in roundClosure when IDs sort inverted against arrival order', () => {
+  const f2 = running();
+  f2.write(tx => put(tx, { domain: 'execution.hostCommands', id: f2.frame.tree.launchId }, { link, tree: f2.frame.tree }));
+  const viewer = conversationViewer(world, owner, true);
+  const updates2 = new RoundUpdates(() => {});
+  vi.useFakeTimers();
+  try {
+    const draft2 = (segmentId: string, sequence: number, text: string) => f2.write(tx => updates2.receive({ ...tx, commitSequence: watermark(f2.db) }, {
+      attemptId: f2.round.attemptId, tree: f2.frame.tree, link,
+      report: { kind: 'driver.speechDraft', target: f2.target, header: header('d2-' + sequence), segmentId, sequence, delta: text, observedAtMs: 200 + sequence },
+    }));
+    draft2('/block/2', 1, '第一');
+    draft2('/block/10', 2, '第二');
+    draft2('/block/3', 3, '第三');
+    const rA = { ref: { domain: 'execution.finalEvidence', id: JSON.stringify([f2.round.attemptId, 'action', '/block/2', null]) },
+      expectedVersion: 0, next: { version: 1, value: { round: f2.round, activity: { kind: 'speech' }, body: '第一' } } };
+    const rB = { ref: { domain: 'execution.finalEvidence', id: JSON.stringify([f2.round.attemptId, 'action', '/block/10', null]) },
+      expectedVersion: 0, next: { version: 1, value: { round: f2.round, activity: { kind: 'speech' }, body: '第二' } } };
+    f2.write(tx => { tx.apply({ rows: [rA, rB] }); });
+    // Before committed() wake-up arrives, read() runs roundClosure() directly against SQLite:
+    // string id ordering flips '/block/10' ahead of '/block/2', whereas commit_sequence, rowid preserves write order!
+    expect(updates2.read(f2.db, editor, viewer, false, false).speechDraft).toEqual({ roundId: f2.round.roundId, sequence: 3, text: '第三' });
+  } finally { updates2.close(); vi.useRealTimers(); }
 });
 
 it('wakes activity.subscribe on matching roundChanged broadcasts and preserves catch-up watermarks', async () => {
@@ -132,6 +193,32 @@ it('wakes activity.subscribe on matching roundChanged broadcasts and preserves c
     await sub.return?.();
     channel.close();
   }
+
+  // Omitting roleId wakes activity.subscribe on any world role's roundChanged while still ignoring speechDraft.
+  const allChannel = new BroadcastChannel(launch + '/' + world.worldId);
+  let allCalls = 0;
+  const anyEvent = { eventId: 'e-any', kind: 'round.test', commandId: 'c-any', commitSequence: 7, target: ceo, data: {} };
+  const readAll = worldReaders({ instance: host, launch } as never, { localOwner: () => true } as never, {
+    finalReader: () => ({ request({ after }: { after: number }) {
+      allCalls++;
+      if (allCalls === 1) return { position: { watermark: 5 }, events: [] };
+      return { position: { watermark: 7 }, events: after < 7 ? [anyEvent] : [] };
+    } }),
+  } as never)['activity.subscribe']!;
+  const allSub = readAll({ protocolMajor: 1, method: 'activity.subscribe', commandId: 'act-all', target: world,
+    params: { afterSequence: 5 } }, {
+    caller: owner, signal: new AbortController().signal, world: () => ({ get changed() { return new AbortController().signal; } }),
+  } as never)[Symbol.asyncIterator]();
+  try {
+    const nextAny = allSub.next();
+    await Promise.resolve();
+    allChannel.postMessage({ kind: 'speechDraft', roleId: ceo.roleId });
+    allChannel.postMessage({ kind: 'roundChanged', roleId: ceo.roleId });
+    await expect(nextAny).resolves.toMatchObject({ done: false, value: anyEvent });
+  } finally {
+    await allSub.return?.();
+    allChannel.close();
+  }
 });
 
 it('enforces U07c speech attribution and dedup, unavailable fields, visibility scopes and U18 MCP schema without altering permissions', async () => {
@@ -158,10 +245,10 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
   expect(hist.rounds[0]!.items.filter(i => i.activity.kind === 'speech').map(i => [i.sourceId, i.activity.speechSource]))
     .toEqual(expect.arrayContaining([['rep-1', 'reply'], ['msg-1', 'message'], ['act-1', 'action']]));
   expect(hist.rounds[0]!.items.filter(i => i.sourceId === 'act-1')).toHaveLength(1);
-  expect(hist.rounds[0]!.unavailable).toEqual(expect.arrayContaining([
+  expect(hist.rounds[0]!.unavailable).toEqual([
     { field: 'fileChange', toolCallId: 'c1', reason: '厂商未提供' },
     { field: 'result', toolCallId: 'c1', reason: '厂商未提供' },
-  ]));
+  ]);
 
   // Part 2: Gi10 owner vs role inbox routing & no-arg reads
   const ask = inboxHandlers({ trustedOwner: c => c.principal === 'owner', canReadSource: () => true })['inbox.ask'];

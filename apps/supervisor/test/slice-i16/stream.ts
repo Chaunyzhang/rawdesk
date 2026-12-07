@@ -99,9 +99,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
       const events = client.subscribe(request('conversation.subscribe', {
         conversationId, includeRoundActivity: true, includeTiming: true, afterSequence: initial.position.watermark,
       }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
-      const actEvents = client.subscribe(request('activity.subscribe', {
-        roleId: role.roleId, afterSequence: initial.position.watermark,
-      }, world) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
+      let actEvents: AsyncIterator<ActivityEvent> | undefined;
 
       async function nextWithTimeout<T>(iter: AsyncIterator<T>, label: string, timeoutMs = 8000): Promise<T> {
         let timer: NodeJS.Timeout | undefined;
@@ -136,24 +134,42 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
         expect(db.prepare("SELECT COUNT(*) n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.accepted'").get()?.n).toBe(0);
         expect(db.prepare("SELECT COUNT(*) n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.consumed'").get()?.n).toBe(0);
 
-        // Release vendor acknowledgement and verify only this acknowledged message is attributed.
+        // Release vendor acknowledgement and verify only this acknowledged message is attributed,
+        // while driver.consumed stays 0 BEFORE model output begins.
         gate('ack');
         await until('vendor delivery', u => u.deliveries.some(d => d.messageId === id && d.status === 'received'));
         await vi.waitFor(() => {
           const accepted = db.prepare("SELECT value_json->>'$.fact.messageIds' AS ids FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.accepted'").all() as { ids: string }[];
           expect(accepted.map(r => JSON.parse(r.ids))).toEqual([[id]]);
         }, { timeout: 5000, interval: 15 });
+        expect(db.prepare("SELECT COUNT(*) n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.consumed'").get()?.n).toBe(0);
+
+        // Subscribe activity.subscribe strictly at current watermark BEFORE releasing partial speech.
+        const beforeWrite = (await query('activity.query', { roleId: role.roleId }, world) as { position: { watermark: number } }).position.watermark;
+        actEvents = client.subscribe(request('activity.subscribe', {
+          roleId: role.roleId, afterSequence: beforeWrite,
+        }, world) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
 
         // Release partial speech delta and verify conversation.subscribe + conversation.read observe live draft,
-        // while activity.subscribe wakes on round activity without emitting raw speechDraft frames.
+        // Codex/Agy emit driver.consumed (while Claude holds consumption until assistant/num_turns>0),
+        // and activity.subscribe wakes with commitSequence > beforeWrite.
         gate('write');
         const first = await until('partial speechDraft', u => u.speechDraft?.text === '说了一半');
         expect((await read()).speechDraft).toEqual(first.speechDraft);
-        const firstAct = await nextWithTimeout(actEvents as AsyncIterator<ActivityEvent>, 'activity.subscribe wake');
-        expect(firstAct).toHaveProperty('eventId');
+        if (driver !== 'claude') {
+          await vi.waitFor(() => {
+            const consumed = db.prepare("SELECT value_json->>'$.fact.messageIds' AS ids FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.consumed'").all() as { ids: string }[];
+            expect(consumed.map(r => JSON.parse(r.ids))).toEqual([[id]]);
+          }, { timeout: 5000, interval: 15 });
+          const firstAct = await nextWithTimeout(actEvents, 'activity.subscribe wake');
+          expect(firstAct.commitSequence).toBeGreaterThan(beforeWrite);
+          await actEvents.return?.();
+          actEvents = undefined;
+        } else {
+          expect(db.prepare("SELECT COUNT(*) n FROM current_rows WHERE domain='execution.report' AND value_json->>'$.fact.kind'='driver.consumed'").get()?.n).toBe(0);
+        }
 
         const beforeInterrupt = (await query('activity.query', { roleId: role.roleId }, world) as { position: { watermark: number } }).position.watermark;
-        await actEvents.return?.();
 
         // Interrupt via public occupancy.interrupt using live RoundRef.
         const occ = await query('occupancy.status', {}) as { attempt?: { binding: { round: Record<string, unknown> } } };
@@ -165,13 +181,19 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
           u.roundChanges?.some(c => c.attemptId === roundRef.attemptId && ['idle', 'released', 'terminated'].includes(c.state)) === true);
         expect(stopped.roundChanges?.some(c => c.attemptId === roundRef.attemptId)).toBe(true);
         expect((await read()).speechDraft).toBeUndefined();
+        if (actEvents) {
+          const interruptAct = await nextWithTimeout(actEvents, 'claude activity.subscribe interrupt wake');
+          expect(interruptAct.commitSequence).toBeGreaterThan(beforeWrite);
+          await actEvents.return?.();
+          actEvents = undefined;
+        }
 
         const history = await query('conversation.readRounds', { attemptId: roundRef.attemptId }) as {
           rounds: { items: { body?: string; activity?: { kind?: string } }[] }[];
         };
-        expect(history.rounds[0]!.items).toContainEqual(expect.objectContaining({
-          activity: expect.objectContaining({ kind: 'speech' }), body: '说了一半',
-        }));
+        expect(history.rounds[0]!.items.filter(i => i.activity?.kind === 'speech')).toEqual([
+          expect.objectContaining({ activity: expect.objectContaining({ kind: 'speech' }), body: '说了一半' }),
+        ]);
 
         // Reconnect both activity.subscribe and conversation.subscribe from beforeInterrupt watermark.
         const resumedAct = client.subscribe(request('activity.subscribe', {
@@ -181,17 +203,18 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
           conversationId, includeRoundActivity: true, afterSequence: beforeInterrupt,
         }) as Parameters<typeof client.subscribe>[0])[Symbol.asyncIterator]();
         try {
-          const resumedActEvent = await nextWithTimeout(resumedAct as AsyncIterator<ActivityEvent>, 'resumed activity.subscribe');
-          expect(resumedActEvent).toHaveProperty('eventId');
+          const resumedEvents: ActivityEvent[] = [await nextWithTimeout(resumedAct as AsyncIterator<ActivityEvent>, 'resumed activity.subscribe')];
+          expect(resumedEvents[0]!.commitSequence).toBeGreaterThan(beforeInterrupt);
+          expect(resumedEvents.some(e => e.eventId.length > 0)).toBe(true);
           const resumedConvUpdate = await nextWithTimeout(resumedConv as AsyncIterator<ConversationUpdate<'wire'>>, 'resumed conversation.subscribe');
           expect(resumedConvUpdate.speechDraft).toBeUndefined();
-          expect(resumedConvUpdate.roundChanges?.length).toBeGreaterThan(0);
+          expect(resumedConvUpdate.roundChanges?.some(c => c.attemptId === roundRef.attemptId)).toBe(true);
         } finally {
           await resumedAct.return?.();
           await resumedConv.return?.();
         }
       } finally {
-        await actEvents.return?.();
+        await actEvents?.return?.();
         await events.return?.();
       }
     } });

@@ -54,6 +54,7 @@ function adapterRig(driver: 'codex' | 'agy') {
   const target: VendorRoundRef = { round, vendorSessionId: 'session-A', vendorConnectionGeneration: 1 };
   const outgoing: Record<string, unknown>[] = [];
   const reports: SessionObservation[] = [];
+  const observations: { report: SessionObservation; modelActivity: boolean }[] = [];
   let seq = 0;
   let authority: LiveExecution | undefined;
   let waitingWrite = Promise.withResolvers<Record<string, unknown>>();
@@ -64,7 +65,10 @@ function adapterRig(driver: 'codex' | 'agy') {
       if (authority?.header.requestId !== frame.header.requestId) throw Error('Missing authority');
       return { execution: authority, link: { ...frame.header, local: device, peer: device } };
     },
-    report: r => reports.push(r),
+    report(r, modelActivity = false) {
+      reports.push(r);
+      observations.push({ report: r, modelActivity });
+    },
     async write(frame) {
       outgoing.push(frame);
       waitingWrite.resolve(frame);
@@ -100,7 +104,7 @@ function adapterRig(driver: 'codex' | 'agy') {
     }
     return init;
   }
-  return { adapter, boot, receive, makeExecute, outgoing, reports, target, round };
+  return { adapter, boot, receive, makeExecute, outgoing, reports, observations, target, round };
 }
 
 it('U12 attributes vendor receipts only to the acknowledged input across Claude, Codex and Agy and leaves unacknowledged writes pending', async () => {
@@ -169,6 +173,7 @@ it('U12 attributes vendor receipts only to the acknowledged input across Claude,
   expect(agy2.reports.filter(r => r.kind === 'driver.accepted')).toEqual([
     expect.objectContaining({ kind: 'driver.accepted', vendorRequestId: 'open', messageIds: ['mail-1'] }),
   ]);
+  expect(agy2.observations.filter(o => o.report.kind === 'driver.accepted').every(o => !o.modelActivity)).toBe(true);
   expect(agy2.reports.some(r => r.kind === 'driver.consumed')).toBe(false);
   expect(agy2.reports.filter(r => r.kind === 'driver.accepted').every(r => validateDriver(r))).toBe(true);
 });
@@ -208,8 +213,34 @@ it('preserves already-spoken streamed speech before interrupt terminal across Cl
   codex.receive({ method: 'item/agentMessage/delta', params: { threadId: 'session-A', turnId: 'turn-stream', itemId: 'item-1', delta: 'Codex已说一半' } });
   codex.receive({ method: 'turn/completed', params: { threadId: 'session-A', turn: { id: 'turn-stream', status: 'interrupted', items: [] } } });
   expect(codex.reports.slice(beforeInterruptCount).map(r => r.kind)).toEqual(['driver.speechDraft', 'driver.activity', 'driver.terminal']);
-  expect(codex.reports.at(-2)).toMatchObject({ kind: 'driver.activity', activity: { kind: 'speech' }, body: 'Codex已说一半' });
-  expect(codex.reports.at(-1)).toMatchObject({ kind: 'driver.terminal', state: 'interrupted' });
+  const flushedActivity = codex.reports.at(-2)!;
+  const codexTerminal = codex.reports.at(-1)!;
+  expect(flushedActivity).toMatchObject({ kind: 'driver.activity', activity: { kind: 'speech' }, body: 'Codex已说一半' });
+  expect(codexTerminal).toMatchObject({ kind: 'driver.terminal', state: 'interrupted' });
+  expect(flushedActivity.header.requestId).not.toBe(codexTerminal.header.requestId);
+  expect(flushedActivity.header.requestId).toBe(JSON.stringify([codexTerminal.header.requestId, 'driver.activity', 'item-1']));
+
+  // 2b. Codex normal item/completed speech deletes its draft (no duplicate at turn/completed),
+  // and post-terminal late notifications neither resurrect drafts nor emit extra speech.
+  const codexDone = adapterRig('codex');
+  await codexDone.boot();
+  const sendDone = codexDone.adapter.execute(codexDone.makeExecute({ kind: 'submit', inputs: [mail1] }, 'req-codex-done'));
+  const startDoneReq = codexDone.outgoing.at(-1)!;
+  codexDone.receive({ id: startDoneReq.id, result: { turn: { id: 'turn-done', status: 'inProgress', items: [] } } });
+  await sendDone;
+  const beforeDoneCount = codexDone.reports.length;
+  codexDone.receive({ method: 'item/agentMessage/delta', params: { threadId: 'session-A', turnId: 'turn-done', itemId: 'item-done', delta: 'Codex完整回答' } });
+  codexDone.receive({ method: 'item/completed', params: { threadId: 'session-A', turnId: 'turn-done',
+    item: { type: 'agentMessage', id: 'item-done', phase: 'final_answer', text: 'Codex完整回答' } } });
+  codexDone.receive({ method: 'turn/completed', params: { threadId: 'session-A', turn: { id: 'turn-done', status: 'completed',
+    items: [{ type: 'agentMessage', id: 'item-done', phase: 'final_answer', text: 'Codex完整回答' }] } } });
+  // Late post-terminal usage notice on finished turnId must not emit speech or leak drafts.
+  codexDone.receive({ method: 'thread/tokenUsage/updated', params: { threadId: 'session-A', turnId: 'turn-done',
+    tokenUsage: { total: { totalTokens: 10, inputTokens: 4, cachedInputTokens: 0, outputTokens: 6, reasoningOutputTokens: 0 },
+      last: { totalTokens: 10, inputTokens: 4, cachedInputTokens: 0, outputTokens: 6, reasoningOutputTokens: 0 } } } });
+  const doneReports = codexDone.reports.slice(beforeDoneCount);
+  expect(doneReports.filter(r => r.kind === 'driver.activity' && r.activity.kind === 'speech')).toHaveLength(1);
+  expect(doneReports.some(r => r.kind === 'driver.terminal' && r.state === 'completed')).toBe(true);
 
   // 3. Agy cancelled after agent_message_chunk preserves partial speech before terminal
   const agy = adapterRig('agy');
@@ -223,4 +254,29 @@ it('preserves already-spoken streamed speech before interrupt terminal across Cl
     expect.objectContaining({ activity: { kind: 'speech' }, body: 'Agy已说一半' }),
   ]);
   expect(agy.reports.at(-1)).toMatchObject({ kind: 'driver.terminal', state: 'interrupted' });
+});
+
+it('discards abandoned Claude streamDrafts on retry message_start', () => {
+  const chRetry = claudeHarness('00000000-0000-4000-8000-000000000033', ['mail-1']);
+  chRetry.output({ type: 'stream_event', event: { type: 'message_start', message: { id: 'first' } } });
+  chRetry.output({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'abandoned retry draft' } } });
+  chRetry.output({ type: 'stream_event', event: { type: 'message_start', message: { id: 'retry' } } });
+  chRetry.output({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'real' } } });
+  chRetry.output({ type: 'assistant', user_message_uuid: '00000000-0000-4000-8000-000000000033',
+    message: { id: 'retry', type: 'message', role: 'assistant', model: 'claude-sonnet', content: [{ type: 'text', text: 'real' }] } });
+  const retryResult = chRetry.output({ type: 'result', subtype: 'success', user_message_uuid: '00000000-0000-4000-8000-000000000033',
+    num_turns: 1, is_error: false, result: 'real' });
+  expect(retryResult.filter(r => r.kind === 'driver.activity')).toEqual([]);
+});
+
+it('does not duplicate Claude assistant text on result when assistant frame also carries msg.error', () => {
+  const chErr = claudeHarness('00000000-0000-4000-8000-000000000034', ['mail-1']);
+  chErr.output({ type: 'stream_event', event: { type: 'message_start', message: { id: 'msg-err' } } });
+  chErr.output({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'error text' } } });
+  const errAssistant = chErr.output({ type: 'assistant', error: 'server_error', user_message_uuid: '00000000-0000-4000-8000-000000000034',
+    message: { id: 'msg-err', type: 'message', role: 'assistant', model: 'claude-sonnet', content: [{ type: 'text', text: 'error text' }] } });
+  expect(errAssistant.filter(r => r.kind === 'driver.activity' && r.activity.kind === 'speech')).toHaveLength(1);
+  const errResult = chErr.output({ type: 'result', subtype: 'error_during_execution', user_message_uuid: '00000000-0000-4000-8000-000000000034',
+    num_turns: 1, is_error: true, errors: ['server_error'] });
+  expect(errResult.filter(r => r.kind === 'driver.activity')).toEqual([]);
 });

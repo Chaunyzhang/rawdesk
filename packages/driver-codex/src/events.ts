@@ -161,8 +161,9 @@ export function turnObservations(method: string, p: Fields, binding: TurnBinding
     const reports: SessionObservation[] = [];
     if (binding.speechDrafts?.size) {
       for (const [itemId, body] of binding.speechDrafts) {
-        if (body) reports.push({ kind: 'driver.activity', target, header, sourceRef: sourceRef + '/speech/' + itemId,
-          activity: { kind: 'speech' }, body });
+        if (body) reports.push({ kind: 'driver.activity', target,
+          header: { ...header, requestId: JSON.stringify([header.requestId, 'driver.activity', itemId]) },
+          sourceRef: sourceRef + '/speech/' + itemId, activity: { kind: 'speech' }, body });
       }
       binding.speechDrafts.clear();
     }
