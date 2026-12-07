@@ -100,6 +100,20 @@ it('looks up an absent original without reserving its key or changing the receiv
   expect(wake).not.toHaveBeenCalled();
 });
 
+it('keeps an unqualified offline error unknown even when the subsequent lookup finds nothing', async () => {
+  const { queue, kick, restart, status, requests, wake } = pairedMail(true, (method, id) => {
+    if (method === 'devices.receiveMail') throw localFailure('HOST_OFFLINE', id);
+  });
+  const original = queue('offline');
+  await kick();
+  expect(status(original)).toBe('possiblySent');
+  restart();
+  await kick();
+  expect(requests.map(call => call.method)).toEqual(['devices.receiveMail', 'devices.lookupMail']);
+  expect(status(original)).toBe('possiblySent');
+  expect(wake).not.toHaveBeenCalled();
+});
+
 it('returns the first receipt to a legacy sender replaying its original envelope without waking the role again', async () => {
   const { b, receiver, hello, queue, kick, requests, wake } = pairedMail(false);
   const original = queue('first');

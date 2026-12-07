@@ -2,7 +2,8 @@ import type { worldArtifacts } from './peer-artifacts.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { PeerMailServices } from '@rawdesk/command-runtime/assignment-commands';
-import { acknowledgePeerMail, haltPeerSend, peerFailure } from '@rawdesk/command-runtime/peer-outbox';
+import { acknowledgePeerMail, haltPeerSend, peerFailure, retainUnsentPeerMail } from '@rawdesk/command-runtime/peer-outbox';
+import { inspectPeerMail } from '@rawdesk/command-runtime/peer-inbox';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { CommandError, WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { peerOutboxKey, sameWorld, type AuthenticatedMailLink, type DeviceObservation,
@@ -154,7 +155,8 @@ export function peerMailWriter({ db, world, sourceGeneration, mailbox, commit, t
     if (method === lookupMail) {
       const mail = payload as PeerMailRecord;
       if (!validRecord(mail) || mail.targetCommitSequence !== undefined) throw peerFailure('INVALID_ARGUMENT', 'peer.occurrence');
-      return mailbox.lookup({ source, target, sourceGeneration: hello.sourceGeneration, connectionGeneration }, mail)
+      return commit('devices.lookupMail', tx => inspectPeerMail(tx, mailbox.index,
+        { source, target, sourceGeneration: hello.sourceGeneration, connectionGeneration }, mail))
         ?? { unknown: mail, connectionGeneration };
     }
     if (method !== receiveMail) throw localFailure('PROTOCOL_UNSUPPORTED');
@@ -232,10 +234,20 @@ export function peerMailWriter({ db, world, sourceGeneration, mailbox, commit, t
 
   async function deliver(id: string, mail: PeerMailRecord, { peer, connectionGeneration, trustVersion }: ConnectedPeer) {
     const link = { source: world, target: mail.target, sourceGeneration, connectionGeneration };
-    if (reader.readRow({ domain: 'devices.peerSendState', id })?.value.status !== 'queued') return;
+    const queued = reader.readRow({ domain: 'devices.peerSendState', id });
+    if (queued?.value.status !== 'queued') return;
     const envelope = mailbox.prepare(link, id);
     if (!envelope) return;
-    const reply = await send(mail.target, connectionGeneration, receiveMail, mail, envelope);
+    let reply: unknown;
+    try { reply = await send(mail.target, connectionGeneration, receiveMail, mail, envelope); }
+    catch (reason) {
+      const error = (reason as { error?: CommandError } | undefined)?.error;
+      if (error?.code === 'HOST_OFFLINE' && error.location === 'peer.beforeWriter' && error.correlationId === mail.commandId) {
+        requireCurrent(peer, connectionGeneration, trustVersion);
+        if (commit('devices.retainUnsentMail', tx => retainUnsentPeerMail(tx, mail, queued.version + 1))) publish(watermark(db));
+      }
+      throw reason;
+    }
     requireCurrent(peer, connectionGeneration, trustVersion);
     await applyAck(link, reply, id);
   }

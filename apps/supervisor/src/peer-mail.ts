@@ -8,6 +8,7 @@ import type { startPairing } from './pairing.js';
 import type { WriterCall } from './runtime/engine-control.js';
 
 const operations = {
+  'devices.lookupMail': { kind: 'command', version: 1 },
   'devices.reconcileMail': { kind: 'command', version: 1 },
   'devices.receiveMail': { kind: 'command', version: 1 },
   'devices.acknowledgeMail': { kind: 'command', version: 1 },
@@ -37,7 +38,11 @@ export function peerMailRoutes() {
       world(hello.source);
       if (!sameWorld(wire.target as WorldAddress, target)) throw localFailure('PEER_IDENTITY_MISMATCH', wire.commandId);
       const writer = await writerFor?.(target.worldId, signal);
-      if (!writer || !incoming || !sameWorld(writer.world, target)) throw localFailure('HOST_OFFLINE', wire.commandId);
+      if (!writer || !incoming || !sameWorld(writer.world, target)) {
+        const failure = localFailure('HOST_OFFLINE', wire.commandId);
+        if (wire.method === 'devices.receiveMail') failure.error.location = 'peer.beforeWriter';
+        throw failure;
+      }
       signal.throwIfAborted();
       yield await incoming(writer, 'peerMail', { method: wire.method, hello, payload: wire.params.payload });
     },
