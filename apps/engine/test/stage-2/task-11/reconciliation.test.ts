@@ -63,7 +63,8 @@ it.each([
   })).rejects.toThrow();
   const notice = invalidReportItemId(id);
   expect(reason).toBeTruthy();
-  expect(f.row('owner-inbox.item', notice)).toMatchObject({ status: 'open', sourceId: id, sourceRole: editor, body: expect.stringContaining(reason) });
+  expect(f.row('owner-inbox.systemDetails', notice)).toMatchObject({ reason });
+  expect(f.row('owner-inbox.item', notice)).toMatchObject({ status: 'open', sourceId: id, sourceRole: editor, body: fault === 'non-JSON' || fault === 'invalid report' ? 'editor 交回的汇报格式不对，没能记下。' : expect.stringContaining('这一轮') });
   expect(f.row('budget.reservation', id)).toMatchObject({ state: consumed ? 'settled' : 'released', ...(consumed && { netMicros: 20 }) });
   expect(f.row('occupancy.attempt', id)).toMatchObject({ state: consumed ? 'needsReconciliation' : 'released' });
   expect(f.row('execution.mailInput', JSON.stringify(['new', editor.roleId]))?.attemptId).toBe(consumed ? id : null);
@@ -108,8 +109,11 @@ it.each(['ACCOUNT_LOGIN_REQUIRED', 'ACCOUNT_QUOTA_EXHAUSTED', 'VENDOR_ERROR'] as
     expect(f.check(id)).toMatchObject({ result: { state: 'confirmed', sourceRef: 'vendor/end', round } });
     expect(f.row('owner-inbox.item', notice)?.status).toBe('resolved');
     expect(f.row('budget.reservation', id)).toMatchObject({ state: 'settled', netMicros: 20 });
-    const failure = f.row('owner-inbox.item', JSON.stringify(['execution.' + code, id]));
-    expect(failure).toMatchObject({ kind: 'execution.' + code, body: expect.stringContaining(terminal.error!.vendorReason) });
+    const itemId = JSON.stringify(code === 'VENDOR_ERROR' ? ['execution.' + code, id] : ['execution.' + code, 'account', permit.binding.accountRef]);
+    const failure = f.row('owner-inbox.item', itemId);
+    expect(failure).toMatchObject({ kind: 'execution.' + code, sourceId: terminal.sourceRef });
+    expect(failure?.body).not.toContain(terminal.error!.vendorReason);
+    expect(f.row('owner-inbox.systemDetails', itemId)).toMatchObject(terminal.error!);
     expect(f.row('execution.report', JSON.stringify([id, 'end']))).toMatchObject({ header: terminal.header, fact: { error: terminal.error } });
     expect(() => f.write(tx => ingestInterventionReport(f.db, tx, f.budget, resumed, tree,
       { ...terminal, state: 'completed', header: { ...terminal.header, requestId: 'different' } }))).toThrow();

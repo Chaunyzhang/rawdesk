@@ -3,6 +3,7 @@ import type { LedgerScope } from '@rawdesk/contracts/round';
 import { ledgerId, rowChange } from '@rawdesk/budget/limits';
 import { releaseUnsentPermit } from '@rawdesk/budget/reserve';
 import { reconcileReservation } from '@rawdesk/budget/settle';
+import { clearBudgetReminder } from '@rawdesk/owner-inbox/system-messages';
 import { accountBindingChange } from '@rawdesk/occupancy/accounts';
 import { assignOccupant, bind } from '@rawdesk/occupancy/attempt';
 import { accountHandlers } from '../../../src/account-commands.js';
@@ -26,7 +27,7 @@ it('enforces the account money limit across business and office while another bo
     expect(f.admit(writer('held'), { estimatedMicros: 1 })).toMatchObject({ admitted: false, exhausted: [money] });
     expect(f.db.prepare("SELECT value_json ->> '$.body' AS body FROM current_rows WHERE domain='owner-inbox.item' ORDER BY id")
       .all().map(row => row.body)).toEqual(expect.arrayContaining([
-        '账号 ' + a + ' 的金额预算已达限额的 80%。', '账号 ' + a + ' 的金额预算已用满，新派送已暂停。',
+        'Codex 的额度已用到 80%。', 'Codex 的额度已用满，新的活已暂停。调高上限或等额度恢复后自动继续。',
       ]));
     f.finish(active);
     f.finish(top);
@@ -57,6 +58,12 @@ it('enforces the account money limit across business and office while another bo
       consumption: { accountRef: b } });
     expect(f.read({ ...scope, consumptionId: 'round/80' }).consumption?.accountRef).toBe(a);
     expect(f.balance(money).used).toBe(100);
+    const full = JSON.stringify(['budget.threshold', ledgerId(money), 1, 100]);
+    expect(f.write(tx => tx.readRow({ domain: 'owner-inbox.item', id: full }))?.value.status).toBe('open');
+    expect(f.write(tx => clearBudgetReminder(tx, money))).toMatchObject([{ ref: { id: full }, next: { value: { status: 'resolved' } } }]);
+    expect(f.setLimit({ scope: money, limit: 200 }).status).toBe('applied');
+    expect(f.write(tx => tx.readRow({ domain: 'owner-inbox.item', id: full }))?.value.status).toBe('resolved');
+    expect(f.write(tx => clearBudgetReminder(tx, money))).toEqual([]);
     expect(f.db.prepare("SELECT count(*) AS n FROM events WHERE event_json->>'$.kind'='budget.threshold'").get()!.n).toBe(2);
   } finally { f.db.close(); }
 });
@@ -103,7 +110,7 @@ it('requires owner-approved credits and holds their own unit until an official a
     expect(f.balance(credits)).toMatchObject({ used: 75, reserved: 0, basis: sample.basis });
     expect(() => f.write(tx => tx.apply(f.budget.observeCredits(tx, a, { ...sample, currency: 'USD' })))).toThrow('budget.ledger.currency');
     expect(f.db.prepare("SELECT value_json ->> '$.body' AS body FROM current_rows WHERE domain='owner-inbox.item' AND value_json->>'$.kind'='budget.alert'")
-      .all().map(r => r.body)).toContain('账号 ' + a + ' 的 credits 预算已达限额的 80%。');
+      .all().map(r => r.body)).toContain('Codex 的额度已用到 80%。');
   } finally { f.db.close(); }
 });
 
@@ -123,8 +130,11 @@ it('keeps a late window reading on its original round after the subscription win
     observe(9_000, 100);
     expect(f.admit(old, quote).admitted).toBe(true);
     expect(f.admit(next, quote)).toMatchObject({ admitted: false, exhausted: [window] });
+    const full = { domain: 'owner-inbox.item', id: JSON.stringify(['budget.threshold', ledgerId(window), 1, 0, 100]) };
+    expect(f.write(tx => tx.readRow(full))?.value.status).toBe('open');
     observe(100, 200);
     expect(f.admit(next, quote).admitted).toBe(true);
+    expect(f.write(tx => tx.readRow(full))?.value.status).toBe('resolved');
     expect(f.read({ ...scope, accountRef }).accountWindows).toContainEqual(expect.objectContaining({ scope: window, used: 100, reserved: 1_000 }));
     const late = { consumptionId: 'round/old-period', sourceId: 'late-window', model: 'new', tokens: {},
       basis, accountWindows: [sample(9_800, 150)] };

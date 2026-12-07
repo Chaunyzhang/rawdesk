@@ -1,4 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
+import { agentName, budgetBody, detailsRef, organizationName } from './system-messages.js';
+import type { LedgerScope } from '@rawdesk/contracts/round';
 import { grantQuestion } from './questions.js';
 import type { MailboxRef } from '@rawdesk/contracts/work';
 import { scopeGrantKeys, type ScopeGrant, type InboxItem } from '@rawdesk/contracts/owner';
@@ -8,7 +10,13 @@ type Reader = {
 };
 
 // Inbox queries select this row by business/visibility; the source chat selects it by conversationId.
-export function record(tx: Reader, item: InboxItem<'wire'>) {
+export function record(tx: Reader, input: InboxItem<'wire'> & { details?: Record<string, unknown> }) {
+  const { details, ...item } = input;
+  if (item.kind === 'budget.alert' && details?.scope) {
+    const scope = details.scope as LedgerScope;
+    item.body = budgetBody(scope, Number(details.threshold), scope.kind === 'business' ?
+      organizationName(tx, 'business', scope.scopeId) : agentName(tx, scope.scopeId));
+  }
   const ref = { domain: 'owner-inbox.item', id: item.itemId };
   const existing = tx.readRow(ref);
   if (existing) {
@@ -19,7 +27,9 @@ export function record(tx: Reader, item: InboxItem<'wire'>) {
     }
     return { rows: [] };
   }
-  return { rows: [{ ref, expectedVersion: 0, next: { version: 1, value: item } }] };
+  const rows = [{ ref, expectedVersion: 0, next: { version: 1, value: item as Record<string, unknown> } }];
+  if (details) rows.push({ ref: detailsRef(item.itemId), expectedVersion: 0, next: { version: 1, value: details } });
+  return { rows };
 }
 
 type GrantScope = Omit<ScopeGrant, 'granted'>;

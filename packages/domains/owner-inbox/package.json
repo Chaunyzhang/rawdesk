@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./system-messages": {
+      "types": "./target/src/system-messages.d.ts",
+      "default": "./target/src/system-messages.js"
+    },
     "./item": {
       "types": "./target/src/item.d.ts",
       "default": "./target/src/item.js"

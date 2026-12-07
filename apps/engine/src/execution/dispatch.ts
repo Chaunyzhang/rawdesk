@@ -13,10 +13,11 @@ import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort, type DriverReport } from '@rawdesk/command-runtime/round-ports';
 import { injectCredentials, type AuthenticatedExecution } from '@rawdesk/privacy/injection';
 import { releaseUnsentAttempt } from '@rawdesk/occupancy/attempt';
+import { detailsRef, organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { record } from '@rawdesk/owner-inbox/item';
 import { reconcileReservation } from '@rawdesk/budget/settle';
 import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
-import { invalidReportItemId } from './ingest.js';
+import { InvalidDriverReport, invalidReportItemId } from './ingest.js';
 import { rememberProviderHost } from './provider-requests.js';
 import { attemptRef, intentRef, put, reconnectRef, requeueUnsentMail, type MailIntent, type WakeRequest } from './wake.js';
 
@@ -121,7 +122,7 @@ export function confirmTree(tx: WriteTransaction, attemptId: string, link: Authe
   put(tx, ref, { ...send, identity });
 }
 
-type UnconfirmedSend = { attemptId: string; reason: string };
+type UnconfirmedSend = { attemptId: string; reason: string; invalidFormat?: boolean };
 
 function originalSend(tx: WriteTransaction, id: string) {
   const intent = tx.readRow(intentRef(id))?.value as MailIntent | undefined;
@@ -226,13 +227,17 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
     const state = tx.readRow(connection)?.value;
     if (!state?.hostLost) put(tx, connection, { ...state, hostLost: true });
   }
-  const body = (unsent ? (intent.occurrence ? '本轮未发送，唤醒已退回待派送。' : '本轮未发送，来信已退回待投递。')
-    : '本轮执行结果待核对。') + '原因：' + reason;
+  const roleName = organizationName(tx, 'role', intent.round.role.roleId) ?? '这个岗位';
+  const body = send.invalidFormat ? roleName + ' 交回的汇报格式不对，没能记下。' : unsent ? roleName + ' 这一轮没能发出去，已放回队列。' :
+    roleName + ' 这一轮的执行结果没能记下，还需要核对。';
+  const details = { reason, bodyAtFailure: body, attemptId, unsent, hostLost: send.hostLost === true, invalidFormat: send.invalidFormat === true };
   const noticeRef = { domain: 'owner-inbox.item', id: itemId };
   const previous = tx.readRow(noticeRef);
-  if (previous) put(tx, noticeRef, { ...previous.value, body });
-  else tx.apply(record(tx, { itemId, sourceId: attemptId, kind: 'execution.invalidReport', ...readExecutionScope(intent.round.role.companyId, attempt.binding),
-    sourceRole: intent.round.role, conversationId: intent.conversationId, body,
+  if (previous) {
+    put(tx, noticeRef, { ...previous.value, body });
+    put(tx, detailsRef(itemId), details);
+  } else tx.apply(record(tx, { itemId, sourceId: attemptId, kind: 'execution.invalidReport', ...readExecutionScope(intent.round.role.companyId, attempt.binding),
+    sourceRole: intent.round.role, conversationId: intent.conversationId, body, details,
     status: 'open', visibility: 'owner' }));
 }
 
@@ -258,7 +263,8 @@ export async function dispatchWake<Frame extends HarnessOpen>(request: WakeReque
   try { await ports.open(open, challenge); }
   catch (error) {
     const attemptId = intent.round.attemptId;
-    await ports.unconfirmed({ attemptId, reason: error instanceof Error ? error.message : String(error) });
+    const invalidFormat = error instanceof SyntaxError || (error instanceof InvalidDriverReport && error.message === 'Invalid driver report');
+    await ports.unconfirmed({ attemptId, reason: error instanceof Error ? error.message : String(error), ...(invalidFormat && { invalidFormat }) });
     throw error;
   }
 }

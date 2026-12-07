@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./inbox-page": {
+      "types": "./target/src/inbox-page.d.ts",
+      "default": "./target/src/inbox-page.js"
+    },
     "./conversation-groups": {
       "types": "./target/src/conversation-groups.d.ts",
       "default": "./target/src/conversation-groups.js"

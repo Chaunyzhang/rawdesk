@@ -9,7 +9,7 @@ import type { CollaborationRequest } from '@rawdesk/command-runtime/collaboratio
 import type { OperationTypes as Devices } from '@rawdesk/contracts/devices/operations';
 import { peerDeliveryStatus } from '../execution/peer-mail-read.js';
 import type { CommandEnvelope, CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
-import type { InboxItem, ListInboxParams } from '@rawdesk/contracts/owner';
+import type { InboxItem } from '@rawdesk/contracts/owner';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
@@ -17,6 +17,7 @@ import { canReadMailSource as canReadEvidence, readGroupMailbox } from '@rawdesk
 import { sameCompany } from '@rawdesk/conversations/members';
 import { canReadBlindReply, canReadGroup, isTrustedOwner } from '@rawdesk/conversations/visibility';
 import { conversationGroups } from '@rawdesk/search-views/conversation-groups';
+import { inboxPage } from '@rawdesk/search-views/inbox-page';
 import { activitySnapshot, activityUpdates, readRoleActivity, type ActivityRead } from '@rawdesk/search-views/role-activity';
 import { remoteActivity } from '../execution/remote-evidence.js';
 import { changedRounds, followsRounds, type RoundUpdates } from './round-updates.js';
@@ -134,11 +135,10 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
     return page;
   }
   if (params.companyId !== undefined && params.companyId !== company.companyId) throw localFailure('INVALID_ARGUMENT', commandId);
-  const items = inboxViews(tx, itemRows(0, method === 'inbox.read' ? String(params.itemId) : undefined), viewer, canRead);
-  if (method === 'inbox.list') return { items: items.list(params as ListInboxParams), position: {
-    target: company, filter: params, watermark: watermark(db), connectionGeneration: 1, complete: true, snapshotId: commandId,
-  } };
+  if (['inbox.list', 'inbox.subscribe', 'system.messages', 'system.subscribe'].includes(method))
+    return inboxPage(db, company, request, inboxViews(tx, [], viewer, canRead), after);
   if (method === 'inbox.read') {
+    const items = inboxViews(tx, itemRows(0, String(params.itemId)), viewer, canRead);
     const item = items.read(String(params.itemId));
     if (!item) throw localFailure('ACCESS_DENIED', commandId);
     return item;

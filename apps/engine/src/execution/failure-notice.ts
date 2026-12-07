@@ -6,11 +6,11 @@ import { record } from '@rawdesk/owner-inbox/item';
 import type { mailHandlers } from '../server.js';
 
 export function failureNotice(tx: WriteTransaction, mail: ReturnType<typeof mailHandlers>, actor: AuthenticatedCaller,
-  updateId: string, role: RoleAddress, itemId: string, body: string) {
+  updateId: string, role: RoleAddress, itemId: string, body: string, details: Record<string, unknown> = {}) {
   if (tx.readRow({ domain: 'owner-inbox.item', id: itemId })) return;
   const businessId = roleBusiness(tx, role);
   const conversationId = 'owner/' + role.roleId;
-  const changes = record(tx, { itemId, sourceId: updateId, kind: 'runtime.failed', body, businessId,
+  const changes = record(tx, { itemId, sourceId: updateId, kind: 'runtime.failed', body, details: { updateId, ...details }, businessId,
     sourceRole: role, conversationId, status: 'open', visibility: 'business' });
   const message: CommandEnvelope<'conversation.send'> = { protocolMajor: 1, method: 'conversation.send',
     commandId: itemId, target: tx.company, params: { messageId: itemId, conversationId,

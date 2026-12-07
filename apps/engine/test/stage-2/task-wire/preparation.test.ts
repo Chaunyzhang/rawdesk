@@ -23,7 +23,6 @@ it('uses the office, freezes the submitted settings and reopens an unsent intent
     const profile = { executable: join(root, 'cli'), configDir: root, model: 'fixture', accountRef: 'fixture',
       accountConfigVersion: 'one', driverVersion: 'fixture', currency: 'USD', estimatedMicros: 20, estimateSource: 'sample', windows: [] };
     const settings = join(root, 'execution.json');
-    writeFileSync(settings, JSON.stringify(profile));
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId },
       launch: 'e', buildId: 'b', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
     const deps = { options, company, db: f.db, commit: companyCommit(f.writer, company, owner), idle: new Map(), prepareWake: prepareMailWake };
@@ -31,7 +30,13 @@ it('uses the office, freezes the submitted settings and reopens an unsent intent
     // Task-28 leaves this marker after a successful round-boundary handoff.
     // A role without an H-3/H-5 appointment still follows its inherited profile.
     f.write(tx => put(tx, { domain: 'occupancy.placement', id: ceo.roleId }, { state: 'active' }));
+    const missing = { domain: 'owner-inbox.item', id: JSON.stringify(['execution.accountMissing', null, ceo.roleId]) };
+    expect(prepareRound(deps, ceo)).toBeUndefined();
+    expect(f.write(tx => tx.readRow(missing))?.value.status).toBe('open');
+    writeFileSync(settings, JSON.stringify(profile));
+    refreshExecutionConfig(root);
     const first = prepareRound(deps, ceo)!;
+    expect(f.write(tx => tx.readRow(missing))?.value.status).toBe('resolved');
     expect(first).toMatchObject({ scope: global, intent: { workspace: office }, config: { accountConfigVersion: 'one' } });
     expect(first.systemPrompt).toContain('/installed/notes/v1');
     writeFileSync(settings, JSON.stringify({ ...profile, accountConfigVersion: 'two', executable: join(root, 'changed-cli') }));

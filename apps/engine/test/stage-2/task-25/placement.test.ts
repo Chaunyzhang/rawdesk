@@ -15,12 +15,13 @@ import type { Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contrac
 import type { RoundRef } from '@rawdesk/contracts/round';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { roundDeliveryRef } from '@rawdesk/conversations/delivery';
-import { readAccountBinding, registerAccount } from '@rawdesk/occupancy/accounts';
+import { accountBindingRef, readAccountBinding, registerAccount } from '@rawdesk/occupancy/accounts';
 import { assignOccupant, bind, finishAttempt, prepareOccupant, type Occupant } from '@rawdesk/occupancy/attempt';
 import { claimHandoffInput } from '@rawdesk/occupancy/handoff';
 import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
 import { companyTransactions } from '@rawdesk/sqlite-store/writer';
 import { consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
+import { missingAccountNotice } from '../../../src/execution/account-config.js';
 import { placementCommands, placementExecution, type placementWorker } from '../../../src/execution/handoff-worker.js';
 import { interruptHandler, recordMailSend, takeHarnessMail } from '../../../src/execution/intervene.js';
 import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
@@ -253,10 +254,16 @@ it('keeps consumed mail and uncertain sends on the old attempt, releases its app
   const mail = f.write(tx => takeHarnessMail(f.db, tx, f.round, link, 'inRound'))!;
   f.write(tx => recordMailSend(tx, mail, { state: 'possiblySent', sourceRef: 'host/write' }));
   f.post(scope, 'unsent', repo, editor);
+  const missing = f.write(tx => {
+    const notice = missingAccountNotice(tx, editor, scope);
+    tx.apply(notice);
+    return notice.rows[0]!.ref;
+  });
   const nextAccount = p.registered('next', 'new-root');
   const switched = p.command('occupancy.bindAccount', editor, { scope, selection: { accountRef: nextAccount, model: null },
     occupancyGeneration: 1, mode: 'clear' }, { version: 0 });
   const id = idOf(switched);
+  expect(f.row(missing.domain, missing.id)?.status).toBe('open');
   expect(f.write(tx => takeHarnessMail(f.db, tx, f.round, link, 'inRound'))).toBeUndefined();
   expect(p.read('session.token', 'outgoing-token')?.revoked).toBe(true);
   const late = { ...token, role: editor, sessionId: f.round.sessionId, tree: f.frame.tree, tokenDigest: 'late-registration' };
@@ -268,6 +275,10 @@ it('keeps consumed mail and uncertain sends on the old attempt, releases its app
   expect(() => f.write(tx => consume(tx, approvalId, decision.decisionId,
     actionFor(tx, f.action.binding.actionId).binding, 'stale-approval', 1001))).toThrow('approvals.consume');
   const newSeat = await p.worker.resume(id);
+  expect(f.row(missing.domain, missing.id)?.status).toBe('resolved');
+  const sequence = f.db.prepare('SELECT commit_sequence FROM current_rows WHERE domain=? AND id=?');
+  const binding = accountBindingRef(editor, scope);
+  expect(sequence.get(missing.domain, missing.id)).toEqual(sequence.get(binding.domain, binding.id));
   expect(p.read('session.token', late.tokenDigest)?.revoked).toBe(true);
   expect(p.commit('test.read', tx => readAccountBinding(tx, editor, scope))).toMatchObject({
     selection: { accountRef: nextAccount, model: null }, occupancyGeneration: 2 });
