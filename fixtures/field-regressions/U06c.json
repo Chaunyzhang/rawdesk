@@ -1,0 +1,17 @@
+{
+  "id": "U06c",
+  "source": "真实使用 · #6",
+  "operation": "打断首装，用同一实例目录继续安装。",
+  "observed": "首装中断后再用同一实例无法继续。",
+  "status": "pendingOwner",
+  "owner": "F09",
+  "b": null,
+  "assertion": "新增，用半安装状态重算同一实例的步骤，缺项继续、已完成项复用。",
+  "d": "安装，中断后以同一实例目录重跑正式安装器。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "同一实例中断前后的已装步骤及最终当前版本。"
+  },
+  "applicableFrom": "184d375"
+}

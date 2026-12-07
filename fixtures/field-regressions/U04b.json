@@ -1,0 +1,26 @@
+{
+  "id": "U04b",
+  "source": "真实使用 · #4",
+  "operation": "老板创建世界，再查看 RAW 待办。",
+  "observed": "老板自己建世界后，RAW 却显示在等老板办事。",
+  "status": "enforced",
+  "owner": "F08",
+  "b": {
+    "path": "apps/engine/test/stage-2/task-2/organization.test.ts",
+    "name": "1. creates the default world with initial revisions and preserves credential grants when tags change",
+    "nodeAssertMethods": [
+      "equal",
+      "deepEqual",
+      "ok",
+      "match"
+    ]
+  },
+  "assertion": "已有，老板自己的组织变更已解决，待办不增加。",
+  "d": "读侧，办理变更后重开，核待办和已办列表。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "老板建世界前后待办列表及原组织项终态。"
+  },
+  "applicableFrom": "184d375"
+}

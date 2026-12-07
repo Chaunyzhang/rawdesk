@@ -1,0 +1,20 @@
+{
+  "id": "U08",
+  "source": "真实使用 · #8",
+  "operation": "换岗位头像，重开并恢复历史设定。",
+  "observed": "桌面无法保存或恢复岗位头像。",
+  "status": "enforced",
+  "owner": "F08",
+  "b": {
+    "path": "apps/engine/test/stage-3/task-i9/avatars.test.ts",
+    "name": "copies the avatar, preserves it across old settings saves, and supports clearing and revision reads"
+  },
+  "assertion": "已有，岗位头像保留资产引用及版本，重读返回相同内容。",
+  "d": "读侧，从正式入口换头像，重开后按引用读回。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "头像资产引用、保存和恢复的修订、重开后的显示。"
+  },
+  "applicableFrom": "184d375"
+}

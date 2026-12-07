@@ -1,0 +1,17 @@
+{
+  "id": "U19a",
+  "source": "真实使用 · ichain 现场1、协调348",
+  "operation": "RAW 省略会话号派单给 PM，再打开 PM 的岗位信箱。",
+  "observed": "PM 有黄点，打开岗位页却没有派单正文。",
+  "status": "pendingOwner",
+  "owner": "F07",
+  "b": null,
+  "assertion": "新增，省略会话号派单时按原单号从 PM 岗位信箱取得正文。",
+  "d": "派单，PM 读原文并发给 Worker，实物沿原单回交。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "原派单号、PM 实际读到的信箱正文和回交成果。"
+  },
+  "applicableFrom": "184d375"
+}

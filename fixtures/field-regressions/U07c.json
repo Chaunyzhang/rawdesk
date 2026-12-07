@@ -1,0 +1,21 @@
+{
+  "id": "U07c",
+  "source": "真实使用 · #7 跟进、协调346、i16 回复",
+  "operation": "让岗位发言并查看回复、活动和主动发信。",
+  "observed": "岗位的同一句正式发言在界面出现两次。",
+  "status": "enforced",
+  "owner": "F08",
+  "b": {
+    "path": "apps/engine/test/stage-3/task-i16/round-updates.test.ts",
+    "name": "identifies a role-authored message as a distinct speech source",
+    "coverage": "开源读侧给岗位主动发信标出独立 speechSource。重连后的重复显示次数由 D 和桌面 F 核实。"
+  },
+  "assertion": "已有，同一来源的正式发言只显示一次，来源不同的同文保留。",
+  "d": "厂商，让轮末回复和活动同时抵达，重连后只出现一份。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "同源正式发言和不同来源同文各自的记录号、界面呈现次数。"
+  },
+  "applicableFrom": "184d375"
+}

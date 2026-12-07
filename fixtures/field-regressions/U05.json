@@ -1,0 +1,20 @@
+{
+  "id": "U05",
+  "source": "真实使用 · #5",
+  "operation": "重开收件项，查看从首次提交到现在等了多久。",
+  "observed": "老板收件箱算不出事情已等多久。",
+  "status": "enforced",
+  "owner": "F08",
+  "b": {
+    "path": "packages/sqlite-store/test/stage-2/task-i45/inbox-time.test.ts",
+    "name": "reads legacy inbox rows and timestamps changes even when written in the old row format"
+  },
+  "assertion": "已有，收件项创建时间在重读后保持首次提交时间。",
+  "d": "读侧，建项后重启并核相同创建时间。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "收件项号、首次创建时间及关闭再打开后的显示值。"
+  },
+  "applicableFrom": "184d375"
+}

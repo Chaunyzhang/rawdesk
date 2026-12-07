@@ -1,0 +1,20 @@
+{
+  "id": "U20",
+  "source": "真实使用 · ichain 现场2、协调348",
+  "operation": "新建业务岗位与临时 Worker，让它们用创建者的任命开工。",
+  "observed": "新业务的岗位、新建岗位和临时 Worker 都动不了。",
+  "status": "enforced",
+  "owner": "F04",
+  "b": {
+    "path": "apps/engine/test/stage-3/task-ichain/appointments.test.ts",
+    "name": "copies the creator’s registered selection, accepts an explicit replacement and atomically rejects an unknown Agent"
+  },
+  "assertion": "已有，新岗位和临时 Worker 取得创建者的有效任命。",
+  "d": "派单，新建业务岗和 Worker，分别开轮并回交。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "新岗位与临时 Worker 的创建者、实际任命、开轮和回交记录。"
+  },
+  "applicableFrom": "184d375"
+}

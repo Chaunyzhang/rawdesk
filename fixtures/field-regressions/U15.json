@@ -1,0 +1,20 @@
+{
+  "id": "U15",
+  "source": "真实使用 · #15",
+  "operation": "在岗位页订阅期间触发工具调用并观察岗位更新。",
+  "observed": "模型动手或轮结束后，岗位页最多晚 1.5 秒才更新。",
+  "status": "enforced",
+  "owner": "F08",
+  "b": {
+    "path": "apps/engine/test/stage-3/task-i16/subscription.test.ts",
+    "name": "advances through empty snapshots and emits a first-delta timestamp only alongside a changed draft"
+  },
+  "assertion": "已有，轮活动提交能唤醒原水位订阅，读回该岗的变更。",
+  "d": "读侧，做工具调用、断开重连并读到原水位后的活动。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "工具活动提交水位、岗位页订阅及重连所见变更。"
+  },
+  "applicableFrom": "184d375"
+}

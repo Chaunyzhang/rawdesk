@@ -1,0 +1,20 @@
+{
+  "id": "U10",
+  "source": "真实使用 · #10、#7 评论1、协调346",
+  "operation": "先触发系统提醒，再让岗位向老板提问，打开老板待办。",
+  "observed": "系统提醒一直挂在老板待办，处理动作与提醒性质不匹配。",
+  "status": "enforced",
+  "owner": "F08",
+  "b": {
+    "path": "apps/engine/test/stage-3/task-i10/system-messages.test.ts",
+    "name": "only lists and streams role-to-owner questions to the owner"
+  },
+  "assertion": "已有，系统提醒与 Agent 发起的待办按来源分类。",
+  "d": "读侧，依次产生系统提醒、岗位待办，列表和推送各归其位。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "系统提醒及岗位发起卡各自的来源和所在列表。"
+  },
+  "applicableFrom": "184d375"
+}
