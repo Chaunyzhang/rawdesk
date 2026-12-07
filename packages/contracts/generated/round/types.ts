@@ -20,13 +20,22 @@ export type ActivityDetail = {
     isError?:          boolean;
     kind:              ActivityDetailKind;
     parentToolCallId?: string;
-    taskId?:           string;
-    toolCallId?:       string;
-    toolName?:         string;
-    vendorResult?:     string;
+    /**
+     * Provenance in the round read view. A reply is the copy delivered to the conversation.
+     */
+    speechSource?: SpeechSource;
+    taskId?:       string;
+    toolCallId?:   string;
+    toolName?:     string;
+    vendorResult?: string;
 }
 
 export type ActivityDetailKind = "speech" | "toolCall" | "command" | "toolResult" | "fileChange" | "subagent" | "backgroundTask" | "approval" | "intervention" | "interrupt" | "message" | "terminal" | "vendorEvent";
+
+/**
+ * Provenance in the round read view. A reply is the copy delivered to the conversation.
+ */
+export type SpeechSource = "action" | "reply" | "message";
 
 /**
  * The business and company share this monetary reservation. An applicable accountMoney
@@ -464,6 +473,22 @@ export type WorkspaceRef = {
     relativePath: string;
     rootId:       string;
 }
+
+/**
+ * Ephemeral text delta from the original vendor stream. The host orders deltas on its
+ * negotiated report channel. Discard on restart.
+ */
+export type SpeechDraftReport = {
+    delta:        string;
+    header:       FrameHeader;
+    kind:         SpeechDraftReportKind;
+    observedAtMs: number;
+    segmentId:    string;
+    sequence:     number;
+    target:       VendorRoundRef;
+}
+
+export type SpeechDraftReportKind = "driver.speechDraft";
 
 const tokenKinds = ['input', 'output', 'cacheRead', 'cacheCreation'] as const;
 

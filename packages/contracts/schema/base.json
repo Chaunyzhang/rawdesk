@@ -454,6 +454,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "includeRoundActivity": {"type": "boolean", "description": "Include the current speech draft in the role's owner conversation."},
         "conversationId": {"type": "string", "minLength": 1},
         "cursor": {"type": "string", "minLength": 1}
       }
@@ -462,6 +463,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "includeRoundActivity": {"type": "boolean", "description": "Follow changes to the role's rounds as well as mail. A draft is a replaceable snapshot independent of the commit watermark."},
+        "includeTiming": {"type": "boolean", "description": "Include observed Unix millisecond timestamps for live latency measurements."},
         "conversationId": {"type": "string", "minLength": 1},
         "afterSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
@@ -481,10 +484,29 @@
       },
       "required": ["snapshotId", "target", "filter", "watermark", "connectionGeneration", "complete"]
     },
+    "SpeechDraft": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "roundId": {"type": "string", "minLength": 1},
+        "text": {"type": "string"},
+        "sequence": {"type": "integer", "minimum": 1}
+      },
+      "required": ["roundId", "text", "sequence"]
+    },
+    "RoundChange": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "roundId": {"type": "string"}, "attemptId": {"type": "string"},
+        "state": {"$ref": "round.json#/definitions/RoundAttempt/properties/state"},
+        "commitSequence": {"type": "integer", "minimum": 1}
+      },
+      "required": ["roundId", "attemptId", "state", "commitSequence"]
+    },
     "ConversationSnapshot": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "speechDraft": {"$ref": "#/definitions/SpeechDraft"},
         "itemIds": {
           "type": "array",
           "items": {"type": "string", "minLength": 1},
@@ -504,6 +526,17 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "roundChanges": {"type": "array", "items": {"$ref": "#/definitions/RoundChange"}},
+        "speechDraft": {"$ref": "#/definitions/SpeechDraft"},
+        "draftCleared": {"type": "boolean", "description": "Remove the previously displayed draft, including when resuming a subscription."},
+        "timing": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "committedAtMs": {"type": "integer", "minimum": 0},
+            "commitSequence": {"type": "integer", "minimum": 1},
+            "firstDeltaAtMs": {"type": "integer", "minimum": 0}
+          }
+        },
         "itemIds": {
           "type": "array",
           "items": {"type": "string", "minLength": 1},
