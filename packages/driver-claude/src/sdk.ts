@@ -1,8 +1,8 @@
 import { sessionEnvironment } from './capabilities.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
-import { userInfo } from 'node:os';
+import { isAbsolute, join, relative } from 'node:path';
+import { homedir, userInfo } from 'node:os';
 import { PassThrough, Readable, Writable } from 'node:stream';
 import type { EventEmitter } from 'node:events';
 import { query, type SDKUserMessage, type SpawnedProcess, type SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
@@ -131,10 +131,11 @@ export function startClaude(config: SessionConfig, sessionId: string, port: Tree
   if (![config.executable, config.configDir, config.cwd].every(isAbsolute)) {
     throw new Error('Claude requires resolved local paths');
   }
-  const { homedir, username } = userInfo();
-  const env: Record<string, string> = { ...config.environment, HOME: homedir, USER: username,
+  const { username } = userInfo();
+  const home = homedir();
+  const env: Record<string, string> = { ...config.environment, HOME: home, USER: username,
     LOGNAME: username, ...sessionEnvironment };
-  if (resolve(config.configDir) === resolve(homedir, '.claude')) delete env.CLAUDE_CONFIG_DIR;
+  if (relative(config.configDir, join(home, '.claude')) === '') delete env.CLAUDE_CONFIG_DIR;
   else env.CLAUDE_CONFIG_DIR = config.configDir;
   const input = new PassThrough({ objectMode: true });
   let launch: ClaudeLaunchEvidence | undefined;

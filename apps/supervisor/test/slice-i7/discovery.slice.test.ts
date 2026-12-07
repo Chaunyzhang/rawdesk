@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
+import { subscriptionDirectory } from '../../src/cold-start.js';
+import { fakeAgent, reapProbes } from './fake-agent.js';
 import { copyFileSync, existsSync, unwatchFile, watchFile, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 import { hostSystemEnvironment } from '../../src/host-platform.js';
@@ -9,32 +10,15 @@ import { discoverAgents } from '../../src/agent-discovery.js';
 import { startAgentInventory } from '../../src/agent-inventory.js';
 
 const checkout = fileURLToPath(new URL('../../../../', import.meta.url));
-const vendor = readFileSync(new URL('vendor.cjs', import.meta.url), 'utf8');
 const instance = { deviceId: 'host', instanceId: 'dev' };
-
-function fakeAgent(file: string, root: string) {
-  mkdirSync(dirname(file), { recursive: true });
-  if (process.platform !== 'win32') {
-    writeFileSync(file, '#!' + process.execPath + '\n' + vendor, { mode: 0o700 });
-    return;
-  }
-  const built = join(root, 'shim.exe');
-  if (!existsSync(built)) {
-    const shim = join(root, 'shim.rs');
-    writeFileSync(shim, 'use std::{env,process::{Command,exit}};fn main(){let exe=env::current_exe().unwrap();' +
-      'let js=exe.with_file_name(format!("{}.cjs",exe.file_name().unwrap().to_str().unwrap()));' +
-      'exit(Command::new(r#"' + process.execPath + '"#).arg(js).args(env::args().skip(1)).status().unwrap().code().unwrap_or(1));}');
-    execFileSync('rustc', [shim, '-o', built], { timeout: 10000 });
-  }
-  copyFileSync(built, file);
-  writeFileSync(file + '.cjs', vendor);
-}
 
 it('discovers native fake Agents, preserves profiles and reaps an interrupted status probe', async () => {
   const platform = process.platform;
   const shutdown = new AbortController();
   let inventory: ReturnType<typeof startAgentInventory> | undefined;
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'rawdesk-i7-')));
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'rawdesk-i7-')));
+  const root = join(directory, 'instances', instance.instanceId);
+  mkdirSync(root, { recursive: true });
   try {
     const pathDir = join(root, 'path with spaces');
     const local = join(root, 'AppData', 'Local');
@@ -71,9 +55,9 @@ it('discovers native fake Agents, preserves profiles and reaps an interrupted st
     expect(profiles.keep).toBe('legacy');
     expect(profiles.accounts.custom).toEqual({ driverId: 'manual' });
     const codex = profiles.accounts[startup.agents[1]!.registration.configRef];
-    expect(codex).toMatchObject({ driverVersion: startup.agents[1]!.driverVersion, configDir: join(root, '.codex'),
+    expect(codex).toMatchObject({ driverVersion: startup.agents[1]!.driverVersion, configDir: join(root, 'agent-homes/codex/.codex'),
       executable: paths[1], model: 'official-default', windows: [{ windowId: 'default.primary', reservedBps: 1 }] });
-    expect(profiles.accounts[startup.agents[2]!.registration.configRef].sharedRoot).toBe(join(root, '.gemini/antigravity-cli'));
+    expect(profiles.accounts[startup.agents[2]!.registration.configRef].sharedRoot).toBe(join(subscriptionDirectory(root, instance, 'agy'), 'official-data'));
     writeFileSync(join(root, 'signed-in'), '');
     writeFileSync(join(root, 'usage-unavailable'), '');
     writeFileSync(join(root, 'empty-windows'), '');
@@ -114,24 +98,7 @@ it('discovers native fake Agents, preserves profiles and reaps an interrupted st
   } finally {
     shutdown.abort();
     await inventory?.list().catch(() => {});
-    const pids = new Set<number>();
-    for (const file of ['probe.log', 'hosts.log']) {
-      const path = join(root, file);
-      if (existsSync(path)) {
-        for (const line of readFileSync(path, 'utf8').trim().split('\n')) {
-          pids.add(file === 'hosts.log' ? Number(line) : JSON.parse(line)[0]);
-        }
-      }
-    }
-    const survivors: number[] = [];
-    try {
-      for (const pid of pids) {
-        try { process.kill(pid, 0); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') continue; throw error; }
-        survivors.push(pid);
-        process.kill(pid, 'SIGKILL');
-      }
-      expect(survivors).toEqual([]);
-    } finally { rmSync(root, { recursive: true, force: true }); }
+    try { expect(reapProbes(root)).toEqual([]); }
+    finally { rmSync(directory, { recursive: true, force: true }); }
   }
 }, 30000);

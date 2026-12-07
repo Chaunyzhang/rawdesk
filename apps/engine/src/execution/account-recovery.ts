@@ -1,7 +1,8 @@
+import { discoveredLogin } from './account-config.js';
 import { randomUUID } from 'node:crypto';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
-import type { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
+import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { prepareBoundaryWake } from './round-boundary.js';
@@ -12,7 +13,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { readExecutionScope, type ExecutionScope, type RoleAddress } from '@rawdesk/contracts/base';
 import type { AccountReport, AccountState, RoundTerminal, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
-import type { RecoveryStatus, RegisteredAccount } from '@rawdesk/contracts/harness';
+import type { LocalAgent, RecoveryStatus, RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort } from '@rawdesk/command-runtime/round-ports';
@@ -30,6 +31,7 @@ import { attemptRef, intentRef, nextMailSelection, occurrenceSelection, put, typ
 
 const loginKind = 'execution.ACCOUNT_LOGIN_REQUIRED';
 const quotaKind = 'execution.ACCOUNT_QUOTA_EXHAUSTED';
+const reminderId = (kind: typeof loginKind | typeof quotaKind, accountRef: string) => JSON.stringify([kind, 'account', accountRef]);
 const vendorRound = (tx: TransactionReader, id: string) =>
   tx.readRow({ domain: 'execution.vendorRound', id })?.value as VendorRoundRef | undefined;
 
@@ -60,26 +62,86 @@ export function resumeAccountCommand(base: CommandHandler): CommandHandler {
   } };
 }
 
-function writeObservation(tx: WriteTransaction, observed: AccountState, origin: Origin, verifiedRecovery = false) {
-  const { account, changes } = observeAccountStatus(tx, observed, verifiedRecovery);
-  tx.apply(changes);
-  if (origin.attemptId && account.sourceRef === observed.sourceRef &&
+function writeObservation(tx: WriteTransaction, observed: AccountState, origin: Origin | undefined, verifiedRecovery = false,
+  reportedState = observed.state) {
+  const { account, changes } = observeAccountStatus(tx, observed, verifiedRecovery, reportedState);
+  if (changes.rows.length) tx.apply(changes);
+  if (origin?.attemptId && account.sourceRef === observed.sourceRef &&
       ['loginRequired', 'cooldown', 'exhausted'].includes(account.state))
     put(tx, { domain: 'execution.accountStop', id: account.accountRef }, { sourceRef: account.sourceRef, attemptId: origin.attemptId });
   for (const kind of [loginKind, quotaKind] as const) {
-    const itemId = JSON.stringify([kind, 'account', account.accountRef]);
+    const itemId = reminderId(kind, account.accountRef);
     const active = kind === loginKind ? account.state === 'loginRequired' : account.state === 'exhausted' || account.state === 'cooldown';
-    if (active && tx.readRow({ domain: 'owner-inbox.item', id: itemId })?.value.status !== 'open') {
+    const recovered = kind === loginKind ? account.state !== 'loginRequired' && (verifiedRecovery || account.state === 'available') :
+      reportedState === 'available' && account.state === 'available' && observed.sourceRef === account.sourceRef;
+    if (origin && active && tx.readRow({ domain: 'owner-inbox.item', id: itemId })?.value.status !== 'open') {
       const role = organizationName(tx, 'role', origin.role.roleId) ?? '这个岗位';
       tx.apply(openReminder(tx, { ...origin.scope, sourceRole: origin.role, conversationId: origin.conversationId,
-        sourceId: account.sourceRef ?? itemId, status: 'open', itemId, kind: kind, visibility: 'owner',
+        sourceId: account.sourceRef ?? itemId, status: 'open', itemId, kind, visibility: 'owner',
         body: failureBody(kind, role, agentName(tx, account.accountRef)) }, { ...account }));
-    } else if (account.state === 'available') {
+    } else if (recovered) {
       const rows = clearReminder(tx, itemId, kind);
       if (rows.length) tx.apply({ rows });
     }
   }
   return account;
+}
+
+// Reads and writes compare the same official sample with the registered login.
+export function discoveryObservation(tx: TransactionReader, account: RegisteredAccount,
+  agent: LocalAgent, subject?: { subjectId: string; sourceRef: string }) {
+  const { observation: sample, authenticated } = agent;
+  if (agent.state === 'unavailable' || !sample?.sourceRef || sample.observedAtMs === undefined) return;
+  const { accountRef, registration } = account;
+  const prior = readAccountStatus(tx, accountRef);
+  if ((prior.observedAtMs ?? -1) > sample.observedAtMs) return;
+  const { identityEvidenceRef, ...config } = registration;
+  const anchor = { domain: 'execution.accountAnchor', id: accountRef };
+  const previous = tx.readRow(anchor)?.value as AccountIdentityEvidence | undefined;
+  const identity = subject && { ...subject, registration: config };
+  const mismatch = !!(identity && (previous || identityEvidenceRef) && !sameAccount(tx, account, identity));
+  const verified = authenticated === true && !mismatch && (!!identity || registration.driverId === 'agy');
+  const state = registration.driverId === 'claude' && verified && sample.state === 'unknown' && prior.state === 'loginRequired'
+    ? 'available' : sample.state;
+  const observed = { ...sample, state, accountRef,
+    ...(sample.windows && { windows: sample.windows.map(w => ({ ...w, accountRef })) }) };
+  return { identity, anchor, previous, mismatch, verified, observed, prior, reportedState: sample.state };
+}
+
+export function observeDiscoveredLogin(tx: WriteTransaction, root: string, account: RegisteredAccount,
+  role?: RoleAddress, scope?: ExecutionScope) {
+  const found = discoveredLogin(root, account);
+  const reading = found && discoveryObservation(tx, account, found.agent, found.subject);
+  if (!reading) return;
+  const { identity, previous, anchor, mismatch, verified, observed, prior } = reading;
+  const { accountRef, registration } = account;
+  if (identity && mismatch) {
+    if (previous && !registration.identityEvidenceRef)
+      tx.apply(registerAccount(tx, { ...registration, identityEvidenceRef: previous.sourceRef }, previous).changes);
+    tx.apply(registerAccount(tx, { ...registration, identityEvidenceRef: identity.sourceRef }, identity).changes);
+    return 'identityChanged';
+  }
+  if (identity && !previous && !registration.identityEvidenceRef) put(tx, anchor, identity);
+  const origin = role && scope ? { role, scope, conversationId: 'owner/' + role.roleId } : undefined;
+  const status = writeObservation(tx, observed, origin, verified, reading.reportedState).state;
+  // Publishing account recovery cannot authorize the old vendor session to consume new mail.
+  if (verified && prior.state !== status && ['loginRequired', 'cooldown', 'exhausted'].includes(prior.state)) {
+    const stop = tx.readRow({ domain: 'execution.accountStop', id: accountRef })?.value;
+    const attempt = typeof stop?.attemptId === 'string' && tx.readRow(attemptRef(stop.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+    if (attempt && attempt.binding.accountRef === accountRef) {
+      const { round } = attempt.binding;
+      const originalScope = readExecutionScope(tx.company.companyId, attempt.binding);
+      const current = occupancyOf(tx, round.role, false).current;
+      if (current?.sessionId === round.sessionId && current.accountRef === accountRef && current.occupancyGeneration === round.occupancyGeneration &&
+          recoveryAgent(tx, round.role, originalScope)?.binding.selection.accountRef === accountRef) {
+        const ref = accountRecheckRef(round.role, round.sessionId, originalScope, accountRef);
+        if (!tx.readRow(ref)?.value.pending) put(tx, ref, { pending: true });
+      }
+    }
+  }
+  if (found.balance && verified) applyAccountBalance(tx, accountRef, { ...found.balance, state: observed },
+    createBudgetPort(() => undefined));
+  return status;
 }
 
 // The original terminal fact supplies its first observation time, even when
@@ -110,9 +172,8 @@ export function recordTerminalAccountState(tx: WriteTransaction, report: RoundTe
   // The original terminal and its raw reason remain in the chat evidence.
   // Task-11 may already have created a round-level item for this failure.
   if (error.code === 'ACCOUNT_LOGIN_REQUIRED') {
-    const ref = { domain: 'owner-inbox.item', id: JSON.stringify([loginKind, attemptId]) };
-    const item = tx.readRow(ref);
-    if (item?.value.status === 'open') put(tx, ref, { ...item.value, status: 'resolved' });
+    const rows = clearReminder(tx, JSON.stringify([loginKind, attemptId]), loginKind);
+    if (rows.length) tx.apply({ rows });
   }
   return account;
 }
@@ -231,7 +292,7 @@ function sameAccount(tx: TransactionReader, account: RegisteredAccount, identity
   return !check.pending && check.result.accountRef === account.accountRef;
 }
 
-export function applyAccountBalance(tx: WriteTransaction, accountRef: string, observed: OfficialObservation,
+export function applyAccountBalance(tx: WriteTransaction, accountRef: string, observed: Pick<OfficialObservation, 'state' | 'ordinaryUsageAllowed' | 'credits'>,
   budget: Pick<ReturnType<typeof createBudgetPort>, 'observeCredits'>) {
   const { ordinaryUsageAllowed, credits, state } = observed;
   if (!getValidator('#/definitions/AccountState')(state) || state.accountRef !== accountRef ||
@@ -372,7 +433,7 @@ export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest 
     const verifiedLogin = observed.authenticated && observed.state.state === 'unknown' &&
       (prior.state === 'loginRequired' || prior.state === 'cooldown' && prior.retryAtMs !== undefined && Date.now() >= prior.retryAtMs ||
         ownerRequestedRecheck(tx, round.role, prior));
-    const state = writeObservation(tx, verifiedLogin ? { ...observed.state, state: 'available' } : observed.state, origin, true);
+    const state = writeObservation(tx, verifiedLogin ? { ...observed.state, state: 'available' } : observed.state, origin, true, observed.state.state);
     if ('observeCredits' in ports.budget) applyAccountBalance(tx, account.accountRef, observed, ports.budget as ReturnType<typeof createBudgetPort>);
     if (!('estimate' in request)) return;
     const resume = cold ? { vendorSessionId: session.vendorSessionId, generation: session.vendorConnectionGeneration + 1 } : request.resume;

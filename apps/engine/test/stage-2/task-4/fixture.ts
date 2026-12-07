@@ -36,8 +36,7 @@ export const account = { accountRef: 'account', accountConfigVersion: 'v1', acco
 const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
 const service = () => { throw new Error('No external service expected'); };
 
-export function fixture() {
-  const db = openCompanyDatabase({ path: ':memory:', company });
+export function fixture(db = openCompanyDatabase({ path: ':memory:', company })) {
   const writer = companyTransactions(db, company);
   const budget = createBudgetPort(() => undefined);
   function write<T>(fn: (tx: WriteTransaction) => T): T {

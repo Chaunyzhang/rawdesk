@@ -1,7 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { userInfo, tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { officialEnvironment } from '@rawdesk/contracts/harness';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import type { AccountState } from '@rawdesk/contracts/driver';
@@ -12,11 +11,6 @@ import { accountSnapshot, windowReadings, type AccountSnapshot } from '@rawdesk/
 type Config = { executable: string; configDir: string; accountRef: string };
 const run = promisify(execFile);
 const subject = (email: string) => createHash('sha256').update(email).digest('hex');
-function userEnv(): NodeJS.ProcessEnv {
-  const { homedir, username } = userInfo();
-  return { HOME: homedir, USER: username, LOGNAME: username, TMPDIR: tmpdir(), PATH: process.env.PATH };
-}
-
 export function codexBalance(snapshot: AccountSnapshot) {
   const balances = new Set<bigint>();
   for (const { credits } of Object.values(snapshot.buckets)) {
@@ -38,7 +32,9 @@ export async function codexAccountStatus(accountRef: string, identity: IdentityR
   if (identity.result.account === null && identity.result.requiresOpenaiAuth === true) return { state: { ...state, state: 'loginRequired' } };
   const account = identity.result.account as { type?: string; email?: string } | undefined;
   if (account?.type !== 'chatgpt' || !account.email) return;
-  const snapshot = await limits();
+  const identityOnly = { state: { ...state, state: 'unknown' as const }, subjectId: subject(account.email), identitySource, authenticated: true };
+  const snapshot = await limits().catch(() => undefined);
+  if (!snapshot) return identityOnly;
   const { ordinaryUsageAllowed, sourceRef, observedAtMs } = snapshot;
   const reading: AccountState = { accountRef, sourceRef, observedAtMs, state: ordinaryUsageAllowed === true ? 'available' :
     ordinaryUsageAllowed === false ? 'exhausted' : 'unknown', windows: windowReadings(snapshot) };
@@ -47,8 +43,7 @@ export async function codexAccountStatus(accountRef: string, identity: IdentityR
 }
 
 export async function claudeAccountStatus(config: Config, cwd: string) {
-  const env = userEnv();
-  if (resolve(config.configDir) !== resolve(env.HOME!, '.claude')) env.CLAUDE_CONFIG_DIR = config.configDir;
+  const env = await officialEnvironment('claude', config.configDir, cwd);
   let stdout: string;
   try { ({ stdout } = await run(config.executable, ['auth', 'status', '--json'], { cwd, env, timeout: 5000 })); }
   catch (error) {
@@ -64,9 +59,18 @@ export async function claudeAccountStatus(config: Config, cwd: string) {
   return { state: { ...state, state: 'unknown' }, authenticated: true, identitySource: sourceRef, subjectId: subject(status.email) };
 }
 
-export async function agyAccountStatus(config: Config, cwd: string, version: string) {
+export async function agyAccountStatus(config: Config, cwd: string, version: string, instanceRoot = cwd) {
   const args = quotaArguments(version);
-  const { stdout } = await run(config.executable, [...args, '--app-data-dir', config.configDir], { cwd, env: userEnv(), timeout: 5000 });
+  let stdout: string;
+  try {
+    ({ stdout } = await run(config.executable, [...args, '--app-data-dir', config.configDir],
+      { cwd, env: await officialEnvironment('agy', config.configDir, instanceRoot), timeout: 5000 }));
+  } catch (reason) {
+    // Generic network failures and an unavailable credential service give no login evidence.
+    const result = reason as { code?: number; stdout?: string; stderr?: string };
+    if (result.code !== 1 || !/(?:not (?:logged|signed) in|login required|unauthenticated)/i.test((result.stdout ?? '') + (result.stderr ?? ''))) return;
+    return { state: { accountRef: config.accountRef, state: 'loginRequired', observedAtMs: Date.now(), sourceRef: 'agy/usage/' + randomUUID() } };
+  }
   const observedAtMs = Date.now(), sourceRef = 'agy/usage/' + randomUUID();
   const windows = quotaWindows(JSON.parse(stdout), config.accountRef, observedAtMs, sourceRef);
   if (!windows.length) return;
@@ -78,8 +82,9 @@ export async function agyAccountStatus(config: Config, cwd: string, version: str
 
 // This process has no thread or tool session. Only initialization and the two account reads are sent.
 async function coldCodex(config: Config, cwd: string) {
+  const env = await officialEnvironment('codex', config.configDir, cwd);
   const args = await codexLaunchArgs(config.configDir, []);
-  const child = spawn(config.executable, args, { cwd, env: { ...userEnv(), CODEX_HOME: config.configDir }, stdio: ['pipe','pipe','ignore'] });
+  const child = spawn(config.executable, args, { cwd, env, stdio: ['pipe','pipe','ignore'] });
   const lines = createInterface({ input: child.stdout });
   const iter = lines[Symbol.asyncIterator]();
   child.on('error', () => lines.close());
@@ -116,7 +121,7 @@ export async function queryInstalledAccount(input: string) {
   if (cfg.driverId === 'claude') sample = await claudeAccountStatus(cfg, cwd);
   else if (cfg.driverId === 'codex') sample = await coldCodex(cfg, cwd);
   else if (cfg.driverId === 'agy') {
-    const { stdout } = await run(cfg.executable, ['--version'], { cwd, env: userEnv(), timeout: 3000 });
+    const { stdout } = await run(cfg.executable, ['--version'], { cwd, env: await officialEnvironment('agy', cfg.configDir, cwd), timeout: 3000 });
     const version = /\b(\d+\.\d+\.\d+)\b/.exec(stdout)?.[1];
     if (version) sample = await agyAccountStatus(cfg, cwd, version);
   }

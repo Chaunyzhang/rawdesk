@@ -1,4 +1,3 @@
-import type { BroadcastChannel } from 'node:worker_threads';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import { sameInstance } from '@rawdesk/contracts/devices';
@@ -37,9 +36,9 @@ import { grantRef } from '@rawdesk/privacy/grant';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
-import { explicitProfile, missingAccountNotice, watchExecutionConfig, type LaunchProfile } from './account-config.js';
 import { roleAgent } from './role-agent.js';
-import { accountRecheckRef, latestVendorRound, ownerRequestedRecheck } from './account-recovery.js';
+import { explicitProfile, missingAccountNotice, type LaunchProfile } from './account-config.js';
+import { accountRecheckRef, latestVendorRound, observeDiscoveredLogin, ownerRequestedRecheck } from './account-recovery.js';
 import { restoredRound } from './version-schedule.js';
 import { currentBoundaryCredentials } from './boundary-credentials.js';
 import { safeWakeBoundary } from './wait-boundary.js';
@@ -50,15 +49,6 @@ import { attemptRef, pendingOccurrenceSelection, occurrenceSelection, nextMailSe
 export interface IdleRound {
   tree: OpenRound['tree']; generation: number; proxyHeader: OpenRound['header'];
   configuration: string; systemPrompt?: string; through: number; cliSecret: string; occupancyGeneration: number;
-}
-
-// A pending wake can be waiting only for its local launch profile. Recheck it
-// after this writer rescans or another thread publishes a refreshed profile.
-export function watchRoundProfiles(root: string, channel: BroadcastChannel, schedule: () => void) {
-  const profiles = watchExecutionConfig(root, channel);
-  const wake = () => { setImmediate(schedule); };
-  channel.addEventListener('message', wake);
-  return { ...profiles, rescanned() { profiles.publish(); wake(); } };
 }
 
 type LaunchConfig = LaunchProfile;
@@ -99,7 +89,7 @@ export function prepareRound(deps: {
     const profile: LaunchConfig | undefined = frozen ?? configured;
     if (!profile) {
       if (account.source === 'missing' || localBinding) {
-        const notice = missingAccountNotice(tx, role, scope);
+        const notice = missingAccountNotice(tx, role, scope, localBinding);
         if (notice.rows.length) tx.apply(notice);
       }
       return;
@@ -107,6 +97,15 @@ export function prepareRound(deps: {
     if (configured) {
       const rows = clearAgentMissing(tx, role, scope);
       if (rows.length) tx.apply({ rows });
+    }
+    if (!unsent && profile.account) {
+      const state = observeDiscoveredLogin(tx, options.endpoint.instanceRoot, profile.account, role, scope);
+      if (state === 'identityChanged') return;
+      // A stopped vendor session reaches the original-session probe below. Before
+      // the first round, discovery is the only source that can clear this stop.
+      if (!tx.readRow({ domain: 'execution.accountStop', id: profile.account.accountRef }) &&
+          (state === 'loginRequired' || state === 'exhausted' &&
+          tx.readRow({ domain: 'occupancy.accountStatus', id: profile.account.accountRef })?.value.ordinaryUsageAllowed !== false)) return;
     }
     const currentSession = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.sessionId;
     const restored = typeof currentSession === 'string' ? restoredRound(tx, role.roleId, currentSession) : undefined;
@@ -163,7 +162,7 @@ export function prepareRound(deps: {
         intentId: unsent?.intentId ?? randomUUID(), currency: config.currency,
         estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
           kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',
-          reason: '本机账号配置的轮前预估', sourceRef: config.estimateSource,
+          reason: '本机 Agent 的轮前用量预估', sourceRef: config.estimateSource,
         },
       },
     };

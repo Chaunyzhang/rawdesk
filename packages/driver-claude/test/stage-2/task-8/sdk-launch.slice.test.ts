@@ -1,8 +1,10 @@
 import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { startClaude } from '../../../src/sdk.js';
 
 const { queries } = vi.hoisted(() => ({ queries: [] as { close(): void }[] }));
@@ -25,10 +27,13 @@ it.each([
   const header = (requestId: string) => ({ requestId, sender: site, receiver: site, protocolMajor: 1,
     connectionGeneration: 1, engineLaunchId: 'engine' });
   const output = new PassThrough({ objectMode: true });
-  const cwd = tmpdir();
+  const cwd = mkdtempSync(join(tmpdir(), 'rawdesk-i17-sdk-'));
+  vi.stubEnv('HOME', cwd);
+  vi.stubEnv('USERPROFILE', cwd);
+  onTestFinished(() => { vi.unstubAllEnvs(); rmSync(cwd, { recursive: true, force: true }); });
   const prompt = 'This local test prompt must be absent from launch evidence.';
   let sequence = 0;
-  const launch = vi.fn(() => ({ events: new EventEmitter(), output: output as AsyncIterable<TreeOutput>,
+  const launch = vi.fn((options: { args: string[] }) => ({ events: new EventEmitter(), output: output as AsyncIterable<TreeOutput>,
     killed: false, exitCode: null, kill: () => true, endInput: async () => {} }));
   const session = startClaude({ cwd, configDir: cwd, executable: process.execPath, model: 'model',
     environment: {}, systemPrompt: prompt, ...(apiBudget && { apiBudget }) }, '00000000-0000-4000-8000-000000000009', {
@@ -51,11 +56,11 @@ it.each([
     await session.publishRawdeskMcp('http://127.0.0.1:1234/mcp');
     const launchArgs = session.launchEvidence()?.args;
     expect(launch).toHaveBeenCalledTimes(1);
-    expect(launchArgs).toEqual(expect.arrayContaining([
-      '--setting-sources=', '--strict-mcp-config', '--system-prompt-snapshot', 'off', '--settings', '{"autoMemoryEnabled":false}',
-    ]));
-    expect(launchArgs?.filter(arg => arg.startsWith('--max-budget-usd'))).toEqual(
-      apiBudget ? ['--max-budget-usd=' + apiBudget.remainingUsd] : []);
+    expect(launch.mock.calls[0]![0].args).not.toContain('--safe-mode');
+    expect(launchArgs).toEqual([
+      ...(apiBudget ? ['--max-budget-usd=' + apiBudget.remainingUsd] : []), '--setting-sources=', '--strict-mcp-config',
+      '--system-prompt-snapshot', 'off', '--replay-user-messages', '--settings', '{"autoMemoryEnabled":false}',
+    ]);
     expect(JSON.stringify(launchArgs)).not.toContain(prompt);
   } finally {
     queries.pop()!.close();

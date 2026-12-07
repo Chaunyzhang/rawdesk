@@ -106,9 +106,9 @@ const descriptions: Record<string, string> = {
     'W={ownerDeviceId:"设备ID",rootId:"已登记的根",relativePath:"."}。公司办公室用 changes.office=W。' +
     '在业务上设置 changes.relations，例如 [{relationId:"leader-pm",kind:"supervises",from:{kind:"role",id:"leader"},to:{kind:"role",id:"pm"}}]。' +
     '传该对象的完整关系列表。要恢复历史版本，传 subject 和 restoreVersion。',
-  'occupancy.bindAccount': '给空岗首次选 Agent，target 用该岗位地址（公司地址加 roleId），expectedVersion=0，' +
-    'params={selection:{accountRef:"已登记的Agent引用"},scope:{scope:"business",companyId:"本公司ID",businessId:"lab"},occupancyGeneration:0}。' +
-    '已有绑定填绑定的当前版本。在岗换人填当前代次和 mode（carry 或 clear）。',
+  'occupancy.selectAgent': '给岗位选 Agent。用 agents.list（view=agents）取 catalog 里的 driverId 和 execution，用 agents.bindings（view=agents）取岗位的 scope、bindingVersion 和 occupancyGeneration。' +
+    'target 填岗位地址，expectedVersion 填 bindingVersion，params 填 agent、scope、occupancyGeneration 和可选的 model。在岗换人须选 carry（带进度）或 clear（清上下文）。',
+  'occupancy.bindAccount': '旧版绑定入口。给岗位选 Agent 请用 occupancy.selectAgent。',
   'inbox.reply': 'Answer a question addressed to you (kind="answer"), or give an invited opinion (kind="opinion").',
 };
 

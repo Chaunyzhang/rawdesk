@@ -1,7 +1,7 @@
 import { companyBinding, firstCompanyThreads } from './runtime/company-threads.js';
 import { publishInboxChanges } from '@rawdesk/command-runtime/inbox-commands';
 import { watchExecutionConfig } from './execution/account-config.js';
-import { rescanAgents } from './execution/agent-commands.js';
+import { companyAgentProfiles, rescanAgents } from './execution/agent-commands.js';
 import { artifactLeaseCommits, artifactTransport, companyArtifacts } from './execution/peer-artifacts.js';
 import { peerRpcWriter, sessionWorkspaceAuthority } from './mcp/peer-rpc.js';
 import { randomUUID } from 'node:crypto';
@@ -30,7 +30,7 @@ import { operations as allRoundOps } from '@rawdesk/contracts/round/operations';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { engineAt, localFailure } from '@rawdesk/device-transport/local';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
 import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
 import {
   notifyDecisions, notifyRemoteDecision, approvalRequestCommand, approvalDecisionCommands, managedToolActions,
@@ -38,7 +38,7 @@ import {
 import { peerReconciliation } from './execution/peer-approval.js';
 import { deliveryStore } from './execution/broker.js';
 import { companyAccountProbes } from './execution/account-probes.js';
-import { reconcileRetiredLaunch, watchRoundProfiles } from './execution/prepare-round.js';
+import { reconcileRetiredLaunch } from './execution/prepare-round.js';
 import { supervisorPeerExecution } from './execution/peer-placement.js';
 import { companyPlacement } from './execution/placement.js';
 import { interruptHandler } from './execution/intervene.js';
@@ -122,11 +122,12 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const control = controls(options, binding.enrollment);
   const root = options.endpoint.instanceRoot;
   const mail = mailHandlers(options.presets, company, dirname(binding.path), creatorAgent(root));
-  const profiles = watchRoundProfiles(root, new BroadcastChannel('execution-config/' + options.launch), () => schedule());
   const idle = new Map<string, IdleRound>();
   const sockets = new Set<Socket>();
   const actor: AuthenticatedCaller = { source: options.instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
   const commit = companyCommit(writer, company, actor);
+  const profiles = companyAgentProfiles(options, db, commit, () => state.active && !state.relinquished && !state.closing,
+    () => { committed.postMessage(watermark(db)); setImmediate(schedule); });
   const reader = finalReaders.companyReader(options, company.companyId);
   const devices = deviceWriter(options, company, db, writer, commit, reader.read, committed);
   const mailTransport = peerMailTransport(options, company);

@@ -40,10 +40,10 @@ it('lists every inbox kind produced by the engine and its domains', () => {
           values(kind.initializer).forEach(value => kinds.add(value));
         } else if (ts.isShorthandPropertyAssignment(kind)) {
           const binding = checker.getShorthandAssignmentValueSymbol(kind)?.valueDeclaration;
-          if (!binding || !ts.isVariableDeclaration(binding) || !binding.initializer) {
-            throw new Error('Inbox kind cannot be enumerated: ' + kind.getText());
-          }
-          values(binding.initializer).forEach(value => kinds.add(value));
+          // A for-of binding has no initializer. Its literal union is available at the use site.
+          const expression = binding && ts.isVariableDeclaration(binding) && binding.initializer
+            ? binding.initializer : kind.name;
+          values(expression).forEach(value => kinds.add(value));
         }
       }
     }

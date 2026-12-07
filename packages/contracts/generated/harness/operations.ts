@@ -191,7 +191,7 @@ export const operations = {
       "role"
     ],
     "target": "base.json#/definitions/CompanyAddress",
-    "params": "#/definitions/CapacityParams",
+    "params": "#/definitions/AgentListParams",
     "result": "#/definitions/LocalAgentList",
     "error": "base.json#/definitions/CommandError",
     "cli": [
@@ -217,6 +217,38 @@ export const operations = {
       "rescan"
     ],
     "mcp": "agents_rescan"
+  },
+  "occupancy.selectAgent": {
+    "description": "Select an Agent and model for a role on its execution instance.",
+    "kind": "command",
+    "owner": "occupancy",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/RoleAddress",
+    "params": "#/definitions/SelectAgentParams",
+    "result": "#/definitions/AgentSelectionReceipt",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "occupancy",
+      "select-agent"
+    ],
+    "mcp": "occupancy_select_agent"
+  },
+  "agents.login": {
+    "description": "Get the official interactive login invocation for an installed local Agent.",
+    "kind": "query",
+    "owner": "occupancy",
+    "callers": [
+      "owner"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/AgentLoginParams",
+    "result": "#/definitions/AgentLoginLaunch",
+    "error": "base.json#/definitions/CommandError",
+    "cli": null,
+    "mcp": null
   },
   "agents.bindings": {
     "description": "Read effective Agent selections for each role.",
@@ -291,13 +323,23 @@ export interface OperationTypes {
   };
   "agents.list": {
     target: import("../base/types.js").CompanyAddress;
-    params: Record<string, never>;
+    params: import("./types.js").AgentListParams;
     result: import("./types.js").LocalAgentList;
   };
   "agents.rescan": {
     target: import("../base/types.js").CompanyAddress;
     params: Record<string, never>;
     result: import("./types.js").AgentScanTime;
+  };
+  "occupancy.selectAgent": {
+    target: import("../base/types.js").RoleAddress;
+    params: import("./types.js").SelectAgentParams;
+    result: import("./types.js").AgentSelectionReceipt;
+  };
+  "agents.login": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").AgentLoginParams;
+    result: import("./types.js").AgentLoginLaunch;
   };
   "agents.bindings": {
     target: import("../base/types.js").CompanyAddress;

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { BroadcastChannel } from 'node:worker_threads';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
 import { companyTransactions } from '@rawdesk/sqlite-store/writer';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -12,6 +12,7 @@ import { registerAccount } from '@rawdesk/occupancy/accounts';
 import type { PeerIdentity } from '@rawdesk/contracts/devices';
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { RoundUpdates } from '../../../src/runtime/round-updates.js';
 import type { Start } from '../../../src/runtime/writer-config.js';
 import { mailHandlers } from '../../../src/server.js';
 import { interventionMailHandler } from '../../../src/execution/intervene.js';
@@ -58,10 +59,14 @@ export function companyForPeer(root: string, executor: PeerIdentity, generation:
   const schedule = () => {};
   const controlForRound = roundControls({ options, db, commit, state, committed, liveControls, schedule });
   const probes = companyAccountProbes(options, company, db, commit, state, committed);
-  const actions = roundWriterActions({ observeAccount: probes.observe, db, root, commit, identity: { company, writerEpoch: 1, engineLaunchId: options.launch,
+  const updates = new RoundUpdates(() => {});
+  const actions = roundWriterActions({ drafts: async input => {
+    commit('test.readDraft', tx => updates.receive({ ...tx, commitSequence: watermark(db) }, input));
+    return {};
+  }, observeAccount: probes.observe, db, root, commit, identity: { company, writerEpoch: 1, engineLaunchId: options.launch,
     build: { buildId: 'engine-build', artifactDigest: 'a'.repeat(64) } }, liveControls, controlForRound, sessions: companySessions(db),
     tools: createSessionTools(groups, new Map()), committed, schedule });
-  return { close() { state.closing = true; committed.close(); db.close(); }, grant, company, account, probes, liveControls, invalidReportItemId,
+  return { close() { state.closing = true; updates.close(); committed.close(); db.close(); }, grant, company, account, probes, liveControls, invalidReportItemId,
     audits(id: string) {
       return db.prepare("SELECT json_extract(value_json,'$.result') AS result FROM current_rows WHERE domain='privacy.injectionAudit' AND json_extract(value_json,'$.attemptId')=?").all(id).map(row => row.result);
     },
