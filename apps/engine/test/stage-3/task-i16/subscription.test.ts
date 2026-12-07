@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { companyReaders } from '../../../src/runtime/readers.js';
+import { worldReaders } from '../../../src/runtime/readers.js';
 import { editor, host, owner } from '../../stage-2/task-4/fixture.js';
 
 it('advances through empty snapshots and emits a first-delta timestamp only alongside a changed draft', async () => {
@@ -13,7 +13,7 @@ it('advances through empty snapshots and emits a first-delta timestamp only alon
     { position: { watermark: 7 }, roundChanges: [change], timing: { firstDeltaAtMs: 40, commitSequence: 7, committedAtMs: 70 } },
     { position: { watermark: 8 }, itemIds: ['updated-item'] },
   ];
-  const read = companyReaders({ instance: host, launch: 'i16-test' } as never, { localOwner: () => true } as never, {
+  const read = worldReaders({ instance: host, launch: 'i16-test' } as never, { localOwner: () => true } as never, {
     finalReader: () => ({ request({ after }: { after: number }) {
       cursors.push(after);
       const page = projected.shift();
@@ -25,7 +25,7 @@ it('advances through empty snapshots and emits a first-delta timestamp only alon
   } as never)['conversation.subscribe']!;
   const stream = read({ protocolMajor: 1, method: 'conversation.subscribe', commandId: 'subscribe', target: editor,
     params: { includeTiming: true, includeRoundActivity: true, afterSequence: 2 } }, {
-    caller: owner, signal: new AbortController().signal, company: () => ({ get changed() { return changed.signal; } }),
+    caller: owner, signal: new AbortController().signal, world: () => ({ get changed() { return changed.signal; } }),
   } as never)[Symbol.asyncIterator]();
   try {
     expect((await stream.next()).value).toMatchObject({ speechDraft: draft, timing: { firstDeltaAtMs: 40 }, commitSequence: 4 });

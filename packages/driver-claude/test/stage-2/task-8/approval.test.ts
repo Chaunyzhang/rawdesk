@@ -5,7 +5,7 @@ import { type AppliedConfig, type ClaudeRound } from '../../../src/events.js';
 import { allowPreToolUse, preToolUseHooks } from '../../../src/pre-tool.js';
 import { listedPermissions } from '../../../src/reattach.js';
 
-const role = { deviceId: 'desk', instanceId: 'instance', companyId: 'company', roleId: 'editor' };
+const role = { deviceId: 'desk', instanceId: 'instance', worldId: 'world', roleId: 'editor' };
 const target = { round: { role, sessionId: 'seat-session', occupancyGeneration: 1, roundId: 'round', attemptId: 'original' },
   vendorSessionId: 'claude-session', vendorConnectionGeneration: 1 };
 const config: AppliedConfig = { cwd: '/work', tree: { launchId: 'launch', treeId: 'tree', treeGeneration: 1 },

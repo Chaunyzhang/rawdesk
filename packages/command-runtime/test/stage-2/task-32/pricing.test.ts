@@ -3,7 +3,7 @@ import type { MeterReading } from '@rawdesk/contracts/driver';
 import { registerAccount } from '@rawdesk/occupancy/accounts';
 import { execute } from '../../../src/execute.js';
 import { setPriceSourceGrant } from '../../../src/pricing-commands.js';
-import { basis, boss, business, company, comparable, device, editor, exact, fixture, global, ordinary, scope, tokens } from './fixture.js';
+import { basis, boss, business, world, comparable, device, editor, exact, fixture, global, ordinary, scope, tokens } from './fixture.js';
 
 it('publishes only for an owner-authorized source and binds an immutable version to its vendor and currency', () => {
   const f = fixture();
@@ -14,7 +14,7 @@ it('publishes only for an owner-authorized source and binds an immutable version
     expect(f.publish(comparable, editor)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
     expect(f.publish({ ...comparable, version: 'owner-published' }, ordinary)).toMatchObject({ status: 'applied' });
     expect(() => f.write(tx => tx.apply(setPriceSourceGrant(tx, editor, f.control, 'catalog', editor.subjectId, true)))).toThrow();
-    expect(execute(f.writer, { protocolMajor: 1, method: 'pricing.publish', target: company, commandId: 'self', params: {
+    expect(execute(f.writer, { protocolMajor: 1, method: 'pricing.publish', target: world, commandId: 'self', params: {
       table: comparable, grant: { sourceRef: 'catalog', subjectId: editor.subjectId } } }, editor, f.handler))
       .toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
     f.write(tx => tx.apply(setPriceSourceGrant(tx, boss, f.control, 'catalog', editor.subjectId, true)));
@@ -143,7 +143,7 @@ it('keeps unlinked child evidence and adds only independent children to the orig
     expect(pending).not.toHaveProperty('parentSourceId');
     expect(pending).not.toHaveProperty('amount');
     expect(detail.usage.map(e => e.reading.sourceId).sort()).toEqual(['child/2', 'child/3', 'parent-total']);
-    expect(detail.postings.filter(p => p.scope.kind === 'company' && p.repricing)).toMatchObject([{ amount: -6 }]);
+    expect(detail.postings.filter(p => p.scope.kind === 'world' && p.repricing)).toMatchObject([{ amount: -6 }]);
     expect(f.balance(global).used).toBe(6);
   } finally { f.db.close(); }
 });

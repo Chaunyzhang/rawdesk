@@ -1,4 +1,4 @@
-// Drive both signed desktops against one company using two real engine launches.
+// Drive both signed desktops against one world using two real engine launches.
 import assert from 'node:assert/strict';
 import { fork, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -14,17 +14,17 @@ const systemPresence = flags.includes('--system-presence');
 const repo = fileURLToPath(new URL('../../../../', import.meta.url));
 const engine = createRequire(join(repo, 'apps/engine/package.json'));
 const { listenLocal, socketDirectory } = engine('@rawdesk/device-transport/local');
-const { openCompanyDatabase } = engine('@rawdesk/sqlite-store/company-db');
+const { openWorldDatabase } = engine('@rawdesk/sqlite-store/world-db');
 const instance = { deviceId: 'proof-mac', instanceId: basename(root) };
 assert.ok(instance.instanceId.startsWith('proof36-'));
 const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
-const company = { ...instance, companyId: 'sample' };
+const world = { ...instance, worldId: 'sample' };
 const record = join(root, 'owner-control.json');
 assert.equal(existsSync(record), false, 'the first engine must start before the desktop enrolls');
 writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }), { flag: 'wx', mode: 0o600 });
-const path = join(root, 'companies/company-sample/company.sqlite');
+const path = join(root, 'worlds/world-sample/world.sqlite');
 mkdirSync(dirname(path), { recursive: true });
-const db = openCompanyDatabase({ path, company });
+const db = openWorldDatabase({ path, world });
 const rows = db.prepare('SELECT version,value_json FROM current_rows WHERE domain=? ORDER BY commit_sequence');
 const build = { buildId: 'proof-build', artifactDigest: 'a'.repeat(64) };
 const executionLink = randomUUID();
@@ -71,7 +71,7 @@ async function driveDesktop(step) {
 
 async function runEngine(steps) {
   const launch = randomUUID();
-  // Use the incumbent writer from the company database just as the supervisor does on restart.
+  // Use the incumbent writer from the world database just as the supervisor does on restart.
   const previous = db.prepare("SELECT value_json FROM current_rows WHERE domain='runtime.writer' AND id='current'")
     .all().map(row => JSON.parse(row.value_json));
   const child = fork(join(repo, 'apps/engine/target/src/main.js'), ['--instance=' + instance.instanceId], {
@@ -84,7 +84,7 @@ async function runEngine(steps) {
       if (message.engineLaunchId === launch) resolve(message);
     }));
     child.send({ instance, endpoint, launch, presets: join(repo, 'presets'), previous,
-      initial: previous.length ? [] : [company], buildId: basename(root), build });
+      initial: previous.length ? [] : [world], buildId: basename(root), build });
     assert.deepEqual(await Promise.race([ready, exited]), { ...instance, engineLaunchId: launch });
     activeLaunch = launch;
     if (original) assert.deepEqual(readFileSync(record), original, 'engine restart changed the desktop registration');

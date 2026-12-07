@@ -81,7 +81,7 @@ pub struct Identity {
 }
 
 fn check_round(a: &RoundRef, b: &RoundRef) -> bool {
-    a.role.company_id == b.role.company_id
+    a.role.world_id == b.role.world_id
         && a.role.role_id == b.role.role_id
         && a.role.device_id == b.role.device_id
         && a.role.instance_id == b.role.instance_id
@@ -682,7 +682,7 @@ mod tests {
         let host = proxy.attach(binding(Consumer::DriverHost, 1))?;
         let archive = proxy.attach(binding(Consumer::Archive, 1))?;
         let header = ack(&tree, Consumer::Engine, 1, 0).header;
-        let round = serde_json::json!({"role":{"deviceId":"device-A","instanceId":"instance-A","companyId":"c","roleId":"r"},
+        let round = serde_json::json!({"role":{"deviceId":"device-A","instanceId":"instance-A","worldId":"c","roleId":"r"},
             "attemptId":"attempt","sessionId":"session","roundId":"round","occupancyGeneration":1});
         proxy.set_active_round(Some(serde_json::from_value(round.clone())?))?;
         let wait_until = |check: &dyn Fn() -> io::Result<bool>| -> io::Result<()> {

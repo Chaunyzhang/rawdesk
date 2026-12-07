@@ -13,22 +13,22 @@ import { identity, trust } from '../task-17/lan-fixture.js';
 
 it('looks up one admitted command across link and writer changes and refuses unauthorized workspace targets', async () => {
   const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
-  const { A, execution, frameFor, host, hostSession, mcpSecret, origin, pairPorts, proofCompany, sha } = await import(
+  const { A, execution, frameFor, host, hostSession, mcpSecret, origin, pairPorts, proofWorld, sha } = await import(
     pathToFileURL(join(repo, 'apps/engine/test/stage-3/task-18/fixture.ts')).href);
   const root = mkdtempSync(join(tmpdir(), 'rd-rpc-'));
-  const company = proofCompany(root, A);
+  const world = proofWorld(root, A);
   const holderIdentity = identity(), executorIdentity = identity();
-  const holder: PeerIdentity = { mode: 'company', companyId: A.companyId, address: host, fingerprint: holderIdentity.fingerprint };
-  const executor: PeerIdentity = { mode: 'executor', address: execution, allowedCompanies: [A], fingerprint: executorIdentity.fingerprint };
+  const holder: PeerIdentity = { mode: 'world', worldId: A.worldId, address: host, fingerprint: holderIdentity.fingerprint };
+  const executor: PeerIdentity = { mode: 'executor', address: execution, allowedWorlds: [A], fingerprint: executorIdentity.fingerprint };
   const begun = Promise.withResolvers<void>();
   const complete = Promise.withResolvers<void>();
   const persisted = Promise.withResolvers<void>();
   const operations: string[] = [];
-  const f = hostSession(company, new Map<string, (request: WireCommandEnvelope) => Promise<unknown>>([
+  const f = hostSession(world, new Map<string, (request: WireCommandEnvelope) => Promise<unknown>>([
     ['organization.read', async (request: WireCommandEnvelope) => {
       operations.push(request.commandId);
       if (request.commandId === 'before-break') { begun.resolve(); await complete.promise; }
-      return { companies: ['fixture'] };
+      return { worlds: ['fixture'] };
     }],
     ['workspaces.list', async request => {
       operations.push(request.commandId);
@@ -38,22 +38,22 @@ it('looks up one admitted command across link and writer changes and refuses una
   let engineLaunchId = 'writer-1';
   let left!: ReturnType<typeof createLanNode>;
   let right!: ReturnType<typeof createLanNode>;
-  const route = peerRoundRoute(company.options.endpoint, root, () => ({
+  const route = peerRoundRoute(world.options.endpoint, root, () => ({
     live: address => left.live(address), request: (peer, generation, kind, wire, signal, onSending) =>
       left.request(peer, kind, wire, undefined, signal, generation, onSending),
   }));
-  route.rpcWriter({ current: () => engineLaunchId, async call(_company, _writer, method, params) {
+  route.rpcWriter({ current: () => engineLaunchId, async call(_world, _writer, method, params) {
     if (method === 'peerRpcLink') return f.peerRpcLink();
     const result = await f[method](params as never);
     if (method === 'peerRpc') persisted.resolve();
     return result;
   } });
-  left = createLanNode(holder, holderIdentity, { ...pairPorts(company, [executor]),
-    ...route.options({ address: host, kind: 'test', mode: 'company' }).remote! });
+  left = createLanNode(holder, holderIdentity, { ...pairPorts(world, [executor]),
+    ...route.options({ address: host, kind: 'test', mode: 'world' }).remote! });
   right = createLanNode(executor, executorIdentity, trust(holder, { operations: {}, async *deliver() {} }), () => {
     const [client, server] = duplexPair(); left.acceptStream(server); return client;
   });
-  const link = () => ({ company: A, execution, engineLaunchId, connectionGeneration: right.live(host)!.connectionGeneration,
+  const link = () => ({ world: A, execution, engineLaunchId, connectionGeneration: right.live(host)!.connectionGeneration,
     commandVersions: right.live(host)!.commandVersions });
   const call = (frame: ReturnType<typeof frameFor> | RemoteSessionRPCLookup, kind: 'query' | 'command' = 'command') =>
     right.requestOnControl(holder, frame.header.connectionGeneration, kind, { target: A, protocolMajor: 1,
@@ -109,11 +109,11 @@ it('looks up one admitted command across link and writer changes and refuses una
   } finally {
     complete.resolve();
     await Promise.all([left.close(), right.close()]);
-    await company.close();
+    await world.close();
     rmSync(root, { recursive: true, force: true });
   }
 
   function linkIfDisconnected() {
-    return { company: A, execution, connectionGeneration: 2 };
+    return { world: A, execution, connectionGeneration: 2 };
   }
 });

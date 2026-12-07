@@ -1,12 +1,13 @@
 import { expect, it } from 'vitest';
 import { getValidator as driver } from '@rawdesk/contracts/driver/validate';
+import { openRoundDigest } from '@rawdesk/contracts/harness';
 import { getValidator as harness } from '@rawdesk/contracts/harness/validate';
 import { checkRemoteOpenRound, checkRemoteRpcLookup, checkRemoteRpcReply, checkRemoteSegment, checkRemoteSessionRpc, checkTreeOwnership,
   remoteReclaimThrough, type AuthenticatedExecutionLink } from '@rawdesk/contracts/devices/execution';
-import { company, execution, otherInstance, samples } from './samples.js';
+import { world, execution, otherInstance, samples } from './samples.js';
 
 const { localOpen, remoteOpen, segment, archiveAck } = samples;
-const link: AuthenticatedExecutionLink = { company, execution, engineLaunchId: 'engine-5', connectionGeneration: 6,
+const link: AuthenticatedExecutionLink = { world, execution, engineLaunchId: 'engine-5', connectionGeneration: 6,
   commandVersions: { 'execution.openRound': 1, 'execution.rpc': 1, 'execution.rpcLookup': 1, 'execution.segment': 1, 'execution.archiveAck': 1 } };
 const reconnected = { ...link, connectionGeneration: 7 };
 
@@ -17,7 +18,7 @@ it('keeps the local open readable and binds the remote open to the issued permit
   expect(checkRemoteOpenRound(link, remoteOpen.launch, remoteOpen)).toBeUndefined();
   expect(checkRemoteOpenRound({ ...link, commandVersions: {} }, remoteOpen.launch, remoteOpen)).toBe('PROTOCOL_UNSUPPORTED');
   expect(checkRemoteOpenRound({ ...link, execution: otherInstance }, remoteOpen.launch, remoteOpen)).toBe('PEER_IDENTITY_MISMATCH');
-  expect(checkRemoteOpenRound({ ...link, company: { ...company, companyId: 'other' } }, remoteOpen.launch, remoteOpen)).toBe('PEER_IDENTITY_MISMATCH');
+  expect(checkRemoteOpenRound({ ...link, world: { ...world, worldId: 'other' } }, remoteOpen.launch, remoteOpen)).toBe('PEER_IDENTITY_MISMATCH');
   expect(checkRemoteOpenRound(reconnected, remoteOpen.launch, remoteOpen)).toBe('WRITE_CONFLICT');
   const { launch } = remoteOpen;
   const withLaunch = (overrides: object) => ({ ...remoteOpen, launch: { ...launch, ...overrides } });
@@ -26,10 +27,12 @@ it('keeps the local open readable and binds the remote open to the issued permit
   expect(checkRemoteOpenRound(reconnected, undefined, remoteOpen)).toBe('WRITE_CONFLICT');
   expect(checkRemoteOpenRound({ ...link, execution: otherInstance }, undefined, remoteOpen)).toBe('PEER_IDENTITY_MISMATCH');
   expect(checkRemoteOpenRound(link, undefined, withLaunch({ parameterDigest: 'a'.repeat(64) }))).toBe('ACCESS_DENIED');
-  const otherScope = { kind: 'occurrence', occurrenceId: 'due-17', scope: { scope: 'business', companyId: 'press', businessId: 'other' },
-    prompt: 'Check the latest delivery' };
-  expect(checkRemoteOpenRound(link, undefined, { ...remoteOpen, inputs: [otherScope], launch: { ...launch,
-    parameterDigest: 'c4b36f630576cf65c24d52c0b78ecf9c8982239dc1bd3f2c88a3c542800415a6' } })).toBe('ACCESS_DENIED');
+  const otherScope = { kind: 'occurrence', occurrenceId: 'due-17', scope: { scope: 'business', worldId: 'press', businessId: 'other' },
+    prompt: 'Check the latest delivery' } as const;
+  const parameterDigest = '54efa3244a294949fdeb582a2bb9279f34665d7aa8ab6422e55a0be37b3f3723';
+  expect(openRoundDigest({ ...launch, inputs: [otherScope] })).toBe(parameterDigest);
+  expect(checkRemoteOpenRound(link, undefined, { ...remoteOpen, inputs: [otherScope],
+    launch: { ...launch, parameterDigest } })).toBe('ACCESS_DENIED');
   expect(checkRemoteOpenRound(reconnected, launch, withLaunch({ header: { ...launch.header, connectionGeneration: 7 } }))).toBe('WRITE_CONFLICT');
   expect(checkRemoteOpenRound(link, launch, withLaunch({ tree: { ...launch.tree, launchId: 'another' } }))).toBe('WRITE_CONFLICT');
   expect(checkRemoteOpenRound(link, launch, withLaunch({ permit: { ...launch.permit,
@@ -39,10 +42,10 @@ it('keeps the local open readable and binds the remote open to the issued permit
 
 it('qualifies local and remote trees and keeps unsent and possibly sent session calls distinct', () => {
   const { origin, header } = segment;
-  const ownership = { company, execution, tree: origin.tree, route: 'remote' };
-  expect(checkTreeOwnership(company, execution, origin.tree, ownership)).toBeUndefined();
-  expect(checkTreeOwnership(company, execution, origin.tree, { ...ownership, route: 'local' })).toBe('PEER_IDENTITY_MISMATCH');
-  expect(checkTreeOwnership(company, localOpen.header.sender, localOpen.tree,
+  const ownership = { world, execution, tree: origin.tree, route: 'remote' };
+  expect(checkTreeOwnership(world, execution, origin.tree, ownership)).toBeUndefined();
+  expect(checkTreeOwnership(world, execution, origin.tree, { ...ownership, route: 'local' })).toBe('PEER_IDENTITY_MISMATCH');
+  expect(checkTreeOwnership(world, localOpen.header.sender, localOpen.tree,
     { ...ownership, execution: localOpen.header.sender, route: 'local' })).toBeUndefined();
   const http = 'POST /test-session HTTP/1.1\r\nHost: 127.0.0.1:41000\r\nContent-Type: application/json\r\nContent-Length: 46\r\n\r\n' +
     '{"jsonrpc":"2.0","id":1,"method":"tools/list"}';

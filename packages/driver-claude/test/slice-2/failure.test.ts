@@ -3,7 +3,7 @@ import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { translateLine, type ClaudeRound, type AppliedConfig } from '../../src/events.js';
 
 const local = { deviceId: 'device', instanceId: 'instance' };
-const role = { ...local, companyId: 'company', roleId: 'ceo' };
+const role = { ...local, worldId: 'world', roleId: 'ceo' };
 const target = { round: { role, sessionId: 'session', occupancyGeneration: 1, roundId: 'round', attemptId: 'attempt' },
   vendorSessionId: 'claude', vendorConnectionGeneration: 1 };
 const config: AppliedConfig = { cwd: '/tmp', tree: { launchId: 'launch', treeId: 'tree', treeGeneration: 1 },

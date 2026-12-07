@@ -1,4 +1,4 @@
-import { companyCommit } from '../runtime/writer-commands.js';
+import { worldCommit } from '../runtime/writer-commands.js';
 import { actionExecution, settleUnconfirmedAction, recordRemoteToolReport, verifyApprovalLink, validOriginalRequest, verifyToolEntry, type PeerObservation } from './peer-approval.js';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
 import { sameInstance } from '@rawdesk/contracts/devices';
@@ -16,18 +16,18 @@ import type { AccountReport } from '@rawdesk/contracts/driver';
 import { checkInboundHeader } from '@rawdesk/command-runtime/round-ports';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
 import {
-  readExecutionScope, type CommandError, type CompanyAddress, type WireCommandEnvelope,
+  readExecutionScope, type CommandError, type WorldAddress, type WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { managedToolCaller } from '@rawdesk/sqlite-store/writer-epoch';
 import {
   bindManagedTool, createManagedToolLedger, validPeerToolPacket, type ManagedToolSource, type OriginalToolRequest,
 } from '@rawdesk/system-integrations/git/managed-tools';
 import { originalOwnership } from '../memory/consume-final.js';
-import type { CompanyCommand, WriterAction, Commit } from '../runtime/writer-commands.js';
+import type { WorldCommand, WriterAction, Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { closeChildPermission, ingestSubagentReport, observeBackgroundTool } from './subagent-reports.js';
 import { recordDriverAccountState, recordTerminalAccountState } from './account-recovery.js';
@@ -63,7 +63,7 @@ function originalTool(tx: ApprovalReader, source: ManagedToolSource, id: string)
   }
   const frozen = source.credentialRef && intent.credentials.find(([ref]) => ref === source.credentialRef);
   if (source.credentialRef && !frozen) return;
-  const owner = readExecutionScope(tx.company.companyId, attempt.binding);
+  const owner = readExecutionScope(tx.world.worldId, attempt.binding);
   const fields = owner.scope === 'business' && !attempt.binding.scope ? { businessId: owner.businessId } : owner;
   return { binding: { ...binding, ...fields, originalAction: { ...(attempt.binding.scope && fields), sourceId: id, originalRef, round, holder: intent.execution,
     commandId: intent.commandId, causeId: intent.causeId, settingsVersion: attempt.binding.settingsVersion },
@@ -95,13 +95,13 @@ export function lookupTool(observation?: ToolObservation): LookupManagedAction {
     if (original) return bindManagedTool(original, source.observed);
   };
 }
-export function observeTool(options: Start, company: CompanyAddress, actionId: string, pinBase?: boolean, mode: 'fresh' | 'read' | 'last' = 'fresh', execution?: InstanceAddress) {
+export function observeTool(options: Start, world: WorldAddress, actionId: string, pinBase?: boolean, mode: 'fresh' | 'read' | 'last' = 'fresh', execution?: InstanceAddress) {
   if (execution && !sameInstance(execution, options.instance)) return broker<PeerObservation>(options, { peerExecution: {
-    method: 'approval', company, execution, query: { actionId, pinBase, cached: mode === 'last', preview: mode === 'read' } } }).then(observed => {
+    method: 'approval', world, execution, query: { actionId, pinBase, cached: mode === 'last', preview: mode === 'read' } } }).then(observed => {
       if (!observed?.peer?.execution || !sameInstance(observed.peer.execution, execution)) throw localFailure('HOST_OFFLINE');
       return observed;
     });
-  return broker<ManagedToolSource | null>(options, { approval: { company, actionId, pinBase, cached: mode === 'last', preview: mode === 'read' } });
+  return broker<ManagedToolSource | null>(options, { approval: { world, actionId, pinBase, cached: mode === 'last', preview: mode === 'read' } });
 }
 export function observationError(error: unknown, commandId: string): CommandError {
   const problem = failure(error, commandId).error;
@@ -165,33 +165,33 @@ export function reportWithApprovals(db: ReportArgs[0], tx: ReportArgs[1], budget
   }
   return ack;
 }
-export function notifyRemoteDecision(options: Start, company: CompanyAddress, execution: InstanceAddress, actionId?: string, pinBase?: boolean) {
-  void broker(options, { peerExecution: { method: 'approval', company, execution, query: { changed: true, actionId, pinBase } } }).catch(() => {});
+export function notifyRemoteDecision(options: Start, world: WorldAddress, execution: InstanceAddress, actionId?: string, pinBase?: boolean) {
+  void broker(options, { peerExecution: { method: 'approval', world, execution, query: { changed: true, actionId, pinBase } } }).catch(() => {});
 }
-export function notifyDecisions(options: Start, company: CompanyAddress, controls: ReadonlyMap<string, LiveControl>, db?: DatabaseSync) {
+export function notifyDecisions(options: Start, world: WorldAddress, controls: ReadonlyMap<string, LiveControl>, db?: DatabaseSync) {
   return function decisionsChanged(actionId?: string, pinBase?: boolean) {
     for (const control of controls.values()) control.permissions?.();
     const rows = db?.prepare(`SELECT DISTINCT value_json->'$.binding.execution' AS address FROM current_rows
       WHERE domain='approvals.action' AND (? IS NULL OR id=?)`).all(actionId ?? null, actionId ?? null) ?? [];
     for (const { address } of rows) {
       const execution = JSON.parse(String(address));
-      if (!sameInstance(execution, options.instance)) notifyRemoteDecision(options, company, execution, actionId, pinBase);
+      if (!sameInstance(execution, options.instance)) notifyRemoteDecision(options, world, execution, actionId, pinBase);
     }
     // A wake carries no authority. The original waiters re-read the writer's decision.
-    void broker(options, { approval: { company, changed: true, actionId, pinBase } })
-      .catch(error => console.error('Approval notification', company.companyId, error));
+    void broker(options, { approval: { world, changed: true, actionId, pinBase } })
+      .catch(error => console.error('Approval notification', world.worldId, error));
   };
 }
 
 export function approvalRequestCommand(deps: {
-  options: Start; company: CompanyAddress; db: DatabaseSync; writer: TransactionPort;
+  options: Start; world: WorldAddress; db: DatabaseSync; writer: TransactionPort;
   committed: BroadcastChannel; decisionsChanged: ReturnType<typeof notifyDecisions>;
 }) {
-  const { options, company, db, writer, committed, decisionsChanged } = deps;
+  const { options, world, db, writer, committed, decisionsChanged } = deps;
   return async (command: WireCommandEnvelope, caller: AuthenticatedCaller) => {
     const request = command as WorkRequest<'approvals.request', 'wire'>;
     const receipt = await submitApprovalReport(db, writer, request, caller,
-      async (id, pin) => lookupTool(await observeTool(options, company, id, pin, 'fresh', actionExecution(db, id) ?? caller.source)));
+      async (id, pin) => lookupTool(await observeTool(options, world, id, pin, 'fresh', actionExecution(db, id) ?? caller.source)));
     if (!('error' in receipt)) {
       committed.postMessage(receipt.commitSequence);
       if (receipt.actionId) decisionsChanged(receipt.actionId, request.params.target.baseSha !== undefined);
@@ -201,17 +201,17 @@ export function approvalRequestCommand(deps: {
 }
 
 export function approvalDecisionCommands(deps: {
-  options: Start; company: CompanyAddress; db: DatabaseSync; writer: TransactionPort; committed: BroadcastChannel;
+  options: Start; world: WorldAddress; db: DatabaseSync; writer: TransactionPort; committed: BroadcastChannel;
   decisionsChanged: ReturnType<typeof notifyDecisions>; schedule(): void;
-}): Record<string, CompanyCommand> {
-  const { options, company, db, writer, committed, decisionsChanged, schedule } = deps;
-  const decideApproval: CompanyCommand = async (command, caller, registered) => {
+}): Record<string, WorldCommand> {
+  const { options, world, db, writer, committed, decisionsChanged, schedule } = deps;
+  const decideApproval: WorldCommand = async (command, caller, registered) => {
     const request = command as WorkRequest<'approvals.approve' | 'approvals.reject'>;
     let source: ToolObservation = null;
     if (command.method === 'approvals.approve') {
       const row = db.prepare("SELECT value_json->>'$.binding.target.baseSha' AS base FROM current_rows WHERE domain='approvals.action' AND id=?")
         .get(request.params.actionId);
-      try { source = await observeTool(options, company, request.params.actionId, typeof row?.base === 'string', 'fresh', actionExecution(db, request.params.actionId)); }
+      try { source = await observeTool(options, world, request.params.actionId, typeof row?.base === 'string', 'fresh', actionExecution(db, request.params.actionId)); }
       catch (error) { return { commandId: request.commandId, status: 'failed', error: observationError(error, request.commandId) }; }
     }
     const lookup = lookupTool(source);
@@ -236,9 +236,9 @@ export function approvalDecisionCommands(deps: {
 }
 
 export function managedToolActions(deps: {
-  options: Start; company: CompanyAddress; db: DatabaseSync; writer: TransactionPort; commit: Commit; committed: BroadcastChannel;
+  options: Start; world: WorldAddress; db: DatabaseSync; writer: TransactionPort; commit: Commit; committed: BroadcastChannel;
 }): Record<string, WriterAction> {
-  const { options, company, db, committed } = deps;
+  const { options, world, db, committed } = deps;
   async function managedTool(value: any, remote?: Required<Pick<PeerObservation, 'peer' | 'launch'>>) {
     let result: Record<string, unknown> = {};
     const source: ManagedToolSource = value.source;
@@ -251,13 +251,13 @@ export function managedToolActions(deps: {
         return run(tx);
       });
     } } : deps.writer;
-    const commit = remote ? companyCommit(writer, company, executor) : deps.commit;
-    const ledger = createManagedToolLedger(writer, company, executor, (tx, id) => originalTool(tx, source, id),
+    const commit = remote ? worldCommit(writer, world, executor) : deps.commit;
+    const ledger = createManagedToolLedger(writer, world, executor, (tx, id) => originalTool(tx, source, id),
       Date.now, (tx, { binding, parameters }) => {
         if (binding.request.kind !== 'session') return;
         const original = binding.originalAction;
         put(tx, { domain: 'execution.finalEvidence', id: original.sourceId }, { ...original, kind: 'action',
-          ...originalOwnership(company.companyId, binding), conversationId: binding.mailbox.conversationId, occurredAtMs: Date.now(),
+          ...originalOwnership(world.worldId, binding), conversationId: binding.mailbox.conversationId, occurredAtMs: Date.now(),
           body: JSON.stringify({ request: binding.request, operation: binding.operation, target: binding.target, parameters }) });
         put(tx, { domain: 'memory.roundSource', id: original.sourceId }, { ...original });
       });
@@ -299,7 +299,7 @@ export function managedToolActions(deps: {
     else if (value.method === 'admit' || value.method === 'prior') {
       result = await managedToolAdmission(db, ledger, value.method, source, value.beforeWait,
         async () => {
-          const observed = await observeTool(options, company, actionId, true, 'fresh', remote?.peer.execution);
+          const observed = await observeTool(options, world, actionId, true, 'fresh', remote?.peer.execution);
           return observed && 'peer' in observed ? observed.source : observed;
         }, () => {
           // A rule on Bash itself also covers a literal git/gh command. Bind the
@@ -309,7 +309,7 @@ export function managedToolActions(deps: {
             commit('managedTool.vendorRule', tx => {
               if (tx.readRow(approvalRef(approvalIdFor(actionId))) ||
                 !rules(tx).rules.some(rule => matchesRule(rule, raw.operation, source.observed.target, raw.parameters))) return;
-              const request = { protocolMajor: 1, commandId: randomUUID(), method: 'approvals.request', target: company,
+              const request = { protocolMajor: 1, commandId: randomUUID(), method: 'approvals.request', target: world,
                 params: { actionId, ...source.observed } };
               const change = requestApprovalHandler(lookupTool(source)).decide(tx, request, executor);
               if ('error' in change) throw change;

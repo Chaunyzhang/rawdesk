@@ -3,16 +3,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import type { Message, RecipientReceipt } from '@rawdesk/contracts/base';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { startCompanyReader, type CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
-import { company, workspace } from '../task-2/letter.js';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { startWorldReader, type WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
+import { world, workspace } from '../task-2/letter.js';
 
 const roleId = '岗"位';
-const role = { ...company, roleId };
-const peer = { ...company, roleId: 'peer' };
+const role = { ...world, roleId };
+const peer = { ...world, roleId: 'peer' };
 
 // Reference semantics of the original full snapshot, including receipt order.
-function expected(rows: CompanySnapshot['rows'], after: number, conversationId?: string) {
+function expected(rows: WorldSnapshot['rows'], after: number, conversationId?: string) {
   const visible = new Set<string>();
   for (const { ref, row } of rows) {
     if (ref.domain !== 'conversations.message') continue;
@@ -26,11 +26,11 @@ function expected(rows: CompanySnapshot['rows'], after: number, conversationId?:
     (ref.domain === 'conversations.delivery' ? commitSequence : Number(row.value.commitSequence)) > after);
 }
 
-it('reads ordered mailbox pages and later group receipts at the same company watermark', async () => {
+it('reads ordered mailbox pages and later group receipts at the same world watermark', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mail-read-'));
-  const options = { path: join(dir, 'company.sqlite'), company };
-  const db = openCompanyDatabase(options);
-  const reader = startCompanyReader(options);
+  const options = { path: join(dir, 'world.sqlite'), world };
+  const db = openWorldDatabase(options);
+  const reader = startWorldReader(options);
   try {
     const put = db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,1,?,?)');
     db.exec('BEGIN');
@@ -40,7 +40,7 @@ it('reads ordered mailbox pages and later group receipts at the same company wat
       const messageId = '信/"' + i;
       const recipients = [[role, peer], [peer], [], [role]][i % 4]!;
       const message: Message = { conversationId: 'chat/' + (i % 3), messageId, recipients,
-        sender: { ...company, kind: i % 4 === 1 || i % 8 === 0 ? 'owner' : 'role', subjectId: roleId },
+        sender: { ...world, kind: i % 4 === 1 || i % 8 === 0 ? 'owner' : 'role', subjectId: roleId },
         memberVersion: 1, workspace, body: '正文\n' + i, commandId: 'cmd/' + i, commitSequence: seq };
       put.run('conversations.message', messageId, JSON.stringify(message), seq);
       for (const recipient of recipients) {
@@ -52,7 +52,7 @@ it('reads ordered mailbox pages and later group receipts at the same company wat
       value_json = json_set(value_json, '$.status', ?, '$.commitSequence', 31) WHERE domain = 'conversations.delivery' AND id = ?`);
     update.run('received', JSON.stringify(['信/"8', peer.roleId]));
     update.run('consumed', JSON.stringify(['信/"4', roleId]));
-    db.exec('UPDATE company_state SET commit_sequence = 31; COMMIT');
+    db.exec('UPDATE world_state SET commit_sequence = 31; COMMIT');
 
     const all = await reader.request({ domains: ['conversations.message', 'conversations.delivery'] });
     for (const after of [0, 15, 30, 31]) {

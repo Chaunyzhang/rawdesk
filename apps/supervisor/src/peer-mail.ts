@@ -1,5 +1,5 @@
-import type { CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
-import { sameCompany, type PeerIdentity } from '@rawdesk/contracts/devices';
+import type { WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { sameWorld, type PeerIdentity } from '@rawdesk/contracts/devices';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import type { LanPorts } from '@rawdesk/device-transport/lan';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -13,9 +13,9 @@ const operations = {
   'devices.acknowledgeMail': { kind: 'command', version: 1 },
 } as const;
 
-function company(peer: PeerIdentity): CompanyAddress {
-  if (peer.mode !== 'company' || !peer.companyId) throw localFailure('PEER_IDENTITY_MISMATCH');
-  return { ...peer.address, companyId: peer.companyId };
+function world(peer: PeerIdentity): WorldAddress {
+  if (peer.mode !== 'world' || !peer.worldId) throw localFailure('PEER_IDENTITY_MISMATCH');
+  return { ...peer.address, worldId: peer.worldId };
 }
 
 async function waitForWriter(transfer: Promise<WriterIdentity>, signal: AbortSignal) {
@@ -33,11 +33,11 @@ export function peerMailRoutes() {
   const remote: Pick<LanPorts, 'operations' | 'deliver'> = {
     operations,
     async *deliver(_kind, wire, hello, signal) {
-      const target = company(hello.target);
-      company(hello.source);
-      if (!sameCompany(wire.target as CompanyAddress, target)) throw localFailure('PEER_IDENTITY_MISMATCH', wire.commandId);
-      const writer = await writerFor?.(target.companyId, signal);
-      if (!writer || !incoming || !sameCompany(writer.company, target)) throw localFailure('HOST_OFFLINE', wire.commandId);
+      const target = world(hello.target);
+      world(hello.source);
+      if (!sameWorld(wire.target as WorldAddress, target)) throw localFailure('PEER_IDENTITY_MISMATCH', wire.commandId);
+      const writer = await writerFor?.(target.worldId, signal);
+      if (!writer || !incoming || !sameWorld(writer.world, target)) throw localFailure('HOST_OFFLINE', wire.commandId);
       signal.throwIfAborted();
       yield await incoming(writer, 'peerMail', { method: wire.method, hello, payload: wire.params.payload });
     },
@@ -52,18 +52,18 @@ export function peerMailRoutes() {
         return transfer ? waitForWriter(transfer.promise, signal) : writers.get(id);
       };
       incoming = writerCall;
-      return async (request: { source: CompanyAddress; target: CompanyAddress; generation?: number; wire?: WireCommandEnvelope }, socket, launch) => {
+      return async (request: { source: WorldAddress; target: WorldAddress; generation?: number; wire?: WireCommandEnvelope }, socket, launch) => {
         const stop = new AbortController();
         const closed = () => stop.abort();
         if (socket.destroyed) return;
         socket.once('close', closed);
         try {
           const { source, target, generation, wire } = request;
-          if (!source || !target || !source.companyId || endpointFor(source.companyId)?.engineLaunchId !== launch)
+          if (!source || !target || !source.worldId || endpointFor(source.worldId)?.engineLaunchId !== launch)
             throw localFailure('ACCESS_DENIED', wire?.commandId);
-          const link = await pairing.companyControl(source, target);
+          const link = await pairing.worldControl(source, target);
           stop.signal.throwIfAborted();
-          if (wire && (!Object.hasOwn(operations, wire.method) || !sameCompany(wire.target as CompanyAddress, target) ||
+          if (wire && (!Object.hasOwn(operations, wire.method) || !sameWorld(wire.target as WorldAddress, target) ||
               generation !== link.connectionGeneration)) throw localFailure('WRITE_CONFLICT', wire.commandId);
           const value = wire ? await pairing.requestOnControl(link.peer, generation!, 'command', wire, stop.signal) : link;
           if (!socket.destroyed) socket.end(JSON.stringify({ value }) + '\n');

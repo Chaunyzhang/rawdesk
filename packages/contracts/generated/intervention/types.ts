@@ -4,7 +4,7 @@ export type DeliveryStatus<View extends "legacy" | "wire" = "legacy"> = {
     corrections: Correction<View>[];
     messages:    MessageDelivery[];
     /**
-     * Visible cross-company deliveries at this snapshot; older readers and local-only snapshots
+     * Visible cross-world deliveries at this snapshot; older readers and local-only snapshots
      * can omit this projection.
      */
     peerDeliveries?: PeerDeliveryEvidence[];
@@ -32,10 +32,10 @@ export type MailboxRef = {
 }
 
 export type RoleAddress = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     roleId:     string;
+    worldId:    string;
 }
 
 /**
@@ -48,13 +48,13 @@ export type OriginalSource<View extends "legacy" | "wire" = "legacy"> = {
     businessId?:     string;
     causeId:         string;
     commandId:       string;
-    companyId?:      string;
     holder:          InstanceAddress;
     originalRef:     string;
     round:           RoundRef;
     scope?:          ScopeKind;
     settingsVersion: string;
     sourceId:        string;
+    worldId?:        string;
 } & (View extends "legacy" ? { scope?: "business" } : {})
 
 export type InstanceAddress = {
@@ -63,7 +63,7 @@ export type InstanceAddress = {
 }
 
 /**
- * Original RawDesk round attempt. The role address names the holding company. The execution
+ * Original RawDesk round attempt. The role address names the holding world. The execution
  * endpoint is bound independently.
  */
 export type RoundRef = {
@@ -74,7 +74,7 @@ export type RoundRef = {
     sessionId:           string;
 }
 
-export type ScopeKind = "company" | "business";
+export type ScopeKind = "world" | "business";
 
 /**
  * Each recipient and message keeps its own evidence, including when several messages enter
@@ -122,16 +122,16 @@ export type ScopedArtifactRef = {
 }
 
 /**
- * A workspace is selected separately. Company work omits businessId, business work
- * identifies both owners.
+ * A workspace is selected separately. World work omits businessId, business work identifies
+ * both owners.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type ExecutionScope = {
     businessId?: string;
-    companyId:   string;
     scope:       ScopeKind;
+    worldId:     string;
 }
 
 /**
@@ -164,7 +164,7 @@ export type ChunkRef = {
 }
 
 /**
- * The original command receipt on this company writer.
+ * The original command receipt on this world writer.
  */
 export type ReceiptRef = {
     commandId:      string;
@@ -189,18 +189,18 @@ export type PeerSequenceGap = {
 export type PeerMailRecord = {
     commandId:             string;
     paramsDigest:          string;
-    source:                CompanyAddress;
+    source:                WorldAddress;
     sourceCommitSequence:  number;
     sourceGeneration:      number;
     sourceSequence:        number;
-    target:                CompanyAddress;
+    target:                WorldAddress;
     targetCommitSequence?: number;
 }
 
-export type CompanyAddress = {
-    companyId:  string;
+export type WorldAddress = {
     deviceId:   string;
     instanceId: string;
+    worldId:    string;
 }
 
 export type RecipientReceipt = {
@@ -235,15 +235,15 @@ export type SnapshotPosition = {
  * Each operation specifies the address at which its owner accepts the request.
  */
 export type TargetAddress = {
-    companyId?: string;
     deviceId:   string;
     instanceId: string;
     roleId?:    string;
+    worldId?:   string;
 }
 
 export type PeerDeliveryLookup = {
     commandId:        string;
-    source:           CompanyAddress;
+    source:           WorldAddress;
     sourceGeneration: number;
 }
 
@@ -314,7 +314,7 @@ export type RoundEndState = "completed" | "interrupted" | "failed";
 
 /**
  * controlMs runs from opening the independent control connection to the matching OS
- * response. commitMs is measured through the company writer's commit acknowledgement.
+ * response. commitMs is measured through the world writer's commit acknowledgement.
  */
 export type TreeControlEvidence = {
     /**

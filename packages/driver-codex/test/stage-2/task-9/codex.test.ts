@@ -15,7 +15,7 @@ function stream(name: string): Fields[] {
   return readFileSync(url, 'utf8').trim().split('\n').map(line => JSON.parse(line));
 }
 const device = { deviceId: 'mac', instanceId: 'instance' };
-const role = { ...device, companyId: 'c', roleId: 'worker' };
+const role = { ...device, worldId: 'c', roleId: 'worker' };
 const header = { protocolMajor: 1, connectionGeneration: 1, engineLaunchId: 'engine', requestId: 'cmd', sender: device, receiver: device };
 const session = { tree: { treeId: 'tree', launchId: 'agent', treeGeneration: 1 }, vendorInstanceId: 'cli', driverLaunchId: 'host' };
 const evidence = { header, sourceRef: 'raw:1', sequence: 1, observedAtMs: 1 };
@@ -43,7 +43,7 @@ function rig(thread: string) {
   return { driver: new CodexAppServer(io, host, thread, 'start'), io, host, grant, reports };
 }
 const mail: RoundInput = { messageId: 'letter', conversationId: 'c', body: 'message', recipients: [role],
-  sender: { ...device, companyId: 'c', kind: 'owner', subjectId: 'owner' },
+  sender: { ...device, worldId: 'c', kind: 'owner', subjectId: 'owner' },
   workspace: { ownerDeviceId: device.deviceId, rootId: 'root', relativePath: '.' } };
 
 it('differences raw thread totals across turns, restores the checkpoint, and leaves missing usage absent', () => {
@@ -236,7 +236,7 @@ it('binds the original submitted batch and enables interrupt only after receivin
   grant(cancel);
   await expect(driver.execute(cancel)).rejects.toThrow('turn id pending');
   const occurrence = { kind: 'occurrence', occurrenceId: 'o', prompt: 'prompt', reason: 'reason',
-    scope: { scope: 'business', companyId: 'c', businessId: 'b' } } as const;
+    scope: { scope: 'business', worldId: 'c', businessId: 'b' } } as const;
   const colleague = { ...mail, messageId: 'colleague-mail', sender: { ...mail.sender, kind: 'role' as const, subjectId: 'peer' } };
   const submit = frame(t, { kind: 'submit', inputs: [mail, occurrence, colleague] });
   grant(submit);

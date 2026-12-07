@@ -79,7 +79,7 @@ function accountWindows(
     let resetAtMs: number | undefined;
     let changed = false;
     if (sample && reading) {
-      // The reading is absolute for this verified account/window, including use outside this company.
+      // The reading is absolute for this verified account/window, including use outside this world.
       const sourceId = usageKey(reading);
       const previous = tx.readRow({ domain: 'budget.posting', id: JSON.stringify([permit.consumptionId, ledger.id, sourceId]) });
       if (!previous && sample.basis.observedAtMs >= (balance.windowObservedAtMs ?? -1)) {

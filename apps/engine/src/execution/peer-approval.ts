@@ -12,10 +12,10 @@ import { recordManagedResult, refreshManagedApproval, recheckManagedApproval } f
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { ActionResult, ManagedAction } from '@rawdesk/contracts/approval';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
-import { sameCompany, sameInstance } from '@rawdesk/contracts/devices';
+import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
 import type { ApprovalPending, ToolResult } from '@rawdesk/contracts/driver';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { requireCompanyPeer } from '@rawdesk/privacy/device-trust';
+import { requireWorldPeer } from '@rawdesk/privacy/device-trust';
 import type { ManagedToolSource } from '@rawdesk/system-integrations/git/managed-tools';
 import { nativePermission, peerResultSourceRef, resultEvidence } from './provider-requests.js';
 import type { LiveExecution } from '@rawdesk/contracts/harness';
@@ -38,10 +38,10 @@ export interface PeerObservation { peer: PeerRoute; launch?: Launch; source?: Ma
 const lossRef = (id: string) => ({ domain: 'execution.peerApprovalClosed', id });
 export function verifyApprovalLink(tx: ApprovalReader, launch: Launch, peer: PeerRoute, original: boolean) {
   const { round, execution } = launch.permit.binding;
-  if (!sameCompany(tx.company, round.role) || !sameCompany(tx.company, peer.company) || peer.subject.peer.mode !== 'executor' ||
+  if (!sameWorld(tx.world, round.role) || !sameWorld(tx.world, peer.world) || peer.subject.peer.mode !== 'executor' ||
       !sameInstance(execution, peer.execution) || !sameInstance(execution, peer.subject.peer.address) ||
       !equal(tx.readRow(launchRef(round.attemptId))?.value, launch)) throw localFailure('ACCESS_DENIED');
-  requireCompanyPeer(tx, peer.subject, tx.company, peer);
+  requireWorldPeer(tx, peer.subject, tx.world, peer);
   if (original && (peer.connectionGeneration !== launch.header.connectionGeneration || peer.engineLaunchId !== launch.header.engineLaunchId ||
       tx.readRow(lossRef(round.attemptId)))) throw localFailure('HOST_OFFLINE');
 }
@@ -163,7 +163,7 @@ export async function reconcilePeerApproval(options: Start, db: DatabaseSync, co
   const { key } = checked;
   let lookup: { peer: PeerRoute; result?: ActionResult } | undefined;
   try {
-    lookup = await broker(options, { peerExecution: { company: command.params.round.role, execution,
+    lookup = await broker(options, { peerExecution: { world: command.params.round.role, execution,
       method: 'approval', query: { check: key } } });
   } catch { /* The committed release remains open for later read-only verification. */ }
   commit('execution.recordRemoteResult', tx => {

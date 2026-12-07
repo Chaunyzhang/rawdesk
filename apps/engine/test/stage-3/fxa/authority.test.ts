@@ -7,10 +7,10 @@ import { createSessionIdentity } from '../../../src/mcp/identity.js';
 import { sessionWorkspaceAuthority } from '../../../src/mcp/peer-rpc.js';
 import { callCli, createSessionServer, createSessionTools } from '../../../src/mcp/server.js';
 import { groups } from '../../../src/runtime/readers.js';
-import { A, editor, execution, host, pairPorts, proofCompany, tree } from '../task-18/fixture.js';
+import { A, editor, execution, host, pairPorts, proofWorld, tree } from '../task-18/fixture.js';
 
 it('enforces the same paired workspace authority on the local CLI and MCP', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'fxa-session-')), f = proofCompany(root, A);
+  const root = mkdtempSync(join(tmpdir(), 'fxa-session-')), f = proofWorld(root, A);
   try {
     const session = { role: editor(A), execution: host, tree, businessId: 'editorial',
       occupancyGeneration: 1, sessionId: 'active', tokenDigest: sessionDigest('fixture'), revoked: false };
@@ -32,7 +32,7 @@ it('enforces the same paired workspace authority on the local CLI and MCP', asyn
     await expect(cli()).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
     expect(JSON.parse((await http()).result.content[0].text)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
     expect(read).not.toHaveBeenCalled();
-    pairPorts(f, [{ address: execution, mode: 'executor', fingerprint: '1'.repeat(64), allowedCompanies: [A] }]);
+    pairPorts(f, [{ address: execution, mode: 'executor', fingerprint: '1'.repeat(64), allowedWorlds: [A] }]);
     await expect(cli()).resolves.toEqual({ entries: [] });
     expect(await http()).toHaveProperty('result');
     expect(read).toHaveBeenCalledTimes(2);

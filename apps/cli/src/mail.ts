@@ -6,7 +6,7 @@ import { localInstanceRoot, connectLocal, localFailure } from '@rawdesk/device-t
 
 export async function runMailCli(argv = process.argv.slice(2), home = homedir()) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-    instance: { type: 'string' }, company: { type: 'string' }, role: { type: 'string' }, conversation: { type: 'string' },
+    instance: { type: 'string' }, world: { type: 'string' }, role: { type: 'string' }, conversation: { type: 'string' },
   } });
   if (!values.instance || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(values.instance)) throw localFailure('INSTANCE_MISMATCH');
   process.stderr.write(`RawDesk · ${values.instance}\n`);
@@ -17,13 +17,13 @@ export async function runMailCli(argv = process.argv.slice(2), home = homedir())
   const header = () => ({ protocolMajor: 1, commandId: randomUUID() });
   let result;
   if (method === 'conversation.read') {
-    let companyId = values.company;
-    if (!companyId) {
-      const { companies } = await client.query({ ...header(), target: client.instance, method: 'organization.read', params: {} });
-      if (companies.length !== 1) throw localFailure('INVALID_ARGUMENT');
-      companyId = companies[0]!.company.companyId;
+    let worldId = values.world;
+    if (!worldId) {
+      const { worlds } = await client.query({ ...header(), target: client.instance, method: 'organization.read', params: {} });
+      if (worlds.length !== 1) throw localFailure('INVALID_ARGUMENT');
+      worldId = worlds[0]!.world.worldId;
     }
-    result = await client.query({ ...header(), method, target: { ...client.instance, companyId, roleId: values.role! },
+    result = await client.query({ ...header(), method, target: { ...client.instance, worldId, roleId: values.role! },
       params: values.conversation ? { conversationId: values.conversation } : {} });
   } else {
     result = await client.query({ ...header(), method, target: client.instance, params: {} });

@@ -10,16 +10,16 @@ import type { BoundaryIntent } from '@rawdesk/occupancy/session-handoff';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BroadcastChannel } from 'node:worker_threads';
-import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { SourceRegistration } from '@rawdesk/contracts/collaboration';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { recheckWait } from '@rawdesk/command-runtime/wait-commands';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile } from './account-config.js';
 import { roleAgent } from './role-agent.js';
 import { broker, BrokerNotConnected } from './broker.js';
-import { waitServices } from './company-commands.js';
+import { waitServices } from './world-commands.js';
 import { executionConfig } from './round-config.js';
 import type { LiveControl } from './round-control.js';
 import { pollSource, recoverWakeWork, registeredSources, scanSchedules, startTriggerPolling } from './triggers.js';
@@ -30,17 +30,17 @@ type Occurrence = Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>;
 type Observation = { boundaries?: BoundaryIntent[]; ready: boolean; generation: string; commandVersions?: Record<string, number> };
 
 export function mailSchedule(deps: {
-  options: Start; company: CompanyAddress; db: DatabaseSync; state: WriterState; commit: Commit;
+  options: Start; world: WorldAddress; db: DatabaseSync; state: WriterState; commit: Commit;
   committed: Pick<BroadcastChannel, 'postMessage'>;
   reconcileRetired?(launch: Launch): Promise<void | 'retry'>; recoverPlacement?(): void; toolDescriptions?(): string;
   forget(roleId: string, launchId: string): void;
   liveControls: Map<string, LiveControl>; now?: () => number;
   wake(role: RoleAddress, unsent?: MailIntent, occurrence?: Occurrence): Promise<void | 'retry'>;
 }) {
-  const { db, state, options, company, liveControls, wake, commit, now = Date.now } = deps;
+  const { db, state, options, world, liveControls, wake, commit, now = Date.now } = deps;
   const active = () => state.active && !state.closing && !state.relinquished;
   const report = (error: unknown, source?: string) => {
-    if (active()) console.error('Wake scheduler', source ?? company.companyId, error);
+    if (active()) console.error('Wake scheduler', source ?? world.worldId, error);
   };
   const pendingWaits = db.prepare("SELECT id FROM current_rows WHERE domain='wakeups.wait' AND value_json->>'$.status'='pending'");
   const change: Commit = (method, run, caller) => {
@@ -52,7 +52,7 @@ export function mailSchedule(deps: {
   };
   const pendingSource = new Map<string, { version: number; at: number }>();
   const lifetime = new AbortController();
-  const read = <T>(fields: object) => broker<T>(options, { wakeHost: { company, ...fields } }, lifetime.signal);
+  const read = <T>(fields: object) => broker<T>(options, { wakeHost: { world, ...fields } }, lifetime.signal);
   const versions = versionSchedule(db, change, read, deps.forget, deps.toolDescriptions ?? (() => ''), schedule);
   let observation: Observation | undefined;
   let polling: ReturnType<typeof startTriggerPolling> | undefined;
@@ -62,7 +62,7 @@ export function mailSchedule(deps: {
   let retryPeers: NodeJS.Timeout | undefined;
   function onPeer(role: RoleAddress) {
     const row = db.prepare("SELECT value_json->>'$.execution.deviceId' AS device, value_json->>'$.execution.instanceId' AS instance FROM current_rows WHERE domain='occupancy.current' AND id=?").get(role.roleId);
-    return !!row?.device && (row.device !== company.deviceId || row.instance !== company.instanceId);
+    return !!row?.device && (row.device !== world.deviceId || row.instance !== world.instanceId);
   }
   const pendingRemoteHandoff = db.prepare(`SELECT 1 FROM current_rows WHERE domain='occupancy.handoff'
     AND value_json->>'$.state'='pendingHandoff' AND (value_json->>'$.outgoing.execution.deviceId'<>?
@@ -72,7 +72,7 @@ export function mailSchedule(deps: {
     if (active() && !lifetime.signal.aborted && !retryPeers) retryPeers = setTimeout(() => {
       retryPeers = undefined;
       deferred.clear();
-      if (pendingRemoteHandoff.get(company.deviceId, company.instanceId)) deps.recoverPlacement?.();
+      if (pendingRemoteHandoff.get(world.deviceId, world.instanceId)) deps.recoverPlacement?.();
       schedule();
     }, 5000).unref();
   }
@@ -95,7 +95,7 @@ export function mailSchedule(deps: {
       AND l.id=c.value_json->>'$.attemptId' JOIN current_rows a ON a.domain='occupancy.attempt' AND a.id=l.id
       WHERE c.domain='occupancy.current' AND a.value_json->>'$.state' IN ('starting','needsReconciliation')
       AND NOT EXISTS (SELECT 1 FROM current_rows r WHERE r.domain='execution.peerReceipt' AND r.id=l.id)`).all())
-      launch({ ...company, roleId: String(row.id) });
+      launch({ ...world, roleId: String(row.id) });
     if (deps.reconcileRetired) {
       const retired = db.prepare(`SELECT l.id, l.value_json FROM current_rows l JOIN current_rows a
         ON a.domain='occupancy.attempt' AND a.id=l.id WHERE l.domain='execution.remoteLaunch'
@@ -135,7 +135,7 @@ export function mailSchedule(deps: {
     lastPeerScan = time;
     const due = db.prepare(`SELECT value_json->>'$.role.roleId' AS role FROM current_rows WHERE domain='wakeups.schedule'
       AND value_json->>'$.active'=1 AND value_json->>'$.nextDueAtMs' <= ?`).all(time);
-    if (due.some(r => onPeer({ ...company, roleId: String(r.role) })))
+    if (due.some(r => onPeer({ ...world, roleId: String(r.role) })))
       change('wakeups.scanPeerSchedules', tx => scanSchedules(db, tx, time, since, randomUUID(), undefined, onPeer));
     drive(recoverWakeWork(db, time));
   }
@@ -196,7 +196,7 @@ export function mailSchedule(deps: {
           resolveCredential(target, tx) {
             const root = options.endpoint.instanceRoot;
             const local = executionConfig(root);
-            const scope = { scope: 'business' as const, companyId: company.companyId, businessId: target.businessId };
+            const scope = { scope: 'business' as const, worldId: world.worldId, businessId: target.businessId };
             const account = roleAgent(tx, registration.role, scope, local);
             if (account.source === 'explicit' && (account.account.registration.execution.deviceId !== target.execution.deviceId ||
                 account.account.registration.execution.instanceId !== target.execution.instanceId)) return;
@@ -206,14 +206,14 @@ export function mailSchedule(deps: {
             const business = credentials && Object.hasOwn(credentials, target.businessId) && credentials[target.businessId];
             if (!business || !Object.hasOwn(business, target.credentialRef)) return;
             const name = business[target.credentialRef];
-            const key = createHash('sha256').update(JSON.stringify([company.companyId, target.businessId,
+            const key = createHash('sha256').update(JSON.stringify([world.worldId, target.businessId,
               target.execution.deviceId, target.execution.instanceId, target.credentialRef])).digest('hex');
             const value = process.env['RAWDESK_CREDENTIAL_' + key];
             return name && value !== undefined ? { name, value } : undefined;
           },
           readPage: (_source, cursor, cwd, env) => read({ source: registration.source, cursor, cwd, env }),
           commit(method, run) {
-            if (!active()) throw new Error('Company writer changed during source poll');
+            if (!active()) throw new Error('World writer changed during source poll');
             const sourceId = registration.source.sourceId;
             const { result, version } = change(method, tx => ({ result: run(tx),
               version: tx.readRow({ domain: 'wakeups.source', id: sourceId })?.version }));
@@ -290,7 +290,7 @@ export function mailSchedule(deps: {
   }
   function schedule(attemptId?: string) {
     if (!active()) return;
-    if (pendingRemoteHandoff.get(company.deviceId, company.instanceId)) retry();
+    if (pendingRemoteHandoff.get(world.deviceId, world.instanceId)) retry();
     childPermissions(attemptId);
     const configured = db.prepare(`SELECT 1 FROM current_rows WHERE domain IN
       ('wakeups.schedule','wakeups.wait','wakeups.loop','wakeups.source','wakeups.occurrence','occupancy.sessionHandoff')

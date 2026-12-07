@@ -47,13 +47,13 @@ export function problem(error: unknown, id?: string) {
   return localFailure('EXTERNAL_UNAVAILABLE', id);
 }
 
-export function linkCompany(source: PeerHello['source'], target: PeerHello['target']) {
-  const scope = source.mode === 'company' ? source : target;
-  if (!scope.companyId) throw localFailure('PEER_IDENTITY_MISMATCH');
-  return scope.companyId;
+export function linkWorld(source: PeerHello['source'], target: PeerHello['target']) {
+  const scope = source.mode === 'world' ? source : target;
+  if (!scope.worldId) throw localFailure('PEER_IDENTITY_MISMATCH');
+  return scope.worldId;
 }
 
-export async function manifest(file: string, occurrence: string, part: number, source: InstanceAddress, companyId: string): Promise<ChunkManifest> {
+export async function manifest(file: string, occurrence: string, part: number, source: InstanceAddress, worldId: string): Promise<ChunkManifest> {
   const fd = await open(file, 'r');
   try {
     const stream = fd.createReadStream({ highWaterMark: 256 * 1024, autoClose: false });
@@ -65,7 +65,7 @@ export async function manifest(file: string, occurrence: string, part: number, s
       byteLength += bytes.length;
     }
     const uploadId = hash([source, occurrence, part]);
-    return { uploadId, byteLength, chunks, asset: { scope: { scope: 'company', companyId },
+    return { uploadId, byteLength, chunks, asset: { scope: { scope: 'world', worldId },
       version: { holder: source, artifactId: uploadId, version: 1, digest: whole.digest('hex') } } };
   } finally { await fd.close(); }
 }

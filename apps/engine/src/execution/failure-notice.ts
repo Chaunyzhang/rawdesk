@@ -13,8 +13,8 @@ export function failureNotice(tx: WriteTransaction, mail: ReturnType<typeof mail
   const changes = record(tx, { itemId, sourceId: updateId, kind: 'runtime.failed', body, details: { updateId, ...details }, businessId,
     sourceRole: role, conversationId, status: 'open', visibility: 'business' });
   const message: CommandEnvelope<'conversation.send'> = { protocolMajor: 1, method: 'conversation.send',
-    commandId: itemId, target: tx.company, params: { messageId: itemId, conversationId,
-      workspace: workDirectory(tx, { scope: 'business', companyId: tx.company.companyId, businessId }, role).workspace, recipients: [role], mentions: [role], body, causeKind: 'action', causeId: updateId } };
+    commandId: itemId, target: tx.world, params: { messageId: itemId, conversationId,
+      workspace: workDirectory(tx, { scope: 'business', worldId: tx.world.worldId, businessId }, role).workspace, recipients: [role], mentions: [role], body, causeKind: 'action', causeId: updateId } };
   const decision = mail(message.method, true).decide(tx, message, { ...actor, subjectId: 'runtime' });
   if ('error' in decision || !('changes' in decision) || !decision.changes) throw new Error('Failure notification was rejected');
   tx.apply(changes);

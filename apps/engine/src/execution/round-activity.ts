@@ -9,7 +9,7 @@ import type { AuthenticatedCaller, WriteTransaction } from '@rawdesk/command-run
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { originalId } from '@rawdesk/memory/originals';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { originalOwnership } from '../memory/consume-final.js';
 import { attemptRef, intentRef, put } from './wake.js';
 
@@ -39,10 +39,10 @@ export function collectControlEvent(db: DatabaseSync, tx: WriteTransaction, even
   const initiating = event.kind === 'occupancy.interrupt' && db.prepare(`SELECT principal,subject_id FROM command_receipts
     WHERE command_id=? AND request_json ->> '$.method'='occupancy.interrupt'
       AND request_json ->> '$.params.round.attemptId'=? LIMIT 1`).get(event.commandId, round.attemptId);
-  const author = mail?.sender ?? { ...tx.company, kind: initiating ? initiating.principal as Message['sender']['kind'] : caller.principal,
+  const author = mail?.sender ?? { ...tx.world, kind: initiating ? initiating.principal as Message['sender']['kind'] : caller.principal,
     subjectId: initiating ? String(initiating.subject_id) : caller.subjectId };
-  const owner = originalOwnership(tx.company.companyId, attempt.binding);
-  const source: OriginalSource<'wire'> = { ...(attempt.binding.scope && owner), holder: { deviceId: tx.company.deviceId, instanceId: tx.company.instanceId },
+  const owner = originalOwnership(tx.world.worldId, attempt.binding);
+  const source: OriginalSource<'wire'> = { ...(attempt.binding.scope && owner), holder: { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId },
     sourceId: event.eventId, originalRef: event.eventId, round, settingsVersion: attempt.binding.settingsVersion,
     commandId: event.commandId, causeId: event.causeId ?? event.commandId };
   put(tx, { domain: 'execution.finalEvidence', id: source.sourceId }, { ...source, kind: 'result', author,
@@ -231,7 +231,7 @@ function boundedSnapshot(snapshot: RoundActivitySnapshot, max: number, start: nu
   result.nextPart = Number.MAX_SAFE_INTEGER;
   const { target, filter } = snapshot.position;
   const { attemptId, cursor, afterSequence } = filter as ReadRoundsParams;
-  const query = [target.deviceId, target.instanceId, target.companyId, target.roleId, attemptId, cursor, afterSequence];
+  const query = [target.deviceId, target.instanceId, target.worldId, target.roleId, attemptId, cursor, afterSequence];
   let seeking = start !== 0;
   let lastToken: number | undefined;
   for (const source of snapshot.rounds) {
@@ -303,14 +303,14 @@ export function toolProgressSource(holder: RoleAddress, sourceId: string, { roun
 export function canReadRound(db: DatabaseSync, caller: AuthenticatedCaller, target: RoleAddress) {
   if (caller.principal === 'owner') return true;
   const session = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
-  if (!session || session.role.roleId !== caller.subjectId || session.role.companyId !== target.companyId ||
+  if (!session || session.role.roleId !== caller.subjectId || session.role.worldId !== target.worldId ||
       session.role.deviceId !== target.deviceId || session.role.instanceId !== target.instanceId) return false;
   const get = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
   const token = get.get('session.token', session.tokenDigest);
   return !!token && JSON.parse(String(token.value_json)).revoked === false;
 }
 
-// Called inside the company's read transaction. Source commits give the order.
+// Called inside the world's read transaction. Source commits give the order.
 // A late original or child report changes its original round at the new watermark.
 export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conversation.readRounds'>, caller: AuthenticatedCaller,
   visible: (source: Pick<Source, 'holder' | 'sourceId'> & Partial<Source>) => boolean = () => true): RoundActivitySnapshot {
@@ -446,7 +446,7 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     const reading = changed[0]?.latestProgress?.[0];
     if (params.atSourceSequence !== undefined && params.atSourceSequence !== reading?.sourceSequence)
       throw pageConflict(request.commandId, 'atSourceSequence');
-    // Older clients return the first page's company watermark. Only a write
+    // Older clients return the first page's world watermark. Only a write
     // to this reading since that snapshot can invalidate its bytes.
     if (progressCommit !== undefined && params.atWatermark !== undefined && progressCommit > params.atWatermark)
       throw pageConflict(request.commandId, 'atWatermark');

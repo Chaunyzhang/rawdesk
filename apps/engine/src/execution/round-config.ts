@@ -14,8 +14,8 @@ import { workScope, type assignmentHandlers } from '@rawdesk/command-runtime/ass
 import { executeSettings } from '@rawdesk/command-runtime/owner-settings';
 import { executeAccountingLimit, type AccountUnits, type AccountingRequest } from '@rawdesk/command-runtime/pricing-ports';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
-import { readExecutionScope, type CompanyAddress, type InstanceAddress } from '@rawdesk/contracts/base';
-import type { CompanyCommand } from '../runtime/writer-commands.js';
+import { readExecutionScope, type WorldAddress, type InstanceAddress } from '@rawdesk/contracts/base';
+import type { WorldCommand } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile, readLegacyExecutionConfig as executionConfig, type LegacyExecutionConfig } from './account-config.js';
 import { roleAgent } from './role-agent.js';
@@ -56,17 +56,17 @@ export function budgetFor(config: LegacyExecutionConfig | undefined, db?: Databa
   return createBudgetPort(configuredPrices(config), undefined, db && budgetHistory(db));
 }
 
-export function companyPricing(db: DatabaseSync, root: string) {
+export function worldPricing(db: DatabaseSync, root: string) {
   return pricingHandlers(budgetHistory(db), undefined, (...args) => configuredPrices(executionConfig(root))(...args));
 }
 
-export function assignmentSettings(options: Start, company: CompanyAddress, db?: DatabaseSync): Parameters<typeof assignmentHandlers>[0]['settingsFor'] {
+export function assignmentSettings(options: Start, world: WorldAddress, db?: DatabaseSync): Parameters<typeof assignmentHandlers>[0]['settingsFor'] {
   return (tx, worker, deviceId, request, creator) => {
     const root = options.endpoint.instanceRoot;
     const role = creator?.role ?? worker.parent;
     const seat = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
-    const scope = creator ? readExecutionScope(company.companyId, creator) : seat?.sessionId && (seat.scope || seat.businessId)
-      ? readExecutionScope(company.companyId, seat) : workScope(tx, {}, role);
+    const scope = creator ? readExecutionScope(world.worldId, creator) : seat?.sessionId && (seat.scope || seat.businessId)
+      ? readExecutionScope(world.worldId, seat) : workScope(tx, {}, role);
     const params = request?.params;
     const qualified = params && 'instanceId' in params ? params : undefined;
     // Remote placement resolves its Agent on the execution device. Reading a
@@ -90,7 +90,7 @@ export function assignmentSettings(options: Start, company: CompanyAddress, db?:
       if ('error' in profile) return profile;
       const { execution, workspace, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion } = profile;
       return { execution, accountWindowIds, accountRef, accountConfigVersion, model, driverVersion, selection,
-        relationVersion: tx.readRow({ domain: 'organization.company', id: company.companyId })!.version,
+        relationVersion: tx.readRow({ domain: 'organization.world', id: world.worldId })!.version,
         settingsVersion: '1', grantVersion: 0, ruleVersion: 0, changes: seatChange(tx, worker.role, 1, execution, workspace) };
     }
     if (request && qualified?.workspace && qualified.workspace.ownerDeviceId !== deviceId)
@@ -109,7 +109,7 @@ export function assignmentSettings(options: Start, company: CompanyAddress, db?:
       : !creator && !requested && parent.source === 'missing' ? legacy : undefined;
     if (!config || deviceId !== options.instance.deviceId)
       throw Object.assign(new Error('Missing local execution configuration'), { code: 'INVALID_ARGUMENT', location: 'execution', retry: 'correctInput' });
-    const organization = tx.readRow({ domain: 'organization.company', id: company.companyId })!;
+    const organization = tx.readRow({ domain: 'organization.world', id: world.worldId })!;
     return { ...settingsFor(options.instance, config, organization.version, 1),
       ...(qualified?.workspace && { changes: seatChange(tx, worker.role, 1, options.instance, qualified.workspace) }),
       ...(selection && { selection }) };
@@ -117,15 +117,15 @@ export function assignmentSettings(options: Start, company: CompanyAddress, db?:
 }
 
 export function budgetCommands(root: string, writer: TransactionPort, schedule: () => void, db: DatabaseSync,
-  decisionsChanged: () => void): Record<string, CompanyCommand> {
+  decisionsChanged: () => void): Record<string, WorldCommand> {
   function services() {
     const config = executionConfig(root);
     const units: AccountUnits = (tx, id) => {
       const state = tx.readRow({ domain: 'occupancy.accountStatus', id })?.value as AccountBudgetState | undefined;
-      const ledger = tx.readRow({ domain: 'budget.ledger', id: ledgerId({ kind: 'company', scopeId: tx.company.companyId }) })?.value.scope;
+      const ledger = tx.readRow({ domain: 'budget.ledger', id: ledgerId({ kind: 'world', scopeId: tx.world.worldId }) })?.value.scope;
       const account = readRegisteredAccount(tx, id)?.account;
       const profile = account && explicitProfile(root, account, { accountRef: id }, config);
-      return { companyCurrency: config?.currency ?? (ledger as { currency?: string } | undefined)?.currency ?? profile?.currency ?? 'USD',
+      return { worldCurrency: config?.currency ?? (ledger as { currency?: string } | undefined)?.currency ?? profile?.currency ?? 'USD',
         ...(state?.credits && { creditsCurrency: state.credits.currency }) };
     };
     return [budgetFor(config, db), units] as const;

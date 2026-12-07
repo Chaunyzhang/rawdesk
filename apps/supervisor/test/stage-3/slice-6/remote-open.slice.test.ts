@@ -63,22 +63,22 @@ it.each(['codex', 'claude-js', 'claude-native'])('opens %s on its original execu
   const claude = scenario.startsWith('claude');
   const driverId = claude ? 'claude' : 'codex';
   const checkout = fileURLToPath(new URL('../../../../../', import.meta.url));
-  const { companyForPeer } = await import(pathToFileURL(join(checkout, 'apps/engine/test/stage-3/task-17/company.ts')).href);
-  const root = mkdtempSync(join(tmpdir(), 'rd-p-')), hostRoot = join(root, 'company-device','instances','instance'), execRoot = join(root, 'executor-device','instances','blue');
+  const { worldForPeer } = await import(pathToFileURL(join(checkout, 'apps/engine/test/stage-3/task-17/world.ts')).href);
+  const root = mkdtempSync(join(tmpdir(), 'rd-p-')), hostRoot = join(root, 'world-device','instances','instance'), execRoot = join(root, 'executor-device','instances','blue');
   const cwd = join(execRoot, 'workspace'), accountRoot = join(execRoot, 'profile'), bin = join(execRoot, 'bin');
   for (const dir of [hostRoot, cwd, accountRoot, bin]) mkdirSync(dir, { recursive: true });
-  const company = { deviceId: 'mac', instanceId: 'instance', companyId: 'studio' };
+  const world = { deviceId: 'mac', instanceId: 'instance', worldId: 'studio' };
   const local = { deviceId: 'mac', instanceId: 'instance' }, execution = { deviceId: 'worker', instanceId: 'blue' };
   const a = identity(), b = identity();
-  const owner: PeerIdentity = { mode: 'company', address: local, companyId: company.companyId, fingerprint: a.fingerprint };
-  const executor: PeerIdentity = { mode: 'executor', address: execution, allowedCompanies: [company], fingerprint: b.fingerprint };
+  const owner: PeerIdentity = { mode: 'world', address: local, worldId: world.worldId, fingerprint: a.fingerprint };
+  const executor: PeerIdentity = { mode: 'executor', address: execution, allowedWorlds: [world], fingerprint: b.fingerprint };
   const endpoint = { instanceRoot: execRoot, instanceId: execution.instanceId }, hostEndpoint = { instanceRoot: hostRoot, instanceId: local.instanceId };
   const sockets = socketDirectory(endpoint), guardian = createServer(peer => peer.end());
   const hostSockets = socketDirectory(hostEndpoint);
   const secretKey = 'RAWDESK_CREDENTIAL_' + createHash('sha256').update(JSON.stringify(['studio','a','worker','blue','sample'])).digest('hex');
   const originalSecret = process.env[secretKey];
   const launches: PeerLaunch[] = [];
-  let left!: Node, right!: Node, fixture: ReturnType<typeof companyForPeer>;
+  let left!: Node, right!: Node, fixture: ReturnType<typeof worldForPeer>;
   const hostRoute = peerRoundRoute(hostEndpoint, hostRoot, () => route(left)), execRoute = peerRoundRoute(endpoint, execRoot, () => route(right));
   const recoveryProbes: string[] = [];
   const server = createServer(socket => {
@@ -120,7 +120,7 @@ it.each(['codex', 'claude-js', 'claude-native'])('opens %s on its original execu
   const refused = Promise.withResolvers<void>();
   void refused.promise.catch(() => {});
   let callbackError: unknown;
-  const dispatch = hostRoute.companyDispatch(async (_company, launch, value: any) => {
+  const dispatch = hostRoute.worldDispatch(async (_world, launch, value: any) => {
     try {
       const { round } = value.launch.permit.binding;
       if (value.method === 'consume') {
@@ -195,12 +195,12 @@ it.each(['codex', 'claude-js', 'claude-native'])('opens %s on its original execu
     process.env[secretKey] = 'fixture-allowed';
     await Promise.all([once(guardian.listen(localIpcPath(sockets, 's.sock')),'listening'), once(server.listen(localIpcPath(hostSockets,'dispatch-host-process.sock')),'listening')]);
     right = createLanNode(executor, b, trust(owner, holder.remote!));
-    left = createLanNode(owner, a, trust(executor, hostRoute.options({ address: local, mode: 'company', kind: 'test' }).remote!), () => {
+    left = createLanNode(owner, a, trust(executor, hostRoute.options({ address: local, mode: 'world', kind: 'test' }).remote!), () => {
       const [client, server] = duplexPair(); right.acceptStream(server); return client;
     });
     await left.connect('wss://127.0.0.1', executor);
-    fixture = companyForPeer(hostRoot, executor, 2, {
-      connect: (company: object, execution: object, accountRef: string, model: string, account: object) => call('connect', { company, execution, accountRef, model, account }),
+    fixture = worldForPeer(hostRoot, executor, 2, {
+      connect: (world: object, execution: object, accountRef: string, model: string, account: object) => call('connect', { world, execution, accountRef, model, account }),
       async open(link: { connectionGeneration: number }, frame: RemoteOpenRound, context: PeerOpenContext) {
         if (recoveryProbes.length && launches.length === 1)
           expect(fixture.row('occupancy.accountStatus', fixture.account)?.state).toBe('available');
@@ -234,7 +234,7 @@ it.each(['codex', 'claude-js', 'claude-native'])('opens %s on its original execu
         const inventory = await readInventory(execRoot);
         expect(inventory).toHaveLength(1);
         const seat = { ...launch.permit.binding.round, execution, trees: [launch.tree] };
-        expect(await call('release', { company, execution, seat })).toEqual({ released: seat });
+        expect(await call('release', { world, execution, seat })).toEqual({ released: seat });
         expect(await holder.metrics!()).toMatchObject({ activeSessions: 0, reservedBytes: 0, queuedLaunchIds: [] });
         await expectExited(inventory);
         return;
@@ -247,8 +247,8 @@ it.each(['codex', 'claude-js', 'claude-native'])('opens %s on its original execu
         const account = pending.at(-1)!.context.account;
         await fixture.probes.pending(session.round.role.roleId);
         expect(fixture.row('execution.accountAnchor', account.accountRef)).toMatchObject({ registration: account.registration });
-        expect(await holder.metrics!({ ...company, companyId: 'other' })).toMatchObject({ logins: [] });
-        expect(await holder.metrics!(company)).toMatchObject({ logins: [{ accountRef: account.accountRef, driverId: 'codex', state: 'loggedIn' }] });
+        expect(await holder.metrics!({ ...world, worldId: 'other' })).toMatchObject({ logins: [] });
+        expect(await holder.metrics!(world)).toMatchObject({ logins: [{ accountRef: account.accountRef, driverId: 'codex', state: 'loggedIn' }] });
         writeFileSync(join(accountRoot,'fixture-login'), '');
         fixture.probes.observe(session);
         await fixture.probes.pending(session.round.role.roleId);
@@ -272,7 +272,7 @@ it.each(['codex', 'claude-js', 'claude-native'])('opens %s on its original execu
     expect(await holder.metrics!()).toMatchObject({ activeSessions: 2, queuedLaunchIds: [waiting.tree.launchId] });
     expect(fixture.row('budget.permitUse',waiting.permit.permitId)).toBeUndefined();
     const seat = { ...waiting.permit.binding.round, execution, trees: [waiting.tree] };
-    await call('release', { company, execution, seat });
+    await call('release', { world, execution, seat });
     expect(fixture.row('budget.reservation',waiting.permit.intentId).state).toBe('released');
     expect(await holder.metrics!()).toMatchObject({ activeSessions: 2, queuedLaunchIds: [], reservedBytes: 0 });
     memory.available = 1024 ** 3;
@@ -304,7 +304,7 @@ it.each(['codex', 'claude-js', 'claude-native'])('opens %s on its original execu
     expect(reply.agent).toEqual(firstTree.agent);
     for (const launch of launches) {
       const seat = { ...launch.permit.binding.round, execution, trees: [launch.tree] };
-      expect(await call('release', { company, execution, seat })).toEqual({ released: seat });
+      expect(await call('release', { world, execution, seat })).toEqual({ released: seat });
     }
     expect(await holder.metrics!()).toMatchObject({ activeSessions: 0, reservedBytes: 0, queuedLaunchIds: [] });
     await expectExited(inventory);
@@ -313,15 +313,15 @@ it.each(['codex', 'claude-js', 'claude-native'])('opens %s on its original execu
         expect(readFileSync(join(path,file.name)).includes(Buffer.from('fixture-allowed'))).toBe(false);
     }
     await expect(call('open', { link, frame: null, context: {} })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
-    await expect(call('accountProbe', { company, execution, probe: {} })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
-    await expect(call('connect', { company, execution, account: {} })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
-    expect(readdirSync(execRoot).some(name => /compan|sqlite/.test(name))).toBe(false);
+    await expect(call('accountProbe', { world, execution, probe: {} })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+    await expect(call('connect', { world, execution, account: {} })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
+    expect(readdirSync(execRoot).some(name => /world|sqlite/.test(name))).toBe(false);
     expect(launches[0]!.tree.launchId).not.toBe(launches[1]!.tree.launchId);
   } finally {
     memory.available = 1024 ** 3;
     pool.mockRestore();
     for (const launch of launches) {
-      await call('release', { company, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
+      await call('release', { world, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
     }
     retire.mockRestore();
     watchHost.mockRestore();

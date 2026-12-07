@@ -45,7 +45,7 @@ export function claudeActionBinding(action: ClaudeToolAction, expiresAtMs = acti
     expiresAtMs: Math.min(expiresAtMs, action.deadlineMs) };
 }
 
-// The company writer resolves canonical parameters. Its Task-21/22 ledger returns
+// The world writer resolves canonical parameters. Its Task-21/22 ledger returns
 // dispatch only from the transaction that actually consumed the owner's decision.
 export type ClaudeDispatch = { binding: ActionBinding; consumption: ApprovalConsumption };
 export type ClaudeAdmission = { kind: 'unlisted' } | { kind: 'conflict' } | { kind: 'card'; card: ApprovalCard } |
@@ -65,7 +65,7 @@ function originalAction(round: PreToolRound | undefined, call: PreToolCall): Cla
   const { vendorRequestId, deadlineMs } = hook;
   const target = round.live.target;
   const sourceRef = target.vendorSessionId + '/' + vendorRequestId;
-  // The same original as execution.finalEvidence in the company's report ingestion.
+  // The same original as execution.finalEvidence in the world's report ingestion.
   const actionId = JSON.stringify([target.round.attemptId, 'action', sourceRef, call.toolUseId]);
   return { actionId, request: { kind: 'vendor', target, vendorRequestId, toolCallId: call.toolUseId },
     cwd: hook.cwd, tool: call.tool, input: call.input, parameterDigest: digest, deadlineMs, coverage: claudePreToolCoverage };
@@ -210,7 +210,7 @@ export class ClaudePermissions {
       this.remoteLoss.signal.throwIfAborted();
       if (Date.now() >= expiresAtMs) {
         // Queue the expiration even while the engine is down. On ingestion the
-        // company writer applies refreshManagedApproval to this original request.
+        // world writer applies refreshManagedApproval to this original request.
         await this.store.update(state => enqueue(state, [{ kind: 'driver.vendorReply', target: request.target,
           vendorRequestId: id, outcome: 'timedOut', sourceRef: call.sessionId + '/' + id + '/timedOut' }]));
         this.flush();

@@ -14,7 +14,7 @@ import { interventionAssembly, interventionMailHandler, interruptHandler, interr
 import { takePermissionReply } from '../../../src/execution/provider-requests.js';
 import { inputRef, deliveryRef, put } from '../../../src/execution/wake.js';
 import { mailHandlers } from '../../../src/server.js';
-import { ceo, company, editor, host, owner, repo } from '../task-4/fixture.js';
+import { ceo, world, editor, host, owner, repo } from '../task-4/fixture.js';
 import { header, link, running, scope } from './fixture.js';
 
 // A local vendor peer accepts mail while its original operation awaits a separate finish signal.
@@ -52,7 +52,7 @@ it.each(['long tool', 'pending approval'])('commits the host receipt on the orig
   else {
     f.report(permission);
     f.write(tx => {
-      put(tx, { domain: 'approvals.rules', id: 'company' }, { version: 1, rules: [{ ruleId: 'rule', operation: action.binding.operation }] });
+      put(tx, { domain: 'approvals.rules', id: 'world' }, { version: 1, rules: [{ ruleId: 'rule', operation: action.binding.operation }] });
       expect(takePermissionReply(tx, link, session, permission, action, undefined, 'waiting', 1000)).toBeUndefined();
     });
     expect(f.row('approvals.approval', 'approval/' + action.binding.actionId)?.state).toBe('pending');
@@ -199,7 +199,7 @@ it('claims one interrupt after the original cancelReady and reads its reply and 
   const query = { protocolMajor: 1, method: 'occupancy.interruptStatus', commandId: 'read', target: editor, params: { attemptId: f.round.attemptId } };
   expect(interventionAssembly.groups![0]!.validate(query)).toBe(true);
   const stream = interventionAssembly.readers![query.method]!(query, { caller: owner, signal: AbortSignal.timeout(10000),
-    company: () => ({ changed: new AbortController().signal, read: async () => ({ events: [], watermark: 1,
+    world: () => ({ changed: new AbortController().signal, read: async () => ({ events: [], watermark: 1,
       rows: [{ ref: { domain: 'occupancy.interrupt', id: f.round.attemptId },
         row: { version: 1, value: f.row('occupancy.interrupt', f.round.attemptId)! }, commitSequence: 1 }] }) }) });
   expect((await stream[Symbol.asyncIterator]().next()).value).toMatchObject({ round: f.round, commandId: 'stop',
@@ -209,8 +209,8 @@ it('claims one interrupt after the original cancelReady and reads its reply and 
 
 it('sends the owner first and advances only the letters named by each vendor receipt', () => {
   const f = running();
-  const mail = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), company)('conversation.send'));
-  const colleague = execute(f.writer, { protocolMajor: 1, method: 'conversation.send', commandId: 'colleague', target: company,
+  const mail = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), world)('conversation.send'));
+  const colleague = execute(f.writer, { protocolMajor: 1, method: 'conversation.send', commandId: 'colleague', target: world,
     params: { ...scope, conversationId: 'other', recipients: [editor], messageId: 'colleague', body: 'review', workspace: repo } },
     { ...owner, principal: 'role', subjectId: ceo.roleId }, mail);
   expect(colleague.status).toBe('received');

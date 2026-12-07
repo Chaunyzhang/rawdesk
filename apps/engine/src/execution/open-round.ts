@@ -18,7 +18,7 @@ import {
   archiveBinding, archiveSealedSegments, registerSegment, type ArchivedSegment, type SealedSegment,
 } from '@rawdesk/artifact-store/raw-segments';
 import { issueSessionToken, registerSessionToken, revokeSessionTokens, sessionDigest } from '@rawdesk/command-runtime/session-caller';
-import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { OpenRound } from '@rawdesk/contracts/harness';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { MCPRequest, StreamACK, StreamPosition, TreeChallenge } from '@rawdesk/contracts/tree';
@@ -27,7 +27,7 @@ import type { createSessionIdentity } from '../mcp/identity.js';
 import { createSessionServer, type createSessionTools } from '../mcp/server.js';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import type { companyAccountProbes } from './account-probes.js';
+import type { worldAccountProbes } from './account-probes.js';
 import { holder, broker } from './broker.js';
 import { dispatchWake, markUnconfirmed, prepareDispatch } from './dispatch.js';
 import { ingestInterventionReport } from './intervene.js';
@@ -71,13 +71,13 @@ export async function waitForRawAck(consumer: Socket, ack: StreamACK, confirmed:
 }
 
 export async function wake(deps: {
-  options: Start; company: CompanyAddress; db: DatabaseSync; commit: Commit; state: WriterState;
+  options: Start; world: WorldAddress; db: DatabaseSync; commit: Commit; state: WriterState;
   idle: Map<string, IdleRound>; sockets: Set<Socket>; liveControls: Map<string, LiveControl>;
   tools: ReturnType<typeof createSessionTools>; sessions: ReturnType<typeof createSessionIdentity>;
   committed: BroadcastChannel; controlForRound: ReturnType<typeof roundControls>; schedule(): void;
-  peer?: PeerExecutionPort; probes: ReturnType<typeof companyAccountProbes>; prepareWake: typeof prepareMailWake; messages: ReadonlyMap<string, RoundMessageHandler>;
+  peer?: PeerExecutionPort; probes: ReturnType<typeof worldAccountProbes>; prepareWake: typeof prepareMailWake; messages: ReadonlyMap<string, RoundMessageHandler>;
 }, role: RoleAddress, unsent?: MailIntent, occurrence?: Omit<NonNullable<WakeRequest['occurrence']>, 'boundary'>) {
-  const { options, company, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule } = deps;
+  const { options, world, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule } = deps;
   const root = options.endpoint.instanceRoot;
   if (!state.active || state.closing || state.relinquished) return;
   const timing = deliveryTiming(root);
@@ -109,7 +109,7 @@ export async function wake(deps: {
   const { intent, request, credentials, configuration, reuse, systemPrompt, config, budget, link, dispatch } = prepared;
   const { previous, boundaryTree } = prepared;
   const id = intent.round.attemptId;
-  const mark = (stage: string, at?: number) => timing?.(company.companyId, intent.messageIds, stage, at, id);
+  const mark = (stage: string, at?: number) => timing?.(world.worldId, intent.messageIds, stage, at, id);
   mark('openStarted', startedAt);
   mark('budgetReserved', committedAt);
   mark('dispatchCommitted', committedAt);
@@ -169,7 +169,7 @@ export async function wake(deps: {
       } finally { done.abort(); sockets.delete(consumer); consumer.destroy(); }
     }
     async function rawBoundary(sealTail: boolean, signal?: AbortSignal) {
-      if (state.closing) throw new Error('Company writer closing');
+      if (state.closing) throw new Error('World writer closing');
       const boundary = createConnection({ path: localIpcPath(treeSockets, 'seal.sock'), signal });
       sockets.add(boundary);
       let data = '';
@@ -204,7 +204,7 @@ export async function wake(deps: {
           header: () => ({ ...proxyHeader, requestId: randomUUID() }),
           commit: archiveSegment,
           async acknowledge(ack) {
-            // The engine now has its own durable company-side copy and range registration.
+            // The engine now has its own durable world-side copy and range registration.
             await Promise.all([
               acknowledge(ack),
               acknowledge({ ...ack, position: { ...ack.position, consumer: 'engine' } }),
@@ -303,7 +303,7 @@ export async function wake(deps: {
     const controls = controlForRound(intent.round, intent.tree, link);
     const context: RoundMessageContext = {
       frame, challenge, state, handshaken: false, terminalHandled: false,
-      intent, role, link, budget, commit, credentials, cliSecret, company, root, db, committed, liveControls, controls,
+      intent, role, link, budget, commit, credentials, cliSecret, world, root, db, committed, liveControls, controls,
       observeAccount: deps.probes.observe, publishEndpoint: () => reuse ? undefined : publishEndpoint(),
       startWatching() {
         if (!watching) {

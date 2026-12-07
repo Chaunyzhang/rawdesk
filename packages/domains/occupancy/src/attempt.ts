@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
 import type { RoundAttempt, RoundBinding, RoundPermit, RoundRef } from '@rawdesk/contracts/round';
 import type { FirstInput } from './handoff.js';
 
 type Reader = {
-  company: CompanyAddress;
+  world: WorldAddress;
   readRow(ref: { domain: string; id: string }): { version: number; value: Record<string, unknown> } | undefined;
 };
 export type OccupantSettings = Omit<RoundBinding<'wire'>, 'round'> & { sessionId: string };
@@ -19,8 +19,8 @@ function conflict(location: string) {
 }
 
 function checkRole(tx: Reader, role: RoleAddress) {
-  if (role.companyId !== tx.company.companyId || role.deviceId !== tx.company.deviceId ||
-      role.instanceId !== tx.company.instanceId) throw conflict('occupancy.role');
+  if (role.worldId !== tx.world.worldId || role.deviceId !== tx.world.deviceId ||
+      role.instanceId !== tx.world.instanceId) throw conflict('occupancy.role');
 }
 
 function change(domain: string, id: string, version: number, value: Record<string, unknown>) {

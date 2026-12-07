@@ -9,12 +9,12 @@ import type { HarnessOperations } from '@rawdesk/command-runtime/harness-ports';
 import type { LocalAgent } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
-import { agentReaders, companyAgentProfiles, rescanAgents } from '../../src/execution/agent-commands.js';
-import { companyPlacement } from '../../src/execution/placement.js';
+import { agentReaders, worldAgentProfiles, rescanAgents } from '../../src/execution/agent-commands.js';
+import { worldPlacement } from '../../src/execution/placement.js';
 import { prepareRound } from '../../src/execution/prepare-round.js';
 import { prepareMailWake } from '../../src/execution/wake.js';
-import { companyCommit } from '../../src/runtime/writer-commands.js';
-import { ceo, company, fixture, global, host, owner } from '../stage-2/task-4/fixture.js';
+import { worldCommit } from '../../src/runtime/writer-commands.js';
+import { ceo, world, fixture, global, host, owner } from '../stage-2/task-4/fixture.js';
 
 const scan = vi.hoisted(() => vi.fn());
 vi.mock('../../src/execution/broker.js', async original => ({ ...await original<object>(), broker: scan }));
@@ -61,16 +61,16 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
       const agent = { driverId, execution };
       const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: driverId,
         buildId: 'fixture', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
-      const commit = companyCommit(f.writer, company, owner);
-      const profiles = companyAgentProfiles(options, f.db, commit, () => true, () => {});
+      const commit = worldCommit(f.writer, world, owner);
+      const profiles = worldAgentProfiles(options, f.db, commit, () => true, () => {});
       try {
-        const handlers = companyPlacement({ db: f.db, writer: f.writer, options, commit, closeWorker: f.assignments['occupancy.close'],
+        const handlers = worldPlacement({ db: f.db, writer: f.writer, options, commit, closeWorker: f.assignments['occupancy.close'],
           profilesChanged: profiles.publish, committed: { postMessage() {} }, schedule() {}, toolDescriptions: () => '', liveControls: new Map(), idle: new Map() }).handlers;
         const readers = agentReaders(options);
         const read = snapshotReader(f.db);
-        const ctx = { caller: owner, signal: stop.signal, company: () => ({ changed: stop.signal, read: async (q = {}) => read(q) }) };
+        const ctx = { caller: owner, signal: stop.signal, world: () => ({ changed: stop.signal, read: async (q = {}) => read(q) }) };
         async function view<M extends 'agents.login' | 'agents.list' | 'agents.bindings'>(method: M, params: Record<string, unknown>) {
-          const wire = { protocolMajor: 1, commandId: method, target: company, method, params };
+          const wire = { protocolMajor: 1, commandId: method, target: world, method, params };
           expect(getValidator('#')(wire)).toBe(true);
           for await (const result of readers[method]!(wire, ctx)) return result as HarnessOperations[M]['result'];
           throw Error('Missing ' + method);
@@ -80,7 +80,7 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
         const select = handlers.get(cmd.method)!;
         expect((await view('agents.list', { view: 'agents' })).registered).toEqual([]);
         expect(f.post(global, 'waiting').status).toBe('received');
-        const wake = () => prepareRound({ options, company, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo);
+        const wake = () => prepareRound({ options, world, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo);
         const notices = () => read({ domains: ['owner-inbox.item'] }).rows.map(r => r.row.value);
         expect(wake()).toBeUndefined();
         expect(notices()).toContainEqual(expect.objectContaining({ kind: 'execution.accountMissing', status: 'open',
@@ -99,7 +99,7 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
         const priorList = await view('agents.list', {});
         expect(priorList).not.toHaveProperty('catalog');
         expect(priorList.agents[0]).not.toHaveProperty('observation');
-        const denied = readers['agents.login']!({ protocolMajor: 1, commandId: 'role-login', target: company,
+        const denied = readers['agents.login']!({ protocolMajor: 1, commandId: 'role-login', target: world,
           method: 'agents.login', params: { agent } }, { ...ctx, caller: { ...owner, principal: 'role', subjectId: ceo.roleId } });
         await expect(denied[Symbol.asyncIterator]().next()).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
         const launch = await view('agents.login', { agent });
@@ -107,7 +107,7 @@ it('selects each discovered Agent, opens its official login, rescans and admits 
         expect(launch.executable).toBe(found.executable);
         await run(launch.executable, launch.args, { env: launch.env, cwd: launch.cwd, timeout: 3500 });
         const rescan = rescanAgents(options, f.writer, commit, profiles.publish);
-        const refresh = (commandId: string) => rescan({ protocolMajor: 1, commandId, target: company, method: 'agents.rescan', params: {} }, owner);
+        const refresh = (commandId: string) => rescan({ protocolMajor: 1, commandId, target: world, method: 'agents.rescan', params: {} }, owner);
         if (driverId === 'agy') {
           writeFileSync(join(root, 'fixture-exhausted'), '');
           expect((await refresh('signed-in-without-quota')).status).toBe('applied');

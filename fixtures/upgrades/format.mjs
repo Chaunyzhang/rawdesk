@@ -7,10 +7,10 @@ import { appendEvent, previousActionHandlers, previousEventKinds, readPrevious }
 import { readCurrent, writeCurrent } from './current-reader.ts';
 
 function eventAt(db, kind) {
-  const state = db.prepare('SELECT device_id, instance_id, company_id, commit_sequence FROM company_state').get();
+  const state = db.prepare('SELECT device_id, instance_id, world_id, commit_sequence FROM world_state').get();
   return {
     eventId: randomUUID(), kind, commandId: randomUUID(), commitSequence: state.commit_sequence + 1,
-    target: { deviceId: state.device_id, instanceId: state.instance_id, companyId: state.company_id }, data: {},
+    target: { deviceId: state.device_id, instanceId: state.instance_id, worldId: state.world_id }, data: {},
   };
 }
 
@@ -35,8 +35,8 @@ export function verifyReaders(directory, migrationDirectory, { viewStoredEvent, 
   const path = join(directory, 'format.sqlite');
   const migrate = (db, file) => db.exec(readFileSync(join(migrationDirectory, file), 'utf8'));
   let db = new DatabaseSync(path);
-  migrate(db, '001-company.sql');
-  db.exec("INSERT INTO company_state(singleton, device_id, instance_id, company_id) VALUES(1, 'mac', 'test', 'company')");
+  migrate(db, '001-world.sql');
+  db.exec("INSERT INTO world_state(singleton, device_id, instance_id, world_id) VALUES(1, 'mac', 'test', 'world')");
   migrate(db, '002-round.sql');
   migrate(db, '003-work.sql');
   const original = eventAt(db, 'conversation.sent');

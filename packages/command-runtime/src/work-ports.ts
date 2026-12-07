@@ -53,7 +53,7 @@ export type ManagedAction<View extends 'legacy' | 'wire' = 'legacy'> = Omit<Appr
 // The shared owner-inbox item uses the actionId as sourceId and the original role chat.
 export type ApprovalInboxItem<View extends 'legacy' | 'wire' = 'legacy'> = InboxItem<View> & { kind: 'approval' };
 
-// Domain and value names for the existing company writer's current_rows. Migration 003
+// Domain and value names for the existing world writer's current_rows. Migration 003
 // fixes their keys. Row versions used in commands are the writer's version column.
 export interface WorkRows {
   'organization.worker': Work.Worker;
@@ -106,8 +106,8 @@ export interface AssignmentPort {
     assignment: Work.Assignment<'wire'>): Change<Work.MailboxRef>;
 }
 
-// Git and filesystem operations run on the holder outside the company transaction.
-// Its selected path and resolved path are local. The company receives the verified identities.
+// Git and filesystem operations run on the holder outside the world transaction.
+// Its selected path and resolved path are local. The world receives the verified identities.
 export interface WorktreeHolderPort {
   resolve(ref: WorkspaceRef): Promise<{ selectedPath: string; realPath: string; identity: ResolvedWorkspace }>;
   create(request: WorkRequest<'workspaces.createWorktree'>): Promise<Work.Worktree>;

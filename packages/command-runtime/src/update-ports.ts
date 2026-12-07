@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { posix, win32 } from 'node:path';
-import { platformLayout, type ActivityEvent, type CompanyAddress, type RequestEnvelope } from '@rawdesk/contracts/base';
+import { platformLayout, type ActivityEvent, type WorldAddress, type RequestEnvelope } from '@rawdesk/contracts/base';
 import type * as Update from '@rawdesk/contracts/update';
 import type { OperationTypes } from '@rawdesk/contracts/update/operations';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
@@ -36,10 +36,10 @@ export function runtimeBuildId(build: Update.BuildRef, platform: NodeJS.Platform
 export function baselinePaths(updateId: string) {
   const key = createHash('sha256').update(updateId, 'utf8').digest('hex');
   const directory = 'baselines/' + key;
-  return { directory, database: directory + '/company.sqlite' };
+  return { directory, database: directory + '/world.sqlite' };
 }
 
-// Company-owned rows. The supervisor persists VersionSelection and UpdateObservation
+// World-owned rows. The supervisor persists VersionSelection and UpdateObservation
 // at the instance, independently of this database.
 export interface UpdateRows {
   'runtime.updateTicket': Update.UpdateTicket;     // consumptionId, unique updateId
@@ -58,7 +58,7 @@ function approvalRow<K extends 'approvals.action' | 'approvals.consumption' | 'a
   return row.value as WorkRows[K];
 }
 
-// Called inside the company writer transaction on a confirmed merge notification.
+// Called inside the world writer transaction on a confirmed merge notification.
 // sourceRepository comes from the verified manifest of the running build. Business
 // merges keep their own action receipt and produce no self-update.
 export function registerMergedUpdate(
@@ -90,7 +90,7 @@ export function registerMergedUpdate(
     throw new Error('Merge evidence does not match the consumed action');
   }
   const ticket: Update.UpdateTicket = {
-    updateId: newUpdateId, company: tx.company, target, bindingDigest: action.bindingDigest,
+    updateId: newUpdateId, world: tx.world, target, bindingDigest: action.bindingDigest,
     consumption, mergeReceipt: { ...result, state: 'confirmed', consumptionId: result.consumptionId,
       evidenceRef: result.evidenceRef, resultCommit: result.resultCommit },
   };
@@ -105,14 +105,14 @@ export interface UpdaterPort {
 }
 
 // The supervisor persists its selection after the acquired receipt and before activate.
-// On a lost reply it reads the company record by the original update ID.
+// On a lost reply it reads the world record by the original update ID.
 export interface ActivationPort {
   handoff(request: Pick<Update.HandoffTicket, 'updateId' | 'previousWriter' | 'nextBuild' | 'nextEngineLaunchId'> &
     { rollbackCommands?: { key: string; commandId: string }[] }):
     Promise<Update.HandoffTicket>;
   acquire(ticket: Update.HandoffTicket): Promise<Update.WriterAcquired>;
   activate(selection: Update.VersionSelection): Promise<Update.Activation>;
-  readExecution(company: CompanyAddress, updateId: string): Promise<Update.ExecutionState>;
+  readExecution(world: WorldAddress, updateId: string): Promise<Update.ExecutionState>;
 }
 
 export type UpdateRequest<M extends keyof OperationTypes> =

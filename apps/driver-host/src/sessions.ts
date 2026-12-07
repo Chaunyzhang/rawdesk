@@ -188,7 +188,7 @@ class SessionEndpoint {
         !live.pendingRequests.some(item => item.vendorRequestId === request.vendorRequestId && item.toolCallId === request.toolCallId)) {
       throw new Error('No matching live permission callback');
     }
-    // This is a wakeup. The original callback re-reads the company's decision.
+    // This is a wakeup. The original callback re-reads the world's decision.
     this.protocol.approvalChanged(request);
   }
 

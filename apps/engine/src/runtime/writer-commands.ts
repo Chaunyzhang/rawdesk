@@ -8,14 +8,14 @@ import type { BroadcastChannel, MessagePort } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import type { RegisteredOwnerControl } from '@rawdesk/command-runtime/owner-authorize';
 import type { AuthenticatedCaller, WriteTransaction, TransactionPort } from '@rawdesk/command-runtime/ports';
-import type { CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { serveCompanyThread, watermark } from '@rawdesk/sqlite-store/company-db';
+import { serveWorldThread, watermark } from '@rawdesk/sqlite-store/world-db';
 import { failure } from '../execution/broker.js';
 import { runtimeKey } from './writer-config.js';
 
-export type CompanyCommand = (command: WireCommandEnvelope, caller: AuthenticatedCaller, registered?: RegisteredOwnerControl) => unknown;
+export type WorldCommand = (command: WireCommandEnvelope, caller: AuthenticatedCaller, registered?: RegisteredOwnerControl) => unknown;
 export type WriterAction = (value: any) => unknown;
 export type Commit = <T>(method: string, run: (tx: WriteTransaction) => T, caller?: AuthenticatedCaller) => T;
 export interface WriterState {
@@ -24,9 +24,9 @@ export interface WriterState {
   closing: boolean;
 }
 
-export function companyCommit(writer: TransactionPort, company: CompanyAddress, actor: AuthenticatedCaller): Commit {
+export function worldCommit(writer: TransactionPort, world: WorldAddress, actor: AuthenticatedCaller): Commit {
   return function commit<T>(method: string, run: (tx: WriteTransaction) => T, caller = actor): T {
-    const cmd = { protocolMajor: 1, commandId: randomUUID(), method, target: company, params: {} };
+    const cmd = { protocolMajor: 1, commandId: randomUUID(), method, target: world, params: {} };
     let result!: T;
     const receipt = writer.commit(cmd, caller, tx => {
       result = run(tx);
@@ -37,7 +37,7 @@ export function companyCommit(writer: TransactionPort, company: CompanyAddress, 
   };
 }
 
-export function writerControl(identity: WriterIdentity, db: DatabaseSync, actions: ReadonlyMap<string, WriterAction>): CompanyCommand {
+export function writerControl(identity: WriterIdentity, db: DatabaseSync, actions: ReadonlyMap<string, WriterAction>): WorldCommand {
   return async command => {
     const { key, writer: target, action, value } = command.params as { key: string; writer: WriterIdentity; action: string; value: unknown };
     if (!runtimeKey || key !== runtimeKey || !isDeepStrictEqual(identity, target)) throw localFailure('ACCESS_DENIED');
@@ -49,7 +49,7 @@ export function writerControl(identity: WriterIdentity, db: DatabaseSync, action
   };
 }
 
-export function serveWriterCommands(commands: ReadonlyMap<string, CompanyCommand>,
+export function serveWriterCommands(commands: ReadonlyMap<string, WorldCommand>,
   ownerFor: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined,
   lifetime: { close?(): void; state: WriterState; sockets: Set<Socket>; pending: ReadonlyMap<string, Promise<unknown>>;
     collection: { close(): Promise<void> }; committed: BroadcastChannel; db: DatabaseSync; instanceRoot?: string }, port?: MessagePort) {
@@ -58,7 +58,7 @@ export function serveWriterCommands(commands: ReadonlyMap<string, CompanyCommand
     const pragma = (key: string) => lifetime.db.prepare('PRAGMA ' + key).get()?.[key];
     settings.publish({ journalMode: pragma('journal_mode'), synchronous: pragma('synchronous'), fullfsync: pragma('fullfsync') });
   }
-  serveCompanyThread<{ command: WireCommandEnvelope; caller: AuthenticatedCaller }, unknown>(async ({ command, caller }) => {
+  serveWorldThread<{ command: WireCommandEnvelope; caller: AuthenticatedCaller }, unknown>(async ({ command, caller }) => {
     try {
       const handle = commands.get(command.method);
       if (!handle) throw localFailure('INVALID_ARGUMENT', command.commandId);
@@ -68,8 +68,8 @@ export function serveWriterCommands(commands: ReadonlyMap<string, CompanyCommand
       const receipt = await handle(command, caller, signed.includes(command.method) ? ownerFor(caller) : undefined);
       if (typeof receipt === 'object' && receipt !== null && 'commitSequence' in receipt) {
         markCommand(command, 'committedMs');
-        if (command.method === 'conversation.send' && command.target.companyId && typeof command.params.messageId === 'string' && lifetime.instanceRoot)
-          deliveryTiming(lifetime.instanceRoot)?.(command.target.companyId, [command.params.messageId], 'committed');
+        if (command.method === 'conversation.send' && command.target.worldId && typeof command.params.messageId === 'string' && lifetime.instanceRoot)
+          deliveryTiming(lifetime.instanceRoot)?.(command.target.worldId, [command.params.messageId], 'committed');
       }
       return receipt;
     } catch (error) { throw failure(error, command.commandId); }

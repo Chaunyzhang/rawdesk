@@ -26,9 +26,9 @@ it.runIf(process.platform === 'darwin')('publishes the same production Mac TLS f
     await mkdir(join(dir, 'instances'));
     const endpoint = { instanceId: 'prod', instanceRoot: join(dir, 'instances/prod') };
     const address = installLocalIdentity(endpoint);
-    const config = { address, mode: 'company', kind: 'production' };
+    const config = { address, mode: 'world', kind: 'production' };
     await writeFile(join(endpoint.instanceRoot, 'instance-config.json'), JSON.stringify(config));
-    await writeFile(join(endpoint.instanceRoot, 'pairing.json'), JSON.stringify({ host: '127.0.0.1', port: 0, companyId: 'studio' }));
+    await writeFile(join(endpoint.instanceRoot, 'pairing.json'), JSON.stringify({ host: '127.0.0.1', port: 0, worldId: 'studio' }));
     const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
     const fingerprint = createHash('sha256').update(pair.publicKey.export({ type: 'spki', format: 'der' })).digest('hex');
     device.mockImplementation(({ instance, root }) => {

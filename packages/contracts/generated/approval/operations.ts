@@ -10,7 +10,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ApprovalRequestInput",
     "result": "#/definitions/ApprovalRequestResult",
     "error": "base.json#/definitions/CommandError",
@@ -28,7 +28,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ReadApprovalParams",
     "result": "#/definitions/ApprovalCard",
     "error": "base.json#/definitions/CommandError",
@@ -45,7 +45,7 @@ export const operations = {
     "callers": [
       "trustedOwner"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/RuleListParams",
     "result": "#/definitions/RuleSet",
     "error": "base.json#/definitions/CommandError",
@@ -59,7 +59,7 @@ export const operations = {
     "callers": [
       "trustedOwner"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/SetRulesParams",
     "result": "#/definitions/RuleSet",
     "error": "base.json#/definitions/CommandError",
@@ -73,7 +73,7 @@ export const operations = {
     "callers": [
       "trustedOwner"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ApproveParams",
     "result": "#/definitions/ApprovalDecision",
     "error": "base.json#/definitions/CommandError",
@@ -87,7 +87,7 @@ export const operations = {
     "callers": [
       "trustedOwner"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/RejectParams",
     "result": "#/definitions/ApprovalDecision",
     "error": "base.json#/definitions/CommandError",
@@ -98,32 +98,32 @@ export const operations = {
 
 export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
   "approvals.request": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: View extends "legacy" ? import("./types.js").RequestApprovalParams : import("./types.js").ApprovalRequestInput;
     result: View extends "legacy" ? import("./types.js").Approval : import("./types.js").ApprovalRequestResult;
   };
   "approvals.read": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ReadApprovalParams;
     result: import("./types.js").ApprovalCard<View>;
   };
   "approvals.readRules": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: Record<string, never>;
     result: import("./types.js").RuleSet;
   };
   "approvals.setRules": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").SetRulesParams;
     result: import("./types.js").RuleSet;
   };
   "approvals.approve": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ApproveParams;
     result: import("./types.js").ApprovalDecision;
   };
   "approvals.reject": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").RejectParams;
     result: import("./types.js").ApprovalDecision;
   };

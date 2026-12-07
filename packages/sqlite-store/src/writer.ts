@@ -1,34 +1,34 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { workerData, type Worker } from 'node:worker_threads';
-import type { CompanyAddress, Receipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { WorldAddress, Receipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { execute, RowVersionConflict, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type {
   AuthenticatedCaller, CheckWriteAuthority, CommandKey, StoredReceipt, TransactionPort, WriteTransaction,
 } from '@rawdesk/command-runtime/ports';
 import {
-  openCompanyDatabase, serveCompanyThread, startCompanyThread, watermark, type CompanyDatabase,
-} from './company-db.js';
+  openWorldDatabase, serveWorldThread, startWorldThread, watermark, type WorldDatabase,
+} from './world-db.js';
 
 function keyValues(key: CommandKey) {
-  return [key.companyId, key.sourceDeviceId, key.principal, key.subjectId, key.sourceGeneration, key.commandId];
+  return [key.worldId, key.sourceDeviceId, key.principal, key.subjectId, key.sourceGeneration, key.commandId];
 }
 
-export function companyTransactions(
-  db: DatabaseSync, company: CompanyAddress, checkWriteAuthority: CheckWriteAuthority = () => {},
+export function worldTransactions(
+  db: DatabaseSync, world: WorldAddress, checkWriteAuthority: CheckWriteAuthority = () => {},
 ): TransactionPort {
   const read = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
   const receipt = db.prepare(`SELECT request_digest, receipt_json FROM command_receipts
-    WHERE company_id=? AND source_device_id=? AND principal=? AND subject_id=? AND source_generation=? AND command_id=?`);
+    WHERE world_id=? AND source_device_id=? AND principal=? AND subject_id=? AND source_generation=? AND command_id=?`);
   const putRow = db.prepare(`INSERT INTO current_rows (domain, id, version, value_json, commit_sequence)
     VALUES (?, ?, ?, ?, ?) ON CONFLICT(domain, id) DO UPDATE SET version=excluded.version,
     value_json=excluded.value_json, commit_sequence=excluded.commit_sequence`);
   const putEvent = db.prepare('INSERT INTO events(event_id, commit_sequence, event_json) VALUES (?, ?, ?)');
   const putAction = db.prepare(`INSERT INTO outbox(action_id, command_id, kind, payload_json, commit_sequence)
     VALUES (?, ?, ?, ?, ?)`);
-  const putReceipt = db.prepare(`INSERT INTO command_receipts(company_id, source_device_id, principal, subject_id,
+  const putReceipt = db.prepare(`INSERT INTO command_receipts(world_id, source_device_id, principal, subject_id,
     source_generation, command_id, request_digest, request_json, caller_json, receipt_json, commit_sequence)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-  const advance = db.prepare('UPDATE company_state SET commit_sequence=? WHERE singleton=1');
+  const advance = db.prepare('UPDATE world_state SET commit_sequence=? WHERE singleton=1');
 
   return {
     commit<Result extends Record<string, unknown>>(
@@ -39,7 +39,7 @@ export function companyTransactions(
         const commitSequence = watermark(db) + 1;
         let changed = false;
         const tx: WriteTransaction = {
-          company, commitSequence,
+          world, commitSequence,
           readRow(ref) {
             const row = read.get(ref.domain, ref.id);
             return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
@@ -52,7 +52,7 @@ export function companyTransactions(
           },
           relationRoles(relationId) {
             const rows = db.prepare(`SELECT e.value AS edge FROM current_rows n, json_each(n.value_json, '$.organization.values.relations') e
-              WHERE domain IN ('organization.company','organization.business','organization.role') AND e.value->>'$.relationId'=?`).all(relationId);
+              WHERE domain IN ('organization.world','organization.business','organization.role') AND e.value->>'$.relationId'=?`).all(relationId);
             const roles = new Set<string>();
             for (const row of rows) {
               const { from, to } = JSON.parse(String(row.edge));
@@ -99,10 +99,10 @@ export function companyTransactions(
 
         checkWriteAuthority(tx, command, caller);
         const target = command.target;
-        const holderTarget = target.companyId === undefined && target.roleId === undefined &&
+        const holderTarget = target.worldId === undefined && target.roleId === undefined &&
           (command.method === 'workspaces.write' || command.method === 'workspaces.transfer');
-        if ((!holderTarget && (target.deviceId !== company.deviceId || target.instanceId !== company.instanceId)) ||
-            (target.companyId !== undefined && target.companyId !== company.companyId)) {
+        if ((!holderTarget && (target.deviceId !== world.deviceId || target.instanceId !== world.instanceId)) ||
+            (target.worldId !== undefined && target.worldId !== world.worldId)) {
           db.exec('ROLLBACK');
           return { commandId: command.commandId, status: 'failed', error: {
             code: 'INSTANCE_MISMATCH', correlationId: command.commandId, location: 'target', retry: 'correctInput',
@@ -127,17 +127,17 @@ export function companyTransactions(
 interface WriteRequest { command: WireCommandEnvelope; caller: AuthenticatedCaller }
 
 // The engine's trusted worker entry statically imports the domain and authority implementations.
-export function startCompanyWriter<Options extends CompanyDatabase = CompanyDatabase>(options: Options, workerEntry: URL,
+export function startWorldWriter<Options extends WorldDatabase = WorldDatabase>(options: Options, workerEntry: URL,
   takePreloaded?: (data: Options) => Worker | undefined) {
-  return startCompanyThread<WriteRequest, Receipt, Options>(workerEntry, options, takePreloaded);
+  return startWorldThread<WriteRequest, Receipt, Options>(workerEntry, options, takePreloaded);
 }
 
-export function serveCompanyWriter(
+export function serveWorldWriter(
   handlerFor: (method: string) => CommandHandler, checkWriteAuthority?: CheckWriteAuthority,
 ): void {
-  const options: CompanyDatabase = workerData;
-  const db = openCompanyDatabase(options);
-  const transactions = companyTransactions(db, options.company, checkWriteAuthority);
-  serveCompanyThread<WriteRequest, Receipt>(({ command, caller }) =>
+  const options: WorldDatabase = workerData;
+  const db = openWorldDatabase(options);
+  const transactions = worldTransactions(db, options.world, checkWriteAuthority);
+  serveWorldThread<WriteRequest, Receipt>(({ command, caller }) =>
     execute(transactions, command, caller, handlerFor(command.method)), () => db.close());
 }

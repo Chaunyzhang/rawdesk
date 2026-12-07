@@ -10,7 +10,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/OpenConversationParams",
     "result": "#/definitions/MembershipSnapshot",
     "error": "base.json#/definitions/CommandError",
@@ -28,7 +28,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/SetMembersParams",
     "result": "#/definitions/MembershipSnapshot",
     "error": "base.json#/definitions/CommandError",
@@ -154,7 +154,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ReplyItemParams",
     "result": "#/definitions/InboxItem",
     "error": "base.json#/definitions/CommandError",
@@ -172,7 +172,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/WithdrawItemParams",
     "result": "#/definitions/InboxItem",
     "error": "base.json#/definitions/CommandError",
@@ -316,7 +316,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/NotificationSettings",
     "result": "#/definitions/NotificationStatus",
     "error": "base.json#/definitions/CommandError",
@@ -334,7 +334,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/NotificationStatusParams",
     "result": "#/definitions/NotificationStatus",
     "error": "base.json#/definitions/CommandError",
@@ -352,7 +352,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ListConversationsParams",
     "result": "#/definitions/ConversationList",
     "error": "base.json#/definitions/CommandError",
@@ -370,7 +370,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ConversationMembersParams",
     "result": "#/definitions/MembershipSnapshot",
     "error": "base.json#/definitions/CommandError",
@@ -384,12 +384,12 @@ export const operations = {
 
 export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
   "conversation.open": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").OpenConversationParams;
     result: import("./types.js").MembershipSnapshot;
   };
   "conversation.setMembers": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").SetMembersParams;
     result: import("./types.js").MembershipSnapshot;
   };
@@ -424,12 +424,12 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
     result: import("./types.js").InboxItem<View>;
   };
   "inbox.reply": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ReplyItemParams;
     result: import("./types.js").InboxItem<View>;
   };
   "inbox.withdraw": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").WithdrawItemParams;
     result: import("./types.js").InboxItem<View>;
   };
@@ -469,22 +469,22 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
     result: import("./types.js").WakeStatus;
   };
   "notifications.configure": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").NotificationSettings;
     result: import("./types.js").NotificationStatus;
   };
   "notifications.status": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: Record<string, never>;
     result: import("./types.js").NotificationStatus;
   };
   "conversation.list": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ListConversationsParams;
     result: import("./types.js").ConversationList;
   };
   "conversation.members": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ConversationMembersParams;
     result: import("./types.js").MembershipSnapshot;
   };

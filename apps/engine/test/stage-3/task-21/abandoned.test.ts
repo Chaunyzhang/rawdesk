@@ -1,30 +1,30 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { reserve, consumePermit } from '@rawdesk/budget/reserve';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { reconnectCompanyPeer } from '@rawdesk/privacy/device-trust';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { reconnectWorldPeer } from '@rawdesk/privacy/device-trust';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { roundWriterActions } from '../../../src/execution/reconnect-actions.js';
 import { reconcileAction } from '../../../src/execution/provider-requests.js';
 import { put } from '../../../src/execution/wake.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
-import { company, editor, fixture, host, owner } from '../../stage-2/task-4/fixture.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
+import { world, editor, fixture, host, owner } from '../../stage-2/task-4/fixture.js';
 import { opened, execution, route } from './fixture.js';
 
 it.each(['terminal', 'usage', 'meterReading', 'subagent', 'empty terminal', 'empty tokens'])('keeps abandoned %s replays on the original ledger', async kind => {
-  const f = fixture(), second = { ...company, companyId: 'second' };
-  const other = openCompanyDatabase({ path: ':memory:', company: second });
+  const f = fixture(), second = { ...world, worldId: 'second' };
+  const other = openWorldDatabase({ path: ':memory:', world: second });
   try {
     const { round, tree, permit, launch, budget } = opened(f);
     const target = { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 };
     const session = { tree, driverLaunchId: 'fixture-driver', vendorInstanceId: 'vendor' };
     const reading = { consumptionId: permit.consumptionId, sourceId: 'real', model: 'base', tokens: { input: 6 },
       basis: { kind: 'reported', observedAtMs: 3, sourceRef: 'observed' } };
-    const secondCommit = companyCommit(companyTransactions(other, second), second, owner);
+    const secondCommit = worldCommit(worldTransactions(other, second), second, owner);
     secondCommit('execution.testReserve', tx => {
-      // Both companies use this execution device, attempt ID and consumption ID.
-      const binding = { ...permit.binding, companyId: second.companyId, round: { ...round, role: { ...editor, ...second } } };
+      // Both worlds use this execution device, attempt ID and consumption ID.
+      const binding = { ...permit.binding, worldId: second.worldId, round: { ...round, role: { ...editor, ...second } } };
       const reservation = reserve(tx, { binding, intentId: permit.intentId, currency: 'USD', estimatedMicros: 50,
         windows: [{ windowId: 'w', reservedBps: 1 }], basis: { kind: 'estimated', sourceRef: 'second-estimate', observedAtMs: 1 } });
       if (!reservation.admitted) throw Error('Second reservation rejected');
@@ -46,12 +46,12 @@ it.each(['terminal', 'usage', 'meterReading', 'subagent', 'empty terminal', 'emp
     const otherLedger = () => other.prepare("SELECT domain,id,value_json,version FROM current_rows WHERE domain LIKE 'budget.%' ORDER BY domain,id").all();
     const originalLedger = otherLedger();
     expect(originalLedger.some(row => row.domain === 'budget.posting')).toBe(true);
-    const otherActions = roundWriterActions({ db: other, commit: secondCommit, identity: { company: second, engineLaunchId: 'writer' },
+    const otherActions = roundWriterActions({ db: other, commit: secondCommit, identity: { world: second, engineLaunchId: 'writer' },
       liveControls: new Map(), committed: { postMessage() {} }, schedule() {} } as never);
     const meter = { reading, parentInclusion: 'independent', rawSourceId: 'raw', meterSequence: 1 };
     const schedule = vi.fn();
-    const actions = roundWriterActions({ db: f.db, commit: companyCommit(f.writer, company, owner),
-      identity: { company, engineLaunchId: 'writer' }, liveControls: new Map(), committed: { postMessage() {} }, schedule } as never);
+    const actions = roundWriterActions({ db: f.db, commit: worldCommit(f.writer, world, owner),
+      identity: { world, engineLaunchId: 'writer' }, liveControls: new Map(), committed: { postMessage() {} }, schedule } as never);
     const peer = route(1, 'writer', permit.binding.accountRef);
     const header = { protocolMajor: 1, sender: execution, receiver: host, engineLaunchId: 'writer', connectionGeneration: 1, requestId: 'stream' };
     const send = (report: object) => actions.peerRound!({ method: 'report', peer, launch, params: report });
@@ -67,12 +67,12 @@ it.each(['terminal', 'usage', 'meterReading', 'subagent', 'empty terminal', 'emp
     const events = f.db.prepare("SELECT event_json FROM events WHERE event_json->>'$.kind'='budget.settled'").all();
     expect(events).toHaveLength(1);
     expect(JSON.parse(String(events[0]!.event_json)).data.reason).toBe('abandoned');
-    const postings = () => f.db.prepare("SELECT value_json->>'$.kind' AS kind, value_json->>'$.amount' AS amount FROM current_rows WHERE domain='budget.posting' AND value_json->>'$.scope.kind'='company' ORDER BY commit_sequence").all();
+    const postings = () => f.db.prepare("SELECT value_json->>'$.kind' AS kind, value_json->>'$.amount' AS amount FROM current_rows WHERE domain='budget.posting' AND value_json->>'$.scope.kind'='world' ORDER BY commit_sequence").all();
     const before = postings();
     const activity = { kind: 'driver.activity', sourceRef: 'late', body: 'still running', activity: { kind: 'backgroundTask' } };
     expect(send({ ...activity, header: { ...header, requestId: 'original' }, target })).toMatchObject({ kind: 'driver.reportAck' });
     const next = route(2, 'writer', permit.binding.accountRef);
-    f.write(tx => tx.apply(reconnectCompanyPeer(tx, next.subject, company)));
+    f.write(tx => tx.apply(reconnectWorldPeer(tx, next.subject, world)));
     const resumed = actions.peerRound!({ method: 'resume', peer: next, launch, params: {} }) as { active: boolean; request: { challenge: string } };
     expect(resumed.active).toBe(false);
     const retained = (fact: object, requestId: string) => actions.peerRound!({ method: 'retainedReport', peer: next, launch,
@@ -113,9 +113,9 @@ it('acknowledges a late report on the confirmed reconnect without opening a form
   try {
     const { round, tree, permit, launch } = opened(f);
     const next = route(2, 'writer', permit.binding.accountRef);
-    f.write(tx => tx.apply(reconnectCompanyPeer(tx, next.subject, company)));
-    const actions = roundWriterActions({ db: f.db, commit: companyCommit(f.writer, company, owner),
-      identity: { company, engineLaunchId: 'writer' }, liveControls: new Map(), committed: { postMessage() {} }, schedule() {} } as never);
+    f.write(tx => tx.apply(reconnectWorldPeer(tx, next.subject, world)));
+    const actions = roundWriterActions({ db: f.db, commit: worldCommit(f.writer, world, owner),
+      identity: { world, engineLaunchId: 'writer' }, liveControls: new Map(), committed: { postMessage() {} }, schedule() {} } as never);
     const call = (method: string, params: object) => actions.peerRound!({ method, peer: next, launch, params });
     const { request } = call('resume', {}) as { request: import('@rawdesk/contracts/tree').TreeChallenge };
     const common = { header: { ...request.header, sender: execution, receiver: host }, challenge: request.challenge };

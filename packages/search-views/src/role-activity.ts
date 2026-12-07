@@ -33,9 +33,9 @@ function sourceRef(holder: RecordSourceRef['holder'], sourceId: string, recordId
   return { holder: { deviceId: holder.deviceId, instanceId: holder.instanceId }, sourceId, ...(recordId && { recordId }) };
 }
 
-function holdingCompany(role: RoleAddress) {
-  const { companyId, deviceId, instanceId } = role;
-  return { companyId, deviceId, instanceId };
+function holdingWorld(role: RoleAddress) {
+  const { worldId, deviceId, instanceId } = role;
+  return { worldId, deviceId, instanceId };
 }
 
 function chat(role: RoleAddress): RoleChatAddress {
@@ -150,7 +150,7 @@ export interface RoleActivitySnapshot {
 }
 
 function cursorFor(scope: ActivityScope, watermark: number, event: ActivityEvent, snapshotId: string) {
-  return Buffer.from(JSON.stringify([scope.company.deviceId, scope.company.instanceId, scope.company.companyId,
+  return Buffer.from(JSON.stringify([scope.world.deviceId, scope.world.instanceId, scope.world.worldId,
     scope.roleId ?? null, scope.assignmentId ?? null, watermark, event.commitSequence, event.eventId, snapshotId])).toString('base64url');
 }
 
@@ -158,9 +158,9 @@ function eventBoundary(read: ActivityRead, committedThrough: number): { watermar
   if (read.cursor === undefined) return { watermark: committedThrough, sequence: committedThrough };
   try {
     const { scope } = read;
-    const [deviceId, instanceId, companyId, roleId, assignmentId, watermark, sequence, id, snapshotId] =
+    const [deviceId, instanceId, worldId, roleId, assignmentId, watermark, sequence, id, snapshotId] =
       JSON.parse(Buffer.from(read.cursor, 'base64url').toString());
-    if (read.afterSequence === undefined && equal(scope.company, { deviceId, instanceId, companyId }) &&
+    if (read.afterSequence === undefined && equal(scope.world, { deviceId, instanceId, worldId }) &&
         roleId === (scope.roleId ?? null) && assignmentId === (scope.assignmentId ?? null) &&
         Number.isSafeInteger(watermark) && watermark <= committedThrough &&
         Number.isSafeInteger(sequence) && sequence > 0 && sequence <= watermark &&
@@ -201,7 +201,7 @@ export function readRoleActivity(db: DatabaseSync, viewer: Viewer, read: Activit
     return {
       ...(cursor === undefined && organizationVersion !== undefined && { organizationVersion }),
       ...(cursor === undefined && collection && { originalsThrough: collection.throughSequence }),
-      position: { target: scope.company, filter, snapshotId, connectionGeneration, watermark: boundary.watermark,
+      position: { target: scope.world, filter, snapshotId, connectionGeneration, watermark: boundary.watermark,
         complete: cursor === undefined && !more && afterSequence === undefined,
         ...(more && { nextCursor: cursorFor(scope, boundary.watermark, events.at(-1)!, snapshotId) }) },
       roles: cursor === undefined ? rolesAt(db, read, reader) : [],
@@ -216,7 +216,7 @@ function roleEvent(snapshot: RoleActivitySnapshot, role: RoleActivity): Activity
   const { position, originalsThrough, organizationVersion } = snapshot;
   return { eventId: JSON.stringify(['activity.roleSnapshot', role.role]), kind: 'activity.roleSnapshot',
     commandId: position.snapshotId, commitSequence: position.watermark, target: role.role,
-    data: { ...role, companyOrganizationVersion: organizationVersion, originalsThrough, position } };
+    data: { ...role, worldOrganizationVersion: organizationVersion, originalsThrough, position } };
 }
 
 export function activitySnapshot(snapshot: RoleActivitySnapshot): ActivitySnapshot {
@@ -251,7 +251,7 @@ export function mergeRoleSnapshots(previous: RoleActivitySnapshot, next: RoleAct
 export function readRoundToolRows(db: DatabaseSync, viewer: Viewer, round: RoundRef) {
   db.exec('BEGIN');
   try {
-    const reader = openRoleActivityRead(db, { company: holdingCompany(round.role), roleId: round.role.roleId }, viewer);
+    const reader = openRoleActivityRead(db, { world: holdingWorld(round.role), roleId: round.role.roleId }, viewer);
     return { committedThrough: reader.committedThrough,
       rows: toolRows(reader.toolSources(round).map(({ source, activity, sourceSequence, scope }) => ({
         source, sourceSequence,
@@ -266,7 +266,7 @@ export function readRoleChat(db: DatabaseSync, viewer: Viewer, address: RoleChat
   lookup: DeliveryLookup = { conversationId: address.conversationId }) {
   db.exec('BEGIN');
   try {
-    const reader = openRoleActivityRead(db, { company: holdingCompany(address.role), roleId: address.role.roleId }, viewer);
+    const reader = openRoleActivityRead(db, { world: holdingWorld(address.role), roleId: address.role.roleId }, viewer);
     return reader.mailbox(address.role, address.conversationId, lookup, readDelivery);
   } finally { db.exec('ROLLBACK'); }
 }
@@ -279,7 +279,7 @@ export function readRoleInterrupt(db: DatabaseSync, viewer: Viewer, target: Role
   const params = 'roundId' in target ? { attemptId: target.attemptId } : lookup!;
   db.exec('BEGIN');
   try {
-    const reader = openRoleActivityRead(db, { company: holdingCompany(role), roleId: role.roleId }, viewer);
+    const reader = openRoleActivityRead(db, { world: holdingWorld(role), roleId: role.roleId }, viewer);
     const receipt = reader.controls(role, params);
     return { committedThrough: reader.committedThrough,
       receipt: 'roundId' in target && !equal(target, receipt?.round) ? undefined : receipt };

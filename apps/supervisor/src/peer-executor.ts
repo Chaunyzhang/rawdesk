@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { isDeepStrictEqual as equal } from 'node:util';
-import { canonicalJson, type CompanyAddress, type InstanceAddress } from '@rawdesk/contracts/base';
-import { sameCompany, sameInstance } from '@rawdesk/contracts/devices';
+import { canonicalJson, type WorldAddress, type InstanceAddress } from '@rawdesk/contracts/base';
+import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
 import { checkRemoteOpenRound, type AuthenticatedExecutionLink, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
@@ -26,7 +26,7 @@ function rejection(launch: PeerLaunch, link: AuthenticatedExecutionLink) {
   const { header, permit } = launch;
   return { kind: 'driver.openRejected', dispatch: 'notSent', attemptId: permit.binding.round.attemptId,
     permitId: permit.permitId, header: { ...header, engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration,
-      sender: link.execution, receiver: { deviceId: link.company.deviceId, instanceId: link.company.instanceId } },
+      sender: link.execution, receiver: { deviceId: link.world.deviceId, instanceId: link.world.instanceId } },
     error: { code: 'HOST_OFFLINE', retry: 'none', location: 'execution.openRound', correlationId: header.requestId } };
 }
 const validAccount = harnessValidator('#/definitions/RegisteredAccount');
@@ -39,11 +39,11 @@ interface OriginalProcess {
 export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun, process?: OriginalProcess) {
   const active = new Map<string, Active>();
   const file = (id: string) => join(root, 'peer-launches', inventoryKey([id]) + '.json');
-  function matches(launch: PeerLaunch, company: CompanyAddress) {
-    return sameCompany(launch.permit.binding.round.role, company) && equal(launch.permit.binding.execution, local);
+  function matches(launch: PeerLaunch, world: WorldAddress) {
+    return sameWorld(launch.permit.binding.round.role, world) && equal(launch.permit.binding.execution, local);
   }
   async function outcome(link: AuthenticatedExecutionLink, original: PeerLaunch, inspect = true) {
-    if (!matches(original, link.company)) throw localFailure('PEER_IDENTITY_MISMATCH');
+    if (!matches(original, link.world)) throw localFailure('PEER_IDENTITY_MISMATCH');
     const id = original.tree.launchId;
     const record = await readRecord<Registration>(file(id));
     if (!record) return { launch: original, state: 'unknown' };
@@ -129,24 +129,24 @@ export function peerExecutor(root: string, local: InstanceAddress, run: PeerRun,
     try { await pending; } finally { if (admitting.get(id) === pending) admitting.delete(id); }
     return outcome(link, launch, false);
   }
-  async function admitted(company: CompanyAddress, id: string) {
+  async function admitted(world: WorldAddress, id: string) {
     const saved = await readRecord<Registration>(file(id));
-    if (saved && matches(saved.launch, company) && ['opened', 'spending'].includes(saved.phase)) return saved.launch;
+    if (saved && matches(saved.launch, world) && ['opened', 'spending'].includes(saved.phase)) return saved.launch;
   }
   return { open, lookup: outcome, admitted,
-    async originals(company: CompanyAddress) {
+    async originals(world: WorldAddress) {
       const entries = await readInventory(root);
-      const launches = await Promise.all(entries.map(entry => admitted(company, entry.tree.launchId)));
+      const launches = await Promise.all(entries.map(entry => admitted(world, entry.tree.launchId)));
       return launches.filter((item): item is PeerLaunch => !!item);
     },
-    async ownsProbe(company: CompanyAddress, tree: PeerLaunch['tree'], round: PeerLaunch['permit']['binding']['round'], account: RegisteredAccount) {
+    async ownsProbe(world: WorldAddress, tree: PeerLaunch['tree'], round: PeerLaunch['permit']['binding']['round'], account: RegisteredAccount) {
       const original = await readRecord<Registration>(file(tree.launchId));
-      return !!original && matches(original.launch, company) && equal(tree, original.launch.tree) &&
+      return !!original && matches(original.launch, world) && equal(tree, original.launch.tree) &&
         equal(round, original.launch.permit.binding.round) && equal(account, original.account);
     },
     async release(link: AuthenticatedExecutionLink, seat: { role: PeerLaunch['permit']['binding']['round']['role'];
       execution: InstanceAddress; occupancyGeneration: number; trees: PeerLaunch['tree'][] }, retire: (launch: PeerLaunch) => Promise<void>) {
-      if (!sameCompany(seat.role, link.company) || !equal(seat.execution, local)) throw localFailure('ACCESS_DENIED');
+      if (!sameWorld(seat.role, link.world) || !equal(seat.execution, local)) throw localFailure('ACCESS_DENIED');
       for (const tree of seat.trees) {
         const id = tree.launchId;
         await admitting.get(id);

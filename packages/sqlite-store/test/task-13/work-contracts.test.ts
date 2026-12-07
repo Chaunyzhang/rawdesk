@@ -18,20 +18,20 @@ import { sessionOperations, type ApprovalInboxItem, type ApprovalPort, type Assi
   type ManagedAction, type WorkRequest, type WorkRows } from '@rawdesk/command-runtime/work-ports';
 import type { RoundRows } from '@rawdesk/command-runtime/round-ports';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from '@rawdesk/command-runtime/ports';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 
 const holder = { deviceId: 'desk', instanceId: 'dev' };
-const company = { ...holder, companyId: 'studio' };
+const world = { ...holder, worldId: 'studio' };
 const execution = { deviceId: 'runner', instanceId: 'dev' };
-const parent = { ...company, roleId: 'leader' };
-const worker = { ...company, roleId: 'worker-2' };
+const parent = { ...world, roleId: 'leader' };
+const worker = { ...world, roleId: 'worker-2' };
 const round = { role: worker, occupancyGeneration: 3, sessionId: 'session-2', roundId: 'round-4', attemptId: 'attempt-5' };
 const placement = { role: worker, occupancyGeneration: round.occupancyGeneration };
 const roleCaller: AuthenticatedCaller = { source: execution, principal: 'role', subjectId: worker.roleId, sourceGeneration: 3 };
 const ownerCaller: AuthenticatedCaller = { source: holder, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
-const roleAuthor: Message['sender'] = { ...company, kind: 'role', subjectId: roleCaller.subjectId };
-const ownerAuthor: Message['sender'] = { ...company, kind: 'owner', subjectId: ownerCaller.subjectId };
+const roleAuthor: Message['sender'] = { ...world, kind: 'role', subjectId: roleCaller.subjectId };
+const ownerAuthor: Message['sender'] = { ...world, kind: 'owner', subjectId: ownerCaller.subjectId };
 const workspace = { ownerDeviceId: execution.deviceId, rootId: 'repo', relativePath: '.' };
 
 const assignment: WorkRows['assignments.assignment'] = {
@@ -67,12 +67,12 @@ const deliver: WorkRequest<'assignments.deliver'> = {
     body: '提交和测试结果在附件里。', artifacts: [artifact.ref] },
 };
 const mail: CommandEnvelope<'conversation.send'> = {
-  method: 'conversation.send', protocolMajor: 1, commandId: 'correct-5', target: company,
+  method: 'conversation.send', protocolMajor: 1, commandId: 'correct-5', target: world,
   params: { conversationId: 'owner/worker-2', messageId: 'correction-letter', body: '保留现有入口。',
     recipients: [parent, worker], causeId: actionSource.sourceId, workspace },
 };
 const request: WorkRequest<'approvals.request'> = {
-  method: 'approvals.request', protocolMajor: 1, commandId: 'ask-6', target: company,
+  method: 'approvals.request', protocolMajor: 1, commandId: 'ask-6', target: world,
   params: { actionId: 'action-8', operation: 'git.merge', parameters, target: mergeTarget },
 };
 
@@ -85,11 +85,11 @@ function put<D extends keyof FixtureRows>(domain: D, id: string, value: FixtureR
 }
 
 // Typed consumers stand in for the three later handlers. Each returns ordinary
-// domain changes, which the test applies through the real company writer.
+// domain changes, which the test applies through the real world writer.
 const deliverSample: AssignmentPort['deliver'] = (tx, command, dispatch, won, sender, initiator, versions) => {
   const { messageId, body } = command.params;
   const letter = mailboxSample(tx, { method: 'conversation.send', protocolMajor: command.protocolMajor,
-    commandId: command.commandId, target: tx.company, params: { conversationId: dispatch.origin.conversationId,
+    commandId: command.commandId, target: tx.world, params: { conversationId: dispatch.origin.conversationId,
       messageId, body, workspace: dispatch.workspace, recipients: [dispatch.origin.role], causeId: dispatch.assignmentId } }, initiator);
   const result = {
     deliveryId: 'delivery/' + command.commandId, assignmentId: dispatch.assignmentId,
@@ -125,8 +125,8 @@ function mailboxSample(tx: TransactionReader, command: typeof mail, sender: Mess
   return { message, deliveries, rows };
 }
 
-function fixtureWriter(db: ReturnType<typeof openCompanyDatabase>) {
-  const writer = companyTransactions(db, company);
+function fixtureWriter(db: ReturnType<typeof openWorldDatabase>) {
+  const writer = worldTransactions(db, world);
   return (command: WireCommandEnvelope, caller: AuthenticatedCaller, changes: (tx: TransactionReader) => DomainChanges) =>
     writer.commit(command, caller, tx => {
       tx.apply(changes(tx));
@@ -135,7 +135,7 @@ function fixtureWriter(db: ReturnType<typeof openCompanyDatabase>) {
 }
 
 it('carries the original assignment, action and live request into all three handlers and the migrated rows', () => {
-  const db = openCompanyDatabase({ company, path: ':memory:' });
+  const db = openWorldDatabase({ world, path: ':memory:' });
   try {
     const commit = fixtureWriter(db);
     const versionRef = artifact.ref;
@@ -238,8 +238,8 @@ it('carries the original assignment, action and live request into all three hand
     // Fixed owner evidence exercises the v2 -> v3 reference; presence verification
     // remains on the trusted control. The approval is still at version 1 here.
     const decideParams = { approvalId: approvalRow.approvalId, actionId: saved.actionId, bindingDigest: action.bindingDigest };
-    const unsigned = { method: 'approvals.approve', target: company, params: decideParams, expectedVersion: 1 } as const;
-    const challenge = { challengeId: 'challenge-1', controlId: 'owner-ui', company, expiresAtMs: 1800, request: {
+    const unsigned = { method: 'approvals.approve', target: world, params: decideParams, expectedVersion: 1 } as const;
+    const challenge = { challengeId: 'challenge-1', controlId: 'owner-ui', world, expiresAtMs: 1800, request: {
       targetId: approvalRow.approvalId, targetVersion: 1, operation: unsigned.method, operationDigest: canonicalDigest(unsigned),
     } };
     const approve: WorkRequest<'approvals.approve'> = { ...unsigned, protocolMajor: 1, commandId: 'approve-1',
@@ -253,7 +253,7 @@ it('carries the original assignment, action and live request into all three hand
     // Its target, operation and version authorize only the limit change.
     const limit: RoundRows['budget.limit'] = { scope: { kind: 'business', scopeId: binding.businessId, currency: 'USD' }, limit: 2500 };
     const limitKey = JSON.stringify([limit.scope.kind, limit.scope.scopeId, null]);
-    const setLimit = { method: 'budget.setLimit', target: company, expectedVersion: 0, params: { limit } };
+    const setLimit = { method: 'budget.setLimit', target: world, expectedVersion: 0, params: { limit } };
     const limitChallenge = { ...challenge, challengeId: 'limit-challenge', request: { operation: setLimit.method,
       targetId: 'budget.limit:business:' + binding.businessId, targetVersion: setLimit.expectedVersion, operationDigest: canonicalDigest(setLimit) } };
     const limitDecision = { ...owner, ...limitChallenge.request, commandId: 'set-limit', challengeId: limitChallenge.challengeId,
@@ -280,7 +280,7 @@ it('carries the original assignment, action and live request into all three hand
 });
 
 it('delivers before a claim, from another role, and after the claimant’s generation changes', () => {
-  const db = openCompanyDatabase({ company, path: ':memory:' });
+  const db = openWorldDatabase({ world, path: ':memory:' });
   try {
     const commit = fixtureWriter(db);
     const dispatch: WorkRequest<'assignments.dispatch'> = { method: 'assignments.dispatch', protocolMajor: 1,
@@ -298,7 +298,7 @@ it('delivers before a claim, from another role, and after the claimant’s gener
     }
     function submit(command: typeof deliver, generation: number, caller: AuthenticatedCaller, won?: typeof claim) {
       const sender = { role: command.target, occupancyGeneration: generation };
-      const initiator: Message['sender'] = { ...company, kind: caller.principal, subjectId: caller.subjectId };
+      const initiator: Message['sender'] = { ...world, kind: caller.principal, subjectId: caller.subjectId };
       commit(command, caller, tx => deliverSample(tx, command, assignment, won, sender, initiator, []).changes);
     }
     submit(direct, placement.occupancyGeneration, ownerCaller);
@@ -342,7 +342,7 @@ it('preserves the classified terminal evidence for the original interrupted roun
   const receipt: WorkRows['occupancy.interrupt'] = { commandId: 'interrupt', round, cancelState: 'unconfirmed', terminal: end };
   const validate = validateIntervention(intervention['occupancy.interrupt'].result);
   expect(validate(receipt)).toBe(true);
-  const db = openCompanyDatabase({ company, path: ':memory:' });
+  const db = openWorldDatabase({ world, path: ':memory:' });
   try {
     const commit = fixtureWriter(db);
     const interrupt: WorkRequest<'occupancy.interrupt'> = { method: 'occupancy.interrupt', protocolMajor: 1,

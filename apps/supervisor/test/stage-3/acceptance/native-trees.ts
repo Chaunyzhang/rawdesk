@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual as equal } from 'node:util';
-import { platformLayout, type CompanyAddress } from '@rawdesk/contracts/base';
+import { platformLayout, type WorldAddress } from '@rawdesk/contracts/base';
 import type { FrameHeader, StreamACK, TreeChallenge, TreeControlReceipt, TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
 import { getValidator } from '@rawdesk/contracts/tree/validate';
 import type { RoundRef } from '@rawdesk/contracts/round';
@@ -170,14 +170,14 @@ async function exited(child: ChildProcess) {
   await once(child, 'exit', { signal: AbortSignal.timeout(3000) });
 }
 
-export async function treeFixture(instanceRoot: string, company: CompanyAddress, quotaBytes: number) {
+export async function treeFixture(instanceRoot: string, world: WorldAddress, quotaBytes: number) {
   const build = nativeBuild();
   await mkdir(instanceRoot, { recursive: true });
-  const sockets = socketDirectory({ instanceRoot, instanceId: company.instanceId });
+  const sockets = socketDirectory({ instanceRoot, instanceId: world.instanceId });
   const configFile = join(instanceRoot, 'execution.json');
   await writeFile(configFile, JSON.stringify({ treeUnconfirmedBytes: quotaBytes }));
   const host = driverProcess();
-  const local = { deviceId: company.deviceId, instanceId: company.instanceId };
+  const local = { deviceId: world.deviceId, instanceId: world.instanceId };
   const owned = new Map<string, { child: ChildProcess; tree: TreeRef; round: RoundRef; directory: string; identity: TreeIdentityReport | undefined }>();
   const identities: TreeIdentityReport[] = [];
   const header = (): FrameHeader => ({ protocolMajor: 1, sender: local, receiver: local,
@@ -188,7 +188,7 @@ export async function treeFixture(instanceRoot: string, company: CompanyAddress,
     const { treeId, launchId } = tree;
     const directory = join(sockets, launchId);
     const spool = join(instanceRoot, launchId, 'spool');
-    const round = { attemptId: treeId, roundId: treeId, sessionId: treeId, occupancyGeneration: 1, role: { ...company, roleId: treeId } };
+    const round = { attemptId: treeId, roundId: treeId, sessionId: treeId, occupancyGeneration: 1, role: { ...world, roleId: treeId } };
     await Promise.all([mkdir(directory, { recursive: true }), mkdir(spool, { recursive: true })]);
     signal.throwIfAborted();
     const ready = new AbortController();

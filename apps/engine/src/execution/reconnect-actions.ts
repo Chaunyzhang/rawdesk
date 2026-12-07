@@ -26,7 +26,7 @@ import { ingestControlResponse, lookupIssuedIntervention, recordTreeControl } fr
 import { executionConfig, budgetFor } from './round-config.js';
 import { heldAttempts, holdsRound, type LiveControl, type roundControls } from './round-control.js';
 import type { DriverCheckpoint } from '@rawdesk/contracts/driver';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { archiveRemote } from './peer-archive.js';
 import { peerRoundAction } from './peer-round-actions.js';
 import { put, type MailIntent } from './wake.js';
@@ -42,7 +42,7 @@ function abandonedReport(tx: WriteTransaction, budget: ReturnType<typeof budgetF
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value.permit as RoundPermit<'wire'> | undefined;
   const vendor = tx.readRow({ domain: 'execution.vendorRound', id: attemptId })?.value as VendorRoundRef | undefined;
   if (!permit || !equal(permit.binding.round, intent.round) || !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId }) ||
-      !driverFrame(report) || checkInboundHeader(link, header) || !sameInstance(link.local, tx.company) ||
+      !driverFrame(report) || checkInboundHeader(link, header) || !sameInstance(link.local, tx.world) ||
       !sameInstance(link.peer, intent.execution) || !equal(tree, intent.tree) ||
       ('target' in report && (!equal(intent.round, report.target.round) || (vendor && !sameVendorRound(vendor, report.target)))) ||
       ('session' in report && !equal(report.session.tree, tree))) throw new InvalidDriverReport('Wrong abandoned round');
@@ -114,7 +114,7 @@ export function roundWriterActions(deps: {
     const source = report.target?.round.attemptId ?? report.attemptId ?? value.attemptId;
     const stored = typeof source === 'string' && db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.mailIntent' AND id=?").get(source);
     const intent = stored ? JSON.parse(String(stored.value_json)) as MailIntent : undefined;
-    const remote = intent && !sameInstance(intent.execution, identity.company);
+    const remote = intent && !sameInstance(intent.execution, identity.world);
     const budget = budgetFor(remote ? undefined : intent?.launchProfile ?? executionConfig(root), db);
     let ignored = false;
     const result = commit('execution.report', tx => {
@@ -145,7 +145,7 @@ export function roundWriterActions(deps: {
   }
   return {
     peerRound(value) {
-      if (value.peer.engineLaunchId !== identity.engineLaunchId) throw Error('Company writer replaced');
+      if (value.peer.engineLaunchId !== identity.engineLaunchId) throw Error('World writer replaced');
       if (['report', 'reconnectReport'].includes(value.method) && value.params?.kind === 'driver.speechDraft') {
         if (!deps.drafts) throw new InvalidDriverReport('Draft reader unavailable');
         const { peer, launch, params } = value;

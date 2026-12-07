@@ -15,8 +15,6 @@ pub type Generation = i64;
 pub struct UpdateTicket {
     pub binding_digest: String,
 
-    pub company: CompanyAddress,
-
     pub consumption: ApprovalConsumption,
 
     pub merge_receipt: ConfirmedMergeReceipt,
@@ -24,16 +22,8 @@ pub struct UpdateTicket {
     pub target: MergeTarget,
 
     pub update_id: String,
-}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompanyAddress {
-    pub company_id: String,
-
-    pub device_id: String,
-
-    pub instance_id: String,
+    pub world: WorldAddress,
 }
 
 /// Immutable claim on exactly one approved action, committed before external dispatch or
@@ -138,6 +128,16 @@ pub enum Strategy {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub world_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedBaseline {
     pub manifest: BaselineManifest,
 
@@ -145,7 +145,7 @@ pub struct SignedBaseline {
 }
 
 /// The updater resolves the consumed ticket by updateId. At the instance root the baseline
-/// directory is baselines/<lowercase hex SHA-256 of the UTF-8 updateId>/. Its company.sqlite
+/// directory is baselines/<lowercase hex SHA-256 of the UTF-8 updateId>/. Its world.sqlite
 /// supplies commitSequence S and databaseDigest. Each references[].ref resolves relative to
 /// that same directory.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -309,7 +309,7 @@ pub struct SignedPlatformBuild {
 }
 
 /// schemaVersion is PRAGMA user_version. minimumEngineVersion is
-/// company_state.minimum_engine_version. Additive migrations leave the minimum in place.
+/// world_state.minimum_engine_version. Additive migrations leave the minimum in place.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseCompatibility {
@@ -340,15 +340,15 @@ pub struct HandoffTicket {
     pub update_id: String,
 }
 
-/// Engine endpoint and epoch of the single writer of the named company database.
+/// Engine endpoint and epoch of the single writer of the named world database.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WriterIdentity {
     pub build: BuildRef,
 
-    pub company: CompanyAddress,
-
     pub engine_launch_id: String,
+
+    pub world: WorldAddress,
 
     pub writer_epoch: i64,
 }
@@ -413,7 +413,7 @@ pub struct TreeRef {
     pub tree_id: String,
 }
 
-/// Company writer's durable receipt for taking the lock under a new epoch. Existing requests
+/// World writer's durable receipt for taking the lock under a new epoch. Existing requests
 /// can complete before activation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -426,7 +426,7 @@ pub struct WriterAcquired {
 }
 
 /// Read the current writer and the latest committed activation for the requested update in
-/// one company snapshot.
+/// one world snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionState {
@@ -438,8 +438,8 @@ pub struct ExecutionState {
     pub writer: WriterIdentity,
 }
 
-/// Committed in the current company database after matching the supervisor selection.
-/// Rollback creates another epoch for the same update.
+/// Committed in the current world database after matching the supervisor selection. Rollback
+/// creates another epoch for the same update.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Activation {
@@ -547,19 +547,19 @@ pub enum Outcome {
 pub struct RuntimeStatus {
     pub build_id: String,
 
-    pub companies: Vec<CompanyRuntimeStatus>,
-
     pub engine_launch_id: String,
 
     pub instance: InstanceAddress,
+
+    pub worlds: Vec<WorldRuntimeStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CompanyRuntimeStatus {
+pub struct WorldRuntimeStatus {
     pub commit_sequence: i64,
 
-    pub company: CompanyAddress,
+    pub world: WorldAddress,
 }
 
 /// Supervisor-owned durable selection. current points to the selected writer's version

@@ -24,7 +24,7 @@ export function roleAgent(tx: TransactionReader, role: RoleAddress, scope: Execu
   const home = organizationObject(tx, { kind: 'role', id: role.roleId })?.values.executionScope;
   if (!home || home.scope === scope.scope && home.businessId === scope.businessId) return selected;
   // Work keeps its own budget, roots and grants even when the Agent is appointed at home.
-  const appointed = at(readExecutionScope(tx.company.companyId, home));
+  const appointed = at(readExecutionScope(tx.world.worldId, home));
   return appointed.source === 'missing' && !('inherited' in appointed)
     ? selected : appointed;
 }

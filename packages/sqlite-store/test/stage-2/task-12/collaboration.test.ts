@@ -11,23 +11,23 @@ import { collaborationVariants, commitSourcePage, fileBlindReply, mailAudience, 
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { startCompanyReader } from '@rawdesk/sqlite-store/read-worker';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 
-const company = { deviceId: 'mac', instanceId: 'dev', companyId: 'studio' };
+const world = { deviceId: 'mac', instanceId: 'dev', worldId: 'studio' };
 const workspace = { ownerDeviceId: 'mac', rootId: 'books', relativePath: '.' };
-const caller = { source: company, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 } as const;
-const owner: MessageAuthor = { ...company, kind: 'owner', subjectId: 'owner' };
-const editor = { ...company, roleId: 'editor' }, artist = { ...company, roleId: 'artist' }, reviewer = { ...company, roleId: 'reviewer' };
-const member = (r: RoleAddress): MessageAuthor => ({ ...company, kind: 'role', subjectId: r.roleId });
+const caller = { source: world, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 } as const;
+const owner: MessageAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
+const editor = { ...world, roleId: 'editor' }, artist = { ...world, roleId: 'artist' }, reviewer = { ...world, roleId: 'reviewer' };
+const member = (r: RoleAddress): MessageAuthor => ({ ...world, kind: 'role', subjectId: r.roleId });
 const migrations = new URL('../../../migrations/', import.meta.url);
 
 function change(domain: string, id: string, value: Record<string, unknown>, version = 1) {
   return { ref: { domain, id }, expectedVersion: version - 1, next: { version, value } };
 }
 function wire(method: string, commandId: string, params: Record<string, unknown>): WireCommandEnvelope {
-  return { protocolMajor: 1, target: company, method, commandId, params };
+  return { protocolMajor: 1, target: world, method, commandId, params };
 }
 function row(db: DatabaseSync, domain: string, id: string) {
   const result = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id);
@@ -35,7 +35,7 @@ function row(db: DatabaseSync, domain: string, id: string) {
 }
 function transaction<T>(db: DatabaseSync, run: (tx: WriteTransaction) => T): T {
   let value!: T;
-  companyTransactions(db, company).commit(wire('fixture', 'write', {}), caller, tx => {
+  worldTransactions(db, world).commit(wire('fixture', 'write', {}), caller, tx => {
     value = run(tx);
     return { status: 'applied', commandId: 'write', commitSequence: tx.commitSequence, result: {} };
   });
@@ -83,16 +83,16 @@ it('resolves the public variant descriptors for owner-only mail, recipient recei
 
 it('upgrades 009, retains old claim, chat and inbox evidence, and archives later membership changes from either writer', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-members-'));
-  const path = join(dir, 'company.sqlite');
+  const path = join(dir, 'world.sqlite');
   let db: DatabaseSync | undefined;
-  let reader: ReturnType<typeof startCompanyReader> | undefined;
+  let reader: ReturnType<typeof startWorldReader> | undefined;
   try {
     db = new DatabaseSync(path);
     for (const file of readdirSync(migrations).filter(f => /^00\d-/.test(f)).sort())
       db.exec(readFileSync(new URL(file, migrations), 'utf8'));
     db.exec('PRAGMA user_version = 9');
-    db.prepare('INSERT INTO company_state(singleton,device_id,instance_id,company_id) VALUES(1,?,?,?)')
-      .run(company.deviceId, company.instanceId, company.companyId);
+    db.prepare('INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES(1,?,?,?)')
+      .run(world.deviceId, world.instanceId, world.worldId);
     seedClaim(db);
     const item = {
       itemId: 'question', kind: 'question', sourceId: 'ask', sourceRole: editor, visibility: 'business',
@@ -101,7 +101,7 @@ it('upgrades 009, retains old claim, chat and inbox evidence, and archives later
     store(db, change('owner-inbox.item', item.itemId, item));
     const send = (id: string, conversationId: string, recipients: RoleAddress[]) => {
       const cmd: CommandEnvelope<'conversation.send'> = {
-        protocolMajor: 1, commandId: 'send-' + id, method: 'conversation.send', target: company,
+        protocolMajor: 1, commandId: 'send-' + id, method: 'conversation.send', target: world,
         params: { messageId: id, conversationId, recipients, workspace, body: id, mentions: [recipients[0]!] }
       };
       return transaction(db!, tx => { const sent = mail(tx, cmd); tx.apply(sent.changes); return sent.message; });
@@ -113,11 +113,11 @@ it('upgrades 009, retains old claim, chat and inbox evidence, and archives later
     // A retained pointer with missing intermediate history cannot establish
     // whether another current member was already present when 'gap' was sent.
     db.prepare("UPDATE current_rows SET version=4,value_json=? WHERE domain='conversations.membership' AND id='incomplete'")
-      .run(JSON.stringify({ members: [owner, member(editor), member(artist), member(reviewer), member({ ...company, roleId: 'extra' }), member({ ...company, roleId: 'last' })] }));
+      .run(JSON.stringify({ members: [owner, member(editor), member(artist), member(reviewer), member({ ...world, roleId: 'extra' }), member({ ...world, roleId: 'last' })] }));
     db.close();
-    db = openCompanyDatabase({ path, company });
+    db = openWorldDatabase({ path, world });
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBeGreaterThanOrEqual(10);
-    expect(db.prepare('SELECT minimum_engine_version FROM company_state').get()?.minimum_engine_version).toBe(1);
+    expect(db.prepare('SELECT minimum_engine_version FROM world_state').get()?.minimum_engine_version).toBe(1);
     expect(row(db, 'assignments.claim', 'order')).toEqual(claim);
     expect(row(db, 'assignments.assignment', 'order')).toEqual(assignment);
     expect(row(db, 'owner-inbox.item', 'question')).toEqual(item);
@@ -125,7 +125,7 @@ it('upgrades 009, retains old claim, chat and inbox evidence, and archives later
     expect(snapshot(1).members).toEqual([owner, member(editor)]);
     expect(snapshot(2).members).toEqual([owner, member(editor), member(artist)]);
     expect(snapshot(3).members).toEqual([owner, member(editor), member(artist), member(reviewer)]);
-    const later = { ...company, roleId: 'publisher' };
+    const later = { ...world, roleId: 'publisher' };
     send('fourth', 'owner/editor', [later]); // the pre-010 writer still writes the same pointer
     store(db, change('conversations.membership', first.conversationId, { kind: 'group', members: [member(artist)] }, 5));
     expect(snapshot(4).members).toContainEqual(member(later));
@@ -136,7 +136,7 @@ it('upgrades 009, retains old claim, chat and inbox evidence, and archives later
       expect(mailAudience(tx, gap, editor)).toEqual({ snapshot: undefined, delivered: true, mentioned: true });
       expect(mailAudience(tx, gap, artist)).toEqual({ snapshot: undefined, delivered: false, mentioned: false });
     });
-    reader = startCompanyReader({ company, path });
+    reader = startWorldReader({ world, path });
     const oldMailbox = await reader.request({ mailbox: { roleId: editor.roleId, conversationId: first.conversationId, after: 0 } });
     expect(oldMailbox.rows.map(r => r.row.value.messageId)).toEqual(['old', 'old']);
     expect(oldMailbox.rows.find(r => r.ref.domain === 'conversations.message')?.row.value).toEqual(first);
@@ -152,13 +152,13 @@ it('upgrades 009, retains old claim, chat and inbox evidence, and archives later
 }, 15000);
 
 it('archives the pointer once and rolls back a handler that also tries to insert its snapshot', () => {
-  const db = openCompanyDatabase({ company, path: ':memory:' });
+  const db = openWorldDatabase({ world, path: ':memory:' });
   try {
     const group = 'members', pointer = 'conversations.membership';
     const snapshot = membershipVersionRef(group, 2);
     store(db, change(pointer, group, { members: [owner] }));
     const changed = change(pointer, group, { members: [owner, member(artist)] }, 2);
-    const writer = companyTransactions(db, company);
+    const writer = worldTransactions(db, world);
     const command = wire('conversation.setMembers', 'change', {});
     const apply = (twice: boolean): CommandHandler => ({ decide() {
       const rows = [changed];
@@ -174,15 +174,15 @@ it('archives the pointer once and rolls back a handler that also tries to insert
 });
 
 it('returns definite receipts for duplicate blind reply IDs and for blind replies to ordinary chats', () => {
-  const db = openCompanyDatabase({ company, path: ':memory:' });
+  const db = openWorldDatabase({ world, path: ':memory:' });
   try {
-    const writer = companyTransactions(db, company);
+    const writer = worldTransactions(db, world);
     const members = [member(editor), member(artist), member(reviewer)];
     store(db, change('conversations.membership', 'panel', { kind: 'blind', collector: member(editor), members }),
       change('conversations.membership', 'plain', { members }));
     const handler: CommandHandler = { decide(tx, req, authenticated) {
       return fileBlindReply(tx, req.params as BlindReplyParams,
-        { ...company, kind: authenticated.principal, subjectId: authenticated.subjectId }, req.commandId);
+        { ...world, kind: authenticated.principal, subjectId: authenticated.subjectId }, req.commandId);
     } };
     const submit = (commandId: string, role: RoleAddress, conversationId: string, body: string) => execute(writer,
       wire('conversation.send', commandId, { conversationId, kind: 'blindReply', replyId: 'one', body }),
@@ -206,12 +206,12 @@ it('returns definite receipts for duplicate blind reply IDs and for blind replie
 
 it('keeps a blind reply off all legacy reads and gives a repeated reveal the original published delivery', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-blind-'));
-  const path = join(dir, 'company.sqlite');
+  const path = join(dir, 'world.sqlite');
   let db: DatabaseSync | undefined;
-  let reader: ReturnType<typeof startCompanyReader> | undefined;
+  let reader: ReturnType<typeof startWorldReader> | undefined;
   try {
-    db = openCompanyDatabase({ company, path });
-    const writer = companyTransactions(db, company);
+    db = openWorldDatabase({ world, path });
+    const writer = worldTransactions(db, world);
     const conversationId = 'panel', replyId = 'reply-1';
     store(db, change('conversations.membership', conversationId, { kind: 'blind', collector: member(editor), members: [member(editor), member(artist), member(reviewer)] }));
     const params: BlindReplyParams = {
@@ -231,7 +231,7 @@ it('keeps a blind reply off all legacy reads and gives a repeated reveal the ori
     expect(db.prepare('SELECT body,source_refs_json,author_json,collector_json FROM conversations_blind_reply').get()).toEqual({
       body: params.body, source_refs_json: JSON.stringify(params.sourceRefs), author_json: JSON.stringify(member(artist)), collector_json: JSON.stringify(member(editor)),
     });
-    reader = startCompanyReader({ path, company });
+    reader = startWorldReader({ path, world });
     for (const query of [{ mailbox: { roleId: reviewer.roleId, conversationId, after: 0 } }, { deliveryStatus: { role: reviewer, lookup: { commandId: command.commandId } } },
     { domains: ['conversations.blindReply', 'conversations.message', 'conversations.delivery', 'memory.original', 'owner-inbox.item'], eventsAfter: 0 }]) {
       const read = await reader.request(query);
@@ -254,7 +254,7 @@ it('keeps a blind reply off all legacy reads and gives a repeated reveal the ori
         const { recorded, pending } = revealRecipients(tx, reveal);
         if (!pending.length) return { status: 'applied', result: { deliveries: recorded }, changes: {} };
         const sent = mail(tx, {
-          protocolMajor: 1, method: 'conversation.send', commandId: req.commandId, target: company,
+          protocolMajor: 1, method: 'conversation.send', commandId: req.commandId, target: world,
           params: { conversationId, messageId: reveal.messageId, workspace, body: params.body, recipients: pending }
         }, member(editor));
         const delivery = { conversationId, replyId, memberVersion: 1, mail: ref, receipt: { commandId: req.commandId, commitSequence: tx.commitSequence } };
@@ -284,19 +284,19 @@ it('keeps a blind reply off all legacy reads and gives a repeated reveal the ori
 }, 15000);
 
 it('replays transfers by action ID through execute and accepts both legacy and versioned delivery after transfer', () => {
-  const db = openCompanyDatabase({ company, path: ':memory:' });
+  const db = openWorldDatabase({ world, path: ':memory:' });
   try {
     seedClaim(db);
     const state = { assignmentId: 'order', status: 'claimed', assignee: artist, version: 2 };
     // New state can start at the version of an existing winning claim.
     transaction(db, tx => tx.apply({ rows: [{ ref: { domain: 'assignments.state', id: 'order' }, expectedVersion: 0, next: { version: 2, value: state } }] }));
-    const writer = companyTransactions(db, company);
+    const writer = worldTransactions(db, world);
     const cmd: CollaborationRequest<'assignments.transfer'> = { protocolMajor: 1, method: 'assignments.transfer', target: editor,
       commandId: 'transfer-cmd', params: { stateVersion: 2, assignmentId: 'order', actionId: 'transfer-1', reason: 'Design pass', toRole: reviewer } };
     const transfer: CommandHandler = {
       decide(tx, wire, authenticated) {
         const req = wire as CollaborationRequest<'assignments.transfer'>;
-        const actor = { ...company, kind: authenticated.principal, subjectId: authenticated.subjectId };
+        const actor = { ...world, kind: authenticated.principal, subjectId: authenticated.subjectId };
         const recorded = recordedAssignmentAction(tx, req, actor);
         if (recorded) return recorded;
         const { actionId, assignmentId, reason, stateVersion, toRole } = req.params;
@@ -346,10 +346,10 @@ it('replays transfers by action ID through execute and accepts both legacy and v
     const rework = wire('assignments.returnForRework', 'redo', { assignmentId: 'order', messageId: 'redo-message', body: 'Revise' });
     const reworkTo = (role: RoleAddress) => execute(writer, rework, caller, { decide(tx) {
       const params = { conversationId: assignment.origin.conversationId, messageId: 'redo-message', body: 'Revise', workspace, recipients: [role] };
-      const sent = mail(tx, { protocolMajor: 1, method: 'conversation.send', target: company, commandId: rework.commandId, params });
+      const sent = mail(tx, { protocolMajor: 1, method: 'conversation.send', target: world, commandId: rework.commandId, params });
       return { status: 'applied', result: { role, messageId: params.messageId, conversationId: params.conversationId }, changes: sent.changes };
     } });
-    const watermark = () => db.prepare('SELECT commit_sequence FROM company_state').get()?.commit_sequence;
+    const watermark = () => db.prepare('SELECT commit_sequence FROM world_state').get()?.commit_sequence;
     const before = watermark();
     // Model the old writer's first-claim address and the new writer's current address separately.
     expect(() => reworkTo(claim.claimant.role)).toThrow(/current assignee/);
@@ -361,10 +361,10 @@ it('replays transfers by action ID through execute and accepts both legacy and v
 });
 
 it('withdraws a legacy assignment at its original version and reconciles the stable action after the state advances', () => {
-  const db = openCompanyDatabase({ company, path: ':memory:' });
+  const db = openWorldDatabase({ world, path: ':memory:' });
   try {
     seedClaim(db);
-    const writer = companyTransactions(db, company);
+    const writer = worldTransactions(db, world);
     const request: CollaborationRequest<'assignments.withdraw'> = { commandId: 'stop',
       protocolMajor: 1, method: 'assignments.withdraw', target: editor,
       params: { actionId: 'withdraw-1', assignmentId: 'order', reason: 'Closed', stateVersion: 2 } };
@@ -396,11 +396,11 @@ it('withdraws a legacy assignment at its original version and reconciles the sta
 });
 
 it('advances one source cursor with its uniquely receipted events and outbox, including overlap, stale polls and rollback', () => {
-  const db = openCompanyDatabase({ company, path: ':memory:' });
+  const db = openWorldDatabase({ world, path: ':memory:' });
   try {
     const registration: SourceRegistration = {
       source: {
-        sourceId: 'orders', scope: { scope: 'business', companyId: 'studio', businessId: 'books' },
+        sourceId: 'orders', scope: { scope: 'business', worldId: 'studio', businessId: 'books' },
         workspace, executable: '/read-orders', argv: [], credentialRefs: []
       }, role: editor, active: true, version: 1, cursor: null
     };

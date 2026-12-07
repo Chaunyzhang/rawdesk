@@ -12,8 +12,8 @@ function initial(domain: string, id: string, value: Record<string, unknown>) {
 }
 
 function roleRow(tx: OrganizationReader, role: RoleAddress) {
-  const c = tx.company;
-  if (c.deviceId === role.deviceId && c.instanceId === role.instanceId && c.companyId === role.companyId) {
+  const c = tx.world;
+  if (c.deviceId === role.deviceId && c.instanceId === role.instanceId && c.worldId === role.worldId) {
     return tx.readRow({ domain: 'organization.role', id: role.roleId });
   }
 }
@@ -35,7 +35,7 @@ export function roleBusiness(tx: OrganizationReader, role: RoleAddress, executio
   const seat = roleRow(tx, role);
   if (!seat) throw invalid('target.roleId');
   const businessId = executionBusiness ?? seat.value.businessId ??
-    tx.readRow({ domain: 'organization.company', id: tx.company.companyId })?.value.businessId;
+    tx.readRow({ domain: 'organization.world', id: tx.world.worldId })?.value.businessId;
   if (typeof businessId !== 'string') throw invalid('organization.business');
   return businessId;
 }
@@ -48,15 +48,15 @@ export function businessWorkspace(tx: OrganizationReader, businessId: string): W
 
 export function spawnWorker(tx: OrganizationReader, parent: RoleAddress, params: SpawnWorkerParams, businessId: string) {
   if (!canAppointRole(tx, parent)) throw invalid('target.roleId');
-  const company = tx.readRow({ domain: 'organization.company', id: tx.company.companyId });
+  const world = tx.readRow({ domain: 'organization.world', id: tx.world.worldId });
   const template = organizationObject(tx, { kind: 'role', id: params.presetRoleKey });
-  if (!template || !canAppointRole(tx, { ...tx.company, roleId: params.presetRoleKey }) ||
-      !(company?.value.roleIds as string[] | undefined)?.includes(params.presetRoleKey)) {
+  if (!template || !canAppointRole(tx, { ...tx.world, roleId: params.presetRoleKey }) ||
+      !(world?.value.roleIds as string[] | undefined)?.includes(params.presetRoleKey)) {
     throw invalid('params.presetRoleKey');
   }
-  const role: RoleAddress = { ...tx.company, roleId: randomUUID() };
+  const role: RoleAddress = { ...tx.world, roleId: randomUUID() };
   const result: Worker = { role, parent, businessId, presetRoleKey: params.presetRoleKey, archived: false, version: 1 };
-  const templateRow = roleRow(tx, { ...tx.company, roleId: params.presetRoleKey })!;
+  const templateRow = roleRow(tx, { ...tx.world, roleId: params.presetRoleKey })!;
   const { defaultRoot: _defaultRoot, relations: _relations, ...values } = template.values;
   const relation = supervision(parent.roleId, role.roleId);
   const templateScope = templateRow.value.scope;
@@ -64,7 +64,7 @@ export function spawnWorker(tx: OrganizationReader, parent: RoleAddress, params:
   const workerValue = organizationValue(tx, { subject: { kind: 'role', id: role.roleId }, version: 1, archived: false,
     values: { ...values, displayName: params.displayName,
       relations: [relation],
-      executionScope: { scope: 'business', companyId: tx.company.companyId, businessId } },
+      executionScope: { scope: 'business', worldId: tx.world.worldId, businessId } },
     ...(template.settings && { settings: template.settings, settingsVersion: 1 }) });
   const rows = [
     initial('organization.role', role.roleId, { ...templateRow.value, ...workerValue, scope }),

@@ -10,7 +10,7 @@ import { artifactDigest } from '../../../src/runtime/artifact-digest.js';
 import { withRoot } from '../task-6/fixture.js';
 import { originalRound } from '../task-17/fixture.js';
 
-it('accepts only the signed measured payload of the exact executor, company, runtime and session', () => withRoot(async root => {
+it('accepts only the signed measured payload of the exact executor, world, runtime and session', () => withRoot(async root => {
   const { frame: { launch }, link } = originalRound();
   const { tree, permit: { binding } } = launch;
   const session = { tree, driverLaunchId: 'driver', vendorInstanceId: 'vendor' };
@@ -42,10 +42,10 @@ it('accepts only the signed measured payload of the exact executor, company, run
   await writeFile(join(dir, 'driver.json'), JSON.stringify({ admission: { opened: { kind: 'driver.roundOpenedV2', session, runtime } } }));
   const hosts = new Map([[tree.launchId, { tree, verified: true, seat: binding.round, versionRoot: directory } as unknown as Host]]);
   const verify = executorBuildVerifier(root);
-  const measure = (company = link.company, observed = runtime) => readChildStopMeasurement(root, hosts, verify, directory, company, session, observed);
+  const measure = (world = link.world, observed = runtime) => readChildStopMeasurement(root, hosts, verify, directory, world, session, observed);
   expect(await measure()).toEqual(sample);
-  expect(await measure({ ...link.company, deviceId: 'another-device' })).toBeUndefined();
-  expect(await measure(link.company, { ...runtime, actualExecutableVersion: '2' })).toBeUndefined();
+  expect(await measure({ ...link.world, deviceId: 'another-device' })).toBeUndefined();
+  expect(await measure(link.world, { ...runtime, actualExecutableVersion: '2' })).toBeUndefined();
   await chmod(anchor, 0o644);
   await expect(verify(build)).rejects.toThrow(/verification key/);
   await chmod(anchor, 0o444);

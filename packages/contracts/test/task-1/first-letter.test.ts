@@ -1,16 +1,16 @@
 import { expect, it } from 'vitest';
 import {
-  operations, type CommandEnvelope, type CompanyAddress, type Message, type RoleAddress, type WorkspaceRef,
+  operations, type CommandEnvelope, type WorldAddress, type Message, type RoleAddress, type WorkspaceRef,
 } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
 import { getValidator as interventionValidator } from '@rawdesk/contracts/intervention/validate';
 
 const instance = { deviceId: 'mac-1', instanceId: 'dev' };
-const company = { ...instance, companyId: 'company-1' };
-const recipient = { ...company, roleId: 'role-1' };
+const world = { ...instance, worldId: 'world-1' };
+const recipient = { ...world, roleId: 'role-1' };
 const workspace = { ownerDeviceId: instance.deviceId, rootId: 'root-1', relativePath: '.' };
 
-function sendLetter(target: CompanyAddress, recipient: RoleAddress, workspace: WorkspaceRef):
+function sendLetter(target: WorldAddress, recipient: RoleAddress, workspace: WorkspaceRef):
   CommandEnvelope<'conversation.send'> {
   return {
     protocolMajor: 1, commandId: 'send-1', method: 'conversation.send', target, expectedVersion: 4,
@@ -28,7 +28,7 @@ function readMailbox(target: RoleAddress): CommandEnvelope<'conversation.read'> 
 }
 
 it('compiles send and read callers against the same public envelope', () => {
-  const send = sendLetter(company, recipient, workspace);
+  const send = sendLetter(world, recipient, workspace);
   const read = readMailbox(recipient);
   const requests: CommandEnvelope[] = [send, read];
 
@@ -40,7 +40,7 @@ it('compiles send and read callers against the same public envelope', () => {
   expect(operations[read.method].mcp).toBe('conversation_read');
 });
 
-it('accepts discovery and runtime queries on the instance before a client knows any company', () => {
+it('accepts discovery and runtime queries on the instance before a client knows any world', () => {
   const query = { protocolMajor: 1, commandId: 'query-1', target: instance, params: {} };
   const read = { ...query, method: 'organization.read' } satisfies CommandEnvelope<'organization.read'>;
   const status = { ...query, method: 'runtime.status' } satisfies CommandEnvelope<'runtime.status'>;
@@ -48,19 +48,19 @@ it('accepts discovery and runtime queries on the instance before a client knows 
   expect(validateRequest(read)).toBe(true);
   expect(validateRequest(status)).toBe(true);
 
-  const roster = { company, version: 2, roles: [{ address: recipient, displayName: 'CEO' }], workspace };
-  expect(getValidator(operations[read.method].result)({ companies: [roster] })).toBe(true);
+  const roster = { world, version: 2, roles: [{ address: recipient, displayName: 'CEO' }], workspace };
+  expect(getValidator(operations[read.method].result)({ worlds: [roster] })).toBe(true);
   expect(getValidator(operations[status.method].result)({
-    instance, engineLaunchId: 'launch-1', buildId: 'build-1', companies: [{ company, commitSequence: 7 }],
+    instance, engineLaunchId: 'launch-1', buildId: 'build-1', worlds: [{ world, commitSequence: 7 }],
   })).toBe(true);
 });
 
 it('validates an owner-only reply and locates an invalid field in the original schema', () => {
-  const reply = sendLetter(company, recipient, workspace);
+  const reply = sendLetter(world, recipient, workspace);
   reply.params = { ...reply.params, conversationId: 'owner/role-1', recipients: [] };
   const stored: Message = {
     ...reply.params, commandId: reply.commandId, commitSequence: 7, memberVersion: 1,
-    sender: { ...company, kind: 'role', subjectId: recipient.roleId },
+    sender: { ...world, kind: 'role', subjectId: recipient.roleId },
   };
   expect(getValidator()(reply)).toBe(true);
   expect(getValidator('#/definitions/Message')(stored)).toBe(true);
@@ -74,9 +74,9 @@ it('validates an owner-only reply and locates an invalid field in the original s
 });
 
 it('reads legacy causes and requires an ID and a known kind for typed causes', () => {
-  const { params, commandId } = sendLetter(company, recipient, workspace);
+  const { params, commandId } = sendLetter(world, recipient, workspace);
   const message: Message = { ...params, commandId, commitSequence: 1, memberVersion: 1,
-    sender: { ...company, kind: 'owner', subjectId: 'owner' } };
+    sender: { ...world, kind: 'owner', subjectId: 'owner' } };
   for (const [definition, fields] of [['SendMessageParams', params], ['Message', message]] as const) {
     const valid = getValidator('#/definitions/' + definition);
     expect(valid(fields)).toBe(true);
@@ -99,7 +99,7 @@ it('requires exactly one selector for delivery status', () => {
 
 it('distinguishes system and role authors with the same subject, and preserves both approval request views', async () => {
   const author = getValidator('#/definitions/MessageAuthor');
-  const sameSubject = { ...company, subjectId: 'runtime' };
+  const sameSubject = { ...world, subjectId: 'runtime' };
   expect(author({ ...sameSubject, kind: 'system' })).toBe(true);
   expect(author({ ...sameSubject, kind: 'role' })).toBe(true);
   expect(author({ ...sameSubject, kind: 'other' })).toBe(false);

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { readExecutionScope, type ActivityEvent, type Message } from '@rawdesk/contracts/base';
-import { sameCompany } from '@rawdesk/contracts/devices';
+import { sameWorld } from '@rawdesk/contracts/devices';
 import type { Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
 import type { Correction } from '@rawdesk/contracts/intervention';
 import type { CollectionPosition, OriginalRecord, OriginalRelation } from '@rawdesk/contracts/original';
@@ -13,11 +13,11 @@ import { advanceCollection, appendOriginal, collectionPosition, collectionRef, o
   originalRecord, type SourceKey } from '@rawdesk/memory/originals';
 import { explicitRelation } from '@rawdesk/memory/relations';
 
-type OwnerFields = Pick<OriginalRecord<'wire'>, 'scope' | 'companyId' | 'businessId'>;
+type OwnerFields = Pick<OriginalRecord<'wire'>, 'scope' | 'worldId' | 'businessId'>;
 type Context = OwnerFields & { occurredAtMs: number };
 
-export function originalOwnership(companyId: string, fields: OwnerFields): OwnerFields {
-  const owner = readExecutionScope(companyId, fields);
+export function originalOwnership(worldId: string, fields: OwnerFields): OwnerFields {
+  const owner = readExecutionScope(worldId, fields);
   return fields.scope === undefined && owner.scope === 'business' ? { businessId: owner.businessId } : owner;
 }
 export type MailOrigin =
@@ -47,11 +47,11 @@ function verifyMail(ref: MailboxRef, message: Message<'wire'>, commandId: string
 // that owns it. Do not also collect the mailbox projection as a second message.
 export function finalMail(message: Message<'wire'>, origin: MailOrigin, context: Context &
   Pick<OriginalRecord, 'round' | 'settingsVersion'>): FinalEntry {
-  const { scope, companyId, businessId, ...facts } = context;
-  const owner = message.scope || message.businessId ? message : { scope, companyId, businessId } as OwnerFields;
+  const { scope, worldId, businessId, ...facts } = context;
+  const owner = message.scope || message.businessId ? message : { scope, worldId, businessId } as OwnerFields;
   const role = origin.kind === 'assignment' ? origin.assignment.origin.role : origin.kind === 'delivery' ? origin.delivery.mail.role :
     origin.kind === 'correction' ? origin.correction.message.role : origin.role;
-  const mail = { ...facts, ...originalOwnership(role.companyId, origin.kind === 'assignment' ? origin.assignment : owner),
+  const mail = { ...facts, ...originalOwnership(role.worldId, origin.kind === 'assignment' ? origin.assignment : owner),
     body: message.body, author: message.sender, conversationId: message.conversationId,
     commandId: message.commandId, ...(message.causeId !== undefined && { causeId: message.causeId }) };
   switch (origin.kind) {
@@ -66,7 +66,7 @@ export function finalMail(message: Message<'wire'>, origin: MailOrigin, context:
       verifyMail(d.mail, message, d.commandId);
       const { round: _mailRound, ...deliveryMail } = mail;
       return entry({ ...deliveryMail, kind: origin.kind, holder: instance(d.mail.role),
-        role: sameCompany(d.sender.role, d.mail.role) ? d.sender.role : d.mail.role,
+        role: sameWorld(d.sender.role, d.mail.role) ? d.sender.role : d.mail.role,
         sourceId: d.deliveryId, author: d.initiator, ...(d.sender.round && { round: d.sender.round }) }, {
         kind: 'dispatchDelivery', target: { holder: d.mail.role, sourceId: d.assignmentId },
       });
@@ -126,8 +126,8 @@ function instance({ deviceId, instanceId }: OriginalRecord['holder']) {
 
 export function finalRoundSource(kind: 'action' | 'result' | 'reply', source: OriginalSource<'wire'>,
   context: Context & Pick<OriginalRecord, 'author' | 'body' | 'conversationId'>, replyTo?: SourceKey, approvalAction?: SourceKey): FinalEntry {
-  const { scope: _scope, companyId: _company, businessId: _business, ...facts } = context;
-  return entry({ ...facts, ...source, ...originalOwnership(source.round.role.companyId, source.scope || source.businessId ? source : context),
+  const { scope: _scope, worldId: _world, businessId: _business, ...facts } = context;
+  return entry({ ...facts, ...source, ...originalOwnership(source.round.role.worldId, source.scope || source.businessId ? source : context),
     kind, role: source.round.role },
     approvalAction ? { kind: 'approvalAction', target: approvalAction } : replyTo && { kind: 'reply', target: replyTo });
 }
@@ -138,7 +138,7 @@ export function finalApproval(action: ManagedAction<'wire'>, approval: Approval,
   const { binding } = action;
   const source = binding.originalAction;
   if (approval.actionId !== binding.actionId) throw new Error('Approval does not refer to this action');
-  const fields = { ...context, holder: instance(binding.mailbox.role), ...originalOwnership(binding.mailbox.role.companyId, binding),
+  const fields = { ...context, holder: instance(binding.mailbox.role), ...originalOwnership(binding.mailbox.role.worldId, binding),
     conversationId: binding.mailbox.conversationId, role: source.round.role, causeId: source.sourceId,
     round: source.round, settingsVersion: source.settingsVersion };
   if (evidence.kind === 'approval') return entry({ ...fields, kind: 'approval', sourceId: approval.approvalId,
@@ -157,7 +157,7 @@ export type CollectionWrite = { after: number; sequence: number } & (
   { entries: FinalEntry[] } | { gapSourceId: string }
 );
 
-// Called inside a separate transaction on the company's existing writer. Throwing
+// Called inside a separate transaction on the world's existing writer. Throwing
 // rolls back the whole batch; an earlier source commit never participates.
 export function applyFinalCollection(tx: WriteTransaction, batch: CollectionWrite): CollectionPosition {
   const current = collectionPosition(tx);
@@ -237,7 +237,7 @@ export function resolveFinalChange(db: DatabaseSync, change: FinalChange, eviden
   const { sourceId, commitSequence } = change;
   if (change.domain === 'event') return evidence.event(change.event);
   if (change.domain === 'conversations.message') {
-    // Roleless mail stays in the company mailbox. Older writers stored the timestamp without a role.
+    // Roleless mail stays in the world mailbox. Older writers stored the timestamp without a role.
     const skipped = db.prepare(`SELECT 1 FROM current_rows WHERE id=? AND (domain='execution.mailSkipped'
       OR (domain='execution.mailContext' AND json_type(value_json,'$.occurredAtMs')='integer'
         AND (value_json ->> '$.withoutLocalRole'=1 OR json_type(value_json,'$.role') IS NULL)))`).get(sourceId);
@@ -282,7 +282,7 @@ export interface FinalConsumer {
   write(batch: CollectionWrite): Promise<CollectionPosition>;
 }
 
-// On startup replay the durable event stream, then wait for the next company
+// On startup replay the durable event stream, then wait for the next world
 // source change. Collection-only writes do not signal sourceChanged. Register
 // before the read so a source committed during catch-up is observed.
 export async function consumeFinal(host: FinalConsumer & { readonly sourceChanged: AbortSignal }, signal: AbortSignal) {

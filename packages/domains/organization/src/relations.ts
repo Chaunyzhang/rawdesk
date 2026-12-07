@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { CompanyAddress, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { WorldAddress, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type {
   OrganizationChanges, OrganizationObject, OrganizationRelation, OrganizationSubject, WorkspaceRoots,
 } from '@rawdesk/contracts/organization';
@@ -10,7 +10,7 @@ export type OrganizationRow = { version: number; value: Record<string, unknown> 
 export type OrganizationReader = {
   roleRelationNodes?(roleId: string): string[];
   relationRoles?(relationId: string): string[];
-  company: CompanyAddress;
+  world: WorldAddress;
   readRow(ref: { domain: string; id: string }): OrganizationRow | undefined;
 };
 
@@ -48,7 +48,7 @@ function legacyRelations(tx: OrganizationReader, roleIds: string[]): Organizatio
 
 export function organizationObject(tx: OrganizationReader, subject: OrganizationSubject,
   { includeWorkerClosure = true } = {}): OrganizationObject | undefined {
-  if (subject.kind === 'company' && subject.id !== tx.company.companyId) return undefined;
+  if (subject.kind === 'world' && subject.id !== tx.world.worldId) return undefined;
   const row = tx.readRow(organizationRef(subject));
   if (!row) return undefined;
   const { value, version } = row;
@@ -58,22 +58,22 @@ export function organizationObject(tx: OrganizationReader, subject: Organization
   if (saved) return { ...saved, subject, version, archived: saved.archived || closed };
 
   let values: OrganizationChanges;
-  const companyId = tx.company.companyId;
-  if (subject.kind === 'company') {
+  const worldId = tx.world.worldId;
+  if (subject.kind === 'world') {
     const business = tx.readRow(organizationRef({ kind: 'node', id: String(value.businessId) }));
     const office = (value.office ?? business?.value.workspace) as WorkspaceRef | undefined;
-    values = { executionScope: { scope: 'company', companyId }, ...(office && { office }),
+    values = { executionScope: { scope: 'world', worldId }, ...(office && { office }),
       relations: legacyRelations(tx, (value.roleIds ?? []) as string[]) };
   } else if (subject.kind === 'node') {
     const workspace = value.workspace as WorkspaceRef;
-    values = { executionScope: { scope: 'business', companyId, businessId: subject.id },
+    values = { executionScope: { scope: 'business', worldId, businessId: subject.id },
       roots: (value.roots as WorkspaceRoots | undefined) ?? legacyRoots(workspace) };
   } else {
     const businessId = value.businessId as string | undefined;
     const parent: RoleAddress | undefined = worker?.parent;
     const relation = parent && supervision(parent.roleId, subject.id);
-    values = { executionScope: businessId === undefined ? { scope: 'company', companyId } :
-      { scope: 'business', companyId, businessId }, displayName: value.displayName as string,
+    values = { executionScope: businessId === undefined ? { scope: 'world', worldId } :
+      { scope: 'business', worldId, businessId }, displayName: value.displayName as string,
       ...(typeof value.responsibility === 'string' && { responsibility: value.responsibility }),
       ...(Array.isArray(value.permissionTags) && { permissionTags: value.permissionTags as string[] }),
       ...(relation && tx.readRow({ domain: 'organization.relation', id: relation.relationId }) && { relations: [relation] }) };
@@ -91,20 +91,20 @@ export function roleRelations(relations: readonly OrganizationRelation[], roleId
 export function validateOrganizationValues(tx: OrganizationReader, subject: OrganizationSubject, values: OrganizationChanges) {
   const { executionScope, office, roots, defaultRoot, relations } = values;
   if (executionScope) {
-    const { companyId, scope, businessId } = executionScope;
-    if (companyId !== tx.company.companyId || (subject.kind === 'company' && scope !== 'company') ||
-        (scope === 'company' ? businessId !== undefined : !businessId)) return 'executionScope';
+    const { worldId, scope, businessId } = executionScope;
+    if (worldId !== tx.world.worldId || (subject.kind === 'world' && scope !== 'world') ||
+        (scope === 'world' ? businessId !== undefined : !businessId)) return 'executionScope';
     if (businessId !== undefined && !(subject.kind === 'node' && subject.id === businessId) &&
         !tx.readRow(organizationRef({ kind: 'node', id: businessId }))) return 'executionScope.businessId';
   }
-  if (office && subject.kind !== 'company') return 'office';
+  if (office && subject.kind !== 'world') return 'office';
   if (roots && subject.kind !== 'node') return 'roots';
   if (defaultRoot && subject.kind !== 'role') return 'defaultRoot';
   if (roots && !roots.roots.some(root => sameWorkspace(root.workspace, roots.preferredRoot))) return 'roots.preferredRoot';
   if (relations && new Set(relations.map(edge => edge.relationId)).size !== relations.length) return 'relations.relationId';
   for (const { from, to } of relations ?? []) {
     if ([from, to].some(endpoint => !isDeepStrictEqual(endpoint, subject) &&
-        ((endpoint.kind === 'company' && endpoint.id !== tx.company.companyId) || !tx.readRow(organizationRef(endpoint))))) {
+        ((endpoint.kind === 'world' && endpoint.id !== tx.world.worldId) || !tx.readRow(organizationRef(endpoint))))) {
       return 'relations';
     }
   }
@@ -114,16 +114,16 @@ export function organizationValue(tx: OrganizationReader, state: OrganizationObj
   const { subject, version: _version, ...organization } = state;
   const { displayName, executionScope, responsibility, permissionTags, office, roots } = state.values;
   const prior = tx.readRow(organizationRef(subject))?.value;
-  if (subject.kind === 'company') {
-    const { office: _office, ...company } = prior ?? {};
-    return { ...company, organization, ...(office && { office }) };
+  if (subject.kind === 'world') {
+    const { office: _office, ...world } = prior ?? {};
+    return { ...world, organization, ...(office && { office }) };
   }
   if (subject.kind === 'node') {
     const { roots: _roots, workspace: _workspace, ...node } = prior ?? {};
-    return { ...node, organization, company: tx.company, ...(roots && { roots, workspace: roots.preferredRoot }) };
+    return { ...node, organization, world: tx.world, ...(roots && { roots, workspace: roots.preferredRoot }) };
   }
   const { businessId: _businessId, responsibility: _responsibility, permissionTags: _permissionTags, ...role } = prior ?? {};
-  return { ...role, address: { ...tx.company, roleId: subject.id }, organization, archived: state.archived,
+  return { ...role, address: { ...tx.world, roleId: subject.id }, organization, archived: state.archived,
     displayName, ...(responsibility !== undefined && { responsibility }), ...(permissionTags && { permissionTags }),
     // Stage-1 distinguishes the preset scopes department and worker in their original rows.
     scope: executionScope?.scope === 'business' && (prior?.scope === 'department' || prior?.scope === 'worker')
@@ -138,16 +138,16 @@ export function groupFields({ groupId, relationId }: GroupSelection): GroupSelec
   return { ...(groupId && { groupId }), ...(relationId && { relationId }) };
 }
 
-// Relations can belong to the company, business, group node or role. Only nodes
+// Relations can belong to the world, business, group node or role. Only nodes
 // in the selected execution scope can supply this round's group responsibility.
 export function roleAssignmentRelations(tx: OrganizationReader, role: RoleAddress,
   scope: NonNullable<OrganizationChanges['executionScope']>, selection: GroupSelection, mode: 'assignment' | 'mail' = 'assignment'):
     GroupSelection & { relations: OrganizationRelation[]; unresolved?: boolean } {
   const { groupId, relationId } = selection;
   const roleSubject = { kind: 'role' as const, id: role.roleId };
-  const company = { kind: 'company' as const, id: tx.company.companyId };
+  const world = { kind: 'world' as const, id: tx.world.worldId };
   const business = scope.businessId && { kind: 'node' as const, id: scope.businessId };
-  const subjects = [company, roleSubject, ...(business ? [business] : [])];
+  const subjects = [world, roleSubject, ...(business ? [business] : [])];
   const includeGroups = !!(groupId || relationId) || mode === 'assignment';
   const nodes = groupId ? [groupId] : includeGroups ? tx.roleRelationNodes?.(role.roleId) ?? [] : [];
   for (const id of nodes) {
@@ -200,7 +200,7 @@ export function validateGroupSelection(tx: OrganizationReader, scope: NonNullabl
   }
   if (relationId) {
     const roles = tx.relationRoles?.(relationId) ?? [];
-    if (!roles.some(roleId => roleAssignmentRelations(tx, { ...tx.company, roleId }, scope, selection, 'mail').relations.length))
+    if (!roles.some(roleId => roleAssignmentRelations(tx, { ...tx.world, roleId }, scope, selection, 'mail').relations.length))
       throw Object.assign(new Error('Unknown relation'), { code: 'INVALID_ARGUMENT', location: 'params.relationId', retry: 'correctInput' });
   }
 }

@@ -15,9 +15,9 @@ test('defers compilation and matches eager Ajv for requests, branches and refere
   const create = { protocolMajor: 1, commandId: 'create', target, method: 'organization.create',
     params: { presetId: 'default', workspace } };
   const invalidCreate = { ...create, params: { ...create.params, workspace: invalidWorkspace } };
-  const company = { ...target, companyId: 'company' };
-  const member = { kind: 'role', id: 'ceo', displayName: 'CEO', executionScope: { scope: 'company', companyId: company.companyId } };
-  const createMember = { ...create, target: company, params: member, expectedVersion: 0 };
+  const world = { ...target, worldId: 'world' };
+  const member = { kind: 'role', id: 'ceo', displayName: 'CEO', executionScope: { scope: 'world', worldId: world.worldId } };
+  const createMember = { ...create, target: world, params: member, expectedVersion: 0 };
   const branch = '#/allOf/1/oneOf/0';
   const workspaceRef = '#/definitions/WorkspaceRef';
 

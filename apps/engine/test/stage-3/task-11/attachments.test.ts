@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createChunkReceiver } from '@rawdesk/artifact-store/chunks';
 import { revokeSessionTokens } from '@rawdesk/command-runtime/session-caller';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { ChunkManifest } from '@rawdesk/contracts/work';
 import { operations as deviceOperations } from '@rawdesk/contracts/devices/operations';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -21,16 +21,16 @@ it('files the letter before its bytes and enforces current read and copy authori
   const root = mkdtempSync(join(tmpdir(), 'rd-attachment-'));
   const sites = new Map<string, ReturnType<typeof office>>();
   const controlMethods = { 'devices.receiveMail': 1, 'devices.acknowledgeMail': 1 };
-  function open(local: CompanyAddress, remote: CompanyAddress) {
+  function open(local: WorldAddress, remote: WorldAddress) {
     const site = office(root, local, peer(remote), {
       async control() { return { peer: peer(remote), trustVersion: 1, connectionGeneration: 1, sourceGeneration: 1, commandVersions: controlMethods }; },
       async send(target, generation, w) {
-        if (target.companyId !== remote.companyId || generation !== 1) throw localFailure('WRITE_CONFLICT');
-        return sites.get(remote.companyId)!.mail.incoming({ method: w.method, hello: { source: peer(local), target: peer(remote),
+        if (target.worldId !== remote.worldId || generation !== 1) throw localFailure('WRITE_CONFLICT');
+        return sites.get(remote.worldId)!.mail.incoming({ method: w.method, hello: { source: peer(local), target: peer(remote),
           protocolMajors: [1], sourceGeneration: 1, connectionGeneration: generation, channel: 'control' }, payload: w.params.payload });
       }, async chunk() { throw new Error('Old endpoint has no chunk methods'); },
     });
-    sites.set(local.companyId, site);
+    sites.set(local.worldId, site);
     return site;
   }
   try {
@@ -68,7 +68,7 @@ it('files the letter before its bytes and enforces current read and copy authori
     const getLetter = () => JSON.parse(String(b.db.prepare("SELECT value_json FROM current_rows WHERE domain='devices.peerLetter' AND json_array_length(value_json,'$.manifests')=1").get()!.value_json));
     const manifest: ChunkManifest = getLetter().manifests[0];
     const { chunks, ...ref } = manifest;
-    const dir = join(b.options.endpoint.instanceRoot, 'companies', 'company-' + B.companyId, 'artifacts', 'chunks');
+    const dir = join(b.options.endpoint.instanceRoot, 'worlds', 'world-' + B.worldId, 'artifacts', 'chunks');
     mkdirSync(dir, { recursive: true });
     const receiver = createChunkReceiver(dir);
     const read = (offset = 0, caller = b.owner as Parameters<typeof b.call>[1], mode = 'stream', length = 4) =>
@@ -107,7 +107,7 @@ it('files the letter before its bytes and enforces current read and copy authori
     const returnedLetter = a.db.prepare("SELECT value_json FROM current_rows WHERE domain='devices.peerLetter' AND json_array_length(value_json,'$.manifests')=1").get()!;
     const received: ChunkManifest = JSON.parse(String(returnedLetter.value_json)).manifests[0];
     const { chunks: blocks, ...returnedRef } = received;
-    const receivedDir = join(a.options.endpoint.instanceRoot, 'companies', 'company-' + A.companyId, 'artifacts', 'chunks');
+    const receivedDir = join(a.options.endpoint.instanceRoot, 'worlds', 'world-' + A.worldId, 'artifacts', 'chunks');
     mkdirSync(receivedDir, { recursive: true });
     const receiverA = createChunkReceiver(receivedDir);
     await receiverA.open(received);
@@ -129,7 +129,7 @@ it('files the letter before its bytes and enforces current read and copy authori
     const executor = { deviceId: 'executor', instanceId: 'agent' };
     b.commit('fixture.executor', tx => tx.apply({ rows: [{ ref: { domain: 'devices.trust', id: JSON.stringify([executor.deviceId, executor.instanceId]) },
       expectedVersion: 0, next: { version: 1, value: { paired: true, connectionGeneration: 1, decisionId: 'executor',
-        peer: { mode: 'executor', address: executor, fingerprint: hash('executor'), allowedCompanies: [B] } } } }] }));
+        peer: { mode: 'executor', address: executor, fingerprint: hash('executor'), allowedWorlds: [B] } } } }] }));
     const remote = b.session(executor);
     expect(await read(0, remote, 'path')).toMatchObject({ pathUnavailableReason: 'sessionOnAnotherInstance' });
     const { readOnlyCopy: copy } = await read(0, seat, 'path');

@@ -6,7 +6,7 @@ export type DeviceSignedProof = {
 }
 
 /**
- * Issued and consumed on this instance without a company database. Sign the complete UTF-8
+ * Issued and consumed on this instance without a world database. Sign the complete UTF-8
  * canonical JSON including kind and device. The registered local control supplies the
  * verification key.
  */
@@ -27,7 +27,7 @@ export type InstanceAddress = {
 export type DeviceOwnerChallengeKind = "device";
 
 /**
- * Digest the complete local instance command, excluding proof, exactly as for a company
+ * Digest the complete local instance command, excluding proof, exactly as for a world
  * challenge. The operation binds the peer identity, trust version and pairing session.
  *
  * Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
@@ -146,10 +146,10 @@ export type SnapshotPosition = {
  * Each operation specifies the address at which its owner accepts the request.
  */
 export type TargetAddress = {
-    companyId?: string;
     deviceId:   string;
     instanceId: string;
     roleId?:    string;
+    worldId?:   string;
 }
 
 export type BudgetSetting = {
@@ -170,8 +170,8 @@ export type BudgetLimitValue = BudgetLimitValueEnum | number | null;
 export type BudgetLimitValueEnum = "unlimited";
 
 /**
- * scopeId is the business, company or verified account reference. All money uses millionths
- * of the company currency. Account credits use millionths of the official balance unit
+ * scopeId is the business, world or verified account reference. All money uses millionths
+ * of the world currency. Account credits use millionths of the official balance unit
  * (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.
  */
 export type LedgerScope = {
@@ -181,7 +181,7 @@ export type LedgerScope = {
     windowId?: string;
 }
 
-export type Kind = "business" | "company" | "accountWindow" | "accountMoney" | "accountCredits";
+export type Kind = "business" | "world" | "accountWindow" | "accountMoney" | "accountCredits";
 
 export type PreviousBudgetSetting = {
     limit: Limit;
@@ -274,17 +274,11 @@ export type SignedProof = {
  */
 export type OwnerChallenge = {
     challengeId: string;
-    company:     CompanyAddress;
     controlId:   string;
     expiresAtMs: number;
     kind?:       OwnerChallengeKind;
     request:     ChallengeRequest;
-}
-
-export type CompanyAddress = {
-    companyId:  string;
-    deviceId:   string;
-    instanceId: string;
+    world:       WorldAddress;
 }
 
 export type OwnerChallengeKind = "settings";
@@ -321,6 +315,12 @@ export type ChallengeRequest = {
     targetVersion: number;
 }
 
+export type WorldAddress = {
+    deviceId:   string;
+    instanceId: string;
+    worldId:    string;
+}
+
 export type SettingsReceipt = {
     decisionId?: string;
     /**
@@ -330,7 +330,7 @@ export type SettingsReceipt = {
 }
 
 /**
- * Original handler for business, company and subscription window rules. The accounting
+ * Original handler for business, world and subscription window rules. The accounting
  * handler also checks the established unit of account money and credits.
  */
 export type SetLimitParams = {
@@ -400,12 +400,12 @@ export type Result = "applied" | "denied";
  */
 export type ListInboxParams<View extends "legacy" | "wire" = "legacy"> = {
     businessId?: string;
-    companyId?:  string;
     cursor?:     string;
     scope?:      ScopeKind;
+    worldId?:    string;
 } & (View extends "legacy" ? { scope?: "business" } : {})
 
-export type ScopeKind = "company" | "business";
+export type ScopeKind = "world" | "business";
 
 export type ReadInboxParams = {
     itemId: string;
@@ -420,13 +420,12 @@ export type InboxSnapshot<View extends "legacy" | "wire" = "legacy"> = {
  * The role chat and the unified inbox display this same item ID. Owner-private items
  * require the trusted control connection.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type InboxItem<View extends "legacy" | "wire" = "legacy"> = {
     body:           string;
     businessId?:    string;
-    companyId?:     string;
     conversationId: string;
     /**
      * Unix time in milliseconds at the engine write. Zero means the legacy item has no recorded
@@ -462,6 +461,7 @@ export type InboxItem<View extends "legacy" | "wire" = "legacy"> = {
     updatedAtMs?: number;
     version?:     number;
     visibility:   Visibility;
+    worldId?:     string;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
 
 export type MaterialRequest = {
@@ -480,14 +480,14 @@ export type MailboxRef = {
 }
 
 export type RoleAddress = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     roleId:     string;
+    worldId:    string;
 }
 
 /**
- * The original command receipt on this company writer.
+ * The original command receipt on this world writer.
  */
 export type ReceiptRef = {
     commandId:      string;
@@ -499,11 +499,11 @@ export type ReceiptRef = {
  * roleId.
  */
 export type MessageAuthor = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     kind:       RecipientKind;
     subjectId:  string;
+    worldId:    string;
 }
 
 export type RecipientKind = "owner" | "role" | "system";
@@ -537,7 +537,7 @@ export type ItemResponseKind = "forward" | "opinion" | "answer" | "decision" | "
 
 export type Status = "open" | "resolved";
 
-export type Visibility = "business" | "company" | "owner";
+export type Visibility = "business" | "world" | "owner";
 
 export type SystemMessagePage = {
     messages: SystemMessage[];
@@ -569,8 +569,8 @@ export type State = "active" | "cleared";
 export type SubscribeSystemParams<View extends "legacy" | "wire" = "legacy"> = {
     afterSequence: number;
     businessId?:   string;
-    companyId?:    string;
     scope?:        ScopeKind;
+    worldId?:      string;
 } & (View extends "legacy" ? { scope?: "business" } : {})
 
 export type SystemMessageUpdate = {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { companyFile, type Start } from './writer-config.js';
+import { worldFile, type Start } from './writer-config.js';
 import { mkdtemp, rm, stat, statfs } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -11,7 +11,7 @@ import type { PreparedLaunch } from '@rawdesk/command-runtime/activation';
 import { engineVersion, runtimeBuildId } from '@rawdesk/command-runtime/update-ports';
 import { engineAt, listenLocal, localFailure } from '@rawdesk/device-transport/local';
 import { verifyBaseline } from '@rawdesk/sqlite-store/backup/verify';
-import { verifyCompany, watermark, type CompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { verifyWorld, watermark, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { openRuntimeDatabase, rehearseMigration } from '@rawdesk/sqlite-store/writer-epoch';
 
 type SpaceClaim = { directory: string; additionalBytes: number };
@@ -43,7 +43,7 @@ async function checkSpace(database: string, space: PreparationSpace) {
     volumes.set(dev, volume);
   }
   await reserve(space.temporaryDirectory, dbBytes + walBytes + growth, 'migration copy');
-  await reserve(dirname(database), growth, 'company WAL');
+  await reserve(dirname(database), growth, 'world WAL');
   for (const asset of space.assets) await reserve(asset.directory, bytes(asset.additionalBytes), 'assets');
   for (const proxy of space.proxies) {
     const needed = bytes(proxy.additionalBytes);
@@ -60,7 +60,7 @@ async function checkSpace(database: string, space: PreparationSpace) {
 
 export interface CandidatePreparation {
   instanceRoot: string;
-  database: CompanyDatabase;
+  database: WorldDatabase;
   previousWriter: WriterIdentity;
   updateId: string;
   nextBuild: BuildRef;
@@ -69,8 +69,8 @@ export interface CandidatePreparation {
   // Native updater verification of the installed version and its artifact bytes.
   verifyInstalled(build: BuildRef): Promise<SignedBuild>;
   // Load this build's dependencies against this copy and negotiate its private launch endpoint.
-  probe(copy: CompanyDatabase, endpoint: EngineEndpointRegistration): Promise<RuntimeStatus>;
-  // Sent to the incumbent company's writer only after all isolated checks succeed.
+  probe(copy: WorldDatabase, endpoint: EngineEndpointRegistration): Promise<RuntimeStatus>;
+  // Sent to the incumbent world's writer only after all isolated checks succeed.
   recordPrepared(previousWriter: WriterIdentity, prepared: PreparedLaunch): Promise<void>;
 }
 
@@ -79,11 +79,11 @@ export interface CandidatePreparation {
 export async function prepareCandidate(running: Pick<RuntimeStatus, 'instance' | 'engineLaunchId' | 'buildId'>,
   options: CandidatePreparation): Promise<PreparedLaunch> {
   const { database, previousWriter, updateId, nextBuild, nextEngineLaunchId, instanceRoot, space } = options;
-  const { company } = database;
-  const instance = { deviceId: company.deviceId, instanceId: company.instanceId };
-  if (!same(previousWriter.company, company) || nextEngineLaunchId === previousWriter.engineLaunchId ||
+  const { world } = database;
+  const instance = { deviceId: world.deviceId, instanceId: world.instanceId };
+  if (!same(previousWriter.world, world) || nextEngineLaunchId === previousWriter.engineLaunchId ||
       !same(running.instance, instance) || running.engineLaunchId !== nextEngineLaunchId || running.buildId !== runtimeBuildId(nextBuild)) {
-    throw new Error('Candidate requires its own launch in the same company');
+    throw new Error('Candidate requires its own launch in the same world');
   }
   const installed = await options.verifyInstalled(nextBuild);
   if (!same(installed.manifest.build, nextBuild) || installed.manifest.engineVersion !== engineVersion) {
@@ -92,12 +92,12 @@ export async function prepareCandidate(running: Pick<RuntimeStatus, 'instance' |
   await checkSpace(database.path, space);
   const directory = await mkdtemp(join(space.temporaryDirectory, 'candidate-'));
   try {
-    const copy = { company, path: join(directory, 'company.sqlite') };
+    const copy = { world, path: join(directory, 'world.sqlite') };
     // The source side only takes an online backup. In particular rollback rehearses
     // the present schema and facts, even if the first backup predates the upgrade.
     const source = new DatabaseSync(database.path, { readOnly: true });
     try {
-      verifyCompany(source, company);
+      verifyWorld(source, world);
       await backup(source, copy.path);
     } finally { source.close(); }
     const isolated = openRuntimeDatabase(copy);
@@ -109,19 +109,19 @@ export async function prepareCandidate(running: Pick<RuntimeStatus, 'instance' |
       const baselineRow = get.get('runtime.baseline', updateId);
       const buildRow = get.get('runtime.build', updateId);
       if (!holder || !same(JSON.parse(String(holder.value_json)), previousWriter) || !baselineRow || !buildRow) {
-        throw new Error('Current company copy lacks the expected writer or update publications');
+        throw new Error('Current world copy lacks the expected writer or update publications');
       }
       const build: SignedBuild = JSON.parse(String(buildRow.value_json));
       const baseline: SignedBaseline = JSON.parse(String(baselineRow.value_json));
       if (same(build.manifest.build, nextBuild)) {
         if (!same(build, installed)) throw new Error('Registered signed build differs');
-        await verifyBaseline(instanceRoot, company, updateId, baseline);
+        await verifyBaseline(instanceRoot, world, updateId, baseline);
       }
       prepared = { previousWriter, updateId, nextBuild, nextEngineLaunchId, firstBaselineDigest: baseline.proof.manifestDigest,
         ...rehearseMigration(isolated) };
       // Commit a write only on the disposable database and read it on a fresh connection.
       sequence = watermark(isolated) + 1;
-      isolated.prepare('UPDATE company_state SET commit_sequence=? WHERE singleton=1').run(sequence);
+      isolated.prepare('UPDATE world_state SET commit_sequence=? WHERE singleton=1').run(sequence);
     } finally { isolated.close(); }
 
     const reader = new DatabaseSync(copy.path, { readOnly: true });
@@ -129,8 +129,8 @@ export async function prepareCandidate(running: Pick<RuntimeStatus, 'instance' |
       if (watermark(reader) !== sequence) throw new Error('Isolated write was not durable');
       const registration = { ...running.instance, engineLaunchId: running.engineLaunchId };
       const status = (): RuntimeStatus => ({ instance, engineLaunchId: running.engineLaunchId, buildId: running.buildId,
-        companies: [{ company, commitSequence: watermark(reader) }] });
-      const listener = await listenLocal({ instanceId: company.instanceId, instanceRoot }, nextEngineLaunchId,
+        worlds: [{ world, commitSequence: watermark(reader) }] });
+      const listener = await listenLocal({ instanceId: world.instanceId, instanceRoot }, nextEngineLaunchId,
         async function* ({ kind, request }, source) {
           if (!same(source, instance) || kind !== 'query' || request.method !== 'runtime.status') {
             throw localFailure('ACCESS_DENIED', request.commandId);
@@ -149,7 +149,7 @@ export async function prepareCandidate(running: Pick<RuntimeStatus, 'instance' |
 export async function prepareForSupervisor(options: Start, p: NonNullable<Start['prepare']>) {
   await prepareCandidate({ instance: options.instance, engineLaunchId: options.launch, buildId: basename(process.cwd()) }, {
     ...p, instanceRoot: options.endpoint.instanceRoot,
-    database: { path: companyFile(options, p.previousWriter.company.companyId), company: p.previousWriter.company },
+    database: { path: worldFile(options, p.previousWriter.world.worldId), world: p.previousWriter.world },
     verifyInstalled: async () => p.signed,
     probe: (_copy, registration) => engineAt(options.endpoint, registration.engineLaunchId).query({
       method: 'runtime.status', protocolMajor: 1, commandId: randomUUID(), target: options.instance, params: {},

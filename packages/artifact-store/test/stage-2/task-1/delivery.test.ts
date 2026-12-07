@@ -7,7 +7,7 @@ import { createDeliveryStore } from '@rawdesk/artifact-store/delivery';
 import type { TransactionReader, VersionedRow } from '@rawdesk/command-runtime/ports';
 import type { Assignment, Worktree } from '@rawdesk/contracts/work';
 
-it('publishes and registers company and business artifacts in separate directories', async () => {
+it('publishes and registers world and business artifacts in separate directories', async () => {
   const scratch = await mkdtemp(join(tmpdir(), 'rawdesk-artifact-scope-'));
   try {
     const checkout = join(await realpath(scratch), 'checkout');
@@ -18,9 +18,9 @@ it('publishes and registers company and business artifacts in separate directori
     const workspace = { ownerDeviceId: holder.deviceId, rootId: 'root', relativePath: 'checkout' };
     const identity = { workspace, volumeId: 'volume', fileId: 'file' };
     const commit = 'a'.repeat(40);
-    async function publish(companyId: string, ownership: Pick<Assignment<'wire'>, 'scope' | 'companyId' | 'businessId'>) {
-      const company = { ...holder, companyId };
-      const worker = { ...company, roleId: 'worker' };
+    async function publish(worldId: string, ownership: Pick<Assignment<'wire'>, 'scope' | 'worldId' | 'businessId'>) {
+      const world = { ...holder, worldId };
+      const worker = { ...world, roleId: 'worker' };
       const assignment: Assignment<'wire'> = { assignmentId: 'a', dispatchCommandId: 'd', workspace, ...ownership,
         origin: { role: worker, messageId: 'm', conversationId: 'c' } };
       const tree: Worktree = { worktreeId: 't', assignmentId: 'a', worker, checkout: identity, repository: identity,
@@ -28,9 +28,9 @@ it('publishes and registers company and business artifacts in separate directori
       const rows = new Map<string, VersionedRow>([
         ['assignments.assignment/a', { version: 1, value: assignment }], ['workspaces.worktree/t', { version: 1, value: tree }],
       ]);
-      const tx: TransactionReader = { company, commitSequence: 1, findReceipt: () => undefined,
+      const tx: TransactionReader = { world, commitSequence: 1, findReceipt: () => undefined,
         readRow: ({ domain, id }) => rows.get(domain + '/' + id) };
-      const store = createDeliveryStore({ root, holder, readCompany: async (_company, read) => read(tx), canRead: () => true,
+      const store = createDeliveryStore({ root, holder, readWorld: async (_world, read) => read(tx), canRead: () => true,
         worktrees: { identify: async () => ({ top: checkout, head: commit }),
           resolve: async () => ({ selectedPath: checkout, realPath: checkout, identity }) } });
       const artifact = await store.prepare({ protocolMajor: 1, commandId: 'register', method: 'artifacts.register', target: worker,
@@ -40,12 +40,12 @@ it('publishes and registers company and business artifacts in separate directori
       return dirname(artifact.contentRef);
     }
     const id = '工作室 A/乙';
-    const directory = await publish(id, { scope: 'company', companyId: id });
-    expect(directory).not.toBe(await publish('另一个公司', { scope: 'company', companyId: '另一个公司' }));
-    for (const businessId of [id, 'company\0' + id]) {
+    const directory = await publish(id, { scope: 'world', worldId: id });
+    expect(directory).not.toBe(await publish('另一个世界', { scope: 'world', worldId: '另一个世界' }));
+    for (const businessId of [id, 'world\0' + id]) {
       const legacy = createHash('sha256').update(businessId).digest('hex');
       expect(await publish(id, { businessId })).toBe(legacy);
-      expect(await publish(id, { scope: 'business', companyId: id, businessId })).toBe(legacy);
+      expect(await publish(id, { scope: 'business', worldId: id, businessId })).toBe(legacy);
       expect(directory).not.toBe(legacy);
     }
   } finally { await rm(scratch, { recursive: true, force: true }); }

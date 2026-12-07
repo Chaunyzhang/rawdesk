@@ -18,8 +18,8 @@ const OriginalDatabase = sqlite.DatabaseSync;
 sqlite.DatabaseSync = class extends OriginalDatabase {
   constructor(file, options) {
     super(file, options ?? {});
-    this.profileWriter = !options?.readOnly && String(file).endsWith('company.sqlite');
-    if (String(file).endsWith('company.sqlite')) log(options?.readOnly ? 'readerDb' : 'writerDb');
+    this.profileWriter = !options?.readOnly && String(file).endsWith('world.sqlite');
+    if (String(file).endsWith('world.sqlite')) log(options?.readOnly ? 'readerDb' : 'writerDb');
   }
   exec(sql) {
     const start = this.profileWriter && sql === 'COMMIT' ? now() : undefined;

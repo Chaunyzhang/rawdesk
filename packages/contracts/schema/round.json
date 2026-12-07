@@ -11,7 +11,7 @@
           "description": "Read the applicable money ledgers and subscription windows.",
           "properties": {
             "method": {"const": "budget.read"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ReadBudgetParams"}
           },
           "x-kind": "query",
@@ -87,7 +87,7 @@
       "required": ["treeId", "launchId", "treeGeneration"]
     },
     "RoundRef": {
-      "description": "Original RawDesk round attempt. The role address names the holding company. The execution endpoint is bound independently.",
+      "description": "Original RawDesk round attempt. The role address names the holding world. The execution endpoint is bound independently.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -105,7 +105,7 @@
       "additionalProperties": false,
       "properties": {
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "round": {"$ref": "#/definitions/RoundRef"},
         "businessId": {"type": "string", "minLength": 1},
         "relationVersion": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
@@ -148,11 +148,11 @@
       "required": ["permitId", "intentId", "reservationId", "consumptionId", "binding"]
     },
     "LedgerScope": {
-      "description": "scopeId is the business, company or verified account reference. All money uses millionths of the company currency. Account credits use millionths of the official balance unit (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.",
+      "description": "scopeId is the business, world or verified account reference. All money uses millionths of the world currency. Account credits use millionths of the official balance unit (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "kind": {"type": "string", "enum": ["business", "company", "accountWindow", "accountMoney", "accountCredits"]},
+        "kind": {"type": "string", "enum": ["business", "world", "accountWindow", "accountMoney", "accountCredits"]},
         "scopeId": {"type": "string", "minLength": 1},
         "currency": {"type": "string", "minLength": 1},
         "windowId": {"type": "string", "minLength": 1}
@@ -160,7 +160,7 @@
       "required": ["kind", "scopeId"],
       "oneOf": [
         {
-          "properties": {"kind": {"type": "string", "enum": ["business", "company", "accountMoney", "accountCredits"]}},
+          "properties": {"kind": {"type": "string", "enum": ["business", "world", "accountMoney", "accountCredits"]}},
           "required": ["currency"],
           "not": {"required": ["windowId"]}
         },
@@ -227,7 +227,7 @@
       "required": ["accountRef", "windowId", "usedBps", "basis"]
     },
     "BudgetReservation": {
-      "description": "The business and company share this monetary reservation. An applicable accountMoney ledger shares the same reservation. A company-only round has no business ledger. The reservation records the estimate made at admission. Its optional token vector, priced model and version identify the original quote. Subscription windows reserve basis points.",
+      "description": "The business and world share this monetary reservation. An applicable accountMoney ledger shares the same reservation. A world-only round has no business ledger. The reservation records the estimate made at admission. Its optional token vector, priced model and version identify the original quote. Subscription windows reserve basis points.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -265,7 +265,7 @@
       "required": ["windowId", "reservedBps"]
     },
     "BudgetPosting": {
-      "description": "One posting per consumption, ledger and source. A correction is a signed delta. All applicable token-priced ledgers (business, company and accountMoney) share the original consumption ID.",
+      "description": "One posting per consumption, ledger and source. A correction is a signed delta. All applicable token-priced ledgers (business, world and accountMoney) share the original consumption ID.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -290,12 +290,12 @@
       "dependencies": {
         "repricing": {
           "required": ["pricingVersion"],
-          "properties": {"kind": {"const": "correction"}, "scope": {"properties": {"kind": {"enum": ["business", "company", "accountMoney"]}}, "required": ["currency"]}}
+          "properties": {"kind": {"const": "correction"}, "scope": {"properties": {"kind": {"enum": ["business", "world", "accountMoney"]}}, "required": ["currency"]}}
         }
       }
     },
     "Repricing": {
-      "description": "previousNetMicros is the sum of all signed posting amounts for this consumption ID in this ledger. The signed price correction equals recalculatedMicros minus previousNetMicros. Each price version applies once to each applicable business, company or accountMoney ledger. Account credits track official balance changes and subscription windows track basis points.",
+      "description": "previousNetMicros is the sum of all signed posting amounts for this consumption ID in this ledger. The signed price correction equals recalculatedMicros minus previousNetMicros. Each price version applies once to each applicable business, world or accountMoney ledger. Account credits track official balance changes and subscription windows track basis points.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "previousNetMicros": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
@@ -371,7 +371,7 @@
       "additionalProperties": false,
       "properties": {
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "businessId": {"type": "string", "minLength": 1},
         "sourceId": {"type": "string", "minLength": 1},
         "commandId": {"type": "string", "minLength": 1},
@@ -389,7 +389,7 @@
       "additionalProperties": false,
       "properties": {
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "businessId": {"type": "string", "minLength": 1},
         "accountRef": {"type": "string", "minLength": 1}
       },
@@ -400,11 +400,11 @@
       "additionalProperties": false,
       "properties": {
         "business": {"$ref": "#/definitions/LedgerBalance"},
-        "company": {"$ref": "#/definitions/LedgerBalance"},
+        "world": {"$ref": "#/definitions/LedgerBalance"},
         "accountWindows": {"type": "array", "items": {"$ref": "#/definitions/LedgerBalance"}},
         "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
-      "required": ["company", "accountWindows", "commitSequence"]
+      "required": ["world", "accountWindows", "commitSequence"]
     },
     "OccupancyStatusParams": {
       "type": "object",
@@ -425,7 +425,7 @@
       "required": ["role", "paused", "commitSequence"]
     },
     "RemoteRoundRef": {
-      "description": "Stable across reconnects. The role identifies the owning company, execution identifies the running instance, and tree and round identify this occurrence.",
+      "description": "Stable across reconnects. The role identifies the owning world, execution identifies the running instance, and tree and round identify this occurrence.",
       "type": "object", "additionalProperties": false,
       "properties": {"execution": {"$ref": "base.json#/definitions/InstanceAddress"}, "tree": {"$ref": "#/definitions/TreeRef"}, "round": {"$ref": "#/definitions/RoundRef"}},
       "required": ["execution", "tree", "round"]

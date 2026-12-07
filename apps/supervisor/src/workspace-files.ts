@@ -21,11 +21,11 @@ import { createWorkspaceTransfer } from '@rawdesk/system-integrations/git/transf
 import { resolveWorkspace } from './start-tree.js';
 import type { DispatchHandler } from './host-dispatch.js';
 import type { startPairing } from './pairing.js';
-import { errorCode, fault, hash, linkCompany, manifest, packedWire, problem, reference, routeOperations, workspaceReadForPeer } from './workspace-transport.js';
+import { errorCode, fault, hash, linkWorld, manifest, packedWire, problem, reference, routeOperations, workspaceReadForPeer } from './workspace-transport.js';
 
 type Remote = Pick<LanPorts, 'operations' | 'deliver'>;
 type Pairing = Awaited<ReturnType<typeof startPairing>>;
-type WorkspaceRequest = { wire: WireCommandEnvelope; companyId: string; occurrence?: string };
+type WorkspaceRequest = { wire: WireCommandEnvelope; worldId: string; occurrence?: string };
 type Apply = { wire: WireCommandEnvelope; occurrence: string; uploads: ChunkTransferRef[] };
 type CopyResult = { state: 'received'; revision: WorkspaceRevision } | { state: 'unknown'; reason: string };
 const methods = {
@@ -99,13 +99,13 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
       return { ...value, readableAs };
     }
 
-    function checkChunk(transfer: ChunkTransferRef, source: InstanceAddress, companyId: string, id: string) {
+    function checkChunk(transfer: ChunkTransferRef, source: InstanceAddress, worldId: string, id: string) {
       if (!validateTransfer(transfer)) fault('INVALID_ARGUMENT', id);
-      if (!sameInstance(transfer.asset.version.holder, source) || transfer.asset.scope.companyId !== companyId)
+      if (!sameInstance(transfer.asset.version.holder, source) || transfer.asset.scope.worldId !== worldId)
         fault('PEER_IDENTITY_MISMATCH', id);
     }
 
-    async function apply({ wire, occurrence, uploads }: Apply, source: InstanceAddress, companyId: string, signal: AbortSignal): Promise<CopyResult> {
+    async function apply({ wire, occurrence, uploads }: Apply, source: InstanceAddress, worldId: string, signal: AbortSignal): Promise<CopyResult> {
       if (!validWire(wire) || wire.method !== 'workspaces.transfer' || !occurrenceId.test(occurrence) || !Array.isArray(uploads))
         fault('INVALID_ARGUMENT', wire?.commandId);
       const issue = checkWorkspaceCommand(source, wire);
@@ -115,7 +115,7 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
       const { paths } = copy.selection(params);
       const extra = params.source.commit ? 1 : 0;
       if (uploads.length !== paths.length + extra) fault('INVALID_ARGUMENT', wire.commandId);
-      const key = hash([source, companyId, occurrence]), binding = hash([wire, uploads]);
+      const key = hash([source, worldId, occurrence]), binding = hash([wire, uploads]);
       return serialize('in:' + key, async () => {
         const prior = db.prepare('SELECT binding,receipt FROM incoming WHERE id=?').get(key);
         if (prior && prior.binding !== binding) fault('WRITE_CONFLICT', wire.commandId);
@@ -124,7 +124,7 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
         const content: string[] = [];
         for (let i = 0; i < uploads.length; i++) {
           const transfer = uploads[i]!;
-          checkChunk(transfer, source, companyId, wire.commandId);
+          checkChunk(transfer, source, worldId, wire.commandId);
           if (transfer.uploadId !== hash([source, occurrence, i]) || (i >= extra &&
               transfer.asset.version.digest !== params.files[i - extra]!.digest)) fault('WRITE_CONFLICT', wire.commandId);
           const ready = await chunks.published(transfer);
@@ -159,14 +159,14 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
       });
     }
 
-    async function transfer(wire: WireCommandEnvelope, occurrence: string, companyId: string, signal: AbortSignal,
+    async function transfer(wire: WireCommandEnvelope, occurrence: string, worldId: string, signal: AbortSignal,
       requester?: InstanceAddress): Promise<WorkspaceTransferReceipt> {
       const params = wire.params as TransferWorkspaceParams;
       const { source, destination } = params;
       const local = sameInstance(holder, destination.holder);
       if (!local && requester && !sameInstance(destination.holder, requester))
         fault('ACCESS_DENIED', wire.commandId);
-      const key = hash([requester ?? holder, companyId, occurrence]);
+      const key = hash([requester ?? holder, worldId, occurrence]);
       // Namespace by the admitted source occurrence. Reconnection keeps the same upload IDs.
       const upload = hash([holder, key]);
       const binding = hash(wire);
@@ -178,8 +178,8 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
         const pair = pairing();
         if (!local && !pair) fault('HOST_OFFLINE', wire.commandId);
         const remote = local ? undefined : await pair!.workspacePeer(destination.holder,
-          !requester && pair!.config.mode === 'company' ? companyId : undefined);
-        const transportCompany = remote ? linkCompany(remote.self, remote.peer) : companyId;
+          !requester && pair!.config.mode === 'world' ? worldId : undefined);
+        const transportWorld = remote ? linkWorld(remote.self, remote.peer) : worldId;
         const directory = join(root, 'out-' + key);
         let manifests: ChunkManifest[];
         if (prior) {
@@ -199,7 +199,7 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
               const file = join(directory, String(i));
               const fd = await open(file, 'r+');
               try { await fd.sync(); } finally { await fd.close(); }
-              manifests.push(await manifest(file, upload, i, holder, transportCompany));
+              manifests.push(await manifest(file, upload, i, holder, transportWorld));
             }
             await syncDirectory(directory);
             await syncDirectory(root);
@@ -255,7 +255,7 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
         let result: CopyResult;
         try {
           result = remote ? await reply('workspaces.copyApply', request) as CopyResult :
-            await apply(request, holder, transportCompany, signal);
+            await apply(request, holder, transportWorld, signal);
         } catch (error) {
           if (errorCode(error) !== 'EFFECT_UNKNOWN') throw error;
           return { ...base, state: 'transferring', chunks: confirmed, reason: 'DESTINATION_CONFIRMATION_MISSING' };
@@ -273,7 +273,7 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
       });
     }
 
-    async function deliver({ wire, companyId, occurrence }: WorkspaceRequest, signal: AbortSignal, hello?: PeerHello) {
+    async function deliver({ wire, worldId, occurrence }: WorkspaceRequest, signal: AbortSignal, hello?: PeerHello) {
       const issue = checkWorkspaceCommand(holder, wire);
       if (issue) fault(issue, wire?.commandId);
       signal.throwIfAborted();
@@ -285,10 +285,10 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
         case 'workspaces.gitGraph': return workspaceReadForPeer(await copy.graph(wire.params as ListWorkspaceParams, signal), hello);
       }
       if (typeof occurrence !== 'string' || !occurrenceId.test(occurrence)) fault('INVALID_ARGUMENT', wire.commandId);
-      if (wire.method === 'workspaces.transfer') return transfer(wire, occurrence!, companyId, signal, hello?.source.address);
+      if (wire.method === 'workspaces.transfer') return transfer(wire, occurrence!, worldId, signal, hello?.source.address);
       const params = wire.params as WriteWorkspaceParams;
-      if (params.upload && params.upload.asset.scope.companyId !== companyId) fault('ACCESS_DENIED', wire.commandId);
-      const action = hash([hello?.source.address ?? holder, companyId, occurrence]);
+      if (params.upload && params.upload.asset.scope.worldId !== worldId) fault('ACCESS_DENIED', wire.commandId);
+      const action = hash([hello?.source.address ?? holder, worldId, occurrence]);
       return { ...await copy.files.write(action, params), commandId: wire.commandId };
     }
 
@@ -297,10 +297,10 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
       async *deliver(kind, message, hello, signal, bytes) {
         const id = message.commandId;
         try {
-          const companyId = linkCompany(hello.source, hello.target);
+          const worldId = linkWorld(hello.source, hello.target);
           if (message.method === 'workspaces.routeRead' || message.method === 'workspaces.routeWrite') {
             const request = message.params as WorkspaceRequest;
-            if (hello.source.mode !== 'company' || request.companyId !== companyId ||
+            if (hello.source.mode !== 'world' || request.worldId !== worldId ||
                 !validWire(request.wire) || request.wire.commandId !== id ||
                 methods[request.wire.method as keyof typeof methods] !== kind) fault('PEER_IDENTITY_MISMATCH', id);
             const result = await deliver(request, signal, hello);
@@ -311,26 +311,26 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
           if (message.method === 'workspaces.copyApply') {
             const request = message.params as Apply;
             if (request.wire?.commandId !== id) fault('INVALID_ARGUMENT', id);
-            yield await apply(request, source, companyId, signal);
+            yield await apply(request, source, worldId, signal);
             return;
           }
           if (message.method === 'workspaces.copyOpen') {
             const manifest = message.params.manifest as ChunkManifest;
             if (!validateManifest(manifest)) fault('INVALID_ARGUMENT', id);
             const transfer = reference(manifest);
-            checkChunk(transfer, source, companyId, id);
+            checkChunk(transfer, source, worldId, id);
             yield await progress(transfer, await chunks.open(manifest, signal));
             return;
           }
           if (message.method === 'workspaces.copyBlock') {
             const header = message.params.header as ChunkWriteHeader;
             if (!bytes || !validateBlock(header)) fault('INVALID_ARGUMENT', id);
-            checkChunk(header.transfer, source, companyId, id);
+            checkChunk(header.transfer, source, worldId, id);
             yield await progress(header.transfer, await chunks.write(header, bytes!, signal));
             return;
           }
           const transfer = message.params.transfer as ChunkTransferRef;
-          checkChunk(transfer, source, companyId, id);
+          checkChunk(transfer, source, worldId, id);
           yield await progress(transfer, message.method === 'workspaces.copyFinish' ?
             await chunks.finish(transfer, signal) : await chunks.status(transfer));
         } catch (error) { throw problem(error, id); }
@@ -338,13 +338,13 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
     };
 
     async function route(request: WorkspaceRequest, signal: AbortSignal) {
-      const { companyId, wire } = request;
+      const { worldId, wire } = request;
       const issue = checkWorkspaceCommand(wire.target, wire);
       if (issue) fault(issue, wire.commandId);
       if (sameInstance(wire.target, holder)) return deliver(request, signal);
       const pair = pairing();
       if (!pair) fault('HOST_OFFLINE', wire.commandId);
-      const { client } = await pair!.workspacePeer(wire.target, companyId);
+      const { client } = await pair!.workspacePeer(wire.target, worldId);
       const kind = methods[wire.method as keyof typeof methods];
       const message = packedWire(wire.target, wire.commandId, kind === 'query' ? 'workspaces.routeRead' : 'workspaces.routeWrite', request);
       const answer = await client[kind](message, signal);
@@ -380,8 +380,8 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
         if (socket.destroyed) return;
         socket.once('close', closed);
         try {
-          if (!validWire(request.wire) || typeof request.companyId !== 'string') throw localFailure('INVALID_ARGUMENT');
-          if (endpointFor(request.companyId)?.engineLaunchId !== launch) throw localFailure('ACCESS_DENIED', request.wire.commandId);
+          if (!validWire(request.wire) || typeof request.worldId !== 'string') throw localFailure('INVALID_ARGUMENT');
+          if (endpointFor(request.worldId)?.engineLaunchId !== launch) throw localFailure('ACCESS_DENIED', request.wire.commandId);
           if (!workspace) throw localFailure('HOST_OFFLINE', request.wire.commandId);
           const value = await workspace.route(request, abort.signal);
           if (!socket.destroyed) socket.end(JSON.stringify({ value }) + '\n');

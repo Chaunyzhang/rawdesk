@@ -5,8 +5,8 @@ import { getValidator as devices } from '@rawdesk/contracts/devices/validate';
 import { getValidator as intervention } from '@rawdesk/contracts/intervention/validate';
 import { createValidators } from '../../../src/validation.js';
 
-const source = { deviceId: 'a', instanceId: 'source', companyId: 'studio' };
-const target = { deviceId: 'b', instanceId: 'peer', companyId: 'publisher' };
+const source = { deviceId: 'a', instanceId: 'source', worldId: 'studio' };
+const target = { deviceId: 'b', instanceId: 'peer', worldId: 'publisher' };
 const params: CancelPeerMailParams = { source, target, sourceGeneration: 4, commandId: 'original-send' };
 const mail = { ...params, sourceSequence: 1, sourceCommitSequence: 8, paramsDigest: 'a'.repeat(64) };
 

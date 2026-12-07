@@ -12,6 +12,6 @@ export const samples: {
   cliRpc: RemoteSessionRPC; rpcLookup: RemoteSessionRPCLookup; missingReply: RemoteSessionRPCReply;
 } = JSON.parse(readFileSync(new URL('./wire.json', import.meta.url), 'utf8'));
 
-export const company = { deviceId: 'desk', instanceId: 'studio', companyId: 'press' };
+export const world = { deviceId: 'desk', instanceId: 'studio', worldId: 'press' };
 export const execution = { deviceId: 'worker-box', instanceId: 'exec-blue' };
 export const otherInstance = { ...execution, instanceId: 'exec-green' };

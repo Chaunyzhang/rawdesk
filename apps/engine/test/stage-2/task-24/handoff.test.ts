@@ -12,15 +12,15 @@ import { membershipRef, sendMessage, type ConversationMembership } from '@rawdes
 import { appendOriginal, originalId, originalRecord } from '@rawdesk/memory/originals';
 import { explicitRelation } from '@rawdesk/memory/relations';
 import { carryHandoffInput, type HandoffSource } from '@rawdesk/occupancy/handoff-input';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { prepareHandoffMaterial } from '../../../src/execution/handoff-material.js';
 import { ingestInterventionReport } from '../../../src/execution/intervene.js';
 import { put } from '../../../src/execution/wake.js';
 import { committedMail, resolveFinalChange } from '../../../src/memory/consume-final.js';
 import { mailEvidence } from '../../../src/memory/mail-evidence.js';
-import { business, ceo, company, editor, fixture, host, owner, shop, studio } from '../task-4/fixture.js';
+import { business, ceo, world, editor, fixture, host, owner, shop, studio } from '../task-4/fixture.js';
 
-const author = (role = ceo): MessageAuthor => ({ ...company, kind: 'role', subjectId: role.roleId });
+const author = (role = ceo): MessageAuthor => ({ ...world, kind: 'role', subjectId: role.roleId });
 const source = (sourceId: string) => ({ kind: 'original', sourceId, holder: host } as const);
 const target = { configurationDigest: 'target-config-42', contextTokens: 8_000, outputReserveTokens: 512,
   estimateMarginTokens: 256, toolDescriptions: 'memory.graph: retrieve original records by source' };
@@ -132,7 +132,7 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
   const currentMail = { ...frame.inputs[0], body: '本轮新信' };
   const requestBytes = (body: string | undefined) => {
     const inputs: RoundInput[] = body ? [{ ...currentMail, body, messageId: 'handoff',
-      sender: { ...company, kind: 'system', subjectId: 'handoff' } }, currentMail] : [currentMail];
+      sender: { ...world, kind: 'system', subjectId: 'handoff' } }, currentMail] : [currentMail];
     return Buffer.from(canonicalJson({ settings: clear.settings, tools: clear.memoryTools, inputs }), 'utf8');
   };
   const bytes = requestBytes(carry.input.body).toString('utf8');
@@ -188,7 +188,7 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
 
 type Fixture = ReturnType<typeof fixture>;
 const common = { role: editor, selection: { scope: business('a'), workspace: studio } };
-const header = { target: company, protocolMajor: 1 };
+const header = { target: world, protocolMajor: 1 };
 function applied<T extends Record<string, unknown>>(receipt: Receipt<T>): T {
   if ('error' in receipt) throw Error(JSON.stringify(receipt.error));
   return receipt.result;
@@ -277,7 +277,7 @@ it('automatically collects scoped assignments, related originals, constraints, c
     if (state === 'completed') {
       const messageId = JSON.stringify([round.attemptId, 'reply', terminal.requestId, null]);
       const sequence = watermark(f.db);
-      const entry = committedMail(f.db, messageId, sequence, mailEvidence(f.db, company.companyId)(messageId, sequence));
+      const entry = committedMail(f.db, messageId, sequence, mailEvidence(f.db, world.worldId)(messageId, sequence));
       expect(entry.relations).toMatchObject([{ kind: 'reply' }]);
       const causeId = entry.record.causeId!;
       const originalMail = f.db.prepare("SELECT commit_sequence FROM current_rows WHERE domain='conversations.message' AND id=?").get(causeId)!;
@@ -367,7 +367,7 @@ it('does not turn another role’s reply chain and acceptance criteria into requ
   const shared = originalRecord({ ...base, role: editor, sourceId: 'shared-message', kind: 'message',
     body: 'shared-message', commandId: 'shared-message' });
   const reply = originalRecord({ ...base, sourceId: 'ceo-reply', kind: 'reply', body: 'ceo-reply', commandId: 'ceo-reply' });
-  const correction = originalRecord({ ...base, author: { ...company, kind: 'owner', subjectId: owner.subjectId },
+  const correction = originalRecord({ ...base, author: { ...world, kind: 'owner', subjectId: owner.subjectId },
     sourceId: 'ceo-correction', kind: 'correction', body: '只对 CEO 发出的纠偏', commandId: 'ceo-correction' });
   const deliveredRecord = originalRecord({ ...base, sourceId: delivery.deliveryId, kind: 'delivery',
     body: '原单已经交货', commandId: delivery.commandId });
@@ -464,7 +464,7 @@ it('keeps signed rejection and approval-card replies as full corrections while t
   const command = { ...header, commandId: 'reject', method: 'approvals.reject' as const, expectedVersion: card.version,
     params: { approvalId: approval.approvalId, actionId, bindingDigest: card.action.bindingDigest, reason: '完整的驳回理由' } };
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const control = { address: company, controlId: 'handoff-proof', publicKey };
+  const control = { address: world, controlId: 'handoff-proof', publicKey };
   const challenge = applied(issueOwnerChallenge(f.writer, { ...header, commandId: 'challenge', method: 'owner.challenge',
     params: challengeRequest(command, approval.approvalId) }, owner, control, now));
   const proof = { challenge, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge)), privateKey).toString('base64') };
@@ -483,7 +483,7 @@ it('keeps signed rejection and approval-card replies as full corrections while t
   const rejectionEntries = resolveFinalChange(f.db, { domain: 'approvals.decision', sourceId: decision.decisionId,
     commitSequence: watermark(f.db) }, {
     mail: unused, round: unused, approval: unused, event: unused,
-    owner: () => ({ ...company, kind: 'owner', subjectId: owner.subjectId }),
+    owner: () => ({ ...world, kind: 'owner', subjectId: owner.subjectId }),
   });
   expect(rejectionEntries).toMatchObject([{ record: { kind: 'rejection', sourceId: decision.decisionId } }]);
   f.write(tx => {
@@ -512,7 +512,7 @@ it('keeps signed rejection and approval-card replies as full corrections while t
     const sent = sendMessage({ ...header, commandId: 'owner-reply', method: 'conversation.send', params: {
       conversationId: 'owner/editor', messageId: 'owner-reply', recipients: [editor], causeKind: 'action', causeId: actionId,
       body: '老板的普通回复，请保留新的说明', workspace: studio, ...business('a'),
-    } }, { sender: { ...company, kind: 'owner', subjectId: owner.subjectId }, hasRole: () => true, workspace: studio,
+    } }, { sender: { ...world, kind: 'owner', subjectId: owner.subjectId }, hasRole: () => true, workspace: studio,
       commitSequence: tx.commitSequence, membership: { version: membership.version, value: membership.value as ConversationMembership } });
     tx.apply(sent.changes);
   });

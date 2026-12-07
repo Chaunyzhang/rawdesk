@@ -4,13 +4,13 @@ import { join } from 'node:path';
 import { isLocalOwner } from '@rawdesk/command-runtime/session-caller';
 import { executeSetGrant, issueOwnerChallenge, type RegisteredOwnerControl } from '@rawdesk/command-runtime/owner-authorize';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
-import type { CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { OperationTypes as Owner } from '@rawdesk/contracts/owner/operations';
 import { localFailure } from '@rawdesk/device-transport/local';
-import type { CompanyCommand } from './writer-commands.js';
+import type { WorldCommand } from './writer-commands.js';
 import type { Start } from './writer-config.js';
 
-export type OwnerCommand<K extends keyof Owner> = WireCommandEnvelope & { method: K; target: CompanyAddress; params: Owner[K]['params'] };
+export type OwnerCommand<K extends keyof Owner> = WireCommandEnvelope & { method: K; target: WorldAddress; params: Owner[K]['params'] };
 
 export const maxControlIdBytes = 128;
 
@@ -54,7 +54,7 @@ export function controls(options: Start, shared: SharedArrayBuffer) {
   return { load, forCaller, localOwner: (caller: AuthenticatedCaller) => isLocalOwner(caller, options.instance) };
 }
 
-export function ownerControlCommands(writer: TransactionPort, decisionsChanged: () => void): Record<string, CompanyCommand> {
+export function ownerControlCommands(writer: TransactionPort, decisionsChanged: () => void): Record<string, WorldCommand> {
   return {
     'owner.challenge': (command, caller, registered) => issueOwnerChallenge(writer, command as OwnerCommand<'owner.challenge'>, caller, registered),
     'privacy.setGrant'(command, caller, registered) {

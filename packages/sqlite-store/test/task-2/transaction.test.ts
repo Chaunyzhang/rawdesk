@@ -3,28 +3,28 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
-import { startCompanyReader } from '@rawdesk/sqlite-store/read-worker';
-import { companyTransactions, startCompanyWriter } from '@rawdesk/sqlite-store/writer';
-import { caller, company, letter, letterHandler } from './letter.js';
+import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
+import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
+import { worldTransactions, startWorldWriter } from '@rawdesk/sqlite-store/writer';
+import { caller, world, letter, letterHandler } from './letter.js';
 
 const dirs: string[] = [];
 function database() {
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-transaction-'));
   dirs.push(dir);
-  return { company, path: join(dir, 'company.sqlite') };
+  return { world, path: join(dir, 'world.sqlite') };
 }
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 it('replays the committed receipt, rejects conflicts and reads only committed work', async () => {
   const options = database();
   const entry = new URL('../../target/test/task-2/writer-entry.js', import.meta.url);
-  const writer = startCompanyWriter(options, entry);
+  const writer = startWorldWriter(options, entry);
   try {
     const first = letter(1);
     const original = await writer.request({ command: first, caller });
     expect(original).toMatchObject({ status: 'received', commitSequence: 1 });
-    const reader = startCompanyReader(options);
+    const reader = startWorldReader(options);
     try {
       const reordered = { ...first, params: Object.fromEntries(Object.entries(first.params).reverse()) };
       expect(await writer.request({ command: reordered, caller })).toEqual(original);
@@ -41,16 +41,16 @@ it('replays the committed receipt, rejects conflicts and reads only committed wo
       expect(snapshot.watermark).toBe(1);
     } finally { await reader.close(); }
   } finally { await writer.close(); }
-  const reopened = startCompanyWriter(options, entry);
+  const reopened = startWorldWriter(options, entry);
   try {
     expect(await reopened.request({ command: letter(1), caller })).toMatchObject({ status: 'received', commitSequence: 1 });
   } finally { await reopened.close(); }
 });
 
 it('accepts the original command after a retryable failure clears', () => {
-  const db = openCompanyDatabase(database());
+  const db = openWorldDatabase(database());
   try {
-    const writer = companyTransactions(db, company);
+    const writer = worldTransactions(db, world);
     const command = letter(1);
     const failed = execute(writer, command, caller, { decide: () => ({
       status: 'failed', commandId: command.commandId, error: {
@@ -66,9 +66,9 @@ it('accepts the original command after a retryable failure clears', () => {
 
 it('rolls back the message, wakeup, event, action and receipt if COMMIT itself fails', () => {
   const options = database();
-  const db = openCompanyDatabase(options);
+  const db = openWorldDatabase(options);
   try {
-    const writer = companyTransactions(db, company);
+    const writer = worldTransactions(db, world);
     // Deferring this violation forces SQLite to fail at COMMIT, after the receipt insert succeeded.
     db.exec(`CREATE TEMP TABLE parent(id INTEGER PRIMARY KEY);
       CREATE TEMP TABLE child(id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);

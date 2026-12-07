@@ -102,7 +102,7 @@ function renderUnion(name, refs, lang) {
 }
 
 // These fields were required on the business-only protocol. Its consumers keep
-// that projection by default. <'wire'> includes the new company-scoped records.
+// that projection by default. <'wire'> includes the new world-scoped records.
 const legacyFields = {
   RoundBinding: 'businessId', ReadBudgetParams: 'businessId', BudgetSnapshot: 'business',
   Worker: 'businessId', Assignment: 'businessId', SessionToken: 'businessId',

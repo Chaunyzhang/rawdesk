@@ -1,10 +1,10 @@
 import { posix } from 'node:path';
 import { readExecutionScope } from '@rawdesk/contracts/base';
 import type {
-  CommandEnvelope, CommandError, CompanyAddress, Message, MessageAuthor, RecipientReceipt, RoleAddress, SentMessage, WorkspaceRef,
+  CommandEnvelope, CommandError, WorldAddress, Message, MessageAuthor, RecipientReceipt, RoleAddress, SentMessage, WorkspaceRef,
 } from '@rawdesk/contracts/base';
 
-import { asMember, memberKey, membershipRef, requestsWake, sameCompany, type ConversationMembership } from './members.js';
+import { asMember, memberKey, membershipRef, requestsWake, sameWorld, type ConversationMembership } from './members.js';
 
 export { membershipRef, type ConversationMembership } from './members.js';
 type MailContext = {
@@ -15,7 +15,7 @@ type MailContext = {
   commitSequence: number;
   membership?: { version: number; value: ConversationMembership };
   // Supplied by the writer from the pairing (and, on receive, the authenticated letter).
-  peer?: { address: CompanyAddress; workspace?: WorkspaceRef; frozenMembership?: boolean };
+  peer?: { address: WorldAddress; workspace?: WorkspaceRef; frozenMembership?: boolean };
 };
 
 // A root can itself be a subdirectory of the registered device root.
@@ -34,9 +34,9 @@ export function sendMessage(command: CommandEnvelope<'conversation.send', 'wire'
   const invalidArgument = (location: string, message: string) => Object.assign(new Error(message), {
     code: 'INVALID_ARGUMENT', location, retry: 'correctInput', correlationId: command.commandId,
   } satisfies CommandError);
-  if (params.scope !== undefined || params.companyId !== undefined || params.businessId !== undefined) {
-    try { readExecutionScope(command.target.companyId, params); }
-    catch { throw invalidArgument('params.scope', 'Message ownership differs from the addressed company'); }
+  if (params.scope !== undefined || params.worldId !== undefined || params.businessId !== undefined) {
+    try { readExecutionScope(command.target.worldId, params); }
+    catch { throw invalidArgument('params.scope', 'Message ownership differs from the addressed world'); }
   }
   const { workspace: requestedWorkspace, ...fields } = params;
   const selected = requestedWorkspace ?? workspace;
@@ -45,10 +45,10 @@ export function sendMessage(command: CommandEnvelope<'conversation.send', 'wire'
   if (!peerWorkspace && !(context.roots ?? [workspace]).some(root => withinWorkspace(root, selected))) {
     throw invalidArgument('params.workspace', 'Message workspace is outside the registered roots');
   }
-  if (params.recipients.some(role => !sameCompany(command.target, role) && !(peer && sameCompany(peer.address, role)))) {
-    throw invalidArgument('params.recipients', 'Recipient address is outside the target company');
+  if (params.recipients.some(role => !sameWorld(command.target, role) && !(peer && sameWorld(peer.address, role)))) {
+    throw invalidArgument('params.recipients', 'Recipient address is outside the target world');
   }
-  const localRecipients = params.recipients.filter(role => sameCompany(command.target, role));
+  const localRecipients = params.recipients.filter(role => sameWorld(command.target, role));
   if (localRecipients.some(role => !context.hasRole(role))) {
     throw invalidArgument('params.recipients', 'Unknown recipient role');
   }

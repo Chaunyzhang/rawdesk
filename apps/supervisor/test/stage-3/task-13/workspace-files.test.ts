@@ -71,7 +71,7 @@ it('copies a selected directory file and resumes only the missing block through 
   } finally { await network.close(); }
 });
 
-it('rejects traversal of an independent pairing between the source holder and a third company', async () => {
+it('rejects traversal of an independent pairing between the source holder and a third world', async () => {
   const network = workspaceNetwork(), signal = AbortSignal.timeout(4500);
   try {
     const a = await network.start('a'), b = await network.start('b'), c = await network.start('c');

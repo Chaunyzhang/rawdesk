@@ -18,5 +18,5 @@ export const previousActionHandlers = new Map([['mail.deliver', 'deliver']]);
 export function appendEvent(db: DatabaseSync, event: ActivityEvent) {
   db.prepare('INSERT INTO events(event_id, commit_sequence, event_json) VALUES (?, ?, ?)')
     .run(event.eventId, event.commitSequence, JSON.stringify(event));
-  db.prepare('UPDATE company_state SET commit_sequence = ? WHERE singleton = 1').run(event.commitSequence);
+  db.prepare('UPDATE world_state SET commit_sequence = ? WHERE singleton = 1').run(event.commitSequence);
 }

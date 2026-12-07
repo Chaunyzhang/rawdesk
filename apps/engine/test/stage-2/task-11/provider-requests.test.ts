@@ -84,7 +84,7 @@ it.each(['rule', 'target', 'deadline'] as const)('invalidates a previously appro
   const f = running();
   requested(f);
   const { approvalId } = decide(f, 'approve');
-  if (change === 'rule') f.write(tx => put(tx, { domain: 'approvals.rules', id: 'company' }, { version: 2, rules: [] }));
+  if (change === 'rule') f.write(tx => put(tx, { domain: 'approvals.rules', id: 'world' }, { version: 2, rules: [] }));
   const action = change !== 'target' ? f.action : { ...f.action, binding: { ...f.action.binding,
     target: { kind: 'object' as const, objectId: 'file', version: 'v2' } } };
   const reply = f.write(tx => takePermissionReply(tx, link, f.session, f.permission, action, undefined, 'reply', change === 'deadline' ? 2000 : 1000));

@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import type { CommandEnvelope } from '@rawdesk/contracts/base';
-import { applyPreset, type CompanyPreset, type PresetRole } from '../../src/preset.js';
+import { applyPreset, type WorldPreset, type PresetRole } from '../../src/preset.js';
 
 const directory = new URL('../../../../../presets/default/', import.meta.url);
 const read = (path: string) => JSON.parse(readFileSync(new URL(path, directory), 'utf8'));
 
 it('applies the default business and directed role relations independently of display names', () => {
-  const preset: CompanyPreset = read('company.json');
+  const preset: WorldPreset = read('world.json');
   const roles: PresetRole[] = preset.roles.map(key => read(`roles/${key}.json`));
   const target = { deviceId: 'installed-mac', instanceId: 'dev' };
   const workspace = { ownerDeviceId: target.deviceId, rootId: 'selected-root', relativePath: '.' };
@@ -17,8 +17,8 @@ it('applies the default business and directed role relations independently of di
   };
   const owner = { source: target, principal: 'owner' as const, subjectId: 'boss', sourceGeneration: 1 };
   const { result, changes } = applyPreset(command, owner, preset, roles);
-  expect(result.company).toMatchObject(target);
-  expect(result.company.companyId).not.toBe(target.deviceId);
+  expect(result.world).toMatchObject(target);
+  expect(result.world.worldId).not.toBe(target.deviceId);
   expect(changes.rows.find(row => row.ref.domain === 'organization.business')?.next.value).toMatchObject({ workspace });
   expect(result.roles.map(role => role.displayName)).toEqual(['RAW', 'Leader', 'PM', 'Worker']);
   const addresses = result.roles.map(role => role.address);

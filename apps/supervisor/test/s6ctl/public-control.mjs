@@ -95,16 +95,16 @@ test('ordinary CLI receives a durable original-ID OS reply with the SDK stopped,
       model: 'fixture-model', driverVersion: claudeDriverVersion, accountRef: 'fixture', accountConfigVersion: '1',
       currency: 'USD', estimatedMicros: 10000, estimateSource: 'fixture',
       windows: [{ windowId: 'five_hour', reservedBps: 1 }], treeUnconfirmedBytes: limit }));
-    const company = cli('organization.create', client.instance, { presetId: 'default', workspace: workspaceRef }).result.company;
-    const role = { ...company, roleId: 'pm' };
-    db = new DatabaseSync(macOSLayout.companyDatabase(root, company.companyId), { readOnly: true });
+    const world = cli('organization.create', client.instance, { presetId: 'default', workspace: workspaceRef }).result.world;
+    const role = { ...world, roleId: 'pm' };
+    db = new DatabaseSync(macOSLayout.worldDatabase(root, world.worldId), { readOnly: true });
     const row = (domain, id) => {
       const found = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id);
       return found && JSON.parse(found.value_json);
     };
     const readyRounds = () => db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.cancelReady'")
       .all().map(r => JSON.parse(r.value_json).target.round);
-    const mail = () => cli('conversation.send', company, { messageId: randomUUID(), conversationId: 'owner/pm',
+    const mail = () => cli('conversation.send', world, { messageId: randomUUID(), conversationId: 'owner/pm',
       workspace: workspaceRef, recipients: [role], body: 'Run the local fixture' });
     const read = round => {
       const result = cli('occupancy.controlReadings', role, { round });

@@ -53,17 +53,17 @@ export function localStartSlots(requested: number, actualNofile: number): number
 // The launcher runs current/bin/supervisor.js with the selected version as cwd.
 export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: string,
   runtimeReady: Promise<Pick<RuntimeSupervisor, 'handle' | 'status' | 'restartDesktop'>>, key: string,
-  waitForTransfer?: (companyId?: string) => Promise<unknown> | undefined, pairingOptions?: PairOptions | ((config: ReturnType<typeof instanceConfiguration>) => PairOptions)) {
+  waitForTransfer?: (worldId?: string) => Promise<unknown> | undefined, pairingOptions?: PairOptions | ((config: ReturnType<typeof instanceConfiguration>) => PairOptions)) {
   const instance = installLocalIdentity(endpoint);
   const children = new Map<string, ChildProcess>();
-  const companyLaunches = new Map<string, string>();
+  const worldLaunches = new Map<string, string>();
   const firstWriter = Promise.withResolvers<void>();
   let published: EngineEndpointRegistration | undefined;
-  function endpointFor(companyId?: string) {
-    const launch = (companyId ? companyLaunches.get(companyId) : undefined) ?? published?.engineLaunchId;
+  function endpointFor(worldId?: string) {
+    const launch = (worldId ? worldLaunches.get(worldId) : undefined) ?? published?.engineLaunchId;
     if (launch && children.get(launch)?.connected) return { ...instance, engineLaunchId: launch };
-    if (!companyId) {
-      for (const other of companyLaunches.values()) {
+    if (!worldId) {
+      for (const other of worldLaunches.values()) {
         if (children.get(other)?.connected) return { ...instance, engineLaunchId: other };
       }
     }
@@ -93,18 +93,18 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   const pairing = await startPairing(endpoint, config, {
     ...basePairing, ...(identity && { identity }), remote: combinePreviewOperations(basePairing?.remote, preview.remote),
   }, preview);
-  const listener = await listenLocal(endpoint, 'supervisor', async function* ({ kind, companyId, mailWriter, request }, source, signal) {
+  const listener = await listenLocal(endpoint, 'supervisor', async function* ({ kind, worldId, mailWriter, request }, source, signal) {
     if (kind === 'executorSession' && config.mode === 'executor' && basePairing?.sessionRpc) {
       yield await basePairing.sessionRpc(request, source, signal);
       return;
     }
     if (kind === 'discover') {
       if (config.mode === 'executor') throw localFailure('HOST_OFFLINE');
-      // A fresh client first discovers the instance without a company. Its old
+      // A fresh client first discovers the instance without a world. Its old
       // default endpoint can already be gone while a replacement is acquiring.
-      if ((mailWriter && companyId) || (!companyId && !endpointFor())) await waitForTransfer?.(companyId);
-      if (!endpointFor(companyId)) await firstWriter.promise;
-      const registration = endpointFor(companyId);
+      if ((mailWriter && worldId) || (!worldId && !endpointFor())) await waitForTransfer?.(worldId);
+      if (!endpointFor(worldId)) await firstWriter.promise;
+      const registration = endpointFor(worldId);
       if (!registration) throw localFailure('HOST_OFFLINE');
       yield registration;
       return;
@@ -197,9 +197,9 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
     published = { ...instance, engineLaunchId: launch };
     firstWriter.resolve();
   }
-  function registerCompany(companyId: string, launch: string) {
+  function registerWorld(worldId: string, launch: string) {
     if (!children.get(launch)?.connected) throw localFailure('HOST_OFFLINE');
-    companyLaunches.set(companyId, launch);
+    worldLaunches.set(worldId, launch);
   }
   const shutdown = new AbortController();
   let stopping = false;
@@ -220,7 +220,7 @@ export async function startSupervisor(endpoint: LocalEndpoint, versionRoot: stri
   const stop = () => { void close(); };
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
-  return { instance, config, pairing, shutdown: shutdown.signal as AbortSignal, launch, register, registerCompany, endpointFor, children, get writer() { return published; }, close, exited: exited.promise,
+  return { instance, config, pairing, shutdown: shutdown.signal as AbortSignal, launch, register, registerWorld, endpointFor, children, get writer() { return published; }, close, exited: exited.promise,
     finishStartup: firstWriter.resolve,
     publish(status: UpdateStatus) { for (const deliver of changes) deliver(status); } };
 }

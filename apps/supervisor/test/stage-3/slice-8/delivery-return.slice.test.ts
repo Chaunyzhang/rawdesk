@@ -14,16 +14,16 @@ import { workspaceFilesHost } from '../../../src/workspace-files.js';
 import { hash } from '../../../src/workspace-transport.js';
 import { peerDeliveryRoutes, readDeliveryBlock } from '../../../src/peer-delivery.js';
 import { identity, trust } from '../task-17/lan-fixture.js';
-import { companyKeys, dial, endpoint } from '../task-11/link.js';
+import { worldKeys, dial, endpoint } from '../task-11/link.js';
 import { git, repository } from '../task-13/paired-workspaces.js';
 
 it('returns a version and commit on the paired execution link and opens both from the original office after revocation', async () => {
-  const { company, editor, fixture, host, owner, deliveryCommands, execution, opened, setExecutionTrust,
-    companyFile, companyReaders, createFinalReaders } = await import(new URL('../../../../engine/test/stage-3/task-21/fixture.ts', import.meta.url).href);
+  const { world, editor, fixture, host, owner, deliveryCommands, execution, opened, setExecutionTrust,
+    worldFile, worldReaders, createFinalReaders } = await import(new URL('../../../../engine/test/stage-3/task-21/fixture.ts', import.meta.url).href);
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'rd-executor-return-')));
   const f = fixture(), readers = createFinalReaders(new URL('../../../../engine/target/src/main.js', import.meta.url));
-  const a = companyKeys(company), b = identity();
-  const executor = { address: execution, fingerprint: b.fingerprint, mode: 'executor' as const, allowedCompanies: [company] };
+  const a = worldKeys(world), b = identity();
+  const executor = { address: execution, fingerprint: b.fingerprint, mode: 'executor' as const, allowedWorlds: [world] };
   let client: Awaited<ReturnType<typeof endpoint>> | undefined, server: ReturnType<typeof createLanNode> | undefined;
   const ipc = createServer();
   let sockets: string | undefined;
@@ -38,8 +38,8 @@ it('returns a version and commit on the paired execution link and opens both fro
   }
   try {
     const source = office(execution), target = office(host);
-    const { caller, assignmentId, launch } = opened(f, { scope: 'company', companyId: company.companyId });
-    expect(launch.permit.binding.scope).toBe('company');
+    const { caller, assignmentId, launch } = opened(f, { scope: 'world', worldId: world.worldId });
+    expect(launch.permit.binding.scope).toBe('world');
     setExecutionTrust(f, executor, true);
     await publishRecord(join(source.instanceRoot, 'peer-launches', inventoryKey([launch.tree.launchId]) + '.json'), { phase: 'opened', launch });
     const config = { address: execution, mode: 'executor' as const, kind: 'test' as const };
@@ -63,14 +63,14 @@ it('returns a version and commit on the paired execution link and opens both fro
       yield* route.deliver(kind, wire, hello, signal, bytes);
     } }));
     server = createLanNode(executor, b, trust(a.peer, source.work.remote(execution)));
-    client = await endpoint(root, a, executor, async () => { throw Error('Unexpected company attachment operation'); }, { dial: url => dial(server!)(url) });
+    client = await endpoint(root, a, executor, async () => { throw Error('Unexpected world attachment operation'); }, { dial: url => dial(server!)(url) });
     await client.node.connect('wss://executor.invalid', executor, 2);
     const calls: string[] = [];
     let gitRequest: Parameters<typeof target.delivery.receive>[0] | undefined;
     const { run, options } = deliveryCommands(f, target.instanceRoot);
     sockets = socketDirectory(options.endpoint);
     let currentWriter = 'replaced';
-    const dispatch = target.delivery.dispatch(id => id === company.companyId ? { engineLaunchId: currentWriter } : undefined);
+    const dispatch = target.delivery.dispatch(id => id === world.worldId ? { engineLaunchId: currentWriter } : undefined);
     vi.stubEnv('RAWDESK_EXECUTION_LINK', 'slice8-token');
     const unused = (): never => { throw Error('Unexpected host operation'); };
     const serve = hostDispatch({ resolvingSeats: new Set(), stopping: () => false, releaseSeatTree: unused, serveHost: unused,
@@ -104,12 +104,12 @@ it('returns a version and commit on the paired execution link and opens both fro
     if (!('result' in first)) throw Error('Registration failed');
     expect(copy).toEqual(first);
     const asset = first.result;
-    expect(asset.scope).toEqual({ scope: 'business', companyId: company.companyId, businessId: 'a' });
+    expect(asset.scope).toEqual({ scope: 'business', worldId: world.worldId, businessId: 'a' });
     expect(asset.version.digest).toBe(executionFile.digest);
     expect(await run({ ...register, commandId: 'same-version' }, caller)).toMatchObject({ status: 'applied', result: asset });
     expect(f.db.prepare("SELECT id FROM current_rows WHERE domain='artifacts.executionFile'").all()).toHaveLength(1);
     const stored = f.db.prepare("SELECT value_json->>'$.contentRef' AS content FROM current_rows WHERE domain='artifacts.executionFile'").get();
-    const content = join(dirname(companyFile(options, company.companyId)), 'artifacts', String(stored.content));
+    const content = join(dirname(worldFile(options, world.worldId)), 'artifacts', String(stored.content));
     renameSync(content, content + '.kept');
     try {
       expect(await run({ ...register, commandId: 'missing-bytes' }, caller)).toMatchObject({ status: 'failed', error: { code: 'WRITE_CONFLICT' } });
@@ -160,12 +160,12 @@ it('returns a version and commit on the paired execution link and opens both fro
     expect(await target.delivery.receive(gitRequest!, new AbortController().signal)).toEqual(link.received);
     expect(git(target.files, 'show', link.received.ref + ':result.txt')).toBe('from executor');
     expect(git(target.files, 'rev-parse', 'HEAD')).toBe(base);
-    // Open the committed company snapshot with the production read worker.
-    f.db.prepare('VACUUM INTO ?').run(companyFile(options, company.companyId));
-    const queries = companyReaders(options, { localOwner: () => true } as never, readers);
+    // Open the committed world snapshot with the production read worker.
+    f.db.prepare('VACUUM INTO ?').run(worldFile(options, world.worldId));
+    const queries = worldReaders(options, { localOwner: () => true } as never, readers);
     async function query(method: string, params: Record<string, unknown>) {
-      const iter = queries[method]!({ protocolMajor: 1, target: company, commandId: 'read', method, params },
-        { caller: owner, company: () => ({}) } as never);
+      const iter = queries[method]!({ protocolMajor: 1, target: world, commandId: 'read', method, params },
+        { caller: owner, world: () => ({}) } as never);
       for await (const value of iter) return value;
     }
     expect(await query('assignments.read', { assignmentId })).toMatchObject({ attachments: [asset],

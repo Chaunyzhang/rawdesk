@@ -36,8 +36,8 @@ export function dispatchControls(deps: {
         if (!host || !isDeepStrictEqual(host.tree, tree) || host.header.engineLaunchId !== engineLaunchId ||
             !['archive', 'mcp'].includes(action)) throw localFailure('ACCESS_DENIED');
         if (!isDeepStrictEqual(tree, action === 'archive' ? value.tree : value.request.tree)) throw localFailure('INVALID_ARGUMENT');
-        const companyId = host.seat.role.companyId;
-        const writer = await (transfers.get(companyId)?.promise ?? writers.get(companyId));
+        const worldId = host.seat.role.worldId;
+        const writer = await (transfers.get(worldId)?.promise ?? writers.get(worldId));
         if (!writer) throw localFailure('HOST_OFFLINE');
         socket.end(JSON.stringify({ value: await writerCall(writer, action, value) }) + '\n');
       } catch (reason) {
@@ -106,32 +106,32 @@ export function hostDispatch(deps: {
       return;
     }
     if (initial.wakeHost) {
-      const { company, source, cursor, cwd, env, resolve } = initial.wakeHost;
-      if (company.deviceId !== local.deviceId || company.instanceId !== local.instanceId ||
-          supervisor.endpointFor(company.companyId)?.engineLaunchId !== engineLaunchId) throw localFailure('ACCESS_DENIED');
+      const { world, source, cursor, cwd, env, resolve } = initial.wakeHost;
+      if (world.deviceId !== local.deviceId || world.instanceId !== local.instanceId ||
+          supervisor.endpointFor(world.worldId)?.engineLaunchId !== engineLaunchId) throw localFailure('ACCESS_DENIED');
       const abort = new AbortController();
       socket.once('close', () => abort.abort());
       try {
         if (initial.wakeHost.childStopMeasurement) {
           const { session, runtime } = initial.wakeHost.childStopMeasurement;
-          const value = await versions?.childStopMeasurement(versionRoot, company, session, runtime);
+          const value = await versions?.childStopMeasurement(versionRoot, world, session, runtime);
           socket.end(JSON.stringify({ value }) + '\n');
           return;
         }
         if (initial.wakeHost.boundary) {
           if (!versions) throw localFailure('PROTOCOL_UNSUPPORTED');
-          const value = await versions.control(versionRoot, company, initial.wakeHost.enginePid,
-            supervisor.endpointFor(company.companyId)!, initial.wakeHost.boundary);
+          const value = await versions.control(versionRoot, world, initial.wakeHost.enginePid,
+            supervisor.endpointFor(world.worldId)!, initial.wakeHost.boundary);
           socket.end(JSON.stringify({ value }) + '\n');
           return;
         }
         const wait = initial.wakeHost.wait;
-        if (wait && wait.target.round.role.companyId !== company.companyId) throw localFailure('INSTANCE_MISMATCH');
+        if (wait && wait.target.round.role.worldId !== world.worldId) throw localFailure('INSTANCE_MISMATCH');
         const probe = initial.wakeHost.accountProbe;
-        if (probe && probe.session.round.role.companyId !== company.companyId) throw localFailure('INSTANCE_MISMATCH');
+        if (probe && probe.session.round.role.worldId !== world.worldId) throw localFailure('INSTANCE_MISMATCH');
         const value = probe ? await probeHostAccount(instanceRoot, versionRoot, hosts, probe, abort.signal) : wait ? await triggers.releaseWait(wait.target, wait.session, versionRoot) : source ? await triggers.page(source, cursor, cwd, env, abort.signal)
-          : resolve ? await resolveWorkspace(instanceRoot, local, resolve) : { ...await triggers.observe(company, versionRoot),
-            ...(versions && { boundaries: await versions.offers(company, versionRoot, initial.wakeHost.boundaryRoles ?? []) }) };
+          : resolve ? await resolveWorkspace(instanceRoot, local, resolve) : { ...await triggers.observe(world, versionRoot),
+            ...(versions && { boundaries: await versions.offers(world, versionRoot, initial.wakeHost.boundaryRoles ?? []) }) };
         socket.end(JSON.stringify({ value }) + '\n');
       } catch { socket.end(JSON.stringify(localFailure('EFFECT_UNKNOWN')) + '\n'); }
       return;
@@ -142,7 +142,7 @@ export function hostDispatch(deps: {
     const { open, challenge, config, enginePid } = initial as {
       token: string; open: OpenRound; challenge: TreeChallenge; config: object; enginePid: number;
     };
-    const registration = supervisor.endpointFor(open.permit.binding.round.role.companyId);
+    const registration = supervisor.endpointFor(open.permit.binding.round.role.worldId);
     if (registration?.engineLaunchId !== engineLaunchId || open.header.engineLaunchId !== engineLaunchId ||
       !isDeepStrictEqual(open.header.sender, local) || !isDeepStrictEqual(open.header.receiver, local) ||
       !isDeepStrictEqual(open.tree, challenge.tree) || !isDeepStrictEqual(open.permit.binding.execution, local))
@@ -164,8 +164,8 @@ export function hostDispatch(deps: {
     const send = (message: object) => socket.write(JSON.stringify(message) + '\n');
     const { role, occupancyGeneration } = open.permit.binding.round;
     if (initial.wakeGeneration) {
-      const { deviceId, instanceId, companyId } = role;
-      const observed = await triggers.observe({ deviceId, instanceId, companyId }, versionRoot);
+      const { deviceId, instanceId, worldId } = role;
+      const observed = await triggers.observe({ deviceId, instanceId, worldId }, versionRoot);
       if (!observed.ready || observed.generation !== initial.wakeGeneration) {
         socket.end(JSON.stringify({ method: 'unconfirmed', params: { wakeDeferred: true, reason: 'Wake host observation changed before send' } }) + '\n');
         return;

@@ -82,31 +82,31 @@ function jsonObject(text: string | undefined, field: string, id: string) {
 
 export function sessionTarget(command: WireCommandEnvelope, role: string | undefined) {
   if (isWorkspaceTool(command.method)) {
-    const { deviceId, instanceId, companyId } = jsonObject(role, 'RAWDESK_ROLE', command.commandId);
-    if (typeof deviceId !== 'string' || typeof instanceId !== 'string' || typeof companyId !== 'string')
+    const { deviceId, instanceId, worldId } = jsonObject(role, 'RAWDESK_ROLE', command.commandId);
+    if (typeof deviceId !== 'string' || typeof instanceId !== 'string' || typeof worldId !== 'string')
       throw localFailure('INSTANCE_MISMATCH', command.commandId);
-    return { deviceId, instanceId, companyId };
+    return { deviceId, instanceId, worldId };
   }
-  if (!['organization.read', 'occupancy.capacity', 'devices.status', 'devices.capabilities'].includes(command.method) || command.target.companyId !== undefined) return command.target;
+  if (!['organization.read', 'occupancy.capacity', 'devices.status', 'devices.capabilities'].includes(command.method) || command.target.worldId !== undefined) return command.target;
   const seat = jsonObject(role, 'RAWDESK_ROLE', command.commandId);
   if (seat.deviceId !== command.target.deviceId || seat.instanceId !== command.target.instanceId ||
-      typeof seat.companyId !== 'string' || typeof seat.deviceId !== 'string' || typeof seat.instanceId !== 'string')
+      typeof seat.worldId !== 'string' || typeof seat.deviceId !== 'string' || typeof seat.instanceId !== 'string')
     throw localFailure('INSTANCE_MISMATCH', command.commandId);
-  return { deviceId: seat.deviceId, instanceId: seat.instanceId, companyId: seat.companyId };
+  return { deviceId: seat.deviceId, instanceId: seat.instanceId, worldId: seat.worldId };
 }
 
 export function sessionExecutionMode(endpoint: LocalEndpoint) {
   let text: string;
   try { text = readFileSync(join(endpoint.instanceRoot, 'instance-config.json'), 'utf8'); }
   catch (reason) {
-    if ((reason as NodeJS.ErrnoException).code === 'ENOENT') return 'company';
+    if ((reason as NodeJS.ErrnoException).code === 'ENOENT') return 'world';
     throw reason;
   }
   const config = jsonObject(text, 'instance-config.json', '');
   const instance = cliInstanceAddress(endpoint);
   if (config.address?.deviceId !== instance.deviceId || config.address?.instanceId !== instance.instanceId ||
-      (config.mode !== 'executor' && config.mode !== 'company')) throw localFailure('INSTANCE_MISMATCH');
-  return config.mode as 'executor' | 'company';
+      (config.mode !== 'executor' && config.mode !== 'world')) throw localFailure('INSTANCE_MISMATCH');
+  return config.mode as 'executor' | 'world';
 }
 
 // The session transport authenticates the destination before presenting the environment token.

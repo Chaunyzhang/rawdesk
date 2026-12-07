@@ -35,7 +35,7 @@ export function installedBuildVerifier(instanceRoot: string, verifiedBuildFor: (
   };
 }
 
-// Executors have no company writer. Anchor the installed manifest to this instance.
+// Executors have no world writer. Anchor the installed manifest to this instance.
 export function executorBuildVerifier(root: string) {
   return installedBuildVerifier(root, async build => {
     const anchor = join(root, 'build-public-key.x963');
@@ -119,7 +119,7 @@ export async function launchActivatedDesktop(root: string, selection: VersionSel
   if (await selectedDirectory(root) !== versionDirectory(selection.writer.build)) {
     throw new Error('Desktop version selection changed');
   }
-  const instanceId = selection.writer.company.instanceId;
+  const instanceId = selection.writer.world.instanceId;
   if (basename(root) !== instanceId) throw new Error('Desktop instance differs from selection');
   const launcher = join(root, platformLayout().instanceFiles.launcher);
   const child = spawn(launcher, ['--instance=' + instanceId, 'desktop'], { detached: true, stdio: 'ignore' });

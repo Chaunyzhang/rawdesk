@@ -25,7 +25,7 @@ import { occurrenceSelection, nextMailSelection, put } from '../../../src/execut
 import { createSessionIdentity } from '../../../src/mcp/identity.js';
 import { createSessionTools } from '../../../src/mcp/server.js';
 import { publicGroups } from '../../../src/runtime/operation-groups.js';
-import { business, ceo, company, editor, host, office, owner, studio } from '../../stage-2/task-4/fixture.js';
+import { business, ceo, world, editor, host, office, owner, studio } from '../../stage-2/task-4/fixture.js';
 
 function applied(receipt: Receipt) {
   expect(receipt).toMatchObject({ status: 'applied' });
@@ -91,7 +91,7 @@ it('commits a worker reservation before send and reconciles a lost reply by the 
   expect(f.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='budget.reservation'").get()?.n).toBe(1);
 });
 
-it('rejects missing workspace, mismatched instance and revoked company grants before placement', async () => {
+it('rejects missing workspace, mismatched instance and revoked world grants before placement', async () => {
   const f = setup();
   const start = (params: object) => f.run('occupancy.start', editor, { occupancyGeneration: 0, ...params });
   expect(await start({ ...execution, selection: f.selection })).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.workspace' } });
@@ -101,9 +101,9 @@ it('rejects missing workspace, mismatched instance and revoked company grants be
   expect(f.row('occupancy.current', editor.roleId)).toBeUndefined();
 });
 
-it.each(['company', 'business', 'accountMoney'] as const)('applies %s-only EUR 80/100 thresholds and keeps the original worker costs', async kind => {
+it.each(['world', 'business', 'accountMoney'] as const)('applies %s-only EUR 80/100 thresholds and keeps the original worker costs', async kind => {
   const f = setup();
-  const scope = { kind, scopeId: kind === 'company' ? company.companyId : kind === 'business' ? 'a' : f.selection.accountRef, currency: 'EUR' };
+  const scope = { kind, scopeId: kind === 'world' ? world.worldId : kind === 'business' ? 'a' : f.selection.accountRef, currency: 'EUR' };
   f.commit('limit', tx => tx.apply(setLimit(tx, { scope, limit: 100 }, { operation: 'budget.setLimit',
     targetId: limitTargetId(scope), targetVersion: 0, controlId: 'owner', decidedAtMs: 1, commandId: 'limit',
     decisionId: 'decision', challengeId: 'challenge', operationDigest: 'a'.repeat(64) })));

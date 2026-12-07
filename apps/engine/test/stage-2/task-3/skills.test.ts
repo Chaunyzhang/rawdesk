@@ -11,14 +11,14 @@ import type { OrganizationRequest } from '@rawdesk/command-runtime/organization-
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import { checkSessionWrite, registerSessionToken, sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import { skillCommands, skillVersions } from '@rawdesk/command-runtime/skill-commands';
-import type { CreateCompanyRequest, Receipt, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { CreateWorldRequest, Receipt, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { InstalledSkillVersion, SharedSkill } from '@rawdesk/contracts/organization';
 import { getValidator } from '@rawdesk/contracts/organization/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { currentSkillVersion } from '@rawdesk/extensions/skills';
-import { applyPreset, companyAddressFor, type CompanyPreset, type PresetRole } from '@rawdesk/organization/preset';
-import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { applyPreset, worldAddressFor, type WorldPreset, type PresetRole } from '@rawdesk/organization/preset';
+import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { localSkillPackages } from '@rawdesk/system-integrations/skills/local-package';
 
 const validate = getValidator('#');
@@ -34,7 +34,7 @@ const canonical = (value: unknown) => JSON.stringify(value, (_key, v: unknown) =
     ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
     : v);
 const json = async <T>(path: string): Promise<T> => JSON.parse(await readFile(path, 'utf8')) as T;
-const receipts = (db: ReturnType<typeof openCompanyDatabase>) => db.prepare('SELECT count(*) AS count FROM command_receipts').get()?.count;
+const receipts = (db: ReturnType<typeof openWorldDatabase>) => db.prepare('SELECT count(*) AS count FROM command_receipts').get()?.count;
 
 type SkillMethod = 'extensions.installSkill' | 'extensions.updateSkill' | 'extensions.shareSkill';
 type SkillRequest = OrganizationRequest<SkillMethod>;
@@ -69,16 +69,16 @@ async function makePackage(path: string, version: string, content: string) {
 }
 
 function setup(
-  path: string, commandId: string, preset: CompanyPreset, definitions: PresetRole[],
+  path: string, commandId: string, preset: WorldPreset, definitions: PresetRole[],
   resolver: (workspace: WorkspaceRef) => Promise<string>,
 ) {
-  const creation: CreateCompanyRequest = { protocolMajor: 1, commandId, method: 'organization.create', target: instance,
+  const creation: CreateWorldRequest = { protocolMajor: 1, commandId, method: 'organization.create', target: instance,
     params: { presetId: 'default', workspace: ref('source') } };
-  const company = companyAddressFor(creation, owner);
-  const dbPath = join(path, 'company.sqlite');
-  const db = openCompanyDatabase({ company, path: dbPath, testSkipFullfsync: true });
+  const world = worldAddressFor(creation, owner);
+  const dbPath = join(path, 'world.sqlite');
+  const db = openWorldDatabase({ world, path: dbPath, testSkipFullfsync: true });
   try {
-    const writer = companyTransactions(db, company, checkSessionWrite);
+    const writer = worldTransactions(db, world, checkSessionWrite);
     const seeded = execute(writer, creation, owner, {
       decide: () => ({ ...applyPreset(creation, owner, preset, definitions), status: 'applied' }),
     });
@@ -86,7 +86,7 @@ function setup(
     const commands = skillCommands(writer, localSkillPackages(path, resolver));
     const command = <Method extends SkillMethod>(
       method: Method, commandId: string, params: OrganizationRequest<Method>['params'], expectedVersion?: number,
-    ) => ({ protocolMajor: 1, method, commandId, target: company, params,
+    ) => ({ protocolMajor: 1, method, commandId, target: world, params,
       ...(expectedVersion !== undefined && { expectedVersion }) }) as OrganizationRequest<Method>;
     function read<T>(fn: (tx: TransactionReader) => T): T {
       let result!: T;
@@ -100,7 +100,7 @@ function setup(
       assert.ok(validate(request), JSON.stringify(validate.errors));
       return commands(request, caller);
     }
-    return { company, db, dbPath, writer, command, read, run };
+    return { world, db, dbPath, writer, command, read, run };
   } catch (error) {
     db.close();
     throw error;
@@ -125,7 +125,7 @@ async function withWorkspace(run: (workspace: { firstRoot: string; input: string
       assert.ok(root);
       return realpath(join(root, relativePath));
     };
-    const preset = await json<CompanyPreset>(join(presets, 'company.json'));
+    const preset = await json<WorldPreset>(join(presets, 'world.json'));
     const definitions = await Promise.all(preset.roles.map(key => json<PresetRole>(join(presets, 'roles', key + '.json'))));
     const a = setup(firstRoot, 'create-a', preset, definitions, resolver);
     databases.push(a.db);
@@ -155,7 +155,7 @@ it('installs, updates, shares, and reimports pinned versions with durable comman
     assert.deepEqual(readOldRoleVersion(), version1);
     assert.deepEqual(await readdir(version1.installedPath), ['SKILL.md', 'manifest.json', 'scripts']);
 
-    const token: SessionToken = { role: { ...a.company, roleId: 'ceo' }, execution: instance, occupancyGeneration: 1,
+    const token: SessionToken = { role: { ...a.world, roleId: 'ceo' }, execution: instance, occupancyGeneration: 1,
       businessId: 'business', sessionId: 'proof', tree: { launchId: 'test', treeGeneration: 1, treeId: 'test' },
       tokenDigest: 'test-session', revoked: false };
     const caller = sessionCaller(token);
@@ -221,8 +221,8 @@ it('installs, updates, shares, and reimports pinned versions with durable comman
 
     a.db.close();
     const child = fileURLToPath(new URL('../../../target/test/stage-2/task-3/unchanged-mail.js', import.meta.url));
-    execFileSync(process.execPath, [child, a.dbPath, JSON.stringify(a.company), JSON.stringify(ref('source'))], { stdio: 'pipe' });
-    const reopened = openCompanyDatabase({ company: a.company, path: a.dbPath, testSkipFullfsync: true });
+    execFileSync(process.execPath, [child, a.dbPath, JSON.stringify(a.world), JSON.stringify(ref('source'))], { stdio: 'pipe' });
+    const reopened = openWorldDatabase({ world: a.world, path: a.dbPath, testSkipFullfsync: true });
     try {
       assert.ok(reopened.prepare("SELECT 1 FROM current_rows WHERE domain='conversations.message' AND id=?").get('previous-version-letter'));
       assert.equal(reopened.prepare("SELECT count(*) AS count FROM current_rows WHERE domain='extensions.skillVersion'").get()?.count, 2);

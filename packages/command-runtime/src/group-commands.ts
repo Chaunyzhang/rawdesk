@@ -4,7 +4,7 @@ import type { BlindReplyView, CommandError, FailedReceipt, Message, MessageAutho
 import type { MembershipSnapshot, RevealDelivery } from '@rawdesk/contracts/collaboration';
 import type { MailContext, OriginalRecord } from '@rawdesk/contracts/original';
 import type { OriginalSource, RoundAttempt } from '@rawdesk/contracts/round';
-import { asMember, addressedMembers, groupCreationRef, memberKey, sameCompany, type ConversationMembership } from '@rawdesk/conversations/members';
+import { asMember, addressedMembers, groupCreationRef, memberKey, sameWorld, type ConversationMembership } from '@rawdesk/conversations/members';
 import { membershipRef, sendMessage } from '@rawdesk/conversations/mailbox';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import { originalId } from '@rawdesk/memory/originals';
@@ -16,7 +16,7 @@ import { workDirectory, workScope } from './assignment-commands.js';
 import type { SessionToken } from '@rawdesk/contracts/work';
 
 interface GroupServices {
-  // Uses the active company connection. The caller's identity comes from the writer.
+  // Uses the active world connection. The caller's identity comes from the writer.
   readBlindReply(viewer: ConversationViewer, conversationId: string, replyId: string): BlindReplyView | undefined;
   trustedOwner(caller: AuthenticatedCaller): boolean;
   now?: () => number;
@@ -28,7 +28,7 @@ function failed(commandId: string, code: 'INVALID_ARGUMENT' | 'ACCESS_DENIED', l
 }
 
 function hasRole(tx: TransactionReader, role: RoleAddress) {
-  return sameCompany(tx.company, role) && !!tx.readRow({ domain: 'organization.role', id: role.roleId });
+  return sameWorld(tx.world, role) && !!tx.readRow({ domain: 'organization.role', id: role.roleId });
 }
 
 function currentMembership(tx: TransactionReader, conversationId: string) {
@@ -46,7 +46,7 @@ function setMembership(tx: TransactionReader, request: CollaborationRequest<'con
   if (request.method === 'conversation.setMembers' && !current)
     return failed(request.commandId, 'INVALID_ARGUMENT', 'params.conversationId');
   const collector = request.method === 'conversation.open' ? request.params.collector : current?.collector;
-  const validMember = (member: MessageAuthor) => sameCompany(tx.company, member) &&
+  const validMember = (member: MessageAuthor) => sameWorld(tx.world, member) &&
     (member.kind !== 'role' || !!tx.readRow({ domain: 'organization.role', id: member.subjectId }));
   if (collector && !validMember(collector)) return failed(request.commandId, 'INVALID_ARGUMENT', 'params.collector');
   if (!members.every(validMember) || new Set(members.map(memberKey)).size !== members.length)
@@ -66,11 +66,11 @@ function publicMail(tx: TransactionReader, caller: AuthenticatedCaller, commandI
     'groupId' | 'relationId' | 'messageId' | 'body' | 'recipients' | 'mentions' | 'causeKind' | 'causeId'>, now: () => number, causeRecordId?: string) {
   const callerSession = (caller as AuthenticatedCaller & { session?: SessionToken<'wire'> }).session;
   const session = callerSession && memberKey(asMember(callerSession.role)) === memberKey(sender) ? callerSession : undefined;
-  const role = sender.kind === 'role' ? { ...tx.company, roleId: sender.subjectId } : params.recipients[0];
+  const role = sender.kind === 'role' ? { ...tx.world, roleId: sender.subjectId } : params.recipients[0];
   if (!role) throw Object.assign(new Error('No role can own this mail'), { code: 'INVALID_ARGUMENT', location: 'params.conversationId' });
   const scope = workScope(tx, session ?? {}, role);
   const { workspace, roots } = workDirectory(tx, scope, role);
-  const sent = sendMessage({ protocolMajor: 1, method: 'conversation.send', commandId, target: tx.company,
+  const sent = sendMessage({ protocolMajor: 1, method: 'conversation.send', commandId, target: tx.world,
     params: { ...params, ...scope, workspace, conversationId: membership.conversationId } }, {
     workspace, roots, sender, commitSequence: tx.commitSequence, hasRole: recipient => hasRole(tx, recipient),
     membership: { version: membership.memberVersion, value: membership },
@@ -83,7 +83,7 @@ function publicMail(tx: TransactionReader, caller: AuthenticatedCaller, commandI
   const origin = params.causeKind === 'message' && params.causeId
     ? tx.readRow({ domain: 'conversations.message', id: params.causeId })?.value as Message<'wire'> | undefined
     : undefined;
-  const replyTo = origin && { holder: { deviceId: tx.company.deviceId, instanceId: tx.company.instanceId }, sourceId: origin.messageId };
+  const replyTo = origin && { holder: { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId }, sourceId: origin.messageId };
   const causeRecord = causeRecordId && replyTo && originalId(replyTo) === causeRecordId
     ? tx.readRow({ domain: 'memory.original', id: causeRecordId })?.value as OriginalRecord<'wire'> | undefined
     : undefined;
@@ -111,7 +111,7 @@ function authoredEvidence(tx: TransactionReader, sender: MessageAuthor, ref: Rec
 function sendGroup(tx: TransactionReader, request: CollaborationRequest<'conversation.send'>, caller: AuthenticatedCaller, services: GroupServices) {
   const { params, commandId } = request;
   if (!('kind' in params)) return failed(commandId, 'INVALID_ARGUMENT', 'params.kind');
-  const sender: MessageAuthor = { ...tx.company, kind: caller.principal, subjectId: caller.subjectId };
+  const sender: MessageAuthor = { ...tx.world, kind: caller.principal, subjectId: caller.subjectId };
   const now = services.now ?? Date.now;
   if (params.kind === 'reveal') {
     const reply = services.readBlindReply({ author: sender, trustedOwner: services.trustedOwner(caller) }, params.conversationId, params.replyId);

@@ -13,7 +13,7 @@ import { promisify } from 'node:util';
 import { canonicalJson, platformLayout, type InstanceAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { ownerChallengeBytes, type OwnerChallenge, type DeviceOwnerChallenge } from '@rawdesk/contracts/owner';
 import { connectLocal, connectSupervisor, socketDirectory } from '@rawdesk/device-transport/local';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { expect, vi } from 'vitest';
 import { artifactDigest } from '../../../src/runtime/artifact-digest.js';
 import { versionDirectory, selectDirectory } from '../../../src/runtime/launcher.js';
@@ -33,26 +33,26 @@ function keyPair() {
   return { privateKey, point: Buffer.concat([Buffer.of(4), Buffer.from(x!, 'base64url'), Buffer.from(y!, 'base64url')]) };
 }
 
-export function installation(root: string, id: string, mode: 'company' | 'executor') {
+export function installation(root: string, id: string, mode: 'world' | 'executor') {
   const home = join(root, id), instanceRoot = layout.instanceRoot(home, id), endpoint = { instanceRoot, instanceId: id };
-  const address = installLocalIdentity(endpoint), company = { ...address, companyId: id };
+  const address = installLocalIdentity(endpoint), world = { ...address, worldId: id };
   const workspace = join(home, 'docs'), control = keyPair(), device = keyPair();
   mkdirSync(workspace);
   writeFileSync(join(instanceRoot, 'test-device-key.pem'), device.privateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 });
   writeFileSync(join(instanceRoot, 'instance-config.json'), JSON.stringify({ address, mode, kind: 'test' }));
   writeFileSync(join(instanceRoot, 'workspace-roots.json'), JSON.stringify([{ rootId: 'docs', ownerDeviceId: address.deviceId, localPath: workspace }]));
   writeFileSync(join(instanceRoot, 'owner-control.json'), JSON.stringify({ controlId: 'control-' + hash(control.point), publicKey: control.point.toString('base64') }));
-  const database = layout.companyDatabase(instanceRoot, id);
-  if (mode === 'company') {
+  const database = layout.worldDatabase(instanceRoot, id);
+  if (mode === 'world') {
     mkdirSync(dirname(database), { recursive: true });
-    openCompanyDatabase({ company, path: database }).close();
+    openWorldDatabase({ world, path: database }).close();
   }
   const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, LOCALAPPDATA: join(home, 'AppData', 'Local'),
     APPDATA: join(home, 'AppData', 'Roaming'), ComSpec: process.env.ComSpec,
     PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, PATHEXT: process.env.PATHEXT, TEMP: tmpdir(), TMP: tmpdir(),
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: devNull, RAWDESK_NOFILE: '65536', RAWDESK_HANDLE_CAPACITY: '65536',
     RAWDESK_INSTANCE_MODE: mode, RAWDESK_INSTANCE_ROOT: instanceRoot };
-  return { id, endpoint, company, address, mode, workspace, database, env, control };
+  return { id, endpoint, world, address, mode, workspace, database, env, control };
 }
 export type Site = ReturnType<typeof installation>;
 
@@ -95,8 +95,8 @@ export function wire(target: InstanceAddress, method: string, params: Record<str
 export async function start(site: Site, allowed: Site, resources: AsyncDisposableStack, cleanup: Array<() => Promise<void>>, timeout: Promise<never>) {
   const { instanceRoot } = site.endpoint;
   writeFileSync(join(instanceRoot, 'pairing.json'), JSON.stringify({ host: '127.0.0.1', port: 0, loopback: true,
-    ...(site.mode === 'company' ? { companyId: site.id } : { allowedCompanies: [allowed.company] }) }));
-  const cwd = site.mode === 'company' ? await build(site) : instanceRoot;
+    ...(site.mode === 'world' ? { worldId: site.id } : { allowedWorlds: [allowed.world] }) }));
+  const cwd = site.mode === 'world' ? await build(site) : instanceRoot;
   if (site.mode === 'executor') {
     const bin = join(cwd, 'bin');
     mkdirSync(bin, { recursive: true });
@@ -147,7 +147,7 @@ await import(${JSON.stringify(entry)});`);
   void exited.catch(() => {});
   try {
     const client = await Promise.race([vi.waitFor(() => connectSupervisor(site.endpoint), { timeout: 5500 }), exited, timeout]);
-    if (site.mode === 'company') await Promise.race([connectLocal(site.endpoint), exited, timeout]);
+    if (site.mode === 'world') await Promise.race([connectLocal(site.endpoint), exited, timeout]);
     async function cli(args: string[], env = site.env) {
       if (resources.disposed) throw Error('Slice instance closed');
       const task = run(process.execPath, [join(repo, 'apps/cli/target/src/main.js'), ...args], { env, timeout: 5000 });
@@ -169,7 +169,7 @@ export async function pair(a: Guardian, b: Guardian, via?: string) {
   const exchange = await a.call(wire(a.address, 'pairing.exchange', { address, peer, code, generation: 1 }));
   const { pending } = await b.call(wire(b.address, 'pairing.info'));
   async function approve(local: Guardian, exchange: unknown) {
-    return runOwnerCli(['owner', 'pair', '--instance', local.id, ...(local.mode === 'company' ? ['--company', local.id] : []),
+    return runOwnerCli(['owner', 'pair', '--instance', local.id, ...(local.mode === 'world' ? ['--world', local.id] : []),
       '--params', JSON.stringify(exchange), '--expected-version', '0'], (id: string) => expect(id).toBe(local.id), {
       connectLocal: () => connectLocal(local.endpoint), connectSupervisor: () => connectSupervisor(local.endpoint),
       ensureOwnerRegistration: async () => {}, signOwnerChallenge: async (_: unknown, challenge: OwnerChallenge | DeviceOwnerChallenge) =>
@@ -193,7 +193,7 @@ export async function withInstances(mode: Site['mode'], proof: (a: Guardian, b: 
   const resources = new AsyncDisposableStack();
   resources.defer(() => rmSync(root, { recursive: true, force: true }));
   await withCleanup(async () => {
-    const a = installation(root, 'studio', 'company'), b = installation(root, 'press', mode);
+    const a = installation(root, 'studio', 'world'), b = installation(root, 'press', mode);
     prepare?.(a, b);
     const starts = [start(a, b, resources, cleanup, expired.promise), start(b, a, resources, cleanup, expired.promise)] as const;
     const [host, other] = await Promise.all(starts).catch(async error => {

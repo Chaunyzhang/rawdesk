@@ -7,7 +7,7 @@ import type { Assignment } from '@rawdesk/contracts/work';
 import { originalId } from '@rawdesk/memory/originals';
 import { originalOwnership, type FinalEvidence } from './consume-final.js';
 
-export function mailEvidence(db: DatabaseSync, companyId: string): FinalEvidence['mail'] {
+export function mailEvidence(db: DatabaseSync, worldId: string): FinalEvidence['mail'] {
   const get = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
   function row<T>(domain: string, id: string): T | undefined {
     const value = get.get(domain, id);
@@ -41,7 +41,7 @@ export function mailEvidence(db: DatabaseSync, companyId: string): FinalEvidence
         replyTo = { ...target, ...(replyTo?.recordId === originalId(target) && { recordId: replyTo.recordId }) };
       }
     }
-    return { ...originalOwnership(companyId, mail.scope || mail.businessId ? mail : context), occurredAtMs: context.occurredAtMs, role,
+    return { ...originalOwnership(worldId, mail.scope || mail.businessId ? mail : context), occurredAtMs: context.occurredAtMs, role,
       ...(source ? { round: source.round, settingsVersion: source.settingsVersion } :
         context.round && { round: context.round, settingsVersion: context.settingsVersion }),
       ...(replyTo && { replyTo }) };

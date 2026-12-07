@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { BrokerNotConnected } from '../../../src/execution/broker.js';
-import { companyPlacement } from '../../../src/execution/placement.js';
+import { worldPlacement } from '../../../src/execution/placement.js';
 import type { HarnessOperations } from '@rawdesk/command-runtime/harness-ports';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
@@ -13,9 +13,9 @@ import { explicitProfile, readLegacyExecutionConfig, refreshExecutionConfig, wat
 import { agentReaders, rescanAgents, roleAgentBindings } from '../../../src/execution/agent-commands.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { prepareMailWake, put } from '../../../src/execution/wake.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { publicGroups } from '../../../src/runtime/operation-groups.js';
-import { business, ceo, company, fixture, global, host, owner } from '../../stage-2/task-4/fixture.js';
+import { business, ceo, world, fixture, global, host, owner } from '../../stage-2/task-4/fixture.js';
 
 const scan = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/execution/broker.js', async importOriginal => ({ ...await importOriginal<object>(), broker: scan }));
@@ -38,16 +38,16 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
     const inventory = { scannedAtMs: 1234, agents: [{ name: 'Codex', state: 'available', registration,
       version: '0.171.0', executable: entry.executable, configDir: entry.configDir }] };
     const file = join(root, 'execution.json');
-    const commit = companyCommit(f.writer, company, owner);
-    const prepare = () => prepareRound({ options, company, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo);
+    const commit = worldCommit(f.writer, world, owner);
+    const prepare = () => prepareRound({ options, world, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo);
     const reminderId = JSON.stringify(['execution.accountMissing', null, ceo.roleId]);
     const reminder = () => f.db.prepare("SELECT value_json ->> '$.status' AS status, commit_sequence AS seq FROM current_rows WHERE domain='owner-inbox.item' AND id=?").get(reminderId);
     const query = agentReaders(options);
     const reader = snapshotReader(f.db);
     const signal = new AbortController().signal;
-    const ctx = { signal, caller: owner, company: () => ({ changed: signal, read: async (q = {}) => reader(q) }) };
+    const ctx = { signal, caller: owner, world: () => ({ changed: signal, read: async (q = {}) => reader(q) }) };
     function request(method: string, params = {}) {
-      const wire = { method, target: company, params, commandId: method, protocolMajor: 1 };
+      const wire = { method, target: world, params, commandId: method, protocolMajor: 1 };
       expect(publicGroups.find(group => method in group.operations)?.getValidator()(wire)).toBe(true);
       return wire;
     }
@@ -88,9 +88,9 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
     validate('AgentBindings', roles);
     const first = roles.roles.find(r => r.role.roleId === ceo.roleId)!;
     expect(first).toMatchObject({ role: ceo, scope: global, source: 'missing', bindingVersion: 0, occupancyGeneration: 0 });
-    await expect(view('agents.bindings', { scope: { ...global, companyId: 'another' } })).rejects.toMatchObject({
+    await expect(view('agents.bindings', { scope: { ...global, worldId: 'another' } })).rejects.toMatchObject({
       error: { code: 'INVALID_ARGUMENT' } });
-    const placement = companyPlacement({ options, db: f.db, writer: f.writer, commit,
+    const placement = worldPlacement({ options, db: f.db, writer: f.writer, commit,
       closeWorker: f.assignments['occupancy.close'], liveControls: new Map(), idle: new Map(),
       profilesChanged: profiles.publish, committed: { postMessage() {} }, schedule() {}, toolDescriptions: () => '' });
     const registered = nextChange();
@@ -143,13 +143,13 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
     writeFileSync(file, JSON.stringify(changed));
     refreshExecutionConfig(root);
     expect(explicitProfile(root, account, selection)).toMatchObject({ model: 'test-model' });
-    const snapshot = reader({ domains: ['organization.company', 'organization.role', 'occupancy.accountBinding',
+    const snapshot = reader({ domains: ['organization.world', 'organization.role', 'occupancy.accountBinding',
       'occupancy.account', 'occupancy.accountConfig', 'occupancy.current'] });
     const seat = { commitSequence: snapshot.watermark, ref: { domain: 'occupancy.current', id: ceo.roleId }, row: { version: 1,
       value: { ...global, sessionId: 'occupied', occupancyGeneration: 7, accountRef: account.accountRef } } };
     const occupied = [...snapshot.rows.filter(r => r.ref.domain !== 'occupancy.current'), seat];
     function ceoBinding(rows: typeof snapshot.rows) {
-      return roleAgentBindings(root, company, { ...snapshot, rows }).roles.find(r => r.role.roleId === ceo.roleId);
+      return roleAgentBindings(root, world, { ...snapshot, rows }).roles.find(r => r.role.roleId === ceo.roleId);
     }
     expect(ceoBinding(occupied.filter(r => r.ref.domain !== 'occupancy.account'))).toMatchObject({
       source: 'unavailable', scope: global, occupancyGeneration: 7 });

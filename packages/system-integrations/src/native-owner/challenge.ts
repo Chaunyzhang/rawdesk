@@ -25,9 +25,9 @@ export function checkExpiry(challenge: Challenge, now: number) {
 
 export function inspectChallenge(instance: InstanceConfiguration, controlId: string, packet: ConfirmationPacket) {
   const challenge: Challenge = parse(packet.challenge);
-  const company = instance.mode === 'company';
-  if (!ownerSchema(company ? '#/definitions/OwnerChallenge' : '#/definitions/DeviceOwnerChallenge')(ownerChallengeFields(challenge))) invalid();
-  const issuer = 'company' in challenge ? challenge.company : challenge.device;
+  const world = instance.mode === 'world';
+  if (!ownerSchema(world ? '#/definitions/OwnerChallenge' : '#/definitions/DeviceOwnerChallenge')(ownerChallengeFields(challenge))) invalid();
+  const issuer = 'world' in challenge ? challenge.world : challenge.device;
   if (!isChallengeControl({ principal: 'owner', address: instance.address, controlId }, issuer, challenge))
     throw new Error('INSTANCE_MISMATCH');
 
@@ -67,7 +67,7 @@ export function inspectChallenge(instance: InstanceConfiguration, controlId: str
       if (targetId !== scopeGrantKeys(params.grant as ScopeGrant).targetId) mismatch();
       break;
     case 'approvals.setRules':
-      if (!('companyId' in issuer) || targetId !== 'approvals.rules:' + issuer.companyId) mismatch();
+      if (!('worldId' in issuer) || targetId !== 'approvals.rules:' + issuer.worldId) mismatch();
       if (!approvalSchema('#/definitions/RuleSet')({ version: targetVersion, rules: params.rules })) invalid();
       break;
     default: invalid();

@@ -1,7 +1,7 @@
 import { controlRoute, executeOnHost, measureChildStop } from './host-control.js';
 import { actionExecution } from './peer-approval.js';
 import { sameInstance } from '@rawdesk/contracts/devices';
-import { hasPeerAttachments, type companyArtifacts } from './peer-artifacts.js';
+import { hasPeerAttachments, type worldArtifacts } from './peer-artifacts.js';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
@@ -13,7 +13,7 @@ import { nativePermission } from './provider-requests.js';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
-import type { FailedReceipt, CompanyAddress, InstanceAddress, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { FailedReceipt, WorldAddress, InstanceAddress, Receipt, RoleAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { InterruptReceipt } from '@rawdesk/contracts/intervention';
 import type { Worktree } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -31,14 +31,14 @@ import { resumeAccountCommand } from './account-recovery.js';
 import { put } from './wake.js';
 
 export function workCommands(deps: {
-  options: Start; company: CompanyAddress; db: DatabaseSync; writer: TransactionPort; commit: Commit;
+  options: Start; world: WorldAddress; db: DatabaseSync; writer: TransactionPort; commit: Commit;
   delivery?: ReturnType<typeof import('./peer-delivery.js').executionDeliveries>;
-  peerArtifacts?: Pick<ReturnType<typeof companyArtifacts>, 'prepare' | 'register'>;
+  peerArtifacts?: Pick<ReturnType<typeof worldArtifacts>, 'prepare' | 'register'>;
   mutations: ReadonlyMap<string, CommandHandler>; artifactStore: ReturnType<typeof deliveryStore>;
   liveControls: Map<string, LiveControl>; committed: BroadcastChannel; decisionsChanged(actionId: string, execution: InstanceAddress): void; schedule(attemptId?: string): void;
 }) {
-  const { options, company, db, writer, commit, mutations, artifactStore, liveControls, committed, schedule } = deps;
-  const formReply = inboxFormReplies(options, company, db, writer, commit, committed);
+  const { options, world, db, writer, commit, mutations, artifactStore, liveControls, committed, schedule } = deps;
+  const formReply = inboxFormReplies(options, world, db, writer, commit, committed);
   function deliveryFailure(reason: unknown, commandId: string): FailedReceipt {
     const problem = failure(reason, commandId);
     return { commandId, status: problem.error.code === 'EFFECT_UNKNOWN' ? 'needsReconciliation' : 'failed', ...problem };
@@ -173,7 +173,7 @@ export function workCommands(deps: {
           for (const actionId of closed) {
             const execution = actionExecution(db, actionId);
             if (execution && !sameInstance(execution, options.instance)) deps.decisionsChanged(actionId, execution);
-            else void broker(options, { approval: { company, actionId, changed: true } })
+            else void broker(options, { approval: { world, actionId, changed: true } })
               .catch(error => console.error('Interrupted approval', actionId, error));
           }
         }
@@ -206,13 +206,13 @@ export function workCommands(deps: {
       try { return { session: host.session, runtime, round, remote: controlRoute(tx, round, host.session.tree) }; }
       catch { return; }
     });
-    const measurement = stop && await measureChildStop(options, company, stop.session, stop.runtime, stop.round, stop.remote);
+    const measurement = stop && await measureChildStop(options, world, stop.session, stop.runtime, stop.round, stop.remote);
     let frame: ExecutionFrame | undefined;
     const receipt = writer.commit(command, caller, tx =>
     execute({ commit: (_command, _caller, decide) => decide(tx) }, command, caller, { decide() {
       const host = observedStopHost(db, tx, request.params.subagentId, measurement);
       const result = takeSubagentStop(tx, request, caller, (session, target) => {
-        const subjects = [{ kind: 'company' as const, id: company.companyId }, { kind: 'role' as const, id: target.roleId },
+        const subjects = [{ kind: 'world' as const, id: world.worldId }, { kind: 'role' as const, id: target.roleId },
           { kind: 'role' as const, id: session.role.roleId }, ...(tx.roleRelationNodes?.(target.roleId) ?? []).map(id => ({ kind: 'node' as const, id }))];
         return subjects.some(subject => {
           const current = organizationObject(tx, subject);

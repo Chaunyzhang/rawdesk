@@ -130,7 +130,7 @@ export function observeDiscoveredLogin(tx: WriteTransaction, root: string, accou
     const attempt = typeof stop?.attemptId === 'string' && tx.readRow(attemptRef(stop.attemptId))?.value as RoundAttempt<'wire'> | undefined;
     if (attempt && attempt.binding.accountRef === accountRef) {
       const { round } = attempt.binding;
-      const originalScope = readExecutionScope(tx.company.companyId, attempt.binding);
+      const originalScope = readExecutionScope(tx.world.worldId, attempt.binding);
       const current = occupancyOf(tx, round.role, false).current;
       if (current?.sessionId === round.sessionId && current.accountRef === accountRef && current.occupancyGeneration === round.occupancyGeneration &&
           recoveryAgent(tx, round.role, originalScope)?.binding.selection.accountRef === accountRef) {
@@ -168,7 +168,7 @@ export function recordTerminalAccountState(tx: WriteTransaction, report: RoundTe
   const account = writeObservation(tx, { accountRef: attempt.binding.accountRef, state: sameWindow ? 'cooldown' : states[error.code],
     ...(sameWindow && { retryAtMs: prior.retryAtMs! }),
     sourceRef: fact.sourceRef, observedAtMs: original.occurredAtMs },
-  { role, attemptId, scope: readExecutionScope(role.companyId, attempt.binding), conversationId: intent.conversationId });
+  { role, attemptId, scope: readExecutionScope(role.worldId, attempt.binding), conversationId: intent.conversationId });
   // The original terminal and its raw reason remain in the chat evidence.
   // Task-11 may already have created a round-level item for this failure.
   if (error.code === 'ACCOUNT_LOGIN_REQUIRED') {
@@ -182,7 +182,7 @@ export function recordTerminalAccountState(tx: WriteTransaction, report: RoundTe
 // evidence only, so it cannot acknowledge input or reconcile the attempt.
 export function recordDriverAccountState(tx: WriteTransaction, link: AuthenticatedRoundLink, tree: TreeRef, report: AccountReport, db?: DatabaseSync) {
   if (!getValidator('#/definitions/AccountReport')(report) || checkInboundHeader(link, report.header) ||
-      link.local.deviceId !== tx.company.deviceId || link.local.instanceId !== tx.company.instanceId)
+      link.local.deviceId !== tx.world.deviceId || link.local.instanceId !== tx.world.instanceId)
     throw new Error('Invalid account report');
   const { attemptId, role } = report.target.round;
   const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined;
@@ -221,7 +221,7 @@ export function recordDriverAccountState(tx: WriteTransaction, link: Authenticat
   if (report.account.state === 'cooldown' && report.account.retryAtMs !== undefined)
     put(tx, { domain: 'execution.accountWindow', id: attemptId }, { sourceRef: report.account.sourceRef, retryAtMs: report.account.retryAtMs });
   return writeObservation(tx, report.account,
-    { role, attemptId, scope: readExecutionScope(role.companyId, attempt.binding), conversationId: intent.conversationId });
+    { role, attemptId, scope: readExecutionScope(role.worldId, attempt.binding), conversationId: intent.conversationId });
 }
 
 type RecheckTarget = {
@@ -267,8 +267,8 @@ function recoveryAgent(tx: TransactionReader, role: RoleAddress, scope: Executio
 }
 
 function recheckTarget(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): RecheckTarget | undefined {
-  if (role.companyId !== tx.company.companyId || scope.companyId !== role.companyId ||
-      role.deviceId !== tx.company.deviceId || role.instanceId !== tx.company.instanceId) return;
+  if (role.worldId !== tx.world.worldId || scope.worldId !== role.worldId ||
+      role.deviceId !== tx.world.deviceId || role.instanceId !== tx.world.instanceId) return;
   if (tx.readRow(placementRef(role))?.value.state === 'pendingHandoff') return;
   const agent = recoveryAgent(tx, role, scope);
   if (agent?.source !== 'explicit') return;
@@ -328,7 +328,7 @@ export function captureAccountSample(tx: WriteTransaction, intent: MailIntent, o
   if (!original || original.suspectedIdentitySourceRef || !equal(original.account, account)) return;
   const attempt = tx.readRow(attemptRef(intent.round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
   if (!attempt) return;
-  const origin = { attemptId: intent.round.attemptId, role: intent.round.role, scope: intent.scope ?? readExecutionScope(tx.company.companyId, attempt.binding),
+  const origin = { attemptId: intent.round.attemptId, role: intent.round.role, scope: intent.scope ?? readExecutionScope(tx.world.worldId, attempt.binding),
     conversationId: intent.conversationId };
   if (observed.state.state === 'loginRequired') { writeObservation(tx, observed.state, origin); return; }
   if (observed.boundUsage && account.registration.authMode === 'subscription') {

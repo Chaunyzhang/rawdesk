@@ -10,7 +10,7 @@ pub struct DeviceSignedProof {
     pub signature: String,
 }
 
-/// Issued and consumed on this instance without a company database. Sign the complete UTF-8
+/// Issued and consumed on this instance without a world database. Sign the complete UTF-8
 /// canonical JSON including kind and device. The registered local control supplies the
 /// verification key.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,7 +43,7 @@ pub enum DeviceOwnerChallengeKind {
     Device,
 }
 
-/// Digest the complete local instance command, excluding proof, exactly as for a company
+/// Digest the complete local instance command, excluding proof, exactly as for a world
 /// challenge. The operation binds the peer identity, trust version and pairing session.
 ///
 /// Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
@@ -204,15 +204,15 @@ pub struct SnapshotPosition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetAddress {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,8 +246,8 @@ pub enum BudgetLimitValueEnum {
     Unlimited,
 }
 
-/// scopeId is the business, company or verified account reference. All money uses millionths
-/// of the company currency. Account credits use millionths of the official balance unit
+/// scopeId is the business, world or verified account reference. All money uses millionths
+/// of the world currency. Account credits use millionths of the official balance unit
 /// (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -277,7 +277,7 @@ pub enum Kind {
 
     Business,
 
-    Company,
+    World,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -428,8 +428,6 @@ pub struct SignedProof {
 pub struct OwnerChallenge {
     pub challenge_id: String,
 
-    pub company: CompanyAddress,
-
     pub control_id: String,
 
     pub expires_at_ms: i64,
@@ -438,16 +436,8 @@ pub struct OwnerChallenge {
     pub kind: Option<OwnerChallengeKind>,
 
     pub request: ChallengeRequest,
-}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompanyAddress {
-    pub company_id: String,
-
-    pub device_id: String,
-
-    pub instance_id: String,
+    pub world: WorldAddress,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -489,6 +479,16 @@ pub struct ChallengeRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WorldAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub world_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SettingsReceipt {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decision_id: Option<String>,
@@ -497,7 +497,7 @@ pub struct SettingsReceipt {
     pub versions: Vec<i64>,
 }
 
-/// Original handler for business, company and subscription window rules. The accounting
+/// Original handler for business, world and subscription window rules. The accounting
 /// handler also checks the established unit of account money and credits.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SetLimitParams {
@@ -598,13 +598,13 @@ pub struct ListInboxParams {
     pub business_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -612,7 +612,7 @@ pub struct ListInboxParams {
 pub enum ScopeKind {
     Business,
 
-    Company,
+    World,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -631,8 +631,8 @@ pub struct InboxSnapshot {
 /// The role chat and the unified inbox display this same item ID. Owner-private items
 /// require the trusted control connection.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InboxItem {
@@ -640,9 +640,6 @@ pub struct InboxItem {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
 
     pub conversation_id: String,
 
@@ -701,6 +698,9 @@ pub struct InboxItem {
     pub version: Option<i64>,
 
     pub visibility: Visibility,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -725,16 +725,16 @@ pub struct MailboxRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleAddress {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     pub role_id: String,
+
+    pub world_id: String,
 }
 
-/// The original command receipt on this company writer.
+/// The original command receipt on this world writer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptRef {
@@ -748,8 +748,6 @@ pub struct ReceiptRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageAuthor {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
@@ -757,6 +755,8 @@ pub struct MessageAuthor {
     pub kind: AuthorKind,
 
     pub subject_id: String,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -849,9 +849,9 @@ pub enum Status {
 pub enum Visibility {
     Business,
 
-    Company,
-
     Owner,
+
+    World,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -946,10 +946,10 @@ pub struct SubscribeSystemParams {
     pub business_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
+    pub scope: Option<ScopeKind>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

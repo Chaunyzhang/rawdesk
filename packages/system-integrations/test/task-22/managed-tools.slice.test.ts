@@ -26,24 +26,24 @@ vi.setConfig({ testTimeout: 30_000, hookTimeout: 30_000 });
 
 const run = promisify(execFile);
 const engine = createRequire(resolve(dirname(findPackageJSON('./', import.meta.url)!), '../../apps/engine/package.json'));
-const databaseModule = engine.resolve('@rawdesk/sqlite-store/company-db');
+const databaseModule = engine.resolve('@rawdesk/sqlite-store/world-db');
 const writerModule = engine.resolve('@rawdesk/sqlite-store/writer');
-const { openCompanyDatabase } = engine(databaseModule) as {
-  openCompanyDatabase(o: { path: string; company: typeof company; testSkipFullfsync: true }): DatabaseSync;
+const { openWorldDatabase } = engine(databaseModule) as {
+  openWorldDatabase(o: { path: string; world: typeof world; testSkipFullfsync: true }): DatabaseSync;
 };
-const { companyTransactions } = engine(writerModule) as { companyTransactions(db: DatabaseSync, c: typeof company): TransactionPort };
-const company = { deviceId: 'mac', instanceId: 'test-22', companyId: 'studio' };
-const instance = { deviceId: company.deviceId, instanceId: company.instanceId };
-const role = { ...company, roleId: 'worker' };
+const { worldTransactions } = engine(writerModule) as { worldTransactions(db: DatabaseSync, c: typeof world): TransactionPort };
+const world = { deviceId: 'mac', instanceId: 'test-22', worldId: 'studio' };
+const instance = { deviceId: world.deviceId, instanceId: world.instanceId };
+const role = { ...world, roleId: 'worker' };
 const round = { role, sessionId: 'session', roundId: 'round', attemptId: 'attempt', occupancyGeneration: 1 };
-const worker: AuthenticatedCaller = { principal: 'role', subjectId: 'worker', sourceGeneration: 1, source: company };
-const owner: AuthenticatedCaller = { principal: 'owner', subjectId: 'owner', sourceGeneration: 1, source: company };
+const worker: AuthenticatedCaller = { principal: 'role', subjectId: 'worker', sourceGeneration: 1, source: world };
+const owner: AuthenticatedCaller = { principal: 'owner', subjectId: 'owner', sourceGeneration: 1, source: world };
 const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-const control = { address: company, controlId: 'test-control', publicKey };
+const control = { address: world, controlId: 'test-control', publicKey };
 const repository = 'studio/app';
 let head: string, base: string;
 const now = Date.now;
-const header = { protocolMajor: 1, target: company };
+const header = { protocolMajor: 1, target: world };
 const original: OriginalToolRequest = {
   binding: { actionId: 'original', businessId: 'business', execution: instance, expiresAtMs: now() + 3_600_000,
     originalAction: { sourceId: 'source', commandId: 'tool-command', causeId: 'job', originalRef: 'original/tool', round,
@@ -66,7 +66,7 @@ function rows(domain: string) {
 function setRules(rules: IrreversibleRule[]) {
   const cmd = { ...header, method: 'fixture.rules', commandId: randomUUID(), params: {} };
   applied(writer.commit(cmd, owner, tx => {
-    const ref = { domain: 'approvals.rules', id: 'company' };
+    const ref = { domain: 'approvals.rules', id: 'world' };
     const version = tx.readRow(ref)!.version + 1;
     tx.apply({ rows: [{ ref, expectedVersion: version - 1, next: { version, value: { version, rules } } }] });
     return { commandId: cmd.commandId, status: 'applied', commitSequence: tx.commitSequence, result: {} };
@@ -148,17 +148,17 @@ async function prepare(pinBase = false) {
 }
 
 // Launch through PATH in a separate process. Its fixed bridge opens the same committed
-// company DB as the explicit caller and uses the production module's normal entry.
+// world DB as the explicit caller and uses the production module's normal entry.
 async function wrapped(tool: keyof GitTools, args: readonly string[]) {
   const file = join(dir, "holder's bridge.mjs");
   writeFileSync(file, `
     import { readFileSync, writeFileSync } from 'node:fs';
-    import { openCompanyDatabase } from ${JSON.stringify(pathToFileURL(databaseModule).href)};
-    import { companyTransactions } from ${JSON.stringify(pathToFileURL(writerModule).href)};
+    import { openWorldDatabase } from ${JSON.stringify(pathToFileURL(databaseModule).href)};
+    import { worldTransactions } from ${JSON.stringify(pathToFileURL(writerModule).href)};
     import { createManagedToolLedger, runManagedTool } from ${JSON.stringify(import.meta.resolve('@rawdesk/system-integrations/git/managed-tools'))};
-    const { company, database, worker, original, tools, now } = JSON.parse(readFileSync(process.argv[2]));
-    const db = openCompanyDatabase({ company, path: database, testSkipFullfsync: true });
-    const ledger = createManagedToolLedger(companyTransactions(db, company), company, worker,
+    const { world, database, worker, original, tools, now } = JSON.parse(readFileSync(process.argv[2]));
+    const db = openWorldDatabase({ world, path: database, testSkipFullfsync: true });
+    const ledger = createManagedToolLedger(worldTransactions(db, world), world, worker,
       (_tx, id) => id === original.binding.actionId ? original : undefined, () => now);
     try {
       const reply = await runManagedTool({ tools, environment: process.env, ledger, waitForDecision() { throw Error('unexpected pending decision'); } },
@@ -168,7 +168,7 @@ async function wrapped(tool: keyof GitTools, args: readonly string[]) {
     } finally { db.close(); }
   `);
   const config = join(dir, 'bridge.json');
-  writeFileSync(config, JSON.stringify({ company, database, worker, original, tools, now: now() }));
+  writeFileSync(config, JSON.stringify({ world, database, worker, original, tools, now: now() }));
   const searchPath = await installManagedTools(join(dir, 'bin'), [process.execPath, file, config], env.PATH);
   expect(await resolveGitTools(searchPath)).toEqual(tools);
   const { stdout } = await run(tool, args, { cwd: dir, env: { ...env, PATH: searchPath } });
@@ -201,9 +201,9 @@ beforeEach(async () => {
   await upstream('switch', 'main');
   writeFileSync(join(dir, 'remote.json'), JSON.stringify({ url: 'https://GitHub.com/Studio/App', head, base,
     branch: 'refs/heads/main', visible: true, merged: false }));
-  database = join(dir, 'company.sqlite');
-  db = openCompanyDatabase({ company, path: database, testSkipFullfsync: true });
-  writer = companyTransactions(db, company);
+  database = join(dir, 'world.sqlite');
+  db = openWorldDatabase({ world, path: database, testSkipFullfsync: true });
+  writer = worldTransactions(db, world);
   alive = true;
   const fixture = { ...header, method: 'fixture', commandId: randomUUID(), params: {} };
   writer.commit(fixture, owner, tx => {
@@ -214,12 +214,12 @@ beforeEach(async () => {
     put('occupancy.current', role.roleId, { role, sessionId: round.sessionId, occupancyGeneration: 1, attemptId: round.attemptId });
     put('occupancy.attempt', round.attemptId, { state: 'waitingOwner', binding: {
       round, execution: instance, businessId: 'business', settingsVersion: '1' } });
-    put('approvals.rules', 'company', { version: 1, rules: [
+    put('approvals.rules', 'world', { version: 1, rules: [
       { ruleId: 'merge', operation: 'git.merge', repository, targetBranch: 'main' },
     ] });
     return { status: 'applied', commandId: fixture.commandId, commitSequence: tx.commitSequence, result: {} };
   });
-  const ledger = createManagedToolLedger(writer, company, worker, (_tx, id) => alive && id === actionId ? original : undefined, now);
+  const ledger = createManagedToolLedger(writer, world, worker, (_tx, id) => alive && id === actionId ? original : undefined, now);
   session = { tools, environment: env, ledger, waitForDecision: async card => { approve(card); } };
   invocation = { tool: 'gh', cwd: dir, args: ['-R', 'GitHub.com/Studio/App', 'pr', 'merge', '22', '--squash'] };
 });
@@ -232,14 +232,14 @@ macTest.each(['before', 'after'] as const)('accepts a report %s interception thr
   const source: OriginalToolRequest = timing === 'before' ? original : { ...original,
     binding: { ...original.binding, request: { kind: 'vendor', vendorRequestId: 'callback', toolCallId: 'tool',
       target: { round, vendorSessionId: 'vendor', vendorConnectionGeneration: 1 } } } };
-  session.ledger = createManagedToolLedger(writer, company, worker, () => source);
+  session.ledger = createManagedToolLedger(writer, world, worker, () => source);
   const observe = async (_id: string, pin: boolean) => {
     const observed = await observeManagedTool(tools, invocation, env, pin);
     lookup = () => bindManagedTool(source, observed);
     return lookup;
   };
   type Entry = (params: Record<string, unknown>, asOwner?: boolean) => Promise<Receipt>;
-  await withReportEntries({ dir, company, role, round, owner, db, writer, observe }, async (mcp: Entry, cli: Entry) => {
+  await withReportEntries({ dir, world, role, round, owner, db, writer, observe }, async (mcp: Entry, cli: Entry) => {
     const other = { ...target, pullRequest: { repository, number: 99 } };
     expect(applied(await mcp({ ...params, target: other, report: 'Only for #99' }))).toHaveProperty('reportId');
     if (timing === 'before') {
@@ -285,7 +285,7 @@ macTest.each(['headSha', 'baseSha'] as const)('retains the registered report and
   const { withReportEntries } = await import(new URL('report-entry.mjs', import.meta.url).href);
   const stale = 'f'.repeat(40);
   const target = { kind: 'pullRequestMerge', pullRequest: { repository: 'GitHub.com/Studio/App', number: 22 }, targetBranch: 'main', [field]: stale };
-  await withReportEntries({ dir, company, role, round, owner, db, writer }, async (mcp: (p: object) => Promise<Receipt>) => {
+  await withReportEntries({ dir, world, role, round, owner, db, writer }, async (mcp: (p: object) => Promise<Receipt>) => {
     const draft = { operation: 'git.merge', target, parameters: { [field]: stale }, report: '只合并汇报中的版本', options: ['核对版本'] };
     expect(await mcp({ ...draft, target: { ...target, pullRequest: { repository: 'bad/owner/repo', number: 22 } } }))
       .toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.target.pullRequest.repository' } });
@@ -309,12 +309,12 @@ macTest.each(['headSha', 'baseSha'] as const)('retains the registered report and
 
 macTest('returns the claim conflict through MCP and CLI, and bounds both MCP round queries by default', async () => {
   const { proveReadEntries } = await import(new URL('report-entry.mjs', import.meta.url).href);
-  await proveReadEntries({ dir, company, role, round, owner, db, writer });
+  await proveReadEntries({ dir, world, role, round, owner, db, writer });
 });
 
 macTest.each([false, true])('keeps the PreToolUse callback bound across MCP base supplementation (legacy observation %s)', async legacy => {
   const { proveVendorReport } = await import(new URL('vendor-report.mjs', import.meta.url).href);
-  await proveVendorReport({ db, dir, writer, company, role, owner, worker, round, original, tools, invocation, env, base,
+  await proveVendorReport({ db, dir, writer, world, role, owner, worker, round, original, tools, invocation, env, base,
     approve: (card: Parameters<typeof approve>[0], current: LookupManagedAction) => { lookup = current; approve(card); } }, legacy);
   expect(rows('approvals.decision')).toHaveLength(1);
   expect(rows('approvals.consumption')).toHaveLength(0);
@@ -565,7 +565,7 @@ macTest('attaches a mixed-case git.push report from MCP to the observed reposito
   await upstream('remote', 'add', 'origin', 'git@github.com:Studio/App.git');
   setRules([{ ruleId: 'main', operation: 'git.push', repository, targetBranch: 'main' }]);
   invocation = { tool: 'git', cwd: join(dir, 'upstream'), args: ['push', 'origin', 'main'] };
-  await withReportEntries({ dir, company, role, round, owner, db, writer }, async (mcp: (p: object) => Promise<Receipt>) => {
+  await withReportEntries({ dir, world, role, round, owner, db, writer }, async (mcp: (p: object) => Promise<Receipt>) => {
     const report = (objectId: string, rawRepository = 'GitHub.com/Studio/App') => mcp({ operation: 'git.push',
       target: { kind: 'object', objectId }, parameters: { repository: rawRepository }, report: '推送 main，等待老板确认。' });
     for (const id of ['not JSON', 'null', '{}', '["bad/owner/repo",["main"]]', '["Studio/App","main"]',
@@ -589,7 +589,7 @@ macTest('uses one decision and consumption for a real local push of multiple bra
   setRules([{ ruleId: 'main', operation: 'git.push', repository: bare, targetBranch: 'main' }]);
   invocation = { tool: 'git', cwd: join(dir, 'upstream'), args: ['push', 'origin', 'topic', 'main'] };
   const { withReportEntries } = await import(new URL('report-entry.mjs', import.meta.url).href);
-  await withReportEntries({ dir, company, role, round, owner, db, writer }, async (mcp: (p: object) => Promise<Receipt>) => {
+  await withReportEntries({ dir, world, role, round, owner, db, writer }, async (mcp: (p: object) => Promise<Receipt>) => {
     expect(applied(await mcp({ operation: 'git.push', target: { kind: 'object', objectId: JSON.stringify([bare, ['main', 'topic']]) },
       report: 'Push to the local remote.' }))).toHaveProperty('reportId');
   });

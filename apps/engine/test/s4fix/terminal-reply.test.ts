@@ -10,9 +10,9 @@ import type { AuthenticatedCaller, RowRef, WriteTransaction } from '@rawdesk/com
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import type { RoundRef } from '@rawdesk/contracts/driver';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { startCompanyReader } from '@rawdesk/sqlite-store/read-worker';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { confirmTree, consumeOpenPermit, takeOpen } from '../../src/execution/dispatch.js';
 import { ingestInterventionReport, interventionAssembly, interventionMailHandler, takeInterventionMail } from '../../src/execution/intervene.js';
@@ -20,9 +20,9 @@ import { deliveryRef, prepareMailWake, put, roleWorkspace } from '../../src/exec
 import { mailHandlers } from '../../src/server.js';
 
 const local = { deviceId: 'desk', instanceId: 'test' };
-const company = { ...local, companyId: 'studio' };
-const pm = { ...company, roleId: 'pm' };
-const worker = { ...company, roleId: 'worker' };
+const world = { ...local, worldId: 'studio' };
+const pm = { ...world, roleId: 'pm' };
+const worker = { ...world, roleId: 'worker' };
 const owner: AuthenticatedCaller = { source: local, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
 const asRole = (role: RoleAddress): AuthenticatedCaller => ({ ...owner, principal: 'role', subjectId: role.roleId });
 const workspace = { ownerDeviceId: 'desk', rootId: 'repo', relativePath: '.' };
@@ -38,10 +38,10 @@ const messageRef = (id: string) => ({ domain: 'conversations.message', id });
 
 function fixture() {
   const directory = mkdtempSync(join(tmpdir(), 's4fix-'));
-  const options = { company, path: join(directory, 'company.sqlite') };
-  const db = openCompanyDatabase(options);
-  const writer = companyTransactions(db, company);
-  const reader = startCompanyReader(options);
+  const options = { world, path: join(directory, 'world.sqlite') };
+  const db = openWorldDatabase(options);
+  const writer = worldTransactions(db, world);
+  const reader = startWorldReader(options);
   onTestFinished(async () => {
     await reader.close();
     db.close();
@@ -50,7 +50,7 @@ function fixture() {
   const budget = createBudgetPort(() => undefined);
   function write<T>(run: (tx: WriteTransaction) => T): T {
     let result: T;
-    writer.commit({ method: 'execution.test', commandId: 'internal', protocolMajor: 1, target: company, params: {} }, owner, tx => {
+    writer.commit({ method: 'execution.test', commandId: 'internal', protocolMajor: 1, target: world, params: {} }, owner, tx => {
       result = run(tx);
       return { commandId: 'internal', status: 'applied', commitSequence: tx.commitSequence, result: {} };
     });
@@ -66,12 +66,12 @@ function fixture() {
     const stream = interventionAssembly.readers!['conversation.deliveryStatus']!({
       method: 'conversation.deliveryStatus', target: role, protocolMajor: 1, commandId: 'delivery-status',
       params: { conversationId },
-    }, { caller: owner, signal, company: () => ({ changed: signal, read: query => reader.request(query ?? {}) }) });
+    }, { caller: owner, signal, world: () => ({ changed: signal, read: query => reader.request(query ?? {}) }) });
     for await (const result of stream) return result;
   }
-  const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), company)('conversation.send'));
+  const send = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../presets', import.meta.url)), world)('conversation.send'));
   function sendMail(messageId: string, recipient: RoleAddress, caller = owner, conversation = conversationId) {
-    const receipt = execute(writer, { method: 'conversation.send', target: company,
+    const receipt = execute(writer, { method: 'conversation.send', target: world,
       protocolMajor: 1, commandId: 'send/' + messageId, params: { messageId, conversationId: conversation, workspace,
         body: messageId, recipients: [recipient], mentions: [recipient] } }, caller, send);
     expect(receipt.status).toBe('received');
@@ -106,7 +106,7 @@ function fixture() {
     return JSON.stringify([round.attemptId, 'reply', 'terminal-source', null]);
   }
   write(tx => {
-    put(tx, { domain: 'organization.company', id: company.companyId }, { businessId: 'biz' });
+    put(tx, { domain: 'organization.world', id: world.worldId }, { businessId: 'biz' });
     put(tx, { domain: 'organization.business', id: 'biz' }, { workspace });
     for (const role of [pm, worker]) {
       put(tx, { domain: 'organization.role', id: role.roleId }, { address: role });
@@ -150,7 +150,7 @@ it('folds the terminal reply into an explicit wake without changing its cause or
   const f = fixture();
   const ownerReply = f.finish(f.startPm(), '已收到老板的要求。');
   expect(await f.messages(pm, conversationId)).toContainEqual(expect.objectContaining({ messageId: ownerReply, conversationId,
-    body: '已收到老板的要求。', causeId: 'owner-start', sender: { ...company, kind: 'role', subjectId: 'pm' } }));
+    body: '已收到老板的要求。', causeId: 'owner-start', sender: { ...world, kind: 'role', subjectId: 'pm' } }));
   const pmWake = f.read(mailWakeupRef(pm));
   const { messageId: workerReply, conversationId: workerChat } = f.workerReply();
   expect(workerChat).not.toBe(conversationId);

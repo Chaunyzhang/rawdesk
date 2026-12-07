@@ -3,11 +3,11 @@ import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { executionDeliveries } from '../../../src/execution/peer-delivery.js';
 import { workCommands } from '../../../src/execution/work-commands.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import type { Start } from '../../../src/runtime/writer-config.js';
 import { owner } from '../../stage-2/task-4/fixture.js';
 import { expect } from 'vitest';
-import { fixture, account, business, global, office, repo, host, editor, company } from '../../stage-2/task-4/fixture.js';
+import { fixture, account, business, global, office, repo, host, editor, world } from '../../stage-2/task-4/fixture.js';
 import { takeOpen, consumeOpenPermit, confirmTree } from '../../../src/execution/dispatch.js';
 import { settingsFor, prepareRoleSession } from '../../../src/execution/role-input.js';
 import { put, prepareMailWake, attemptRef } from '../../../src/execution/wake.js';
@@ -22,9 +22,9 @@ import { trustRef } from '@rawdesk/privacy/device-trust';
 export const scope = business('a');
 export const execution = { deviceId: 'executor', instanceId: 'exec-instance' };
 export const link = { local: host, peer: execution, engineLaunchId: 'writer', connectionGeneration: 1 };
-export const peer = { mode: 'executor' as const, address: execution, fingerprint: 'a'.repeat(64), allowedCompanies: [company] };
+export const peer = { mode: 'executor' as const, address: execution, fingerprint: 'a'.repeat(64), allowedWorlds: [world] };
 export function route(generation: number, writer: string, accountRef: string) {
-  return { execution, company, engineLaunchId: writer, connectionGeneration: generation, trustVersion: 1, estimate: { estimatedMicros: 20, windows: [] },
+  return { execution, world, engineLaunchId: writer, connectionGeneration: generation, trustVersion: 1, estimate: { estimatedMicros: 20, windows: [] },
     subject: { peer, connectionGeneration: generation }, accountRef, commandVersions: { 'execution.openRound': 1 } };
 }
 const price = { effectiveFromMs: 0, sourceRef: 'published', vendor: 'codex', version: 'catalog', currency: 'USD', tokensPerUnit: 1_000_000,
@@ -32,9 +32,9 @@ const price = { effectiveFromMs: 0, sourceRef: 'published', vendor: 'codex', ver
 
 export function opened(f: ReturnType<typeof fixture>, roundScope = scope) {
   const budget = createBudgetPort(() => price);
-  if (roundScope.scope === 'company') {
-    f.write(tx => f.configure(tx, editor, global, '公司岗', 2));
-    expect(f.post(global, 'company-wake', office, editor).status).toBe('received');
+  if (roundScope.scope === 'world') {
+    f.write(tx => f.configure(tx, editor, global, '世界岗', 2));
+    expect(f.post(global, 'world-wake', office, editor).status).toBe('received');
   }
   const offered = f.offer(scope, 'original', repo);
   expect(offered.status).toBe('applied');
@@ -82,12 +82,12 @@ export function opened(f: ReturnType<typeof fixture>, roundScope = scope) {
 
 export function deliveryCommands(f: ReturnType<typeof fixture>, instanceRoot: string, transfer?: Parameters<typeof executionDeliveries>[5]) {
   const options = { launch: 'writer', instance: host, endpoint: { instanceRoot, instanceId: host.instanceId } } as Start;
-  const commit = companyCommit(f.writer, company, owner);
-  const delivery = executionDeliveries(options, company, f.db, commit, f.writer, transfer);
+  const commit = worldCommit(f.writer, world, owner);
+  const delivery = executionDeliveries(options, world, f.db, commit, f.writer, transfer);
   const unused = () => { throw Error('Unexpected local worktree operation'); };
   const assignments = assignmentHandlers({ executionDelivery: delivery.record, settingsFor: unused, sessions: { revoke: unused },
     artifacts: { registered: unused } });
-  const { handlers } = workCommands({ options, company, db: f.db, writer: f.writer, commit, delivery,
+  const { handlers } = workCommands({ options, world, db: f.db, writer: f.writer, commit, delivery,
     mutations: new Map(Object.entries(assignments)), liveControls: new Map(), committed: { postMessage() {} },
     schedule() {} } as unknown as Parameters<typeof workCommands>[0]);
   return { options, run: (wire: WireCommandEnvelope, caller: AuthenticatedCaller) => handlers.get(wire.method)!(wire, caller) };
@@ -96,7 +96,7 @@ export function deliveryCommands(f: ReturnType<typeof fixture>, instanceRoot: st
 export function setExecutionTrust(f: ReturnType<typeof fixture>, actual: typeof peer, paired: boolean) {
   f.write(tx => put(tx, trustRef(execution), { ...tx.readRow(trustRef(execution))!.value, peer: actual, paired }));
 }
-export { company, editor, fixture, host, owner };
+export { world, editor, fixture, host, owner };
 export { createFinalReaders } from '../../../src/runtime/final-reader.js';
-export { companyFile } from '../../../src/runtime/writer-config.js';
-export { companyReaders } from '../../../src/runtime/readers.js';
+export { worldFile } from '../../../src/runtime/writer-config.js';
+export { worldReaders } from '../../../src/runtime/readers.js';

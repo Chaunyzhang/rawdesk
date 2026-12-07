@@ -95,7 +95,7 @@ export function commandForPeer(frame: OpenRoundV2 | ExecutionFrame, commandVersi
   const [first, ...rest] = frame.inputs;
   const mail = (input: HarnessInput): input is D.RoundInput => 'messageId' in input;
   const { binding } = frame.permit;
-  if (binding.businessId && binding.scope === undefined && binding.companyId === undefined && mail(first) && rest.every(mail)) {
+  if (binding.businessId && binding.scope === undefined && binding.worldId === undefined && mail(first) && rest.every(mail)) {
     const { parameterDigest, ...legacy } = frame;
     return { state: 'ready', frame: { ...legacy, kind: 'driver.openRound', inputs: [first, ...rest] } };
   }
@@ -161,12 +161,12 @@ function checkBinding(link: AuthenticatedRoundLink, header: D.FrameHeader,
   if (header.engineLaunchId !== link.engineLaunchId || header.connectionGeneration !== link.connectionGeneration) return 'WRITE_CONFLICT';
   const { execution, round } = permit.binding;
   if (!sameInstance(execution, link.local) || !sameInstance(round.role, link.peer)) return 'INSTANCE_MISMATCH';
-  if (permit.binding.companyId !== undefined && permit.binding.companyId !== round.role.companyId) return 'INVALID_ARGUMENT';
+  if (permit.binding.worldId !== undefined && permit.binding.worldId !== round.role.worldId) return 'INVALID_ARGUMENT';
   if (!equal(permit, expected)) return 'ACCESS_DENIED';
 }
 
 function scopedInputs(permit: D.RoundPermit<'wire'>, inputs: HarnessInput[]) {
-  const scope = readExecutionScope(permit.binding.round.role.companyId, permit.binding);
+  const scope = readExecutionScope(permit.binding.round.role.worldId, permit.binding);
   return inputs.every(input => !('kind' in input) || equal(input.scope, scope));
 }
 

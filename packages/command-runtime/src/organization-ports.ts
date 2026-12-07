@@ -1,5 +1,5 @@
 import type {
-  CommandEnvelope, CommandError, CompanyAddress, ExecutionScope, RequestEnvelope, RoleAddress, WorkspaceRef,
+  CommandEnvelope, CommandError, WorldAddress, ExecutionScope, RequestEnvelope, RoleAddress, WorkspaceRef,
 } from '@rawdesk/contracts/base';
 import type {
   InstalledSkillVersion, OrganizationRelation, OrganizationRevision, OrganizationSubject, RoleSettings,
@@ -21,13 +21,13 @@ export function checkOrganizationCreate(
   command: OrganizationRequest<'organization.create'>, caller: AuthenticatedCaller & { session?: SessionToken<'wire'> },
 ): CommandError | undefined {
   const { target, params, commandId } = command;
-  if ('executionScope' in params && params.executionScope.companyId !== target.companyId) {
-    return { code: 'INVALID_ARGUMENT', location: 'params.executionScope.companyId', correlationId: commandId, retry: 'correctInput' };
+  if ('executionScope' in params && params.executionScope.worldId !== target.worldId) {
+    return { code: 'INVALID_ARGUMENT', location: 'params.executionScope.worldId', correlationId: commandId, retry: 'correctInput' };
   }
   const role = caller.session?.role;
   const allowed = caller.principal === 'owner'
     ? caller.source.deviceId === target.deviceId && caller.source.instanceId === target.instanceId
-    : role !== undefined && target.companyId !== undefined && role.companyId === target.companyId
+    : role !== undefined && target.worldId !== undefined && role.worldId === target.worldId
       && role.deviceId === target.deviceId && role.instanceId === target.instanceId && role.roleId === caller.subjectId;
   if (!allowed) return { code: 'ACCESS_DENIED', location: 'organization.create.caller', correlationId: commandId, retry: 'none' };
 }
@@ -55,10 +55,10 @@ export function skillVersionRef(skill: SkillRef) {
 
 export interface OrganizationRows {
   // Preserve these Stage-1 projections when the organization transaction changes the preferred root or roster.
-  'organization.company': {
-    company: CompanyAddress; presetId: string; presetVersion: number; businessId: string; roleIds: string[]; office?: WorkspaceRef;
+  'organization.world': {
+    world: WorldAddress; presetId: string; presetVersion: number; businessId: string; roleIds: string[]; office?: WorkspaceRef;
   };
-  'organization.business': { company: CompanyAddress; workspace: WorkspaceRef; roots?: WorkspaceRoots };
+  'organization.business': { world: WorldAddress; workspace: WorkspaceRef; roots?: WorkspaceRoots };
   'organization.revision': OrganizationRevision;
   'extensions.skillVersion': InstalledSkillVersion;
 }

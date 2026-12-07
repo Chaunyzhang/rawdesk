@@ -57,7 +57,7 @@ export type TreeIdentityReport = {
 }
 
 /**
- * Original RawDesk round attempt. The role address names the holding company. The execution
+ * Original RawDesk round attempt. The role address names the holding world. The execution
  * endpoint is bound independently.
  */
 export type RoundRef = {
@@ -69,10 +69,10 @@ export type RoundRef = {
 }
 
 export type RoleAddress = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     roleId:     string;
+    worldId:    string;
 }
 
 /**
@@ -246,22 +246,22 @@ export type EndpointRecord = {
 /**
  * Registered at tree launch. Legacy local launches have no ownership record. Local MCP
  * keeps its spool across an engine restart. Remote MCP requires a live route to the owning
- * company.
+ * world.
  */
 export type TreeOwnership = {
-    company:   CompanyAddress;
     execution: InstanceAddress;
     route:     Route;
     tree:      TreeRef;
-}
-
-export type CompanyAddress = {
-    companyId:  string;
-    deviceId:   string;
-    instanceId: string;
+    world:     WorldAddress;
 }
 
 export type Route = "local" | "remote";
+
+export type WorldAddress = {
+    deviceId:   string;
+    instanceId: string;
+    worldId:    string;
+}
 
 /**
  * Header for a sealed inclusive sequence interval. The authenticated data channel carries
@@ -281,8 +281,8 @@ export type RemoteStreamSegment = {
 export type RemoteStreamSegmentKind = "execution.segment";
 
 /**
- * Stable across reconnects. The role identifies the owning company, execution identifies
- * the running instance, and tree and round identify this occurrence.
+ * Stable across reconnects. The role identifies the owning world, execution identifies the
+ * running instance, and tree and round identify this occurrence.
  */
 export type RemoteRoundRef = {
     execution: InstanceAddress;
@@ -293,7 +293,7 @@ export type RemoteRoundRef = {
 export type RemoteStream = "rawOutput" | "mcpRequest" | "protocol" | "usage";
 
 /**
- * Sent by the company after durable archive and domain commit. The same original tree and
+ * Sent by the world after durable archive and domain commit. The same original tree and
  * round can be acknowledged on a new authenticated connection. Only whole segments ending
  * at or below every required reader's contiguous position can be reclaimed.
  */

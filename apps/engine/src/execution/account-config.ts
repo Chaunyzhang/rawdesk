@@ -178,31 +178,31 @@ export function explicitProfile(root: string, account: RegisteredAccount, select
     ...((selection.model === null || selection.model === undefined && profile.model === 'official-default') && { officialDefaultModel: true }), ...(entry?.sharedRoot && { sharedRoot: entry.sharedRoot }) };
 }
 
-function sameCompany(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {
-  return tx.company.companyId === scope.companyId && role.companyId === scope.companyId &&
-    role.deviceId === tx.company.deviceId && role.instanceId === tx.company.instanceId;
+function sameWorld(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {
+  return tx.world.worldId === scope.worldId && role.worldId === scope.worldId &&
+    role.deviceId === tx.world.deviceId && role.instanceId === tx.world.instanceId;
 }
 
 export function legacyAccountSelection(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope,
   config: LegacyExecutionConfig | undefined): HarnessSelection | undefined {
-  if (!config || !sameCompany(tx, role, scope) || !canAppointRole(tx, role)) return;
-  const company = tx.readRow({ domain: 'organization.company', id: role.companyId })?.value;
+  if (!config || !sameWorld(tx, role, scope) || !canAppointRole(tx, role)) return;
+  const world = tx.readRow({ domain: 'organization.world', id: role.worldId })?.value;
   const definition = tx.readRow({ domain: 'organization.role', id: role.roleId })!.value;
-  const originalBusiness = company?.businessId;
-  if (scope.scope === 'company' ? definition.businessId !== undefined :
+  const originalBusiness = world?.businessId;
+  if (scope.scope === 'world' ? definition.businessId !== undefined :
     scope.businessId !== originalBusiness || (definition.businessId !== undefined && definition.businessId !== originalBusiness)) return;
 
   const { current } = occupancyOf(tx, role, false);
-  const presetRole = typeof company?.presetId === 'string' && definition.presetId === company.presetId;
+  const presetRole = typeof world?.presetId === 'string' && definition.presetId === world.presetId;
   const previouslyUsingLegacy = current?.accountRef === config.accountRef &&
-    (current.businessId === originalBusiness || (scope.scope === 'company' && current.businessId === undefined));
+    (current.businessId === originalBusiness || (scope.scope === 'world' && current.businessId === undefined));
   // These unregistered Stage-1 presets used the single Claude subscription.
   if (presetRole || previouslyUsingLegacy) return { accountRef: config.accountRef, driverId: 'claude', model: config.model };
 }
 
 export function resolveAccountConfig(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope,
   legacy: LegacyExecutionConfig | undefined) {
-  if (!sameCompany(tx, role, scope)) return { source: 'missing' } as const;
+  if (!sameWorld(tx, role, scope)) return { source: 'missing' } as const;
   const binding = readAccountBinding(tx, role, scope);
   if (binding) {
     const registered = readRegisteredAccount(tx, binding.selection.accountRef);
@@ -216,7 +216,7 @@ export function resolveAccountConfig(tx: TransactionReader, role: RoleAddress, s
   const selection = legacyAccountSelection(tx, role, scope, legacy);
   if (legacy && selection) {
     return { source: 'legacy', selection, config: legacy,
-      execution: { deviceId: tx.company.deviceId, instanceId: tx.company.instanceId }, version: 0 } as const;
+      execution: { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId }, version: 0 } as const;
   }
   return { source: 'missing' } as const;
 }
@@ -234,6 +234,6 @@ export function missingAccountNotice(tx: TransactionReader, role: RoleAddress, s
   const notice = { itemId, sourceId: itemId, kind, body, status: 'open' as const,
     sourceRole: role, conversationId: 'owner/' + role.roleId };
   const item: InboxItem<'wire'> = businessId !== undefined ? { ...notice, businessId, visibility: 'business' } :
-    { ...notice, scope: 'company', companyId: role.companyId, visibility: 'company' };
+    { ...notice, scope: 'world', worldId: role.worldId, visibility: 'world' };
   return openReminder(tx, item, { roleId: role.roleId, ...scope });
 }

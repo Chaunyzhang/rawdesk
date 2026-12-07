@@ -307,7 +307,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   return {
     async prepareResume(positions: import('@rawdesk/contracts/driver').StreamPosition[]) {
       // Only protocol initialization and native resume run on this path. Business input
-      // still goes through endpoint.open and its original company permit.
+      // still goes through endpoint.open and its original world permit.
       if (!initial.boundary) throw Error('Missing original handoff checkpoint');
       const source = JSON.parse(await readFile(initial.boundary.checkpoint, 'utf8')) as import('./checkpoint.js').SessionCheckpoint;
       if (!source.sealedCut || !isDeepStrictEqual(source.sealedCut.target, initial.boundary.target) ||

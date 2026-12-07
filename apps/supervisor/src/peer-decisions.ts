@@ -5,8 +5,8 @@ import type { HostMessage } from './host-session.js';
 import { once } from 'node:events';
 import { createServer, type Socket } from 'node:net';
 import { isDeepStrictEqual as equal } from 'node:util';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
-import { sameCompany } from '@rawdesk/contracts/devices';
+import type { WorldAddress } from '@rawdesk/contracts/base';
+import { sameWorld } from '@rawdesk/contracts/devices';
 import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
 import { reconcileManagedMerge } from '@rawdesk/system-integrations/git/merge';
 import { randomUUID } from 'node:crypto';
@@ -109,13 +109,13 @@ export function peerDecisions(root: string, sockets: string, hosts: Map<string, 
           if (JSON.parse(id)[0] === report.target.round.attemptId && equal(child, report.child)) current.children.delete(id);
       }
     },
-    async observe(company: CompanyAddress, generation: number, engine: string, query: Decision) {
+    async observe(world: WorldAddress, generation: number, engine: string, query: Decision) {
       if (!query || typeof query !== 'object') throw localFailure('INVALID_ARGUMENT');
       if (query.check !== undefined) {
         if (!query.check || !validLaunch(query.check.original) || !nonempty(query.check.actionId) || !nonempty(query.check.consumptionId))
           throw localFailure('INVALID_ARGUMENT');
         const key = query.check;
-        if (!sameCompany(key.original.permit.binding.round.role, company)) throw localFailure('ACCESS_DENIED');
+        if (!sameWorld(key.original.permit.binding.round.role, world)) throw localFailure('ACCESS_DENIED');
         const receipt = await readRecord<{ key: ReceiptKey; result: ActionResult }>(receiptFile(key));
         if (receipt && equal(key, receipt.key)) return { result: receipt.result };
         const host = hosts.get(key.original.tree.launchId);
@@ -135,17 +135,17 @@ export function peerDecisions(root: string, sockets: string, hosts: Map<string, 
       if (query.actionId !== undefined && !nonempty(query.actionId) ||
           [query.changed, query.cached, query.preview, query.pinBase].some(flag => flag !== undefined && typeof flag !== 'boolean'))
         throw localFailure('INVALID_ARGUMENT');
-      if (query.changed) { await sessions.observe(company, query); return {}; }
+      if (query.changed) { await sessions.observe(world, query); return {}; }
       if (!nonempty(query.actionId)) throw localFailure('INVALID_ARGUMENT');
       let source;
-      try { source = await sessions.observe(company, query); }
+      try { source = await sessions.observe(world, query); }
       catch (error) {
         if (error && typeof error === 'object' && 'error' in error) throw error;
         throw { error: approvalCheckFailure(error, randomUUID()) };
       }
       for (const [host, entry] of sites) {
         const native = query.actionId && entry.native.get(query.actionId);
-        if ((!native && !equal(source?.tree, host.tree)) || !sameCompany(entry.launch.permit.binding.round.role, company) ||
+        if ((!native && !equal(source?.tree, host.tree)) || !sameWorld(entry.launch.permit.binding.round.role, world) ||
             entry.launch.header.connectionGeneration !== generation || entry.launch.header.engineLaunchId !== engine) continue;
         site(host);
         return { launch: entry.launch, source, native: native || undefined };

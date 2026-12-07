@@ -13,9 +13,9 @@ import { connectPortPreview, socketDirectory, type PortPreviewSession } from '@r
 import { spkiFingerprint } from '@rawdesk/device-transport/pair-channel';
 import type { createLanNode, Exchange } from '@rawdesk/device-transport/lan';
 import type { ListenerReader } from '@rawdesk/device-transport/port-preview';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { installLocalIdentity, startSupervisor } from '../../../src/start.js';
 import type { PairOptions } from '../../../src/pairing.js';
 
@@ -32,14 +32,14 @@ vi.mock('@rawdesk/device-transport/port-preview', async importOriginal => {
 
 const engine = createRequire(new URL('../../../../engine/package.json', import.meta.url));
 const { deviceWriter } = engine('./target/src/runtime/device-routes.js');
-const { companyCommit } = engine('./target/src/runtime/writer-commands.js');
+const { worldCommit } = engine('./target/src/runtime/writer-commands.js');
 const { issueOwnerChallenge } = engine('@rawdesk/command-runtime/owner-authorize');
 const listener = { address: '127.0.0.1', port: 49157 };
 const origin = 'http://localhost:49157';
 const lanUrl = 'wss://127.0.0.1:49158';
 type Supervisor = Awaited<ReturnType<typeof startSupervisor>>;
 
-function instance(root: string, mode: 'company' | 'executor') {
+function instance(root: string, mode: 'world' | 'executor') {
   const endpoint = { instanceId: mode, instanceRoot: join(root, mode, 'instances', mode) };
   const address = installLocalIdentity(endpoint);
   writeFileSync(join(endpoint.instanceRoot, 'instance-config.json'), JSON.stringify({ kind: 'test', mode, address }));
@@ -126,7 +126,7 @@ async function setup(run: (root: string, start: (local: ReturnType<typeof instan
   }
 }
 
-it('serves the local executor ports through its real guardian with no pairing or company database', () => setup(async (root, start) => {
+it('serves the local executor ports through its real guardian with no pairing or world database', () => setup(async (root, start) => {
   const local = instance(root, 'executor'), supervisor = await start(local);
   const client = await connectPortPreview(local.endpoint);
   expect(await client.listPorts(local.address)).toMatchObject({ holder: local.address, listeners: [listener],
@@ -138,22 +138,22 @@ it('serves the local executor ports through its real guardian with no pairing or
     .rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
   expect(supervisor.children.size).toBe(0);
   expect(existsSync(join(local.endpoint.instanceRoot, 'pairing.json'))).toBe(false);
-  expect(existsSync(platformLayout().companyDatabase(local.endpoint.instanceRoot, 'studio'))).toBe(false);
+  expect(existsSync(platformLayout().worldDatabase(local.endpoint.instanceRoot, 'studio'))).toBe(false);
 }));
 
 it.each(['revocation', 'supervisor shutdown'] as const)(
   'routes through both real guardians and destroys the target stream on %s', action => setup(async (root, start, targetClose) => {
-    const host = instance(root, 'company'), exec = instance(root, 'executor');
-    const company = { ...host.address, companyId: 'studio' };
-    const fromHost: PeerIdentity = { address: host.address, mode: 'company', companyId: company.companyId, fingerprint: host.identity.fingerprint };
-    const fromExec: PeerIdentity = { address: exec.address, mode: 'executor', allowedCompanies: [company], fingerprint: exec.identity.fingerprint };
+    const host = instance(root, 'world'), exec = instance(root, 'executor');
+    const world = { ...host.address, worldId: 'studio' };
+    const fromHost: PeerIdentity = { address: host.address, mode: 'world', worldId: world.worldId, fingerprint: host.identity.fingerprint };
+    const fromExec: PeerIdentity = { address: exec.address, mode: 'executor', allowedWorlds: [world], fingerprint: exec.identity.fingerprint };
     let accept!: ReturnType<typeof createLanNode>['acceptStream'];
     const right = await start(exec, {
-      identity: { open: () => exec.identity }, settings: { host: '127.0.0.1', port: 0, loopback: true, allowedCompanies: [company] },
+      identity: { open: () => exec.identity }, settings: { host: '127.0.0.1', port: 0, loopback: true, allowedWorlds: [world] },
       async bindListener(node) { accept = node.acceptStream; return 49158; },
     });
     const left = await start(host, {
-      identity: { open: () => host.identity }, settings: { host: '127.0.0.1', port: 0, loopback: true, companyId: company.companyId },
+      identity: { open: () => host.identity }, settings: { host: '127.0.0.1', port: 0, loopback: true, worldId: world.worldId },
       async bindListener() { return 49159; },
       dial() {
         const [source, target] = duplexPair();
@@ -163,16 +163,16 @@ it.each(['revocation', 'supervisor shutdown'] as const)(
         return source;
       },
     });
-    const db = openCompanyDatabase({ path: join(host.endpoint.instanceRoot, 'company.sqlite'), company });
+    const db = openWorldDatabase({ path: join(host.endpoint.instanceRoot, 'world.sqlite'), world });
     try {
       const caller = { principal: 'owner' as const, source: host.address, sourceGeneration: 1, subjectId: 'owner' };
-      const writer = companyTransactions(db, company);
-      const routes = deviceWriter({ endpoint: host.endpoint, launch: 'fixture' }, company, db, writer, companyCommit(writer, company, caller),
+      const writer = worldTransactions(db, world);
+      const routes = deviceWriter({ endpoint: host.endpoint, launch: 'fixture' }, world, db, writer, worldCommit(writer, world, caller),
         snapshotReader(db), { postMessage() {} });
       left.pairing.bind(async (id, value) => {
-        expect(id).toBe(company.companyId);
+        expect(id).toBe(world.worldId);
         return routes.trust(value);
-      }, () => [company.companyId]);
+      }, () => [world.worldId]);
       async function control(supervisor: Supervisor, method: string, params: Record<string, unknown> = {}) {
         for await (const value of supervisor.pairing.local('query', wire('pairing.' + method, supervisor.instance, params),
           supervisor.instance, new AbortController().signal)) return value;
@@ -183,17 +183,17 @@ it.each(['revocation', 'supervisor shutdown'] as const)(
       const { pending } = await control(right, 'info') as { pending: Exchange[] };
       const inbound = pending.find(value => value.pairingId === exchange.pairingId)!;
       expect(inbound.subject.peer).toEqual(fromHost);
-      async function companyTrust(method: 'devices.pair' | 'devices.unpair', subject: TrustSubject, expectedVersion: number) {
+      async function worldTrust(method: 'devices.pair' | 'devices.unpair', subject: TrustSubject, expectedVersion: number) {
         const params = { subject, ...(method === 'devices.pair' && { pairingId: exchange.pairingId }) };
         const binding = method === 'devices.pair'
-          ? trustChallengeRequest({ method, target: company, params: { subject, pairingId: exchange.pairingId }, expectedVersion })
-          : trustChallengeRequest({ method, target: company, params: { subject }, expectedVersion });
-        const issue = issueOwnerChallenge(writer, wire('owner.challenge', company, binding), caller, host.control);
+          ? trustChallengeRequest({ method, target: world, params: { subject, pairingId: exchange.pairingId }, expectedVersion })
+          : trustChallengeRequest({ method, target: world, params: { subject }, expectedVersion });
+        const issue = issueOwnerChallenge(writer, wire('owner.challenge', world, binding), caller, host.control);
         expect(issue.status).toBe('applied');
-        const signed = { ...wire(method, company, { ...params, proof: proof(issue.result, host.identity.key) }), expectedVersion };
+        const signed = { ...wire(method, world, { ...params, proof: proof(issue.result, host.identity.key) }), expectedVersion };
         expect(await routes.change(signed, caller, host.control)).toMatchObject({ status: 'applied' });
       }
-      await companyTrust('devices.pair', exchange.subject, 0);
+      await worldTrust('devices.pair', exchange.subject, 0);
       const execChange = { method: 'devices.pair' as const, target: exec.address, params: { ...inbound }, expectedVersion: 0 };
       const command = (input: WireCommandEnvelope) =>
         right.pairing.local('command', input, exec.address, new AbortController().signal).next();
@@ -220,8 +220,8 @@ it.each(['revocation', 'supervisor shutdown'] as const)(
       const originClosed = new Promise<void>(resolve => stream.once('close', resolve));
       const targetClosed = targetClose();
       if (action === 'revocation') {
-        await companyTrust('devices.unpair', { ...exchange.subject, connectionGeneration: 2 }, 1);
-        await left.pairing.revoke(fromExec, company.companyId);
+        await worldTrust('devices.unpair', { ...exchange.subject, connectionGeneration: 2 }, 1);
+        await left.pairing.revoke(fromExec, world.worldId);
         await expect(client.listPorts(exec.address)).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
       } else {
         await right.close();
@@ -229,7 +229,7 @@ it.each(['revocation', 'supervisor shutdown'] as const)(
       expect(await session.completion).toMatchObject({ state: 'failed', error: { code: 'HOST_OFFLINE' } });
       await Promise.all([originClosed, targetClosed]);
       expect(right.children.size).toBe(0);
-      expect(existsSync(platformLayout().companyDatabase(exec.endpoint.instanceRoot, company.companyId))).toBe(false);
+      expect(existsSync(platformLayout().worldDatabase(exec.endpoint.instanceRoot, world.worldId))).toBe(false);
     } finally {
       await Promise.all([left.close(), right.close()]);
       db.close();

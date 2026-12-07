@@ -10,13 +10,13 @@ it.runIf(process.platform === 'darwin')('checks both digests and shows only boun
   const bin = fileURLToPath(new URL('../../target/test/task-s1owner/confirmation-proof', import.meta.url));
   const verify = (input: Record<string, unknown>) =>
     JSON.parse(execFileSync(bin, [], { input: JSON.stringify(input), encoding: 'utf8' }));
-  const target = { instanceId: 'test', companyId: 'C', deviceId: 'D' };
+  const target = { instanceId: 'test', worldId: 'C', deviceId: 'D' };
   const binding = canonicalJson({ actionId: 'action', operation: 'merge', target: {
     pullRequest: { repository: 'org/repo', number: 42 }, targetBranch: 'release', headSha: 'a'.repeat(40) } });
   const change = (method: string, params: Record<string, unknown>, targetId = 'row') => {
     const details = canonicalJson({ target, method, params, expectedVersion: 3 });
     const request = { operation: method, targetId, targetVersion: 3, operationDigest: hash(details) };
-    const challenge = canonicalJson({ company: target, controlId: 'owner', challengeId: 'nonce', expiresAtMs: Number.MAX_SAFE_INTEGER, request });
+    const challenge = canonicalJson({ world: target, controlId: 'owner', challengeId: 'nonce', expiresAtMs: Number.MAX_SAFE_INTEGER, request });
     return { challenge, packet: { details, binding } };
   };
   const approval = change('approvals.reject', { actionId: 'action', approvalId: 'row', bindingDigest: hash(binding), reason: 'wrong branch' });
@@ -35,7 +35,7 @@ it.runIf(process.platform === 'darwin')('checks both digests and shows only boun
   const v1 = verify({ challenge: approval.challenge, shown: hash(approval.packet.details) });
   expect(v1.bytes).toBe(result.bytes);
   expect(v1.prompt).toBe('确认 approvals.reject，目标 row，版本 3（实例 test）');
-  expect(verify(change('budget.setLimit', { limit: { scope: { kind: 'company', scopeId: 'C', currency: 'USD' }, limit: 1250000 } }, 'budget.limit:company:C')).prompt).toContain('1.25 USD');
+  expect(verify(change('budget.setLimit', { limit: { scope: { kind: 'world', scopeId: 'C', currency: 'USD' }, limit: 1250000 } }, 'budget.limit:world:C')).prompt).toContain('1.25 USD');
   expect(verify(change('privacy.setGrant', { grant: { credentialRef: 'sales-key', granted: false } })).prompt).toContain('sales-key');
   expect(verify(change('approvals.setRules', { rules: [{ operation: 'deploy' }] })).prompt).toContain('deploy');
 });

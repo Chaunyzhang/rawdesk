@@ -19,12 +19,12 @@ export function engineModules(directory) {
 }
 
 export function legacyMail(db) {
-  const row = db.prepare(`SELECT s.device_id, s.instance_id, s.company_id,
+  const row = db.prepare(`SELECT s.device_id, s.instance_id, s.world_id,
     json_extract(o.value_json, '$.roleIds[0]') AS role_id, json_extract(b.value_json, '$.workspace') AS workspace
-    FROM company_state s JOIN current_rows o ON o.domain = 'organization.company' AND o.id = s.company_id
+    FROM world_state s JOIN current_rows o ON o.domain = 'organization.world' AND o.id = s.world_id
     JOIN current_rows b ON b.domain = 'organization.business' AND b.id = json_extract(o.value_json, '$.businessId')`).get();
-  assert.ok(row?.role_id && row.workspace, 'The current database copy must contain an initialized company and role');
-  const target = { deviceId: row.device_id, instanceId: row.instance_id, companyId: row.company_id };
+  assert.ok(row?.role_id && row.workspace, 'The current database copy must contain an initialized world and role');
+  const target = { deviceId: row.device_id, instanceId: row.instance_id, worldId: row.world_id };
   return { protocolMajor: 1, commandId: randomUUID(), method: 'conversation.send', target, params: {
     messageId: randomUUID(), conversationId: 'owner/' + row.role_id, body: 'RawDesk compatibility check',
     workspace: JSON.parse(row.workspace), recipients: [{ ...target, roleId: row.role_id }],
@@ -69,59 +69,59 @@ function value(db, domain, id) {
   return JSON.parse(row.value_json);
 }
 
-function write(writer, company, method, work) {
-  const request = command(company, method, {});
-  return result(writer.commit(request, owner(company), tx => ({
+function write(writer, world, method, work) {
+  const request = command(world, method, {});
+  return result(writer.commit(request, owner(world), tx => ({
     status: 'applied', commandId: request.commandId, commitSequence: tx.commitSequence, result: work(tx) ?? {},
   })));
 }
 
-export function createOfficeCompany(directory, instanceRoot, instance) {
+export function createOfficeWorld(directory, instanceRoot, instance) {
   const load = engineModules(directory);
   const { macOSLayout } = load('@rawdesk/contracts/base');
-  const { companyAddressFor } = load('@rawdesk/organization/preset');
-  const { openCompanyDatabase } = load('@rawdesk/sqlite-store/company-db');
-  const { companyTransactions } = load('@rawdesk/sqlite-store/writer');
+  const { worldAddressFor } = load('@rawdesk/organization/preset');
+  const { openWorldDatabase } = load('@rawdesk/sqlite-store/world-db');
+  const { worldTransactions } = load('@rawdesk/sqlite-store/writer');
   const { execute } = load('@rawdesk/command-runtime/execute');
   const { mailHandlers } = load('./target/src/server.js');
   const office = { ownerDeviceId: instance.deviceId, rootId: 'compat-office', relativePath: '.' };
   const request = command(instance, 'organization.create', { presetId: 'default', workspace: office }, { expectedVersion: 0 });
   const caller = owner(instance);
-  const company = companyAddressFor(request, caller);
-  const path = join(instanceRoot, macOSLayout.companyDatabase(company.companyId));
+  const world = worldAddressFor(request, caller);
+  const path = join(instanceRoot, macOSLayout.worldDatabase(world.worldId));
   mkdirSync(dirname(path), { recursive: true });
-  const db = openCompanyDatabase({ path, company });
+  const db = openWorldDatabase({ path, world });
   try {
-    const mail = mailHandlers(join(directory, 'presets'), company);
-    const created = result(execute(companyTransactions(db, company), request, caller, mail(request.method)));
-    assert.deepEqual(created.company, company);
-    assert.deepEqual(value(db, 'organization.company', company.companyId).office, office);
+    const mail = mailHandlers(join(directory, 'presets'), world);
+    const created = result(execute(worldTransactions(db, world), request, caller, mail(request.method)));
+    assert.deepEqual(created.world, world);
+    assert.deepEqual(value(db, 'organization.world', world.worldId).office, office);
     const role = created.roles.find(r => r.address.roleId === 'ceo').address;
     const round = { role, sessionId: randomUUID(), occupancyGeneration: 1, attemptId: randomUUID(), roundId: randomUUID() };
-    return { company, instanceRoot, path, office, round, tree: { launchId: round.sessionId, treeId: randomUUID(), treeGeneration: 1 } };
+    return { world, instanceRoot, path, office, round, tree: { launchId: round.sessionId, treeId: randomUUID(), treeGeneration: 1 } };
   } finally { db.close(); }
 }
 
-function fileBlindAnswer(load, db, writer, company) {
+function fileBlindAnswer(load, db, writer, world) {
   const { groupHandlers } = load('@rawdesk/command-runtime/group-commands');
   const { execute } = load('@rawdesk/command-runtime/execute');
   const { readBlindReply } = load('@rawdesk/sqlite-store/group-read');
   const handlers = groupHandlers({ readBlindReply: (...args) => readBlindReply(db, ...args), trustedOwner: () => false });
-  const [author, collector, other] = ['worker', 'ceo', 'leader'].map(subjectId => ({ ...company, kind: 'role', subjectId }));
+  const [author, collector, other] = ['worker', 'ceo', 'leader'].map(subjectId => ({ ...world, kind: 'role', subjectId }));
   const conversationId = randomUUID();
   const replyId = randomUUID();
   const body = 'unrevealed/' + replyId;
-  const open = command(company, 'conversation.open', { conversationId, members: [author, collector, other], collector });
-  result(execute(writer, open, owner(company), handlers[open.method]));
-  const file = command(company, 'conversation.send', { kind: 'blindReply', conversationId, replyId, body });
-  result(execute(writer, file, { ...owner(company), principal: 'role', subjectId: author.subjectId }, handlers[file.method]));
+  const open = command(world, 'conversation.open', { conversationId, members: [author, collector, other], collector });
+  result(execute(writer, open, owner(world), handlers[open.method]));
+  const file = command(world, 'conversation.send', { kind: 'blindReply', conversationId, replyId, body });
+  result(execute(writer, file, { ...owner(world), principal: 'role', subjectId: author.subjectId }, handlers[file.method]));
   return { conversationId, replyId, body, author, collector, other };
 }
 
 function approveMerge(load, db, writer, sample, vendor, sourceRepository, updateId, resultCommit) {
-  const { company, round } = sample;
+  const { world, round } = sample;
   const { role } = round;
-  const caller = owner(company);
+  const caller = owner(world);
   const actor = { ...caller, principal: 'role', subjectId: role.roleId, sourceGeneration: round.occupancyGeneration };
   const { execute } = load('@rawdesk/command-runtime/execute');
   const { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } = load('@rawdesk/command-runtime/owner-authorize');
@@ -134,12 +134,12 @@ function approveMerge(load, db, writer, sample, vendor, sourceRepository, update
   const actionId = randomUUID();
   const originalAction = { sourceId: actionId, originalRef: actionId, commandId: actionId, causeId: round.attemptId,
     round, holder: caller.source, settingsVersion: 'office-1' };
-  const binding = { actionId, scope: 'company', companyId: company.companyId, execution: caller.source,
+  const binding = { actionId, scope: 'world', worldId: world.worldId, execution: caller.source,
     operation: 'git.merge', target, originalAction, mailbox: { role, conversationId: 'owner/ceo', messageId: randomUUID() },
     parameterDigest: 'd'.repeat(64), request: { kind: 'vendor', target: vendor, toolCallId: actionId, vendorRequestId: randomUUID() },
     expiresAtMs: Date.now() + 60_000 };
   const lookup = (_tx, id) => id === actionId ? { binding, parameters: {}, coverage: [] } : undefined;
-  const ask = command(company, 'approvals.request', { actionId, operation: binding.operation, target, parameters: {} });
+  const ask = command(world, 'approvals.request', { actionId, operation: binding.operation, target, parameters: {} });
   const { approvalId } = result(execute(writer, ask, caller, requestApprovalHandler(lookup)));
   const { bindingDigest } = value(db, 'approvals.action', actionId);
 
@@ -147,17 +147,17 @@ function approveMerge(load, db, writer, sample, vendor, sourceRepository, update
   // database. The test key exists only in this process.
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const control = { address: caller.source, controlId: 'compat-owner', publicKey };
-  const approve = command(company, 'approvals.approve', { approvalId, actionId, bindingDigest }, { expectedVersion: 1 });
-  const challenge = result(issueOwnerChallenge(writer, command(company, 'owner.challenge', challengeRequest(approve, approvalId)), caller, control));
+  const approve = command(world, 'approvals.approve', { approvalId, actionId, bindingDigest }, { expectedVersion: 1 });
+  const challenge = result(issueOwnerChallenge(writer, command(world, 'owner.challenge', challengeRequest(approve, approvalId)), caller, control));
   const proof = { challenge, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge)), privateKey).toString('base64') };
   const decision = result(executeApprovalOwnerChange(writer, { ...approve, params: { ...approve.params, proof } }, caller, control, lookup));
-  const consume = command(company, 'approvals.consume', { approvalId, decisionId: decision.decisionId });
+  const consume = command(world, 'approvals.consume', { approvalId, decisionId: decision.decisionId });
   const consumed = consumeManagedAction(writer, consume, actor, lookup);
   result(consumed.receipt);
   assert.deepEqual(consumed.dispatch.binding.request, binding.request);
   assert.deepEqual(consumeManagedAction(writer, consume, actor, lookup), { receipt: consumed.receipt });
   const { consumptionId } = consumed.dispatch.consumption;
-  write(writer, company, 'fixture.mergeReceipt', tx => {
+  write(writer, world, 'fixture.mergeReceipt', tx => {
     put(tx, { domain: 'approvals.mergeBranch', id: actionId }, { defaultBranch: target.targetBranch });
     tx.apply(recordResult(tx, { actionId, consumptionId, state: 'confirmed', evidenceRef: 'fixture/merge', resultCommit }));
     const registration = registerMergedUpdate(tx, actionId, updateId, sourceRepository);
@@ -167,14 +167,14 @@ function approveMerge(load, db, writer, sample, vendor, sourceRepository, update
   return { actionId, approvalId, consumptionId };
 }
 
-// An actual preset, company-only admission, consumed input, separate unread
+// An actual preset, world-only admission, consumed input, separate unread
 // delivery, private blind reply, approval and meter reading share this DB.
 export function addOfficeWork(directory, sample, initialIdentity, sourceRepository, updateId, resultCommit) {
-  const { company, office, round, tree } = sample;
+  const { world, office, round, tree } = sample;
   const { role, attemptId } = round;
   const load = engineModules(directory);
   const { openRuntimeDatabase } = load('@rawdesk/sqlite-store/writer-epoch');
-  const { companyTransactions } = load('@rawdesk/sqlite-store/writer');
+  const { worldTransactions } = load('@rawdesk/sqlite-store/writer');
   const { mailHandlers } = load('./target/src/server.js');
   const { execute } = load('@rawdesk/command-runtime/execute');
   const { assignOccupant } = load('@rawdesk/occupancy/attempt');
@@ -183,16 +183,16 @@ export function addOfficeWork(directory, sample, initialIdentity, sourceReposito
   const { takeOpen, confirmTree, consumeOpenPermit } = load('./target/src/execution/dispatch.js');
   const { interventionMailHandler, ingestInterventionReport } = load('./target/src/execution/intervene.js');
   const { originalRecord, appendOriginal } = load('@rawdesk/memory/originals');
-  const caller = owner(company);
+  const caller = owner(world);
   const execution = caller.source;
-  const scope = { scope: 'company', companyId: company.companyId };
+  const scope = { scope: 'world', worldId: world.worldId };
   const db = openRuntimeDatabase(sample);
   try {
-    const writer = companyTransactions(db, company);
-    const mail = mailHandlers(join(directory, 'presets'), company);
+    const writer = worldTransactions(db, world);
+    const mail = mailHandlers(join(directory, 'presets'), world);
     const send = interventionMailHandler(mail('conversation.send'));
-    const leader = { ...company, roleId: 'leader' };
-    const letter = command(company, 'conversation.send', { ...scope, messageId: randomUUID(), conversationId: 'owner/ceo',
+    const leader = { ...world, roleId: 'leader' };
+    const letter = command(world, 'conversation.send', { ...scope, messageId: randomUUID(), conversationId: 'owner/ceo',
       body: 'Office review', recipients: [role, leader], mentions: [role], workspace: office });
     result(execute(writer, letter, caller, send));
     const { header, challenge } = initialIdentity;
@@ -201,7 +201,7 @@ export function addOfficeWork(directory, sample, initialIdentity, sourceReposito
     const budget = createBudgetPort(() => ({ vendor: 'compat-vendor', currency: 'USD', version: 'compat-price',
       sourceRef: 'fixture/prices', models: [{ model: 'compat-model',
         rates: { input: 2_000_000, output: 3_000_000, cacheRead: 1_000_000, cacheCreation: 4_000_000 } }] }));
-    const paid = write(writer, company, 'fixture.completedRound', tx => {
+    const paid = write(writer, world, 'fixture.completedRound', tx => {
       tx.apply(assignOccupant(tx, role, { ...scope, execution, sessionId: round.sessionId, settingsVersion: 'office-1',
         model: 'compat-model', driverVersion: '1', accountRef: 'compat-account', accountConfigVersion: '1',
         accountWindowIds: [], relationVersion: 1, grantVersion: 0, ruleVersion: 0 }, 0));
@@ -218,7 +218,7 @@ export function addOfficeWork(directory, sample, initialIdentity, sourceReposito
           tokens: { input: 5, output: 2, cacheRead: 0, cacheCreation: 1 }, basis } }));
       return consumptionId;
     });
-    const permit = write(writer, company, 'execution.prepare', tx => {
+    const permit = write(writer, world, 'execution.prepare', tx => {
       const intent = prepareMailWake(db, tx, budget, { round, tree, workspace: office, credentialRefs: [],
         estimate: { intentId: attemptId, estimatedMicros: 35, currency: 'USD', windows: [],
           basis: { kind: 'estimated', sourceRef: 'compat-estimate', observedAtMs: 1 } } });
@@ -230,10 +230,10 @@ export function addOfficeWork(directory, sample, initialIdentity, sourceReposito
       return frame.permit;
     });
     const { binding } = permit;
-    const record = originalRecord({ ...scope, holder: execution, role, round, author: { ...company, kind: 'role', subjectId: role.roleId },
+    const record = originalRecord({ ...scope, holder: execution, role, round, author: { ...world, kind: 'role', subjectId: role.roleId },
       sourceId: randomUUID(), kind: 'reply', body: 'Office review in progress', commandId: letter.commandId,
       conversationId: letter.params.conversationId, occurredAtMs: 2, settingsVersion: binding.settingsVersion });
-    write(writer, company, 'execution.report', tx => {
+    write(writer, world, 'execution.report', tx => {
       ingestInterventionReport(db, tx, budget, link, tree, { header, tree, kind: 'driver.roundOpened', target: vendor,
         workspaceIdentity: { workspace: office, volumeId: 'compat-volume', fileId: 'office' }, actualAccountRef: binding.accountRef,
         actualAccountConfigVersion: binding.accountConfigVersion, actualSettingsVersion: binding.settingsVersion,
@@ -247,7 +247,7 @@ export function addOfficeWork(directory, sample, initialIdentity, sourceReposito
           tokens, basis: { kind: 'reported', observedAtMs: 3, sourceRef: 'provider-step' } } }, tokens));
     });
     const approval = approveMerge(load, db, writer, sample, vendor, sourceRepository, updateId, resultCommit);
-    const blind = fileBlindAnswer(load, db, writer, company);
+    const blind = fileBlindAnswer(load, db, writer, world);
     return { ...sample, letter, vendor, permit, paid, record, approval, blind, updateId };
   } finally { db.close(); }
 }
@@ -264,7 +264,7 @@ export function preservedFacts(db, throughSequence) {
     }
     return { count, digest: hash.digest('hex') };
   }
-  const domains = ['organization.company', 'organization.business', 'organization.role', 'organization.relation',
+  const domains = ['organization.world', 'organization.business', 'organization.role', 'organization.relation',
     'occupancy.current', 'occupancy.attempt', 'execution.mailIntent', 'execution.send', 'execution.vendorRound',
     'conversations.consumePosition', 'conversations.blindReplyRef', 'approvals.action', 'approvals.approval',
     'approvals.consumption', 'approvals.decision', 'approvals.result', 'approvals.rules', 'owner.decision',
@@ -285,11 +285,11 @@ export function preservedFacts(db, throughSequence) {
 
 export function verifyOfficeWork(directory, db, sample) {
   const load = engineModules(directory);
-  const { round, company, permit, record, letter, approval, blind, office } = sample;
+  const { round, world, permit, record, letter, approval, blind, office } = sample;
   const { readBlindReply } = load('@rawdesk/sqlite-store/group-read');
-  const scope = { scope: 'company', companyId: company.companyId };
+  const scope = { scope: 'world', worldId: world.worldId };
   const checkScope = data => {
-    assert.equal(data.companyId, scope.companyId);
+    assert.equal(data.worldId, scope.worldId);
     assert.equal(data.scope, scope.scope);
     assert.ok(!Object.hasOwn(data, 'businessId'));
   };
@@ -310,10 +310,10 @@ export function verifyOfficeWork(directory, db, sample) {
   assert.equal(usage.amount, 20);
   assert.deepEqual(usage.rawTokens, { input: 5, output: 2, cacheRead: 0, cacheCreation: 1 });
   const posting = db.prepare(`SELECT value_json FROM current_rows WHERE domain='budget.posting'
-    AND value_json ->> '$.consumptionId'=? AND value_json ->> '$.kind'='used' AND value_json ->> '$.scope.kind'='company'`).all(sample.paid);
+    AND value_json ->> '$.consumptionId'=? AND value_json ->> '$.kind'='used' AND value_json ->> '$.scope.kind'='world'`).all(sample.paid);
   assert.equal(posting.length, 1);
   const charged = JSON.parse(posting[0].value_json);
-  assert.equal(charged.scope.scopeId, company.companyId);
+  assert.equal(charged.scope.scopeId, world.worldId);
   assert.equal(charged.amount, 20);
   const deliveries = letter.params.recipients.map(r => value(db, 'conversations.delivery', JSON.stringify([letter.params.messageId, r.roleId])));
   assert.deepEqual(deliveries.map(d => d.status), ['consumed', 'pending']);
@@ -323,7 +323,7 @@ export function verifyOfficeWork(directory, db, sample) {
     assert.equal(readBlindReply(db, { author }, blind.conversationId, blind.replyId)?.body, blind.body);
   }
   assert.equal(readBlindReply(db, { author: blind.other }, blind.conversationId, blind.replyId), undefined);
-  const boss = { ...company, kind: 'owner', subjectId: 'owner' };
+  const boss = { ...world, kind: 'owner', subjectId: 'owner' };
   assert.equal(readBlindReply(db, { author: boss, trustedOwner: true }, blind.conversationId, blind.replyId)?.body, blind.body);
   assert.equal(readBlindReply(db, { author: boss, trustedOwner: false }, blind.conversationId, blind.replyId), undefined);
   return { watermark, chargedMicros: charged.amount };
@@ -344,12 +344,12 @@ export function checkUnknown(db, format, ports) {
 // snapshot, pins and signature verifier, with a key owned by this scratch instance.
 export async function prepareOfficeUpdate(directory, sample, healthyBuild, candidate) {
   const load = engineModules(directory);
-  const { company, instanceRoot, updateId } = sample;
+  const { world, instanceRoot, updateId } = sample;
   const { baselinePaths, buildPublicKeyFile, engineVersion } = load('@rawdesk/command-runtime/update-ports');
   const { applyBaselineMutation, prepareBaseline } = load('@rawdesk/sqlite-store/backup/snapshot');
   const { pinReferences } = load('@rawdesk/artifact-store/pin-references');
   const { canonicalOwnerJSON } = load('@rawdesk/command-runtime/owner-authorize');
-  const { companyEpochWriter, openRuntimeDatabase } = load('@rawdesk/sqlite-store/writer-epoch');
+  const { worldEpochWriter, openRuntimeDatabase } = load('@rawdesk/sqlite-store/writer-epoch');
   const { put } = load('./target/src/execution/wake.js');
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const { x, y } = publicKey.export({ format: 'jwk' });
@@ -365,14 +365,14 @@ export async function prepareOfficeUpdate(directory, sample, healthyBuild, candi
   mkdirSync(configs);
   const db = openRuntimeDatabase(sample);
   try {
-    const identity = { company, build: healthyBuild, engineLaunchId: randomUUID(), writerEpoch: 1 };
-    const writer = companyEpochWriter(db, identity);
+    const identity = { world, build: healthyBuild, engineLaunchId: randomUUID(), writerEpoch: 1 };
+    const writer = worldEpochWriter(db, identity);
     writer.start();
     const published = await prepareBaseline({ instanceRoot, database: sample, engineLaunchId: identity.engineLaunchId,
-      write: mutation => write(writer.transactions, company, 'fixture.baseline', tx => applyBaselineMutation(tx, mutation)),
+      write: mutation => write(writer.transactions, world, 'fixture.baseline', tx => applyBaselineMutation(tx, mutation)),
       configurationFile: async config => {
         const bytes = config.kind === 'preset' ? readFileSync(join(directory, 'presets', config.ownerId,
-          config.roleKey ? 'roles/' + config.roleKey + '.json' : 'company.json')) : Buffer.from(JSON.stringify(config));
+          config.roleKey ? 'roles/' + config.roleKey + '.json' : 'world.json')) : Buffer.from(JSON.stringify(config));
         const file = digest(bytes);
         writeFileSync(join(configs, file), bytes);
         return { file, digest: file };
@@ -387,7 +387,7 @@ export async function prepareOfficeUpdate(directory, sample, healthyBuild, candi
     assert.ok(manifest.references.every(r => r.ref.startsWith('files/') && existsSync(join(instanceRoot, paths.directory, r.ref))));
     const build = signed({ ...candidate, engineVersion,
       update: { updateId, firstBaselineDigest: proof.manifestDigest } });
-    write(writer.transactions, company, 'fixture.build', tx => put(tx, { domain: 'runtime.build', id: updateId }, build));
+    write(writer.transactions, world, 'fixture.build', tx => put(tx, { domain: 'runtime.build', id: updateId }, build));
     return { firstBaselineDigest: proof.manifestDigest, healthyBuild };
   } finally { db.close(); }
 }
@@ -395,12 +395,12 @@ export async function prepareOfficeUpdate(directory, sample, healthyBuild, candi
 export async function handoffOffice(sample, from, to, nextBuild, { firstBaselineDigest, healthyBuild }) {
   const source = engineModules(from)('@rawdesk/sqlite-store/writer-epoch');
   const target = engineModules(to)('@rawdesk/sqlite-store/writer-epoch');
-  const { company, updateId } = sample;
+  const { world, updateId } = sample;
   const db = source.openRuntimeDatabase(sample);
   try {
     const previousWriter = value(db, 'runtime.writer', 'current');
-    const incumbent = source.companyEpochWriter(db, previousWriter);
-    const next = { company, build: nextBuild, writerEpoch: previousWriter.writerEpoch + 1, engineLaunchId: randomUUID() };
+    const incumbent = source.worldEpochWriter(db, previousWriter);
+    const next = { world, build: nextBuild, writerEpoch: previousWriter.writerEpoch + 1, engineLaunchId: randomUUID() };
     const request = { updateId, previousWriter, nextBuild, nextEngineLaunchId: next.engineLaunchId };
     const path = join(sample.instanceRoot, 'rehearsal-' + next.engineLaunchId + '.sqlite');
     await backup(db, path);
@@ -410,7 +410,7 @@ export async function handoffOffice(sample, from, to, nextBuild, { firstBaseline
     finally { rehearsal.close(); rmSync(path); }
     incumbent.prepared({ ...request, ...prepared, firstBaselineDigest });
     const ticket = incumbent.handoff(request, () => [{ tree: sample.tree, positions: [] }], 60_000);
-    const receiver = target.companyEpochWriter(db, next);
+    const receiver = target.worldEpochWriter(db, next);
     assert.deepEqual(receiver.acquire(ticket).writer, next);
     const selection = { updateId, writer: next, previousHealthyBuild: healthyBuild };
     const activation = receiver.activate(selection, id => id === updateId ? selection : undefined);
@@ -429,7 +429,7 @@ export async function verifyOfficeFixture(directory, temp) {
   const candidate = fixture.build.manifest;
   const previous = { ...candidate, build: { buildId: 'previous', artifactDigest: '1'.repeat(64) } };
   const instance = { deviceId: 'fixture-mac', instanceId: 'compat' };
-  const office = createOfficeCompany(directory, temp, instance);
+  const office = createOfficeWorld(directory, temp, instance);
   const identity = { kind: 'tree.identity', bootId: 'fixture-boot', tree: office.tree, activeRound: office.round,
     header: { protocolMajor: 1, sender: instance, receiver: instance, engineLaunchId: randomUUID(),
       connectionGeneration: 1, requestId: office.round.attemptId }, challenge: randomUUID(), executableDigest: 'e'.repeat(64),
@@ -440,7 +440,7 @@ export async function verifyOfficeFixture(directory, temp) {
   const publication = await prepareOfficeUpdate(directory, sample, previous.build, candidate);
   const db = new DatabaseSync(office.path);
   try {
-    const cut = db.prepare('SELECT commit_sequence FROM company_state').get().commit_sequence;
+    const cut = db.prepare('SELECT commit_sequence FROM world_state').get().commit_sequence;
     const before = preservedFacts(db, cut);
     const forward = await handoffOffice(sample, directory, directory, candidate.build, publication);
     const back = await handoffOffice(sample, directory, directory, previous.build, publication);
@@ -452,7 +452,7 @@ export async function verifyOfficeFixture(directory, temp) {
     readBack(program, sample, reply, written);
     assert.deepEqual([forward.writerEpoch, back.writerEpoch, restored.writerEpoch], [2, 3, 4]);
     assert.deepEqual(preservedFacts(db, cut), before);
-    return { ...verifyOfficeWork(directory, db, sample), company: sample.company.companyId,
+    return { ...verifyOfficeWork(directory, db, sample), world: sample.world.worldId,
       role: sample.round.role.roleId, writerEpoch: restored.writerEpoch, updateId: sample.updateId };
   } finally { db.close(); }
 }
@@ -461,8 +461,8 @@ export async function verifyOfficeFixture(directory, temp) {
 // No installed application or vendor profile is started.
 async function reconnect({ directory, toolsDirectory, sample, inventory, format }, pauseBeforeCommit) {
   const load = engineModules(directory);
-  const { company, round, permit, vendor, tree } = sample;
-  const { openRuntimeDatabase, companyEpochWriter } = load('@rawdesk/sqlite-store/writer-epoch');
+  const { world, round, permit, vendor, tree } = sample;
+  const { openRuntimeDatabase, worldEpochWriter } = load('@rawdesk/sqlite-store/writer-epoch');
   const { reattachRound } = load('@rawdesk/command-runtime/admit-round');
   const { beginRoundReconnect, confirmRoundReconnect } = load('./target/src/execution/dispatch.js');
   const { reconnectTree } = load('../../apps/supervisor/target/src/reconnect.js');
@@ -470,8 +470,8 @@ async function reconnect({ directory, toolsDirectory, sample, inventory, format 
   const db = openRuntimeDatabase(sample);
   try {
     checkUnknown(db, format, load('@rawdesk/command-runtime/update-ports'));
-    const { startCompanyReader } = load('@rawdesk/sqlite-store/read-worker');
-    const reader = startCompanyReader({ path: sample.path, company });
+    const { startWorldReader } = load('@rawdesk/sqlite-store/read-worker');
+    const reader = startWorldReader({ path: sample.path, world });
     try {
       const mail = await reader.request({ mailbox: { roleId: round.role.roleId, conversationId: sample.letter.params.conversationId, after: 0 } });
       assert.ok(mail.rows.some(row => row.ref.domain === 'conversations.message' && row.ref.id === sample.letter.params.messageId));
@@ -482,8 +482,8 @@ async function reconnect({ directory, toolsDirectory, sample, inventory, format 
       assert.deepEqual(events.events.find(event => event.eventId === format.event.eventId), format.event);
     } finally { await reader.close(); }
     const writer = value(db, 'runtime.writer', 'current');
-    const port = companyEpochWriter(db, writer).transactions;
-    const { request, expectedRound } = write(port, company, 'execution.reattach', tx => {
+    const port = worldEpochWriter(db, writer).transactions;
+    const { request, expectedRound } = write(port, world, 'execution.reattach', tx => {
       assert.deepEqual(reattachRound(tx, round, permit.consumptionId), { round, consumptionId: permit.consumptionId });
       return beginRoundReconnect(tx, round.attemptId, writer.engineLaunchId);
     });
@@ -495,7 +495,7 @@ async function reconnect({ directory, toolsDirectory, sample, inventory, format 
       connectionGeneration: header.connectionGeneration };
     const checkpoint = { kind: 'driver.checkpoint', tree, header, challenge: request.challenge, driverLaunchId: tree.launchId,
       positions: [], liveRound: { target: vendor, consumptionId: permit.consumptionId, pendingRequests: [] } };
-    const confirm = () => write(port, company, 'execution.reattach', tx => confirmRoundReconnect(tx, round.attemptId, link, identity, checkpoint));
+    const confirm = () => write(port, world, 'execution.reattach', tx => confirmRoundReconnect(tx, round.attemptId, link, identity, checkpoint));
     if (pauseBeforeCommit) {
       await pauseBeforeCommit({ writer, generation: header.connectionGeneration });
       assert.throws(confirm, error => error.error?.location === 'runtime.writer' && error.error.code === 'WRITE_CONFLICT');
@@ -595,8 +595,8 @@ export async function withOfficeTree(directory, toolsDirectory, sample, run) {
   const load = engineModules(directory);
   const { challengeTree } = load('../../apps/supervisor/target/src/control.js');
   const platform = load('@rawdesk/process-platform/darwin/process-identity');
-  const { company, round, tree } = sample;
-  const execution = owner(company).source;
+  const { world, round, tree } = sample;
+  const execution = owner(world).source;
   const header = { protocolMajor: 1, sender: execution, receiver: execution, engineLaunchId: randomUUID(),
     connectionGeneration: 1, requestId: round.attemptId };
   const work = mkdtempSync(join(tmpdir(), 'rd36-'));

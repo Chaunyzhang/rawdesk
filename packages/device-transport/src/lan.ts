@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
-import type { CompanyAddress, InstanceAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { WorldAddress, InstanceAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import { checkPeerIdentity, sameInstance, type PeerIdentity, type PeerHello, type TrustSubject } from '@rawdesk/contracts/devices';
 import { getValidator } from '@rawdesk/contracts/devices/validate';
@@ -13,8 +13,8 @@ type Binding = { connectionGeneration: number; trustVersion: number };
 export type Exchange = { pairingId: string; subject: TrustSubject };
 export interface LanPorts {
   read(address: InstanceAddress): Maybe<(TrustSubject & { version: number; paired: boolean }) | undefined>;
-  reconnect(subject: TrustSubject, company: CompanyAddress): Maybe<Binding>;
-  require(subject: TrustSubject, company: CompanyAddress, binding: Binding): Maybe<unknown>;
+  reconnect(subject: TrustSubject, world: WorldAddress): Maybe<Binding>;
+  require(subject: TrustSubject, world: WorldAddress, binding: Binding): Maybe<unknown>;
   exchange(code: string, subject: TrustSubject): Maybe<Exchange>;
   observe(exchange: Exchange): Maybe<void>;
   disconnect(address: InstanceAddress, pairingId: string): Maybe<void>;
@@ -27,14 +27,14 @@ const validEnvelope = baseValidator('#/definitions/CommandEnvelope');
 const validHello = getValidator('#/definitions/PeerHello');
 const validPeer = getValidator('#/definitions/PeerIdentity');
 const idOf = (peer: PeerIdentity) => JSON.stringify([peer.address.deviceId, peer.address.instanceId]);
-function scope(peer: PeerIdentity, local: PeerIdentity): CompanyAddress {
-  const company = peer.mode === 'company' ? peer : local;
-  if (!company.companyId) throw localFailure('PEER_IDENTITY_MISMATCH');
-  return { ...company.address, companyId: company.companyId };
+function scope(peer: PeerIdentity, local: PeerIdentity): WorldAddress {
+  const world = peer.mode === 'world' ? peer : local;
+  if (!world.worldId) throw localFailure('PEER_IDENTITY_MISMATCH');
+  return { ...world.address, worldId: world.worldId };
 }
 function targetMatches(target: WireCommandEnvelope['target'], peer: PeerIdentity) {
   return target && sameInstance(target, peer.address) &&
-    (target.companyId === undefined || (peer.mode === 'company' && target.companyId === peer.companyId));
+    (target.worldId === undefined || (peer.mode === 'world' && target.worldId === peer.worldId));
 }
 function timed(socket: PairSocket, signal: AbortSignal) {
   const close = () => socket.close(signal.reason);
@@ -178,12 +178,12 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
     if (!h.protocolMajors.includes(1)) throw localFailure('PROTOCOL_UNSUPPORTED');
   }
   async function bind(h: PeerHello) {
-    const subject = { peer: h.source, connectionGeneration: h.connectionGeneration }, company = scope(h.source, self);
-    if (h.channel === 'control') return ports.reconnect(subject, company);
+    const subject = { peer: h.source, connectionGeneration: h.connectionGeneration }, world = scope(h.source, self);
+    if (h.channel === 'control') return ports.reconnect(subject, world);
     const control = links.get(idOf(h.source))?.control;
     if (!control || control.hello.connectionGeneration !== h.connectionGeneration ||
       control.hello.sourceGeneration !== h.sourceGeneration) throw localFailure('WRITE_CONFLICT');
-    await ports.require(subject, company, control.binding);
+    await ports.require(subject, world, control.binding);
     return control.binding;
   }
   function activate(socket: PairSocket, h: PeerHello, binding: Binding) {

@@ -8,7 +8,7 @@ import { accountBindingChange } from '@rawdesk/occupancy/accounts';
 import { assignOccupant, bind } from '@rawdesk/occupancy/attempt';
 import { accountHandlers } from '../../../src/account-commands.js';
 import { execute } from '../../../src/execute.js';
-import { basis, boss, business, company, editor, fixture, global, ordinary, scope } from './fixture.js';
+import { basis, boss, business, world, editor, fixture, global, ordinary, scope } from './fixture.js';
 
 it('enforces the account money limit across business and office while another bound account can still open', () => {
   const f = fixture();
@@ -47,14 +47,14 @@ it('enforces the account money limit across business and office while another bo
       },
     });
     const change = execute(f.writer, { method: 'occupancy.bindAccount', protocolMajor: 1, commandId: 'owner-switch', target: active.role,
-      expectedVersion: 0, params: { scope: { scope: 'business', companyId: company.companyId, businessId: business.scopeId },
+      expectedVersion: 0, params: { scope: { scope: 'business', worldId: world.worldId, businessId: business.scopeId },
         selection: { accountRef: b }, occupancyGeneration: 1, mode: 'carry' } }, boss, handler['occupancy.bindAccount']);
     expect(change).toMatchObject({ status: 'received', result: { selection: { accountRef: b } } });
     expect(f.admit(switched, { estimatedMicros: 17 }).admitted).toBe(true);
     f.finish(switched);
     const after = f.read({ ...scope, accountRef: b, includeAccountLimits: true, consumptionId: 'round/after-switch' });
     expect(after).not.toHaveProperty('accountCredits');
-    expect(after).toMatchObject({ company: { used: 117 }, accountMoney: { used: 17, limitVersion: 0 },
+    expect(after).toMatchObject({ world: { used: 117 }, accountMoney: { used: 17, limitVersion: 0 },
       consumption: { accountRef: b } });
     expect(f.read({ ...scope, consumptionId: 'round/80' }).consumption?.accountRef).toBe(a);
     expect(f.balance(money).used).toBe(100);
@@ -102,7 +102,7 @@ it('requires owner-approved credits and holds their own unit until an official a
     expect(f.balance(credits).reserved).toBe(80);
     f.finish(round, { consumptionId: 'round/credits', sourceId: 'end', tokens: {}, model: 'new', basis });
     const closed = f.read({ ...scope, accountRef: a, includeAccountLimits: true });
-    expect(closed).toMatchObject({ company: { used: 6, reserved: 0 }, accountMoney: { used: 0, reserved: 0 },
+    expect(closed).toMatchObject({ world: { used: 6, reserved: 0 }, accountMoney: { used: 0, reserved: 0 },
       accountCredits: { limitVersion: 3, creditsEnabled: true, reserved: 80, used: 0 } });
     const sample = { currency: 'CREDIT', balanceMicros: 925, basis: { ...basis, sourceRef: 'official/2', observedAtMs: 110 } };
     f.write(tx => tx.apply(f.budget.observeCredits(tx, a, sample)));

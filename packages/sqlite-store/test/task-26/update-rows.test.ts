@@ -7,7 +7,7 @@ import { operations } from '@rawdesk/contracts/update/operations';
 import { getValidator } from '@rawdesk/contracts/update/validate';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import { baselinePaths, registerMergedUpdate } from '@rawdesk/command-runtime/update-ports';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 
 // Swift CryptoKit signed these two canonical, key-ordered manifests with one ephemeral key.
 const fixture = new URL('../../../../fixtures/upgrades/manifest-signatures.json', import.meta.url);
@@ -32,11 +32,11 @@ it('verifies the baseline and build signature format with the instance public po
   expect(getValidator('#/definitions/SignedBuild')(build)).toBe(true);
   expect(getValidator('#/definitions/BaselineManifest')({ ...baseline.manifest, bytesToSign: 'unrelated' })).toBe(false);
   const key = sha256(baseline.manifest.updateId);
-  expect(baselinePaths(baseline.manifest.updateId)).toEqual({ directory: 'baselines/' + key, database: 'baselines/' + key + '/company.sqlite' });
+  expect(baselinePaths(baseline.manifest.updateId)).toEqual({ directory: 'baselines/' + key, database: 'baselines/' + key + '/world.sqlite' });
 });
 
 it('registers one update for a consumed source-repository merge and binds its build to the first baseline', () => {
-  const company = { deviceId: 'mac', instanceId: 'dev', companyId: 'studio' };
+  const world = { deviceId: 'mac', instanceId: 'dev', worldId: 'studio' };
   const sourceRepository = build.manifest.sourceRepository;
   const target: MergeTarget = { kind: 'pullRequestMerge', pullRequest: { repository: sourceRepository, number: 1 },
     headSha: '1'.repeat(40), targetBranch: 'main', strategy: 'squash' };
@@ -45,17 +45,17 @@ it('registers one update for a consumed source-repository merge and binds its bu
   const result: ActionResult = { actionId: 'merge', consumptionId: 'consumed', state: 'confirmed',
     evidenceRef: 'remote-result', resultCommit: build.manifest.sourceCommit };
   // The approval port supplies committed evidence. Update rows and all migration
-  // constraints below use the real company database, including on replay.
+  // constraints below use the real world database, including on replay.
   const evidence = new Map<string, Record<string, unknown>>([
     ['approvals.action/merge', { bindingDigest: '3'.repeat(64), binding: { actionId: 'merge', target } }],
     ['approvals.consumption/consumed', { ...consumption, newerField: { original: true } }],
     ['approvals.result/merge', result],
   ]);
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
     const read = db.prepare('SELECT version, value_json FROM current_rows WHERE domain = ? AND id = ?');
     const tx: TransactionReader = {
-      company, commitSequence: 1, findReceipt: () => undefined,
+      world, commitSequence: 1, findReceipt: () => undefined,
       readRow({ domain, id }) {
         const value = evidence.get(domain + '/' + id);
         if (value) return { value, version: 1 };

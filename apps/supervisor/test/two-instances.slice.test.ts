@@ -56,8 +56,8 @@ it('keeps identically named objects on their instance and preserves an allocated
   expect(fresh).toEqual(reopened.instance);
   expect(fresh.instanceId).not.toBe(dev.instance.instanceId);
   expect(dev.instance.deviceId).toBe(fresh.deviceId);
-  expect(dev.database('company')).toBe(join(dev.instanceRoot, 'companies/company-company/company.sqlite'));
-  expect(dev.database('company') + '-wal').not.toBe(join(prod.instanceRoot, 'companies/company-company/company.sqlite-wal'));
+  expect(dev.database('world')).toBe(join(dev.instanceRoot, 'worlds/world-world/world.sqlite'));
+  expect(dev.database('world') + '-wal').not.toBe(join(prod.instanceRoot, 'worlds/world-world/world.sqlite-wal'));
   expect(dev.userData).toBe(join(dev.instanceRoot, 'desktop'));
   expect(dev.logs).toBe(join(dev.instanceRoot, 'logs'));
   expect(dev.current).toBe(join(dev.instanceRoot, 'current'));
@@ -128,8 +128,8 @@ macTest('resolves a custom root by ID, handshakes on separate sockets and select
   expect(() => allocateDevInstance(home, join(alias, 'nested'))).toThrow('INSTANCE_MISMATCH');
   expect(existsSync(join(alias, 'nested'))).toBe(false);
   expect(requestedDevCandidate(root, instanceId)).toBeUndefined();
-  await dev.requestCandidate('company', 'confirmed-merge');
-  expect(requestedDevCandidate(root, instanceId)).toEqual({ instanceId, companyId: 'company', reference: 'confirmed-merge' });
+  await dev.requestCandidate('world', 'confirmed-merge');
+  expect(requestedDevCandidate(root, instanceId)).toEqual({ instanceId, worldId: 'world', reference: 'confirmed-merge' });
   expect(existsSync(join(prod.instanceRoot, devCandidateFile))).toBe(false);
   expect(() => requestedDevCandidate(root, 'prod')).toThrow(thrownMismatch);
 
@@ -203,7 +203,7 @@ it('prepares managed tools only for the supervisor and removes inherited session
   const inherited = { PATH: [foreign, tools].join(delimiter), RAWDESK_INSTANCE_ID: 'prod',
     RAWDESK_ROOT: prod.instanceRoot, RAWDESK_SESSION_TOKEN: 'foreign-token', MCP_SESSION_TOKEN: 'foreign-token',
     RAWDESK_SUPERVISOR_LOCK_FD: '99', TMPDIR: prod.instanceRoot, LANG: 'C' };
-  const query = ['conversation', 'read', '--company=company', '--role=ceo'];
+  const query = ['conversation', 'read', '--world=world', '--role=ceo'];
   // No git or gh in PATH yet. Read-only clients must still be launchable.
   const local = await dev.launch('cli', query, undefined, inherited);
   const remote = await dev.launch('cli', query, 'prod', { ...inherited, RAWDESK_INSTANCE_ID: dev.instance.instanceId });
@@ -269,7 +269,7 @@ macTest('executes the installed launcher with its own target or either explicit 
       { mode: 0o700 });
   }
   const env = { HOME: home, PATH: '', RAWDESK_INSTANCE_ID: 'prod', RAWDESK_SESSION_TOKEN: 'foreign-token' };
-  const query = ['conversation', 'read', '--company=company', '--role=ceo'];
+  const query = ['conversation', 'read', '--world=world', '--role=ceo'];
   for (const [entry, prefix, id] of [
     [installed, [], dev.instance.instanceId], [installed, ['--instance=prod'], 'prod'],
     [installed, ['--instance', 'prod'], 'prod'], [checkout, [dev.instance.instanceId], dev.instance.instanceId],
@@ -318,12 +318,12 @@ it('forwards candidate selection only to the same instance and canonical directo
   const { dev, prod, prodAddress, home } = await pair();
   const alias = join(home, 'alternate-home');
   await symlink(home, alias, directoryLink);
-  const company = { ...dev.instance, companyId: 'company' };
+  const world = { ...dev.instance, worldId: 'world' };
   const build = { buildId: 'first', artifactDigest: 'a'.repeat(64) };
   const prepared: Parameters<RuntimeSupervisor['select']>[0] = {
     candidate: { buildId: 'next', artifactDigest: 'b'.repeat(64) }, initiatingRoleId: 'ceo', nextEngineLaunchId: 'next',
-    previousWriter: { company, build, engineLaunchId: 'first', writerEpoch: 1 },
-    ticket: { company, updateId: 'update', bindingDigest: 'c'.repeat(64),
+    previousWriter: { world, build, engineLaunchId: 'first', writerEpoch: 1 },
+    ticket: { world, updateId: 'update', bindingDigest: 'c'.repeat(64),
       target: { kind: 'pullRequestMerge', pullRequest: { repository: 'sample/repo', number: 1 },
         headSha: '1'.repeat(40), targetBranch: 'main', strategy: 'merge' },
       consumption: { actionId: 'merge', approvalId: 'approval', commandId: 'command', decisionId: 'decision',

@@ -4,16 +4,16 @@ import type {
   ActionBinding, ActionResult, Approval, ApprovalConsumption, ApprovalDecision, ApprovalTarget,
   ApproveParams, IrreversibleRule, ManagedAction, RejectParams, RuleSet, SetRulesParams,
 } from '@rawdesk/contracts/approval';
-import type { CompanyAddress, MessageAuthor, RequestEnvelope } from '@rawdesk/contracts/base';
+import type { WorldAddress, MessageAuthor, RequestEnvelope } from '@rawdesk/contracts/base';
 import type { InboxItem, OwnerDecision } from '@rawdesk/contracts/owner';
 import { getValidator } from '@rawdesk/contracts/approval/validate';
 
 type Reader = {
-  company: CompanyAddress;
+  world: WorldAddress;
   readRow(ref: { domain: string; id: string }): { version: number; value: Record<string, unknown> } | undefined;
 };
-type DecisionRequest = RequestEnvelope<'approvals.approve', CompanyAddress, ApproveParams>
-  | RequestEnvelope<'approvals.reject', CompanyAddress, RejectParams>;
+type DecisionRequest = RequestEnvelope<'approvals.approve', WorldAddress, ApproveParams>
+  | RequestEnvelope<'approvals.reject', WorldAddress, RejectParams>;
 type Report = { report?: string; options?: string[]; reportAuthor?: Pick<MessageAuthor, 'kind' | 'subjectId'> };
 type StoredApproval = Approval & Report & { decisionId?: string; consumptionId?: string; conditionsDigest?: string; invalidReason?: string };
 export type InactiveState = Extract<Approval['state'], 'requestClosed' | 'expired' | 'targetChanged'>;
@@ -30,8 +30,8 @@ function change(domain: string, id: string, value: Record<string, unknown>, vers
   return { ref: { domain, id }, expectedVersion: version, next: { version: version + 1, value } };
 }
 
-export const rulesRef = { domain: 'approvals.rules', id: 'company' };
-export const rulesTargetId = (company: CompanyAddress) => 'approvals.rules:' + company.companyId;
+export const rulesRef = { domain: 'approvals.rules', id: 'world' };
+export const rulesTargetId = (world: WorldAddress) => 'approvals.rules:' + world.worldId;
 export const approvalRef = (id: string) => ({ domain: 'approvals.approval', id });
 export const approvalIdFor = (actionId: string) => 'approval/' + actionId;
 
@@ -60,10 +60,10 @@ function checkOwner(request: { method: string; commandId: string; expectedVersio
   }
 }
 
-export function setRules(tx: Reader, request: RequestEnvelope<'approvals.setRules', CompanyAddress, Pick<SetRulesParams, 'rules'>>,
+export function setRules(tx: Reader, request: RequestEnvelope<'approvals.setRules', WorldAddress, Pick<SetRulesParams, 'rules'>>,
   owner: Pick<OwnerDecision, 'operation' | 'commandId' | 'targetId' | 'targetVersion'>) {
   const version = rules(tx).version;
-  checkOwner(request, owner, rulesTargetId(tx.company), version);
+  checkOwner(request, owner, rulesTargetId(tx.world), version);
   const result: RuleSet = { rules: request.params.rules, version: version + 1 };
   return { result, changes: { rows: [change(rulesRef.domain, rulesRef.id, result, version)] } };
 }

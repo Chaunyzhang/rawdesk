@@ -11,13 +11,13 @@ import type { SessionToken } from '@rawdesk/contracts/work';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
 import { takeInterventionMail } from '../../../src/execution/intervene.js';
 import { dispatchWorkspace } from '../../../src/execution/wake.js';
-import { business, ceo, company, editor, fixture, global, host, office, owner, repo } from './fixture.js';
+import { business, ceo, world, editor, fixture, global, host, office, owner, repo } from './fixture.js';
 
 type Fixture = ReturnType<typeof fixture>;
 const now = () => 1000;
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-const control = { address: company, controlId: 'test-desktop', publicKey };
-const header = { target: company, protocolMajor: 1 };
+const control = { address: world, controlId: 'test-desktop', publicKey };
+const header = { target: world, protocolMajor: 1 };
 
 function applied<T extends Record<string, unknown>>(receipt: Receipt<T>): T {
   if ('error' in receipt) throw Error(JSON.stringify(receipt.error));
@@ -30,10 +30,10 @@ function signed(f: Fixture, command: WireCommandEnvelope, targetId: string) {
   return { challenge, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge)), privateKey).toString('base64') };
 }
 
-it('emits one company inbox alert at each crossing of 80 and 100 percent', () => {
+it('emits one world inbox alert at each crossing of 80 and 100 percent', () => {
   const f = fixture();
   try {
-    const limit = { scope: { kind: 'company' as const, scopeId: company.companyId, currency: 'USD' }, limit: 100 };
+    const limit = { scope: { kind: 'world' as const, scopeId: world.worldId, currency: 'USD' }, limit: 100 };
     const target = limitTarget(limit.scope);
     const command = { ...header, method: 'budget.setLimit', commandId: 'set-budget', expectedVersion: 0, params: { limit } };
     applied(executeOwnerChange(f.writer, { ...command, params: { limit, proof: signed(f, command, target.targetId) } },
@@ -49,7 +49,7 @@ it('emits one company inbox alert at each crossing of 80 and 100 percent', () =>
     f.write(tx => {
       for (const { id, threshold } of alerts()) {
         const item = tx.readRow({ domain: 'owner-inbox.item', id: String(id) })?.value;
-        expect(item).toMatchObject({ ...global, kind: 'budget.alert', sourceId: id, sourceRole: ceo, visibility: 'company', status: 'open' });
+        expect(item).toMatchObject({ ...global, kind: 'budget.alert', sourceId: id, sourceRole: ceo, visibility: 'world', status: 'open' });
         expect(item).not.toHaveProperty('businessId');
         expect(item?.body).toContain(threshold === 80 ? '80%' : '已用满');
       }
@@ -83,7 +83,7 @@ function requestDecision(f: Fixture, scope: ExecutionScope, open: ReturnType<Fix
   return { approval, decision, lookup, live };
 }
 
-it('keeps a signed company approval on its original tool request when a new session opens in the same generation', () => {
+it('keeps a signed world approval on its original tool request when a new session opens in the same generation', () => {
   const f = fixture();
   try {
     f.post(global, 'first', office);
@@ -92,7 +92,7 @@ it('keeps a signed company approval on its original tool request when a new sess
     const { approval, decision, lookup, live } = requestDecision(f, global, hot, 'approve');
     f.write(tx => {
       const item = tx.readRow({ domain: 'owner-inbox.item', id: approval.itemId })?.value;
-      expect(item).toMatchObject({ ...global, kind: 'approval', visibility: 'company', sourceRole: ceo, status: 'resolved' });
+      expect(item).toMatchObject({ ...global, kind: 'approval', visibility: 'world', sourceRole: ceo, status: 'resolved' });
       expect(item).not.toHaveProperty('businessId');
       expect(recheckManagedApproval(tx, approval.approvalId, lookup, now())).toMatchObject({ ...global, request: live.binding.request });
     });

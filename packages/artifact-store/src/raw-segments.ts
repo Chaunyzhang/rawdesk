@@ -12,12 +12,12 @@ import type { RoundBinding } from '@rawdesk/contracts/round';
 import type { FrameHeader, StreamACK, StreamPosition, TreeRef } from '@rawdesk/contracts/tree';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 
-type ArchiveOwner = { scope?: never; companyId?: never; businessId: string } | ExecutionScope;
+type ArchiveOwner = { scope?: never; worldId?: never; businessId: string } | ExecutionScope;
 export type ArchiveBinding = ArchiveOwner & { attemptId: string; tree: TreeRef };
 
 export function archiveBinding(binding: RoundBinding<'wire'>, tree: TreeRef): ArchiveBinding {
-  const owner = readExecutionScope(binding.round.role.companyId, binding);
-  return { ...(owner.scope === 'company' ? owner : { businessId: owner.businessId }), attemptId: binding.round.attemptId, tree };
+  const owner = readExecutionScope(binding.round.role.worldId, binding);
+  return { ...(owner.scope === 'world' ? owner : { businessId: owner.businessId }), attemptId: binding.round.attemptId, tree };
 }
 
 type Segment = ArchiveBinding & { stream: StreamPosition['stream']; first: number; last: number };
@@ -58,7 +58,7 @@ async function* records(segment: SealedSegment) {
 async function archive(root: string, input: SealedSegment): Promise<ArchivedSegment> {
   if (!Number.isSafeInteger(input.first) || !Number.isSafeInteger(input.last) || input.first < 1 || input.last < input.first)
     throw new Error('Invalid segment range');
-  const directory = input.scope === 'company' ? 'company-' + createHash('sha256').update(input.companyId).digest('hex') :
+  const directory = input.scope === 'world' ? 'world-' + createHash('sha256').update(input.worldId).digest('hex') :
     createHash('sha256').update(input.businessId).digest('hex');
   const dir = join(root, directory);
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -98,15 +98,15 @@ if (parentPort && workerData?.rawDeskArchiveRoot) {
 
 export function readArchiveAttempt(tx: WriteTransaction, binding: ArchiveBinding) {
   const attempt = tx.readRow({ domain: 'occupancy.attempt', id: binding.attemptId })?.value;
-  const companyId = tx.company.companyId;
+  const worldId = tx.world.worldId;
   if (!attempt || !isDeepStrictEqual(attempt.tree, binding.tree) ||
-      !isDeepStrictEqual(readExecutionScope(companyId, attempt.binding as RoundBinding<'wire'>), readExecutionScope(companyId, binding))) {
+      !isDeepStrictEqual(readExecutionScope(worldId, attempt.binding as RoundBinding<'wire'>), readExecutionScope(worldId, binding))) {
     throw new Error('Segment belongs to another binding');
   }
   return attempt;
 }
 
-// Called in the company writer. Keep one reference per sealed range. A later
+// Called in the world writer. Keep one reference per sealed range. A later
 // range can land ahead of a gap without authorizing disposal of the missing bytes.
 export function registerSegment(tx: WriteTransaction, segment: ArchivedSegment): StreamPosition {
   readArchiveAttempt(tx, segment);
@@ -183,7 +183,7 @@ export function segmentArchiver(root: string) {
   };
 }
 
-// The reader supplies sealed files on the company host (transferred unchanged
+// The reader supplies sealed files on the world host (transferred unchanged
 // for a remote tree). Only the writer's committed position goes back to the proxy.
 export async function archiveSealedSegments(root: string, segments: AsyncIterable<SealedSegment>, ports: {
   commit(segment: ArchivedSegment): Promise<StreamPosition>;

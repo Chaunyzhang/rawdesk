@@ -8,8 +8,8 @@ import { peerStreams, receiveSegment } from './peer-streams.js';
 import { executorSessionRpc } from './peer-rpc.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
-import type { CompanyAddress, InstanceAddress, InstanceConfiguration } from '@rawdesk/contracts/base';
-import { sameCompany, sameInstance } from '@rawdesk/contracts/devices';
+import type { WorldAddress, InstanceAddress, InstanceConfiguration } from '@rawdesk/contracts/base';
+import { sameWorld, sameInstance } from '@rawdesk/contracts/devices';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
@@ -23,7 +23,7 @@ import type { startPairing, PairOptions } from './pairing.js';
 import type { DispatchHandler } from './host-dispatch.js';
 
 type Pairing = Awaited<ReturnType<typeof startPairing>>;
-type Writer = (company: CompanyAddress, engineLaunchId: string, value: object, signal: AbortSignal) => Promise<unknown>;
+type Writer = (world: WorldAddress, engineLaunchId: string, value: object, signal: AbortSignal) => Promise<unknown>;
 const validLaunch = roundValidator('#/definitions/RemoteLaunchPermit') as (value: unknown) => value is PeerLaunch;
 const validTree = roundValidator('#/definitions/TreeRef') as (value: unknown) => value is PeerLaunch['tree'];
 const validRole = baseValidator('#/definitions/RoleAddress');
@@ -44,10 +44,10 @@ const peerRpcOperations = {
   'execution.rpcLink': { kind: 'query', version: 1 },
 } satisfies LanPorts['operations'];
 type RpcWriter = {
-  current(company: CompanyAddress): string | undefined;
-  call(company: CompanyAddress, engineLaunchId: string, action: PeerRpcAction, value?: object): Promise<unknown>;
+  current(world: WorldAddress): string | undefined;
+  call(world: WorldAddress, engineLaunchId: string, action: PeerRpcAction, value?: object): Promise<unknown>;
 };
-const companyOps: LanPorts['operations'] = { 'execution.managedTool': { kind: 'command', version: 1 }, 'execution.segment': { kind: 'chunk', version: 1 }, 'execution.roundCallback': { kind: 'command', version: 1 }, ...peerRpcOperations };
+const worldOps: LanPorts['operations'] = { 'execution.managedTool': { kind: 'command', version: 1 }, 'execution.segment': { kind: 'chunk', version: 1 }, 'execution.roundCallback': { kind: 'command', version: 1 }, ...peerRpcOperations };
 export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pairing: () => Pick<Pairing, 'live' | 'request'> & Partial<Pick<Pairing, 'onLink' | 'chunk'>>) {
   let writer: Writer | undefined;
   let rpcWriter: RpcWriter | undefined;
@@ -63,10 +63,10 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
     if (live.peer.mode !== 'executor' || observed.has(live.signal)) return;
     observed.add(live.signal);
     live.signal.addEventListener('abort', () => {
-      for (const company of live.peer.allowedCompanies ?? []) {
-        if (!sameInstance(company, local)) continue;
-        const engine = activeWriter?.(company.companyId)?.engineLaunchId;
-        if (engine) void writer?.(company, engine, { method: 'peerDisconnected', peer: { engineLaunchId: engine,
+      for (const world of live.peer.allowedWorlds ?? []) {
+        if (!sameInstance(world, local)) continue;
+        const engine = activeWriter?.(world.worldId)?.engineLaunchId;
+        if (engine) void writer?.(world, engine, { method: 'peerDisconnected', peer: { engineLaunchId: engine,
           execution: live.peer.address, connectionGeneration: live.connectionGeneration } }, shutdown.signal).catch(() => {});
       }
     }, { once: true });
@@ -74,18 +74,18 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
   type RemoteAttempt = { execution: InstanceAddress; connectionGeneration: number };
   async function writerReady(identity: WriterIdentity, list: (writer: WriterIdentity) => Promise<unknown>) {
     if (!writer) return;
-    const { company, engineLaunchId } = identity;
+    const { world, engineLaunchId } = identity;
     const { remoteAttempts: pending = [] } = await list(identity) as { remoteAttempts?: RemoteAttempt[] };
     if (!pending.length && !executors.size) return;
     const route = pairing();
     for (const attempt of pending) {
       const live = route.live(attempt.execution);
-      if (live) observeLink(live, company);
-      else await writer(company, engineLaunchId, { method: 'peerDisconnected', peer: { engineLaunchId, ...attempt } }, shutdown.signal);
+      if (live) observeLink(live, world);
+      else await writer(world, engineLaunchId, { method: 'peerDisconnected', peer: { engineLaunchId, ...attempt } }, shutdown.signal);
     }
     await Promise.allSettled([...executors.values()].map(async subject => {
       const live = route.live(subject.peer.address);
-      if (!live || !live.commandVersions['execution.resumeStreams'] || !live.peer.allowedCompanies?.some(allowed => sameCompany(allowed, company))) return;
+      if (!live || !live.commandVersions['execution.resumeStreams'] || !live.peer.allowedWorlds?.some(allowed => sameWorld(allowed, world))) return;
       await route.request(live.peer, live.connectionGeneration, 'command', { protocolMajor: 1, commandId: randomUUID(),
         method: 'execution.resumeStreams', target: live.peer.address, params: { engineLaunchId } }, AbortSignal.any([live.signal, shutdown.signal, AbortSignal.timeout(30_000)]));
     }));
@@ -100,20 +100,20 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
     const host = mode === 'executor' ? officialPeerHost(endpoint.instanceRoot, local, versionRoot, socketDirectory(endpoint), rpc, executorBuildVerifier(endpoint.instanceRoot)) : undefined;
     runtime = host;
     const executor = host && peerExecutor(endpoint.instanceRoot, local, host.run, host);
-    const operations = host ? executorOps : companyOps;
+    const operations = host ? executorOps : worldOps;
     const channels = new Map<string, { subject: Subject; signal: AbortSignal }>();
     const started = new Map<string, { channel: AbortSignal; stop: AbortController; engine: string; finished: Promise<void>; retry: boolean }>();
     function callback(subject: Subject, launch: PeerLaunch, signal: AbortSignal, method: string, params: unknown) {
-      const company = { ...subject.peer.address, companyId: subject.peer.companyId! };
+      const world = { ...subject.peer.address, worldId: subject.peer.worldId! };
       return pairing().request(subject.peer, subject.connectionGeneration, 'command', { protocolMajor: 1, commandId: randomUUID(),
-        method: method === 'managedTool' ? 'execution.managedTool' : 'execution.roundCallback', target: company, params: { launch, method, params } }, signal);
+        method: method === 'managedTool' ? 'execution.managedTool' : 'execution.roundCallback', target: world, params: { launch, method, params } }, signal);
     }
     async function startStreams(launch: PeerLaunch, recovering: boolean, engine?: string) {
-      const company = { ...launch.header.sender, companyId: launch.permit.binding.round.role.companyId };
-      const channel = channels.get(JSON.stringify([company.deviceId, company.instanceId, company.companyId]));
+      const world = { ...launch.header.sender, worldId: launch.permit.binding.round.role.worldId };
+      const channel = channels.get(JSON.stringify([world.deviceId, world.instanceId, world.worldId]));
       if (!channel || !host) return;
       const { subject, signal } = channel;
-      const route = pairing(), live = route.live(company);
+      const route = pairing(), live = route.live(world);
       if (!route.chunk || !live?.commandVersions['execution.segment'] || signal.aborted || live.connectionGeneration !== subject.connectionGeneration) return;
       const id = launch.tree.launchId;
       const prior = started.get(id);
@@ -133,7 +133,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
         const h = request?.header ?? launch.header;
         data.throwIfAborted();
         if (engine && h.engineLaunchId !== engine) throw localFailure('HOST_OFFLINE');
-        const link = { company, execution: local, engineLaunchId: h.engineLaunchId, connectionGeneration: subject.connectionGeneration,
+        const link = { world, execution: local, engineLaunchId: h.engineLaunchId, connectionGeneration: subject.connectionGeneration,
           commandVersions: { ...live.commandVersions, 'execution.archiveAck': live.commandVersions['execution.segment'] } };
         readers.engine = h.engineLaunchId;
         const archive = (offline = false) => {
@@ -141,7 +141,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
           archiving = true;
           host.archive(id, peerStreams(endpoint.instanceRoot, join(socketDirectory(endpoint), id), launch, link, data,
             (segment, bytes, stop) => route.chunk!(live.peer, subject.connectionGeneration, { protocolMajor: 1,
-              commandId: segment.header.requestId, method: segment.kind, target: company, params: { segment } }, bytes, stop), offline));
+              commandId: segment.header.requestId, method: segment.kind, target: world, params: { segment } }, bytes, stop), offline));
         };
         if (request) {
           try { readers.retry = await host.resume(launch, link, request, resumed!.active, report, data, archive) === false; }
@@ -166,13 +166,13 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
         closed.addEventListener('abort', () => { if (executors.get(key) === subject) executors.delete(key); }, { once: true });
         return;
       }
-      if (subject.peer.mode !== 'company' || !subject.peer.companyId) return;
-      const company = { ...subject.peer.address, companyId: subject.peer.companyId };
+      if (subject.peer.mode !== 'world' || !subject.peer.worldId) return;
+      const world = { ...subject.peer.address, worldId: subject.peer.worldId };
       const signal = AbortSignal.any([shutdown.signal, closed]);
-      channels.set(JSON.stringify([company.deviceId, company.instanceId, company.companyId]), { subject, signal });
-      void executor.originals(company).then(list => Promise.allSettled(list.map(launch => startStreams(launch, true)))).catch(() => {});
-    }, ...(host && executor && { async metrics(company?: CompanyAddress) {
-      const sample = await host.metrics(company);
+      channels.set(JSON.stringify([world.deviceId, world.instanceId, world.worldId]), { subject, signal });
+      void executor.originals(world).then(list => Promise.allSettled(list.map(launch => startStreams(launch, true)))).catch(() => {});
+    }, ...(host && executor && { async metrics(world?: WorldAddress) {
+      const sample = await host.metrics(world);
       return { ...sample, queuedLaunchIds: [...new Set([...sample.queuedLaunchIds, ...executor.pending()])] };
     } }), ...(rpc && { sessionRpc: rpc.local }), remote: { operations, async *deliver(_kind, wire, hello, signal, bytes) {
       const route = pairing();
@@ -182,14 +182,14 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
       if (!p || typeof p !== 'object' || Array.isArray(p)) throw localFailure('INVALID_ARGUMENT');
       if (!host || !executor) {
         if (Object.hasOwn(peerRpcOperations, wire.method)) {
-          const company = wire.target as CompanyAddress;
-          if (!rpcWriter || !company.companyId || !sameInstance(company, local) || live.peer.mode !== 'executor' ||
-              !live.peer.allowedCompanies?.some(allowed => sameCompany(allowed, company)))
+          const world = wire.target as WorldAddress;
+          if (!rpcWriter || !world.worldId || !sameInstance(world, local) || live.peer.mode !== 'executor' ||
+              !live.peer.allowedWorlds?.some(allowed => sameWorld(allowed, world)))
             throw localFailure('ACCESS_DENIED', wire.commandId);
-          const engineLaunchId = rpcWriter.current(company);
+          const engineLaunchId = rpcWriter.current(world);
           if (!engineLaunchId) throw localFailure('HOST_OFFLINE', wire.commandId);
           if (wire.method === 'execution.rpcLink') {
-            try { await rpcWriter.call(company, engineLaunchId, 'peerRpcLink'); }
+            try { await rpcWriter.call(world, engineLaunchId, 'peerRpcLink'); }
             catch (reason) {
               if ((reason as { error?: { code?: string } })?.error?.code === 'INVALID_ARGUMENT')
                 throw localFailure('PROTOCOL_UNSUPPORTED', wire.commandId);
@@ -198,22 +198,22 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
             yield { engineLaunchId };
             return;
           }
-          const link = { company, execution: live.peer.address, engineLaunchId, trustVersion: live.trustVersion,
+          const link = { world, execution: live.peer.address, engineLaunchId, trustVersion: live.trustVersion,
             subject: { peer: live.peer, connectionGeneration: live.connectionGeneration }, connectionGeneration: live.connectionGeneration,
             commandVersions: Object.fromEntries(Object.entries(peerRpcOperations).map(([key, op]) => [key, op.version])) };
           if (p.frame?.originalRequestId !== wire.commandId) throw localFailure('INVALID_ARGUMENT', wire.commandId);
-          yield await rpcWriter.call(company, engineLaunchId, wire.method === 'execution.rpc' ? 'peerRpc' : 'peerRpcLookup', { frame: p.frame, link });
+          yield await rpcWriter.call(world, engineLaunchId, wire.method === 'execution.rpc' ? 'peerRpc' : 'peerRpcLookup', { frame: p.frame, link });
           return;
         }
         const { launch, method, params } = p;
         if (!writer || live.peer.mode !== 'executor') throw localFailure('ACCESS_DENIED');
-        const company = wire.target as CompanyAddress;
-        if (!sameInstance(company, local)) throw localFailure('ACCESS_DENIED');
-        const engineLaunchId = activeWriter?.(company.companyId)?.engineLaunchId;
+        const world = wire.target as WorldAddress;
+        if (!sameInstance(world, local)) throw localFailure('ACCESS_DENIED');
+        const engineLaunchId = activeWriter?.(world.worldId)?.engineLaunchId;
         if (!engineLaunchId) throw localFailure('HOST_OFFLINE');
-        const peer = { company, execution: live.peer.address, engineLaunchId, subject: { peer: live.peer, connectionGeneration: live.connectionGeneration },
+        const peer = { world, execution: live.peer.address, engineLaunchId, subject: { peer: live.peer, connectionGeneration: live.connectionGeneration },
           trustVersion: live.trustVersion, connectionGeneration: live.connectionGeneration, commandVersions: route.chunk ? live.commandVersions : {} };
-        const commit = (value: object) => writer!(company, engineLaunchId, value, signal);
+        const commit = (value: object) => writer!(world, engineLaunchId, value, signal);
         if (wire.method === 'execution.segment' && bytes) {
           const segment = p.segment;
           if (!segment || wire.commandId !== segment.header?.requestId) throw localFailure('INVALID_ARGUMENT');
@@ -224,34 +224,34 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
         }
         if (wire.method === 'execution.managedTool') {
           if (method !== 'managedTool' || !validPeerToolPacket(params) || !validLaunch(launch)) throw localFailure('INVALID_ARGUMENT');
-          if (!rpcWriter || !sameCompany(launch.permit.binding.round.role, company) ||
-              !sameInstance(launch.permit.binding.execution, peer.execution) || rpcWriter.current(company) !== engineLaunchId)
+          if (!rpcWriter || !sameWorld(launch.permit.binding.round.role, world) ||
+              !sameInstance(launch.permit.binding.execution, peer.execution) || rpcWriter.current(world) !== engineLaunchId)
             throw localFailure('ACCESS_DENIED');
-          yield await rpcWriter.call(company, engineLaunchId, 'peerManagedTool', { peer, launch, value: params });
+          yield await rpcWriter.call(world, engineLaunchId, 'peerManagedTool', { peer, launch, value: params });
           return;
         }
         if (wire.method !== 'execution.roundCallback' || !validLaunch(launch) || typeof method !== 'string' || !params || typeof params !== 'object' ||
             !['credentials', 'confirm', 'consume', 'report', 'failed', 'issuedIntervention', 'resume', 'reconnectCheckpoint', 'reconnectReport', 'retainedReport', 'recoveryUnknown'].includes(method) ||
             (method === 'failed' && typeof params.uncertain !== 'boolean')) throw localFailure('INVALID_ARGUMENT');
-        if (!sameCompany(launch.permit.binding.round.role, company) || !sameInstance(launch.permit.binding.execution, live.peer.address))
+        if (!sameWorld(launch.permit.binding.round.role, world) || !sameInstance(launch.permit.binding.execution, live.peer.address))
           throw localFailure('ACCESS_DENIED');
         yield await commit({ launch, peer, method, params });
         return;
       }
-      if (hello.source.mode !== 'company' || !hello.source.companyId) throw localFailure('ACCESS_DENIED');
-      const company = { ...hello.source.address, companyId: hello.source.companyId };
+      if (hello.source.mode !== 'world' || !hello.source.worldId) throw localFailure('ACCESS_DENIED');
+      const world = { ...hello.source.address, worldId: hello.source.worldId };
       if (typeof p.engineLaunchId !== 'string' || !p.engineLaunchId) throw localFailure('INVALID_ARGUMENT');
-      const link: AuthenticatedExecutionLink = { company, execution: local, engineLaunchId: p.engineLaunchId,
+      const link: AuthenticatedExecutionLink = { world, execution: local, engineLaunchId: p.engineLaunchId,
         connectionGeneration: live.connectionGeneration, commandVersions: Object.fromEntries(Object.entries(operations).map(([key, op]) => [key, op.version])) };
       switch (wire.method) {
         case 'execution.resumeStreams':
-          void Promise.allSettled((await executor.originals(company)).map(launch => startStreams(launch, true, p.engineLaunchId)));
+          void Promise.allSettled((await executor.originals(world)).map(launch => startStreams(launch, true, p.engineLaunchId)));
           yield {}; return;
         case 'execution.approval':
-          yield await host.approval(company, live.connectionGeneration, p.engineLaunchId, p); return;
+          yield await host.approval(world, live.connectionGeneration, p.engineLaunchId, p); return;
         case 'execution.control': {
           if (!validTree(p.tree)) throw localFailure('INVALID_ARGUMENT');
-          const original = await executor.admitted(company, p.tree.launchId);
+          const original = await executor.admitted(world, p.tree.launchId);
           if (!original) throw localFailure('ACCESS_DENIED');
           yield await host.control(original, link, p, signal); return;
         }
@@ -270,8 +270,8 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
         case 'execution.accountProbe':
           if (!validTree(p.probe?.tree) || !validSession(p.probe.session) || !validAccount(p.probe.account))
             throw localFailure('INVALID_ARGUMENT');
-          if (!await executor.ownsProbe(company, p.probe.tree, p.probe.session.round, p.probe.account)) throw localFailure('ACCESS_DENIED');
-          yield await host.probe(p.probe, company, signal); return;
+          if (!await executor.ownsProbe(world, p.probe.tree, p.probe.session.round, p.probe.account)) throw localFailure('ACCESS_DENIED');
+          yield await host.probe(p.probe, world, signal); return;
         case 'execution.openRound': {
           yield await executor.open(link, p.frame, p.context, live.signal, async (method, params) => {
             const result = await callback({ peer: live.peer, connectionGeneration: live.connectionGeneration }, p.frame.launch, live.signal, method, params);
@@ -284,15 +284,15 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
       }
     } } };
   }
-  function companyDispatch(bind: Writer, local: InstanceAddress, endpointFor: (id: string) => { engineLaunchId: string } | undefined): DispatchHandler {
+  function worldDispatch(bind: Writer, local: InstanceAddress, endpointFor: (id: string) => { engineLaunchId: string } | undefined): DispatchHandler {
     writer = bind; activeWriter = endpointFor;
     return async (p, socket, engineLaunchId) => {
       const stop = new AbortController();
       socket.once('close', () => stop.abort());
       try {
-        const company = p.link?.company ?? p.company;
+        const world = p.link?.world ?? p.world;
         const execution = p.link?.execution ?? p.execution;
-        if (!company || !execution || !sameInstance(company, local) || endpointFor(company.companyId)?.engineLaunchId !== engineLaunchId)
+        if (!world || !execution || !sameInstance(world, local) || endpointFor(world.worldId)?.engineLaunchId !== engineLaunchId)
           throw localFailure('ACCESS_DENIED');
         const route = pairing(), live = route.live(execution);
         if (!live || live.peer.mode !== 'executor' || (p.link && (p.link.connectionGeneration !== live.connectionGeneration ||
@@ -307,8 +307,8 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
         const result = p.method === 'connect' && (!p.account || !live.commandVersions['execution.describe']) ? {} : await route.request(live.peer, live.connectionGeneration,
           executorOps[method]!.kind === 'query' ? 'query' : 'command', { protocolMajor: 1, commandId: randomUUID(), target: execution, method,
             params: { ...args, engineLaunchId } }, p.method === 'approval' ? AbortSignal.any([stop.signal, AbortSignal.timeout(30_000)]) : stop.signal);
-        const value = p.method === 'approval' ? { ...(result as object), peer: { company, execution, engineLaunchId,
-          connectionGeneration: live.connectionGeneration, trustVersion: live.trustVersion, subject: { peer: live.peer, connectionGeneration: live.connectionGeneration } } } : p.method === 'connect' ? { ...(result as object), accountRef: p.accountRef, company, execution, engineLaunchId,
+        const value = p.method === 'approval' ? { ...(result as object), peer: { world, execution, engineLaunchId,
+          connectionGeneration: live.connectionGeneration, trustVersion: live.trustVersion, subject: { peer: live.peer, connectionGeneration: live.connectionGeneration } } } : p.method === 'connect' ? { ...(result as object), accountRef: p.accountRef, world, execution, engineLaunchId,
           connectionGeneration: live.connectionGeneration, trustVersion: live.trustVersion, commandVersions: live.commandVersions,
           subject: { peer: live.peer, connectionGeneration: live.connectionGeneration } } : result;
         socket.end(JSON.stringify({ value }) + '\n');
@@ -323,7 +323,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
       await Promise.all([local.reconnectHosts(), ...[...writers.values()].map(w => writerReady(w, list))]);
     } };
   }
-  return { options, companyDispatch, reconnect, rpcWriter(bind: RpcWriter) { rpcWriter = bind; },
+  return { options, worldDispatch, reconnect, rpcWriter(bind: RpcWriter) { rpcWriter = bind; },
     start() { if (rpc && pairing().onLink) rpc.start(); },
     close() { shutdown.abort(); rpc?.close(); runtime?.detach(); return archiver.close(); } };
 }
@@ -331,17 +331,17 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
 export type PeerRpcAction = 'peerManagedTool' | 'peerRpc' | 'peerRpcLookup' | 'peerRpcLink';
 
 export function activePeerRpcWriter(writers: ReadonlyMap<string, WriterIdentity>, transfers: ReadonlyMap<string, unknown>,
-  endpointFor: (companyId: string) => { engineLaunchId: string } | undefined,
+  endpointFor: (worldId: string) => { engineLaunchId: string } | undefined,
   writerCall: (writer: WriterIdentity, action: PeerRpcAction, value?: unknown) => Promise<unknown>) {
-  function active({ companyId }: CompanyAddress) {
-    if (transfers.has(companyId)) return;
-    const writer = writers.get(companyId);
-    if (writer && endpointFor(companyId)?.engineLaunchId === writer.engineLaunchId) return writer;
+  function active({ worldId }: WorldAddress) {
+    if (transfers.has(worldId)) return;
+    const writer = writers.get(worldId);
+    if (writer && endpointFor(worldId)?.engineLaunchId === writer.engineLaunchId) return writer;
   }
   return {
-    current(company: CompanyAddress) { return active(company)?.engineLaunchId; },
-    call(company: CompanyAddress, launch: string, action: PeerRpcAction, value?: object) {
-      const writer = active(company);
+    current(world: WorldAddress) { return active(world)?.engineLaunchId; },
+    call(world: WorldAddress, launch: string, action: PeerRpcAction, value?: object) {
+      const writer = active(world);
       if (!writer || writer.engineLaunchId !== launch) throw localFailure('HOST_OFFLINE');
       return writerCall(writer, action, value);
     },

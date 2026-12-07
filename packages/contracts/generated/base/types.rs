@@ -20,20 +20,20 @@ pub struct HarnessSelection {
     pub model: Option<String>,
 }
 
-/// A workspace is selected separately. Company work omits businessId, business work
-/// identifies both owners.
+/// A workspace is selected separately. World work omits businessId, business work identifies
+/// both owners.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
 
-    pub company_id: String,
-
     pub scope: ScopeKind,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,7 +41,7 @@ pub struct ExecutionScope {
 pub enum ScopeKind {
     Business,
 
-    Company,
+    World,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -50,8 +50,8 @@ pub struct DeviceAddress {
     pub device_id: String,
 }
 
-/// Explicit startup selection. Existing installations without a mode are company hosts. An
-/// executor has an instance root and no company database. Test instances use their own
+/// Explicit startup selection. Existing installations without a mode are world hosts. An
+/// executor has an instance root and no world database. Test instances use their own
 /// identity and opt in to loopback pairing.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstanceConfiguration {
@@ -81,9 +81,9 @@ pub enum InstanceKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstanceMode {
-    Company,
-
     Executor,
+
+    World,
 }
 
 /// The receiving connection supplies the authenticated caller independently of this request.
@@ -108,18 +108,18 @@ pub struct CommandEnvelope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetAddress {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
-/// The sequence identifies the durable company commit. Result is the registered operation’s
+/// The sequence identifies the durable world commit. Result is the registered operation’s
 /// response data.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -234,7 +234,7 @@ pub enum FailedReceiptStatus {
     NeedsReconciliation,
 }
 
-/// The sequence identifies the durable company commit. Result is the registered operation’s
+/// The sequence identifies the durable world commit. Result is the registered operation’s
 /// response data.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -294,13 +294,11 @@ pub struct ReadOrganizationParams {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrganizationSnapshot {
-    pub companies: Vec<CreatedOrganization>,
+    pub worlds: Vec<CreatedOrganization>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreatedOrganization {
-    pub company: CompanyAddress,
-
     pub roles: Vec<RoleSummary>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -309,16 +307,8 @@ pub struct CreatedOrganization {
     pub version: i64,
 
     pub workspace: WorkspaceRef,
-}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompanyAddress {
-    pub company_id: String,
-
-    pub device_id: String,
-
-    pub instance_id: String,
+    pub world: WorldAddress,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -332,16 +322,16 @@ pub struct RoleSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleAddress {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     pub role_id: String,
+
+    pub world_id: String,
 }
 
-/// The current objects of the company next to the Stage-1 role list and preferred workspace.
+/// The current objects of the world next to the Stage-1 role list and preferred workspace.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrganizationStructure {
     pub objects: Vec<OrganizationObject>,
@@ -370,7 +360,7 @@ pub struct OrganizationObject {
     pub version: i64,
 }
 
-/// Immutable reference interpreted within the addressed company.
+/// Immutable reference interpreted within the addressed world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleAvatarRef {
@@ -441,7 +431,7 @@ pub struct SkillRef {
     pub version: String,
 }
 
-/// Stable object inside the addressed company.
+/// Stable object inside the addressed world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrganizationSubject {
     pub id: String,
@@ -452,11 +442,11 @@ pub struct OrganizationSubject {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SubjectKind {
-    Company,
-
     Node,
 
     Role,
+
+    World,
 }
 
 /// Editable fields. A supplied roots or relations collection replaces the collection for
@@ -500,20 +490,20 @@ pub struct DefaultRootClass {
     pub root_id: String,
 }
 
-/// A workspace is selected separately. Company work omits businessId, business work
-/// identifies both owners.
+/// A workspace is selected separately. World work omits businessId, business work identifies
+/// both owners.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionScopeClass {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
 
-    pub company_id: String,
-
     pub scope: ScopeKind,
+
+    pub world_id: String,
 }
 
 /// A named, directed edge. Responsibility belongs to this relationship.
@@ -556,6 +546,16 @@ pub enum RootKind {
     Repository,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub world_id: String,
+}
+
 /// Some Stage-1 messages and original source references had no ownership fields at all.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -571,9 +571,6 @@ pub struct SendMessageParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_kind: Option<MessageCauseKind>,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
     pub conversation_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -584,7 +581,7 @@ pub struct SendMessageParams {
 
     pub message_id: String,
 
-    /// Recipient roles. An empty list sends only to the company owner in this conversation.
+    /// Recipient roles. An empty list sends only to the world owner in this conversation.
     pub recipients: Vec<RoleAddress>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -595,6 +592,9 @@ pub struct SendMessageParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 /// Meaning of causeId: a replied-to message, a related assignment, the original source being
@@ -722,8 +722,6 @@ pub struct BlindReplyView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageAuthor {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
@@ -731,6 +729,8 @@ pub struct MessageAuthor {
     pub kind: Kind,
 
     pub subject_id: String,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -743,7 +743,7 @@ pub enum Kind {
     System,
 }
 
-/// The original command receipt on this company writer.
+/// The original command receipt on this world writer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptRef {
@@ -786,9 +786,6 @@ pub struct Message {
 
     pub commit_sequence: i64,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
     pub conversation_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -801,7 +798,7 @@ pub struct Message {
 
     pub message_id: String,
 
-    /// An empty list records a message for the company owner with no per-role delivery.
+    /// An empty list records a message for the world owner with no per-role delivery.
     pub recipients: Vec<RoleAddress>,
 
     /// This letter’s original record once collected.
@@ -818,6 +815,9 @@ pub struct Message {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -989,25 +989,25 @@ pub struct RuntimeStatusParams {
 pub struct RuntimeStatus {
     pub build_id: String,
 
-    pub companies: Vec<CompanyRuntimeStatus>,
-
     pub engine_launch_id: String,
 
     pub instance: InstanceAddress,
+
+    pub worlds: Vec<WorldRuntimeStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CompanyRuntimeStatus {
+pub struct WorldRuntimeStatus {
     pub commit_sequence: i64,
 
-    pub company: CompanyAddress,
+    pub world: WorldAddress,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum OrganizationCreateTarget {
-    CompanyAddress(CompanyAddress),
+    WorldAddress(WorldAddress),
     InstanceAddress(InstanceAddress),
 }
 

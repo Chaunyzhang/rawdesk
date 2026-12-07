@@ -6,10 +6,10 @@ import { injectCredentials, workPrompt, type AuthenticatedExecution, type Inject
 
 it('injects each business marker only into its authenticated process and retains only references in the audit', () => {
   const peer = { deviceId: 'executor', instanceId: 'prod' };
-  const company = { deviceId: 'holding-mac', instanceId: 'prod', companyId: 'company' };
+  const world = { deviceId: 'holding-mac', instanceId: 'prod', worldId: 'world' };
   const rows = new Map<string, { version: number; value: Record<string, unknown> }>();
   const key = (ref: { domain: string; id: string }) => JSON.stringify([ref.domain, ref.id]);
-  const tx: PrivacyReader = { company, readRow: ref => rows.get(key(ref)) };
+  const tx: PrivacyReader = { world, readRow: ref => rows.get(key(ref)) };
   function grantFor(businessId: string, granted = true): ScopeGrant {
     return { businessId, execution: peer, credentialRef: 'publishing', granted };
   }
@@ -26,12 +26,12 @@ it('injects each business marker only into its authenticated process and retains
   const selections = new Map<string, Map<string, number>>();
   function live(businessId: string): AuthenticatedExecution {
     const round: RoundRef = {
-      role: { ...company, roleId: 'worker-' + businessId }, roundId: 'round-' + businessId,
+      role: { ...world, roleId: 'worker-' + businessId }, roundId: 'round-' + businessId,
       attemptId: 'attempt-' + businessId, sessionId: 'session-' + businessId, occupancyGeneration: 1,
     };
     const snapshot = listGrants({
       watermark: 40, rows: Array.from(rows.values(), row => ({ ref: { domain: 'privacy.grant' }, row })),
-    }, company, businessId, 1);
+    }, world, businessId, 1);
     const selected = new Map(snapshot.grants.map(({ grant, version }) => [grant.credentialRef, version]));
     selections.set(round.attemptId, selected);
     const attempt: RoundAttempt = { state: 'starting', binding: {
@@ -92,7 +92,7 @@ it('injects each business marker only into its authenticated process and retains
   });
   expect(JSON.stringify(audits)).not.toContain('synthetic-marker');
 
-  const fresh = live('a'); // Rebind to the newly granted version 3, independent of the company watermark.
+  const fresh = live('a'); // Rebind to the newly granted version 3, independent of the world watermark.
   expect(inject(fresh)[0]?.result).toBe('injected');
   const requested = new Map([['publishing', 3]]);
   const failingSink: AuthenticatedExecution = { ...fresh, inject() { throw new Error('fixture'); } };
@@ -106,11 +106,11 @@ it('injects each business marker only into its authenticated process and retains
 });
 
 it('checks each credential against its own frozen row version in the same attempt', () => {
-  const company = { deviceId: 'host', instanceId: 'prod', companyId: 'company' };
+  const world = { deviceId: 'host', instanceId: 'prod', worldId: 'world' };
   const peer = { deviceId: 'executor', instanceId: 'prod' };
   const businessId = 'biz';
   const round: RoundRef = {
-    role: { ...company, roleId: 'worker' }, roundId: 'round', attemptId: 'attempt', sessionId: 'session', occupancyGeneration: 1,
+    role: { ...world, roleId: 'worker' }, roundId: 'round', attemptId: 'attempt', sessionId: 'session', occupancyGeneration: 1,
   };
   const attempt: RoundAttempt = { state: 'inRound', binding: {
     round, execution: peer, businessId, grantVersion: 1, accountRef: 'account', accountConfigVersion: '1',
@@ -122,7 +122,7 @@ it('checks each credential against its own frozen row version in the same attemp
     return [grantRef(value).id, { value, version }] as const;
   }
   const rows = new Map([grantRow('absent', 1), grantRow('allowed', 1), grantRow('changed', 2), grantRow('second-version', 2)]);
-  const tx: PrivacyReader = { company, readRow: ({ domain, id }) => domain === 'privacy.grant' ? rows.get(id) : undefined };
+  const tx: PrivacyReader = { world, readRow: ({ domain, id }) => domain === 'privacy.grant' ? rows.get(id) : undefined };
   const resolved: string[] = [], injected: string[] = [];
   const { outcomes, changes } = injectCredentials(tx, attempt, {
     round, peer, businessId, inject: ref => injected.push(ref),
@@ -141,7 +141,7 @@ it('checks each credential against its own frozen row version in the same attemp
 });
 
 it('projects only wire fields and real row versions, including revoked and legacy grants', () => {
-  const company = { deviceId: 'host', instanceId: 'prod', companyId: 'company' };
+  const world = { deviceId: 'host', instanceId: 'prod', worldId: 'world' };
   const grant = { businessId: 'a', execution: { deviceId: 'mac', instanceId: 'prod' }, credentialRef: 'ref', granted: true };
   const oldValue = { ...grant, decisionId: 'private-decision', authorizedAt: 281, version: 99,
     execution: { ...grant.execution, internal: 'local-only' } };
@@ -150,9 +150,9 @@ it('projects only wire fields and real row versions, including revoked and legac
   const result = listGrants({ watermark: 512, rows: [
     row('privacy.grant', oldValue, 1), row('privacy.grant', { ...oldValue, businessId: 'b' }, 7),
     row('other', oldValue, 8), row('privacy.grant', revoked, 4),
-  ] }, company, 'a', 7);
+  ] }, world, 'a', 7);
   expect(result).toEqual({ grants: [{ grant: revoked, version: 4 }, { grant, version: 1 }], position: {
-    snapshotId: expect.any(String), target: company, filter: { businessId: 'a' }, watermark: 512, connectionGeneration: 7, complete: true,
+    snapshotId: expect.any(String), target: world, filter: { businessId: 'a' }, watermark: 512, connectionGeneration: 7, complete: true,
   } });
 });
 

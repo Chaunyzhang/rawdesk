@@ -56,7 +56,7 @@ export function transferLiveTree(current: Host, original: OriginalDispatch, port
             vendorConnectionGeneration: cut.vendorConnectionGeneration, vendorSessionId: cut.vendorSessionId, environment: current.environment } });
       } finally { next.off('message', originalChallenge); }
       const writer = ports.writer();
-      if (!writer) throw Error('Company writer unavailable after recycle');
+      if (!writer) throw Error('World writer unavailable after recycle');
       if (!current.handoff && current.socket && !current.socket.destroyed && writer.engineLaunchId === current.registration.engineLaunchId) {
         await activate();
         // The round's socket still owns reports, terminal settlement and the next wake.

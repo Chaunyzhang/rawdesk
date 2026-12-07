@@ -13,10 +13,10 @@ import type { ScheduleRule, SourceDefinition } from '@rawdesk/contracts/collabor
 import { openRoundDigest } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { setDispatch } from '@rawdesk/occupancy/close-worker';
-import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
+import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { readBlindReply } from '@rawdesk/sqlite-store/group-read';
-import { startCompanyReader, type CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { startWorldReader, type WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { occurrenceRef, waitOccurrenceId } from '@rawdesk/wakeups/occurrences';
 import { scheduleTimes } from '@rawdesk/wakeups/schedules';
 import { consumeOpenPermit, markUnconfirmed, takeOpen } from '../../../src/execution/dispatch.js';
@@ -25,8 +25,8 @@ import { prepareRoleSession, settingsFor } from '../../../src/execution/role-inp
 import { deliveryRef, inputRef, occurrenceSelection, prepareMailWake, put, type WakeRequest } from '../../../src/execution/wake.js';
 import { pollSource, recordTerminalLoops, recoverWakeWork, registeredSources, scanSchedules, startTriggerPolling, triggerHandlers,
   wakeReadDomains, wakeStatus, type SafeBoundary } from '../../../src/execution/triggers.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
-import { account, ceo, company, editor, fixture, global, host, office, owner, repo } from '../task-4/fixture.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
+import { account, ceo, world, editor, fixture, global, host, office, owner, repo } from '../task-4/fixture.js';
 import { header, link, running, scope } from '../task-11/fixture.js';
 
 const versions = { 'driver.openRoundV2': 1 };
@@ -34,13 +34,13 @@ const now = Date.parse('2026-11-01T10:00:00Z');
 const rule: ScheduleRule = { ruleId: 'morning', scope, localTime: '2026-11-01T01:30:00',
   timeZone: 'America/Los_Angeles', overlap: 'both', gap: 'skip', missed: 'catchUp', prompt: 'Review open orders' };
 
-function command(writer: ReturnType<typeof companyTransactions>, method: keyof ReturnType<typeof triggerHandlers>,
+function command(writer: ReturnType<typeof worldTransactions>, method: keyof ReturnType<typeof triggerHandlers>,
   params: Record<string, unknown>, expectedVersion?: number, clock = now, caller = owner as Parameters<typeof execute>[2]) {
   return execute(writer, { target: editor, method, params, protocolMajor: 1, commandId: randomUUID(),
     ...(expectedVersion !== undefined && { expectedVersion }) }, caller, triggerHandlers(() => clock)[method]);
 }
 
-function statusSnapshot(db: ReturnType<typeof openCompanyDatabase>): CompanySnapshot {
+function statusSnapshot(db: ReturnType<typeof openWorldDatabase>): WorldSnapshot {
   const rows = db.prepare(`SELECT domain, id, value_json, version, commit_sequence FROM current_rows
     WHERE domain IN (SELECT value FROM json_each(?))`).all(JSON.stringify(wakeReadDomains));
   return { watermark: watermark(db), events: [], rows: rows.map(row => ({
@@ -57,7 +57,7 @@ function take(f: ReturnType<typeof fixture>, request: WakeRequest) {
     { kind: 'tree.challenge', challenge: 'verify', tree: request.tree, header: header('occurrence') }, 'build', versions));
 }
 
-function prepare(db: ReturnType<typeof openCompanyDatabase>, commit: ReturnType<typeof companyCommit>,
+function prepare(db: ReturnType<typeof openWorldDatabase>, commit: ReturnType<typeof worldCommit>,
   budget: ReturnType<typeof fixture>['budget'], occurrenceId: string, commandVersions: Record<string, number> = versions,
   boundary: SafeBoundary = () => true): WakeRequest | undefined {
   return commit('prepare', tx => {
@@ -101,14 +101,14 @@ it.each([['catchUp', 2], ['coalesce', 1], ['skip', 0]] as const)(
       if (missed === 'coalesce') expect(occurrences[0]?.scheduledAt).toBe('2026-11-01T01:30:00-08:00');
       const edited = { ...rule, localTime: '2026-11-01T03:30:00', prompt: 'Revised schedule' };
       expect(command(f.writer, 'wakeups.update', { kind: 'schedule', active: true, rule: edited }, 1).status).toBe('applied');
-      const commit = companyCommit(f.writer, company, owner);
+      const commit = worldCommit(f.writer, world, owner);
       for (const old of occurrences) expect(prepare(f.db, commit, f.budget, old.occurrenceId)).toBeUndefined();
       expect(recoverWakeWork(f.db, now).occurrences).toEqual([]);
       expect(command(f.writer, 'wakeups.remove', { ruleId: rule.ruleId }, 1).status).toBe('failed');
       expect(command(f.writer, 'wakeups.remove', { ruleId: rule.ruleId }, 2).status).toBe('applied');
       f.write(tx => scanSchedules(f.db, tx, now + 3600_000 * 24, now, 'after-remove'));
       expect(recoverWakeWork(f.db, now + 3600_000 * 24).occurrences).toEqual([]);
-      const status = f.write(() => wakeStatus(statusSnapshot(f.db), company, editor, { ruleId: rule.ruleId }));
+      const status = f.write(() => wakeStatus(statusSnapshot(f.db), world, editor, { ruleId: rule.ruleId }));
       expect(status.schedules[0]).toMatchObject({ active: false, version: 3 });
       expect(status.occurrences).toHaveLength(n);
     } finally { f.db.close(); }
@@ -120,7 +120,7 @@ it('opens a scheduled prompt without an invented letter or a mailbox marker', ()
     expect(command(f.writer, 'wakeups.schedule', { ...rule, overlap: 'earlier' }).status).toBe('applied');
     f.write(tx => scanSchedules(f.db, tx, now, now, 'schedule'));
     const [occurrence] = recoverWakeWork(f.db, now).occurrences;
-    const commit = companyCommit(f.writer, company, owner);
+    const commit = worldCommit(f.writer, world, owner);
     const request = prepare(f.db, commit, f.budget, occurrence!.occurrenceId)!;
     const frame = take(f, request);
     expect(frame?.inputs).toEqual([{ kind: 'occurrence', occurrenceId: occurrence!.occurrenceId, scope, prompt: rule.prompt }]);
@@ -168,25 +168,25 @@ it('creates a loop only from the authentic terminal and leaves it pending until 
   const [occurrence] = occurrences;
   expect(occurrence).toMatchObject({ terminalAttemptId: f.round.attemptId,
     reason: 'Previous round ended: vendor/terminal', occurredAt: 1000, scope, workspace: repo });
-  const commit = companyCommit(f.writer, company, owner);
+  const commit = worldCommit(f.writer, world, owner);
   expect(prepare(f.db, commit, f.budget, occurrence!.occurrenceId, versions, () => false)).toBeUndefined();
   expect(prepare(f.db, commit, f.budget, occurrence!.occurrenceId)).toBeDefined();
 });
 
 it('polls a real local command, survives a rollback and restart, and redeems an overlapping event once', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk source-'));
-  const options = { path: join(root, 'company.db'), company };
+  const options = { path: join(root, 'world.db'), world };
   const seeded = fixture();
-  let db: ReturnType<typeof openCompanyDatabase> | undefined;
+  let db: ReturnType<typeof openWorldDatabase> | undefined;
   try {
     seeded.post(scope, 'owner-mail', repo, editor);
     seeded.post(global, 'different-scope', undefined, editor);
     await backup(seeded.db, options.path);
     function restart() {
       db?.close();
-      const current = db = openCompanyDatabase(options);
-      const writer = companyTransactions(current, company);
-      return { db: current, writer, commit: companyCommit(writer, company, owner) };
+      const current = db = openWorldDatabase(options);
+      const writer = worldTransactions(current, world);
+      return { db: current, writer, commit: worldCommit(writer, world, owner) };
     }
     let runtime = restart();
     const executable = process.execPath;
@@ -201,7 +201,7 @@ it('polls a real local command, survives a rollback and restart, and redeems an 
       argv: ['-e', script], credentialRefs: ['ref', 'denied'] };
     expect(command(runtime.writer, 'wakeups.subscribeSource', source)).toMatchObject({ status: 'applied' });
     const read = () => Promise.resolve(runtime.commit('test.reader', tx => ({
-      company: tx.company, commitSequence: tx.commitSequence, findReceipt: tx.findReceipt, readRow: tx.readRow,
+      world: tx.world, commitSequence: tx.commitSequence, findReceipt: tx.findReceipt, readRow: tx.readRow,
     })));
     const resolveCredential = ({ credentialRef }: { credentialRef: string }) =>
       ({ name: credentialRef === 'ref' ? 'TASK19_GRANTED' : 'TASK19_DENIED', value: 'example' });
@@ -228,7 +228,7 @@ it('polls a real local command, survives a rollback and restart, and redeems an 
     const [occurrence] = occurrences;
     expect(occurrence?.payload).toEqual({ cursor: null, cwd: realpathSync(root), granted: true, denied: false });
     const ref = occurrenceRef(occurrence!.occurrenceId);
-    const limit = { kind: 'company' as const, scopeId: company.companyId, currency: 'USD' };
+    const limit = { kind: 'world' as const, scopeId: world.worldId, currency: 'USD' };
     runtime.commit('limit', tx => put(tx, { domain: 'budget.limit', id: ledgerId(limit) }, { scope: limit, limit: 0 }));
     expect(prepare(runtime.db, runtime.commit, seeded.budget, ref.id)).toBeUndefined();
     expect(runtime.commit('read', tx => tx.readRow(ref)?.value)).toMatchObject({ status: 'pending' });
@@ -256,7 +256,7 @@ it('polls a real local command, survives a rollback and restart, and redeems an 
     expect(runtime.commit('permit', tx => consumeOpenPermit(tx, seeded.budget, frame.permit))).toBe('consumed');
     expect(runtime.commit('duplicate', tx => takeOpen(tx, request.round.attemptId, link, challenge, 'current', versions))).toBeUndefined();
     expect(prepare(runtime.db, runtime.commit, seeded.budget, ref.id)).toBeUndefined();
-    expect(runtime.commit('status', () => wakeStatus(statusSnapshot(runtime.db), company, editor, { occurrenceId: ref.id })).occurrences[0])
+    expect(runtime.commit('status', () => wakeStatus(statusSnapshot(runtime.db), world, editor, { occurrenceId: ref.id })).occurrences[0])
       .toMatchObject({ status: 'dispatched', round: request.round, inputPosition: 0, receipt: first?.[0]?.receipt });
     expect(runtime.db.prepare("SELECT count(*) AS count FROM current_rows WHERE domain='budget.reservation'").get()?.count).toBe(1);
     expect(runtime.db.prepare("SELECT count(*) AS count FROM current_rows WHERE domain='execution.send'").get()?.count).toBe(1);
@@ -293,7 +293,7 @@ it('advances a periodic registration across the month and fall-back while retain
 it('recovers only the latest loop terminal and never revives an occurrence across a rule change', () => {
   const f = running();
   const loop = { loopId: 'next', active: true, scope, prompt: 'Original' };
-  const commit = companyCommit(f.writer, company, owner);
+  const commit = worldCommit(f.writer, world, owner);
   expect(command(f.writer, 'wakeups.setLoop', loop).status).toBe('applied');
   f.report({ kind: 'driver.terminal', header: header('end-first'), target: f.target, sourceRef: 'vendor/first', state: 'completed' });
   const [original] = recoverWakeWork(f.db, now).occurrences;
@@ -330,11 +330,11 @@ it.each(['notSent rejection', 'unconfirmed send'] as const)(
     const f = running();
     f.report({ kind: 'driver.terminal', header: header('old-end'), target: f.target, sourceRef: 'vendor/old-end', state: 'completed' });
     const conversationId = 'group';
-    const reviewer = { ...company, roleId: 'reviewer' };
+    const reviewer = { ...world, roleId: 'reviewer' };
     f.write(tx => f.configure(tx, reviewer, scope, 'Review', 1));
     const group = groupHandlers({ readBlindReply: (...args) => readBlindReply(f.db, ...args), trustedOwner: caller => caller === owner });
     const members = [reviewer, editor].map(({ roleId, ...address }) => ({ ...address, subjectId: roleId, kind: 'role' }));
-    const envelope = { protocolMajor: 1, target: company };
+    const envelope = { protocolMajor: 1, target: world };
     expect(execute(f.writer, { ...envelope, method: 'conversation.open', commandId: 'group',
       params: { conversationId, members } }, owner, group['conversation.open']).status).toBe('applied');
     expect(execute(f.writer, { ...envelope, method: 'conversation.send', commandId: 'unmentioned',
@@ -345,7 +345,7 @@ it.each(['notSent rejection', 'unconfirmed send'] as const)(
     expect(command(f.writer, 'wakeups.schedule', { ...rule, overlap: 'earlier' }).status).toBe('applied');
     f.write(tx => scanSchedules(f.db, tx, now, now, 'schedule'));
     const [occurrence] = recoverWakeWork(f.db, now).occurrences;
-    const commit = companyCommit(f.writer, company, owner);
+    const commit = worldCommit(f.writer, world, owner);
     const positiveBoundary = (round: typeof f.round) => round.attemptId === f.round.attemptId;
     const request = prepare(f.db, commit, f.budget, occurrence!.occurrenceId, versions, positiveBoundary)!;
     const frame = take(f, request)!;
@@ -379,7 +379,7 @@ it('withdraws a schedule-only reservation before send and returns the original o
     expect(command(f.writer, 'wakeups.schedule', { ...rule, overlap: 'earlier' }).status).toBe('applied');
     f.write(tx => scanSchedules(f.db, tx, now, now, 'schedule'));
     const [occurrence] = recoverWakeWork(f.db, now).occurrences;
-    const commit = companyCommit(f.writer, company, owner);
+    const commit = worldCommit(f.writer, world, owner);
     const request = prepare(f.db, commit, f.budget, occurrence!.occurrenceId)!;
     const interrupt = { protocolMajor: 1, target: editor, method: 'occupancy.interrupt',
       commandId: 'withdraw-schedule', params: { round: request.round } };
@@ -400,7 +400,7 @@ it('redeems a registered wait only after its own terminal and a confirmed safe b
     params: { waitId, scope, condition: { kind: 'deadline', atMs: 400 } } }, owner, handler))
     .toMatchObject({ status: 'applied', result: { occurrenceId: waitOccurrenceId(waitId) } });
   const id = waitOccurrenceId(waitId);
-  const commit = companyCommit(f.writer, company, owner);
+  const commit = worldCommit(f.writer, world, owner);
   expect(prepare(f.db, commit, f.budget, id)).toBeUndefined();
   f.report({ kind: 'driver.terminal', header: header('wait-terminal'), target: f.target, sourceRef: 'vendor/wait', state: 'completed' });
   expect(prepare(f.db, commit, f.budget, id, versions, () => false)).toBeUndefined();
@@ -408,7 +408,7 @@ it('redeems a registered wait only after its own terminal and a confirmed safe b
   expect(take(f, request)?.inputs).toEqual([{ kind: 'occurrence', occurrenceId: id, reason: 'Waiting deadline reached (400 ms UTC)', scope }]);
 });
 
-it('allows an in-company peer to create and manage another role’s wakeups with conditional versions', () => {
+it('allows an in-world peer to create and manage another role’s wakeups with conditional versions', () => {
   const f = fixture();
   try {
     const caller = roleCaller(ceo);
@@ -435,8 +435,8 @@ it('allows an in-company peer to create and manage another role’s wakeups with
 it('filters each status selector and returns a single committed reader snapshot', async () => {
   const f = running();
   const directory = mkdtempSync(join(tmpdir(), 'wake-status-'));
-  let db: ReturnType<typeof openCompanyDatabase> | undefined;
-  let reader: ReturnType<typeof startCompanyReader> | undefined;
+  let db: ReturnType<typeof openWorldDatabase> | undefined;
+  let reader: ReturnType<typeof startWorldReader> | undefined;
   try {
     const loopId = 'status-loop', sourceId = 'status-source', waitId = 'status-wait';
     expect(command(f.writer, 'wakeups.schedule', { ...rule, overlap: 'earlier' }).status).toBe('applied');
@@ -450,14 +450,14 @@ it('filters each status selector and returns a single committed reader snapshot'
     f.report({ kind: 'driver.terminal', header: header('status-terminal'), target: f.target, sourceRef: 'vendor/status', state: 'completed' });
     f.write(tx => scanSchedules(f.db, tx, now, now, 'status-schedule'));
 
-    const options = { path: join(directory, 'status.db'), company };
+    const options = { path: join(directory, 'status.db'), world };
     await backup(f.db, options.path);
-    db = openCompanyDatabase(options);
-    reader = startCompanyReader(options);
+    db = openWorldDatabase(options);
+    reader = startWorldReader(options);
     const before = await reader.request({ domains: wakeReadDomains });
-    companyCommit(companyTransactions(db, company), company, owner)('pause', tx => tx.apply(setDispatch(tx, editor, true, 0).changes));
+    worldCommit(worldTransactions(db, world), world, owner)('pause', tx => tx.apply(setDispatch(tx, editor, true, 0).changes));
     const after = await reader.request({ domains: wakeReadDomains });
-    const read = (params: Parameters<typeof wakeStatus>[3], snapshot = after) => wakeStatus(snapshot, company, editor, params);
+    const read = (params: Parameters<typeof wakeStatus>[3], snapshot = after) => wakeStatus(snapshot, world, editor, params);
     expect(read({}, before)).toMatchObject({ watermark: before.watermark });
     expect(read({}, before)).not.toHaveProperty('pauseReason');
     expect(after.watermark).toBeGreaterThan(before.watermark);
@@ -472,7 +472,7 @@ it('filters each status selector and returns a single committed reader snapshot'
     expect(read({ waitId })).toMatchObject({ schedules: [], sources: [], waits: [{ waitId }], loops: [], occurrences: [{ kind: 'wait' }] });
     expect(read({ occurrenceId: waitOccurrenceId(waitId) })).toEqual(read({ waitId }));
     expect(read({ occurrenceId: 'missing' })).toMatchObject({ schedules: [], sources: [], waits: [], loops: [], occurrences: [] });
-    expect(wakeStatus(after, company, { ...editor, companyId: 'foreign' }, {})).toEqual({
+    expect(wakeStatus(after, world, { ...editor, worldId: 'foreign' }, {})).toEqual({
       watermark: after.watermark, occurrences: [], schedules: [], waits: [], loops: [], sources: [],
     });
   } finally {
@@ -496,14 +496,14 @@ it('only passes granted business credentials and skips root resolution for a sta
     `;
     const base = { executable: process.execPath, argv: ['-e', script, JSON.stringify(keys)] };
     const bizSource = { ...base, scope, workspace: repo, credentialRefs: ['ref', 'denied'], sourceId: 'business-env' };
-    const globalSource = { ...base, scope: global, workspace: office, credentialRefs: [], sourceId: 'company-env' };
+    const globalSource = { ...base, scope: global, workspace: office, credentialRefs: [], sourceId: 'world-env' };
     expect(command(f.writer, 'wakeups.subscribeSource', bizSource).status).toBe('applied');
     expect(command(f.writer, 'wakeups.subscribeSource', globalSource).status).toBe('applied');
     const [biz, officeSource] = registeredSources(f.db);
     let resolutions = 0;
-    const commit = companyCommit(f.writer, company, owner);
+    const commit = worldCommit(f.writer, world, owner);
     const ports = {
-      read: async () => f.write(tx => ({ company: tx.company, commitSequence: tx.commitSequence,
+      read: async () => f.write(tx => ({ world: tx.world, commitSequence: tx.commitSequence,
         findReceipt: tx.findReceipt, readRow: tx.readRow })),
       commit, execution: host, environment,
       async resolveWorkspace() { resolutions++; return { cwd: process.cwd() }; },
@@ -513,7 +513,7 @@ it('only passes granted business credentials and skips root resolution for a sta
       },
     };
     await pollSource(biz!, 'business-poll', ports);
-    await pollSource(officeSource!, 'company-poll', ports);
+    await pollSource(officeSource!, 'world-poll', ports);
     const payload = (id: string) => recoverWakeWork(f.db, now).occurrences.find(item => item.sourceId === id)?.payload;
     expect(payload(bizSource.sourceId)).toEqual([...keys.slice(0, -1).map(() => null), 'granted-value']);
     expect(payload(globalSource.sourceId)).toEqual(keys.map(() => null));

@@ -22,7 +22,7 @@ it('preserves the original command ID and unknown effect when the writer has rec
   });
   try {
     const client = engineAt(endpoint, 'writer');
-    const command = { method: 'conversation.send', protocolMajor: 1, commandId: 'original', target: { ...instance, companyId: 'company' },
+    const command = { method: 'conversation.send', protocolMajor: 1, commandId: 'original', target: { ...instance, worldId: 'world' },
       params: { conversationId: 'desk', body: 'test', messageId: 'message' } } as const;
     await expect(client.command(command, AbortSignal.abort())).rejects.toMatchObject({ error: { code: 'HOST_OFFLINE' } });
     const pending = client.command(command, stop.signal);

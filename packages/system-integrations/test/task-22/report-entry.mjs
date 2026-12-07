@@ -20,8 +20,8 @@ import { createSessionIdentity } from '../../../../apps/engine/target/src/mcp/id
 import { callCli, createSessionServer, createSessionTools } from '../../../../apps/engine/target/src/mcp/server.js';
 import { submitApprovalReport } from '../../../../apps/engine/target/src/execution/approval-request.js';
 
-export async function withReportEntries({ dir, company, role, round, owner, db, writer, observe }, proof) {
-  const { deviceId, instanceId } = company;
+export async function withReportEntries({ dir, world, role, round, owner, db, writer, observe }, proof) {
+  const { deviceId, instanceId } = world;
   const instance = { deviceId, instanceId };
   const secret = randomUUID();
   const tree = { treeId: 'tree', launchId: 'launch', treeGeneration: 1 };
@@ -66,7 +66,7 @@ export async function withReportEntries({ dir, company, role, round, owner, db, 
     const cli = async (params, asOwner = false) => {
       const command = fileURLToPath(new URL('../../../../apps/cli/target/src/main.js', import.meta.url));
       const { stdout } = await promisify(execFile)(process.execPath, [command, 'approvals', 'request', '--instance', instanceId,
-        '--target', JSON.stringify(company), '--params', JSON.stringify(params)], {
+        '--target', JSON.stringify(world), '--params', JSON.stringify(params)], {
         env: { HOME: dir, PATH: process.env.PATH, ...(!asOwner && { RAWDESK_SESSION_TOKEN: secret }) },
       });
       return JSON.parse(stdout);
@@ -82,7 +82,7 @@ export async function withReportEntries({ dir, company, role, round, owner, db, 
           error => /WRITE_CONFLICT/.test(error.stderr) && /location:\s*['"]expectedVersion['"]/.test(error.stderr));
       } finally { launch = 'engine'; await engine.close(); }
     }
-    await proof(params => call('approvals_request', company, params), cli, { call, cliClaim, session });
+    await proof(params => call('approvals_request', world, params), cli, { call, cliClaim, session });
   } finally {
     await Promise.all(listeners.map(listener => listener.close()));
     rmSync(sockets, { recursive: true, force: true });
@@ -90,12 +90,12 @@ export async function withReportEntries({ dir, company, role, round, owner, db, 
 }
 
 export async function proveReadEntries(fixture) {
-  const { db, role, round, company } = fixture;
+  const { db, role, round, world } = fixture;
   await withReportEntries(fixture, async (_report, _cli, { call, cliClaim, session }) => {
     const put = db.prepare('INSERT INTO current_rows VALUES(?,?,1,?,1)');
     put.run('session.token', session.tokenDigest, JSON.stringify(session));
     const long = '📚原文'.repeat(6500);
-    put.run('execution.finalEvidence', 'original', JSON.stringify({ kind: 'action', round, holder: company, sourceId: 'original',
+    put.run('execution.finalEvidence', 'original', JSON.stringify({ kind: 'action', round, holder: world, sourceId: 'original',
       activity: { kind: 'toolResult', vendorResult: long }, body: long }));
     const receipt = await call('assignments_claim', role, { assignmentId: 'job' });
     assert.equal(receipt.error.code, 'WRITE_CONFLICT');

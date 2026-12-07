@@ -3,7 +3,7 @@ import { recordRollbackCommand } from '@rawdesk/command-runtime/activation';
 import type { AuthenticatedCaller, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { registerMergedUpdate } from '@rawdesk/command-runtime/update-ports';
 import type { ManagedAction } from '@rawdesk/contracts/approval';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { UpdateObservation, UpdateStatus } from '@rawdesk/contracts/update';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { applyBaselineMutation } from '@rawdesk/sqlite-store/backup/snapshot';
@@ -16,11 +16,11 @@ import type { WriterAction, Commit, WriterState } from './writer-commands.js';
 import { type Start, type Cut, configurationBytes } from './writer-config.js';
 
 export function runtimeActions(deps: {
-  db: import('node:sqlite').DatabaseSync; options: Start; company: CompanyAddress; actor: AuthenticatedCaller; commit: Commit; mail: ReturnType<typeof mailHandlers>;
+  db: import('node:sqlite').DatabaseSync; options: Start; world: WorldAddress; actor: AuthenticatedCaller; commit: Commit; mail: ReturnType<typeof mailHandlers>;
   cut: Cut; bound: ReturnType<typeof bindRuntimeWriter>; collection: ReturnType<typeof startCollection>;
   state: WriterState; schedule(): void; recover(): void;
 }): Record<string, WriterAction> {
-  const { options, company, actor, commit, mail, cut, bound, collection, state, schedule, recover } = deps;
+  const { options, world, actor, commit, mail, cut, bound, collection, state, schedule, recover } = deps;
   function buildCommit<T>(method: string, run: (tx: WriteTransaction) => T): T {
     try { return commit(method, run); }
     catch (error) {
@@ -109,7 +109,7 @@ export function runtimeActions(deps: {
     notifyFailure(value) {
       const { observation, initiatingRoleId } = value as { observation: UpdateObservation; initiatingRoleId: string };
       const itemId = JSON.stringify(['runtime.failed', observation.updateId, observation.writer.writerEpoch]);
-      const role = { ...company, roleId: initiatingRoleId };
+      const role = { ...world, roleId: initiatingRoleId };
       const body = value.beforeHandoff ? 'RawDesk 换新版本没成功，当前版本继续运行。' :
         'RawDesk 换新版本没成功，已退回上一个版本，工作不受影响。';
       commit('runtime.failureNotice', tx => failureNotice(tx, mail, actor, observation.updateId, role, itemId, body,

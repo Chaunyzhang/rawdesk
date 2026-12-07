@@ -8,26 +8,26 @@ import { BroadcastChannel, MessageChannel } from 'node:worker_threads';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { TreeControlEvidence } from '@rawdesk/contracts/intervention';
 import { socketDirectory } from '@rawdesk/device-transport/local';
-import { companyThreadClient } from '@rawdesk/sqlite-store/company-db';
+import { worldThreadClient } from '@rawdesk/sqlite-store/world-db';
 import { expect, it } from 'vitest';
 import { deliveryStore } from '../../../src/execution/broker.js';
 import { ingestInterventionReport, interruptHandler, recordTreeControl } from '../../../src/execution/intervene.js';
 import { roundControls, type LiveControl } from '../../../src/execution/round-control.js';
 import { workCommands } from '../../../src/execution/work-commands.js';
-import { companyCommit, serveWriterCommands, type CompanyCommand } from '../../../src/runtime/writer-commands.js';
-import { ceo, company, fixture, global, host, office, owner } from '../task-4/fixture.js';
+import { worldCommit, serveWriterCommands, type WorldCommand } from '../../../src/runtime/writer-commands.js';
+import { ceo, world, fixture, global, host, office, owner } from '../task-4/fixture.js';
 
 // Stage-2 shipped on macOS. The writer fixture listens on a Unix-domain dispatch socket.
-it.runIf(process.platform === 'darwin')('commits a live interrupt and its returning supervisor receipt through the same company writer', async () => {
+it.runIf(process.platform === 'darwin')('commits a live interrupt and its returning supervisor receipt through the same world writer', async () => {
   const root = mkdtempSync(join(tmpdir(), 'brake-'));
   const endpoint = { instanceId: basename(root), instanceRoot: root };
   const options = { endpoint, launch: 'link', instance: host, previous: [], presets: '', buildId: 'b',
     build: { buildId: 'b', artifactDigest: 'b'.repeat(64) } };
   const f = fixture();
   const { port1, port2 } = new MessageChannel();
-  const client = companyThreadClient<{ command: WireCommandEnvelope; caller: typeof owner }, any>(port1);
+  const client = worldThreadClient<{ command: WireCommandEnvelope; caller: typeof owner }, any>(port1);
   const committed = new BroadcastChannel(root);
-  const commit = companyCommit(f.writer, company, owner);
+  const commit = worldCommit(f.writer, world, owner);
   const state = { closing: false, active: true, relinquished: false };
   const liveControls = new Map<string, LiveControl>();
   const server = createServer();
@@ -42,10 +42,10 @@ it.runIf(process.platform === 'darwin')('commits a live interrupt and its return
       header: { ...header, requestId: 'ready' }, evidenceRef: 'ready' }));
     const schedule = () => {};
     liveControls.set(ceo.roleId, roundControls({ options, db: f.db, commit, state, committed, liveControls, schedule })(round, tree, link));
-    const work = workCommands({ options, company, db: f.db, writer: f.writer, liveControls, committed, commit,
-      artifactStore: deliveryStore(options, company.companyId, () => Promise.reject()), schedule, decisionsChanged() {},
+    const work = workCommands({ options, world, db: f.db, writer: f.writer, liveControls, committed, commit,
+      artifactStore: deliveryStore(options, world.worldId, () => Promise.reject()), schedule, decisionsChanged() {},
       mutations: new Map([['occupancy.interrupt', interruptHandler]]) });
-    const commands = new Map<string, CompanyCommand>(work.handlers);
+    const commands = new Map<string, WorldCommand>(work.handlers);
     commands.set('runtime.writerControl', command => commit('execution.treeControlReceipt', tx =>
       recordTreeControl(tx, command.params.value as TreeControlEvidence)));
     serveWriterCommands(commands, () => undefined, { state, db: f.db, committed, pending: work.pending,

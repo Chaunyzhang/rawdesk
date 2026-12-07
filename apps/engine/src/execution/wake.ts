@@ -25,7 +25,7 @@ import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
 import type { EngineAssembly } from '../server.js';
 import { operations } from '@rawdesk/contracts/round/operations';
 import { getValidator } from '@rawdesk/contracts/round/validate';
-import type { CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
+import type { WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import { mailWakesRole } from '@rawdesk/sqlite-store/group-read';
 import { occurrenceReady, recordTerminalLoops, type SafeBoundary } from './triggers.js';
 
@@ -60,7 +60,7 @@ export const deliveryRef = (messageId: string, roleId: string) =>
 export const inputRef = (delivery: RowRef) => ({ domain: 'execution.mailInput', id: delivery.id });
 
 export function lostRoundHost(tx: TransactionReader, attempt: Pick<RoundAttempt<'wire'>, 'state' | 'binding'>) {
-  return sameInstance(tx.company, attempt.binding.execution) && attempt.state === 'needsReconciliation' &&
+  return sameInstance(tx.world, attempt.binding.execution) && attempt.state === 'needsReconciliation' &&
     tx.readRow(reconnectRef(attempt.binding.round.attemptId))?.value.hostLost === true;
 }
 
@@ -100,7 +100,7 @@ export function requeueUnsentMail(tx: WriteTransaction, intent: MailIntent) {
   }
 }
 
-// Use the same SQLite connection as the active company write transaction. Message
+// Use the same SQLite connection as the active world write transaction. Message
 // sequence is immutable. A delivery's last-update commit changes on late evidence.
 // An assignment's origin copy is visible history. Its offered role has the input obligation.
 const assignmentOrigin = `LEFT JOIN current_rows a ON a.domain='assignments.assignment'
@@ -110,13 +110,13 @@ const mailRows = `FROM current_rows d JOIN current_rows m
   ON m.domain='conversations.message' AND m.id=d.value_json ->> '$.messageId'
   ${assignmentOrigin}
   WHERE d.domain='conversations.delivery' AND d.value_json ->> '$.recipient.roleId'=?
-  AND d.value_json ->> '$.recipient.companyId'=? AND d.value_json ->> '$.recipient.deviceId'=?
+  AND d.value_json ->> '$.recipient.worldId'=? AND d.value_json ->> '$.recipient.deviceId'=?
   AND d.value_json ->> '$.recipient.instanceId'=?
   AND d.value_json ->> '$.memberVersion'=m.value_json ->> '$.memberVersion'
   AND (a.id IS NULL OR a.value_json ->> '$.offeredTo.roleId'=d.value_json ->> '$.recipient.roleId')`;
 
 const cursorRef = (role: RoleAddress) => ({ domain: 'conversations.consumePosition', id: role.roleId });
-const mailboxAddress = ({ roleId, companyId, deviceId, instanceId }: RoleAddress) => [roleId, companyId, deviceId, instanceId];
+const mailboxAddress = ({ roleId, worldId, deviceId, instanceId }: RoleAddress) => [roleId, worldId, deviceId, instanceId];
 
 export function advanceMailPosition(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress) {
   const ref = cursorRef(role);
@@ -125,12 +125,12 @@ export function advanceMailPosition(db: DatabaseSync, tx: WriteTransaction, role
     JOIN json_each(m.value_json, '$.recipients') r
     LEFT JOIN current_rows d ON d.domain='conversations.delivery' AND d.id=json_array(m.id, ?)
       AND d.value_json ->> '$.memberVersion'=m.value_json ->> '$.memberVersion'
-      AND (d.value_json ->> '$.recipient.roleId', d.value_json ->> '$.recipient.companyId',
+      AND (d.value_json ->> '$.recipient.roleId', d.value_json ->> '$.recipient.worldId',
            d.value_json ->> '$.recipient.deviceId', d.value_json ->> '$.recipient.instanceId') =
-          (r.value ->> '$.roleId', r.value ->> '$.companyId', r.value ->> '$.deviceId', r.value ->> '$.instanceId')
+          (r.value ->> '$.roleId', r.value ->> '$.worldId', r.value ->> '$.deviceId', r.value ->> '$.instanceId')
     ${assignmentOrigin}
     WHERE m.domain='conversations.message' AND (a.id IS NULL OR a.value_json ->> '$.offeredTo.roleId'=r.value ->> '$.roleId')
-    AND (r.value ->> '$.roleId', r.value ->> '$.companyId',
+    AND (r.value ->> '$.roleId', r.value ->> '$.worldId',
       r.value ->> '$.deviceId', r.value ->> '$.instanceId')=(?,?,?,?)
       AND d.value_json ->> '$.status' IS NOT 'consumed'`).get(role.roleId, ...mailboxAddress(role))?.seq ?? null;
   const last = db.prepare(`SELECT max(m.commit_sequence) AS seq ${mailRows}
@@ -213,12 +213,12 @@ export function dispatchWorkspace(tx: TransactionReader, role: RoleAddress, mail
 
 export function mailScope(tx: TransactionReader, role: RoleAddress, mail: Message<'wire'>, legacy?: ExecutionScope) {
   const source = mailAssignment(tx, mail) ?? mail;
-  if (source.scope || source.businessId) return readExecutionScope(tx.company.companyId, source);
+  if (source.scope || source.businessId) return readExecutionScope(tx.world.worldId, source);
   const context = tx.readRow({ domain: 'execution.mailContext', id: mail.messageId })?.value as Message<'wire'> | undefined;
-  if (context && (context.scope || context.businessId)) return readExecutionScope(tx.company.companyId, context);
+  if (context && (context.scope || context.businessId)) return readExecutionScope(tx.world.worldId, context);
   if (legacy) return legacy;
   const current = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value as RoundAttempt<'wire'>['binding'] | undefined;
-  return current && (current.scope || current.businessId) ? readExecutionScope(tx.company.companyId, current) : workScope(tx, {}, role);
+  return current && (current.scope || current.businessId) ? readExecutionScope(tx.world.worldId, current) : workScope(tx, {}, role);
 }
 
 function seatWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): WorkspaceRef {
@@ -231,7 +231,7 @@ function seatWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddres
     if (last) return JSON.parse(String(last.workspace));
   }
   const directory = workDirectory(tx, scope, role);
-  if (scope.scope === 'company') return directory.workspace;
+  if (scope.scope === 'world') return directory.workspace;
   const trees = db.prepare(`SELECT value_json FROM current_rows WHERE domain='workspaces.worktree'
     AND value_json ->> '$.worker.roleId'=? AND value_json ->> '$.state'='active' ORDER BY commit_sequence DESC, id`).iterate(role.roleId);
   for (const row of trees) {
@@ -275,12 +275,12 @@ export function nextMailSelection(db: DatabaseSync, tx: TransactionReader, role:
 }
 
 export function roleWorkspace(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, businessId: string): WorkspaceRef {
-  return nextMailSelection(db, tx, role)?.workspace ?? currentPlacement(tx, role)?.workspace ?? seatWorkspace(db, tx, role, readExecutionScope(tx.company.companyId, { businessId }));
+  return nextMailSelection(db, tx, role)?.workspace ?? currentPlacement(tx, role)?.workspace ?? seatWorkspace(db, tx, role, readExecutionScope(tx.world.worldId, { businessId }));
 }
 
 function supportsOccurrence(tx: TransactionReader, role: RoleAddress, versions: Readonly<Record<string, number>>) {
   const placed = currentPlacement(tx, role);
-  return (versions[placed && !sameInstance(placed.execution, tx.company) ? 'execution.openRound' : 'driver.openRoundV2'] ?? 0) >= 1;
+  return (versions[placed && !sameInstance(placed.execution, tx.world) ? 'execution.openRound' : 'driver.openRoundV2'] ?? 0) >= 1;
 }
 
 export function occurrenceSelection(db: DatabaseSync, tx: TransactionReader, role: RoleAddress,
@@ -298,7 +298,7 @@ export function pendingOccurrenceSelection(db: DatabaseSync, tx: TransactionRead
   const placed = currentPlacement(tx, role);
   const explicit = occurrence.workspace;
   const selected = placed && explicit?.ownerDeviceId !== placed.execution.deviceId ? placed.workspace : explicit;
-  const workspace = occurrence.kind === 'source' && (!placed || sameInstance(placed.execution, tx.company))
+  const workspace = occurrence.kind === 'source' && (!placed || sameInstance(placed.execution, tx.world))
     ? workDirectory(tx, scope, role, selected).workspace : selected ?? seatWorkspace(db, tx, role, scope);
   const origin = occurrence.waitId
     ? tx.readRow({ domain: 'wakeups.waitOrigin', id: occurrence.waitId })?.value
@@ -351,12 +351,12 @@ export function prepareMailWake(db: DatabaseSync, tx: WriteTransaction, budget: 
   }
   // Occupancy.start includes the binding update in its admitted changes. A denied
   // reservation can still publish budget notices without changing the holder row.
-  const { scope: oldKind, companyId: _company, businessId: _business, ...holder } = current.value;
+  const { scope: oldKind, worldId: _world, businessId: _business, ...holder } = current.value;
   const ownership = oldKind === undefined && mailWake && !mailWake.first.scope && scope.scope === 'business' ? { businessId: scope.businessId } : scope;
   const value = { ...holder, ...ownership, grantVersion, ...(roleInput && {
     relationVersion: roleInput.relationVersion, settingsVersion: roleInput.settingsVersion }) };
   const admission: TransactionReader = {
-    company: tx.company, commitSequence: tx.commitSequence, findReceipt: key => tx.findReceipt(key),
+    world: tx.world, commitSequence: tx.commitSequence, findReceipt: key => tx.findReceipt(key),
     readRow: ref => ref.domain === currentRef.domain && ref.id === currentRef.id
       ? { version: current.version, value } : tx.readRow(ref),
   };
@@ -405,8 +405,8 @@ export function terminalMail(tx: TransactionReader, intent: MailIntent, messageI
   const membership = snapshot ? { version: snapshot.memberVersion, value: snapshot } :
     legacy && { version: legacy.version, value: legacy.value as ConversationMembership };
   const recipients = membership?.value.kind ? addressedMembers(membership.value, sender) : origin?.sender.kind === 'role' && origin.sender.subjectId !== role.roleId
-    ? [{ ...tx.company, roleId: origin.sender.subjectId }] : [];
-  return sendMessage({ method: 'conversation.send', protocolMajor: 1, target: tx.company, commandId: intent.commandId,
+    ? [{ ...tx.world, roleId: origin.sender.subjectId }] : [];
+  return sendMessage({ method: 'conversation.send', protocolMajor: 1, target: tx.world, commandId: intent.commandId,
     params: { conversationId: intent.conversationId, workspace: intent.workspace, ...(intent.scope ?? {}), causeKind: origin ? 'message' : 'action',
       causeId: intent.causeId, messageId, recipients, body } }, {
     workspace: intent.workspace, sender, commitSequence: tx.commitSequence, ...(membership && { membership }),
@@ -414,7 +414,7 @@ export function terminalMail(tx: TransactionReader, intent: MailIntent, messageI
   }).changes;
 }
 
-export function occupancyStatus(snapshot: CompanySnapshot, role: RoleAddress): OccupancyStatus<'wire'> {
+export function occupancyStatus(snapshot: WorldSnapshot, role: RoleAddress): OccupancyStatus<'wire'> {
   const reader = { readRow: (ref: RowRef) => snapshot.rows.find(item => item.ref.domain === ref.domain && item.ref.id === ref.id)?.row };
   const { current } = occupancyOf(reader, role, false);
   const attempt = typeof current?.attemptId === 'string'
@@ -427,7 +427,7 @@ export const occupancyAssembly: EngineAssembly = {
   groups: [{ operations: { 'occupancy.status': operations['occupancy.status'] }, validate: getValidator() }],
   readers: { async *'occupancy.status'(request, context) {
     const role = request.target as RoleAddress;
-    const snapshot = await context.company(role.companyId).read({ domains: ['occupancy.current', 'occupancy.attempt', 'occupancy.dispatch'] });
+    const snapshot = await context.world(role.worldId).read({ domains: ['occupancy.current', 'occupancy.attempt', 'occupancy.dispatch'] });
     yield occupancyStatus(snapshot, role);
   } },
 };

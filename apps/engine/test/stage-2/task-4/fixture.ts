@@ -11,8 +11,8 @@ import type { OpenRound } from '@rawdesk/contracts/driver';
 import type { OrganizationRelation } from '@rawdesk/contracts/organization';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import { grantRef } from '@rawdesk/privacy/grant';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { takeOpen, consumeOpenPermit, confirmTree } from '../../../src/execution/dispatch.js';
 import { interventionMailHandler, ingestInterventionReport } from '../../../src/execution/intervene.js';
 import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
@@ -20,12 +20,12 @@ import { nextMailSelection, prepareMailWake, put, refreshWake } from '../../../s
 import { mailHandlers } from '../../../src/server.js';
 
 export const host = { deviceId: 'mac', instanceId: 'instance' };
-export const company = { ...host, companyId: 'studio' };
-export const ceo = { ...company, roleId: 'ceo' };
-export const editor = { ...company, roleId: 'editor' };
+export const world = { ...host, worldId: 'studio' };
+export const ceo = { ...world, roleId: 'ceo' };
+export const editor = { ...world, roleId: 'editor' };
 export const owner = { source: host, subjectId: 'owner', principal: 'owner' as const, sourceGeneration: 1 };
-export const global: ExecutionScope = { scope: 'company', companyId: company.companyId };
-export const business = (businessId: string): ExecutionScope => ({ scope: 'business', companyId: company.companyId, businessId });
+export const global: ExecutionScope = { scope: 'world', worldId: world.worldId };
+export const business = (businessId: string): ExecutionScope => ({ scope: 'business', worldId: world.worldId, businessId });
 const root = (rootId: string): WorkspaceRef => ({ ownerDeviceId: host.deviceId, rootId, relativePath: '.' });
 export const [office, studio, repo, shop] = ['office', 'studio', 'repo', 'shop'].map(root) as [WorkspaceRef, WorkspaceRef, WorkspaceRef, WorkspaceRef];
 const roleSettings = { soul: '岗位人设', prompt: '岗位提示', skills: [{ packageId: 'notes', version: 'v1' }],
@@ -36,23 +36,23 @@ export const account = { accountRef: 'account', accountConfigVersion: 'v1', acco
 const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
 const service = () => { throw new Error('No external service expected'); };
 
-export function fixture(db = openCompanyDatabase({ path: ':memory:', company })) {
-  const writer = companyTransactions(db, company);
+export function fixture(db = openWorldDatabase({ path: ':memory:', world })) {
+  const writer = worldTransactions(db, world);
   const budget = createBudgetPort(() => undefined);
   function write<T>(fn: (tx: WriteTransaction) => T): T {
     let value!: T;
     const commandId = randomUUID();
-    const receipt = writer.commit({ method: 'execution.test', target: company, commandId, params: {}, protocolMajor: 1 }, owner, tx => {
+    const receipt = writer.commit({ method: 'execution.test', target: world, commandId, params: {}, protocolMajor: 1 }, owner, tx => {
       value = fn(tx);
       return { commandId, commitSequence: tx.commitSequence, result: {}, status: 'applied' };
     });
     if ('error' in receipt) throw receipt.error;
     return value;
   }
-  const send = interventionMailHandler(mailHandlers(presets, company)('conversation.send'));
+  const send = interventionMailHandler(mailHandlers(presets, world)('conversation.send'));
   const assignments = assignmentHandlers({ settingsFor: service, sessions: { revoke: service }, artifacts: { registered: service } });
   function post(scope: ExecutionScope | undefined, messageId: string, workspace?: WorkspaceRef, target = ceo) {
-    return execute(writer, { commandId: messageId, protocolMajor: 1, method: 'conversation.send', target: company,
+    return execute(writer, { commandId: messageId, protocolMajor: 1, method: 'conversation.send', target: world,
       params: { ...scope, conversationId: 'desk/' + target.roleId, recipients: [target], messageId, body: messageId, ...(workspace && { workspace }) } }, owner, send);
   }
   function offer(scope: ExecutionScope | undefined, messageId: string, workspace: WorkspaceRef, offeredTo = editor, origin = ceo) {
@@ -65,7 +65,7 @@ export function fixture(db = openCompanyDatabase({ path: ':memory:', company }))
         values: { executionScope: scope, displayName: role.roleId, relations: edges } } });
   }
   write(tx => {
-    put(tx, { domain: 'organization.company', id: company.companyId }, { roleIds: ['ceo', 'editor'], businessId: 'a', office,
+    put(tx, { domain: 'organization.world', id: world.worldId }, { roleIds: ['ceo', 'editor'], businessId: 'a', office,
       organization: { archived: false, values: { executionScope: global, office, relations: [] } } });
     const roots = { preferredRoot: studio, roots: [{ kind: 'folder', workspace: studio }, { kind: 'repository', workspace: repo }] };
     put(tx, { domain: 'organization.business', id: 'a' }, { workspace: studio, roots, organization: { archived: false,

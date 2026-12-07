@@ -61,7 +61,7 @@ export class RuntimeSupervisor {
     }
     if (failure && (!record || failure.observation.observedAtMs > observedAt)) {
       const { observation, candidate } = failure;
-      const { writer } = await this.ports.activation.readExecution(observation.writer.company, observation.updateId);
+      const { writer } = await this.ports.activation.readExecution(observation.writer.world, observation.updateId);
       return { ...await updateStatus(this.root, this.instance, this.ports), stage: 'failed' as const, writer, candidate,
         updateId: observation.updateId, observation, ...(observation.reason && { reason: observation.reason }) };
     }
@@ -98,9 +98,9 @@ export class RuntimeSupervisor {
   // recovery reuse the launch recorded before the old engine was asked to hand off.
   async select(prepared: Prepared) {
     const { ticket, candidate, previousWriter, nextEngineLaunchId, initiatingRoleId } = prepared;
-    const company = previousWriter.company;
-    if (!same(company, ticket.company) || company.deviceId !== this.instance.deviceId ||
-        company.instanceId !== this.instance.instanceId) throw localFailure('INSTANCE_MISMATCH');
+    const world = previousWriter.world;
+    if (!same(world, ticket.world) || world.deviceId !== this.instance.deviceId ||
+        world.instanceId !== this.instance.instanceId) throw localFailure('INSTANCE_MISMATCH');
 
     await this.exclusive(async () => {
       const journal = await readJournal(this.root);
@@ -108,7 +108,7 @@ export class RuntimeSupervisor {
       if (previous?.rollbackActivationPending) await this.resumeRecord(journal, previous);
       const existing = journal.updates.find(row => row.updateId === ticket.updateId);
       if (existing) {
-        if (!same(existing.candidate, candidate) || !same(existing.attempt.previousWriter.company, company)) {
+        if (!same(existing.candidate, candidate) || !same(existing.attempt.previousWriter.world, world)) {
           throw localFailure('WRITE_CONFLICT');
         }
         if (existing === previous) await this.resumeRecord(journal, existing);
@@ -218,7 +218,7 @@ export class RuntimeSupervisor {
       let prepared;
       try {
         prepared = await this.ports.prepareRollback({ updateId: record.updateId, writer, build, engineLaunchId,
-          database: liveDatabase(this.root, writer.company), versionRoot: join(this.root, versionDirectory(build)) });
+          database: liveDatabase(this.root, writer.world), versionRoot: join(this.root, versionDirectory(build)) });
       } catch (error) {
         if (!cut || same((await readExecution(this.ports.activation, record)).writer, writer)) throw error;
         continue; // preparation addressed an incumbent that changed
@@ -286,7 +286,7 @@ export class RuntimeSupervisor {
       const started = performance.now();
       let writer: WriterIdentity | undefined;
       try {
-        ({ writer } = await this.ports.activation.readExecution(original.company, updateId));
+        ({ writer } = await this.ports.activation.readExecution(original.world, updateId));
         const launch = writerLaunch(writer);
         if (command.failedEventWriters?.some(failed => same(failed, launch))) continue;
         await this.ports.recordRollback(writer, updateId, { key, commandId });
@@ -318,12 +318,12 @@ export class RuntimeSupervisor {
       if (!command.result?.writer || command.eventRecorded) continue;
       if (!command.failedEventWriters?.length) { retry = true; break; }
       // Common polling stays outside the mutation queue while the same writer is running.
-      const company = command.result.writer.company;
-      if (!currentLaunches.has(company.companyId)) {
-        const state = await this.ports.activation.readExecution(company, command.updateId).catch(() => undefined);
-        currentLaunches.set(company.companyId, state && writerLaunch(state.writer));
+      const world = command.result.writer.world;
+      if (!currentLaunches.has(world.worldId)) {
+        const state = await this.ports.activation.readExecution(world, command.updateId).catch(() => undefined);
+        currentLaunches.set(world.worldId, state && writerLaunch(state.writer));
       }
-      const launch = currentLaunches.get(company.companyId);
+      const launch = currentLaunches.get(world.worldId);
       retry = !!launch && !command.failedEventWriters.some(failed => same(failed, launch));
     }
     if (retry) {

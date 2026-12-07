@@ -4,9 +4,9 @@ import { interruptHandler } from '../../../src/execution/intervene.js';
 import { issuedPermission, takeNativePermissions } from '../../../src/execution/provider-requests.js';
 import { ingestSubagentReport } from '../../../src/execution/subagent-reports.js';
 import { put } from '../../../src/execution/wake.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { mailSchedule } from '../../../src/execution/schedule.js';
-import { company, editor, owner } from '../task-4/fixture.js';
+import { world, editor, owner } from '../task-4/fixture.js';
 import { header, link, running } from '../task-11/fixture.js';
 import { readApprovalCard } from '@rawdesk/command-runtime/managed-action';
 import { lookupTool } from '../../../src/execution/approval-commands.js';
@@ -17,7 +17,7 @@ function children(listed: boolean, ids: string[]) {
   onTestFinished(() => clock.mockRestore());
   f.write(tx => {
     put(tx, { domain: 'execution.hostCommands', id: f.session.tree.launchId }, { tree: f.session.tree, link, commandVersions: { 'harness.permissionReply': 1 } });
-    if (listed) put(tx, { domain: 'approvals.rules', id: 'company' }, { rules: [{ ruleId: 'publish', operation: 'publish' }], version: 1 });
+    if (listed) put(tx, { domain: 'approvals.rules', id: 'world' }, { rules: [{ ruleId: 'publish', operation: 'publish' }], version: 1 });
   });
   const actions = ids.map(id => {
     const child = { taskId: id, taskGeneration: 1 };
@@ -51,9 +51,9 @@ it('F-03 continues scheduling the next child after one record fails before the p
   const { f, actions } = children(true, ['first', 'second']);
   const error = vi.spyOn(console, 'error').mockImplementation(() => {});
   onTestFinished(() => { error.mockRestore(); });
-  const commit = companyCommit(f.writer, company, owner);
+  const commit = worldCommit(f.writer, world, owner);
   let visits = 0;
-  const scheduler = mailSchedule({ options: {} as never, company, db: f.db, state: { active: true, relinquished: false, closing: false },
+  const scheduler = mailSchedule({ options: {} as never, world, db: f.db, state: { active: true, relinquished: false, closing: false },
     commit(method, run, caller) {
       if (method === 'execution.takeChildPermissions' && ++visits === 1) throw Error('unreadable record');
       return commit(method, run, caller);

@@ -83,14 +83,14 @@ async function runProcessProof(scenario) {
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ executable, configDir, model: 'fixture-model',
       driverVersion: claudeDriverVersion, accountRef: 'fixture', accountConfigVersion: '1', currency: 'USD',
       estimatedMicros: 10000, estimateSource: 'fixture', windows: [{ windowId: 'five_hour', reservedBps: 1 }] }));
-    const company = (await command('organization.create', client.instance, { presetId: 'default', workspace: office })).result.company;
-    const ceo = { ...company, roleId: 'ceo' }, leader = { ...company, roleId: 'leader' }, pm = { ...company, roleId: 'pm' };
-    db = new DatabaseSync(macOSLayout.companyDatabase(root, company.companyId), { readOnly: true });
+    const world = (await command('organization.create', client.instance, { presetId: 'default', workspace: office })).result.world;
+    const ceo = { ...world, roleId: 'ceo' }, leader = { ...world, roleId: 'leader' }, pm = { ...world, roleId: 'pm' };
+    db = new DatabaseSync(macOSLayout.worldDatabase(root, world.worldId), { readOnly: true });
     const rows = domain => db.prepare('SELECT value_json FROM current_rows WHERE domain=? ORDER BY commit_sequence,id')
       .all(domain).map(r => JSON.parse(r.value_json));
     const terminal = (role, number = 1) => until(() => rows('occupancy.attempt').filter(r =>
       r.binding.round.role.roleId === role.roleId && r.terminalSourceId).length >= number, role.roleId + ' terminal');
-    const sendMail = (role, conversationId = 'owner/' + role.roleId, extra) => command('conversation.send', company,
+    const sendMail = (role, conversationId = 'owner/' + role.roleId, extra) => command('conversation.send', world,
       { workspace: office, recipients: [role], conversationId, messageId: randomUUID(), body: 'fixture mail', ...extra });
     async function mcp(role, name, target, params, extra = {}) {
       const { url } = observe(role).findLast(item => item.url);
@@ -103,7 +103,7 @@ async function runProcessProof(scenario) {
       return JSON.parse(body.result.content[0].text);
     }
     if (scenario === 'merge') {
-      await proveMergeReport({ client, command, wire, mcp, prompt, finish, terminal, sendMail, rows, company, leader, configDir, privateKey });
+      await proveMergeReport({ client, command, wire, mcp, prompt, finish, terminal, sendMail, rows, world, leader, configDir, privateKey });
       passed = true;
       return;
     }
@@ -165,7 +165,7 @@ async function runProcessProof(scenario) {
     const list = await mcp(leader, 'assignments_list', worker, {});
     assert.deepEqual(list.assignments.map(a => a.assignmentId), [assignmentId]);
     const view = await until(async () => {
-      const value = await mcp(leader, 'assignments_read', company, { assignmentId });
+      const value = await mcp(leader, 'assignments_read', world, { assignmentId });
       assert.ok(!value.error, JSON.stringify(value));
       return value.deliveries[0]?.recordId && value;
     }, 'collected work originals');
@@ -176,8 +176,8 @@ async function runProcessProof(scenario) {
     assert.deepEqual(view.deliveries[1].artifacts, []);
     assert.equal(view.deliveries[1].delivery.reported, undefined);
     assert.equal(view.deliveries[1].message.body, legacyBody);
-    const canonical = await mcp(leader, 'memory_graph', company, { recordId: view.deliveries[0].recordId });
-    const graph = await mcp(leader, 'memory_graph', company, { recordId: deliveryId });
+    const canonical = await mcp(leader, 'memory_graph', world, { recordId: view.deliveries[0].recordId });
+    const graph = await mcp(leader, 'memory_graph', world, { recordId: deliveryId });
     assert.deepEqual(graph.items, canonical.items);
     assert.ok(graph.edges.some(e => e.kind === 'dispatchDelivery'));
     assert.ok(graph.items.some(item => item.sourceId === delivered.result.deliveryId && item.holder.deviceId === client.instance.deviceId && item.body === view.deliveries[0].message.body));
@@ -185,21 +185,21 @@ async function runProcessProof(scenario) {
     const correction = history.corrections.find(c => c.message.messageId === correctionId);
     assert.equal(correction.originalAction.sourceId, action.sourceId);
     const corrected = await until(async () => {
-      const graph = await mcp(leader, 'memory_graph', company, { recordId: correction.message.messageId });
+      const graph = await mcp(leader, 'memory_graph', world, { recordId: correction.message.messageId });
       return graph.edges?.some(e => e.kind === 'corrects') && graph;
     }, 'correction paired with its original action');
     assert.ok(corrected.items.some(i => i.sourceId === correctionId && i.body === correctionText && i.author.kind === 'owner'));
     assert.ok(corrected.items.some(i => i.sourceId === action.sourceId && i.role.roleId === worker.roleId && i.holder.deviceId === client.instance.deviceId));
-    const malformed = await mcp(leader, 'approvals_request', company, { actionId: 'merge-pr-6', operation: 'pullRequestMerge',
+    const malformed = await mcp(leader, 'approvals_request', world, { actionId: 'merge-pr-6', operation: 'pullRequestMerge',
       target: { kind: 'pullRequestMerge', pullRequest: ref, headSha: head, strategy: 'merge', targetBranch: 'main' }, parameters: {} });
     assert.equal(malformed.error?.code, 'INVALID_ARGUMENT');
-    assert.equal((await mcp(leader, 'approvals_read', company, { actionId: 'merge-pr-6' })).error?.code, 'NOT_FOUND');
-    await assert.rejects(client.command(wire('budget.setLimit', company, {
+    assert.equal((await mcp(leader, 'approvals_read', world, { actionId: 'merge-pr-6' })).error?.code, 'NOT_FOUND');
+    await assert.rejects(client.command(wire('budget.setLimit', world, {
       limit: { scope: { kind: 'business', scopeId: view.assignment.businessId, currency: 'USD' }, limit: 6000000 },
     }, { expectedVersion: 0 })), e => e.error?.code === 'ACCESS_DENIED');
 
     await proveRound({ client, command, wire, mcp, prompt, finish, terminal, sendMail, rows,
-      company, leader, office, head, configDir, workspace, privateKey });
+      world, leader, office, head, configDir, workspace, privateKey });
 
     writeFileSync(join(configDir, 'reject-pm'), '');
     await sendMail(pm);

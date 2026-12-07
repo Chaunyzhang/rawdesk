@@ -7,15 +7,15 @@ import { expect, it } from 'vitest';
 import { refreshExecutionConfig } from '../../../src/execution/account-config.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { prepareMailWake, put } from '../../../src/execution/wake.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
-import { ceo, company, fixture, global, host, office, owner } from '../task-4/fixture.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
+import { ceo, world, fixture, global, host, office, owner } from '../task-4/fixture.js';
 
 it('uses the office, freezes the submitted settings and reopens an unsent intent against its original account version', () => {
   const root = mkdtempSync(join(tmpdir(), 'wire-preparation-'));
   const f = fixture();
   try {
     f.write(tx => {
-      for (const [domain, id] of [['organization.company', company.companyId], ['organization.role', ceo.roleId]] as const) {
+      for (const [domain, id] of [['organization.world', world.worldId], ['organization.role', ceo.roleId]] as const) {
         const ref = { domain, id };
         put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
       }
@@ -25,7 +25,7 @@ it('uses the office, freezes the submitted settings and reopens an unsent intent
     const settings = join(root, 'execution.json');
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId },
       launch: 'e', buildId: 'b', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
-    const deps = { options, company, db: f.db, commit: companyCommit(f.writer, company, owner), idle: new Map(), prepareWake: prepareMailWake };
+    const deps = { options, world, db: f.db, commit: worldCommit(f.writer, world, owner), idle: new Map(), prepareWake: prepareMailWake };
     expect(f.post(global, 'office-mail').status).toBe('received');
     // Task-28 leaves this marker after a successful round-boundary handoff.
     // A role without an H-3/H-5 appointment still follows its inherited profile.
@@ -64,7 +64,7 @@ it('opens separate frozen rounds for public dispatch and mail to the same role a
       for (const edge of edges) put(tx, { domain: 'organization.business', id: edge.to.id }, {
         organization: { archived: false, values: { executionScope: scope, relations: [edge] } } });
       f.configure(tx, editor, scope, 'editor', 2);
-      for (const [domain, id] of [['organization.company', company.companyId], ['organization.role', editor.roleId]] as const) {
+      for (const [domain, id] of [['organization.world', world.worldId], ['organization.role', editor.roleId]] as const) {
         const ref = { domain, id };
         put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
       }
@@ -73,7 +73,7 @@ it('opens separate frozen rounds for public dispatch and mail to the same role a
       presets: fileURLToPath(new URL('../../../../../presets/', import.meta.url)), build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ executable: '/fixture', configDir: root, model: 'model',
       accountRef: 'fixture', accountConfigVersion: 'one', driverVersion: 'fixture', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [] }));
-    const deps = { options, company, db: f.db, commit: companyCommit(f.writer, company, owner), idle: new Map(), prepareWake: prepareMailWake };
+    const deps = { options, world, db: f.db, commit: worldCommit(f.writer, world, owner), idle: new Map(), prepareWake: prepareMailWake };
     const dispatch = (id: string, selection: object) => execute(f.writer, { commandId: id, method: 'assignments.dispatch',
       target: ceo, protocolMajor: 1, params: { ...scope, offeredTo: editor, ...selection, messageId: id, workspace: repo, conversationId: 'work', body: id } },
     owner, f.assignments['assignments.dispatch']);
@@ -81,8 +81,8 @@ it('opens separate frozen rounds for public dispatch and mail to the same role a
     expect(dispatch('A', { groupId: 'write' })).toMatchObject({ result: { assignment: { groupId: 'write' } } });
     const openOffer = dispatch('open offer', { offeredTo: undefined, relationId: 'missing' });
     expect(openOffer).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.relationId' } });
-    const mail = mailHandlers(options.presets, company)('conversation.send');
-    expect(execute(f.writer, { commandId: 'B', protocolMajor: 1, method: 'conversation.send', target: company,
+    const mail = mailHandlers(options.presets, world)('conversation.send');
+    expect(execute(f.writer, { commandId: 'B', protocolMajor: 1, method: 'conversation.send', target: world,
       params: { ...scope, relationId: 'duty-check', recipients: [editor], mentions: [editor], workspace: repo, messageId: 'B', conversationId: 'work', body: 'check' } }, owner, mail).status).toBe('received');
     for (const [id, group, other] of [['A', 'write', 'check'], ['B', 'check', 'write']] as const) {
       const opened = prepareRound(deps, editor)!;
@@ -107,7 +107,7 @@ it('opens separate frozen rounds for public dispatch and mail to the same role a
 it('opens ungrouped delivery, inbox and revealed mail for a role in two groups', async () => {
   const { editor, business, repo, studio } = await import('../task-4/fixture.js');
   const { execute } = await import('@rawdesk/command-runtime/execute');
-  const { companyMutations } = await import('../../../src/execution/company-commands.js');
+  const { worldMutations } = await import('../../../src/execution/world-commands.js');
   const { mailHandlers } = await import('../../../src/server.js');
   const f = fixture();
   const scope = business('a');
@@ -120,18 +120,18 @@ it('opens ungrouped delivery, inbox and revealed mail for a role in two groups',
             to: { kind: 'node', id }, responsibility: 'group duty ' + id }] } } });
       }
     });
-    const handlers = { ...f.assignments, ...companyMutations(f.db, mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), company), () => true) };
-    const cmd = (method: keyof typeof handlers, id: string, params: Record<string, unknown>, target = company, caller: AuthenticatedCaller = owner, version?: number) =>
+    const handlers = { ...f.assignments, ...worldMutations(f.db, mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), world), () => true) };
+    const cmd = (method: keyof typeof handlers, id: string, params: Record<string, unknown>, target = world, caller: AuthenticatedCaller = owner, version?: number) =>
       execute(f.writer, { method, protocolMajor: 1, commandId: id, target, params, ...(version !== undefined && { expectedVersion: version }) },
         caller, handlers[method]);
-    const role = (subjectId: string) => ({ ...company, subjectId, kind: 'role' as const });
-    const boss = { ...company, kind: 'owner' as const, subjectId: owner.subjectId };
+    const role = (subjectId: string) => ({ ...world, subjectId, kind: 'role' as const });
+    const boss = { ...world, kind: 'owner' as const, subjectId: owner.subjectId };
     const writer = { ...owner, principal: 'role' as const, subjectId: ceo.roleId };
     const members = [role(editor.roleId), role(ceo.roleId), boss];
     expect(cmd('conversation.open', 'group', { conversationId: 'group', members }).status).toBe('applied');
-    expect(cmd('conversation.send', 'quiet', { conversationId: 'group', kind: 'post', messageId: 'quiet', body: 'quiet' }, company, writer).status).toBe('received');
+    expect(cmd('conversation.send', 'quiet', { conversationId: 'group', kind: 'post', messageId: 'quiet', body: 'quiet' }, world, writer).status).toBe('received');
     expect(cmd('conversation.open', 'blind', { conversationId: 'panel', members, collector: boss }).status).toBe('applied');
-    expect(cmd('conversation.send', 'blind-answer', { conversationId: 'panel', kind: 'blindReply', replyId: 'answer', body: 'assessment' }, company, writer).status).toBe('received');
+    expect(cmd('conversation.send', 'blind-answer', { conversationId: 'panel', kind: 'blindReply', replyId: 'answer', body: 'assessment' }, world, writer).status).toBe('received');
     expect(cmd('conversation.send', 'reveal', { conversationId: 'panel', kind: 'reveal', messageId: 'reveal',
       replyId: 'answer', memberVersion: 1, recipients: [editor] }).status).toBe('applied');
     const offer = f.offer(scope, 'offer', repo, ceo, editor);

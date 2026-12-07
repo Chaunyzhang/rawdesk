@@ -200,7 +200,7 @@ export function portPreviewHost(holder: InstanceAddress, read: ListenerReader, d
   async function* exchange(input: WireCommandEnvelope, owner: PreviewOwner, external: AbortSignal): AsyncGenerator<unknown> {
     const signal = AbortSignal.any([external, shutdown.signal]);
     signal.throwIfAborted();
-    if (!sameInstance(input.target, holder) || input.target.companyId !== undefined)
+    if (!sameInstance(input.target, holder) || input.target.worldId !== undefined)
       throw fault('INSTANCE_MISMATCH', 'target', input.commandId);
     const { connectionGeneration } = owner;
     if (input.method === listPortsMethod) {

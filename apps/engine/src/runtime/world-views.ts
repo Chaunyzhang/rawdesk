@@ -8,13 +8,13 @@ import type { AuthenticatedCaller, TransactionReader } from '@rawdesk/command-ru
 import type { CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
 import type { OperationTypes as Devices } from '@rawdesk/contracts/devices/operations';
 import { peerDeliveryStatus } from '../execution/peer-mail-read.js';
-import type { CommandEnvelope, CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { CommandEnvelope, WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { InboxItem } from '@rawdesk/contracts/owner';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { openRoleActivityRead } from '@rawdesk/sqlite-store/role-activity-read';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { canReadMailSource as canReadEvidence, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
-import { sameCompany } from '@rawdesk/conversations/members';
+import { sameWorld } from '@rawdesk/conversations/members';
 import { canReadBlindReply, canReadGroup, isTrustedOwner } from '@rawdesk/conversations/visibility';
 import { conversationGroups } from '@rawdesk/search-views/conversation-groups';
 import { inboxPage } from '@rawdesk/search-views/inbox-page';
@@ -22,8 +22,8 @@ import { activitySnapshot, activityUpdates, readRoleActivity, type ActivityRead 
 import { remoteActivity } from '../execution/remote-evidence.js';
 import { changedRounds, followsRounds, type RoundUpdates } from './round-updates.js';
 
-export function conversationViewer(company: CompanyAddress, caller: AuthenticatedCaller, trustedOwner: boolean) {
-  return { author: { ...company, kind: caller.principal, subjectId: caller.subjectId }, trustedOwner };
+export function conversationViewer(world: WorldAddress, caller: AuthenticatedCaller, trustedOwner: boolean) {
+  return { author: { ...world, kind: caller.principal, subjectId: caller.subjectId }, trustedOwner };
 }
 
 export { canReadEvidence };
@@ -32,14 +32,14 @@ export interface PublicRead {
   request: WireCommandEnvelope; caller: AuthenticatedCaller; trustedOwner: boolean; after?: number;
 }
 
-function readConversationGroups(db: DatabaseSync, company: CompanyAddress, query: PublicRead) {
+function readConversationGroups(db: DatabaseSync, world: WorldAddress, query: PublicRead) {
   const request = query.request as CollaborationRequest<'conversation.list' | 'conversation.members'>;
-  const viewer = conversationViewer(company, query.caller, query.trustedOwner);
-  if (!sameCompany(company, request.target) || (viewer.author.kind === 'owner' && !isTrustedOwner(viewer))) {
+  const viewer = conversationViewer(world, query.caller, query.trustedOwner);
+  if (!sameWorld(world, request.target) || (viewer.author.kind === 'owner' && !isTrustedOwner(viewer))) {
     throw localFailure('ACCESS_DENIED', request.commandId);
   }
-  const activity = openRoleActivityRead(db, { company }, viewer);
-  const groups = conversationGroups(db, company, {
+  const activity = openRoleActivityRead(db, { world }, viewer);
+  const groups = conversationGroups(db, world, {
     group: membership => canReadGroup(viewer, membership),
     mail: activity.mailIsVisible,
     blindReply: reply => canReadBlindReply(viewer, reply),
@@ -54,33 +54,33 @@ function readConversationGroups(db: DatabaseSync, company: CompanyAddress, query
   return list;
 }
 
-export function readCompanyActivity(db: DatabaseSync, company: CompanyAddress, query: PublicRead,
+export function readWorldActivity(db: DatabaseSync, world: WorldAddress, query: PublicRead,
   options: Pick<ActivityRead, 'connectionGeneration' | 'readVersion' | 'readHandoff'>) {
   const { request, caller, trustedOwner, after } = query;
   const { roleId, cursor } = request.params;
-  const viewer = conversationViewer(company, caller, trustedOwner);
+  const viewer = conversationViewer(world, caller, trustedOwner);
   const role = typeof roleId === 'string' ? roleId : undefined;
   const snapshot = readRoleActivity(db, viewer, {
-    ...options, ...remoteActivity(db, company, viewer),
-    scope: { company, ...(role !== undefined && { roleId: role }) }, snapshotId: request.commandId,
+    ...options, ...remoteActivity(db, world, viewer),
+    scope: { world, ...(role !== undefined && { roleId: role }) }, snapshotId: request.commandId,
     ...(typeof cursor === 'string' && { cursor }), ...(after !== undefined && { afterSequence: after }),
   });
   return request.method === 'activity.query' ? activitySnapshot(snapshot) :
     { position: snapshot.position, events: activityUpdates(snapshot, after ?? 0) };
 }
 
-// Called inside one company read transaction so both views refer to the same item version.
-export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'company' | 'readRow'>, query: PublicRead, live?: RoundUpdates) {
+// Called inside one world read transaction so both views refer to the same item version.
+export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'world' | 'readRow'>, query: PublicRead, live?: RoundUpdates) {
   const { request, caller, after = 0 } = query;
   const { method, params, commandId } = request;
-  const { company } = tx;
-  const viewer = conversationViewer(company, caller, query.trustedOwner);
+  const { world } = tx;
+  const viewer = conversationViewer(world, caller, query.trustedOwner);
   if (method === 'revisions.read')
     return organizationRevisionReaders[method](tx, request as OrganizationRequest<typeof method>, caller);
   if (method === 'revisions.list')
     return organizationRevisionReaders[method](tx, request as OrganizationRequest<typeof method>, caller, watermark(db), 1);
   if (method === 'conversation.list' || method === 'conversation.members')
-    return readConversationGroups(db, company, query);
+    return readConversationGroups(db, world, query);
   if (method === 'organization.readAvatar') {
     const ref = readOrganizationAvatar(tx, request as OrganizationRequest<typeof method>, caller);
     const path = db.location();
@@ -89,7 +89,7 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
   }
   if (method === 'conversation.deliveryStatus') {
     const { target, params } = request as unknown as Pick<Devices[typeof method], 'target' | 'params'>;
-    const reader = openRoleActivityRead(db, { company, roleId: target.roleId }, viewer);
+    const reader = openRoleActivityRead(db, { world, roleId: target.roleId }, viewer);
     const result = peerDeliveryStatus(db, viewer, target, params, reader.mailIsVisible);
     return { ...result, messages: result.messages.filter(entry => reader.mailIsVisible(entry.message.messageId)),
       corrections: result.corrections.filter(entry => reader.mailIsVisible(entry.message.messageId)) };
@@ -105,7 +105,7 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
     if (params.cursor !== undefined) throw localFailure('INVALID_ARGUMENT', commandId);
     const conversationId = params.conversationId as string | undefined;
     const page = readGroupMailbox(db, viewer, { role: target, ...(conversationId !== undefined && { conversationId }), afterSequence: after });
-    const reader = openRoleActivityRead(db, { company, roleId: target.roleId }, viewer);
+    const reader = openRoleActivityRead(db, { world, roleId: target.roleId }, viewer);
     page.messages = page.messages.flatMap(mail => {
       const source = reader.messageLink(mail);
       if (!source) return [];
@@ -134,9 +134,9 @@ export function readCompanyView(db: DatabaseSync, tx: Pick<TransactionReader, 'c
     }
     return page;
   }
-  if (params.companyId !== undefined && params.companyId !== company.companyId) throw localFailure('INVALID_ARGUMENT', commandId);
+  if (params.worldId !== undefined && params.worldId !== world.worldId) throw localFailure('INVALID_ARGUMENT', commandId);
   if (['inbox.list', 'inbox.subscribe', 'system.messages', 'system.subscribe'].includes(method))
-    return inboxPage(db, company, request, inboxViews(tx, [], viewer, canRead), after);
+    return inboxPage(db, world, request, inboxViews(tx, [], viewer, canRead), after);
   if (method === 'inbox.read') {
     const items = inboxViews(tx, itemRows(0, String(params.itemId)), viewer, canRead);
     const item = items.read(String(params.itemId));

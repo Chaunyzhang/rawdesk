@@ -11,7 +11,7 @@
           "description": "Issue a single challenge to the authenticated trusted desktop control.",
           "properties": {
             "method": {"const": "owner.challenge"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ChallengeRequest"}
           },
           "x-kind": "command",
@@ -20,10 +20,10 @@
           "x-result": {"$ref": "#/definitions/OwnerChallenge"}
         },
         {
-          "description": "Save one company's settings atomically from its local owner connection. Budget changes require an enrolled desktop identity or presence. Grant and rule changes require presence. Each change carries its own version and previous value.",
+          "description": "Save one world's settings atomically from its local owner connection. Budget changes require an enrolled desktop identity or presence. Grant and rule changes require presence. Each change carries its own version and previous value.",
           "properties": {
             "method": {"const": "owner.applySettings"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ApplySettingsParams"}
           },
           "not": {"required": ["expectedVersion"]},
@@ -34,7 +34,7 @@
           "description": "Change one budget limit from a trusted control with a fresh owner proof.",
           "properties": {
             "method": {"const": "budget.setLimit"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/SetLimitParams"}
           },
           "required": ["expectedVersion"],
@@ -47,7 +47,7 @@
           "description": "Change a scoped credential grant with a fresh trusted owner proof.",
           "properties": {
             "method": {"const": "privacy.setGrant"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/SetGrantParams"}
           },
           "required": ["expectedVersion"],
@@ -60,7 +60,7 @@
           "description": "Read credential grant states and their individual versions for one business from a trusted owner control.",
           "properties": {
             "method": {"const": "privacy.listGrants"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ListGrantsParams"}
           },
           "x-kind": "query",
@@ -72,7 +72,7 @@
           "description": "List visible Agent cards. Only a trusted owner connection may also see owner-private items.",
           "properties": {
             "method": {"const": "inbox.list"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ListInboxParams"}
           },
           "x-kind": "query",
@@ -84,7 +84,7 @@
           "description": "Read the same item as its source chat within the authenticated business or trusted owner scope.",
           "properties": {
             "method": {"const": "inbox.read"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ReadInboxParams"}
           },
           "x-kind": "query",
@@ -96,7 +96,7 @@
           "description": "Page through visible system messages by cursor.",
           "properties": {
             "method": {"const": "system.messages"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ListInboxParams"}
           },
           "x-kind": "query",
@@ -108,7 +108,7 @@
           "description": "Follow committed changes after the snapshot watermark.",
           "properties": {
             "method": {"const": "system.subscribe"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/SubscribeSystemParams"}
           },
           "x-kind": "subscription",
@@ -120,7 +120,7 @@
           "description": "Follow committed changes after the snapshot watermark.",
           "properties": {
             "method": {"const": "inbox.subscribe"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/SubscribeSystemParams"}
           },
           "x-kind": "subscription",
@@ -164,23 +164,23 @@
         "kind": {"type": "string", "enum": ["settings"]},
         "challengeId": {"type": "string", "minLength": 1},
         "controlId": {"type": "string", "minLength": 1},
-        "company": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "world": {"$ref": "base.json#/definitions/WorldAddress"},
         "request": {"$ref": "#/definitions/ChallengeRequest"},
         "expiresAtMs": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
-      "required": ["challengeId", "controlId", "company", "request", "expiresAtMs"],
+      "required": ["challengeId", "controlId", "world", "request", "expiresAtMs"],
       "if": {"properties": {"request": {"properties": {"operation": {"const": "owner.applySettings"}}}}},
       "then": {"required": ["kind"]}, "else": {"not": {"required": ["kind"]}}
     },
     "DeviceChallengeRequest": {
-      "description": "Digest the complete local instance command, excluding proof, exactly as for a company challenge. The operation binds the peer identity, trust version and pairing session.",
+      "description": "Digest the complete local instance command, excluding proof, exactly as for a world challenge. The operation binds the peer identity, trust version and pairing session.",
       "allOf": [
         {"$ref": "#/definitions/ChallengeRequest"},
         {"properties": {"operation": {"enum": ["devices.pair", "devices.unpair"]}}}
       ]
     },
     "DeviceOwnerChallenge": {
-      "description": "Issued and consumed on this instance without a company database. Sign the complete UTF-8 canonical JSON including kind and device. The registered local control supplies the verification key.",
+      "description": "Issued and consumed on this instance without a world database. Sign the complete UTF-8 canonical JSON including kind and device. The registered local control supplies the verification key.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "kind": {"type": "string", "enum": ["device"]},
@@ -300,7 +300,7 @@
       "allOf": [
         {"if": {"properties": {"limit": {"type": "integer"}}}, "then": {"$ref": "round.json#/definitions/BudgetLimit"}},
         {"if": {"properties": {"limit": {"not": {"type": "integer"}}}}, "then": {
-          "properties": {"scope": {"properties": {"kind": {"enum": ["company", "business", "accountWindow"]}}}},
+          "properties": {"scope": {"properties": {"kind": {"enum": ["world", "business", "accountWindow"]}}}},
           "not": {"required": ["creditsEnabled"]}
         }}
       ]
@@ -376,7 +376,7 @@
       }, "required": ["versions"]
     },
     "SetLimitParams": {
-      "description": "Original handler for business, company and subscription window rules. The accounting handler also checks the established unit of account money and credits.",
+      "description": "Original handler for business, world and subscription window rules. The accounting handler also checks the established unit of account money and credits.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -475,7 +475,7 @@
         "resolution": {"type": "string", "enum": ["answered", "withdrawn"]},
         "receipt": {"$ref": "base.json#/definitions/ReceiptRef"},
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "itemId": {"type": "string", "minLength": 1},
         "kind": {
           "description": "Kinds produced by RawDesk are listed in examples. Readers preserve other nonempty values for compatibility.",
@@ -488,7 +488,7 @@
             "question", "runtime.failed"
           ]
         },
-        "visibility": {"type": "string", "enum": ["business", "company", "owner"]},
+        "visibility": {"type": "string", "enum": ["business", "world", "owner"]},
         "businessId": {"type": "string", "minLength": 1},
         "sourceRole": {"$ref": "base.json#/definitions/RoleAddress"},
         "conversationId": {"type": "string", "minLength": 1},
@@ -527,7 +527,7 @@
       "additionalProperties": false,
       "properties": {
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "businessId": {"type": "string", "minLength": 1},
         "cursor": {"type": "string", "minLength": 1}
       },
@@ -631,7 +631,7 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "afterSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "businessId": {"type": "string", "minLength": 1},
         "scope": {"$ref": "base.json#/definitions/ScopeKind"}
       }, "required": ["afterSequence"],

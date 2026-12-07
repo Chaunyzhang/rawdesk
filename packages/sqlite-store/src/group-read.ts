@@ -1,16 +1,16 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import type { BlindReplyView, CompanyAddress, ConversationSnapshot, Message, RecipientReceipt, RecordSourceRef, RoleAddress } from '@rawdesk/contracts/base';
+import type { BlindReplyView, WorldAddress, ConversationSnapshot, Message, RecipientReceipt, RecordSourceRef, RoleAddress } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot } from '@rawdesk/contracts/collaboration';
 import type { Correction, DeliveryLookup, DeliveryStatus, MessageDelivery } from '@rawdesk/contracts/intervention';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import type { ActivityDetail, OriginalRecord } from '@rawdesk/contracts/original';
-import { asMember, memberKey, requestsWake, sameCompany } from '@rawdesk/conversations/members';
+import { asMember, memberKey, requestsWake, sameWorld } from '@rawdesk/conversations/members';
 import { canReadBlindReply, isTrustedOwner, type ConversationViewer } from '@rawdesk/conversations/visibility';
 import { queuedDelivery } from '@rawdesk/conversations/delivery';
 import { membershipVersionRef } from '@rawdesk/command-runtime/collaboration-ports';
-import { watermark } from './company-db.js';
+import { watermark } from './world-db.js';
 
 function stored<T>(db: DatabaseSync, domain: string, id: string): T | undefined {
   const row = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id);
@@ -115,7 +115,7 @@ export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, 
     const params = input?.params;
     if (!send(tool) || params?.kind !== 'blindReply') return true;
     const role = evidence.round?.role;
-    if (role && sameCompany(viewer.author, role) &&
+    if (role && sameWorld(viewer.author, role) &&
         (isTrustedOwner(viewer) || memberKey(viewer.author) === memberKey(asMember(role)))) return true;
     if (typeof params.conversationId !== 'string' || typeof params.replyId !== 'string') return false;
     const reply = readBlindReply(db, viewer, params.conversationId, params.replyId);
@@ -146,7 +146,7 @@ export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, 
 
 export function readMailOriginal(db: DatabaseSync, viewer: ConversationViewer, recordId: string) {
   const record = stored<OriginalRecord<'wire'>>(db, 'memory.original', recordId);
-  if (record && record.role && sameCompany(viewer.author, record.role) && canReadMailSource(db, viewer, record)) return record;
+  if (record && record.role && sameWorld(viewer.author, record.role) && canReadMailSource(db, viewer, record)) return record;
 }
 
 function canReadRevealedMail(db: DatabaseSync, viewer: ConversationViewer, mail: Message<'wire'>) {
@@ -155,15 +155,15 @@ function canReadRevealedMail(db: DatabaseSync, viewer: ConversationViewer, mail:
       AND b.reply_id=r.value_json ->> '$.replyId'
     WHERE r.domain='conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId'=? LIMIT 1`).get(mail.messageId);
   if (!published) return true;
-  if (!sameCompany(viewer.author, mail.sender)) return false;
+  if (!sameWorld(viewer.author, mail.sender)) return false;
   if (published.author_json !== null && canReadBlindReply(viewer, { author: JSON.parse(String(published.author_json)),
     collector: JSON.parse(String(published.collector_json)) })) return true;
   if (viewer.author.kind !== 'role') return false;
-  const { subjectId, companyId, instanceId, deviceId } = viewer.author;
-  return !!roleDelivery(db, { roleId: subjectId, companyId, instanceId, deviceId }, mail);
+  const { subjectId, worldId, instanceId, deviceId } = viewer.author;
+  return !!roleDelivery(db, { roleId: subjectId, worldId, instanceId, deviceId }, mail);
 }
 
-function position(db: DatabaseSync, target: CompanyAddress, filter: Record<string, unknown>) {
+function position(db: DatabaseSync, target: WorldAddress, filter: Record<string, unknown>) {
   return { target, filter, connectionGeneration: 1, complete: true, watermark: watermark(db), snapshotId: randomUUID() };
 }
 
@@ -174,7 +174,7 @@ export function readGroupMailbox(db: DatabaseSync, viewer: ConversationViewer, l
   const { role, conversationId, afterSequence } = lookup;
   const messages: Message<'wire'>[] = [];
   const deliveries: RecipientReceipt[] = [];
-  if (sameCompany(viewer.author, role)) {
+  if (sameWorld(viewer.author, role)) {
     const letters = db.prepare(`SELECT m.value_json AS mail, m.commit_sequence AS seq, d.value_json AS delivery
       FROM current_rows m LEFT JOIN current_rows d ON d.domain='conversations.delivery' AND d.id=json_array(m.id, ?)
       WHERE m.domain='conversations.message' ${conversationId === undefined ? '' : "AND m.value_json ->> '$.conversationId'=?"}
@@ -185,8 +185,8 @@ export function readGroupMailbox(db: DatabaseSync, viewer: ConversationViewer, l
       ORDER BY m.commit_sequence, m.id`);
     const receipts = db.prepare(`SELECT d.value_json FROM json_each(?) r JOIN current_rows d
       ON d.domain='conversations.delivery' AND d.id=json_array(?, r.value ->> '$.roleId')
-      AND (d.value_json ->> '$.recipient.deviceId', d.value_json ->> '$.recipient.instanceId', d.value_json ->> '$.recipient.companyId')
-        = (r.value ->> '$.deviceId', r.value ->> '$.instanceId', r.value ->> '$.companyId')
+      AND (d.value_json ->> '$.recipient.deviceId', d.value_json ->> '$.recipient.instanceId', d.value_json ->> '$.recipient.worldId')
+        = (r.value ->> '$.deviceId', r.value ->> '$.instanceId', r.value ->> '$.worldId')
       WHERE d.commit_sequence>? ORDER BY d.commit_sequence, d.id`);
     for (const row of letters.iterate(role.roleId, ...(conversationId === undefined ? [] : [conversationId]), role.roleId, afterSequence, afterSequence)) {
       const mail = JSON.parse(String(row.mail)) as Message<'wire'>;
@@ -200,7 +200,7 @@ export function readGroupMailbox(db: DatabaseSync, viewer: ConversationViewer, l
       }
     }
   }
-  const visible = sameCompany(viewer.author, role) ? [...blindReplies(db, viewer, afterSequence, conversationId, undefined, role)] : [];
+  const visible = sameWorld(viewer.author, role) ? [...blindReplies(db, viewer, afterSequence, conversationId, undefined, role)] : [];
   return { messages, deliveries, ...(visible.length && { blindReplies: visible }),
     position: position(db, role, { afterSequence, ...(conversationId !== undefined && { conversationId }) }) };
 }
@@ -208,7 +208,7 @@ export function readGroupMailbox(db: DatabaseSync, viewer: ConversationViewer, l
 export function readGroupDeliveryStatus(db: DatabaseSync, viewer: ConversationViewer, role: RoleAddress, lookup: DeliveryLookup): DeliveryStatus<'wire'> {
   const messages: MessageDelivery[] = [];
   const corrections: Correction<'wire'>[] = [];
-  if (sameCompany(viewer.author, role)) {
+  if (sameWorld(viewer.author, role)) {
     const key = lookup.commandId === undefined ? 'conversationId' : 'commandId';
     const letters = db.prepare(`SELECT m.value_json AS mail, d.value_json AS delivery,
         e.value_json AS evidence, c.value_json AS correction, a.id AS dispatch_id, a.value_json ->> '$.offeredTo.roleId' AS offered_to

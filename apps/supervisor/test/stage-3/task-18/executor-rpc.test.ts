@@ -52,22 +52,22 @@ it('preserves a guardian error frame and reports a missing reply after local sub
 });
 
 it('carries CLI and MCP over the executor gate, preserves rejection and clears definitively unsent requests', async () => {
-  const { A, execution, host, hostSession, pairPorts, proofCompany, launchFor, secret, mcpSecret, sha } = await fixtures();
+  const { A, execution, host, hostSession, pairPorts, proofWorld, launchFor, secret, mcpSecret, sha } = await fixtures();
   const root = mkdtempSync(join(tmpdir(), 'rd-relay-'));
   const endpoint = { instanceId: execution.instanceId, instanceRoot: join(root, 'instances', execution.instanceId) };
   installLocalIdentity(endpoint, execution.deviceId);
   const config = { mode: 'executor' as const, address: execution, kind: 'test' as const };
   writeFileSync(join(endpoint.instanceRoot, 'instance-config.json'), JSON.stringify(config));
   const sockets = socketDirectory(endpoint), pending = join(endpoint.instanceRoot, 'peer-rpc-pending');
-  const staged = proofCompany(root, A);
+  const staged = proofWorld(root, A);
   const a = identity(), b = identity();
-  const company: PeerIdentity = { mode: 'company', address: host, companyId: A.companyId, fingerprint: a.fingerprint };
-  const executor: PeerIdentity = { mode: 'executor', address: execution, allowedCompanies: [A], fingerprint: b.fingerprint };
+  const world: PeerIdentity = { mode: 'world', address: host, worldId: A.worldId, fingerprint: a.fingerprint };
+  const executor: PeerIdentity = { mode: 'executor', address: execution, allowedWorlds: [A], fingerprint: b.fingerprint };
   // Seed the test's already approved pairing. The actual device trust reader, TLS identity,
   // generation updates and both ends' authorization checks are used for every request.
   writeFileSync(join(endpoint.instanceRoot, 'device-trust.jsonl'), JSON.stringify({ instance: execution,
     entry: { kind: 'decision', commandId: 'approved', decision: { decisionId: 'approved', targetVersion: 0 },
-      paired: true, subject: { peer: company, connectionGeneration: 1 } } }) + '\n');
+      paired: true, subject: { peer: world, connectionGeneration: 1 } } }) + '\n');
 
   const methods = ['organization.read', 'budget.read', 'occupancy.status', 'inbox.list', 'inbox.read', 'workspaces.transfer'];
   const f = hostSession(staged, new Map(methods.map(method => [method, async () => ({ method })])));
@@ -94,9 +94,9 @@ it('carries CLI and MCP over the executor gate, preserves rejection and clears d
   let oldWriter = false;
   const entered = Promise.withResolvers<void>();
   const stop = Promise.withResolvers<void>();
-  const writer: WriterIdentity = { company: A, engineLaunchId: 'writer-1', writerEpoch: 1,
+  const writer: WriterIdentity = { world: A, engineLaunchId: 'writer-1', writerEpoch: 1,
     build: { buildId: 'fixture', artifactDigest: 'a'.repeat(64) } };
-  hostRoute.rpcWriter(activePeerRpcWriter(new Map([[A.companyId, writer]]), new Map(), () => writer, async (_writer, method, value) => {
+  hostRoute.rpcWriter(activePeerRpcWriter(new Map([[A.worldId, writer]]), new Map(), () => writer, async (_writer, method, value) => {
     if (method === 'peerRpcLink') {
       if (oldWriter) throw localFailure('INVALID_ARGUMENT');
       return f.peerRpcLink();
@@ -110,9 +110,9 @@ it('carries CLI and MCP over the executor gate, preserves rejection and clears d
     }
     return result;
   }));
-  left = createLanNode(company, a, { ...pairPorts(staged, [executor]), ...hostRoute.options({ address: host, mode: 'company', kind: 'test' }).remote! });
+  left = createLanNode(world, a, { ...pairPorts(staged, [executor]), ...hostRoute.options({ address: host, mode: 'world', kind: 'test' }).remote! });
   const pairing = await startPairing(endpoint, config, {
-    identity: { open: () => b }, settings: { host: '127.0.0.1', port: 0, loopback: true, allowedCompanies: [A] },
+    identity: { open: () => b }, settings: { host: '127.0.0.1', port: 0, loopback: true, allowedWorlds: [A] },
     async bindListener(node) { right = node; return 0; },
     dial() { const [client, server] = duplexPair(); left.acceptStream(server); return client; },
   });
@@ -127,7 +127,7 @@ it('carries CLI and MCP over the executor gate, preserves rejection and clears d
   try {
     await once(proxy.listen(proxyAddress), 'listening');
     service.start();
-    await right.connect('wss://127.0.0.1', company, 2);
+    await right.connect('wss://127.0.0.1', world, 2);
     await service.bind({ launch, cli: sha(secret), mcp: sha(mcpSecret) });
     const socket = await connected.promise;
     const read = createInterface({ input: socket })[Symbol.asyncIterator]();
@@ -155,7 +155,7 @@ it('carries CLI and MCP over the executor gate, preserves rejection and clears d
     oldWriter = true;
     await expect(call(secret, command('old-build'))).rejects.toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
     oldWriter = false;
-    await expect.soft(call(secret, command('budget', 'budget.read', A, { scope: 'company', companyId: A.companyId }))).resolves.toEqual({ method: 'budget.read' });
+    await expect.soft(call(secret, command('budget', 'budget.read', A, { scope: 'world', worldId: A.worldId }))).resolves.toEqual({ method: 'budget.read' });
     await expect.soft(call(secret, command('seat', 'occupancy.status', launch.permit.binding.round.role))).resolves.toEqual({ method: 'occupancy.status' });
     await expect.soft(call(secret, command('inbox', 'inbox.list', A))).resolves.toEqual({ method: 'inbox.list' });
     await expect(call(secret, command('item', 'inbox.read', A, { itemId: 'item' }))).resolves.toEqual({ method: 'inbox.read' });
@@ -184,7 +184,7 @@ it('carries CLI and MCP over the executor gate, preserves rejection and clears d
 
     const inFlight = call(secret, command('lost-after-send')).catch(reason => reason);
     await Promise.race([entered.promise, inFlight.then(result => { throw Error('Call finished before disconnect: ' + JSON.stringify(result)); })]);
-    right.disconnect(company);
+    right.disconnect(world);
     expect(await inFlight).toMatchObject({ error: { code: 'EFFECT_UNKNOWN' } });
     expect(JSON.parse((await read.next()).value!)).toMatchObject({ kind: 'mcp.drain' });
     // This frame was queued on the proxy before it consumed the drain marker,
@@ -219,13 +219,13 @@ it.each(['detach', 'unbind', 'legacy-handshake', 'missing-greeting', 'drain-hand
     const sockets = socketDirectory(endpoint), launch = launchFor();
     const treeSockets = join(sockets, launch.tree.launchId);
     mkdirSync(treeSockets, { recursive: true });
-    const company: PeerIdentity = { mode: 'company', address: host, companyId: A.companyId, fingerprint: identity().fingerprint };
+    const world: PeerIdentity = { mode: 'world', address: host, worldId: A.worldId, fingerprint: identity().fingerprint };
     let link = new AbortController(), generation = 2;
     const linkObservers = new Set<(peer: PeerIdentity, generation: number, online: boolean) => void>();
     const service = executorSessionRpc(endpoint.instanceRoot, execution, root, () => ({
-      live: () => link.signal.aborted ? undefined : { peer: company, connectionGeneration: generation,
+      live: () => link.signal.aborted ? undefined : { peer: world, connectionGeneration: generation,
         trustVersion: 1, commandVersions: {}, signal: link.signal },
-      request: async () => { throw Error('Lost link must not start a company RPC'); },
+      request: async () => { throw Error('Lost link must not start a world RPC'); },
       onLink(observer) { linkObservers.add(observer); return () => { linkObservers.delete(observer); }; },
     }));
     const early = phase.endsWith('handshake') || phase === 'missing-greeting';
@@ -262,7 +262,7 @@ it.each(['detach', 'unbind', 'legacy-handshake', 'missing-greeting', 'drain-hand
     }
     function offline(notify = true) {
       link.abort();
-      if (notify) for (const listener of linkObservers) listener(company, generation, false);
+      if (notify) for (const listener of linkObservers) listener(world, generation, false);
     }
     const bind = () => service.bind({ launch, cli: sha(secret), mcp: sha(mcpSecret) });
     try {

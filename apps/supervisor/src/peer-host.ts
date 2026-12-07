@@ -18,8 +18,8 @@ import { createConnection } from 'node:net';
 import { join } from 'node:path';
 import { freemem } from 'node:os';
 import { isDeepStrictEqual as equal } from 'node:util';
-import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
-import { sameCompany, sameInstance, type DeviceObservation } from '@rawdesk/contracts/devices';
+import type { WorldAddress, InstanceAddress } from '@rawdesk/contracts/base';
+import { sameWorld, sameInstance, type DeviceObservation } from '@rawdesk/contracts/devices';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
@@ -76,7 +76,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
   }
   const allocate = vendorHosts(root, local);
   const messages = holderLaunchMessages({ local, instanceRoot: root, stopping: () => false });
-  const logins = new Map<string, { company: CompanyAddress; login: NonNullable<DeviceObservation['logins']>[number] }>();
+  const logins = new Map<string, { world: WorldAddress; login: NonNullable<DeviceObservation['logins']>[number] }>();
   async function profile(account: RegisteredAccount, model?: string) {
     if (!validAccount(account)) throw localFailure('INVALID_ARGUMENT');
     const { configRef, driverId, authMode, execution } = account.registration;
@@ -148,8 +148,8 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     let cliSecret = rpc && randomBytes(32).toString('base64url');
     const cliTokenDigest = cliSecret && createHash('sha256').update(cliSecret).digest('hex');
     let grants: { environment: Record<string, string>; driverLaunchId: string } | undefined;
-    const company = { ...header.sender, companyId: round.role.companyId };
-    const original = { workspace: resolved, config, challenge, wrapperPath, ownership: { route: 'remote' as const, company, execution: local, tree } };
+    const world = { ...header.sender, worldId: round.role.worldId };
+    const original = { workspace: resolved, config, challenge, wrapperPath, ownership: { route: 'remote' as const, world, execution: local, tree } };
     async function url() {
       const peer = createConnection(localIpcPath(dir, 'm-url.sock'));
       try {
@@ -397,14 +397,14 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
     approval: decisions.observe,
     async control(launch: PeerLaunch, link: AuthenticatedExecutionLink, p: Record<string, any>, signal: AbortSignal) {
       const { tree, permit } = launch, round = permit.binding.round;
-      if (!sameCompany(round.role, link.company) || !sameInstance(permit.binding.execution, link.execution) ||
+      if (!sameWorld(round.role, link.world) || !sameInstance(permit.binding.execution, link.execution) ||
           !equal(p.tree, tree) || !equal(p.round, round) || typeof p.requestId !== 'string' || !p.requestId) throw localFailure('ACCESS_DENIED');
       const header = { ...launch.header, requestId: p.requestId, engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration };
       const socket = localIpcPath(join(sockets, tree.launchId), 'control.sock');
       signal.throwIfAborted();
       if (p.action === 'childStopMeasurement') {
         if (!equal(p.session?.tree, tree) || !equal(p.runtime?.execution, local) || !equal(permit.binding.execution, local)) throw localFailure('ACCESS_DENIED');
-        if (verifyBuild) return readChildStopMeasurement(root, hosts, verifyBuild, versionRoot, link.company, p.session, p.runtime).catch(() => undefined);
+        if (verifyBuild) return readChildStopMeasurement(root, hosts, verifyBuild, versionRoot, link.world, p.session, p.runtime).catch(() => undefined);
         return;
       }
       if (p.action === 'interrupt') return interruptTree(socket, { kind: 'tree.interrupt', header, tree, round });
@@ -443,15 +443,15 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
         credentialNames: data.credentials, credentialRefs: Object.fromEntries([...new Set([...Object.keys(data.credentials ?? {}), ...Object.keys(data.resources ?? {})])]
           .map(business => [business, [...Object.keys(data.credentials?.[business] ?? {}), ...(data.resources?.[business] ?? [])]])) };
     },
-    async probe(probe: Parameters<typeof probeHostAccount>[3], company: CompanyAddress, signal: AbortSignal) {
-      const result = await probeHostAccount(root, versionRoot, hosts, probe, signal, company);
+    async probe(probe: Parameters<typeof probeHostAccount>[3], world: WorldAddress, signal: AbortSignal) {
+      const result = await probeHostAccount(root, versionRoot, hosts, probe, signal, world);
       const { accountRef, registration } = probe.account;
-      logins.set(JSON.stringify([company.deviceId, company.instanceId, company.companyId, accountRef]), { company, login: { driverId: registration.driverId, accountRef, observedAtMs: Date.now(),
+      logins.set(JSON.stringify([world.deviceId, world.instanceId, world.worldId, accountRef]), { world, login: { driverId: registration.driverId, accountRef, observedAtMs: Date.now(),
         ...((result?.state as {state?: string})?.state === 'loginRequired' ? { state: 'invalid' as const } :
           result?.authenticated === true ? { state: 'loggedIn' as const } : { state: 'unknown' as const, reason: 'noOfficialObservation' }) } });
       return result;
     },
-    async metrics(company?: CompanyAddress) {
+    async metrics(world?: WorldAddress) {
       const capacity = await allocate.capacityStatus(versionRoot).catch(() => undefined);
       const entries = await readInventory(root);
       // A guardian restart clears hosts but leaves the original processes alive.
@@ -463,7 +463,7 @@ export function officialPeerHost(root: string, local: InstanceAddress, versionRo
           })).length).catch(() => undefined) : 0;
       return { availableMemoryBytes: capacity?.availableBytes ?? freemem(), queuedLaunchIds: capacity?.queuedLaunchIds ?? [],
         ...(active !== undefined && { activeSessions: active }), ...(capacity?.reservedBytes !== undefined && { reservedBytes: capacity.reservedBytes }),
-        logins: [...logins.values()].filter(entry => !company || equal(entry.company, company)).map(entry => entry.login) };
+        logins: [...logins.values()].filter(entry => !world || equal(entry.world, world)).map(entry => entry.login) };
     },
     detach() { for (const host of hosts.values()) decisions.close(host); allocate.detach(); }
   };

@@ -22,9 +22,9 @@ private func displayJSON(_ value: Any) throws -> String {
     String(decoding: try json(value), as: UTF8.self)
 }
 
-private func address(_ value: Any?, company: Bool) throws -> Object {
+private func address(_ value: Any?, world: Bool) throws -> Object {
     guard let fields = value as? Object else { throw Failure("INVALID_ARGUMENT") }
-    let keys = company ? ["deviceId", "instanceId", "companyId"] : ["deviceId", "instanceId"]
+    let keys = world ? ["deviceId", "instanceId", "worldId"] : ["deviceId", "instanceId"]
     try check(Set(fields.keys) == Set(keys), "INVALID_ARGUMENT")
     for key in keys { _ = try nonempty(fields[key]) }
     return fields
@@ -32,26 +32,26 @@ private func address(_ value: Any?, company: Bool) throws -> Object {
 
 private func trustSummary(_ method: String, _ params: Object, _ request: Object) throws -> String {
     guard let subject = params["subject"] as? Object, let peer = subject["peer"] as? Object else { throw Failure("INVALID_ARGUMENT") }
-    let remote = try address(peer["address"], company: false)
+    let remote = try address(peer["address"], world: false)
     let fingerprint = try nonempty(peer["fingerprint"]), role = try nonempty(peer["mode"])
     try check(validHex(fingerprint, count: 64), "INVALID_ARGUMENT")
     let prefix = "devices.trust:", target = try nonempty(request["targetId"])
     guard target.hasPrefix(prefix),
           let ids = (try? JSONSerialization.jsonObject(with: Data(target.dropFirst(prefix.count).utf8))) as? [String],
           ids == [try nonempty(remote["deviceId"]), try nonempty(remote["instanceId"])] else { throw Failure("OWNER_DIGEST_MISMATCH") }
-    let companies: String
-    if role == "company" {
-        try check(peer["allowedCompanies"] == nil, "INVALID_ARGUMENT")
-        companies = try displayJSON([try nonempty(peer["companyId"])])
+    let worlds: String
+    if role == "world" {
+        try check(peer["allowedWorlds"] == nil, "INVALID_ARGUMENT")
+        worlds = try displayJSON([try nonempty(peer["worldId"])])
     } else {
-        guard role == "executor", peer["companyId"] == nil, let allowed = peer["allowedCompanies"] as? [Object] else { throw Failure("INVALID_ARGUMENT") }
-        companies = try displayJSON(allowed.map { try address($0, company: true) })
+        guard role == "executor", peer["worldId"] == nil, let allowed = peer["allowedWorlds"] as? [Object] else { throw Failure("INVALID_ARGUMENT") }
+        worlds = try displayJSON(allowed.map { try address($0, world: true) })
     }
     let pair = method == "devices.pair"
     if pair { _ = try nonempty(params["pairingId"]) }
     else { try check(params["pairingId"] == nil, "INVALID_ARGUMENT") }
     return [pair ? "配对设备" : "撤销设备配对", "对端 " + (try displayJSON(remote)), "SHA-256 " + fingerprint,
-            "角色 " + role, "获准公司 " + companies, "连接代次 " + String(try integer(subject["connectionGeneration"]))].joined(separator: "\n")
+            "角色 " + role, (role == "world" ? "所属世界 " : "获准服务的世界 ") + worlds, "连接代次 " + String(try integer(subject["connectionGeneration"]))].joined(separator: "\n")
 }
 
 private func cliSummary(_ packet: Object, request: Object, issuer: Object) throws -> String {
@@ -100,9 +100,9 @@ func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instan
     guard let request = challenge["request"] as? Object else { throw Failure("INVALID_ARGUMENT") }
     let device = challenge["kind"] as? String == "device"
     let settings = request["operation"] as? String == "owner.applySettings"
-    try check(device ? challenge["company"] == nil : challenge["device"] == nil &&
+    try check(device ? challenge["world"] == nil : challenge["device"] == nil &&
               (settings ? challenge["kind"] as? String == "settings" : challenge["kind"] == nil), "INVALID_ARGUMENT")
-    let issuer = try address(challenge[device ? "device" : "company"], company: !device)
+    let issuer = try address(challenge[device ? "device" : "world"], world: !device)
     try check(issuer["instanceId"] as? String == instanceId, "INSTANCE_MISMATCH")
     try check(challenge["controlId"] as? String == control, "OWNER_KEY_UNAVAILABLE")
     let operation = try nonempty(request["operation"]), target = try nonempty(request["targetId"])

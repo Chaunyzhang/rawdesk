@@ -1,6 +1,6 @@
 export const commonTests = [
   'apps/engine/test/s1view/round-history.test.ts',
-  'apps/engine/test/stage-2/task-4/company-evidence.test.ts',
+  'apps/engine/test/stage-2/task-4/world-evidence.test.ts',
   'apps/engine/test/stage-2/task-11/provider-requests.test.ts',
   'apps/engine/test/stage-2/task-11/intervention.test.ts',
   'apps/engine/test/task-18/intervene.test.ts',

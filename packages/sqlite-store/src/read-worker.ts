@@ -3,13 +3,13 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import { mailWakesRole as wakesRole } from './group-read.js';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { ArtifactVersionRef, Assignment, Delivery } from '@rawdesk/contracts/work';
 import { openRoleActivityRead } from './role-activity-read.js';
 import type { DeliveryLookup } from '@rawdesk/contracts/intervention';
 import type { ActivityEvent, Message, RoleAddress } from '@rawdesk/contracts/base';
 import type { RowRef, VersionedRow } from '@rawdesk/command-runtime/ports';
-import { serveCompanyThread, startCompanyThread, verifyCompany, watermark, type CompanyDatabase } from './company-db.js';
+import { serveWorldThread, startWorldThread, verifyWorld, watermark, type WorldDatabase } from './world-db.js';
 
 interface MailboxRead {
   roleId: string;
@@ -19,24 +19,24 @@ interface MailboxRead {
 
 type DeliveryRead = { role: RoleAddress; lookup: DeliveryLookup };
 
-type ArtifactRead = { company: CompanyAddress; ref: ArtifactVersionRef; viewer: ConversationViewer; tokenDigest: string | undefined };
-export type CompanyRead = { artifact: ArtifactRead } | { mailbox: MailboxRead } | { deliveryStatus: DeliveryRead } | {
+type ArtifactRead = { world: WorldAddress; ref: ArtifactVersionRef; viewer: ConversationViewer; tokenDigest: string | undefined };
+export type WorldRead = { artifact: ArtifactRead } | { mailbox: MailboxRead } | { deliveryStatus: DeliveryRead } | {
   domains?: readonly string[];
   eventsAfter?: number;
 };
 
-export interface CompanySnapshot {
+export interface WorldSnapshot {
   watermark: number;
   rows: { ref: RowRef; row: VersionedRow; commitSequence: number }[];
   events: ActivityEvent[];
 }
 
-export function startCompanyReader(options: CompanyDatabase) {
+export function startWorldReader(options: WorldDatabase) {
   const readerOptions = { ...options, rawdeskReader: true };
-  return startCompanyThread<CompanyRead, CompanySnapshot>(new URL('./read-worker.js', import.meta.url), readerOptions);
+  return startWorldThread<WorldRead, WorldSnapshot>(new URL('./read-worker.js', import.meta.url), readerOptions);
 }
 
-function snapshotRow(row: Record<string, SQLOutputValue>): CompanySnapshot['rows'][number] {
+function snapshotRow(row: Record<string, SQLOutputValue>): WorldSnapshot['rows'][number] {
   return {
     ref: { domain: String(row.domain), id: String(row.id) },
     row: { version: Number(row.version), value: JSON.parse(String(row.value_json)) },
@@ -101,7 +101,7 @@ function prepareMailboxReader(db: DatabaseSync) {
 
 export { mailWakesRole as wakesRole } from './group-read.js';
 
-function deliveryStatusRows(db: DatabaseSync, { role, lookup }: DeliveryRead): CompanySnapshot['rows'] {
+function deliveryStatusRows(db: DatabaseSync, { role, lookup }: DeliveryRead): WorldSnapshot['rows'] {
   const filter = lookup.commandId === undefined ? "m.value_json ->> '$.conversationId'" : "m.value_json ->> '$.commandId'";
   const letters = db.prepare(`SELECT m.*, d.value_json ->> '$.status' AS delivery_status,
       e.rowid AS evidence, c.rowid AS correction, a.id AS dispatch_id, a.value_json ->> '$.offeredTo.roleId' AS offered_to
@@ -112,7 +112,7 @@ function deliveryStatusRows(db: DatabaseSync, { role, lookup }: DeliveryRead): C
       AND a.value_json ->> '$.origin.messageId'=m.id
     WHERE m.domain='conversations.message' AND ${filter}=? ORDER BY m.commit_sequence, m.id`);
   const byRowId = db.prepare('SELECT * FROM current_rows WHERE rowid=?');
-  const rows: CompanySnapshot['rows'] = [];
+  const rows: WorldSnapshot['rows'] = [];
   for (const row of letters.iterate(role.roleId, role.roleId, lookup.commandId ?? lookup.conversationId!)) {
     const mail: Message = JSON.parse(String(row.value_json));
     if (!mail.recipients.some(recipient => isDeepStrictEqual(role, recipient))) continue;
@@ -132,12 +132,12 @@ export function snapshotReader(db: DatabaseSync) {
     WHERE domain IN (SELECT value FROM json_each(?)) ORDER BY commit_sequence, domain, id`);
   const events = db.prepare('SELECT event_json FROM events WHERE commit_sequence > ? ORDER BY commit_sequence, rowid');
   const mailbox = prepareMailboxReader(db);
-  return (query: CompanyRead): CompanySnapshot => {
+  return (query: WorldRead): WorldSnapshot => {
     db.exec('BEGIN');
     try {
-      const snapshot: CompanySnapshot = { watermark: watermark(db), rows: [], events: [] };
+      const snapshot: WorldSnapshot = { watermark: watermark(db), rows: [], events: [] };
       if ('artifact' in query) {
-        const { ref, company, viewer, tokenDigest } = query.artifact;
+        const { ref, world, viewer, tokenDigest } = query.artifact;
         const get = db.prepare('SELECT * FROM current_rows WHERE domain=? AND id=?');
         const id = JSON.stringify([ref.holder.deviceId, ref.holder.instanceId, ref.artifactId, ref.version]);
         const version = get.get('artifacts.version', id);
@@ -150,7 +150,7 @@ export function snapshotReader(db: DatabaseSync) {
             const item = snapshotRow(job);
             snapshot.rows.push(item);
             if (tokenDigest) {
-              const reader = openRoleActivityRead(db, { company, assignmentId }, viewer);
+              const reader = openRoleActivityRead(db, { world, assignmentId }, viewer);
               const assignment = item.row.value as Assignment<'wire'>;
               const deliveries = db.prepare(`SELECT value_json FROM current_rows WHERE domain='assignments.delivery'
                 AND value_json->>'$.assignmentId'=? AND EXISTS (SELECT 1 FROM json_each(value_json,'$.artifacts')
@@ -186,8 +186,8 @@ export function snapshotReader(db: DatabaseSync) {
 }
 
 if (parentPort && workerData?.rawdeskReader === true) {
-  const options: CompanyDatabase = workerData;
+  const options: WorldDatabase = workerData;
   const db = new DatabaseSync(options.path, { readOnly: true });
-  verifyCompany(db, options.company);
-  serveCompanyThread(snapshotReader(db), () => db.close());
+  verifyWorld(db, options.world);
+  serveWorldThread(snapshotReader(db), () => db.close());
 }

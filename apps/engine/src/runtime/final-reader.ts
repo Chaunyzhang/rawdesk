@@ -1,4 +1,4 @@
-import type { firstCompanyThreads } from './company-threads.js';
+import type { firstWorldThreads } from './world-threads.js';
 import { controlRoute } from '../execution/host-control.js';
 import { peerArtifactAccess, assignmentAttachments, executionAttachments } from '../execution/peer-artifacts.js';
 import type { ScopedArtifactRef } from '@rawdesk/contracts/work';
@@ -33,12 +33,12 @@ import { readOriginalGraph, workRecordId, type GraphAccess } from '@rawdesk/sear
 import { sessionBoundaryStatus } from '@rawdesk/occupancy/session-handoff';
 import { boundaryRoundVersion } from '../execution/round-boundary.js';
 import {
-  startCompanyThread, companyThreadClient, serveCompanyThread, verifyCompany, watermark, type CompanyDatabase,
-} from '@rawdesk/sqlite-store/company-db';
-import { snapshotReader, type CompanyRead, type CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
+  startWorldThread, worldThreadClient, serveWorldThread, verifyWorld, watermark, type WorldDatabase,
+} from '@rawdesk/sqlite-store/world-db';
+import { snapshotReader, type WorldRead, type WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import { type ApprovalReader, lookupTool } from '../execution/approval-commands.js';
 import { mailEvidence } from '../memory/mail-evidence.js';
-import { canReadEvidence, conversationViewer, readCompanyActivity, readCompanyView, type PublicRead } from './company-views.js';
+import { canReadEvidence, conversationViewer, readWorldActivity, readWorldView, type PublicRead } from './world-views.js';
 import { failure } from '../execution/broker.js';
 import { peerAssignment, type AssignmentRead } from '../execution/peer-mail-read.js';
 import { readRoundActivity } from '../execution/round-activity.js';
@@ -47,14 +47,14 @@ import {
   type FinalChange, type FinalEvidence,
 } from '../memory/consume-final.js';
 import { observedCapabilities } from '../execution/capabilities.js';
-import { type Start, companyFile } from './writer-config.js';
+import { type Start, worldFile } from './writer-config.js';
 
 type SourceContext = ReturnType<FinalEvidence['mail']>;
 type FinalQuery =
   | { kind: 'speechDraft'; input: DraftInput }
   | { kind: 'peerArtifact'; asset: ScopedArtifactRef; caller: AuthenticatedCaller }
   | ({ kind: 'public' } & PublicRead)
-  | { kind: 'snapshot'; query: CompanyRead } | { kind: 'position' } | { kind: 'changes'; after: number } | { kind: 'resolve'; change: FinalChange }
+  | { kind: 'snapshot'; query: WorldRead } | { kind: 'position' } | { kind: 'changes'; after: number } | { kind: 'resolve'; change: FinalChange }
   | { kind: 'capabilities'; request: HarnessRequest<'occupancy.capabilities'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'recovery'; request: HarnessRequest<'occupancy.recoveryStatus'>; caller: AuthenticatedCaller; trustedOwner: boolean }
   | { kind: 'roundActivity'; request: WorkRequest<'conversation.readRounds'>; caller: AuthenticatedCaller; trustedOwner: boolean }
@@ -66,44 +66,44 @@ type FinalQuery =
   | { kind: 'status'; request: WorkRequest<'occupancy.interruptStatus'> };
 
 
-export function createFinalReaders(entry: URL, sharedPort?: MessagePort, takePreloaded?: ReturnType<typeof firstCompanyThreads>['take']) {
-  const remote = sharedPort && companyThreadClient<FinalQuery, unknown>(sharedPort);
-  const startFinalReader = (options: CompanyDatabase & { channel: string }) =>
-    startCompanyThread<FinalQuery, unknown, typeof options & { finalReader: true }>(entry, { ...options, finalReader: true }, takePreloaded);
+export function createFinalReaders(entry: URL, sharedPort?: MessagePort, takePreloaded?: ReturnType<typeof firstWorldThreads>['take']) {
+  const remote = sharedPort && worldThreadClient<FinalQuery, unknown>(sharedPort);
+  const startFinalReader = (options: WorldDatabase & { channel: string }) =>
+    startWorldThread<FinalQuery, unknown, typeof options & { finalReader: true }>(entry, { ...options, finalReader: true }, takePreloaded);
   const finalReaders = new Map<string, ReturnType<typeof startFinalReader>>();
-  function finalReader(options: Start, companyId: string) {
+  function finalReader(options: Start, worldId: string) {
     if (remote) return remote;
-    const path = companyFile(options, companyId);
+    const path = worldFile(options, worldId);
     let reader = finalReaders.get(path);
     if (!reader) {
-      reader = startFinalReader({ path, company: { ...options.instance, companyId }, channel: options.launch + '/' + companyId });
+      reader = startFinalReader({ path, world: { ...options.instance, worldId }, channel: options.launch + '/' + worldId });
       finalReaders.set(path, reader);
     }
     return reader;
   }
-  function companyReader(options: Start, companyId: string) {
+  function worldReader(options: Start, worldId: string) {
     return {
-      read: (query: CompanyRead = {}) => finalReader(options, companyId).request({ kind: 'snapshot', query }) as Promise<CompanySnapshot>,
+      read: (query: WorldRead = {}) => finalReader(options, worldId).request({ kind: 'snapshot', query }) as Promise<WorldSnapshot>,
       writerPort() {
         const { port1, port2 } = new MessageChannel();
-        serveCompanyThread<FinalQuery, unknown>(q => finalReader(options, companyId).request(q), () => {}, port1);
+        serveWorldThread<FinalQuery, unknown>(q => finalReader(options, worldId).request(q), () => {}, port1);
         return port2;
       },
     };
   }
   const closeFinalReaders = () => Promise.all([...finalReaders.values(), ...(remote ? [remote] : [])].map(reader => reader.close()));
-  return { finalReader, companyReader, closeFinalReaders };
+  return { finalReader, worldReader, closeFinalReaders };
 }
 export type FinalReaders = ReturnType<typeof createFinalReaders>;
 
-export function serveFinalReader(options: CompanyDatabase & { channel?: string }) {
+export function serveFinalReader(options: WorldDatabase & { channel?: string }) {
   const db = new DatabaseSync(options.path, { readOnly: true });
-  const { company } = options;
+  const { world } = options;
   const notices = options.channel && new BroadcastChannel(options.channel);
   const roundUpdates = new RoundUpdates(signal => { if (notices) notices.postMessage(signal); });
   const commits = options.channel && new BroadcastChannel(options.channel + '/roundCommits');
   if (commits) commits.onmessage = event => roundUpdates.committed(event.data as RoundCommit);
-  verifyCompany(db, company);
+  verifyWorld(db, world);
   const byKey = db.prepare('SELECT * FROM current_rows WHERE domain=? AND id=?');
   function row<T>(domain: string, id: string): T | undefined {
     const result = byKey.get(domain, id);
@@ -120,20 +120,20 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
     const mail = required<Message<'wire'>>('conversations.message', messageId);
     if (mail.causeKind === 'assignment' && mail.causeId) {
       const assignment = row<Assignment>('assignments.assignment', mail.causeId);
-      if (assignment?.origin.messageId === messageId) return { holder: company, sourceId: assignment.assignmentId };
+      if (assignment?.origin.messageId === messageId) return { holder: world, sourceId: assignment.assignmentId };
       const delivery = db.prepare("SELECT id FROM current_rows WHERE domain='assignments.delivery' AND json_extract(value_json,'$.mail.messageId')=?").get(messageId);
-      if (delivery) return { holder: company, sourceId: String(delivery.id) };
+      if (delivery) return { holder: world, sourceId: String(delivery.id) };
     }
-    return { holder: company, sourceId: messageId };
+    return { holder: world, sourceId: messageId };
   }
   const evidence: FinalEvidence = {
-    mail: mailEvidence(db, company.companyId),
+    mail: mailEvidence(db, world.worldId),
     round(source) {
-      const { kind, body, businessId, companyId, scope, occurredAtMs, conversationId, author, approvalAction } =
+      const { kind, body, businessId, worldId, scope, occurredAtMs, conversationId, author, approvalAction } =
         required<OriginalRecord<'wire'> & { approvalAction?: OriginalSource }>('execution.finalEvidence', source.sourceId);
       if (kind !== 'result' && kind !== 'action') throw new Error('Invalid round source');
-      return { kind, ...(approvalAction && { approvalAction }), context: { body, ...(businessId && { businessId }), ...(scope && { scope }), ...(companyId && { companyId }), occurredAtMs, ...(conversationId !== undefined && { conversationId }),
-        author: author ?? { ...company, kind: 'role', subjectId: source.round.role.roleId } } };
+      return { kind, ...(approvalAction && { approvalAction }), context: { body, ...(businessId && { businessId }), ...(scope && { scope }), ...(worldId && { worldId }), occurredAtMs, ...(conversationId !== undefined && { conversationId }),
+        author: author ?? { ...world, kind: 'role', subjectId: source.round.role.roleId } } };
     },
     approval(approval) {
       const { binding } = required<ManagedAction>('approvals.action', approval.actionId);
@@ -141,11 +141,11 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
       const { occurredAtMs } = required<SourceContext>('execution.mailContext', mail.messageId);
       return { author: mail.sender, body: mail.body, occurredAtMs, commandId: mail.commandId };
     },
-    owner: () => ({ ...company, kind: 'owner', subjectId: 'owner' }),
+    owner: () => ({ ...world, kind: 'owner', subjectId: 'owner' }),
     event: () => [],
   };
   function access(caller: AuthenticatedCaller, trustedOwner: boolean): GraphAccess {
-    const viewer = conversationViewer(company, caller, trustedOwner);
+    const viewer = conversationViewer(world, caller, trustedOwner);
     function visible(record: OriginalRecord<'wire'>) {
       return canReadEvidence(db, viewer, { ...record, recordId: originalId(record) });
     }
@@ -156,12 +156,12 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
       if (!visible(record)) return false;
       if (caller.principal === 'owner') return true;
       const session = (caller as ReturnType<typeof sessionCaller>).session;
-      return !!session && isDeepStrictEqual({ ...company, roleId: session.role.roleId }, session.role) &&
+      return !!session && isDeepStrictEqual({ ...world, roleId: session.role.roleId }, session.role) &&
         row<SessionToken>('session.token', session.tokenDigest)?.revoked === false;
     } };
   }
-  function snapshot(): CompanySnapshot { return { watermark: watermark(db), rows: [], events: [] }; }
-  function append(page: CompanySnapshot, result: ReturnType<typeof byKey.get>) {
+  function snapshot(): WorldSnapshot { return { watermark: watermark(db), rows: [], events: [] }; }
+  function append(page: WorldSnapshot, result: ReturnType<typeof byKey.get>) {
     if (result) page.rows.push({ ref: { domain: String(result.domain), id: String(result.id) },
       row: { version: Number(result.version), value: JSON.parse(String(result.value_json)) }, commitSequence: Number(result.commit_sequence) });
   }
@@ -173,7 +173,7 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
     if (typeof id === 'string') append(page, byKey.get('occupancy.interrupt', id));
     return page;
   }
-  const tx: Pick<TransactionReader, 'company' | 'readRow'> = { company, readRow(ref) {
+  const tx: Pick<TransactionReader, 'world' | 'readRow'> = { world, readRow(ref) {
     const r = byKey.get(ref.domain, ref.id);
     return r && { version: Number(r.version), value: JSON.parse(String(r.value_json)) };
   } };
@@ -187,11 +187,11 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
     });
   }
   const readSnapshot = snapshotReader(db);
-  serveCompanyThread<FinalQuery, unknown>(query => {
+  serveWorldThread<FinalQuery, unknown>(query => {
     if (query.kind === 'snapshot') return readSnapshot(query.query);
     if (query.kind === 'public' && (query.request.method === 'activity.query' || query.request.method === 'activity.subscribe')) {
       try {
-        return readCompanyActivity(db, company, query, {
+        return readWorldActivity(db, world, query, {
           connectionGeneration: () => row<{ writerEpoch: number }>('runtime.writer', 'current')?.writerEpoch ?? 1,
           readVersion: round => boundaryRoundVersion(db, { ...tx, commitSequence: watermark(db), findReceipt: () => undefined }, round),
           readHandoff: round => sessionBoundaryStatus(tx, round.role),
@@ -209,14 +209,14 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
         let parts;
         try { parts = JSON.parse(recordId); } catch { /* local source ID */ }
         if (Array.isArray(parts) && parts.length === 3 && typeof parts[0] === 'string' && typeof parts[1] === 'string' && typeof parts[2] === 'string' &&
-            ((parts[0] === company.deviceId && parts[1] === company.instanceId) || row<OriginalSource>('memory.roundSource', parts[2]))) {
+            ((parts[0] === world.deviceId && parts[1] === world.instanceId) || row<OriginalSource>('memory.roundSource', parts[2]))) {
           localId = parts[2];
           sourceKey = { holder: { deviceId: parts[0], instanceId: parts[1] }, sourceId: parts[2] };
         } else localId = recordId;
       }
-      if (localId && (!sourceKey || (sourceKey.holder.deviceId === company.deviceId && sourceKey.holder.instanceId === company.instanceId)) &&
+      if (localId && (!sourceKey || (sourceKey.holder.deviceId === world.deviceId && sourceKey.holder.instanceId === world.instanceId)) &&
           row<Message>('conversations.message', localId)) sourceKey = messageSource(localId);
-      if (localId && !sourceKey) sourceKey = row<OriginalSource>('memory.roundSource', localId) ?? { holder: company, sourceId: localId };
+      if (localId && !sourceKey) sourceKey = row<OriginalSource>('memory.roundSource', localId) ?? { holder: world, sourceId: localId };
       const params = sourceKey ? { ...filter, recordId: originalId(sourceKey) } : request.params;
       const grants = access(query.caller, query.trustedOwner);
       const graph = readOriginalGraph(db, { ...request, params }, grants, 1);
@@ -240,17 +240,17 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
         case 'speechDraft':
           roundUpdates.receive({ ...tx, commitSequence: watermark(db), findReceipt: () => undefined }, query.input);
           return {};
-        case 'peerArtifact': return peerArtifactAccess(db, company, query.asset, query.caller);
+        case 'peerArtifact': return peerArtifactAccess(db, world, query.asset, query.caller);
         case 'recovery': {
           const { request, caller } = query;
           try {
             const role = request.target;
             const code = checkHarnessCaller(request, caller);
             if (code) throw localFailure(code, request.commandId);
-            if (!isDeepStrictEqual(role, { ...company, roleId: role.roleId })) throw localFailure('INSTANCE_MISMATCH', request.commandId);
+            if (!isDeepStrictEqual(role, { ...world, roleId: role.roleId })) throw localFailure('INSTANCE_MISMATCH', request.commandId);
             if (!hasRole(tx, role)) throw localFailure('NOT_FOUND', request.commandId);
             const result = publicAccountRecovery(db, { ...tx, commitSequence: watermark(db), findReceipt: () => undefined }, request);
-            const reader = openRoleActivityRead(db, { company, roleId: role.roleId }, conversationViewer(company, caller, query.trustedOwner));
+            const reader = openRoleActivityRead(db, { world, roleId: role.roleId }, conversationViewer(world, caller, query.trustedOwner));
             if (result.pendingWakeId && !reader.canReadId(result.pendingWakeId)) delete result.pendingWakeId;
             result.blockers = visibleBlockers(reader, result.blockers);
             return result;
@@ -268,21 +268,21 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
               const result = occupancyStatus(page, role);
               const handoff = sessionBoundaryStatus(tx, role);
               if (handoff && isDeepStrictEqual(handoff.target.round, result.attempt?.binding.round)) {
-                const reader = openRoleActivityRead(db, { company, roleId: role.roleId }, conversationViewer(company, query.caller, query.trustedOwner));
+                const reader = openRoleActivityRead(db, { world, roleId: role.roleId }, conversationViewer(world, query.caller, query.trustedOwner));
                 result.handoff = { ...handoff, blockers: visibleBlockers(reader, handoff.blockers) };
               }
               return result;
             }
-            return readCompanyView(db, tx, query, roundUpdates);
+            return readWorldView(db, tx, query, roundUpdates);
           } catch (reason) { throw failure(reason, query.request.commandId); }
         case 'roundActivity': return readRoundActivity(db, query.request, query.caller,
-          source => canReadEvidence(db, conversationViewer(company, query.caller, query.trustedOwner),
+          source => canReadEvidence(db, conversationViewer(world, query.caller, query.trustedOwner),
             { ...source, recordId: originalId(source) }));
         case 'position': return readFinalPosition(db);
         case 'changes': return readFinalChanges(db, query.after);
         case 'resolve': return resolveFinalChange(db, query.change, evidence);
         case 'capabilities': {
-          const view = openRoleActivityRead(db, { company, roleId: query.request.target.roleId }, conversationViewer(company, query.caller, query.trustedOwner));
+          const view = openRoleActivityRead(db, { world, roleId: query.request.target.roleId }, conversationViewer(world, query.caller, query.trustedOwner));
           const found = observedCapabilities(db, query.request, view.canReadSourceRef);
           try { return { ...found, remote: controlRoute(tx, found.round, found.session.tree) }; }
           catch { return found; }
@@ -296,7 +296,7 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
           return { tree: attempt.tree, lastControl: row<InterruptReceipt>('occupancy.interrupt', round.attemptId) };
         }
         case 'approval': {
-          const tx: ApprovalReader = { company, readRow(ref) {
+          const tx: ApprovalReader = { world, readRow(ref) {
             const r = byKey.get(ref.domain, ref.id);
             return r && { version: Number(r.version), value: JSON.parse(String(r.value_json)) };
           } };
@@ -318,9 +318,9 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
                   WHERE c.domain='execution.mailContext' AND c.value_json ->> '$.round.attemptId'=?
                     AND m.value_json ->> '$.sender.kind'='role' AND m.id<>?
                 ORDER BY commit_sequence DESC,id DESC`).iterate(attemptId, attemptId, card.action.binding.mailbox.messageId);
-              const viewer = conversationViewer(company, query.caller, query.trustedOwner === true);
+              const viewer = conversationViewer(world, query.caller, query.trustedOwner === true);
               for (const candidate of speech) {
-                if (canReadEvidence(db, viewer, { holder: company, sourceId: String(candidate.id) })) {
+                if (canReadEvidence(db, viewer, { holder: world, sourceId: String(candidate.id) })) {
                   card.latestSpeech = String(candidate.body); break;
                 }
               }
@@ -351,8 +351,8 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
         case 'assignment': {
           try {
             const page = snapshot();
-            const viewer = conversationViewer(company, query.caller, query.trustedOwner);
-            const { id, original, received } = peerAssignment(db, viewer, query.request, company, query.caller);
+            const viewer = conversationViewer(world, query.caller, query.trustedOwner);
+            const { id, original, received } = peerAssignment(db, viewer, query.request, world, query.caller);
             if (received) return received;
             append(page, byKey.get('assignments.assignment', id));
             const assignment = page.rows[0]?.row.value as Assignment | undefined;
@@ -368,14 +368,14 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
                 AND value_json ->> '$.checkout.workspace.rootId'=? AND value_json ->> '$.checkout.workspace.relativePath'=?`);
               for (const result of byCheckout.iterate(ownerDeviceId, rootId, relativePath)) append(page, result);
             }
-            const visibility = openRoleActivityRead(db, { company }, viewer);
+            const visibility = openRoleActivityRead(db, { world }, viewer);
             const session = (query.caller as ReturnType<typeof sessionCaller>).session;
             const canReadSource = query.trustedOwner || (session && !session.revoked &&
               (!session.businessId || session.businessId === assignment?.businessId) &&
               isDeepStrictEqual(row<SessionToken>('session.token', session.tokenDigest), session));
             for (const item of page.rows.filter(item => item.ref.domain === 'assignments.delivery')) {
               const delivery = item.row.value as Delivery;
-              if (canReadEvidence(db, viewer, { holder: company, sourceId: delivery.mail.messageId })) {
+              if (canReadEvidence(db, viewer, { holder: world, sourceId: delivery.mail.messageId })) {
                 append(page, byKey.get('conversations.message', delivery.mail.messageId));
                 if (canReadSource && assignment && visibility.canReadId(id) && visibility.mailIsVisible(assignment.origin.messageId) &&
                     visibility.canReadId(delivery.deliveryId)) append(page, byKey.get('assignments.remoteDelivery', delivery.deliveryId));
@@ -389,8 +389,8 @@ export function serveFinalReader(options: CompanyDatabase & { channel?: string }
             const grants = access(query.caller, query.trustedOwner);
             const local = { ...query.request, params: { assignmentId: id } } as WorkRequest<'assignments.read'>;
             const view = workViews(page, source => workRecordId(db, source, grants))['assignments.read'](local);
-            return original ? { ...view, remoteOriginal: original, ...assignmentAttachments(db, company, query.caller, original) } :
-              { ...view, ...executionAttachments(db, company, query.caller, id) };
+            return original ? { ...view, remoteOriginal: original, ...assignmentAttachments(db, world, query.caller, original) } :
+              { ...view, ...executionAttachments(db, world, query.caller, id) };
           } catch (error) { throw failure(error, query.request.commandId); }
         }
       }

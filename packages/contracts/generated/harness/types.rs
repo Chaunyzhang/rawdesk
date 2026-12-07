@@ -26,8 +26,8 @@ pub struct CloseOccupancyParams {
     pub kind: Option<ClosePlacementParamsKind>,
 }
 
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloseOccupancyResult {
@@ -36,9 +36,6 @@ pub struct CloseOccupancyResult {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<RoleAddress>,
@@ -53,6 +50,9 @@ pub struct CloseOccupancyResult {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<i64>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handoff_id: Option<String>,
@@ -70,13 +70,13 @@ pub struct CloseOccupancyResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleAddress {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     pub role_id: String,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,7 +84,7 @@ pub struct RoleAddress {
 pub enum ScopeKind {
     Business,
 
-    Company,
+    World,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,20 +183,20 @@ pub struct BindAccountParams {
     pub selection: HarnessSelection,
 }
 
-/// A workspace is selected separately. Company work omits businessId, business work
-/// identifies both owners.
+/// A workspace is selected separately. World work omits businessId, business work identifies
+/// both owners.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
 
-    pub company_id: String,
-
     pub scope: ScopeKind,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -240,7 +240,7 @@ pub struct VendorRoundRef {
     pub vendor_session_id: String,
 }
 
-/// Original RawDesk round attempt. The role address names the holding company. The execution
+/// Original RawDesk round attempt. The role address names the holding world. The execution
 /// endpoint is bound independently.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -297,7 +297,7 @@ pub enum SubagentStopReceiptState {
     Unconfirmed,
 }
 
-/// An authenticated owner or company role can recheck or explicitly abandon the original
+/// An authenticated owner or world role can recheck or explicitly abandon the original
 /// attempt. Abandonment leaves any unknown external effect in the record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -786,8 +786,6 @@ pub enum InputKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageAuthor {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
@@ -795,6 +793,8 @@ pub struct MessageAuthor {
     pub kind: SenderKind,
 
     pub subject_id: String,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1081,8 +1081,8 @@ pub struct RoundPermit {
 /// The writer fixes these facts for this attempt. An empty window list means the optional
 /// account brake does not apply.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoundBinding {
@@ -1094,9 +1094,6 @@ pub struct RoundBinding {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
 
     pub driver_version: String,
 
@@ -1116,6 +1113,9 @@ pub struct RoundBinding {
     pub scope: Option<ScopeKind>,
 
     pub settings_version: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 /// The hosting process launch and original vendor process instance are independent of the
@@ -1269,15 +1269,15 @@ pub struct CommandEnvelope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetAddress {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1286,8 +1286,8 @@ pub enum RemoteSessionRpcKind {
     ExecutionRpc,
 }
 
-/// Stable across reconnects. The role identifies the owning company, execution identifies
-/// the running instance, and tree and round identify this occurrence.
+/// Stable across reconnects. The role identifies the owning world, execution identifies the
+/// running instance, and tree and round identify this occurrence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteRoundRef {
     pub execution: InstanceAddress,

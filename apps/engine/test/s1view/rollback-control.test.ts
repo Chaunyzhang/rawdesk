@@ -9,19 +9,19 @@ import { Worker } from 'node:worker_threads';
 import { expect, it } from 'vitest';
 import { platformLayout } from '@rawdesk/contracts/base';
 import { socketDirectory } from '@rawdesk/device-transport/local';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 
 it('records a rollback through the supervisor runtime-control worker and the live engine writer', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rollback-control-'));
   const instance = { deviceId: 'test', instanceId: basename(root) };
   const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
-  const company = { ...instance, companyId: 'studio' };
-  const file = platformLayout().companyDatabase(root, company.companyId);
+  const world = { ...instance, worldId: 'studio' };
+  const file = platformLayout().worldDatabase(root, world.worldId);
   const key = randomUUID();
   const build = { buildId: 'healthy', artifactDigest: 'a'.repeat(64) };
   const launch = randomUUID();
   mkdirSync(dirname(file), { recursive: true });
-  const db = openCompanyDatabase({ company, path: file, testSkipFullfsync: true });
+  const db = openWorldDatabase({ world, path: file, testSkipFullfsync: true });
   writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
   const engine = dirname(findPackageJSON('./', import.meta.url)!);
   const main = join(engine, 'target/src/main.js');
@@ -39,7 +39,7 @@ it('records a rollback through the supervisor runtime-control worker and the liv
     await ready;
     control = new Worker(main, { execArgv: [], workerData: { runtimeControl: true, endpoint, key, toolPath: process.env.PATH } });
     const controlExit = once(control, 'exit').then(([code]) => { throw Error('Runtime control exited during rollback proof: ' + code); });
-    const writer = { company, build, engineLaunchId: launch, writerEpoch: 1 };
+    const writer = { world, build, engineLaunchId: launch, writerEpoch: 1 };
     const commandId = 'late-rollback';
     const source = { commandId, key: JSON.stringify([instance.deviceId, 'owner', 'owner', 1, commandId]) };
     const updateId = 'previous-update';

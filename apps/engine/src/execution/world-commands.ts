@@ -11,7 +11,7 @@ import { readBlindReply, readGroupMailbox } from '@rawdesk/sqlite-store/group-re
 import { localSkillPackages } from '@rawdesk/system-integrations/skills/local-package';
 import type { mailHandlers } from '../server.js';
 import type { Start } from '../runtime/writer-config.js';
-import { canReadEvidence } from '../runtime/company-views.js';
+import { canReadEvidence } from '../runtime/world-views.js';
 import { holder } from './broker.js';
 import { interventionMailHandler } from './intervene.js';
 import { reconcileReservation } from '@rawdesk/budget/settle';
@@ -31,7 +31,7 @@ export function waitServices(db: DatabaseSync, now = Date.now): WaitServices {
   };
 }
 
-export function companyMutations(db: DatabaseSync, mail: ReturnType<typeof mailHandlers>,
+export function worldMutations(db: DatabaseSync, mail: ReturnType<typeof mailHandlers>,
   trustedOwner: (caller: AuthenticatedCaller) => boolean, peerMail?: PeerMailServices) {
   const groups = groupHandlers({ trustedOwner, readBlindReply: (...args) => readBlindReply(db, ...args) });
   const ordinary = interventionMailHandler(mail('conversation.send'));
@@ -53,7 +53,7 @@ export function companyMutations(db: DatabaseSync, mail: ReturnType<typeof mailH
   };
 }
 
-export function companySkillCommands(options: Start, writer: TransactionPort, committed: BroadcastChannel) {
+export function worldSkillCommands(options: Start, writer: TransactionPort, committed: BroadcastChannel) {
   const packages = localSkillPackages(options.endpoint.instanceRoot, async ref => (await holder(options, 'resolve', ref)).realPath);
   const skill = skillCommands(writer, packages);
   const perform = async (wire: WireCommandEnvelope, caller: AuthenticatedCaller) => {

@@ -23,7 +23,7 @@ it('reconnects only the original live proxy across two instance roots and PID re
   const root = await mkdtemp(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'rd-id-'));
   const servers: Server[] = [];
   try {
-    const company = { deviceId: 'company', instanceId: 'prod' };
+    const world = { deviceId: 'world', instanceId: 'prod' };
     const tree = { treeId: 'tree', launchId: 'launch', treeGeneration: 1 };
     const processes = new Map<number, TreeIdentityReport['proxy']>();
     const entries: InventoryEntry[] = [];
@@ -38,7 +38,7 @@ it('reconnects only the original live proxy across two instance roots and PID re
       processes.set(pid + 1, agent);
       const execution = { deviceId: 'runner', instanceId };
       const executableDigest = 'd'.repeat(64);
-      await saveEntry(path, { controller: company, execution, bootId: 'boot', tree, proxy, agent, executableDigest, controlSocket }, true);
+      await saveEntry(path, { controller: world, execution, bootId: 'boot', tree, proxy, agent, executableDigest, controlSocket }, true);
       entries.push((await readInventory(path))[0]!);
       const server = createServer(socket => {
         const reader = createInterface({ input: socket });
@@ -47,7 +47,7 @@ it('reconnects only the original live proxy across two instance roots and PID re
           const header = request.header;
           if (header.protocolMajor !== 1 || header.connectionGeneration !== 3 || header.engineLaunchId !== 'engine' ||
               header.receiver.instanceId !== instanceId || header.receiver.deviceId !== execution.deviceId ||
-              header.sender.instanceId !== company.instanceId || header.sender.deviceId !== company.deviceId ||
+              header.sender.instanceId !== world.instanceId || header.sender.deviceId !== world.deviceId ||
               request.tree.launchId !== tree.launchId || request.tree.treeId !== tree.treeId ||
               request.tree.treeGeneration !== tree.treeGeneration) { socket.end(); return; }
           socket.end(JSON.stringify({ kind: 'tree.identity', header: replyHeader(header), tree, challenge: request.challenge,
@@ -60,7 +60,7 @@ it('reconnects only the original live proxy across two instance roots and PID re
       await once(server, 'listening');
     }
     const connect = (entry: InventoryEntry, kernel = processes, bootId = 'boot') => {
-      const header = { sender: company, receiver: entry.execution, engineLaunchId: 'engine', requestId: 'writer',
+      const header = { sender: world, receiver: entry.execution, engineLaunchId: 'engine', requestId: 'writer',
         connectionGeneration: 3, protocolMajor: 1 };
       return reconnectTree(entry, { execution: entry.execution, bootId, processes: kernel }, {
         request: { kind: 'tree.challenge', tree, challenge: 'writer-challenge', header }, proxyHeader: header,

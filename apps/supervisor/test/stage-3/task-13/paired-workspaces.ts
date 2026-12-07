@@ -18,15 +18,15 @@ type Remote = NonNullable<PairOptions['remote']>;
 export const address = (holder: InstanceAddress, relativePath = '.') => ({ holder, rootId: 'docs', relativePath });
 export const wire = (target: InstanceAddress, method: string, params: Record<string, unknown>): WireCommandEnvelope =>
   ({ target, method, params, commandId: randomUUID(), protocolMajor: 1 });
-export function route(inner: WireCommandEnvelope, kind: 'Read' | 'Write', companyId = 'a'): WireCommandEnvelope {
-  return { ...inner, method: 'workspaces.route' + kind, params: { wire: inner, companyId,
+export function route(inner: WireCommandEnvelope, kind: 'Read' | 'Write', worldId = 'a'): WireCommandEnvelope {
+  return { ...inner, method: 'workspaces.route' + kind, params: { wire: inner, worldId,
     ...(kind === 'Write' && { occurrence: createHash('sha256').update(inner.commandId).digest('hex') }) } };
 }
 
 function identity(name: string) {
   const { privateKey: key, publicKey: pub } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const publicKey = pub.export({ type: 'spki', format: 'der' }), fingerprint = spkiFingerprint(publicKey);
-  const peer: PeerIdentity = { address: { deviceId: name, instanceId: name }, companyId: name, mode: 'company', fingerprint };
+  const peer: PeerIdentity = { address: { deviceId: name, instanceId: name }, worldId: name, mode: 'world', fingerprint };
   return { identity: { key, publicKey, fingerprint }, peer };
 }
 
@@ -47,8 +47,8 @@ export function workspaceNetwork() {
       cleanup.push(async () => { await pairing?.close(); await host.close(); });
       const remote = host.remote(here.peer.address);
       const url = 'wss://127.0.0.1:' + ++port + '/';
-      pairing = await startPairing(endpoint, { address: here.peer.address, kind: 'test', mode: 'company' }, {
-        identity: { open: () => here.identity }, settings: { companyId: name, host: '127.0.0.1', port, loopback: true },
+      pairing = await startPairing(endpoint, { address: here.peer.address, kind: 'test', mode: 'world' }, {
+        identity: { open: () => here.identity }, settings: { worldId: name, host: '127.0.0.1', port, loopback: true },
         remote: wrap?.(remote) ?? remote,
         bindListener: async node => { servers.set(url, node); return port; },
         dial(target) {
@@ -69,7 +69,7 @@ export function workspaceNetwork() {
         }
         const subject: TrustSubject = request.subject;
         const found = peers.get(subject.peer.address.deviceId);
-        if (!found?.paired || checkPeerIdentity(found.peer, subject.peer, request.company)) throw localFailure('ACCESS_DENIED');
+        if (!found?.paired || checkPeerIdentity(found.peer, subject.peer, request.world)) throw localFailure('ACCESS_DENIED');
         if (request.action === 'reconnect' && subject.connectionGeneration > found.connectionGeneration) {
           found.connectionGeneration = subject.connectionGeneration;
           return { connectionGeneration: found.connectionGeneration, trustVersion: found.version };

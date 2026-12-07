@@ -8,8 +8,8 @@ import { runMailbox } from '../stage-2/task-wire/mailbox-proof.js';
 
 export function streamProof(driver: 'claude' | 'codex' | 'agy') {
   it.runIf(process.platform === 'darwin')('measures 20 ' + driver + ' turns over the public conversation subscription', async () => {
-    await runMailbox('stream', { driver, program: fileURLToPath(new URL('./vendor.cjs', import.meta.url)), async run({ client, company, role, workspace, scope, root, db }) {
-      const request = (method: string, params: Record<string, unknown>, target = role as typeof company) => ({ protocolMajor: 1, commandId: randomUUID(), method, target, params });
+    await runMailbox('stream', { driver, program: fileURLToPath(new URL('./vendor.cjs', import.meta.url)), async run({ client, world, role, workspace, scope, root, db }) {
+      const request = (method: string, params: Record<string, unknown>, target = role as typeof world) => ({ protocolMajor: 1, commandId: randomUUID(), method, target, params });
       const query = (method: string, params: Record<string, unknown>) => client.query(request(method, params));
       const conversationId = 'owner/' + role.roleId;
       const read = () => query('conversation.read', { conversationId, includeRoundActivity: true });
@@ -54,7 +54,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
           const gate = (step: string) => writeFileSync(join(root, id + '-' + step), '');
           const sent = Date.now();
           const receipt = await client.command(request('conversation.send', { ...scope, workspace, recipients: [role], mentions: [role],
-            messageId: id, conversationId, body: id }, company));
+            messageId: id, conversationId, body: id }, world));
           expect(receipt.status).toBe('received');
           const received = await until(id + ' delivery', u => u.deliveries.some(d => d.messageId === id && d.status === 'received'), i === 0 ? 15_000 : 6500);
           gate('write');

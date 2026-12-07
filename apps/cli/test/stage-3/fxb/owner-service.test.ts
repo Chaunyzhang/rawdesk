@@ -19,9 +19,9 @@ const platforms = process.platform === 'win32' ? ['win32'] as const : ['win32', 
 it.each(platforms)('%s CLI enrolls and verifies the native signature for its local instance', async platform => {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'fxb-cli-')));
   const root = join(dir, 'prod'), endpoint = { instanceRoot: root, instanceId: 'prod' };
-  const address = { instanceId: 'prod', deviceId: 'local' }, company = { ...address, companyId: 'studio' };
+  const address = { instanceId: 'prod', deviceId: 'local' }, world = { ...address, worldId: 'studio' };
   const executor = platform === 'win32';
-  const config = { address, kind: 'production', mode: executor ? 'executor' : 'company' };
+  const config = { address, kind: 'production', mode: executor ? 'executor' : 'world' };
   const pair = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const jwk = pair.publicKey.export({ format: 'jwk' });
   const point = Buffer.concat([Buffer.of(4), Buffer.from(jwk.x!, 'base64url'), Buffer.from(jwk.y!, 'base64url')]);
@@ -29,12 +29,12 @@ it.each(platforms)('%s CLI enrolls and verifies the native signature for its loc
   const registration = { controlId, publicKey: point.toString('base64') };
   const previous = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const subject = { connectionGeneration: 1, peer: { address: { deviceId: 'peer', instanceId: 'test' },
-    mode: 'executor' as const, fingerprint: 'ab'.repeat(32), allowedCompanies: [company] } };
+    mode: 'executor' as const, fingerprint: 'ab'.repeat(32), allowedWorlds: [world] } };
   const change = executor ? { method: 'devices.unpair' as const, target: address, expectedVersion: 1, params: { subject } }
-    : { method: 'devices.pair' as const, target: company, expectedVersion: 0, params: { subject, pairingId: 'pair-id' } };
+    : { method: 'devices.pair' as const, target: world, expectedVersion: 0, params: { subject, pairingId: 'pair-id' } };
   const request = trustChallengeRequest(change);
   const fields = { controlId, challengeId: 'one', expiresAtMs: Date.now() + 60_000, request };
-  const challenge: OwnerChallenge | DeviceOwnerChallenge = executor ? { ...fields, kind: 'device', device: address } : { ...fields, company };
+  const challenge: OwnerChallenge | DeviceOwnerChallenge = executor ? { ...fields, kind: 'device', device: address } : { ...fields, world };
   const details = canonicalJson(change);
   try {
     Object.defineProperty(process, 'platform', { value: platform });
@@ -60,7 +60,7 @@ it.each(platforms)('%s CLI enrolls and verifies the native signature for its loc
     expect(verify('sha256', ownerChallengeBytes(proof.challenge), pair.publicKey, Buffer.from(proof.signature, 'base64'))).toBe(true);
     invoke.mockResolvedValueOnce({ error: 'OWNER_CANCELLED' });
     await expect(signOwnerChallenge(endpoint, challenge, details)).rejects.toThrow('OWNER_CANCELLED');
-    await writeFile(join(root, 'instance-config.json'), JSON.stringify({ ...config, address: company }));
+    await writeFile(join(root, 'instance-config.json'), JSON.stringify({ ...config, address: world }));
     await expect(ensureOwnerRegistration(endpoint)).rejects.toMatchObject({ error: { code: 'INSTANCE_MISMATCH' } });
     expect(invoke).toHaveBeenCalledTimes(4);
   } finally {

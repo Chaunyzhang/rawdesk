@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { checkpointCompany, openCompanyDatabase, watermark, type PageSize } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
-import { caller, company, letter, letterHandler } from './task-2/letter.js';
+import { checkpointWorld, openWorldDatabase, watermark, type PageSize } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { caller, world, letter, letterHandler } from './task-2/letter.js';
 
 const warmup = 50;
 const count = 500;
@@ -14,8 +14,8 @@ const total = warmup + count;
 const dir = mkdtempSync(join(tmpdir(), 'rawdesk-pages-'));
 function candidate(size: PageSize) {
   const path = join(dir, `${size}.sqlite`);
-  const db = openCompanyDatabase({ path, company }, size);
-  return { size, path, db, writer: companyTransactions(db, company), times: [] as number[] };
+  const db = openWorldDatabase({ path, world }, size);
+  return { size, path, db, writer: worldTransactions(db, world), times: [] as number[] };
 }
 const candidates = [candidate(4096), candidate(16384)];
 try {
@@ -53,7 +53,7 @@ try {
       const result = { pageSize: size, correct: true, p50ms: times[Math.ceil(count * 0.50) - 1]!,
         p99ms: times[Math.ceil(count * 0.99) - 1]!, maxMs: times[count - 1]!,
         dbBytes: statSync(path).size, walBytes: statSync(path + '-wal').size };
-      const checkpoint = checkpointCompany(path);
+      const checkpoint = checkpointWorld(path);
       assert.equal(checkpoint.checkpointed, checkpoint.log);
       return result;
     } finally { reader.close(); }

@@ -33,8 +33,8 @@ export type HarnessRequest<M extends keyof HarnessOperations = keyof HarnessOper
     & (K extends 'occupancy.close' | 'occupancy.bindAccount' | 'occupancy.selectAgent' ? { expectedVersion: number } : unknown);
 }[M];
 
-// The receiving connection supplies the principal. Ordinary company operations
-// can target another role in the company. Only single-child stop has a supervisor
+// The receiving connection supplies the principal. Ordinary world operations
+// can target another role in the world. Only single-child stop has a supervisor
 // control requirement. The host resolves this from the current organization.
 export function checkHarnessCaller(
   request: HarnessRequest, caller: AuthenticatedCaller & { session?: SessionToken<'wire'> },
@@ -48,10 +48,10 @@ export function checkHarnessCaller(
     const token = caller.session;
     if (!token || token.revoked || caller.subjectId !== token.role.roleId || caller.sourceGeneration !== token.occupancyGeneration ||
         !sameInstance(caller.source, token.execution) || !sameInstance(token.role, target) ||
-        ('companyId' in target && token.role.companyId !== target.companyId)) return 'ACCESS_DENIED';
+        ('worldId' in target && token.role.worldId !== target.worldId)) return 'ACCESS_DENIED';
     if (request.method === 'occupancy.stopSubagent' && !controlsChild?.(token, request.target)) return 'ACCESS_DENIED';
   }
-  if ((request.method === 'occupancy.bindAccount' || request.method === 'occupancy.selectAgent') && request.params.scope.companyId !== request.target.companyId) return 'INVALID_ARGUMENT';
+  if ((request.method === 'occupancy.bindAccount' || request.method === 'occupancy.selectAgent') && request.params.scope.worldId !== request.target.worldId) return 'INVALID_ARGUMENT';
   if (request.method === 'occupancy.stopSubagent' && !equal(request.params.parent.round.role, target)) return 'INVALID_ARGUMENT';
   if ((request.method === 'occupancy.interrupt' || request.method === 'actions.reconcile') && !equal(request.params.round.role, target)) return 'INVALID_ARGUMENT';
 }

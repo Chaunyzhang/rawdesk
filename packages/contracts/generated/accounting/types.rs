@@ -68,8 +68,8 @@ pub struct TokenRates {
 /// includeAccountLimits requests the money and credits balances and rule versions. Other
 /// requests retain the original snapshot shape.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadAccountingParams {
@@ -80,9 +80,6 @@ pub struct ReadAccountingParams {
     pub business_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub consumption_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -90,6 +87,9 @@ pub struct ReadAccountingParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,7 +97,7 @@ pub struct ReadAccountingParams {
 pub enum ScopeKind {
     Business,
 
-    Company,
+    World,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,8 +147,8 @@ pub enum BudgetLimitValueEnum {
     Unlimited,
 }
 
-/// scopeId is the business, company or verified account reference. All money uses millionths
-/// of the company currency. Account credits use millionths of the official balance unit
+/// scopeId is the business, world or verified account reference. All money uses millionths
+/// of the world currency. Account credits use millionths of the official balance unit
 /// (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -178,7 +178,7 @@ pub enum LedgerScopeKind {
 
     Business,
 
-    Company,
+    World,
 }
 
 /// Base64 signature of the complete challenge serialized as UTF-8 JSON with the same
@@ -198,8 +198,6 @@ pub struct SignedProof {
 pub struct OwnerChallenge {
     pub challenge_id: String,
 
-    pub company: CompanyAddress,
-
     pub control_id: String,
 
     pub expires_at_ms: i64,
@@ -208,16 +206,8 @@ pub struct OwnerChallenge {
     pub kind: Option<ChallengeKind>,
 
     pub request: ChallengeRequest,
-}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompanyAddress {
-    pub company_id: String,
-
-    pub device_id: String,
-
-    pub instance_id: String,
+    pub world: WorldAddress,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,6 +248,16 @@ pub struct ChallengeRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub world_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SetAccountingLimitParams {
     pub limit: BudgetLimit,
 
@@ -295,10 +295,10 @@ pub struct AccountingSnapshot {
 
     pub commit_sequence: i64,
 
-    pub company: LedgerBalance,
-
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consumption: Option<ConsumptionDetail>,
+
+    pub world: LedgerBalance,
 }
 
 /// used includes the signed correction. reserved is still in flight. basis describes the
@@ -425,7 +425,7 @@ pub struct TokenUsage {
 }
 
 /// One posting per consumption, ledger and source. A correction is a signed delta. All
-/// applicable token-priced ledgers (business, company and accountMoney) share the original
+/// applicable token-priced ledgers (business, world and accountMoney) share the original
 /// consumption ID.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -505,8 +505,8 @@ pub struct WindowReading {
 
 /// previousNetMicros is the sum of all signed posting amounts for this consumption ID in
 /// this ledger. The signed price correction equals recalculatedMicros minus
-/// previousNetMicros. Each price version applies once to each applicable business, company
-/// or accountMoney ledger. Account credits track official balance changes and subscription
+/// previousNetMicros. Each price version applies once to each applicable business, world or
+/// accountMoney ledger. Account credits track official balance changes and subscription
 /// windows track basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { ValidateFunction } from 'ajv';
-import { canonicalJson, type CompanyAddress, type ErrorCode, type InstanceAddress } from './base.js';
-import { sameCompany, sameInstance } from './devices.js';
+import { canonicalJson, type WorldAddress, type ErrorCode, type InstanceAddress } from './base.js';
+import { sameWorld, sameInstance } from './devices.js';
 import { checkOpenRound, type InputBatch } from './harness.js';
 import type * as Harness from '../generated/harness/types.js';
 import type { FrameHeader, RemoteLaunchPermit, RemoteRoundRef } from '../generated/round/types.js';
@@ -16,9 +16,9 @@ export type { RemoteSessionRPC, RemoteSessionRPCLookup, RemoteSessionRPCReply, R
 export type RemoteOpenRound = Omit<Harness.RemoteOpenRound<'wire'>, 'inputs'> & { inputs: InputBatch };
 
 // Supplied by the paired transport after checking the executor's grant to this
-// company. A reconnect changes the link, never the original round or tree.
+// world. A reconnect changes the link, never the original round or tree.
 export interface AuthenticatedExecutionLink {
-  company: CompanyAddress;
+  world: WorldAddress;
   execution: InstanceAddress;
   engineLaunchId: string;
   connectionGeneration: number;
@@ -52,19 +52,19 @@ function invalidFrame(input: unknown): ErrorCode {
   return 'INVALID_ARGUMENT';
 }
 
-function checkRoute(link: AuthenticatedExecutionLink, header: FrameHeader, fromCompany: boolean, kind: string): ErrorCode | undefined {
-  const { company, execution } = link;
-  if (!sameInstance(header.sender, fromCompany ? company : execution) ||
-      !sameInstance(header.receiver, fromCompany ? execution : company)) return 'PEER_IDENTITY_MISMATCH';
+function checkRoute(link: AuthenticatedExecutionLink, header: FrameHeader, fromWorld: boolean, kind: string): ErrorCode | undefined {
+  const { world, execution } = link;
+  if (!sameInstance(header.sender, fromWorld ? world : execution) ||
+      !sameInstance(header.receiver, fromWorld ? execution : world)) return 'PEER_IDENTITY_MISMATCH';
   if (header.engineLaunchId !== link.engineLaunchId || header.connectionGeneration !== link.connectionGeneration) return 'WRITE_CONFLICT';
   if ((link.commandVersions?.[kind] ?? 0) < 1) return 'PROTOCOL_UNSUPPORTED';
 }
 
-export function checkTreeOwnership(company: CompanyAddress, execution: InstanceAddress, registeredTree: RemoteRoundRef['tree'],
+export function checkTreeOwnership(world: WorldAddress, execution: InstanceAddress, registeredTree: RemoteRoundRef['tree'],
   input: unknown): ErrorCode | undefined {
   if (!validOwnership(input)) return 'INVALID_ARGUMENT';
-  if (!sameCompany(input.company, company) || !sameInstance(input.execution, execution) ||
-      (input.route === 'local') !== sameInstance(company, execution)) return 'PEER_IDENTITY_MISMATCH';
+  if (!sameWorld(input.world, world) || !sameInstance(input.execution, execution) ||
+      (input.route === 'local') !== sameInstance(world, execution)) return 'PEER_IDENTITY_MISMATCH';
   if (!equal(input.tree, registeredTree)) return 'WRITE_CONFLICT';
 }
 
@@ -77,11 +77,11 @@ export function checkRemoteOpenRound(link: AuthenticatedExecutionLink, issued: R
   const { header, permit, tree, workspace, parameterDigest } = launch;
   const error = checkRoute(link, header, true, input.kind);
   if (error) return error;
-  if (!sameCompany(permit.binding.round.role, link.company) || !sameInstance(permit.binding.execution, link.execution) ||
+  if (!sameWorld(permit.binding.round.role, link.world) || !sameInstance(permit.binding.execution, link.execution) ||
       workspace.ownerDeviceId !== link.execution.deviceId) return 'PEER_IDENTITY_MISMATCH';
   if (issued && !equal(header, issued.header)) return 'WRITE_CONFLICT';
   const expected = issued ?? launch;
-  return checkOpenRound({ local: link.execution, peer: link.company, engineLaunchId: link.engineLaunchId,
+  return checkOpenRound({ local: link.execution, peer: link.world, engineLaunchId: link.engineLaunchId,
     connectionGeneration: link.connectionGeneration },
     { kind: 'driver.openRoundV2', header, permit, tree, workspace, parameterDigest, inputs },
     { kind: 'driver.openRoundV2', originalRequestId: expected.header.requestId, permit: expected.permit,
@@ -89,7 +89,7 @@ export function checkRemoteOpenRound(link: AuthenticatedExecutionLink, issued: R
 }
 
 function checkOrigin(link: AuthenticatedExecutionLink, expected: RemoteRoundRef, actual: RemoteRoundRef): ErrorCode | undefined {
-  if (!sameCompany(actual.round.role, link.company) || !sameInstance(actual.execution, link.execution)) return 'PEER_IDENTITY_MISMATCH';
+  if (!sameWorld(actual.round.role, link.world) || !sameInstance(actual.execution, link.execution)) return 'PEER_IDENTITY_MISMATCH';
   if (!equal(actual, expected)) return 'WRITE_CONFLICT';
 }
 

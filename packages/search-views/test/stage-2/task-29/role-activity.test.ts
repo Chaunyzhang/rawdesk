@@ -6,19 +6,19 @@ import { expect, it } from 'vitest';
 import type { InstanceAddress, Message, MessageAuthor, RecipientReceipt, RoleAddress } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/base/validate';
 import type { HandoffStatus, RoundRef } from '@rawdesk/contracts/round';
-import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
+import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { readGroupDeliveryStatus } from '@rawdesk/sqlite-store/group-read';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import {
   activitySnapshot, activityUpdates, mergeRoleSnapshots, readRoleActivity, readRoleChat,
   readRoleInterrupt, readRoundToolRows,
 } from '../../../src/role-activity.js';
 
-const company = { companyId: 'studio', deviceId: 'mac', instanceId: 'test' };
-const role = (roleId: string) => ({ ...company, roleId });
+const world = { worldId: 'studio', deviceId: 'mac', instanceId: 'test' };
+const role = (roleId: string) => ({ ...world, roleId });
 const lead = role('lead'), worker = role('worker'), reviewer = role('reviewer');
-const author = (role: RoleAddress): MessageAuthor => ({ ...company, kind: 'role', subjectId: role.roleId });
-const boss: MessageAuthor = { ...company, kind: 'owner', subjectId: 'owner' };
+const author = (role: RoleAddress): MessageAuthor => ({ ...world, kind: 'role', subjectId: role.roleId });
+const boss: MessageAuthor = { ...world, kind: 'owner', subjectId: 'owner' };
 const viewer = { author: boss, trustedOwner: true };
 const outsider = { author: author(reviewer) };
 const tree = { launchId: 'tree-launch', treeId: 'tree', treeGeneration: 1 };
@@ -28,7 +28,7 @@ const conversationId = 'owner/lead';
 const first: RoundRef = { role: worker, attemptId: 'attempt-a', sessionId: 'session', occupancyGeneration: 1, roundId: 'round-a' };
 const second: RoundRef = { ...first, attemptId: 'attempt-b', roundId: 'round-b' };
 const vendor = (round: RoundRef) => ({ round, vendorSessionId: 'native-session', vendorConnectionGeneration: 2, vendorRoundId: round.roundId });
-const recordId = (sourceId: string, holder: InstanceAddress = company) => JSON.stringify([holder.deviceId, holder.instanceId, sourceId]);
+const recordId = (sourceId: string, holder: InstanceAddress = world) => JSON.stringify([holder.deviceId, holder.instanceId, sourceId]);
 const change = (domain: string, id: string, value: Record<string, unknown>, version = 1) =>
   ({ ref: { domain, id }, expectedVersion: version - 1, next: { value, version } });
 const event = (kind: string, target: RoleAddress, id: string, data: Record<string, unknown> = {}) =>
@@ -37,8 +37,8 @@ const event = (kind: string, target: RoleAddress, id: string, data: Record<strin
 function fixture(run: (f: ReturnType<typeof setup>) => void) {
   const directory = mkdtempSync(join(tmpdir(), 'rawdesk-role-activity-'));
   try {
-    const path = join(directory, 'company.sqlite');
-    const db = openCompanyDatabase({ path, company });
+    const path = join(directory, 'world.sqlite');
+    const db = openWorldDatabase({ path, world });
     try {
       const reader = new DatabaseSync(path, { readOnly: true });
       try { run(setup(db, reader)); } finally { reader.close(); }
@@ -47,11 +47,11 @@ function fixture(run: (f: ReturnType<typeof setup>) => void) {
 }
 
 function setup(db: DatabaseSync, reader: DatabaseSync) {
-  const writer = companyTransactions(db, company);
-  const caller = { source: company, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
+  const writer = worldTransactions(db, world);
+  const caller = { source: world, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
   type Tx = Parameters<Parameters<typeof writer.commit>[2]>[0];
   function commit(commandId: string, apply: (tx: Tx) => void) {
-    const receipt = writer.commit({ target: company, commandId, method: 'fixture', protocolMajor: 1, params: {} }, caller, tx => {
+    const receipt = writer.commit({ target: world, commandId, method: 'fixture', protocolMajor: 1, params: {} }, caller, tx => {
       apply(tx);
       return { status: 'applied', commandId, result: {}, commitSequence: tx.commitSequence };
     });
@@ -59,20 +59,20 @@ function setup(db: DatabaseSync, reader: DatabaseSync) {
     return watermark(db);
   }
   commit('organization', tx => tx.apply({ rows: [
-    change('organization.company', company.companyId, { roleIds: ['lead', 'worker', 'reviewer'] }),
+    change('organization.world', world.worldId, { roleIds: ['lead', 'worker', 'reviewer'] }),
     ...[lead, worker, reviewer].map(role => change('organization.role', role.roleId, { displayName: role.roleId })),
     change('organization.worker', worker.roleId, { role: worker, parent: lead, businessId: 'film', version: 1, archived: false }),
     change('workspaces.worktree', 'checkout', { worktreeId: 'checkout', worker, state: 'active', version: 1,
-      holder: company, repository: { workspace }, checkout: { workspace, volumeId: 'volume', fileId: 'directory' } }),
+      holder: world, repository: { workspace }, checkout: { workspace, volumeId: 'volume', fileId: 'directory' } }),
   ] }));
 
   const read = (roleId?: string, requestId = 'cli', who: Parameters<typeof readRoleActivity>[1] = viewer,
-    afterSequence?: number, cursor?: string) => readRoleActivity(reader, who, { scope: { company,
+    afterSequence?: number, cursor?: string) => readRoleActivity(reader, who, { scope: { world,
       ...(roleId !== undefined && { roleId }) }, snapshotId: requestId, connectionGeneration: 1,
     ...(afterSequence !== undefined && { afterSequence }), ...(cursor !== undefined && { cursor }) });
 
   function start(round: RoundRef, version: number, report: 'numbered' | 'unnumbered' | 'legacy' = 'numbered',
-    execution: InstanceAddress = company) {
+    execution: InstanceAddress = world) {
     const { role, sessionId, occupancyGeneration, attemptId } = round;
     const binding = { round, execution, accountRef: 'account' };
     return commit(attemptId, tx => tx.apply({ rows: [
@@ -162,14 +162,14 @@ it('keeps role identities and live resources through incomplete or late snapshot
 it('keeps a late tool result and interrupt on their original attempt, with stable row IDs under replay', () => fixture(f => {
   f.start(first, 1);
   const writeTool = (round: RoundRef, id: string, kind: string, toolCallId?: string, parentToolCallId?: string) =>
-    f.commit(id, tx => tx.apply({ rows: [change('execution.finalEvidence', id, { round, sourceId: id, holder: company,
+    f.commit(id, tx => tx.apply({ rows: [change('execution.finalEvidence', id, { round, sourceId: id, holder: world,
       activity: { kind, toolCallId, parentToolCallId }, sourceSequence: tx.commitSequence })] }));
   writeTool(first, 'result-first', 'toolResult', 'same');
   const waiting = readRoundToolRows(f.reader, viewer, first);
   expect(waiting.rows[0]?.pairedRowId).toBeUndefined();
   f.commit('original-interrupt', tx => tx.apply({ rows: [change('occupancy.interrupt', first.attemptId, {
     round: first, commandId: 'stop-original', cancelState: 'sent',
-  }), change('occupancy.attempt', first.attemptId, { binding: { round: first, execution: company, accountRef: 'account' },
+  }), change('occupancy.attempt', first.attemptId, { binding: { round: first, execution: world, accountRef: 'account' },
     state: 'idle', tree, terminalSourceId: 'original-terminal' }, 2)] }));
   f.start(second, 2);
   writeTool(second, 'new-round', 'toolCall', 'same');
@@ -195,8 +195,8 @@ it('keeps a late tool result and interrupt on their original attempt, with stabl
 
 it('reports waiting, release, relogin and reconciliation from their own committed evidence', () => fixture(f => {
   f.start(first, 1);
-  const binding = { round: first, execution: company, accountRef: 'account' };
-  const scope = { company, roleId: worker.roleId };
+  const binding = { round: first, execution: world, accountRef: 'account' };
+  const scope = { world, roleId: worker.roleId };
   const read = (readHandoff?: Parameters<typeof readRoleActivity>[2]['readHandoff']) => readRoleActivity(f.reader, viewer, {
     scope, snapshotId: 'state', connectionGeneration: 1, ...(readHandoff && { readHandoff }),
   }).roles[0];
@@ -231,11 +231,11 @@ it('filters exact blind sources before collecting unread counts and preserves th
         mail: { role: lead, conversationId, messageId: id }, artifacts: [] })] });
     }
     tx.apply({ rows: [
-      change('memory.original', recordId('delivery-visible'), { holder: company, sourceId: 'delivery-visible',
+      change('memory.original', recordId('delivery-visible'), { holder: world, sourceId: 'delivery-visible',
         recordId: recordId('delivery-visible'), role: lead }),
       change('conversations.blindReply', 'blind', { conversationId, replyId: 'blind-one', memberVersion: 1,
         body: 'before reveal', author: author(worker), collector: author(lead),
-        sourceRefs: [{ holder: company, recordId: recordId('delivery-hidden'), sourceId: 'delivery-hidden' }],
+        sourceRefs: [{ holder: world, recordId: recordId('delivery-hidden'), sourceId: 'delivery-hidden' }],
         receipt: { commandId: 'blind', commitSequence: tx.commitSequence } }),
     ] });
   });
@@ -250,7 +250,7 @@ it('filters exact blind sources before collecting unread counts and preserves th
   expect(f.read('lead', 'trusted', viewer).roles[0]?.unreadDeliveries.count).toBe(2);
   expect(f.read('lead', 'collector', { author: author(lead) }).roles[0]?.unreadDeliveries.count).toBe(2);
   expect(f.read('lead', 'plain-owner', { author: boss }).roles[0]?.unreadDeliveries.count).toBe(1);
-  const work = readRoleActivity(f.reader, outsider, { scope: { company, assignmentId: 'job' },
+  const work = readRoleActivity(f.reader, outsider, { scope: { world, assignmentId: 'job' },
     snapshotId: 'by-work', connectionGeneration: 1 });
   expect(work.roles.map(({ role }) => role.roleId)).toEqual(['lead', 'worker']);
 
@@ -290,7 +290,7 @@ it.each(['unnumbered', 'legacy'] as const)('pairs Claude and agy style tools in 
   f.start(first, 1, report);
   f.commit('tool-activity', tx => {
     const observation = (id: string, activity: Record<string, unknown>) =>
-      change('execution.finalEvidence', id, { sourceId: id, holder: company, round: first, activity });
+      change('execution.finalEvidence', id, { sourceId: id, holder: world, round: first, activity });
     tx.apply({ rows: [
       observation('bash-result', { kind: 'toolResult', toolCallId: 'bash', taskId: 'spawned-task' }),
       observation('bash-call', { kind: 'command', toolCallId: 'bash', toolName: 'Bash' }),
@@ -312,14 +312,14 @@ it.each(['unnumbered', 'legacy'] as const)('pairs Claude and agy style tools in 
   expect(byId.get('child-other')?.pairedRowId).toBeUndefined();
 }));
 
-it('preserves the role version and adds the company version to query and subscription events', () => fixture(f => {
+it('preserves the role version and adds the world version to query and subscription events', () => fixture(f => {
   const before = f.read('worker').position.watermark;
   f.commit('change-role', tx => tx.apply({ rows: [change('organization.role', worker.roleId, { displayName: 'Updated' }, 2)] }));
   const snapshot = activitySnapshot(f.read('worker'));
   const events = activityUpdates(f.read('worker', 'subscription', viewer, before), before);
   for (const event of [snapshot.events.at(-1), events.at(-1)]) {
     expect(event).toMatchObject({ kind: 'activity.roleSnapshot',
-      data: { organizationVersion: 2, companyOrganizationVersion: 1, displayName: 'Updated' } });
+      data: { organizationVersion: 2, worldOrganizationVersion: 1, displayName: 'Updated' } });
     expect(getValidator('#/definitions/ActivityEvent')(event)).toBe(true);
   }
 }));
@@ -335,7 +335,7 @@ it('uses the collected canonical record for mail, activity and tool rows, and ot
       { sourceId: id, round: first, holder: remote, activity: { kind: 'toolCall', toolCallId: id } })] });
     tx.apply({ rows: [
       change('memory.original', recordId('delivery-collected'), { recordId: recordId('delivery-collected'),
-        holder: company, sourceId: 'delivery-collected', role: worker }),
+        holder: world, sourceId: 'delivery-collected', role: worker }),
       change('memory.original', recordId('saved-tool', remote), { recordId: recordId('saved-tool', remote),
         holder: remote, sourceId: 'saved-tool', role: worker }),
     ] });
@@ -347,7 +347,7 @@ it('uses the collected canonical record for mail, activity and tool rows, and ot
     source: { sourceId: 'delivery-collected', recordId: collected } });
   expect(byMessage.get('collecting')?.mail.recordId).toBeUndefined();
   expect(byMessage.get('collecting')?.source).toEqual({
-    holder: { deviceId: company.deviceId, instanceId: company.instanceId }, sourceId: 'delivery-collecting',
+    holder: { deviceId: world.deviceId, instanceId: world.instanceId }, sourceId: 'delivery-collecting',
   });
   const events = new Map(f.read('lead', 'events', outsider).events.map(row => [row.eventId, row.data.source]));
   expect(events.get('collected')).toEqual(byMessage.get('collected')?.source);
@@ -358,9 +358,9 @@ it('uses the collected canonical record for mail, activity and tool rows, and ot
   ]);
 }));
 
-it('protects blind source corrections, remote causes and approval receipts while serving ordinary company mail', () => fixture(f => {
+it('protects blind source corrections, remote causes and approval receipts while serving ordinary world mail', () => fixture(f => {
   f.start(first, 1);
-  const local = { holder: company, sourceId: 'local-action', round: first };
+  const local = { holder: world, sourceId: 'local-action', round: first };
   const remote = { holder: { deviceId: 'remote', instanceId: 'execution' }, sourceId: 'remote-action', round: first };
   f.commit('blind-and-corrections', tx => {
     for (const source of [local, remote]) tx.apply({ rows: [change('memory.roundSource', source.sourceId, source)] });
@@ -393,7 +393,7 @@ it('protects blind source corrections, remote causes and approval receipts while
     { kind: 'approval', requestId: 'approval-action', target: vendor(first), sourceRef: 'card-receipt', state: 'live' },
   ];
   const blocking = (who: Parameters<typeof readRoleActivity>[1]) => readRoleActivity(f.reader, who, {
-    scope: { company, roleId: worker.roleId }, connectionGeneration: 1, snapshotId: 'private-blockers',
+    scope: { world, roleId: worker.roleId }, connectionGeneration: 1, snapshotId: 'private-blockers',
     readHandoff: () => ({ state: 'blocked', target: vendor(first), session, positions: [], blockers }),
   }).roles[0]?.blockingCalls;
   expect(blocking(outsider)).toEqual([]);
@@ -415,7 +415,7 @@ it('protects blind source corrections, remote causes and approval receipts while
 
 it('shows the original open, permissions, forms and reconciliation, and only reports proven safe release', () => fixture(f => {
   f.start(first, 1);
-  const binding = { round: first, execution: company, accountRef: 'account' };
+  const binding = { round: first, execution: world, accountRef: 'account' };
   const oldTarget = vendor(first);
   const approval = { kind: 'approval' as const, requestId: 'permission', sourceRef: 'permission-original', target: oldTarget, state: 'live' as const };
   const form = { vendorRequestId: 'form', sourceRef: 'form-source', target: oldTarget,
@@ -436,11 +436,11 @@ it('shows the original open, permissions, forms and reconciliation, and only rep
     change('occupancy.liveResource', 'permission-resource', { resource: approval }),
     change('conversations.blindReply', 'sealed-provider', { conversationId, replyId: 'sealed-provider', memberVersion: 1,
       body: 'sealed provider source', author: author(worker), collector: author(lead),
-      sourceRefs: [{ holder: company, sourceId: 'form-source' }], receipt: { commandId: 'sealed-provider', commitSequence: tx.commitSequence } }),
+      sourceRefs: [{ holder: world, sourceId: 'form-source' }], receipt: { commandId: 'sealed-provider', commitSequence: tx.commitSequence } }),
   ] }));
   const handoff: HandoffStatus = { target: oldTarget, state: 'released', session, blockers: [], positions: [] };
   const inspect = (report = handoff, who: Parameters<typeof readRoleActivity>[1] = viewer) =>
-    readRoleActivity(f.reader, who, { scope: { company, roleId: worker.roleId }, snapshotId: 'original-requests',
+    readRoleActivity(f.reader, who, { scope: { world, roleId: worker.roleId }, snapshotId: 'original-requests',
       connectionGeneration: 1, readHandoff: () => report }).roles[0];
   const active = inspect();
   expect(active).toMatchObject({ state: 'inRound', openRequest: { intentId: 'open-original', vendorRequestId: 'open-vendor' },
@@ -539,14 +539,14 @@ it('shows original subagent ancestry and stop evidence without exposing the priv
 }));
 
 it('reads an unoccupied role’s account in its registered execution scope', () => fixture(f => {
-  const executionScope = { scope: 'business', companyId: company.companyId, businessId: 'news' };
+  const executionScope = { scope: 'business', worldId: world.worldId, businessId: 'news' };
   f.commit('bind-idle-account', tx => tx.apply({ rows: [
     change('organization.role', lead.roleId, { businessId: 'old-business', organization: { archived: false,
       values: { displayName: 'Lead', executionScope } } }, 2),
     change('occupancy.accountBinding', JSON.stringify([lead.roleId, 'business', 'news']), { role: lead, scope: executionScope,
       selection: { accountRef: 'selected-account' }, version: 1, occupancyGeneration: 0 }),
-    change('occupancy.accountBinding', JSON.stringify([lead.roleId, 'company', null]), { role: lead,
-      scope: { scope: 'company', companyId: company.companyId }, selection: { accountRef: 'other-account' }, version: 1, occupancyGeneration: 0 }),
+    change('occupancy.accountBinding', JSON.stringify([lead.roleId, 'world', null]), { role: lead,
+      scope: { scope: 'world', worldId: world.worldId }, selection: { accountRef: 'other-account' }, version: 1, occupancyGeneration: 0 }),
     change('occupancy.accountStatus', 'selected-account', { state: 'loginRequired' }),
     change('occupancy.accountStatus', 'other-account', { state: 'available' }),
   ] }));
@@ -591,9 +591,9 @@ it.each([
   expect(running?.providerRequests?.[0]?.vendorRequestId).toBe(requestId);
   expect(running?.blockingCalls.map(({ state }) => state)).toEqual(beforeTerminal ? [beforeTerminal] : []);
   f.commit('ended', tx => tx.apply({ rows: [change('occupancy.attempt', first.attemptId, {
-    binding: { round: first, execution: company, accountRef: 'account' }, tree, state: 'idle', terminalSourceId: 'ended',
+    binding: { round: first, execution: world, accountRef: 'account' }, tree, state: 'idle', terminalSourceId: 'ended',
   }, 2)] }));
-  const final = readRoleActivity(f.reader, viewer, { scope: { company, roleId: worker.roleId }, snapshotId: 'round-release',
+  const final = readRoleActivity(f.reader, viewer, { scope: { world, roleId: worker.roleId }, snapshotId: 'round-release',
     connectionGeneration: 1, readHandoff: () => ({ target, session, state: 'released', positions: [], blockers: [] }),
   }).roles[0];
   expect(final?.state).toBe(settled ? 'idleReleased' : 'idle');
@@ -661,7 +661,7 @@ it('applies blind source visibility to child resources and previous-round blocke
     change('execution.providerRequest', JSON.stringify([first.attemptId, 'child-callback']), { attemptId: first.attemptId,
       child: { taskId: 'sealed-start', taskGeneration: 1 }, closed: { outcome: 'acknowledged', sourceRef: 'answered' } }),
   ] }));
-  const requests = (who: typeof outsider) => readRoleActivity(f.reader, who, { scope: { company, roleId: worker.roleId },
+  const requests = (who: typeof outsider) => readRoleActivity(f.reader, who, { scope: { world, roleId: worker.roleId },
     snapshotId: 'child-request', connectionGeneration: 1 }).roles[0]?.providerRequests?.map(request => request.vendorRequestId);
   expect(requests(outsider)).not.toContain('child-callback');
   expect(requests(viewer)).toContain('child-callback');
@@ -672,7 +672,7 @@ it('applies blind source visibility to child resources and previous-round blocke
   });
 
   const read = (who: Parameters<typeof readRoleActivity>[1]) =>
-    readRoleActivity(f.reader, who, { scope: { company, roleId: worker.roleId }, snapshotId: 'blind-child-status',
+    readRoleActivity(f.reader, who, { scope: { world, roleId: worker.roleId }, snapshotId: 'blind-child-status',
       connectionGeneration: 1, readHandoff: () => ({ target: vendor(second), session, state: 'blocked', positions: [],
         blockers: [oldForm] }),
     }).roles[0];
