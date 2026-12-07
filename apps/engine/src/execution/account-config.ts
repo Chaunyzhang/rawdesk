@@ -3,7 +3,6 @@ import type { BroadcastChannel } from 'node:worker_threads';
 import { isDeepStrictEqual } from 'node:util';
 import { join, win32 } from 'node:path';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
-import type { PriceTable } from '@rawdesk/budget/settle';
 import type { ExecutionScope, RoleAddress } from '@rawdesk/contracts/base';
 import type { AgentRef, HarnessSelection, LocalAgent, LoginObservationCapabilities, RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InboxItem } from '@rawdesk/contracts/owner';
@@ -25,7 +24,6 @@ export interface LegacyExecutionConfig {
   estimatedMicros: number;
   estimateSource: string;
   windows: WindowReservation[];
-  priceTable?: PriceTable;
   // Installed profile for this model. No capacity is inferred from a vendor name.
   contextCapacity?: { model: string; contextTokens: number; outputReserveTokens: number; estimateMarginTokens: number };
   estimatedCredits?: { currency: string; amount: number };
@@ -49,6 +47,7 @@ export function refreshExecutionConfig(root: string) {
     const document = JSON.parse(readFileSync(join(root, 'execution.json'), 'utf8'));
     if (document && typeof document === 'object' && !Array.isArray(document)) {
       value.document = document;
+      // Retained solely while frozen field regression U17 pins handwritten Stage-1 root execution.json.
       const legacy = parseProfile(document);
       if (legacy) value.legacy = legacy;
     }
@@ -110,26 +109,13 @@ export function installedAgent(root: string, ref: AgentRef) {
   return Array.isArray(list) ? list.find(a => sameAgent(a.registration, ref)) : undefined;
 }
 
-export function legacyLogin(root: string, installed: LocalAgent) {
-  const legacy = readLegacyExecutionConfig(root);
-  if (installed.registration.driverId === 'claude' && legacy)
-    return { registration: { ...installed.registration, configRef: legacy.configDir }, legacyLoginRef: legacy.accountRef };
-}
-
-// Only directory-valued legacy references follow native path rules. Named slots stay exact.
-function sameLoginDirectory(a: string, b: string) {
-  return a === b || process.platform === 'win32' && win32.isAbsolute(a) && win32.isAbsolute(b) && win32.relative(a, b) === '';
-}
-
-export function defaultLogin(root: string, installed: LocalAgent): { registration: LocalAgent['registration']; legacyLoginRef?: string } {
-  const legacy = legacyLogin(root, installed);
-  return legacy && sameLoginDirectory(legacy.registration.configRef, installed.configDir) ? legacy : { registration: installed.registration };
+export function defaultLogin(installed: LocalAgent): { registration: LocalAgent['registration'] } {
+  return { registration: installed.registration };
 }
 
 export function discoveredLogin(root: string, login: RegisteredAccount) {
   const agent = installedAgent(root, login.registration);
-  if (!agent || agent.registration.authMode !== login.registration.authMode || agent.registration.configRef !== login.registration.configRef &&
-      !sameLoginDirectory(defaultLogin(root, agent).registration.configRef, login.registration.configRef)) return;
+  if (!agent || agent.registration.authMode !== login.registration.authMode || agent.registration.configRef !== login.registration.configRef) return;
   const key = agent.registration.configRef;
   const document = cachedConfig(root).document;
   const evidence = document?.agentLoginObservations?.[key];
@@ -139,28 +125,40 @@ export function discoveredLogin(root: string, login: RegisteredAccount) {
     subject: document?.agentSubjects?.[key], balance: document?.agentBalances?.[key] };
 }
 
-export function selectLocalLogin(root: string, tx: TransactionReader, ref: AgentRef, previous?: HarnessSelection) {
+function sameLoginDirectory(a: string, b: string) {
+  return a === b || process.platform === 'win32' && win32.isAbsolute(a) && win32.isAbsolute(b) && win32.relative(a, b) === '';
+}
+
+function legacyLogin(root: string, installed: LocalAgent) {
+  const legacy = readLegacyExecutionConfig(root);
+  if (installed.registration.driverId === 'claude' && legacy)
+    return { registration: { ...installed.registration, configRef: legacy.configDir }, legacyLoginRef: legacy.accountRef };
+}
+
+export function selectLocalLogin(root: string, tx: TransactionReader, ref: AgentRef, previous?: HarnessSelection):
+  { registration: LocalAgent['registration']; legacyLoginRef?: string } | undefined {
   const installed = installedAgent(root, ref);
   if (!installed || installed.state === 'unavailable') return;
+  const legacy = legacyLogin(root, installed);
+  const matching = legacy && sameLoginDirectory(legacy.registration.configRef, installed.configDir) ? legacy : undefined;
   if (previous) {
     const known = readRegisteredAccount(tx, previous.accountRef);
     if (known && sameAgent(known.account.registration, ref)) return { registration: known.account.registration };
-    const legacy = legacyLogin(root, installed);
-    if (!known && legacy?.legacyLoginRef === previous.accountRef) return legacy;
+    if (!known && matching?.legacyLoginRef === previous.accountRef) return matching;
   }
-  return defaultLogin(root, installed);
+  return matching ?? defaultLogin(installed);
 }
 
 function parseProfile(document: object): LegacyExecutionConfig | undefined {
   const { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
-    estimateSource, windows, priceTable, credentials, contextCapacity, estimatedCredits } = document as LegacyExecutionConfig;
+    estimateSource, windows, credentials, contextCapacity, estimatedCredits } = document as LegacyExecutionConfig;
   if (![executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimateSource]
     .every(value => typeof value === 'string' && value.length > 0) ||
     !Number.isSafeInteger(estimatedMicros) || estimatedMicros < 0 || !Array.isArray(windows)) return;
   if (estimatedCredits !== undefined && (!estimatedCredits || typeof estimatedCredits.currency !== 'string' || !estimatedCredits.currency ||
       !Number.isSafeInteger(estimatedCredits.amount) || estimatedCredits.amount < 0)) return;
   return { executable, configDir, model, accountRef, accountConfigVersion, driverVersion, currency, estimatedMicros,
-    estimateSource, windows, ...(contextCapacity && { contextCapacity }), ...(estimatedCredits && { estimatedCredits }), ...(priceTable !== undefined && { priceTable }), ...(credentials !== undefined && { credentials }) };
+    estimateSource, windows, ...(contextCapacity && { contextCapacity }), ...(estimatedCredits && { estimatedCredits }), ...(credentials !== undefined && { credentials }) };
 }
 
 export type LaunchProfile = LegacyExecutionConfig & { authMode?: RegisteredAccount['registration']['authMode'];
@@ -180,7 +178,6 @@ export function explicitProfile(root: string, account: RegisteredAccount, select
   if (entry?.authMode !== undefined && entry.authMode !== authMode) return;
   const identity = { accountRef: account.accountRef, accountConfigVersion:
     !entry && local?.accountRef === account.accountRef ? local.accountConfigVersion : String(account.version) };
-  // Stage-1 execution.json stored the single subscription at the document root.
   const profile = entry?.driverId === driverId ? parseProfile({ ...entry, ...identity, model: selection.model ?? entry.model ?? (selection.model === null ? 'official-default' : undefined) }) :
     driverId === 'claude' && authMode === 'subscription' && local && sameLoginDirectory(local.configDir, configRef) ? local : undefined;
   if (!profile) return;
@@ -206,12 +203,10 @@ export function legacyAccountSelection(tx: TransactionReader, role: RoleAddress,
   const presetRole = typeof world?.presetId === 'string' && definition.presetId === world.presetId;
   const previouslyUsingLegacy = current?.accountRef === config.accountRef &&
     (current.businessId === originalBusiness || (scope.scope === 'world' && current.businessId === undefined));
-  // These unregistered Stage-1 presets used the single Claude subscription.
   if (presetRole || previouslyUsingLegacy) return { accountRef: config.accountRef, driverId: 'claude', model: config.model };
 }
 
-export function resolveAccountConfig(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope,
-  legacy: LegacyExecutionConfig | undefined) {
+export function resolveAccountConfig(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {
   if (!sameWorld(tx, role, scope)) return { source: 'missing' } as const;
   const { binding, appointed } = readAppointmentBinding(tx, role, scope);
   if (appointed && !binding) return { source: 'unavailable', binding, agent: appointed.agent, version: appointed.version, model: appointed.model } as const;
@@ -223,11 +218,6 @@ export function resolveAccountConfig(tx: TransactionReader, role: RoleAddress, s
       return { source: 'suspectedIdentityChange', binding, ...registered } as const;
     }
     return { source: 'explicit', binding, account: registered.account } as const;
-  }
-  const selection = legacyAccountSelection(tx, role, scope, legacy);
-  if (legacy && selection) {
-    return { source: 'legacy', selection, config: legacy,
-      execution: { deviceId: tx.world.deviceId, instanceId: tx.world.instanceId }, version: 0 } as const;
   }
   return { source: 'missing' } as const;
 }

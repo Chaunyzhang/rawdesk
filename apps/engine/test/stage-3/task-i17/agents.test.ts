@@ -201,16 +201,16 @@ function publicReaders(root: string, f: ReturnType<typeof fixture>) {
   } };
 }
 
-it('opens the specified legacy or alternate login on a cold cache and refuses keys and foreign references', async () => {
+it('opens the specified default or alternate login on a cold cache and refuses keys and foreign references', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-login-')), f = fixture();
   try {
     vi.stubEnv('HOME', root); vi.stubEnv('USERPROFILE', root);
     const { read } = publicReaders(root, f);
     const agent = { execution: host, driverId: 'claude' };
     const reg = { ...agent, configRef: 'default', authMode: 'subscription' as const };
-    const profile = { configDir: join(root, 'legacy'), executable: join(root, 'legacy-cli'), model: 'manual',
+    const profile = { configDir: join(root, 'default'), executable: join(root, 'claude'), model: 'manual',
       windows: [], driverVersion: '1', currency: 'USD', estimatedMicros: 1, estimateSource: 'fixture' };
-    const installed = { registration: reg, state: 'available', name: 'Claude Code', configDir: join(root, 'default'), executable: join(root, 'claude') };
+    const installed = { registration: reg, state: 'available', name: 'Claude Code', configDir: profile.configDir, executable: profile.executable };
     scan.mockResolvedValue({ scannedAtMs: 1, agents: [installed] });
     const known = (cfg: typeof reg | Omit<typeof reg, 'authMode'> & { authMode: 'apiKey' }) => f.write(tx => {
       const saved = registerAccount(tx, cfg);
@@ -218,19 +218,19 @@ it('opens the specified legacy or alternate login on a cold cache and refuses ke
     });
     const alt = known({ ...reg, configRef: 'alternate' }), key = known({ ...reg, configRef: 'key', authMode: 'apiKey' });
     const foreign = known({ ...reg, driverId: 'codex' });
-    expect(readLegacyExecutionConfig(root)).toBeUndefined();
-    const doc = { ...profile, accountRef: 'old', accountConfigVersion: '5', localAgents: [installed], accounts: {
+    const doc = { localAgents: [installed], accounts: {
+      default: { ...profile, driverId: 'claude' },
       alternate: { ...profile, driverId: 'claude', configDir: join(root, 'alternate') },
       key: { ...profile, driverId: 'claude', authMode: 'apiKey' } } };
     writeFileSync(join(root, 'execution.json'), JSON.stringify(doc));
     const login = (loginRef: string) => read('agents.login', { agent, loginRef });
-    expect(await login('old')).toMatchObject({ executable: profile.executable, env: { CLAUDE_CONFIG_DIR: profile.configDir } });
+    const defaultAlias = known(reg);
+    expect(await login(defaultAlias)).toMatchObject({ executable: profile.executable, env: { CLAUDE_CONFIG_DIR: profile.configDir } });
     expect(await login(alt)).toMatchObject({ env: { CLAUDE_CONFIG_DIR: doc.accounts.alternate.configDir } });
     await expect(login(key)).rejects.toMatchObject({ error: { code: 'PROTOCOL_UNSUPPORTED' } });
     for (const ref of [foreign, 'absent']) await expect(login(ref)).rejects.toMatchObject({ error: { code: 'NOT_FOUND' } });
-    const alias = known({ ...reg, configRef: profile.configDir });
     const list = await read('agents.list', { view: 'agents' }) as LocalAgentList;
-    expect(list.catalog![0]!.logins.filter(l => l.loginRef === alias)).toHaveLength(1);
+    expect(list.catalog![0]!.logins.filter(l => l.loginRef === defaultAlias)).toHaveLength(1);
   } finally { vi.unstubAllEnvs(); f.db.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -253,7 +253,8 @@ it('projects a verified Claude login before writer refresh and blocks a changed 
       const agent: LocalAgent = { ...profile, name: 'Claude Code', state: 'available', registration: reg, authenticated: true,
         observation: { accountRef: configRef, state: 'unknown', observedAtMs: time, sourceRef } };
       writeFileSync(join(root, 'execution.json'), JSON.stringify({ localAgents: [agent], accounts: { claude: profile },
-        agentSubjects: { claude: { subjectId, sourceRef } } }));
+        agentSubjects: { claude: { subjectId, sourceRef } },
+        agentLoginObservations: { claude: { sourceRef, observedAtMs: time, capabilities: { loginOnlyRecovery: true } } } }));
       scan.mockResolvedValue({ scannedAtMs: time, agents: [agent] });
     }
     const status = async () => ((await read('agents.list', { view: 'agents' })) as LocalAgentList).catalog![0];

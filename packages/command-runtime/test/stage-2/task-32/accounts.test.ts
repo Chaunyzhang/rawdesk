@@ -34,9 +34,11 @@ it('enforces the account money limit across business and office while another bo
     expect([business, global, money, other].map(s => f.balance(s).used)).toEqual([80, 100, 100, 0]);
     expect(f.admit(writer('held'), { estimatedMicros: 1 }).admitted).toBe(false);
     const switched = { ...active, roundId: 'after-switch', attemptId: 'after-switch', sessionId: 'after-switch', occupancyGeneration: 2 };
+    const roleScope = { scope: 'business' as const, worldId: world.worldId, businessId: business.scopeId };
     f.write(tx => tx.apply({ rows: [rowChange('organization.role', active.role.roleId, 0, { businessId: business.scopeId }),
-      rowChange('organization.business', business.scopeId, 0, {})] }));
-    const handler = accountHandlers({ legacySelection: () => ({ accountRef: a }),
+      rowChange('organization.business', business.scopeId, 0, {}),
+      ...accountBindingChange({ role: active.role, scope: roleScope, selection: { accountRef: a }, version: 1, occupancyGeneration: 0 }).rows] }));
+    const handler = accountHandlers({
       // Exercise the real owner's command. Stand in for Task-25 at its committed handoff boundary.
       handoff(tx, intent) {
         expect(intent.previousSelection?.accountRef).toBe(a);
@@ -47,7 +49,7 @@ it('enforces the account money limit across business and office while another bo
       },
     });
     const change = execute(f.writer, { method: 'occupancy.bindAccount', protocolMajor: 1, commandId: 'owner-switch', target: active.role,
-      expectedVersion: 0, params: { scope: { scope: 'business', worldId: world.worldId, businessId: business.scopeId },
+      expectedVersion: 1, params: { scope: roleScope,
         selection: { accountRef: b }, occupancyGeneration: 1, mode: 'carry' } }, boss, handler['occupancy.bindAccount']);
     expect(change).toMatchObject({ status: 'received', result: { selection: { accountRef: b } } });
     expect(f.admit(switched, { estimatedMicros: 17 }).admitted).toBe(true);

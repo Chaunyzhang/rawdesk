@@ -62,6 +62,7 @@ export function registerAccount(tx: AccountReader, registration: AccountRegistra
     return { result: readRegisteredAccount(tx, link.accountRef)!.account, changes: { rows }, pending: true };
   }
   const verifiedAlias = identity && tx.readRow(identityRef(identity.key))?.value.accountRef as string | undefined;
+  // Retain explicit legacy accountRef only while frozen field regression U17 pins handwritten Stage-1 profiles.
   const ownRef = legacyLoginRef ?? 'account-' + ref.id;
   const accountRef = verifiedAlias ?? link?.accountRef ?? ownRef;
   const existing = readRegisteredAccount(tx, accountRef);

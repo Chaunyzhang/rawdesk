@@ -31,7 +31,7 @@ const price = { effectiveFromMs: 0, sourceRef: 'published', vendor: 'codex', ver
   models: [{ model: 'base', rates: { input: 1_000_000, output: 1_000_000, cacheCreation: 0, cacheRead: 0 } }] };
 
 export function opened(f: ReturnType<typeof fixture>, roundScope = scope) {
-  const budget = createBudgetPort(() => price);
+  const budget = createBudgetPort();
   if (roundScope.scope === 'world') {
     f.write(tx => f.configure(tx, editor, global, '世界岗', 2));
     expect(f.post(global, 'world-wake', office, editor).status).toBe('received');

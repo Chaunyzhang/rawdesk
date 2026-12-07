@@ -405,7 +405,7 @@ it('retains a native round ID learned after registration and rejects a conflicti
 });
 
 
-it.each(['indexed', 'legacy'] as const)('recognizes abandonment of an %s original opening input separately from the whole attempt', mode => {
+it('recognizes abandonment of an indexed original opening input separately from the whole attempt', () => {
   const f = running(false);
   const { tree, header: initialHeader } = f.frame;
   f.write(tx => confirmTree(tx, f.round.attemptId, link, { kind: 'tree.identity', tree, header: initialHeader, challenge: 'nonce',
@@ -416,8 +416,6 @@ it.each(['indexed', 'legacy'] as const)('recognizes abandonment of an %s origina
   f.report({ kind: 'driver.accepted', target: f.target, header: header('accepted'), vendorRequestId: 'opening-input',
     evidenceRef: 'vendor/accept', messageIds: ['start'] });
   f.write(tx => recordRoundFailure(f.db, tx, { attemptId: f.round.attemptId, reason: 'lost before consumption' }));
-  // Earlier engines persisted the source report without this derived lookup row.
-  if (mode === 'legacy') f.db.prepare("DELETE FROM current_rows WHERE domain='execution.openInput' AND id=?").run(f.round.attemptId);
   const blockers = () => f.write(tx => sessionBoundaryBlockers(f.db, tx, f.target));
   expect(blockers()).toMatchObject([{ kind: 'queuedInput', requestId: 'start' }]);
   expect(f.check('opening-input', 'abandon')).toMatchObject({ result: { state: 'abandoned' } });

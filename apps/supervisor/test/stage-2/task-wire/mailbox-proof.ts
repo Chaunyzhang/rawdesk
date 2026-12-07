@@ -410,8 +410,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       ...(scenario.startsWith('agy-carry') && { contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 100, estimateMarginTokens: 100 } }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' || changeAfterCommit ? 1 : 0, estimateSource: 'local-test', windows: [], ...((secretForm || scenario === 'wakeups' || changedCredentials || carryRevoke) && { credentials: { business: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) };
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: profile },
       ...(directSelection && { localAgents: [{ registration: { execution: local, driverId: driver, authMode: 'subscription', configRef: 'official' },
-        name: driver, executable: profile.executable, configDir: cfg, state: 'available', authenticated: true }] }),
-      ...(chain && { ...profile, accountRef: 'legacy-agent', accountConfigVersion: '1' }) }));
+        name: driver, executable: profile.executable, configDir: cfg, state: 'available', authenticated: true }] }) }));
     server.listen(localIpcPath(sockets, 'dispatch-' + launch + '.sock'));
     await wait('dispatch socket', once(server, 'listening'));
     const clockModule = join(root, 'test-clock.cjs');

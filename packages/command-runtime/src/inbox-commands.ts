@@ -40,11 +40,11 @@ type SessionCaller = AuthenticatedCaller & { session?: SessionToken<'wire'> };
 
 function inboxMetadata(tx: ReadRows, itemId: string) {
   return tx.readRow({ domain: 'owner-inbox.time', id: itemId })?.value as
-    (Pick<InboxItem<'wire'>, 'createdAtMs' | 'updatedAtMs'> & { legacyResolved?: boolean }) | undefined;
+    Pick<InboxItem<'wire'>, 'createdAtMs' | 'updatedAtMs'> | undefined;
 }
 
 function projectInboxItem(tx: ReadRows, item: InboxItem<'wire'>): InboxItem<'wire'> {
-  const { createdAtMs, updatedAtMs, legacyResolved } = inboxMetadata(tx, item.itemId) ?? {};
+  const { createdAtMs, updatedAtMs } = inboxMetadata(tx, item.itemId) ?? {};
   const formVersion = item.kind === 'execution.formPending' ? tx.readRow({ domain: 'owner-inbox.item', id: item.itemId })?.version : undefined;
   return {
     ...item,
@@ -52,7 +52,6 @@ function projectInboxItem(tx: ReadRows, item: InboxItem<'wire'>): InboxItem<'wir
     // Zero represents an unknown time and cannot replace a recorded one.
     createdAtMs: createdAtMs || item.createdAtMs || 0,
     ...(updatedAtMs !== undefined && { updatedAtMs }),
-    ...(legacyResolved && item.kind === 'organization.changed' && item.status === 'open' && { status: 'resolved' }),
   };
 }
 

@@ -21,8 +21,7 @@ import type { LiveControl } from './round-control.js';
 import type { IdleRound } from './prepare-round.js';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { explicitProfile, refreshExecutionConfig, selectLocalLogin, readLegacyExecutionConfig, type LegacyExecutionConfig } from './account-config.js';
-import { roleAgent } from './role-agent.js';
+import { explicitProfile, refreshExecutionConfig, selectLocalLogin, type LegacyExecutionConfig } from './account-config.js';
 import { placementExecution, supervisorPlacementRelease } from './handoff-worker.js';
 
 export function worldPlacement({ db, writer, commit, options, peer, closeWorker, committed, schedule, toolDescriptions, liveControls, idle, profilesChanged }: {
@@ -67,10 +66,6 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
   const services: Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin'> = {
     agentLogin, closeWorker,
     identityEvidence: (tx, id) => tx.readRow({ domain: 'execution.accountIdentityEvidence', id })?.value as AccountIdentityEvidence | undefined,
-    legacySelection(tx, role, scope) {
-      const agent = roleAgent(tx, role, scope, readLegacyExecutionConfig(root), true);
-      return agent.source === 'legacy' || agent.source === 'explicit' ? agent.selection : undefined;
-    },
     resolveTarget(tx, target) {
       const { account, selection, deviceId, instanceId, workspace } = target;
       const execution = instanceId && deviceId ? { deviceId, instanceId } : account?.registration.execution ?? options.instance;
@@ -84,12 +79,10 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
       }
       if (workspace && workspace.ownerDeviceId !== execution.deviceId) return placementFailure(target.commandId, 'PEER_IDENTITY_MISMATCH', 'params.workspace');
       if (account && !sameInstance(account.registration.execution, execution)) return placementFailure(target.commandId, 'PEER_IDENTITY_MISMATCH', 'params.selection.accountRef');
-      const legacy = readLegacyExecutionConfig(root);
-      const profile = account ? explicitProfile(root, account, selection, legacy) : legacy;
+      const profile = account && explicitProfile(root, account, selection);
       if (!profile || selection.accountRef !== profile.accountRef) return;
       const { accountRef, accountConfigVersion, model, driverVersion, contextCapacity } = profile;
-      // Before registered accounts, execution.json described the single Claude subscription.
-      const driverId = account?.registration.driverId ?? 'claude';
+      const driverId = account.registration.driverId;
       const capacity = 'officialDefaultModel' in profile && profile.officialDefaultModel ? undefined : contextCapacity;
       return { ...(workspace && { workspace }), accountRef, accountConfigVersion, driverId, driverVersion, model, execution: options.instance,
         accountWindowIds: profile.windows.map(w => w.windowId),

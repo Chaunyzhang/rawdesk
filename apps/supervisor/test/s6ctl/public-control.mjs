@@ -91,12 +91,21 @@ test('ordinary CLI receives a durable original-ID OS reply with the SDK stopped,
 
     const workspaceRef = { ownerDeviceId: client.instance.deviceId, rootId: 'fixture', relativePath: '.' };
     writeFileSync(join(root, 'workspace-roots.json'), JSON.stringify([{ ...workspaceRef, localPath: workspace }]));
-    writeFileSync(join(root, 'execution.json'), JSON.stringify({ executable: join(task, 'bin/pressure-cli'), configDir,
-      model: 'fixture-model', driverVersion: claudeDriverVersion, accountRef: 'fixture', accountConfigVersion: '1',
+    writeFileSync(join(root, 'execution.json'), JSON.stringify({ treeUnconfirmedBytes: limit, accounts: { official: { driverId: 'claude',
+      executable: join(task, 'bin/pressure-cli'), configDir, model: 'fixture-model', driverVersion: claudeDriverVersion,
       currency: 'USD', estimatedMicros: 10000, estimateSource: 'fixture',
-      windows: [{ windowId: 'five_hour', reservedBps: 1 }], treeUnconfirmedBytes: limit }));
+      windows: [{ windowId: 'five_hour', reservedBps: 1 }] } } }));
     const world = cli('organization.create', client.instance, { presetId: 'default', workspace: workspaceRef }).result.world;
     const role = { ...world, roleId: 'pm' };
+    const reg = await client.command({ protocolMajor: 1, commandId: randomUUID(), method: 'occupancy.registerAccount', target: world,
+      params: { execution: client.instance, driverId: 'claude', configRef: 'official', authMode: 'subscription' } });
+    assert.equal(reg.status, 'applied');
+    const bindings = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'agents.bindings', target: world, params: {} });
+    const pmBinding = bindings.roles.find(entry => entry.role.roleId === 'pm');
+    const bound = await client.command({ protocolMajor: 1, commandId: randomUUID(), method: 'occupancy.bindAccount', target: role,
+      expectedVersion: pmBinding.bindingVersion, params: { scope: pmBinding.scope,
+        selection: { accountRef: reg.result.accountRef }, occupancyGeneration: pmBinding.occupancyGeneration } });
+    assert.equal(bound.status, 'applied');
     db = new DatabaseSync(macOSLayout.worldDatabase(root, world.worldId), { readOnly: true });
     const row = (domain, id) => {
       const found = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id);

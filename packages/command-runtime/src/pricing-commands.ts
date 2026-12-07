@@ -4,7 +4,7 @@ import { getValidator } from '@rawdesk/contracts/accounting/validate';
 import { budgetConflict, rowChange } from '@rawdesk/budget/limits';
 import { priceCatalog, repriceConsumption, type PricingHistory } from '@rawdesk/budget/prices';
 import { reservationFor, type StoredReservation } from '@rawdesk/budget/reserve';
-import { recordMeter, type BudgetMeter, type PriceLookup } from '@rawdesk/budget/settle';
+import { recordMeter, type BudgetMeter } from '@rawdesk/budget/settle';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { transactionPrices, withBudgetAlerts } from './admit-round.js';
 import type { CommandHandler } from './execute.js';
@@ -40,17 +40,16 @@ export function setPriceSourceGrant(tx: TransactionReader, caller: Authenticated
     { sourceRef, subjectId, granted, controlId: control.controlId })] };
 }
 
-export function createPricingPort(view: TransactionReader, history: PricingHistory, legacy: PriceLookup = () => undefined) {
+export function createPricingPort(view: TransactionReader, history: PricingHistory) {
   return {
-    prices: transactionPrices(view, legacy),
+    prices: transactionPrices(view),
     recordMeter(tx, meter: BudgetMeter, rawTokens) {
-      return withBudgetAlerts(tx, recordMeter(tx, meter, transactionPrices(tx, legacy), rawTokens));
+      return withBudgetAlerts(tx, recordMeter(tx, meter, transactionPrices(tx), rawTokens));
     },
     reprice(tx, consumptionId, table) {
       if (!isDeepStrictEqual(tx.readRow(priceTableRef(table))?.value, table)) throw budgetConflict('budget.pricing.version');
       const r = reservationFor(tx, consumptionId).value;
-      const originalVendor = r.vendor ?? readRegisteredAccount(tx, r.permit.binding.accountRef)?.account.registration.driverId ??
-        legacy(r.permit.binding, r.currency, r.pricingVersion, r.basis.observedAtMs)?.vendor;
+      const originalVendor = r.vendor ?? readRegisteredAccount(tx, r.permit.binding.accountRef)?.account.registration.driverId;
       return withBudgetAlerts(tx, repriceConsumption(tx, consumptionId, table, history,
         (atMs, quote) => prepareRepricing(tx, table, atMs, quote), originalVendor));
     },
@@ -59,8 +58,7 @@ export function createPricingPort(view: TransactionReader, history: PricingHisto
 
 const valid = getValidator();
 
-export function pricingHandlers(history: PricingHistory, _ownerControl?: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined,
-  legacy?: PriceLookup) {
+export function pricingHandlers(history: PricingHistory, _ownerControl?: (caller: AuthenticatedCaller) => RegisteredOwnerControl | undefined) {
   const publish: CommandHandler<PriceVersionRef> = {
     decide(tx, wire, caller) {
       const { commandId } = wire;
@@ -94,7 +92,7 @@ export function pricingHandlers(history: PricingHistory, _ownerControl?: (caller
       const key = (r: { domain: string; id: string }) => JSON.stringify([r.domain, r.id]);
       for (const row of rows) pending.set(key(row.ref), row.next);
       const staged: TransactionReader = { ...tx, readRow: r => pending.get(key(r)) ?? tx.readRow(r) };
-      const pricing = createPricingPort(staged, history, legacy);
+      const pricing = createPricingPort(staged, history);
       for (const value of history(tx, 'budget.reservation')) {
         const r = value as StoredReservation;
         if (r.currency !== currency || (r.vendor && r.vendor !== vendor) || r.state === 'released') continue;

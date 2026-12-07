@@ -45,10 +45,6 @@ export function requestGrantItem(tx: Reader, scope: GrantScope, version: number,
   const idForSource = (messageId: string) => 'grant/' + JSON.stringify([...key, messageId]);
   const itemId = idForSource(source.messageId);
   if (tx.readRow({ domain: 'owner-inbox.item', id: itemId })) return { itemId, rows: [] };
-  // Earlier builds used one ID per chat. Preserve a replay of its original trigger.
-  const legacyId = 'grant/' + JSON.stringify(key);
-  if (tx.readRow({ domain: 'owner-inbox.item', id: legacyId })?.value.sourceId === source.messageId)
-    return { itemId: legacyId, rows: [] };
 
   // Remember when a second trigger shares an open item, so replaying it after
   // a chat reply still identifies the original decision.
@@ -64,7 +60,7 @@ export function requestGrantItem(tx: Reader, scope: GrantScope, version: number,
     if (current?.status !== 'open') continue;
     // Match the version as well as the role and chat, including pending rows
     // left over from a grant change by an older writer.
-    if ((id === legacyId || id === idForSource(current.sourceId)) && (!hasMessage || current.origin)) {
+    if (id === idForSource(current.sourceId) && (!hasMessage || current.origin)) {
       return { itemId: id, rows: [{ ref: sharedRef, expectedVersion: 0, next: { version: 1, value: { itemId: id } } }] };
     }
     ids.push(id);

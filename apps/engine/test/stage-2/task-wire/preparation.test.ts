@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { expect, it } from 'vitest';
+import { accountBindingChange, registerAccount } from '@rawdesk/occupancy/accounts';
 import { refreshExecutionConfig } from '../../../src/execution/account-config.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { prepareMailWake, put } from '../../../src/execution/wake.js';
@@ -14,32 +15,34 @@ it('uses the office, freezes the submitted settings and reopens an unsent intent
   const root = mkdtempSync(join(tmpdir(), 'wire-preparation-'));
   const f = fixture();
   try {
+    const profile = { driverId: 'claude', executable: join(root, 'cli'), configDir: root, model: 'fixture',
+      driverVersion: 'fixture', currency: 'USD', estimatedMicros: 20, estimateSource: 'sample', windows: [] };
     f.write(tx => {
       for (const [domain, id] of [['organization.world', world.worldId], ['organization.role', ceo.roleId]] as const) {
         const ref = { domain, id };
         put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
       }
+      const login = registerAccount(tx, { driverId: 'claude', configRef: 'fixture', execution: host, authMode: 'subscription' });
+      tx.apply(login.changes);
+      tx.apply(accountBindingChange({ role: ceo, scope: global, selection: { accountRef: login.result.accountRef }, version: 1, occupancyGeneration: 0 }));
     });
-    const profile = { executable: join(root, 'cli'), configDir: root, model: 'fixture', accountRef: 'fixture',
-      accountConfigVersion: 'one', driverVersion: 'fixture', currency: 'USD', estimatedMicros: 20, estimateSource: 'sample', windows: [] };
     const settings = join(root, 'execution.json');
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId },
       launch: 'e', buildId: 'b', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
     const deps = { options, world, db: f.db, commit: worldCommit(f.writer, world, owner), idle: new Map(), prepareWake: prepareMailWake };
     expect(f.post(global, 'office-mail').status).toBe('received');
     // Task-28 leaves this marker after a successful round-boundary handoff.
-    // A role without an H-3/H-5 appointment still follows its inherited profile.
     f.write(tx => put(tx, { domain: 'occupancy.placement', id: ceo.roleId }, { state: 'active' }));
     const missing = { domain: 'owner-inbox.item', id: JSON.stringify(['execution.accountMissing', null, ceo.roleId]) };
     expect(prepareRound(deps, ceo)).toBeUndefined();
     expect(f.write(tx => tx.readRow(missing))?.value.status).toBe('open');
-    writeFileSync(settings, JSON.stringify(profile));
+    writeFileSync(settings, JSON.stringify({ accounts: { fixture: profile } }));
     refreshExecutionConfig(root);
     const first = prepareRound(deps, ceo)!;
     expect(f.write(tx => tx.readRow(missing))?.value.status).toBe('resolved');
-    expect(first).toMatchObject({ scope: global, intent: { workspace: office }, config: { accountConfigVersion: 'one' } });
+    expect(first).toMatchObject({ scope: global, intent: { workspace: office }, config: { accountConfigVersion: '1', executable: profile.executable } });
     expect(first.systemPrompt).toContain('/installed/notes/v1');
-    writeFileSync(settings, JSON.stringify({ ...profile, accountConfigVersion: 'two', executable: join(root, 'changed-cli') }));
+    writeFileSync(settings, JSON.stringify({ accounts: { fixture: { ...profile, executable: join(root, 'changed-cli') } } }));
     refreshExecutionConfig(root);
     f.write(tx => f.configure(tx, ceo, global, '新版提示', 3));
     const retried = prepareRound(deps, ceo, first.intent)!;
@@ -64,15 +67,14 @@ it('opens separate frozen rounds for public dispatch and mail to the same role a
       for (const edge of edges) put(tx, { domain: 'organization.business', id: edge.to.id }, {
         organization: { archived: false, values: { executionScope: scope, relations: [edge] } } });
       f.configure(tx, editor, scope, 'editor', 2);
-      for (const [domain, id] of [['organization.world', world.worldId], ['organization.role', editor.roleId]] as const) {
-        const ref = { domain, id };
-        put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
-      }
+      const login = registerAccount(tx, { driverId: 'claude', configRef: 'fixture', execution: host, authMode: 'subscription' });
+      tx.apply(login.changes);
+      tx.apply(accountBindingChange({ role: editor, scope, selection: { accountRef: login.result.accountRef }, version: 1, occupancyGeneration: 0 }));
     });
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'e', buildId: 'b',
       presets: fileURLToPath(new URL('../../../../../presets/', import.meta.url)), build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
-    writeFileSync(join(root, 'execution.json'), JSON.stringify({ executable: '/fixture', configDir: root, model: 'model',
-      accountRef: 'fixture', accountConfigVersion: 'one', driverVersion: 'fixture', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [] }));
+    writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { fixture: { driverId: 'claude', executable: '/fixture', configDir: root, model: 'model',
+      driverVersion: 'fixture', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [] } } }));
     const deps = { options, world, db: f.db, commit: worldCommit(f.writer, world, owner), idle: new Map(), prepareWake: prepareMailWake };
     const dispatch = (id: string, selection: object) => execute(f.writer, { commandId: id, method: 'assignments.dispatch',
       target: ceo, protocolMajor: 1, params: { ...scope, offeredTo: editor, ...selection, messageId: id, workspace: repo, conversationId: 'work', body: id } },

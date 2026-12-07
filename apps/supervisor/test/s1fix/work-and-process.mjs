@@ -80,10 +80,18 @@ async function runProcessProof(scenario) {
     const office = { ownerDeviceId: client.instance.deviceId, rootId: 'repo', relativePath: '.' };
     const checkout = { ...office, relativePath: 'worker-tree' };
     writeFileSync(join(root, 'workspace-roots.json'), JSON.stringify([{ ...office, localPath: workspace }]));
-    writeFileSync(join(root, 'execution.json'), JSON.stringify({ executable, configDir, model: 'fixture-model',
-      driverVersion: claudeDriverVersion, accountRef: 'fixture', accountConfigVersion: '1', currency: 'USD',
-      estimatedMicros: 10000, estimateSource: 'fixture', windows: [{ windowId: 'five_hour', reservedBps: 1 }] }));
+    writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: { driverId: 'claude', executable, configDir,
+      model: 'fixture-model', driverVersion: claudeDriverVersion, currency: 'USD',
+      estimatedMicros: 10000, estimateSource: 'fixture', windows: [{ windowId: 'five_hour', reservedBps: 1 }] } } }));
     const world = (await command('organization.create', client.instance, { presetId: 'default', workspace: office })).result.world;
+    const accountRef = (await command('occupancy.registerAccount', world,
+      { execution: client.instance, driverId: 'claude', configRef: 'official', authMode: 'subscription' })).result.accountRef;
+    const bindings = await client.query(wire('agents.bindings', world, {}));
+    for (const entry of bindings.roles) {
+      await command('occupancy.bindAccount', entry.role,
+        { scope: entry.scope, selection: { accountRef }, occupancyGeneration: entry.occupancyGeneration },
+        { expectedVersion: entry.bindingVersion });
+    }
     const ceo = { ...world, roleId: 'ceo' }, leader = { ...world, roleId: 'leader' }, pm = { ...world, roleId: 'pm' };
     db = new DatabaseSync(macOSLayout.worldDatabase(root, world.worldId), { readOnly: true });
     const rows = domain => db.prepare('SELECT value_json FROM current_rows WHERE domain=? ORDER BY commit_sequence,id')
@@ -217,7 +225,8 @@ async function runProcessProof(scenario) {
     const replacement = executable + '-replacement';
     copyFileSync(executable, replacement);
     const settings = JSON.parse(readFileSync(configFile, 'utf8'));
-    writeFileSync(configFile, JSON.stringify({ ...settings, executable: replacement }));
+    writeFileSync(configFile, JSON.stringify({ ...settings, accounts: { ...settings.accounts,
+      official: { ...settings.accounts.official, executable: replacement } } }));
     await sendMail(ceo, conversationId, { mentions: [ceo] });
     const newCeo = await prompt(ceo, 3);
     assert.notEqual(newCeo.pid, first.pid);

@@ -44,15 +44,7 @@ function setup(db?: DatabaseSync) {
     const result = await agentReaders(options)['agents.bindings']!(query, ctx)[Symbol.asyncIterator]().next();
     return (result.value as AgentBindings).roles.find(row => row.role.roleId === editor.roleId)!;
   }
-  function configure(kind: 'legacy' | '016') {
-    if (kind === 'legacy') {
-      writeFileSync(join(root, 'execution.json'), JSON.stringify(profile));
-      f.write(tx => {
-        for (const ref of [{ domain: 'organization.world', id: world.worldId }, { domain: 'organization.role', id: editor.roleId }])
-          put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
-      });
-      return profile.accountRef;
-    }
+  function configure() {
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { installed: { ...profile, driverId: 'codex' } } }));
     const handlers = accountHandlers({ agentLogin: () => ({ registration }) });
     const receipt = execute(f.writer, { protocolMajor: 1, commandId: 'select', method: 'occupancy.selectAgent', target: editor,
@@ -64,38 +56,36 @@ function setup(db?: DatabaseSync) {
   return { ...f, root, profile, deps, registration, configure, lookup };
 }
 
-for (const kind of ['legacy', '016'] as const) {
-  for (const mail of ['world', 'business'] as const) {
-    it('U19b ' + kind + ' ' + mail + ' mail uses the appointment shown by default and exact queries', async () => {
-      const f = setup(), accountRef = f.configure(kind);
-      const work = mail === 'world' ? global : home, workspace = mail === 'world' ? office : repo;
-      const agent = { driverId: kind === 'legacy' ? 'claude' : 'codex', execution: host };
-      const version = kind === 'legacy' ? 0 : 1;
-      expect(f.offer(work, 'offer', workspace, editor).status).toBe('applied');
-      const before = await f.lookup();
-      expect(before).toMatchObject({ scope: home, selection: { accountRef }, bindingVersion: version });
-      expect(await f.lookup({ scope: home, view: 'agents' })).toMatchObject({ scope: home, agent, bindingVersion: version });
-      expect(await f.lookup({ scope: global })).toMatchObject({ scope: global, source: 'missing' });
+for (const mail of ['world', 'business'] as const) {
+  it('U19b 016 ' + mail + ' mail uses the appointment shown by default and exact queries', async () => {
+    const f = setup(), accountRef = f.configure();
+    const work = mail === 'world' ? global : home, workspace = mail === 'world' ? office : repo;
+    const agent = { driverId: 'codex', execution: host };
+    const version = 1;
+    expect(f.offer(work, 'offer', workspace, editor).status).toBe('applied');
+    const before = await f.lookup();
+    expect(before).toMatchObject({ scope: home, selection: { accountRef }, bindingVersion: version });
+    expect(await f.lookup({ scope: home, view: 'agents' })).toMatchObject({ scope: home, agent, bindingVersion: version });
+    expect(await f.lookup({ scope: global })).toMatchObject({ scope: global, source: 'missing' });
 
-      const prepared = prepareRound(f.deps, editor)!;
-      expect(prepared.config).toMatchObject({ accountRef, configDir: f.profile.configDir, model: f.profile.model });
-      const { intent } = prepared;
-      expect(intent.messageIds).toEqual(['offer']);
-      const opened = f.write(tx => {
-        const frame = takeOpen(tx, intent.round.attemptId, link, { kind: 'tree.challenge', tree: intent.tree,
-          header: header(intent.intentId), challenge: 'nonce' }, 'build')!;
-        consumeOpenPermit(tx, prepared.budget, frame.permit);
-        return frame;
-      });
-      expect(opened.permit.binding).toMatchObject({ ...work, accountRef: before.selection!.accountRef, execution: agent.execution });
-      expect(opened.workspace).toEqual(workspace);
-      expect(intent.credentials).toEqual(mail === 'business' ? [['ref', 1]] : []);
-      expect(await f.lookup()).toMatchObject({ scope: home, selection: before.selection, occupancyGeneration: 1 });
-      const snapshot = f.write(tx => readOriginalAccountSnapshot(tx, intent.round));
-      expect(snapshot).toMatchObject({ scope: work, binding: opened.permit.binding, appointment: { accountRef, agent, scope: home, version,
-        provenance: kind === 'legacy' ? 'legacy' : 'explicit' }, intent: { intentId: intent.intentId, workspace } });
+    const prepared = prepareRound(f.deps, editor)!;
+    expect(prepared.config).toMatchObject({ accountRef, configDir: f.profile.configDir, model: f.profile.model });
+    const { intent } = prepared;
+    expect(intent.messageIds).toEqual(['offer']);
+    const opened = f.write(tx => {
+      const frame = takeOpen(tx, intent.round.attemptId, link, { kind: 'tree.challenge', tree: intent.tree,
+        header: header(intent.intentId), challenge: 'nonce' }, 'build')!;
+      consumeOpenPermit(tx, prepared.budget, frame.permit);
+      return frame;
     });
-  }
+    expect(opened.permit.binding).toMatchObject({ ...work, accountRef: before.selection!.accountRef, execution: agent.execution });
+    expect(opened.workspace).toEqual(workspace);
+    expect(intent.credentials).toEqual(mail === 'business' ? [['ref', 1]] : []);
+    expect(await f.lookup()).toMatchObject({ scope: home, selection: before.selection, occupancyGeneration: 1 });
+    const snapshot = f.write(tx => readOriginalAccountSnapshot(tx, intent.round));
+    expect(snapshot).toMatchObject({ scope: work, binding: opened.permit.binding, appointment: { accountRef, agent, scope: home, version,
+      provenance: 'explicit' }, intent: { intentId: intent.intentId, workspace } });
+  });
 }
 
 it('U11 publishes one clearance with the binding and keeps adjacent roles, causes and work scopes open', async () => {
@@ -107,7 +97,7 @@ it('U11 publishes one clearance with the binding and keeps adjacent roles, cause
     put(tx, { domain: 'owner-inbox.item', id: 'unrelated' }, { ...neighbor.value, itemId: 'unrelated', kind: 'execution.ACCOUNT_LOGIN_REQUIRED' });
   });
   expect(await f.lookup()).toMatchObject({ source: 'missing' });
-  const ref = f.configure('016');
+  const ref = f.configure();
   const row = (domain: string, id: string) => f.db.prepare("SELECT version,commit_sequence,value_json->>'$.status' AS status FROM current_rows WHERE domain=? AND id=?").get(domain, id);
   const notice = (businessId: string | null, roleId: string) => row('owner-inbox.item', JSON.stringify(['execution.accountMissing', businessId, roleId]));
   const commitSequence = row('occupancy.accountBinding', accountBindingRef(editor, home).id)!.commit_sequence;
@@ -159,7 +149,7 @@ it('reads a v15 write through 016 and leaves the original admission intact acros
 });
 
 it('keeps the creation provenance on both the new role and Worker until an explicit reappointment', () => {
-  const f = setup(), accountRef = f.configure('016');
+  const f = setup(), accountRef = f.configure();
   const options = { ...f.deps.options, presets: fileURLToPath(new URL('../../../../../presets/', import.meta.url)) };
   const caller = sessionCaller({ ...home, role: editor, execution: host, revoked: false, sessionId: 'creator',
     occupancyGeneration: 1, tokenDigest: 'a'.repeat(64), tree: { treeId: 't', launchId: 'l', treeGeneration: 1 } });

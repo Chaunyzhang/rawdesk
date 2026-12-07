@@ -9,7 +9,7 @@ import { worldPlacement } from '../../../src/execution/placement.js';
 import type { HarnessOperations } from '@rawdesk/command-runtime/harness-ports';
 import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
-import { explicitProfile, readLegacyExecutionConfig, refreshExecutionConfig, watchExecutionConfig, watchRoundProfiles } from '../../../src/execution/account-config.js';
+import { explicitProfile, refreshExecutionConfig, watchExecutionConfig, watchRoundProfiles } from '../../../src/execution/account-config.js';
 import { agentReaders, rescanAgents, roleAgentBindings } from '../../../src/execution/agent-commands.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { prepareMailWake, put } from '../../../src/execution/wake.js';
@@ -58,7 +58,6 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
       return values[0] as HarnessOperations[M]['result'];
     }
     const validate = (name: string, result: unknown) => expect(getValidator('#/definitions/' + name)(result)).toBe(true);
-    expect(readLegacyExecutionConfig(root)).toBeUndefined();
     expect(f.post(global, 'first-message').status).toBe('received');
     expect(prepare()).toBeUndefined();
     const unbound = reminder();
@@ -156,10 +155,6 @@ it('reads a discovered Agent, registers and binds it, and prepares a real round 
     expect(ceoBinding(occupied.map(r => r.ref.domain === 'occupancy.accountConfig' ?
       { ...r, row: { ...r.row, value: { ...r.row.value, suspected: { key: 'changed', sourceRef: 'official-observation' } } } } : r)))
       .toMatchObject({ source: 'suspectedIdentityChange', occupancyGeneration: 7 });
-    writeFileSync(file, JSON.stringify({ ...entry, accountRef: account.accountRef, accountConfigVersion: 'v1' }));
-    refreshExecutionConfig(root);
-    expect(ceoBinding(occupied.filter(r => r.ref.domain !== 'occupancy.accountBinding'))).toMatchObject({
-      source: 'legacy', selection: { accountRef: account.accountRef, driverId: 'claude' }, occupancyGeneration: 7 });
   } finally {
     profiles.close();
     listener.close();
@@ -174,16 +169,20 @@ it('refreshes after atomic replacement of a hand-written profile in a running en
   const listener = new BroadcastChannel(root);
   const initial = once(listener, 'message');
   const watcher = watchExecutionConfig(root, new BroadcastChannel(root), 10);
+  const account = { accountRef: 'manual', version: 1, registration: { driverId: 'codex', configRef: 'manual',
+    authMode: 'subscription' as const, execution: host } };
   try {
-    expect(readLegacyExecutionConfig(root)).toBeUndefined();
+    expect(explicitProfile(root, account, { accountRef: account.accountRef })).toBeUndefined();
     // Wait for the watcher's initial ENOENT observation before creating the file.
     await initial;
     const changed = once(listener, 'message');
-    const original = { executable: 'manual', configDir: 'manual-dir', model: 'manual-model', accountRef: 'legacy',
-      accountConfigVersion: '1', driverVersion: 'sdk', currency: 'USD', estimatedMicros: 5, estimateSource: 'holder', windows: [] };
-    writeFileSync(join(root, 'next'), JSON.stringify(original));
+    const original = { driverId: 'codex', executable: 'manual', configDir: 'manual-dir', model: 'manual-model',
+      driverVersion: 'sdk', currency: 'USD', estimatedMicros: 5, estimateSource: 'holder', windows: [] };
+    writeFileSync(join(root, 'next'), JSON.stringify({ accounts: { manual: original } }));
     renameSync(join(root, 'next'), join(root, 'execution.json'));
     await changed;
-    expect(readLegacyExecutionConfig(root)).toEqual(original);
+    const { driverId: _driverId, ...expected } = original;
+    expect(explicitProfile(root, account, { accountRef: account.accountRef })).toMatchObject({
+      ...expected, accountRef: 'manual', accountConfigVersion: '1' });
   } finally { watcher.close(); listener.close(); rmSync(root, { recursive: true, force: true }); }
 });

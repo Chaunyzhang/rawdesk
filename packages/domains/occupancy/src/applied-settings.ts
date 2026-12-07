@@ -42,13 +42,8 @@ export type SettingsEvidence =
 
 function appliedEvidence(tx: Reader, round: RoundRef, submission: Record<string, unknown>) {
   const keys = [submission.selectionId, round.occupancyGeneration, submission.settingsVersion, submission.relationVersion, submission.promptDigest];
-  const domain = 'occupancy.appliedSettings';
-  const ref = { domain, id: JSON.stringify([...keys, round.sessionId]) };
-  const prior = tx.readRow(ref);
-  if (prior) return { ref, prior };
-  const legacy = tx.readRow({ domain, id: JSON.stringify(keys) });
-  const first = legacy?.value.firstRound as RoundRef | undefined;
-  return { ref, prior: first?.sessionId === round.sessionId ? legacy : undefined };
+  const ref = { domain: 'occupancy.appliedSettings', id: JSON.stringify([...keys, round.sessionId]) };
+  return { ref, prior: tx.readRow(ref) };
 }
 
 // Driver adapters submit a confirmed observation for the original attempt. Installing a

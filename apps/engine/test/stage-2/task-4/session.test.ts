@@ -41,11 +41,6 @@ it('requires a fresh observation after a directory change opens a new session wi
       tx.apply(recordSettingsEvidence(tx, first.round, { kind: 'applied', promptDigest: first.input.promptDigest, sourceRef: 'first-observation' }));
       expect(settingsStatus(tx, first.round)?.firstRound).toEqual(first.round);
     });
-    // A database saved by the preceding build has a key without the session ID.
-    const oldKey = [first.input.selectionId, first.round.occupancyGeneration, first.input.settingsVersion, first.input.relationVersion, first.input.promptDigest];
-    const migrated = f.db.prepare("UPDATE current_rows SET id=? WHERE domain='occupancy.appliedSettings' AND id=?")
-      .run(JSON.stringify(oldKey), JSON.stringify([...oldKey, first.round.sessionId]));
-    expect(migrated.changes).toBe(1);
     f.finish(first.frame);
     f.post(scope, 'after', studio, editor);
     const cold = f.open(editor, scope, studio);

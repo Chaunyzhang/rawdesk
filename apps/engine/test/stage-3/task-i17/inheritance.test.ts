@@ -28,16 +28,13 @@ function setup() {
   return { f, root, options };
 }
 
-it.each(['explicit', 'legacy'] as const)('shows the creator’s %s Agent on both new appointments without passing a scope', async source => {
+it('shows the creator’s explicit Agent on both new appointments without passing a scope', async () => {
   const { f, root, options } = setup(), scope = business('a');
-  const profile = { executable: 'fixture', configDir: root, model: 'creator-model', accountRef: 'legacy-agent', accountConfigVersion: '1',
+  const profile = { driverId: 'claude', executable: 'fixture', configDir: root, model: 'creator-model',
     driverVersion: 'sdk', currency: 'USD', estimatedMicros: 0, estimateSource: 'fixture', windows: [] };
-  writeFileSync(join(root, 'execution.json'), JSON.stringify(profile));
+  writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { claude: profile } }));
   const accountRef = f.write(tx => {
-    for (const ref of [{ domain: 'organization.world', id: world.worldId }, { domain: 'organization.role', id: ceo.roleId }])
-      put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
-    if (source === 'legacy') return profile.accountRef;
-    const login = registerAccount(tx, { execution: host, driverId: 'claude', authMode: 'subscription', configRef: root });
+    const login = registerAccount(tx, { execution: host, driverId: 'claude', authMode: 'subscription', configRef: 'claude' });
     tx.apply(login.changes);
     tx.apply(accountBindingChange({ role: ceo, scope: global, version: 1, occupancyGeneration: 0,
       selection: { accountRef: login.result.accountRef, driverId: 'claude', model: profile.model } }));
@@ -62,20 +59,15 @@ it.each(['explicit', 'legacy'] as const)('shows the creator’s %s Agent on both
     params: { view: 'agents' } }, ctx)[Symbol.asyncIterator]().next();
   const rows = f.db.prepare('SELECT commit_sequence AS seq,value_json AS value FROM current_rows WHERE domain=? AND id=?');
   for (const [newRole, receipt] of [[role, create], [(spawn.result as Worker).role, spawn]] as const) {
-    expect((result.value as AgentBindings).roles).toContainEqual(expect.objectContaining({ role: newRole, scope, source,
-      bindingVersion: source === 'explicit' ? 1 : 0, model: profile.model, agent: { execution: host, driverId: 'claude' } }));
+    expect((result.value as AgentBindings).roles).toContainEqual(expect.objectContaining({ role: newRole, scope, source: 'explicit',
+      bindingVersion: 1, model: profile.model, agent: { execution: host, driverId: 'claude' } }));
     const { id } = accountBindingRef(newRole, scope);
-    if (source === 'explicit') {
-      const route = JSON.stringify([host.deviceId, host.instanceId, 'claude', id]);
-      expect(rows.get('occupancy.agentBinding', id)?.seq).toBe(receipt.commitSequence);
-      expect(rows.get('occupancy.accountBinding', id)?.seq).toBe(receipt.commitSequence);
-      const login = rows.get('occupancy.agentLoginRoute', route);
-      expect(login?.seq).toBe(receipt.commitSequence);
-      expect(JSON.parse(String(login?.value))).toEqual({ loginRef: accountRef });
-    } else {
-      expect(rows.get('organization.inheritedLegacyAgent', id)?.seq).toBe(receipt.commitSequence);
-      expect(rows.get('occupancy.accountBinding', id)).toBeUndefined();
-    }
+    const route = JSON.stringify([host.deviceId, host.instanceId, 'claude', id]);
+    expect(rows.get('occupancy.agentBinding', id)?.seq).toBe(receipt.commitSequence);
+    expect(rows.get('occupancy.accountBinding', id)?.seq).toBe(receipt.commitSequence);
+    const login = rows.get('occupancy.agentLoginRoute', route);
+    expect(login?.seq).toBe(receipt.commitSequence);
+    expect(JSON.parse(String(login?.value))).toEqual({ loginRef: accountRef });
   }
 });
 

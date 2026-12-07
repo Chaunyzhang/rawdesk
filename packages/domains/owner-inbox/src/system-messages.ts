@@ -1,7 +1,7 @@
 import type { RoleAddress } from '@rawdesk/contracts/base';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
-import type { LedgerScope, RoundAttempt } from '@rawdesk/contracts/round';
+import type { LedgerScope } from '@rawdesk/contracts/round';
 
 type Item = InboxItem<'wire'>;
 type Details = Record<string, unknown>;
@@ -61,13 +61,11 @@ export function clearBudgetReminder(tx: Reader, scope: LedgerScope) {
   return typeof id === 'string' ? clearReminder(tx, id, 'budget.alert') : [];
 }
 
-function legacyAccountRef(tx: Reader, item: Item): string | undefined {
+function legacyAccountRef(item: Item): string | undefined {
   let key: unknown;
   try { key = JSON.parse(item.itemId); } catch { return; }
   if (!Array.isArray(key) || key[0] !== item.kind || typeof key[1] !== 'string') return;
   if (key[1] === 'account' && typeof key[2] === 'string') return key[2];
-  const attempt = tx.readRow({ domain: 'occupancy.attempt', id: key[1] })?.value as RoundAttempt<'wire'> | undefined;
-  return attempt?.binding.accountRef;
 }
 
 export function systemMessage(tx: Reader, item: Item, eventData?: Details): SystemMessage | undefined {
@@ -101,7 +99,7 @@ export function systemMessage(tx: Reader, item: Item, eventData?: Details): Syst
         details.originalBody = body;
         const reason = body.indexOf('厂商回报：');
         if (reason >= 0) details.vendorReason = body.slice(reason + '厂商回报：'.length);
-        const accountRef = legacyAccountRef(tx, item);
+        const accountRef = legacyAccountRef(item);
         if (accountRef) details.accountRef = accountRef;
         body = failureBody(kind, role, agentName(tx, accountRef));
       }
