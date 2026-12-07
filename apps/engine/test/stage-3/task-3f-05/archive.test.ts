@@ -6,7 +6,7 @@ import { startCollection } from '../../../src/runtime/final-collection.js';
 import type { FinalReaders } from '../../../src/runtime/final-reader.js';
 import { put } from '../../../src/execution/wake.js';
 import {
-  applyPendingCollection, readPendingChanges, readPendingWatermark, reconcilePending, resolvePendingChange,
+  applyPendingCollection, missingSourceError, readPendingChanges, readPendingWatermark, reconcilePending, resolvePendingChange,
 } from '../../../src/memory/consume-final.js';
 import { mailEvidence } from '../../../src/memory/mail-evidence.js';
 import { business, ceo, editor, fixture, host, repo, world } from '../../stage-2/task-4/fixture.js';
@@ -44,7 +44,7 @@ it('K214 a pending entry without its prerequisite cannot block a readable siblin
       round(src: { sourceId: string }) {
         const row = f.db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence' AND id=?")
           .get(src.sourceId) as { value_json: string } | undefined;
-        if (!row) throw Object.assign(Error('Missing final source execution.finalEvidence/' + src.sourceId), { missingSource: true });
+        if (!row) throw missingSourceError('Missing final source execution.finalEvidence/' + src.sourceId);
         const ev = JSON.parse(row.value_json);
         return {
           kind: ev.kind as 'action' | 'result',

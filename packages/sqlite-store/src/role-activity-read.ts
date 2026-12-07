@@ -63,7 +63,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
   const byKey = db.prepare('SELECT version,value_json,commit_sequence FROM current_rows WHERE domain=? AND id=?');
   const access = createSourceAccess(db, world, viewer);
   const {
-    canRead, canReadId, canReadAction, canReadSourceRef, originalLink,
+    canRead, canReadId, canReadAction, canReadSourceRef, hasMessage, originalLink,
     messageLink, mailIsVisible, workIsVisible, actionBinding, row,
   } = access;
   function canReadProviderRequest(request: ProviderRequest) {
@@ -74,7 +74,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     const request = row<ProviderRequest>('execution.providerRequest', JSON.stringify([attemptId, requestId]))?.value;
     return !request || canReadProviderRequest(request);
   }
-  const canReadCause = (id: string) => mailIsVisible(id) || (!row<Message>('conversations.message', id) && canReadAction(id));
+  const canReadCause = (id: string) => hasMessage(id) ? mailIsVisible(id) : canReadAction(id);
 
   function loadWork(id: string) {
     const assignment = row<Assignment>('assignments.assignment', id);

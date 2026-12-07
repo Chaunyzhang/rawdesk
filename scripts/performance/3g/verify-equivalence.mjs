@@ -140,6 +140,10 @@ export async function runEquivalenceCheck(options = {}) {
         sql: 'SELECT * FROM memory_entries ORDER BY category, world_id, entry_key',
       },
       {
+        name: 'memory_entry_roles',
+        sql: 'SELECT * FROM memory_entry_roles ORDER BY world_id, role_id, category, entry_key',
+      },
+      {
         name: 'memory_fact_ordinals',
         sql: 'SELECT * FROM memory_fact_ordinals ORDER BY fact_domain, fact_key',
       },

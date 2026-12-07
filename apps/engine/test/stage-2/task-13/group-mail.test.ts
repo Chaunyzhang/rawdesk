@@ -457,4 +457,112 @@ it('records messageId and recordId without copying mail body in collectControlEv
     messageId: 'ctrl-mail-1',
     recordId: originalId({ holder: host, sourceId: 'ctrl-mail-1' }),
   });
+
+  // Same-transaction dispatch/delivery collectControlEvent (before publishStagedMemory) resolves canonical assignment/delivery IDs,
+  // and deleted foreign mail preserves authentic remote sender address rather than forging tx.world.
+  const dispMsgId = 'ctrl-disp-msg';
+  const dispAssignId = 'ctrl-assign-1';
+  const delivMsgId = 'ctrl-deliv-msg';
+  const delivId = 'ctrl-deliv-1';
+  f.write(tx => {
+    tx.apply({
+      rows: [
+        {
+          ref: { domain: 'assignments.assignment', id: dispAssignId }, expectedVersion: 0,
+          next: {
+            version: 1,
+            value: {
+              assignmentId: dispAssignId, scope: 'world', worldId: world.worldId, workspace: studio,
+              dispatchCommandId: 'cmd-cdisp', offeredTo: editor, origin: { role: ceo, conversationId: 'offers', messageId: dispMsgId },
+            },
+          },
+        },
+        {
+          ref: { domain: 'conversations.message', id: dispMsgId }, expectedVersion: 0,
+          next: {
+            version: 1,
+            value: {
+              conversationId: 'offers', messageId: dispMsgId, commandId: 'cmd-cdisp', body: 'dispatch work',
+              scope: 'world', worldId: world.worldId, workspace: studio, sender: author(ceo), recipients: [editor],
+              memberVersion: 1, causeKind: 'assignment', causeId: dispAssignId, commitSequence: tx.commitSequence,
+            },
+          },
+        },
+      ],
+    });
+    collectControlEvent(f.db, tx, {
+      eventId: 'ctrl-evt-disp', kind: 'conversations.roundDelivery', target: editor,
+      commandId: 'cmd-ctrl-d1', causeId: dispMsgId, data: { round, messageId: dispMsgId },
+    }, owner, 7779);
+
+    tx.apply({
+      rows: [
+        {
+          ref: { domain: 'assignments.delivery', id: delivId }, expectedVersion: 0,
+          next: {
+            version: 1,
+            value: {
+              deliveryId: delivId, assignmentId: dispAssignId, commandId: 'cmd-cdeliv',
+              sender: { role: editor }, initiator: author(editor),
+              mail: { role: ceo, conversationId: 'offers', messageId: delivMsgId }, artifacts: [],
+            },
+          },
+        },
+        {
+          ref: { domain: 'conversations.message', id: delivMsgId }, expectedVersion: 0,
+          next: {
+            version: 1,
+            value: {
+              conversationId: 'offers', messageId: delivMsgId, commandId: 'cmd-cdeliv', body: 'delivery work',
+              scope: 'world', worldId: world.worldId, workspace: studio, sender: author(editor), recipients: [ceo],
+              memberVersion: 1, causeKind: 'assignment', causeId: dispAssignId, commitSequence: tx.commitSequence,
+            },
+          },
+        },
+      ],
+    });
+    collectControlEvent(f.db, tx, {
+      eventId: 'ctrl-evt-deliv', kind: 'conversations.roundDelivery', target: editor,
+      commandId: 'cmd-ctrl-d2', causeId: delivMsgId, data: { round, messageId: delivMsgId },
+    }, owner, 7780);
+  });
+  expect(JSON.parse(String((f.row('execution.finalEvidence', 'ctrl-evt-disp')?.value as { body: string }).body))).toMatchObject({
+    messageId: dispMsgId,
+    recordId: originalId({ holder: host, sourceId: dispAssignId }),
+  });
+  expect(JSON.parse(String((f.row('execution.finalEvidence', 'ctrl-evt-deliv')?.value as { body: string }).body))).toMatchObject({
+    messageId: delivMsgId,
+    recordId: originalId({ holder: host, sourceId: delivId }),
+  });
+
+  // Deleted foreign incoming mail retains original foreign sender in control evidence.
+  const foreignSender: MessageAuthor = { deviceId: 'remote-dev', instanceId: 'remote-inst', worldId: 'remote-world', kind: 'role', subjectId: 'remote-role' };
+  f.write(tx => {
+    tx.apply({
+      rows: [{
+        ref: { domain: 'conversations.message', id: 'ctrl-foreign-msg' }, expectedVersion: 0,
+        next: {
+          version: 1,
+          value: {
+            conversationId: phase, messageId: 'ctrl-foreign-msg', commandId: 'cmd-f-in', body: 'remote body',
+            scope: 'world', worldId: world.worldId, workspace: studio, sender: foreignSender, recipients: [editor],
+            memberVersion: 1, commitSequence: tx.commitSequence,
+          },
+        },
+      }],
+    });
+  });
+  f.db.exec("DELETE FROM current_rows WHERE domain='conversations.message' AND id='ctrl-foreign-msg'");
+  f.write(tx => {
+    collectControlEvent(f.db, tx, {
+      eventId: 'ctrl-evt-foreign', kind: 'conversations.roundDelivery', target: editor,
+      commandId: 'cmd-ctrl-f', causeId: 'ctrl-foreign-msg', data: { round, messageId: 'ctrl-foreign-msg' },
+    }, owner, 7781);
+  });
+  const foreignControlEv = f.row('execution.finalEvidence', 'ctrl-evt-foreign')?.value as { author: MessageAuthor; body: string };
+  expect(foreignControlEv.author).toEqual(foreignSender);
+  expect(JSON.parse(foreignControlEv.body)).toMatchObject({
+    messageId: 'ctrl-foreign-msg',
+    recordId: originalId({ holder: host, sourceId: 'ctrl-foreign-msg' }),
+  });
 });

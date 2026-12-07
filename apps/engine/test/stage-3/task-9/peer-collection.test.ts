@@ -29,13 +29,15 @@ it.each(['incoming', 'owner-outgoing', 'empty-incoming', 'empty-owner-outgoing']
     if (direction === 'incoming') {
       expect(original).toMatchObject({ role: editor(A), author: { ...B, subjectId: 'foreign-role' },
         recordId: originalId({ holder: editor(A), sourceId: 'letter' }) });
-    } else if (direction === 'owner-outgoing' || direction === 'empty-owner-outgoing') {
+    } else if (direction === 'empty-incoming') {
+      expect(original).toMatchObject({ worldId: A.worldId, author: { ...B, subjectId: 'foreign-role' },
+        recordId: originalId({ holder: A, sourceId: 'letter' }) });
+      expect(original).not.toHaveProperty('role');
+    } else {
       // Zero-local-role owner mail publishes as a world-owned original without fabricating a 'raw' role.
       expect(original).toMatchObject({ worldId: A.worldId, author: { ...A, kind: 'owner', subjectId: 'owner' },
         recordId: originalId({ holder: A, sourceId: 'letter' }) });
       expect(original).not.toHaveProperty('role');
-    } else {
-      expect(original).toBeUndefined();
     }
     expect(readPendingChanges(holder.db)).toEqual([]);
     expect(readPendingWatermark(holder.db)).toBe(sequence);

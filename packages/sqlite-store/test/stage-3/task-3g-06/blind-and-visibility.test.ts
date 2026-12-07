@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { execute } from '@rawdesk/command-runtime/execute';
+import { fileBlindReply } from '@rawdesk/command-runtime/collaboration-ports';
 import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
 import { originalId } from '@rawdesk/command-runtime/work-ports';
 import type { MessageAuthor, RoleAddress, WireCommandEnvelope, WorkspaceRef } from '@rawdesk/contracts/base';
@@ -94,30 +95,67 @@ it('isolates pending blind replies, blocks collector reveal with WRITE_CONFLICT 
     const blindRecordKey = JSON.stringify(['panel', 'br-1']);
     const blindRecId = originalId({ holder: host, sourceId: blindRecordKey });
     expect(canReadMailSource(db, viewerOf(outsiderRole), { holder: host, sourceId: blindRecordKey, recordId: blindRecId })).toBe(false);
+    expect(canReadMailSource(db, viewerOf(outsiderRole), { holder: host, sourceId: blindRecordKey, recordId: blindRecId })).toBe(false);
+    // Probe with arbitrary sourceId but pending blind recordId must also be blocked.
+    expect(canReadMailSource(db, viewerOf(outsiderRole), { holder: host, sourceId: 'probe-id', recordId: blindRecId })).toBe(false);
     expect(canReadMailSource(db, viewerOf(collectorRole), { holder: host, sourceId: blindRecordKey, recordId: blindRecId })).toBe(true);
     expect(canReadMailSource(db, viewerOf(outsiderRole), { holder: host, sourceId: 'cited-msg' })).toBe(false);
 
-    // Seed an approval action referencing the restricted source while the blind reply is still pending reconciliation.
+    // Seed toolCall + paired toolResult + pending action referencing the blind reply & restricted cited-msg while pending!
     safe.commit(wire('fixture.pendingAction', 'cmd-act-pending', {}), ownerCaller, (tx) => {
-      const round = { role: collectorRole, attemptId: 'att-p', sessionId: 'sess-p', occupancyGeneration: 1, roundId: 'r-p' };
+      const round = { role: authorRole, attemptId: 'att-p', sessionId: 'sess-p', occupancyGeneration: 1, roundId: 'r-p' };
       tx.apply({
-        rows: [{
-          ref: { domain: 'approvals.action', id: 'act-pending-cited' }, expectedVersion: 0,
-          next: { version: 1, value: { binding: { actionId: 'act-pending-cited', scope: 'world', worldId: world.worldId,
-            execution: host, operation: 'op', target: {}, parameterDigest: 'b'.repeat(64), expiresAtMs: 999999,
-            originalAction: { holder: host, sourceId: 'cited-msg', round, settingsVersion: 'v1' },
-            mailbox: { role: collectorRole, conversationId: 'panel', messageId: 'cited-msg' },
-            request: { kind: 'session', connectionId: 'c0', requestId: 'r0' } } } },
-        }],
+        rows: [
+          {
+            ref: { domain: 'occupancy.attempt', id: 'att-p' }, expectedVersion: 0,
+            next: { version: 1, value: { binding: { scope: 'world', worldId: world.worldId, round, settingsVersion: 'v1' }, tree: { treeId: 't-p', treeGeneration: 1, launchId: 'l-p' } } },
+          },
+          {
+            ref: { domain: 'execution.finalEvidence', id: 'tc-blind' }, expectedVersion: 0,
+            next: { version: 1, value: {
+              holder: host, sourceId: 'tc-blind', round, originalRef: 'ref-blind-tool', commandId: 'cmd-tc', causeId: 'cited-msg',
+              settingsVersion: 'v1', scope: 'world', worldId: world.worldId, occurredAtMs: 4005, kind: 'action',
+              activity: { kind: 'toolCall', toolCallId: 'call-br', toolName: 'conversation_send' },
+              body: JSON.stringify({ kind: 'driver.toolRequest', toolName: 'conversation_send',
+                input: { params: { kind: 'blindReply', conversationId: 'panel', replyId: 'br-1' } } }),
+            } },
+          },
+          {
+            ref: { domain: 'execution.finalEvidence', id: 'tr-blind' }, expectedVersion: 0,
+            next: { version: 1, value: {
+              holder: host, sourceId: 'tr-blind', round, originalRef: 'ref-blind-tool', commandId: 'cmd-tr', causeId: 'cited-msg',
+              settingsVersion: 'v1', scope: 'world', worldId: world.worldId, occurredAtMs: 4006, kind: 'result',
+              activity: { kind: 'toolResult', toolCallId: 'call-br', toolName: 'conversation_send' },
+              body: JSON.stringify({ blindReplies: [{ conversationId: 'panel', replyId: 'br-1' }], cited: { sourceId: 'cited-msg' } }),
+            } },
+          },
+          {
+            ref: { domain: 'approvals.action', id: 'act-pending-cited' }, expectedVersion: 0,
+            next: { version: 1, value: { binding: { actionId: 'act-pending-cited', scope: 'world', worldId: world.worldId,
+              execution: host, operation: 'op', target: {}, parameterDigest: 'b'.repeat(64), expiresAtMs: 999999,
+              originalAction: { holder: host, sourceId: 'cited-msg', round: { ...round, role: collectorRole }, settingsVersion: 'v1' },
+              mailbox: { role: collectorRole, conversationId: 'panel', messageId: 'cited-msg' },
+              request: { kind: 'session', connectionId: 'c0', requestId: 'r0' } } } },
+          },
+        ],
       });
       return { status: 'applied', commandId: 'cmd-act-pending', result: {}, commitSequence: tx.commitSequence };
     });
+    // Both canReadMailSource and openRoleActivityRead.canReadSourceRef hide blind toolCall/toolResult from unauthorized readers while visible to collector/author.
+    expect(canReadMailSource(db, viewerOf(outsiderRole), { holder: host, sourceId: 'tc-blind' })).toBe(false);
+    expect(canReadMailSource(db, viewerOf(outsiderRole), { holder: host, sourceId: 'tr-blind' })).toBe(false);
+    expect(canReadMailSource(db, viewerOf(recipientA), { holder: host, sourceId: 'tr-blind' })).toBe(false);
+    expect(canReadMailSource(db, viewerOf(collectorRole), { holder: host, sourceId: 'tc-blind' })).toBe(true);
+    expect(canReadMailSource(db, viewerOf(collectorRole), { holder: host, sourceId: 'tr-blind' })).toBe(true);
+
     const actPendingCollector = openRoleActivityRead(db, { world, roleId: collectorRole.roleId }, viewerOf(collectorRole));
     expect(actPendingCollector.mailIsVisible('cited-msg')).toBe(true);
     expect(actPendingCollector.canReadAction('act-pending-cited')).toBe(true);
+    expect(actPendingCollector.canReadSourceRef('att-p', 'ref-blind-tool')).toBe(true);
     const actPendingOutsider = openRoleActivityRead(db, { world, roleId: outsiderRole.roleId }, viewerOf(outsiderRole));
     expect(actPendingOutsider.mailIsVisible('cited-msg')).toBe(false);
     expect(actPendingOutsider.canReadAction('act-pending-cited')).toBe(false);
+    expect(actPendingOutsider.canReadSourceRef('att-p', 'ref-blind-tool')).toBe(false);
     expect(actPendingOutsider.canReadId(blindRecId)).toBe(false);
 
     // Collector reveal while pending -> WRITE_CONFLICT (retry: reconcileFirst), zero deliveries written.
@@ -223,14 +261,49 @@ it('isolates pending blind replies, blocks collector reveal with WRITE_CONFLICT 
     };
     checkAccess();
 
+    // Seed foreign cross-world message restricted via remote holder ref, plus an action-caused message NOT directly in source_refs,
+    // then verify all 4 security/visibility guarantees AFTER deleting mail rows!
+    const remoteHost = { deviceId: 'remote-dev', instanceId: 'remote-inst' };
+    const foreignSender: MessageAuthor = { ...remoteHost, worldId: 'foreign-w', kind: 'role', subjectId: 'foreign-sender' };
+    safe.commit(wire('fixture.sec', 'cmd-sec-links', {}), ownerCaller, (tx) => {
+      tx.apply({
+        rows: [
+          {
+            ref: { domain: 'conversations.message', id: 'msg-foreign-cit' }, expectedVersion: 0,
+            next: { version: 1, value: { conversationId: 'panel', messageId: 'msg-foreign-cit', commandId: 'cmd-fcit',
+              body: 'foreign body', scope: 'world', worldId: world.worldId, workspace, sender: foreignSender, recipients: [collectorRole], memberVersion: 1, commitSequence: tx.commitSequence } },
+          },
+          {
+            ref: { domain: 'conversations.message', id: 'msg-act-caused' }, expectedVersion: 0,
+            next: { version: 1, value: { conversationId: 'panel', messageId: 'msg-act-caused', commandId: 'cmd-acaused',
+              body: 'action triggered mail', scope: 'world', worldId: world.worldId, workspace, sender: ownerAuthor, recipients: [recipientA],
+              memberVersion: 1, causeKind: 'action', causeId: 'act-1', commitSequence: tx.commitSequence } },
+          },
+        ],
+      });
+      return { status: 'applied', commandId: 'cmd-sec-links', result: {}, commitSequence: tx.commitSequence };
+    });
+    // Restrict foreign citation via remote sender holder key as a second blind reply reference.
+    const foreignBlindRcpt = safe.commit(wire('conversation.send', 'cmd-br-foreign', {}), callerOf(authorRole), (tx) => {
+      const filed = fileBlindReply(tx, {
+        kind: 'blindReply', conversationId: 'panel', replyId: 'br-2', body: 'PRIVATE_2',
+        sourceRefs: [{ holder: remoteHost, sourceId: 'msg-foreign-cit' }],
+      }, roleAuthor(authorRole), 'cmd-br-foreign', 2900);
+      if ('error' in filed) throw new Error(JSON.stringify(filed.error));
+      tx.apply(filed.changes);
+      return { status: 'received', commandId: 'cmd-br-foreign', result: filed.result, commitSequence: tx.commitSequence };
+    });
+    expect(foreignBlindRcpt.status).toBe('received');
+
     // Delete conversations.message and conversations.delivery rows -> openRoleActivityRead & provenance remain exact.
-    db.exec("DELETE FROM current_rows WHERE domain IN ('conversations.message', 'conversations.delivery') AND (id='shown-br' OR id LIKE '[\"shown-br\",%')");
+    db.exec("DELETE FROM current_rows WHERE domain IN ('conversations.message', 'conversations.delivery') AND (id IN ('shown-br','msg-foreign-cit','msg-act-caused') OR id LIKE '[\"shown-br\",%')");
     checkAccess();
     const actCollector = openRoleActivityRead(db, { world, roleId: collectorRole.roleId }, viewerOf(collectorRole));
     expect(actCollector.mailIsVisible('shown-br')).toBe(true);
     expect(actCollector.canReadAction('act-1')).toBe(true);
     expect(actCollector.workIsVisible(sampleAssign)).toBe(true);
     expect(actCollector.workIsVisible(sampleDeliv)).toBe(true);
+    expect(actCollector.mailIsVisible('msg-foreign-cit')).toBe(true);
     const actA = openRoleActivityRead(db, { world, roleId: recipientA.roleId }, viewerOf(recipientA));
     expect(actA.mailIsVisible('shown-br')).toBe(true);
     expect(actA.workIsVisible(sampleAssign)).toBe(true);
@@ -239,6 +312,13 @@ it('isolates pending blind replies, blocks collector reveal with WRITE_CONFLICT 
     expect(actOut.mailIsVisible('shown-br')).toBe(false);
     expect(actOut.workIsVisible(sampleAssign)).toBe(false);
     expect(actOut.canReadAction('act-1')).toBe(false);
+    // Deleted action-caused message cannot leak via canReadId or causeId!
+    expect(actOut.mailIsVisible('msg-act-caused')).toBe(false);
+    expect(actOut.canReadId('msg-act-caused')).toBe(false);
+    // Deleted cross-world incoming message retains remote-holder restriction check!
+    expect(actOut.mailIsVisible('msg-foreign-cit')).toBe(false);
+    // directMailSource holder disambiguation: querying remote host with coinciding sourceId 'shown-br' does not confuse with local revealed 'shown-br'.
+    expect(canReadMailSource(db, viewerOf(outsiderRole), { holder: { deviceId: 'other', instanceId: 'remote' }, sourceId: 'shown-br' })).toBe(true);
   } finally {
     db.close();
   }

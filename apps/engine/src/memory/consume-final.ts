@@ -107,15 +107,78 @@ export function finalMail(message: Message, origin: MailOrigin, context: Context
   }
 }
 
+export function missingSourceError(message: string, details: Record<string, unknown> = {}): Error {
+  return new Error(message, { cause: { kind: 'missingFinalSource', ...details } });
+}
+
+export function isMissingSourceError(error: unknown): boolean {
+  return error instanceof Error
+    && typeof error.cause === 'object'
+    && error.cause !== null
+    && (error.cause as { kind?: unknown }).kind === 'missingFinalSource';
+}
+
+function readLocalWorld(db: DatabaseSync, fallbackWorldId: string): WorldAddress {
+  const row = db.prepare('SELECT device_id, instance_id, world_id FROM world_state').get() as
+    { device_id?: unknown; instance_id?: unknown; world_id?: unknown } | undefined;
+  return {
+    deviceId: row ? String(row.device_id) : '',
+    instanceId: row ? String(row.instance_id) : '',
+    worldId: row ? String(row.world_id) : fallbackWorldId,
+  };
+}
+
+function collectMessageAudiences(db: DatabaseSync, localWorld: WorldAddress, message: Message): string[] {
+  const roles = new Set<string>();
+  if (message.sender.kind === 'role' && sameWorld(message.sender, localWorld)) {
+    roles.add(message.sender.subjectId);
+  }
+  for (const r of message.recipients) {
+    if (sameWorld(r, localWorld)) roles.add(r.roleId);
+  }
+  const read = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
+  const correction = read.get('conversations.correction', message.messageId) as { value_json?: unknown } | undefined;
+  if (correction?.value_json) {
+    const corr = JSON.parse(String(correction.value_json)) as Correction;
+    if (sameWorld(corr.message.role, localWorld)) roles.add(corr.message.role.roleId);
+  }
+  const delivery = db.prepare(`SELECT value_json FROM current_rows WHERE domain='assignments.delivery'
+    AND json_extract(value_json, '$.mail.messageId')=?`).get(message.messageId) as { value_json?: unknown } | undefined;
+  if (delivery?.value_json) {
+    const d = JSON.parse(String(delivery.value_json)) as Delivery;
+    if (sameWorld(d.mail.role, localWorld)) roles.add(d.mail.role.roleId);
+    if (sameWorld(d.sender.role, localWorld)) roles.add(d.sender.role.roleId);
+  }
+  const dispatch = db.prepare(`SELECT value_json FROM current_rows WHERE domain='assignments.assignment'
+    AND json_extract(value_json, '$.origin.messageId')=?`).get(message.messageId) as { value_json?: unknown } | undefined;
+  if (dispatch?.value_json) {
+    const a = JSON.parse(String(dispatch.value_json)) as Assignment;
+    if (sameWorld(a.origin.role, localWorld)) roles.add(a.origin.role.roleId);
+    if (a.offeredTo && sameWorld(a.offeredTo, localWorld)) roles.add(a.offeredTo.roleId);
+  }
+  if (message.causeKind === 'action' && message.causeId && !message.recipients.length) {
+    const action = read.get('approvals.action', message.causeId) as { value_json?: unknown } | undefined;
+    if (action?.value_json) {
+      const a = JSON.parse(String(action.value_json)) as ManagedAction;
+      if (a.binding.mailbox.conversationId === message.conversationId && sameWorld(a.binding.originalAction.round.role, localWorld)) {
+        roles.add(a.binding.originalAction.round.role.roleId);
+      }
+    }
+  }
+  return [...roles].sort();
+}
+
 export function committedMail(db: DatabaseSync, messageId: string, sequence: number,
   context: Context & Pick<OriginalRecord, 'round' | 'settingsVersion'> & {
     role?: RoleAddress; replyTo?: SourceKey;
   }): FinalEntry {
   const read = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
   const row = read.get('conversations.message', messageId);
-  if (!row) throw new Error('Missing committed message');
+  if (!row) throw missingSourceError('Missing committed message: ' + messageId, { domain: 'conversations.message', id: messageId });
   const message: Message = JSON.parse(String(row.value_json));
-  if (message.commitSequence !== sequence || message.messageId !== messageId) throw new Error('Mail does not match its commit');
+  if (message.commitSequence !== sequence || message.messageId !== messageId) {
+    throw missingSourceError('Mail does not match its commit: ' + messageId, { domain: 'conversations.message', id: messageId });
+  }
   const { role, replyTo, ...fields } = context;
   const correction = read.get('conversations.correction', messageId);
   if (correction) return finalMail(message, { kind: 'correction', correction: JSON.parse(String(correction.value_json)) }, fields);
@@ -132,9 +195,13 @@ export function committedMail(db: DatabaseSync, messageId: string, sequence: num
     WHERE commit_sequence=? AND command_id=? AND request_json ->> '$.method'='assignments.returnForRework'
       AND request_json ->> '$.params.messageId'=?`).get(sequence, message.commandId, messageId);
   if (rework) {
-    if (typeof rework.assignmentId !== 'string') throw new Error('Missing rework assignment ID');
+    if (typeof rework.assignmentId !== 'string') {
+      throw missingSourceError('Missing rework assignment ID', { messageId });
+    }
     const row = read.get('assignments.assignment', rework.assignmentId);
-    if (!row) throw new Error('Missing assignment for rework message ' + messageId);
+    if (!row) {
+      throw missingSourceError('Missing assignment for rework message ' + messageId, { domain: 'assignments.assignment', id: rework.assignmentId });
+    }
     const assignment: Assignment = JSON.parse(String(row.value_json));
     return finalMail(message, { kind: 'reply', ...(role && { role }),
       replyTo: { holder: assignment.origin.role, sourceId: assignment.assignmentId } }, fields);
@@ -195,7 +262,11 @@ export function resolvePendingChange(db: DatabaseSync, pending: PendingSourceRow
   const read = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
   function required<T>(domain: string, id: string): T {
     const row = read.get(domain, id);
-    if (!row) throw Object.assign(new Error('Missing final source ' + domain + '/' + id), { missingSource: true });
+    if (!row) {
+      throw missingSourceError('Missing final source ' + domain + '/' + id, {
+        pendingId: pending.pending_id, domain, id,
+      });
+    }
     return JSON.parse(String(row.value_json));
   }
   const base = {
@@ -208,104 +279,125 @@ export function resolvePendingChange(db: DatabaseSync, pending: PendingSourceRow
     ...(pending.role_id !== null && { roleId: pending.role_id }),
   };
 
-  if (pending.category === 'blindReply') {
-    const payload = JSON.parse(pending.payload_json) as { conversationId: string; replyId: string };
-    const b = db.prepare('SELECT * FROM memory_pending_blind_replies WHERE conversation_id=? AND reply_id=?')
-      .get(payload.conversationId, payload.replyId);
-    if (!b) throw new Error(`Missing pending blind reply ${payload.conversationId}/${payload.replyId}`);
-    return {
-      ...base,
-      occurredAtMs: Number(b.occurred_at_ms),
-      blindReply: {
-        conversationId: String(b.conversation_id),
-        replyId: String(b.reply_id),
-        holder: { deviceId: String(b.holder_device_id), instanceId: String(b.holder_instance_id) },
-        worldId: String(b.world_id),
-        scope: String(b.scope),
-        ...(b.scope_id !== null && { scopeId: String(b.scope_id) }),
-        memberVersion: Number(b.member_version),
-        author: JSON.parse(String(b.author_json)),
-        collector: JSON.parse(String(b.collector_json)),
-        body: String(b.body),
-        sourceRefs: JSON.parse(String(b.source_refs_json)),
-        commandId: String(b.command_id),
+  try {
+    if (pending.category === 'blindReply') {
+      const payload = JSON.parse(pending.payload_json) as { conversationId: string; replyId: string };
+      const b = db.prepare('SELECT * FROM memory_pending_blind_replies WHERE conversation_id=? AND reply_id=?')
+        .get(payload.conversationId, payload.replyId);
+      if (!b) {
+        throw missingSourceError(`Missing pending blind reply ${payload.conversationId}/${payload.replyId}`, {
+          pendingId: pending.pending_id, conversationId: payload.conversationId, replyId: payload.replyId,
+        });
+      }
+      return {
+        ...base,
         occurredAtMs: Number(b.occurred_at_ms),
-      },
-    };
-  }
+        blindReply: {
+          conversationId: String(b.conversation_id),
+          replyId: String(b.reply_id),
+          holder: { deviceId: String(b.holder_device_id), instanceId: String(b.holder_instance_id) },
+          worldId: String(b.world_id),
+          scope: String(b.scope),
+          ...(b.scope_id !== null && { scopeId: String(b.scope_id) }),
+          memberVersion: Number(b.member_version),
+          author: JSON.parse(String(b.author_json)),
+          collector: JSON.parse(String(b.collector_json)),
+          body: String(b.body),
+          sourceRefs: JSON.parse(String(b.source_refs_json)),
+          commandId: String(b.command_id),
+          occurredAtMs: Number(b.occurred_at_ms),
+        },
+      };
+    }
 
-  if (pending.category === 'message' || pending.category === 'assignment' ||
-      pending.category === 'delivery' || pending.category === 'correction') {
-    const messageId = pending.message_id!;
-    const message = required<Message>('conversations.message', messageId);
-    const mail = evidence.mail(messageId, Number(pending.created_commit_sequence));
-    const entryOut = committedMail(db, messageId, Number(pending.created_commit_sequence), mail);
-    const rd = db.prepare(`SELECT value_json FROM current_rows WHERE domain='conversations.revealDelivery'
-      AND value_json ->> '$.mail.messageId'=? LIMIT 1`).get(messageId);
-    const rev = rd ? JSON.parse(String(rd.value_json)) as { conversationId: string; replyId: string } : undefined;
-    const scopeFields = originalOwnership(pending.world_id, message);
-    return {
-      ...base,
-      occurredAtMs: entryOut.record.occurredAtMs,
-      record: entryOut.record,
-      relations: entryOut.relations,
-      message: {
-        messageId,
-        authorKind: message.sender.kind,
-        authorSubjectId: message.sender.subjectId,
-        scope: scopeFields.scope,
-        ...(scopeFields.scope === 'node' && { scopeId: scopeFields.scopeId }),
-        worldId: scopeFields.worldId,
-        commandId: message.commandId,
-        memberVersion: message.memberVersion,
-        ...(message.causeKind !== undefined && { causeKind: message.causeKind }),
-        ...(message.causeId !== undefined && { causeId: message.causeId }),
-        ...(rev && { replyConversationId: rev.conversationId, replyId: rev.replyId }),
-      },
-    };
-  }
+    if (pending.category === 'message' || pending.category === 'assignment' ||
+        pending.category === 'delivery' || pending.category === 'correction') {
+      const messageId = pending.message_id!;
+      const message = required<Message>('conversations.message', messageId);
+      const mail = evidence.mail(messageId, Number(pending.created_commit_sequence));
+      const entryOut = committedMail(db, messageId, Number(pending.created_commit_sequence), mail);
+      const rd = db.prepare(`SELECT value_json FROM current_rows WHERE domain='conversations.revealDelivery'
+        AND value_json ->> '$.mail.messageId'=? LIMIT 1`).get(messageId);
+      const rev = rd ? JSON.parse(String(rd.value_json)) as { conversationId: string; replyId: string } : undefined;
+      const scopeFields = originalOwnership(pending.world_id, message);
+      const localWorld = readLocalWorld(db, pending.world_id);
+      return {
+        ...base,
+        occurredAtMs: entryOut.record.occurredAtMs,
+        record: entryOut.record,
+        relations: entryOut.relations,
+        message: {
+          messageId,
+          sender: message.sender,
+          recipients: message.recipients,
+          roleIds: collectMessageAudiences(db, localWorld, message),
+          authorKind: message.sender.kind,
+          authorSubjectId: message.sender.subjectId,
+          scope: scopeFields.scope,
+          ...(scopeFields.scope === 'node' && { scopeId: scopeFields.scopeId }),
+          worldId: scopeFields.worldId,
+          commandId: message.commandId,
+          memberVersion: message.memberVersion,
+          ...(message.causeKind !== undefined && { causeKind: message.causeKind }),
+          ...(message.causeId !== undefined && { causeId: message.causeId }),
+          ...(rev && { replyConversationId: rev.conversationId, replyId: rev.replyId }),
+        },
+      };
+    }
 
-  if (pending.category === 'roundReply') {
-    const ev = required<OriginalSource & {
-      kind: 'reply'; body: string; occurredAtMs: number; conversationId?: string;
-    }>('execution.finalEvidence', pending.source_id);
-    const payload = JSON.parse(pending.payload_json) as { replyTo?: SourceKey };
-    const scope = originalOwnership(pending.world_id, ev);
-    const entryOut = finalRoundSource('reply', ev, {
-      ...scope,
-      occurredAtMs: ev.occurredAtMs,
-      author: { deviceId: ev.round.role.deviceId, instanceId: ev.round.role.instanceId, worldId: ev.round.role.worldId,
-        kind: 'role', subjectId: ev.round.role.roleId },
-      body: ev.body,
-      ...(ev.conversationId !== undefined && { conversationId: ev.conversationId }),
-    }, payload.replyTo);
+    if (pending.category === 'roundReply') {
+      const ev = required<OriginalSource & {
+        kind: 'reply'; body: string; occurredAtMs: number; conversationId?: string;
+      }>('execution.finalEvidence', pending.source_id);
+      const payload = JSON.parse(pending.payload_json) as { replyTo?: SourceKey };
+      const scope = originalOwnership(pending.world_id, ev);
+      const entryOut = finalRoundSource('reply', ev, {
+        ...scope,
+        occurredAtMs: ev.occurredAtMs,
+        author: { deviceId: ev.round.role.deviceId, instanceId: ev.round.role.instanceId, worldId: ev.round.role.worldId,
+          kind: 'role', subjectId: ev.round.role.roleId },
+        body: ev.body,
+        ...(ev.conversationId !== undefined && { conversationId: ev.conversationId }),
+      }, payload.replyTo);
+      return { ...base, occurredAtMs: entryOut.record.occurredAtMs, record: entryOut.record, relations: entryOut.relations };
+    }
+
+    if (pending.category === 'roundSource') {
+      const source = required<OriginalSource>('memory.roundSource', pending.source_id);
+      const { kind, context, replyTo, approvalAction } = evidence.round(source);
+      const entryOut = finalRoundSource(kind, source, context, replyTo, approvalAction);
+      return { ...base, occurredAtMs: entryOut.record.occurredAtMs, record: entryOut.record, relations: entryOut.relations };
+    }
+
+    if (pending.category === 'rejection') {
+      const decision = required<ApprovalDecision>('approvals.decision', pending.source_id);
+      const owner = required<OwnerDecision>('owner.decision', decision.decisionId);
+      const approval = required<Approval>('approvals.approval', decision.approvalId);
+      const action = required<ManagedAction>('approvals.action', decision.actionId);
+      const entryOut = finalApproval(action, approval, {
+        author: evidence.owner(owner), occurredAtMs: owner.decidedAtMs, commandId: owner.commandId,
+      }, { kind: 'rejection', decision });
+      return { ...base, occurredAtMs: entryOut.record.occurredAtMs, record: entryOut.record, relations: entryOut.relations };
+    }
+
+    // approval
+    const approval = required<Approval>('approvals.approval', pending.source_id);
+    const action = required<ManagedAction>('approvals.action', approval.actionId);
+    const { body, ...context } = evidence.approval(approval, Number(pending.created_commit_sequence));
+    const entryOut = finalApproval(action, approval, context, { kind: 'approval', body });
     return { ...base, occurredAtMs: entryOut.record.occurredAtMs, record: entryOut.record, relations: entryOut.relations };
+  } catch (error) {
+    if (isMissingSourceError(error)) {
+      const prevCause = error instanceof Error && typeof error.cause === 'object' && error.cause !== null
+        ? error.cause as Record<string, unknown>
+        : {};
+      throw missingSourceError(error instanceof Error ? error.message : String(error), {
+        ...prevCause,
+        pendingId: pending.pending_id,
+      });
+    }
+    throw error;
   }
-
-  if (pending.category === 'roundSource') {
-    const source = required<OriginalSource>('memory.roundSource', pending.source_id);
-    const { kind, context, replyTo, approvalAction } = evidence.round(source);
-    const entryOut = finalRoundSource(kind, source, context, replyTo, approvalAction);
-    return { ...base, occurredAtMs: entryOut.record.occurredAtMs, record: entryOut.record, relations: entryOut.relations };
-  }
-
-  if (pending.category === 'rejection') {
-    const decision = required<ApprovalDecision>('approvals.decision', pending.source_id);
-    const owner = required<OwnerDecision>('owner.decision', decision.decisionId);
-    const approval = required<Approval>('approvals.approval', decision.approvalId);
-    const action = required<ManagedAction>('approvals.action', decision.actionId);
-    const entryOut = finalApproval(action, approval, {
-      author: evidence.owner(owner), occurredAtMs: owner.decidedAtMs, commandId: owner.commandId,
-    }, { kind: 'rejection', decision });
-    return { ...base, occurredAtMs: entryOut.record.occurredAtMs, record: entryOut.record, relations: entryOut.relations };
-  }
-
-  // approval
-  const approval = required<Approval>('approvals.approval', pending.source_id);
-  const action = required<ManagedAction>('approvals.action', approval.actionId);
-  const { body, ...context } = evidence.approval(approval, Number(pending.created_commit_sequence));
-  const entryOut = finalApproval(action, approval, context, { kind: 'approval', body });
-  return { ...base, occurredAtMs: entryOut.record.occurredAtMs, record: entryOut.record, relations: entryOut.relations };
 }
 
 export function applyPendingCollection(
@@ -340,7 +432,7 @@ export async function reconcilePending(host: PendingConsumer & { readonly source
         try {
           entries.push(await host.resolve(change));
         } catch (error) {
-          if ((error as { missingSource?: boolean } | undefined)?.missingSource) {
+          if (isMissingSourceError(error)) {
             itemError ??= error;
             continue;
           }

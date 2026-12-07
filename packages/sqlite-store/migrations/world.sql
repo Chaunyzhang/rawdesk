@@ -78,6 +78,8 @@ CREATE TABLE current_rows (
       WHEN 'conversations.roundDelivery' THEN id = json_array(value_json ->> '$.message.messageId', value_json ->> '$.message.role.roleId')
         AND (value_json ->> '$.message.messageId') IS NOT NULL AND (value_json ->> '$.message.role.roleId') IS NOT NULL
       WHEN 'conversations.correction' THEN id = value_json ->> '$.message.messageId'
+      WHEN 'conversations.blindReply' THEN 0
+      WHEN 'conversations.blindReplyRef' THEN 0
       WHEN 'occupancy.interrupt' THEN id = value_json ->> '$.round.attemptId'
       WHEN 'memory.original' THEN id = value_json ->> '$.recordId'
         AND (value_json ->> '$.holder.deviceId') IS NOT NULL AND (value_json ->> '$.holder.instanceId') IS NOT NULL
@@ -171,6 +173,7 @@ CREATE INDEX memory_blind_originals_conv ON memory_blind_originals(
 CREATE TABLE memory_pending_blind_replies (
   conversation_id TEXT NOT NULL,
   reply_id TEXT NOT NULL,
+  record_id TEXT NOT NULL UNIQUE,
   holder_device_id TEXT NOT NULL,
   holder_instance_id TEXT NOT NULL,
   world_id TEXT NOT NULL,
@@ -212,6 +215,8 @@ CREATE TABLE memory_message_map (
   holder_instance_id TEXT NOT NULL,
   source_id TEXT NOT NULL,
   conversation_id TEXT NOT NULL,
+  sender_json TEXT NOT NULL,
+  recipients_json TEXT NOT NULL,
   author_kind TEXT NOT NULL,
   author_subject_id TEXT NOT NULL,
   role_id TEXT,
@@ -250,14 +255,47 @@ CREATE TABLE memory_entries (
   updated_ordinal INTEGER NOT NULL,
   PRIMARY KEY (category, world_id, entry_key)
 ) STRICT;
-CREATE INDEX memory_entries_pub_created ON memory_entries(
-  published_commit_sequence, created_commit_sequence DESC, created_ordinal DESC
-);
 CREATE INDEX memory_entries_conv_created ON memory_entries(
-  conversation_id, published_commit_sequence, created_commit_sequence DESC, created_ordinal DESC
+  world_id, conversation_id, created_commit_sequence DESC, created_ordinal DESC, published_commit_sequence
+);
+CREATE INDEX memory_entries_pub_created ON memory_entries(
+  world_id, created_commit_sequence DESC, created_ordinal DESC, published_commit_sequence
+);
+CREATE INDEX memory_entries_conv_updated ON memory_entries(
+  world_id, conversation_id, updated_commit_sequence, updated_ordinal, category, entry_key
+);
+CREATE INDEX memory_entries_published ON memory_entries(
+  category, published_commit_sequence, world_id, entry_key
 );
 CREATE INDEX memory_entries_updated ON memory_entries(
   updated_commit_sequence, updated_ordinal, category, world_id, entry_key
+);
+
+CREATE TABLE memory_entry_roles (
+  world_id TEXT NOT NULL,
+  role_id TEXT NOT NULL,
+  category TEXT NOT NULL CHECK (category IN ('message', 'roundReply', 'blindReply', 'ownerItem')),
+  entry_key TEXT NOT NULL,
+  conversation_id TEXT,
+  created_commit_sequence INTEGER NOT NULL,
+  created_ordinal INTEGER NOT NULL,
+  published_commit_sequence INTEGER NOT NULL,
+  published_ordinal INTEGER NOT NULL,
+  updated_commit_sequence INTEGER NOT NULL,
+  updated_ordinal INTEGER NOT NULL,
+  PRIMARY KEY (world_id, role_id, category, entry_key)
+) STRICT;
+CREATE INDEX memory_entry_roles_page ON memory_entry_roles(
+  world_id, role_id, created_commit_sequence DESC, created_ordinal DESC, published_commit_sequence
+);
+CREATE INDEX memory_entry_roles_conv_page ON memory_entry_roles(
+  world_id, role_id, conversation_id, created_commit_sequence DESC, created_ordinal DESC, published_commit_sequence
+);
+CREATE INDEX memory_entry_roles_updated ON memory_entry_roles(
+  world_id, role_id, updated_commit_sequence, updated_ordinal, category, entry_key
+);
+CREATE INDEX memory_entry_roles_conv_updated ON memory_entry_roles(
+  world_id, role_id, conversation_id, updated_commit_sequence, updated_ordinal, category, entry_key
 );
 
 CREATE TABLE memory_fact_ordinals (
@@ -296,6 +334,7 @@ CREATE INDEX memory_pending_sources_scope ON memory_pending_sources(
 );
 CREATE INDEX memory_pending_sources_msg ON memory_pending_sources(message_id)
   WHERE message_id IS NOT NULL;
+CREATE INDEX memory_pending_sources_record ON memory_pending_sources(record_id);
 
 -- Round indexes and triggers.
 CREATE UNIQUE INDEX round_active_role ON current_rows(json_extract(value_json, '$.binding.round.role.roleId'))

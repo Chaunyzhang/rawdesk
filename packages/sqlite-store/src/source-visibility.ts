@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { ManagedAction } from '@rawdesk/contracts/approval';
 import type { WorldAddress, BlindReplyView, Message, MessageAuthor, RecipientReceipt, RecordSourceRef, RoleAddress } from '@rawdesk/contracts/base';
@@ -14,11 +14,84 @@ import { originalId } from '@rawdesk/command-runtime/work-ports';
 
 type Evidence = RecordSourceRef & { body?: string; causeId?: string; replyTo?: RecordSourceRef; activity?: ActivityDetail; round?: RoundRef };
 
+const lazy = (db: DatabaseSync, sql: string): (() => StatementSync) => {
+  let compiled: StatementSync | undefined;
+  return () => (compiled ??= db.prepare(sql));
+};
+
+function buildStatements(db: DatabaseSync) {
+  return {
+    worldState: lazy(db, 'SELECT device_id, instance_id, world_id FROM world_state'),
+    byKey: lazy(db, 'SELECT version, value_json, commit_sequence FROM current_rows WHERE domain=? AND id=?'),
+    revealByMessage: lazy(db, `SELECT r.value_json AS delivery, b.author_json, b.collector_json
+      FROM current_rows r
+      LEFT JOIN memory_blind_originals b ON b.conversation_id=r.value_json ->> '$.conversationId'
+        AND b.reply_id=r.value_json ->> '$.replyId'
+      WHERE r.domain='conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId'=?`),
+    blindCommittedByRecordOrSource: lazy(db, `SELECT author_json, collector_json FROM memory_blind_originals
+      WHERE record_id=? OR (holder_device_id=? AND holder_instance_id=? AND json_array(conversation_id, reply_id)=?) LIMIT 1`),
+    blindPendingByRecordOrSource: lazy(db, `SELECT author_json, collector_json FROM memory_pending_blind_replies
+      WHERE record_id=? OR (holder_device_id=? AND holder_instance_id=? AND json_array(conversation_id, reply_id)=?) LIMIT 1`),
+    blindByRecord: lazy(db, 'SELECT author_json, collector_json FROM memory_blind_originals WHERE record_id=? LIMIT 1'),
+    blindPendingByRecord: lazy(db, 'SELECT author_json, collector_json FROM memory_pending_blind_replies WHERE record_id=? LIMIT 1'),
+    blindCommittedOne: lazy(db, 'SELECT * FROM memory_blind_originals WHERE conversation_id=? AND reply_id=?'),
+    blindPendingOne: lazy(db, 'SELECT * FROM memory_pending_blind_replies WHERE conversation_id=? AND reply_id=?'),
+    blindRepliesAll: lazy(db, `SELECT * FROM memory_blind_originals WHERE published_commit_sequence > ?
+      ORDER BY published_commit_sequence, conversation_id, reply_id`),
+    blindRepliesAllReply: lazy(db, `SELECT * FROM memory_blind_originals WHERE published_commit_sequence > ?
+      AND reply_id = ? ORDER BY published_commit_sequence, conversation_id, reply_id`),
+    blindRepliesConv: lazy(db, `SELECT * FROM memory_blind_originals WHERE conversation_id = ? AND published_commit_sequence > ?
+      ORDER BY published_commit_sequence, conversation_id, reply_id`),
+    blindRepliesConvReply: lazy(db, `SELECT * FROM memory_blind_originals WHERE conversation_id = ? AND published_commit_sequence > ?
+      AND reply_id = ? ORDER BY published_commit_sequence, conversation_id, reply_id`),
+    refBySource: lazy(db, `SELECT author_json, collector_json FROM memory_blind_source_refs
+      WHERE holder_device_id=? AND holder_instance_id=? AND source_id=?`),
+    refByRecord: lazy(db, 'SELECT author_json, collector_json FROM memory_blind_source_refs WHERE record_id=?'),
+    mappedByMsgHolder: lazy(db, `SELECT message_id, holder_device_id, holder_instance_id, source_id, record_id
+      FROM memory_message_map WHERE message_id=? AND holder_device_id=? AND holder_instance_id=? LIMIT 1`),
+    mappedByRec: lazy(db, 'SELECT message_id, holder_device_id, holder_instance_id FROM memory_message_map WHERE record_id=?'),
+    pendingByMsgHolder: lazy(db, `SELECT holder_device_id, holder_instance_id, source_id, record_id
+      FROM memory_pending_sources WHERE message_id=? AND holder_device_id=? AND holder_instance_id=? LIMIT 1`),
+    pendingByRec: lazy(db, 'SELECT message_id, holder_device_id, holder_instance_id FROM memory_pending_sources WHERE record_id=?'),
+    mapFullByMessage: lazy(db, `SELECT message_id, record_id, holder_device_id, holder_instance_id, source_id,
+      sender_json, cause_kind, cause_id FROM memory_message_map WHERE message_id=?`),
+    pendingByMessageAny: lazy(db, `SELECT holder_device_id, holder_instance_id, source_id, record_id, payload_json
+      FROM memory_pending_sources WHERE message_id=? LIMIT 1`),
+    pendingBySourceAny: lazy(db, `SELECT holder_device_id, holder_instance_id, source_id, record_id, category, conversation_id, payload_json
+      FROM memory_pending_sources WHERE source_id=? OR record_id=? LIMIT 1`),
+    pendingSourcesAll: lazy(db, `SELECT pending_id, category, holder_device_id, holder_instance_id, source_id, record_id,
+      world_id, scope, scope_id, role_id, conversation_id, message_id, attempt_id,
+      created_commit_sequence, created_ordinal, payload_json, error_message
+      FROM memory_pending_sources ORDER BY created_commit_sequence ASC, created_ordinal ASC`),
+    evidenceExact: lazy(db, `SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence' AND id=?
+      AND value_json ->> '$.holder.deviceId'=? AND value_json ->> '$.holder.instanceId'=?`),
+    callsByAttemptTool: lazy(db, `SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence'
+      AND value_json ->> '$.round.attemptId'=? AND value_json ->> '$.activity.toolCallId'=?
+      AND value_json ->> '$.activity.kind'='toolCall'`),
+    evidenceByOriginalRef: lazy(db, `SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence'
+      AND value_json ->> '$.round.attemptId'=? AND value_json ->> '$.originalRef'=?`),
+    workByMessage: lazy(db, `SELECT id FROM current_rows WHERE
+      (domain='assignments.assignment' AND id=? AND value_json ->> '$.origin.messageId'=?)
+      OR (domain='assignments.delivery' AND value_json ->> '$.assignmentId'=? AND value_json ->> '$.mail.messageId'=?)`),
+  };
+}
+
+const statementsCache = new WeakMap<DatabaseSync, ReturnType<typeof buildStatements>>();
+
+function statements(db: DatabaseSync) {
+  let cached = statementsCache.get(db);
+  if (!cached) {
+    cached = buildStatements(db);
+    statementsCache.set(db, cached);
+  }
+  return cached;
+}
+
 /**
  * Reads and parses the current row for a `(domain, id)` pair, returning `undefined` when absent.
  */
 export function stored<T>(db: DatabaseSync, domain: string, id: string): T | undefined {
-  const row = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id);
+  const row = statements(db).byKey().get(domain, id);
   return row && JSON.parse(String(row.value_json));
 }
 
@@ -51,11 +124,10 @@ function rowToBlindReply(row: Record<string, unknown>, after = 0, includePending
  */
 export function* blindReplies(db: DatabaseSync, viewer: ConversationViewer, after: number, conversationId?: string, replyId?: string,
   role?: RoleAddress): Iterable<BlindReplyView> {
+  const s = statements(db);
   const select = conversationId === undefined
-    ? db.prepare(`SELECT * FROM memory_blind_originals WHERE published_commit_sequence > ?
-        ${replyId === undefined ? '' : ' AND reply_id = ?'} ORDER BY published_commit_sequence, conversation_id, reply_id`)
-    : db.prepare(`SELECT * FROM memory_blind_originals WHERE conversation_id = ? AND published_commit_sequence > ?
-        ${replyId === undefined ? '' : ' AND reply_id = ?'} ORDER BY published_commit_sequence, conversation_id, reply_id`);
+    ? (replyId === undefined ? s.blindRepliesAll() : s.blindRepliesAllReply())
+    : (replyId === undefined ? s.blindRepliesConv() : s.blindRepliesConvReply());
   const args = conversationId === undefined
     ? [after, ...(replyId === undefined ? [] : [replyId])]
     : [conversationId, after, ...(replyId === undefined ? [] : [replyId])];
@@ -76,13 +148,14 @@ export function* blindReplies(db: DatabaseSync, viewer: ConversationViewer, afte
  * Reads a single blind reply (committed or pending reconciliation) if `viewer` is permitted to see it.
  */
 export function readBlindReply(db: DatabaseSync, viewer: ConversationViewer, conversationId: string, replyId: string): BlindReplyView | undefined {
-  const committed = db.prepare('SELECT * FROM memory_blind_originals WHERE conversation_id=? AND reply_id=?').get(conversationId, replyId);
+  const s = statements(db);
+  const committed = s.blindCommittedOne().get(conversationId, replyId);
   if (committed) {
     const view = rowToBlindReply(committed as Record<string, unknown>, -1, false);
     if (view && canReadBlindReply(viewer, { author: view.author, collector: view.collector })) return view;
     return undefined;
   }
-  const pending = db.prepare('SELECT * FROM memory_pending_blind_replies WHERE conversation_id=? AND reply_id=?').get(conversationId, replyId);
+  const pending = s.blindPendingOne().get(conversationId, replyId);
   if (pending) {
     const view = rowToBlindReply(pending as Record<string, unknown>, -1, true);
     if (view && canReadBlindReply(viewer, { author: view.author, collector: view.collector })) return view;
@@ -91,11 +164,7 @@ export function readBlindReply(db: DatabaseSync, viewer: ConversationViewer, con
 }
 
 function canReadRevealedMail(db: DatabaseSync, viewer: ConversationViewer, messageId: string, senderHint?: MessageAuthor) {
-  const revealRows = db.prepare(`SELECT r.value_json AS delivery, b.author_json, b.collector_json
-    FROM current_rows r
-    LEFT JOIN memory_blind_originals b ON b.conversation_id=r.value_json ->> '$.conversationId'
-      AND b.reply_id=r.value_json ->> '$.replyId'
-    WHERE r.domain='conversations.revealDelivery' AND r.value_json ->> '$.mail.messageId'=?`).all(messageId);
+  const revealRows = statements(db).revealByMessage().all(messageId);
   if (!revealRows.length) return true;
   const first = revealRows[0]!;
   const firstDelivery = JSON.parse(String(first.delivery)) as RevealDelivery;
@@ -117,36 +186,32 @@ function canReadRevealedMail(db: DatabaseSync, viewer: ConversationViewer, messa
   return revealRows.some(r => isDeepStrictEqual((JSON.parse(String(r.delivery)) as RevealDelivery).mail.role, viewerRole));
 }
 
-// Resolve the canonical holder/source and record ID before applying this predicate to
-// originals, round evidence, material references, and candidate sets used for counts.
 function directMailSource(db: DatabaseSync, viewer: ConversationViewer, source: RecordSourceRef): boolean {
+  const s = statements(db);
   const computedRecordId = source.recordId ?? originalId(source);
 
-  // Never expose a private blind original's own identity via direct record/source probing.
-  const privateCommitted = db.prepare(`SELECT author_json, collector_json FROM memory_blind_originals
-    WHERE record_id=? OR (holder_device_id=? AND holder_instance_id=? AND json_array(conversation_id, reply_id)=?) LIMIT 1`)
-    .get(computedRecordId, source.holder.deviceId, source.holder.instanceId, source.sourceId);
+  const privateCommitted = s.blindCommittedByRecordOrSource().get(
+    computedRecordId, source.holder.deviceId, source.holder.instanceId, source.sourceId,
+  );
   if (privateCommitted && !canReadBlindReply(viewer, {
     author: JSON.parse(String(privateCommitted.author_json)),
     collector: JSON.parse(String(privateCommitted.collector_json)),
   })) return false;
-  const privatePending = db.prepare(`SELECT author_json, collector_json FROM memory_pending_blind_replies
-    WHERE holder_device_id=? AND holder_instance_id=? AND json_array(conversation_id, reply_id)=? LIMIT 1`)
-    .get(source.holder.deviceId, source.holder.instanceId, source.sourceId);
+
+  const privatePending = s.blindPendingByRecordOrSource().get(
+    computedRecordId, source.holder.deviceId, source.holder.instanceId, source.sourceId,
+  );
   if (privatePending && !canReadBlindReply(viewer, {
     author: JSON.parse(String(privatePending.author_json)),
     collector: JSON.parse(String(privatePending.collector_json)),
   })) return false;
 
   const checkRefs = (holderDev: string, holderInst: string, srcId: string, recId: string): boolean => {
-    const bySource = db.prepare(`SELECT author_json, collector_json FROM memory_blind_source_refs
-      WHERE holder_device_id=? AND holder_instance_id=? AND source_id=?`);
-    for (const row of bySource.iterate(holderDev, holderInst, srcId)) {
+    for (const row of s.refBySource().iterate(holderDev, holderInst, srcId)) {
       if (!canReadBlindReply(viewer, { author: JSON.parse(String(row.author_json)), collector: JSON.parse(String(row.collector_json)) }))
         return false;
     }
-    const byRecord = db.prepare('SELECT author_json, collector_json FROM memory_blind_source_refs WHERE record_id=?');
-    for (const row of byRecord.iterate(recId)) {
+    for (const row of s.refByRecord().iterate(recId)) {
       if (!canReadBlindReply(viewer, { author: JSON.parse(String(row.author_json)), collector: JSON.parse(String(row.collector_json)) }))
         return false;
     }
@@ -155,9 +220,7 @@ function directMailSource(db: DatabaseSync, viewer: ConversationViewer, source: 
 
   if (!checkRefs(source.holder.deviceId, source.holder.instanceId, source.sourceId, computedRecordId)) return false;
 
-  // Also check any canonical message <-> assignment/delivery alias mapped in memory_message_map or pending storage.
-  const mappedByMsg = db.prepare(`SELECT message_id, holder_device_id, holder_instance_id, source_id, record_id
-    FROM memory_message_map WHERE message_id=? LIMIT 1`).get(source.sourceId);
+  const mappedByMsg = s.mappedByMsgHolder().get(source.sourceId, source.holder.deviceId, source.holder.instanceId);
   if (mappedByMsg) {
     const mHolderDev = String(mappedByMsg.holder_device_id);
     const mHolderInst = String(mappedByMsg.holder_instance_id);
@@ -168,33 +231,56 @@ function directMailSource(db: DatabaseSync, viewer: ConversationViewer, source: 
     if (!canReadRevealedMail(db, viewer, String(mappedByMsg.message_id))) return false;
   }
 
-  const mappedByRec = db.prepare('SELECT message_id FROM memory_message_map WHERE record_id=?').all(computedRecordId);
-  for (const m of mappedByRec) {
+  for (const m of s.mappedByRec().iterate(computedRecordId)) {
+    if (String(m.holder_device_id) !== source.holder.deviceId || String(m.holder_instance_id) !== source.holder.instanceId) {
+      continue;
+    }
     const msgId = String(m.message_id);
     if (msgId !== source.sourceId && !checkRefs(source.holder.deviceId, source.holder.instanceId, msgId, computedRecordId)) return false;
     if (!canReadRevealedMail(db, viewer, msgId)) return false;
   }
 
-  const pendingByMsg = db.prepare(`SELECT holder_device_id, holder_instance_id, source_id, record_id
-    FROM memory_pending_sources WHERE message_id=? LIMIT 1`).get(source.sourceId);
-  if (pendingByMsg && (String(pendingByMsg.source_id) !== source.sourceId || String(pendingByMsg.record_id) !== computedRecordId)) {
-    if (!checkRefs(String(pendingByMsg.holder_device_id), String(pendingByMsg.holder_instance_id),
-      String(pendingByMsg.source_id), String(pendingByMsg.record_id))) return false;
+  const pendingByMsg = s.pendingByMsgHolder().get(source.sourceId, source.holder.deviceId, source.holder.instanceId);
+  if (pendingByMsg) {
+    const pHolderDev = String(pendingByMsg.holder_device_id);
+    const pHolderInst = String(pendingByMsg.holder_instance_id);
+    const pSrcId = String(pendingByMsg.source_id);
+    const pRecId = String(pendingByMsg.record_id);
+    if ((pSrcId !== source.sourceId || pRecId !== computedRecordId) &&
+        !checkRefs(pHolderDev, pHolderInst, pSrcId, pRecId)) return false;
+    if (!canReadRevealedMail(db, viewer, source.sourceId)) return false;
+  }
+
+  for (const p of s.pendingByRec().iterate(computedRecordId)) {
+    if (String(p.holder_device_id) !== source.holder.deviceId || String(p.holder_instance_id) !== source.holder.instanceId) {
+      continue;
+    }
+    const msgId = p.message_id === null ? undefined : String(p.message_id);
+    if (msgId && msgId !== source.sourceId && !checkRefs(source.holder.deviceId, source.holder.instanceId, msgId, computedRecordId)) {
+      return false;
+    }
+    if (msgId && !canReadRevealedMail(db, viewer, msgId)) return false;
   }
 
   const mail = stored<Message>(db, 'conversations.message', source.sourceId);
   if (mail && mail.sender.deviceId === source.holder.deviceId && mail.sender.instanceId === source.holder.instanceId) {
     return canReadRevealedMail(db, viewer, mail.messageId, mail.sender);
   }
-  return canReadRevealedMail(db, viewer, source.sourceId);
+  const worldState = s.worldState().get() as { device_id?: unknown; instance_id?: unknown } | undefined;
+  const sameLocalHolder = worldState !== undefined
+    && String(worldState.device_id) === source.holder.deviceId
+    && String(worldState.instance_id) === source.holder.instanceId;
+  if (sameLocalHolder) {
+    return canReadRevealedMail(db, viewer, source.sourceId);
+  }
+  return true;
 }
 
-// A vendor records the actual tool input separately from the reply's caller-supplied source links.
-// Apply the same reply visibility to that input and to the paired tool output.
 /**
  * Checks whether `viewer` can read a piece of mail, blind-reply source, original record, or round evidence graph node.
  */
 export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, source: Evidence, visiting = new Set<string>()): boolean {
+  const s = statements(db);
   const canSeeReply = (reply: { conversationId?: unknown; replyId?: unknown }) =>
     typeof reply?.conversationId === 'string' && typeof reply.replyId === 'string' &&
     !!readBlindReply(db, viewer, reply.conversationId, reply.replyId);
@@ -208,8 +294,6 @@ export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, 
     let input;
     try { input = JSON.parse(evidence.body); } catch { return true; }
     if (toolResult) {
-      // A read tool can itself return round evidence or a graph of originals.
-      // Follow source identities inside structured results, including MCP text blocks.
       const stack: unknown[] = [input];
       while (stack.length) {
         const next = stack.pop();
@@ -242,9 +326,7 @@ export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, 
   const key = JSON.stringify([source.holder.deviceId, source.holder.instanceId, source.sourceId]);
   if (visiting.has(key)) return true;
   visiting.add(key);
-  const row = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence' AND id=?
-    AND value_json ->> '$.holder.deviceId'=? AND value_json ->> '$.holder.instanceId'=?`)
-    .get(source.sourceId, source.holder.deviceId, source.holder.instanceId);
+  const row = s.evidenceExact().get(source.sourceId, source.holder.deviceId, source.holder.instanceId);
   const evidence: Evidence = row ? JSON.parse(String(row.value_json)) : source;
   if (evidence.replyTo && !canReadMailSource(db, viewer, evidence.replyTo, visiting)) return false;
   if (evidence.causeId &&
@@ -252,10 +334,7 @@ export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, 
   if (!visibleInput(evidence)) return false;
   const id = evidence.activity?.toolCallId, attempt = evidence.round?.attemptId;
   if (!id || !attempt || evidence.activity?.kind === 'toolCall') return true;
-  const calls = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence'
-    AND value_json ->> '$.round.attemptId'=? AND value_json ->> '$.activity.toolCallId'=?
-    AND value_json ->> '$.activity.kind'='toolCall'`);
-  for (const callRow of calls.iterate(attempt, id)) {
+  for (const callRow of s.callsByAttemptTool().iterate(attempt, id)) {
     const call: Evidence = JSON.parse(String(callRow.value_json));
     if (!directMailSource(db, viewer, call) || !visibleInput(call) || !visibleInput(evidence, call.activity?.toolName)) return false;
   }
@@ -303,8 +382,7 @@ function pendingAffectsRole(db: DatabaseSync, row: PendingSourceRow, roleId: str
     try {
       const payload = JSON.parse(row.payload_json) as { replyId?: string };
       if (payload.replyId) {
-        const b = db.prepare('SELECT author_json, collector_json FROM memory_pending_blind_replies WHERE conversation_id=? AND reply_id=?')
-          .get(row.conversation_id, payload.replyId);
+        const b = statements(db).blindPendingOne().get(row.conversation_id, payload.replyId);
         if (b) {
           const author = JSON.parse(String(b.author_json)) as MessageAuthor;
           const collector = JSON.parse(String(b.collector_json)) as MessageAuthor;
@@ -318,7 +396,7 @@ function pendingAffectsRole(db: DatabaseSync, row: PendingSourceRow, roleId: str
     const msg = stored<Message>(db, 'conversations.message', row.message_id);
     if (msg) {
       if (msg.sender.kind === 'role' && msg.sender.subjectId === roleId) return true;
-      if (msg.recipients.some(r => r.roleId === roleId)) return true;
+      if (Array.isArray(msg.recipients) && msg.recipients.some(r => r.roleId === roleId)) return true;
     }
   }
   if (row.category === 'assignment' || row.category === 'delivery') {
@@ -367,10 +445,7 @@ export function derivedOriginalsWatermark(
   committedThrough: number,
   options?: { viewer?: ConversationViewer; roleId?: string; filterPending?: (row: PendingSourceRow) => boolean },
 ): number {
-  const rows = db.prepare(`SELECT pending_id, category, holder_device_id, holder_instance_id, source_id, record_id,
-    world_id, scope, scope_id, role_id, conversation_id, message_id, attempt_id,
-    created_commit_sequence, created_ordinal, payload_json, error_message
-    FROM memory_pending_sources ORDER BY created_commit_sequence ASC, created_ordinal ASC`).all() as unknown as PendingSourceRow[];
+  const rows = statements(db).pendingSourcesAll().all() as unknown as PendingSourceRow[];
   for (const row of rows) {
     if (options?.roleId && !pendingAffectsRole(db, row, options.roleId)) continue;
     if (options?.viewer && !canViewerReadPending(db, options.viewer, row)) continue;
@@ -385,25 +460,26 @@ export function derivedOriginalsWatermark(
  * Resolves committed memory mappings, live mailbox rows, and in-flight/pending-reconciliation sources.
  */
 export function createSourceAccess(db: DatabaseSync, world: WorldAddress, viewer: ConversationViewer) {
-  const byKey = db.prepare('SELECT version,value_json,commit_sequence FROM current_rows WHERE domain=? AND id=?');
-  const mapByMessage = db.prepare(`SELECT message_id, record_id, holder_device_id, holder_instance_id, source_id,
-    cause_kind, cause_id FROM memory_message_map WHERE message_id=?`);
-  const pendingByMessage = db.prepare(`SELECT holder_device_id, holder_instance_id, source_id, record_id, payload_json
-    FROM memory_pending_sources WHERE message_id=? LIMIT 1`);
-  const pendingBySource = db.prepare(`SELECT holder_device_id, holder_instance_id, source_id, record_id, category, conversation_id, payload_json
-    FROM memory_pending_sources WHERE source_id=? OR record_id=? LIMIT 1`);
-  const evidenceByOriginalRef = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence'
-    AND value_json ->> '$.round.attemptId'=? AND value_json ->> '$.originalRef'=?`);
-  const workByMessage = db.prepare(`SELECT id FROM current_rows WHERE
-    (domain='assignments.assignment' AND id=? AND value_json ->> '$.origin.messageId'=?)
-    OR (domain='assignments.delivery' AND value_json ->> '$.assignmentId'=? AND value_json ->> '$.mail.messageId'=?)`);
-  const blindByRecord = db.prepare('SELECT author_json, collector_json FROM memory_blind_originals WHERE record_id=? LIMIT 1');
+  const s = statements(db);
+  const byKey = s.byKey();
+  const mapByMessage = s.mapFullByMessage();
+  const pendingByMessage = s.pendingByMessageAny();
+  const pendingBySource = s.pendingBySourceAny();
+  const evidenceByOriginalRef = s.evidenceByOriginalRef();
+  const workByMessage = s.workByMessage();
+  const blindByRecord = s.blindByRecord();
+  const blindPendingByRecord = s.blindPendingByRecord();
 
   const row = <T>(domain: string, id: string): { value: T; version: number; commitSequence: number } | undefined => {
     const r = byKey.get(domain, id);
     return r && { value: JSON.parse(String(r.value_json)), version: Number(r.version), commitSequence: Number(r.commit_sequence) };
   };
   const canRead = (source: RecordSourceRef) => canReadMailSource(db, viewer, source);
+
+  const hasMessage = (id: string) =>
+    byKey.get('conversations.message', id) !== undefined
+    || mapByMessage.get(id) !== undefined
+    || pendingByMessage.get(id) !== undefined;
 
   function originalLink(holder: RecordSourceRef['holder'], sourceId: string): RecordSourceRef | undefined {
     const { deviceId, instanceId } = holder;
@@ -418,38 +494,99 @@ export function createSourceAccess(db: DatabaseSync, world: WorldAddress, viewer
     if (canRead(source)) return source;
   }
 
-  function canReadId(id: string): boolean {
+  function resolveMessageLink(mailOrId: Message | string, visitedIds = new Set<string>()): RecordSourceRef | undefined {
+    const id = typeof mailOrId === 'string' ? mailOrId : mailOrId.messageId;
+    if (visitedIds.has(id)) return undefined;
+    visitedIds.add(id);
+
+    const mail = typeof mailOrId === 'string' ? row<Message>('conversations.message', id)?.value : mailOrId;
+    const mapped = mapByMessage.get(id);
+    const pending = !mail && !mapped ? pendingByMessage.get(id) : undefined;
+    if (!mail && !mapped && !pending) return undefined;
+
+    const mappedHolder: RecordSourceRef['holder'] | undefined = mapped
+      ? { deviceId: String(mapped.holder_device_id), instanceId: String(mapped.holder_instance_id) }
+      : undefined;
+    const mappedSender = mapped && typeof mapped.sender_json === 'string'
+      ? JSON.parse(String(mapped.sender_json)) as MessageAuthor
+      : undefined;
+    const pendingPayload = pending && typeof pending.payload_json === 'string'
+      ? (() => {
+          try {
+            return JSON.parse(String(pending.payload_json)) as {
+              sender?: MessageAuthor; causeKind?: string; causeId?: string;
+            };
+          } catch { return undefined; }
+        })()
+      : undefined;
+
+    // Enforce provenance visibility on BOTH the local/original holder key AND the sender's holder key.
+    if (mail) {
+      if (!canRead({ holder: mail.sender, sourceId: id })) return undefined;
+      if ((mail.sender.deviceId !== world.deviceId || mail.sender.instanceId !== world.instanceId) &&
+          !canRead({ holder: world, sourceId: id })) return undefined;
+    } else if (mappedHolder) {
+      if (!canRead({ holder: mappedHolder, sourceId: id })) return undefined;
+      if (mappedSender && (mappedSender.deviceId !== mappedHolder.deviceId || mappedSender.instanceId !== mappedHolder.instanceId) &&
+          !canRead({ holder: { deviceId: mappedSender.deviceId, instanceId: mappedSender.instanceId }, sourceId: id })) {
+        return undefined;
+      }
+    } else if (pending) {
+      const pHolder = { deviceId: String(pending.holder_device_id), instanceId: String(pending.holder_instance_id) };
+      if (!canRead({ holder: pHolder, sourceId: id })) return undefined;
+      const pSender = pendingPayload?.sender;
+      if (pSender && pSender.deviceId && pSender.instanceId &&
+          (pSender.deviceId !== pHolder.deviceId || pSender.instanceId !== pHolder.instanceId) &&
+          !canRead({ holder: { deviceId: pSender.deviceId, instanceId: pSender.instanceId }, sourceId: id })) {
+        return undefined;
+      }
+    }
+
+    const correction = row<Correction>('conversations.correction', id)?.value;
+    if (correction && !canRead(correction.originalAction)) return undefined;
+
+    const causeKind = mail
+      ? mail.causeKind
+      : mapped?.cause_kind ? String(mapped.cause_kind) : pendingPayload?.causeKind;
+    const causeId = mail
+      ? mail.causeId
+      : mapped?.cause_id ? String(mapped.cause_id) : pendingPayload?.causeId;
+    if ((causeKind === 'correction' || causeKind === 'action') && causeId) {
+      const action = actionBinding(causeId)?.originalAction;
+      if (action ? !canRead(action) : !canReadId(causeId, visitedIds)) return undefined;
+    }
+
+    if (mapped && mappedHolder) {
+      return originalLink(mappedHolder, String(mapped.source_id));
+    }
+    if (pending) {
+      return originalLink(
+        { deviceId: String(pending.holder_device_id), instanceId: String(pending.holder_instance_id) },
+        String(pending.source_id),
+      );
+    }
+    const sourceId = mail!.causeKind === 'assignment' && mail!.causeId
+      ? workByMessage.get(mail!.causeId, mail!.messageId, mail!.causeId, mail!.messageId)?.id
+      : undefined;
+    return originalLink(world, String(sourceId ?? mail!.messageId));
+  }
+
+  function canReadId(id: string, visitedIds = new Set<string>()): boolean {
     const correction = row<Correction>('conversations.correction', id)?.value;
     if (correction && !canRead(correction.originalAction)) return false;
-    const blindRec = blindByRecord.get(id);
+    const blindRec = blindByRecord.get(id) ?? blindPendingByRecord.get(id);
     if (blindRec) {
       return canReadBlindReply(viewer, {
         author: JSON.parse(String(blindRec.author_json)),
         collector: JSON.parse(String(blindRec.collector_json)),
       });
     }
+    if (hasMessage(id)) {
+      return !!resolveMessageLink(id, visitedIds);
+    }
     const source = row<RecordSourceRef>('memory.original', id)?.value ?? row<RecordSourceRef>('memory.roundSource', id)?.value ??
       row<RecordSourceRef>('execution.finalEvidence', id)?.value ?? row<RecordSourceRef>('execution.mailSource', id)?.value;
     if (source) return canRead(source);
-    const mapped = mapByMessage.get(id);
-    if (mapped) {
-      return canRead({
-        holder: { deviceId: String(mapped.holder_device_id), instanceId: String(mapped.holder_instance_id) },
-        sourceId: String(mapped.source_id),
-        recordId: String(mapped.record_id),
-      }) && canRead({
-        holder: { deviceId: String(mapped.holder_device_id), instanceId: String(mapped.holder_instance_id) },
-        sourceId: id,
-      });
-    }
-    const pendMsg = pendingByMessage.get(id);
-    if (pendMsg) {
-      return canRead({
-        holder: { deviceId: String(pendMsg.holder_device_id), instanceId: String(pendMsg.holder_instance_id) },
-        sourceId: String(pendMsg.source_id),
-        recordId: String(pendMsg.record_id),
-      });
-    }
     const pendSrc = pendingBySource.get(id, id);
     if (pendSrc) {
       if (String(pendSrc.category) === 'blindReply' && typeof pendSrc.conversation_id === 'string') {
@@ -482,48 +619,6 @@ export function createSourceAccess(db: DatabaseSync, world: WorldAddress, viewer
 
   const actionBinding = (id: string) => row<ManagedAction>('approvals.action', id)?.value.binding;
 
-  function resolveMessageLink(mailOrId: Message | string): RecordSourceRef | undefined {
-    const id = typeof mailOrId === 'string' ? mailOrId : mailOrId.messageId;
-    const mail = typeof mailOrId === 'string' ? row<Message>('conversations.message', id)?.value : mailOrId;
-    const mapped = mapByMessage.get(id);
-    const pending = !mail && !mapped ? pendingByMessage.get(id) : undefined;
-    if (!mail && !mapped && !pending) return undefined;
-
-    const msgHolder: RecordSourceRef['holder'] = mail
-      ? { deviceId: mail.sender.deviceId, instanceId: mail.sender.instanceId }
-      : mapped
-        ? { deviceId: String(mapped.holder_device_id), instanceId: String(mapped.holder_instance_id) }
-        : { deviceId: String(pending!.holder_device_id), instanceId: String(pending!.holder_instance_id) };
-    if (!canRead({ holder: msgHolder, sourceId: id })) return undefined;
-
-    const correction = row<Correction>('conversations.correction', id)?.value;
-    if (correction && !canRead(correction.originalAction)) return undefined;
-
-    const causeKind = mail ? mail.causeKind : (mapped?.cause_kind ? String(mapped.cause_kind) : undefined);
-    const causeId = mail ? mail.causeId : (mapped?.cause_id ? String(mapped.cause_id) : undefined);
-    if ((causeKind === 'correction' || causeKind === 'action') && causeId) {
-      const action = actionBinding(causeId)?.originalAction;
-      if (action ? !canRead(action) : !canReadId(causeId)) return undefined;
-    }
-
-    if (mapped) {
-      return originalLink(
-        { deviceId: String(mapped.holder_device_id), instanceId: String(mapped.holder_instance_id) },
-        String(mapped.source_id),
-      );
-    }
-    if (pending) {
-      return originalLink(
-        { deviceId: String(pending.holder_device_id), instanceId: String(pending.holder_instance_id) },
-        String(pending.source_id),
-      );
-    }
-    const sourceId = mail!.causeKind === 'assignment' && mail!.causeId
-      ? workByMessage.get(mail!.causeId, mail!.messageId, mail!.causeId, mail!.messageId)?.id
-      : undefined;
-    return originalLink(world, String(sourceId ?? mail!.messageId));
-  }
-
   const mailIsVisible = (id: string) => !!resolveMessageLink(id);
 
   const canReadAction = (id: string) => {
@@ -543,6 +638,7 @@ export function createSourceAccess(db: DatabaseSync, world: WorldAddress, viewer
     canReadId,
     canReadAction,
     canReadSourceRef,
+    hasMessage,
     mailSource,
     originalLink,
     messageLink: resolveMessageLink,

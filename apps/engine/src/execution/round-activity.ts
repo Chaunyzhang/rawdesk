@@ -11,6 +11,7 @@ import { localFailure } from '@rawdesk/device-transport/local';
 import { originalId } from '@rawdesk/memory/originals';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { originalOwnership } from '../memory/consume-final.js';
+import { messageSource } from './message-source.js';
 import { attemptRef, intentRef, put } from './wake.js';
 
 type Event = Omit<ActivityEvent, 'commitSequence'> & { commitSequence?: number };
@@ -28,34 +29,44 @@ export function collectControlEvent(db: DatabaseSync, tx: WriteTransaction, even
   let mailContext: { sender?: Message['sender']; conversationId?: string } | undefined;
   if (event.kind === 'conversations.roundDelivery' && event.causeId) {
     mail = tx.readRow({ domain: 'conversations.message', id: event.causeId })?.value as Message | undefined;
+    const mapped = db.prepare(`SELECT record_id, conversation_id, sender_json
+      FROM memory_message_map WHERE message_id=?`).get(event.causeId) as {
+      record_id?: unknown; conversation_id?: unknown; sender_json?: unknown;
+    } | undefined;
     if (mail) {
       mailContext = { sender: mail.sender, conversationId: mail.conversationId };
-      const mapped = db.prepare('SELECT record_id FROM memory_message_map WHERE message_id=?').get(mail.messageId);
-      mailRecordId = mapped ? String(mapped.record_id) : originalId({ holder: mail.sender, sourceId: mail.messageId });
+      mailRecordId = mapped?.record_id
+        ? String(mapped.record_id)
+        : originalId(messageSource(db, tx.world, mail.messageId));
+    } else if (mapped?.record_id) {
+      mailRecordId = String(mapped.record_id);
+      const originalAuthor = db.prepare(`SELECT value_json ->> '$.author' AS author FROM current_rows
+        WHERE domain='memory.original' AND id=?`).get(mailRecordId) as { author?: unknown } | undefined;
+      const author = originalAuthor?.author && typeof originalAuthor.author === 'string'
+        ? JSON.parse(originalAuthor.author) as Message['sender']
+        : typeof mapped.sender_json === 'string'
+          ? JSON.parse(mapped.sender_json) as Message['sender']
+          : undefined;
+      mailContext = {
+        ...(typeof mapped.conversation_id === 'string' && { conversationId: mapped.conversation_id }),
+        ...(author && { sender: author }),
+      };
     } else {
-      const mapped = db.prepare(`SELECT record_id, conversation_id, author_kind, author_subject_id, world_id
-        FROM memory_message_map WHERE message_id=?`).get(event.causeId);
-      if (mapped) {
-        mailRecordId = String(mapped.record_id);
-        mailContext = {
-          conversationId: String(mapped.conversation_id),
-          sender: {
-            deviceId: tx.world.deviceId,
-            instanceId: tx.world.instanceId,
-            worldId: String(mapped.world_id),
-            kind: String(mapped.author_kind) as Message['sender']['kind'],
-            subjectId: String(mapped.author_subject_id),
-          },
-        };
-      } else {
-        const pending = db.prepare('SELECT record_id, conversation_id FROM memory_pending_sources WHERE message_id=? LIMIT 1')
-          .get(event.causeId);
-        if (pending) {
-          mailRecordId = String(pending.record_id);
-          mailContext = pending.conversation_id
-            ? { conversationId: String(pending.conversation_id) }
-            : {};
+      const pending = db.prepare('SELECT record_id, conversation_id, payload_json FROM memory_pending_sources WHERE message_id=? LIMIT 1')
+        .get(event.causeId) as { record_id?: unknown; conversation_id?: unknown; payload_json?: unknown } | undefined;
+      if (pending?.record_id) {
+        mailRecordId = String(pending.record_id);
+        let pendingSender: Message['sender'] | undefined;
+        if (typeof pending.payload_json === 'string') {
+          try {
+            const parsed = JSON.parse(pending.payload_json) as { sender?: Message['sender'] };
+            if (parsed.sender) pendingSender = parsed.sender;
+          } catch { /* ignore */ }
         }
+        mailContext = {
+          ...(typeof pending.conversation_id === 'string' && { conversationId: pending.conversation_id }),
+          ...(pendingSender && { sender: pendingSender }),
+        };
       }
     }
   } else if (['approvals.approved', 'approvals.consumed', 'approvals.result'].includes(event.kind) && event.causeId) {
@@ -404,7 +415,7 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     AND (m.value_json ->> '$.sender.deviceId',m.value_json ->> '$.sender.instanceId',
       m.value_json ->> '$.sender.worldId',m.value_json ->> '$.sender.subjectId')=(?,?,?,?)
     AND NOT EXISTS (SELECT 1 FROM current_rows old WHERE old.domain='execution.mailSource' AND old.id=m.id)`);
-  const mappedMail = db.prepare(`SELECT message_id, conversation_id FROM memory_message_map
+  const mappedMail = db.prepare(`SELECT message_id, conversation_id, sender_json, recipients_json FROM memory_message_map
     WHERE message_id=? AND author_kind='role' AND author_subject_id=? AND world_id=?`);
   function outgoingLetter(source: Source): Pick<Message, 'messageId' | 'conversationId' | 'recipients'> | undefined {
     if (source.author?.kind !== 'role' || source.author.subjectId !== role) return;
@@ -417,9 +428,20 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     }
     const row = id && sentLetter.get(id, target.deviceId, target.instanceId, target.worldId, role);
     if (row) return JSON.parse(String(row.value_json)) as Message;
-    const mapped = id && mappedMail.get(id, role, target.worldId);
+    const mapped = id && mappedMail.get(id, role, target.worldId) as {
+      message_id: string; conversation_id: string; sender_json?: string; recipients_json?: string;
+    } | undefined;
     if (mapped) {
-      return { messageId: String(mapped.message_id), conversationId: String(mapped.conversation_id), recipients: [] };
+      if (typeof mapped.sender_json === 'string') {
+        const sender = JSON.parse(mapped.sender_json) as Message['sender'];
+        if (sender.deviceId !== target.deviceId || sender.instanceId !== target.instanceId || sender.worldId !== target.worldId) {
+          return undefined;
+        }
+      }
+      const recipients = typeof mapped.recipients_json === 'string'
+        ? JSON.parse(mapped.recipients_json) as Message['recipients']
+        : [];
+      return { messageId: String(mapped.message_id), conversationId: String(mapped.conversation_id), recipients };
     }
   }
   let progressCommit: number | undefined;

@@ -44,7 +44,7 @@ import { failure } from '../execution/broker.js';
 import { peerAssignment, type AssignmentRead } from '../execution/peer-mail-read.js';
 import { readRoundActivity } from '../execution/round-activity.js';
 import {
-  readPendingChanges, readPendingWatermark, resolvePendingChange,
+  missingSourceError, readPendingChanges, readPendingWatermark, resolvePendingChange,
   type FinalEvidence, type PendingSourceRow,
 } from '../memory/consume-final.js';
 import { observedCapabilities } from '../execution/capabilities.js';
@@ -121,7 +121,7 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
   }
   function required<T>(domain: string, id: string): T {
     const value = row<T>(domain, id);
-    if (!value) throw new Error('Missing source ' + domain + '/' + id);
+    if (!value) throw missingSourceError('Missing source ' + domain + '/' + id, { domain, id });
     return value;
   }
   const evidence: FinalEvidence = {
@@ -155,7 +155,9 @@ export function serveFinalReader(options: WorldDatabase & { channel?: string }) 
           } catch { /* ignore */ }
         }
       }
-      if (occurredAtMs === undefined) throw new Error('Missing original mail time: ' + mail.messageId);
+      if (occurredAtMs === undefined) {
+        throw missingSourceError('Missing original mail time: ' + mail.messageId, { domain: 'conversations.message', id: mail.messageId });
+      }
       return { author: mail.sender, body: mail.body, occurredAtMs, commandId: mail.commandId };
     },
     owner: () => ({ ...world, kind: 'owner', subjectId: 'owner' }),

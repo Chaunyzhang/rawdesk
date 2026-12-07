@@ -168,7 +168,7 @@ it.each(['original', 'relation'] as const)('isolates %s SAVEPOINT failure withou
     expect(openRoleActivityRead(readDb, { world, roleId: outsider.roleId }, { author: roleAuthor(outsider) }).collection.throughSequence)
       .toBe(watermark(readDb));
 
-    // Outsider cannot read work/original of pending assignment or pending relation target.
+    // Before reconciliation, memory.original is unpublished (undefined) for outsiders while group visibility allows public mail provenance.
     expect(canReadMailSource(readDb, { author: roleAuthor(outsider) }, { holder: host, sourceId: msgId })).toBe(true);
     expect(readMailOriginal(readDb, { author: roleAuthor(outsider) }, expectedRecId)).toBeUndefined();
 
@@ -292,11 +292,17 @@ it('keeps valid pending siblings advancing when another pending item fails per-i
     faulty.commit(wire('fixture.batch', 'cmd-batch', {}), ownerCaller, (tx) => {
       for (const id of ['bad-rel', 'good-msg']) {
         tx.apply({
-          rows: [{
-            ref: { domain: 'conversations.message', id }, expectedVersion: 0,
-            next: { version: 1, value: { conversationId: 'shared', messageId: id, commandId: 'cmd-batch', body: id,
-              scope: 'world', worldId: world.worldId, workspace, sender: ownerAuthor, recipients: [editor], memberVersion: 1, commitSequence: tx.commitSequence } },
-          }],
+          rows: [
+            {
+              ref: { domain: 'conversations.message', id }, expectedVersion: 0,
+              next: { version: 1, value: { conversationId: 'shared', messageId: id, commandId: 'cmd-batch', body: id,
+                scope: 'world', worldId: world.worldId, workspace, sender: ownerAuthor, recipients: [editor], memberVersion: 1, commitSequence: tx.commitSequence } },
+            },
+            {
+              ref: { domain: 'conversations.delivery', id: JSON.stringify([id, editor.roleId]) }, expectedVersion: 0,
+              next: { version: 1, value: { messageId: id, memberVersion: 1, recipient: editor, commitSequence: tx.commitSequence, status: 'pending' } },
+            },
+          ],
         });
       }
       return { status: 'received', commandId: 'cmd-batch', result: {}, commitSequence: tx.commitSequence };
@@ -306,36 +312,91 @@ it('keeps valid pending siblings advancing when another pending item fails per-i
     const badId = originalId({ holder: host, sourceId: 'bad-rel' });
     const goodId = originalId({ holder: host, sourceId: 'good-msg' });
     const missingTarget = originalId({ holder: host, sourceId: 'does-not-exist' });
+    const snapBatch = snapshotReader(db);
+    let seqS1 = 0;
+    const entriesBatch: ReconcileMemoryEntry[] = [
+      {
+        pendingId: JSON.stringify(['message', 'bad-rel']), category: 'message', createdCommitSequence: 2, createdOrdinal: 0,
+        conversationId: 'shared', roleId: editor.roleId, occurredAtMs: 3000,
+        record: { holder: host, sourceId: 'bad-rel', recordId: badId, kind: 'reply', scope: 'world', worldId: world.worldId,
+          role: editor, author: ownerAuthor, commandId: 'cmd-batch', occurredAtMs: 3000, body: 'bad-rel', conversationId: 'shared' },
+        relations: [{ edgeId: relationId({ fromRecordId: badId, kind: 'reply', toRecordId: missingTarget }),
+          fromRecordId: badId, kind: 'reply', toRecordId: missingTarget }],
+        message: {
+          messageId: 'bad-rel', sender: ownerAuthor, recipients: [editor], authorKind: 'owner', authorSubjectId: 'owner',
+          scope: 'world', worldId: world.worldId, commandId: 'cmd-batch', memberVersion: 1,
+        },
+      },
+      {
+        pendingId: JSON.stringify(['message', 'good-msg']), category: 'message', createdCommitSequence: 2, createdOrdinal: 1,
+        conversationId: 'shared', roleId: editor.roleId, occurredAtMs: 3000,
+        record: { holder: host, sourceId: 'good-msg', recordId: goodId, kind: 'message', scope: 'world', worldId: world.worldId,
+          role: editor, author: ownerAuthor, commandId: 'cmd-batch', occurredAtMs: 3000, body: 'good-msg', conversationId: 'shared' },
+        relations: [],
+        message: {
+          messageId: 'good-msg', sender: ownerAuthor, recipients: [editor], authorKind: 'owner', authorSubjectId: 'owner',
+          scope: 'world', worldId: world.worldId, commandId: 'cmd-batch', memberVersion: 1,
+        },
+      },
+    ];
+
     writer.commit(wire('memory.reconcile', 'cmd-rec', {}), ownerCaller, (tx) => {
-      const outcome = applyPendingMemoryReconciliation(db, world, tx, [
-        {
-          pendingId: JSON.stringify(['message', 'bad-rel']), category: 'message', createdCommitSequence: 2, createdOrdinal: 0,
-          conversationId: 'shared', roleId: editor.roleId, occurredAtMs: 3000,
-          record: { holder: host, sourceId: 'bad-rel', recordId: badId, kind: 'reply', scope: 'world', worldId: world.worldId,
-            role: editor, author: ownerAuthor, commandId: 'cmd-batch', occurredAtMs: 3000, body: 'bad-rel', conversationId: 'shared' },
-          relations: [{ edgeId: relationId({ fromRecordId: badId, kind: 'reply', toRecordId: missingTarget }),
-            fromRecordId: badId, kind: 'reply', toRecordId: missingTarget }],
-          message: { messageId: 'bad-rel', authorKind: 'owner', authorSubjectId: 'owner', scope: 'world', worldId: world.worldId, commandId: 'cmd-batch', memberVersion: 1 },
-        },
-        {
-          pendingId: JSON.stringify(['message', 'good-msg']), category: 'message', createdCommitSequence: 2, createdOrdinal: 1,
-          conversationId: 'shared', roleId: editor.roleId, occurredAtMs: 3000,
-          record: { holder: host, sourceId: 'good-msg', recordId: goodId, kind: 'message', scope: 'world', worldId: world.worldId,
-            role: editor, author: ownerAuthor, commandId: 'cmd-batch', occurredAtMs: 3000, body: 'good-msg', conversationId: 'shared' },
-          relations: [],
-          message: { messageId: 'good-msg', authorKind: 'owner', authorSubjectId: 'owner', scope: 'world', worldId: world.worldId, commandId: 'cmd-batch', memberVersion: 1 },
-        },
-      ]);
+      const outcome = applyPendingMemoryReconciliation(db, world, tx, entriesBatch);
       expect(outcome.publishedIds).toEqual([JSON.stringify(['message', 'good-msg'])]);
       expect(outcome.failed).toHaveLength(1);
       expect(outcome.failed[0]!.pendingId).toBe(JSON.stringify(['message', 'bad-rel']));
+      seqS1 = tx.commitSequence;
       return { status: 'applied', commandId: 'cmd-rec', result: {}, commitSequence: tx.commitSequence };
     });
 
+    // Phase 2 failure rolled back bad-rel COMPLETELY inside reconcile_batch (zero half-published original/entry/role/map rows!).
+    expect(readMailOriginal(db, ownerViewer, badId)).toBeUndefined();
+    expect(db.prepare('SELECT 1 FROM memory_message_map WHERE message_id=?').get('bad-rel')).toBeUndefined();
+    expect(db.prepare("SELECT 1 FROM memory_entries WHERE category='message' AND entry_key=?").get('bad-rel')).toBeUndefined();
+    expect(db.prepare("SELECT 1 FROM memory_entry_roles WHERE category='message' AND entry_key=?").get('bad-rel')).toBeUndefined();
     expect(readMailOriginal(db, ownerViewer, goodId)?.body).toBe('good-msg');
+    expect(db.prepare("SELECT published_commit_sequence FROM memory_entries WHERE category='message' AND entry_key=?")
+      .get('good-msg')).toEqual({ published_commit_sequence: seqS1 });
     expect(db.prepare('SELECT pending_id FROM memory_pending_sources').all()).toEqual([
       { pending_id: JSON.stringify(['message', 'bad-rel']) },
     ]);
+
+    // Simulated restart duplicate replay of already-published good-msg publishes once & preserves original published_commit_sequence.
+    writer.commit(wire('memory.reconcile', 'cmd-rec-dup', {}), ownerCaller, (tx) => {
+      const dup = applyPendingMemoryReconciliation(db, world, tx, [entriesBatch[1]!]);
+      expect(dup.failed).toEqual([]);
+      return { status: 'applied', commandId: 'cmd-rec-dup', result: {}, commitSequence: tx.commitSequence };
+    });
+    expect(db.prepare("SELECT published_commit_sequence FROM memory_entries WHERE category='message' AND entry_key=?")
+      .get('good-msg')).toEqual({ published_commit_sequence: seqS1 });
+
+    // Once missingTarget arrives and bad-rel reconciles at S2 > S1, published_commit_sequence = S2 surfaces in after=S1 incremental reads!
+    writer.commit(wire('fixture.target', 'cmd-seed-target', {}), ownerCaller, (tx) => {
+      tx.apply({
+        rows: [{
+          ref: { domain: 'memory.original', id: missingTarget }, expectedVersion: 0,
+          next: { version: 1, value: { recordId: missingTarget, holder: host, sourceId: 'does-not-exist', kind: 'message',
+            scope: 'world', worldId: world.worldId, role: editor, author: ownerAuthor, commandId: 'cmd-t', occurredAtMs: 2999, body: 'target' } },
+        }],
+      });
+      return { status: 'applied', commandId: 'cmd-seed-target', result: {}, commitSequence: tx.commitSequence };
+    });
+    let seqS2 = 0;
+    writer.commit(wire('memory.reconcile', 'cmd-rec-2', {}), ownerCaller, (tx) => {
+      const outcome2 = applyPendingMemoryReconciliation(db, world, tx, [entriesBatch[0]!]);
+      expect(outcome2.publishedIds).toEqual([JSON.stringify(['message', 'bad-rel'])]);
+      expect(outcome2.failed).toEqual([]);
+      seqS2 = tx.commitSequence;
+      return { status: 'applied', commandId: 'cmd-rec-2', result: {}, commitSequence: tx.commitSequence };
+    });
+    expect(seqS2).toBeGreaterThan(seqS1);
+    expect(readMailOriginal(db, ownerViewer, badId)?.body).toBe('bad-rel');
+    expect(db.prepare("SELECT created_commit_sequence, published_commit_sequence FROM memory_entries WHERE category='message' AND entry_key=?")
+      .get('bad-rel')).toEqual({ created_commit_sequence: 2, published_commit_sequence: seqS2 });
+    expect(readGroupMailbox(db, ownerViewer, { role: editor, conversationId: 'shared', afterSequence: seqS1 }).messages.map(m => m.messageId))
+      .toContain('bad-rel');
+    expect(snapBatch({ mailbox: { roleId: editor.roleId, conversationId: 'shared', after: seqS1 } }).rows.map(r => r.ref.id))
+      .toContain('bad-rel');
   } finally {
     db.close();
   }

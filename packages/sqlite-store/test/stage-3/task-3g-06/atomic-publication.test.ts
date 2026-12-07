@@ -107,13 +107,75 @@ it('publishes memory originals, relations, message map, and entries atomically o
     const relRow = readDb.prepare("SELECT value_json FROM current_rows WHERE domain='memory.relation' AND id=?").get(relKey) as { value_json: string } | undefined;
     expect(relRow && JSON.parse(relRow.value_json)).toEqual({ edgeId: relKey, fromRecordId: rec2Id, kind: 'reply', toRecordId: rec1Id });
 
+    // Terminal roundReply committed directly via writer is also immediately visible on readDb without background collection.
+    const roundRef = { role: roleA, attemptId: 'att-term', sessionId: 's-term', occupancyGeneration: 1, roundId: 'r-term' };
+    writer.commit(wire('fixture.terminalReply', 'cmd-term-reply', {}), ownerCaller, (tx) => {
+      tx.apply({
+        rows: [
+          {
+            ref: { domain: 'occupancy.attempt', id: roundRef.attemptId }, expectedVersion: 0,
+            next: { version: 1, value: { binding: { scope: 'world', worldId: world.worldId, round: roundRef, settingsVersion: 'v1' }, tree: { treeId: 't-term', treeGeneration: 1, launchId: 'l-term' } } },
+          },
+          {
+            ref: { domain: 'execution.finalEvidence', id: 'rep-term' }, expectedVersion: 0,
+            next: {
+              version: 1,
+              value: {
+                kind: 'reply', holder: host, sourceId: 'rep-term', commandId: 'cmd-term-reply',
+                causeId: 'm-2', settingsVersion: 'v1', scope: 'world', worldId: world.worldId,
+                round: roundRef, body: 'terminal speech ready', conversationId: 'owner/' + roleA.roleId, occurredAtMs: 12346,
+              },
+            },
+          },
+        ],
+      });
+      return { status: 'applied', commandId: 'cmd-term-reply', result: {}, commitSequence: tx.commitSequence };
+    });
+    const repTermRecId = originalId({ holder: host, sourceId: 'rep-term' });
+    expect(readMailOriginal(readDb, ownerViewer, repTermRecId)).toMatchObject({
+      recordId: repTermRecId, sourceId: 'rep-term', kind: 'reply', body: 'terminal speech ready',
+    });
+    const repEdgeKey = relationId({ fromRecordId: repTermRecId, kind: 'reply', toRecordId: rec2Id });
+    expect(readDb.prepare("SELECT value_json FROM current_rows WHERE domain='memory.relation' AND id=?").get(repEdgeKey)).toBeDefined();
+    expect(readGroupMailbox(readDb, ownerViewer, { role: roleA, conversationId: 'owner/' + roleA.roleId, afterSequence: 0 }).replies)
+      .toContainEqual(expect.objectContaining({ sourceId: 'rep-term', body: 'terminal speech ready' }));
+
+    // Verify multi-recipient audience indexing in memory_entry_roles & zero TEMP B-TREE EXPLAIN plans.
+    const multiRcpt = execute(writer, wire('conversation.send', 'cmd-multi', {
+      kind: 'post', conversationId: 'panel', messageId: 'm-multi', body: 'group broadcast', mentions: [roleA, roleB],
+    }), ownerCaller, groups['conversation.send']);
+    expect(multiRcpt.status).toBe('received');
+    const roleAudience = readDb.prepare("SELECT role_id FROM memory_entry_roles WHERE category='message' AND entry_key=? ORDER BY role_id")
+      .all('m-multi') as { role_id: string }[];
+    expect(roleAudience.map(r => r.role_id)).toEqual(['editor', 'reviewer']);
+
+    const planText = (sql: string) => (readDb.prepare('EXPLAIN QUERY PLAN ' + sql).all() as { detail: string }[])
+      .map(r => r.detail).join(' | ');
+    const convPagePlan = planText(`SELECT entry_key FROM memory_entries
+      WHERE world_id=? AND conversation_id=? AND published_commit_sequence<=?
+      ORDER BY created_commit_sequence DESC, created_ordinal DESC LIMIT 100`);
+    expect(convPagePlan).toContain('memory_entries_conv_created');
+    expect(convPagePlan).not.toMatch(/TEMP B-TREE|SCAN memory_entries/);
+
+    const rolePagePlan = planText(`SELECT entry_key FROM memory_entry_roles
+      WHERE world_id=? AND role_id=? AND published_commit_sequence<=?
+      ORDER BY created_commit_sequence DESC, created_ordinal DESC LIMIT 100`);
+    expect(rolePagePlan).toContain('memory_entry_roles_page');
+    expect(rolePagePlan).not.toMatch(/TEMP B-TREE|SCAN memory_entry_roles/);
+
+    const roleIncPlan = planText(`SELECT entry_key FROM memory_entry_roles
+      WHERE world_id=? AND role_id=? AND (updated_commit_sequence>? OR (updated_commit_sequence=? AND updated_ordinal>?))
+      ORDER BY updated_commit_sequence, updated_ordinal`);
+    expect(roleIncPlan).toContain('memory_entry_roles_updated');
+    expect(roleIncPlan).not.toMatch(/TEMP B-TREE|SCAN memory_entry_roles/);
+
     // Never writes removed legacy execution.mailContext / execution.mailCommand / memory.collection/final rows.
     const legacyRows = readDb.prepare(`SELECT count(*) AS n FROM current_rows
       WHERE domain IN ('execution.mailContext','execution.mailCommand','memory.collection')`).get() as { n: number };
     expect(legacyRows.n).toBe(0);
 
     const mailbox = readGroupMailbox(readDb, ownerViewer, { role: roleA, conversationId: 'panel', afterSequence: 0 });
-    expect(mailbox.messages.map(m => m.messageId)).toEqual(['m-1', 'm-2']);
+    expect(mailbox.messages.map(m => m.messageId)).toEqual(['m-1', 'm-2', 'm-multi']);
 
     const act = openRoleActivityRead(readDb, { world, roleId: roleA.roleId }, ownerViewer);
     expect(act.collection.throughSequence).toBe(watermark(readDb));
@@ -218,6 +280,8 @@ it('publishes zero-local-role mail as world-owned original without fabricating r
   const db = openWorldDatabase({ path: baseDbPath, world, testSkipFullfsync: true });
   try {
     const writer = seedWorldRoles(db);
+    const roundRef = { role: roleA, attemptId: 'att-appr', sessionId: 's-appr', occupancyGeneration: 1, roundId: 'r-appr' };
+    const toolSrc = { holder: host, sourceId: 'tool-act-1', round: roundRef, settingsVersion: 'v1' };
     const foreignRole: RoleAddress = { deviceId: 'other', instanceId: 'remote', worldId: 'foreign-world', roleId: 'foreigner' };
     const rcpt = writer.commit(wire('conversation.send', 'cmd-foreign', {}), ownerCaller, (tx) => {
       tx.apply({
@@ -225,6 +289,19 @@ it('publishes zero-local-role mail as world-owned original without fabricating r
           {
             ref: { domain: 'runtime.updateTicket', id: updateId }, expectedVersion: 0,
             next: { version: 1, value: { updateId, world, consumption: { consumptionId: updateId } } },
+          },
+          {
+            ref: { domain: 'occupancy.attempt', id: roundRef.attemptId }, expectedVersion: 0,
+            next: { version: 1, value: {
+              binding: { scope: 'world', worldId: world.worldId, execution: host, round: roundRef, settingsVersion: 'v1', accountRef: 'acc-1', accountConfigVersion: 'v1' },
+              tree: { treeId: 't-ap', treeGeneration: 1, launchId: 'l-ap' },
+            } },
+          },
+          {
+            ref: { domain: 'memory.original', id: originalId(toolSrc) }, expectedVersion: 0,
+            next: { version: 1, value: { recordId: originalId(toolSrc), holder: host, sourceId: 'tool-act-1', kind: 'action',
+              scope: 'world', worldId: world.worldId, role: roleA, author: roleAuthor(roleA), commandId: 'cmd-t1',
+              occurredAtMs: 4999, body: 'bash cmd', round: roundRef, settingsVersion: 'v1' } },
           },
           {
             ref: { domain: 'conversations.message', id: 'foreign-out' }, expectedVersion: 0,
@@ -237,11 +314,65 @@ it('publishes zero-local-role mail as world-owned original without fabricating r
               },
             },
           },
+          {
+            ref: { domain: 'conversations.message', id: 'appr-mail' }, expectedVersion: 0,
+            next: {
+              version: 1,
+              value: {
+                conversationId: 'panel', messageId: 'appr-mail', commandId: 'cmd-appr-mail',
+                body: 'approval report text', scope: 'world', worldId: world.worldId, workspace,
+                sender: roleAuthor(roleA), recipients: [], memberVersion: 1, commitSequence: tx.commitSequence,
+              },
+            },
+          },
+          {
+            ref: { domain: 'approvals.action', id: 'act-app-1' }, expectedVersion: 0,
+            next: { version: 1, value: { binding: {
+              actionId: 'act-app-1', scope: 'world', worldId: world.worldId, execution: host, operation: 'git.push', target: {},
+              parameterDigest: 'a'.repeat(64), expiresAtMs: 999999, originalAction: toolSrc,
+              mailbox: { role: roleA, conversationId: 'panel', messageId: 'appr-mail' },
+              request: { kind: 'session', connectionId: 'c1', requestId: 'r1' },
+            } } },
+          },
+          {
+            ref: { domain: 'owner-inbox.item', id: 'item-app-1' }, expectedVersion: 0,
+            next: { version: 1, value: {
+              kind: 'approval', itemId: 'item-app-1', status: 'open', visibility: 'world', sourceId: 'act-app-1',
+              sourceRole: roleA, conversationId: 'panel', scope: 'world', worldId: world.worldId, createdAtMs: 5000, body: 'approve?',
+            } },
+          },
+          {
+            ref: { domain: 'approvals.approval', id: 'app-1' }, expectedVersion: 0,
+            next: { version: 1, value: { approvalId: 'app-1', actionId: 'act-app-1', itemId: 'item-app-1', state: 'pending' } },
+          },
+          {
+            ref: { domain: 'owner.challenge', id: 'chg-rej-1' }, expectedVersion: 0,
+            next: { version: 1, value: {
+              challengeId: 'chg-rej-1', controlId: 'owner', expiresAtMs: 999999,
+              request: { operation: 'approvals.reject', targetId: 'app-1', targetVersion: 1, operationDigest: 'd-rej' },
+            } },
+          },
+          {
+            ref: { domain: 'owner.decision', id: 'dec-rej-1' }, expectedVersion: 0,
+            next: { version: 1, value: {
+              decisionId: 'dec-rej-1', challengeId: 'chg-rej-1', controlId: 'owner',
+              operation: 'approvals.reject', targetId: 'app-1', targetVersion: 1, operationDigest: 'd-rej',
+              decidedAtMs: 5005, commandId: 'cmd-rej-1',
+            } },
+          },
+          {
+            ref: { domain: 'approvals.decision', id: 'dec-rej-1' }, expectedVersion: 0,
+            next: { version: 1, value: { decisionId: 'dec-rej-1', approvalId: 'app-1', actionId: 'act-app-1', outcome: 'rejected', reason: 'do not push' } },
+          },
         ],
       });
       return { status: 'received', commandId: 'cmd-foreign', result: {}, commitSequence: tx.commitSequence };
     });
     expect(rcpt.status).toBe('received');
+
+    // Clear all message and delivery rows -> cleared-mail sample DB retains world-owned, approval, and rejection originals + backup!
+    db.exec("DELETE FROM current_rows WHERE domain IN ('conversations.message', 'conversations.delivery')");
+    expect(db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain IN ('conversations.message', 'conversations.delivery')").get()).toEqual({ n: 0 });
 
     const recId = originalId({ holder: host, sourceId: 'foreign-out' });
     const stored = readMailOriginal(db, ownerViewer, recId);
@@ -250,8 +381,23 @@ it('publishes zero-local-role mail as world-owned original without fabricating r
     expect(getOriginalValidator('#/definitions/OriginalRecord')(stored)).toBe(true);
     expect(JSON.stringify(stored)).not.toContain('"raw"');
 
-    // backup/verify must accept world-owned originals with omitted role & settingsVersion.
+    const appOrig = readMailOriginal(db, ownerViewer, originalId({ holder: host, sourceId: 'app-1' }));
+    const rejOrig = readMailOriginal(db, ownerViewer, originalId({ holder: host, sourceId: 'dec-rej-1' }));
+    expect(appOrig).toMatchObject({ kind: 'approval', sourceId: 'app-1', body: 'approval report text' });
+    expect(rejOrig).toMatchObject({ kind: 'rejection', sourceId: 'dec-rej-1', body: 'do not push' });
+
+    // backup/verify must verify cleared-mail DB with world-owned and approval/rejection originals cleanly.
     db.close();
+    const { createHash } = await import('node:crypto');
+    const { writeFileSync } = await import('node:fs');
+    const cfgDir = join(dir, paths.directory, 'files', 'configuration');
+    mkdirSync(cfgDir, { recursive: true });
+    for (const id of [
+      [host.deviceId, host.instanceId, 'settings', roleA.roleId, 'v1'],
+      [host.deviceId, host.instanceId, 'account', 'acc-1', 'v1'],
+    ]) {
+      writeFileSync(join(cfgDir, createHash('sha256').update(JSON.stringify(id)).digest('hex')), '{}');
+    }
     const manifest = await inspectBaseline(dir, world, updateId);
     expect(manifest.updateId).toBe(updateId);
   } finally {
