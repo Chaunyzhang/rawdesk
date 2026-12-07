@@ -26,11 +26,11 @@ function indexMail(tx: WriteTransaction, mail: Message<'wire'>) {
 }
 
 export function startCollection({ finalReader, closeFinalReaders }: FinalReaders, options: Start, world: WorldAddress, db: DatabaseSync, transactions: TransactionPort) {
-  const reader = finalReader(options, world.worldId);
+  const reader = () => finalReader(options, world.worldId);
   const publications = new BroadcastChannel(options.launch + '/published');
   const roundCommits = new BroadcastChannel(options.launch + '/' + world.worldId + '/roundCommits');
   const stopped = new AbortController();
-  const drafts: DraftSink = input => reader.request({ kind: 'speechDraft', input });
+  const drafts: DraftSink = input => reader().request({ kind: 'speechDraft', input });
   let changed = new AbortController();
   // Capture all rows in the transaction, including secondary sources made by
   // the event index and the final collection worker. Notify after SQLite commits.
@@ -110,14 +110,19 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
       }
     } }));
     if (published && !('error' in result)) publications.postMessage({ published: true });
-    if (sourceChanged && !('error' in result)) { changed.abort(); changed = new AbortController(); }
+    if (sourceChanged && !('error' in result)) {
+      changed.abort();
+      changed = new AbortController();
+      if (started && !finished) collect();
+    }
     return result;
   } };
   const owner: AuthenticatedCaller = { principal: 'owner', subjectId: 'owner', sourceGeneration: 1, source: options.instance };
   const internal = (method: string) => ({ protocolMajor: 1, commandId: randomUUID(), method, target: world, params: {} });
   let finished: Promise<void> | undefined;
+  let started = false;
   function start() {
-    if (finished) return;
+    if (started || stopped.signal.aborted) return;
     const upgrade = internal('execution.indexMailCommands');
     observed.commit(upgrade, owner, tx => {
       indexRoundControls(db, tx, owner);
@@ -130,11 +135,17 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
       }
       return { status: 'applied', commandId: upgrade.commandId, result: {}, commitSequence: tx.commitSequence };
     });
+    started = true;
+    collect();
+  }
+  function collect() {
+    if (stopped.signal.aborted) return;
+    const source = changed.signal;
     finished = consumeFinal({
       get sourceChanged() { return changed.signal; },
-      position: () => reader.request({ kind: 'position' }) as Promise<CollectionPosition>,
-      after: sequence => reader.request({ kind: 'changes', after: sequence }) as Promise<FinalChange[]>,
-      resolve: change => reader.request({ kind: 'resolve', change }) as Promise<FinalEntry[]>,
+      position: () => reader().request({ kind: 'position' }) as Promise<CollectionPosition>,
+      after: sequence => reader().request({ kind: 'changes', after: sequence }) as Promise<FinalChange[]>,
+      resolve: change => reader().request({ kind: 'resolve', change }) as Promise<FinalEntry[]>,
       async write(batch) {
         const cmd = internal('memory.collectFinal');
         let position!: CollectionPosition;
@@ -144,8 +155,13 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
         });
         return position;
       },
-    }, stopped.signal);
-    void finished.catch(error => console.error('Final collection', world.worldId, error));
+    }, stopped.signal).catch(error => {
+      finished = undefined;
+      if (stopped.signal.aborted) return;
+      console.error('Final collection', world.worldId, error);
+      // Replay from the durable position if a source committed during this scan.
+      if (source.aborted) collect();
+    });
   }
   return { writer, drafts, start, register: (writer: WriterIdentity) => publications.postMessage({ writer }), stop: () => stopped.abort(), async close() {
     stopped.abort();

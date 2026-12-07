@@ -154,7 +154,7 @@ export function originalPort(graph: OriginalPort['graph']): OriginalPort {
 }
 
 export type CollectionWrite = { after: number; sequence: number } & (
-  { entries: FinalEntry[] } | { gapSourceId: string }
+  { entries: FinalEntry[]; gapSourceId?: string } | { gapSourceId: string; entries?: never }
 );
 
 // Called inside a separate transaction on the world's existing writer. Throwing
@@ -166,23 +166,32 @@ export function applyFinalCollection(tx: WriteTransaction, batch: CollectionWrit
   const put = (changes: ReturnType<typeof appendOriginal>) => {
     if (changes.rows.length) tx.apply(changes);
   };
-  if ('gapSourceId' in batch) {
+  // Multiple final facts can share a commit. Land every endpoint before its edges.
+  let gapSourceId = batch.gapSourceId;
+  const linked: FinalEntry[] = [];
+  function append(item: FinalEntry, endpoints: boolean) {
+    let changes: ReturnType<typeof appendOriginal>;
+    try { changes = appendOriginal(tx, item.record, item.relations); }
+    catch (error) {
+      // The memory domain validates originals and immutable relations before any write.
+      if (!(error instanceof Error) || !(error.message === 'Original does not belong to this world or source' ||
+          error.message === 'Missing final source text or occurrence time' || error.message === 'Relation does not originate at this record' ||
+          error.message.startsWith('Conflicting immutable memory source: '))) throw error;
+      gapSourceId ??= item.record.sourceId;
+      return;
+    }
+    if (endpoints && item.relations.length) {
+      linked.push(item);
+      put({ rows: changes.rows.filter(row => row.ref.domain === 'memory.original') });
+    } else put(changes);
+  }
+  for (const item of batch.entries ?? []) append(item, true);
+  for (const item of linked) append(item, false);
+  if (gapSourceId !== undefined) {
     if (current.gapSequence !== undefined && current.gapSequence < batch.sequence) return current;
-    const position = { throughSequence: batch.after, gapSequence: batch.sequence, gapSourceId: batch.gapSourceId };
+    const position = { throughSequence: batch.after, gapSequence: batch.sequence, gapSourceId };
     put(advanceCollection(tx, position));
     return position;
-  }
-  // Multiple final facts can share a commit. Land every endpoint before its edges.
-  function append(record: OriginalRecord<'wire'>, relations: OriginalRelation[]) {
-    try {
-      put(appendOriginal(tx, record, relations));
-    } catch (error) {
-      throw new Error('Cannot collect final source ' + record.sourceId, { cause: { sourceId: record.sourceId, error } });
-    }
-  }
-  for (const { record } of batch.entries) append(record, []);
-  for (const { record, relations } of batch.entries) {
-    if (relations.length) append(record, relations);
   }
   // Later independent commits may be readable while the contiguous watermark
   // waits at an earlier gap. Replaying their immutable rows needs no rewrite.
@@ -234,6 +243,15 @@ export interface FinalEvidence {
 }
 
 export function resolveFinalChange(db: DatabaseSync, change: FinalChange, evidence: FinalEvidence): readonly FinalEntry[] {
+  try { return readFinalChange(db, change, evidence); }
+  catch (error) {
+    if (!sourceMissing(error, change) && !(error instanceof SyntaxError)) throw error;
+    throw new Error(error instanceof Error ? error.message : 'Missing final source',
+      { cause: { kind: 'missingFinalSource', sourceId: change.sourceId } });
+  }
+}
+
+function readFinalChange(db: DatabaseSync, change: FinalChange, evidence: FinalEvidence): readonly FinalEntry[] {
   const { sourceId, commitSequence } = change;
   if (change.domain === 'event') return evidence.event(change.event);
   if (change.domain === 'conversations.message') {
@@ -282,6 +300,21 @@ export interface FinalConsumer {
   write(batch: CollectionWrite): Promise<CollectionPosition>;
 }
 
+function sourceMissing(error: unknown, change: FinalChange) {
+  if (!(error instanceof Error)) return false;
+  const cause = error.cause as { kind?: string; sourceId?: string } | undefined;
+  if (cause?.kind === 'missingFinalSource') return cause.sourceId === change.sourceId;
+  // Old read workers report source validation without a structured cause.
+  const message = error.message, id = change.sourceId;
+  return message === 'Missing committed mail: ' + id || message === 'Missing original mail time: ' + id ||
+    message === 'Missing original mail role: ' + id || message === 'Missing approval for action ' + id ||
+    message === 'Missing assignment for rework message ' + id || message === 'Missing committed message' ||
+    message === 'Mail does not match its commit' || message === 'Final source refers to another message' ||
+    message === 'Missing rework assignment ID' || message === 'Invalid round source' ||
+    message === 'Approval does not refer to this action' || message === 'Missing committed rejection for this action' ||
+    /^(?:Missing source |Missing final source )(?:execution\.finalEvidence|execution\.mailContext|memory\.roundSource|conversations\.message|approvals\.(?:action|approval|decision)|owner\.decision)\//.test(message);
+}
+
 // On startup replay the durable event stream, then wait for the next world
 // source change. Collection-only writes do not signal sourceChanged. Register
 // before the read so a source committed during catch-up is observed.
@@ -294,23 +327,15 @@ export async function consumeFinal(host: FinalConsumer & { readonly sourceChange
     for (const [sequence, group] of groups) {
       if (signal.aborted) return;
       const entries: FinalEntry[] = [];
-      let sourceId = group[0]!.sourceId;
-      let position: CollectionPosition;
-      try {
-        for (const change of group) {
-          sourceId = change.sourceId;
-          entries.push(...await host.resolve(change));
+      let gapSourceId: string | undefined;
+      for (const change of group) {
+        try { entries.push(...await host.resolve(change)); }
+        catch (error) {
+          if (!sourceMissing(error, change)) throw error;
+          gapSourceId ??= change.sourceId;
         }
-        sourceId = entries[0]?.record.sourceId ?? sourceId;
-        position = await host.write({ after: through, sequence, entries });
-      } catch (error) {
-        if ((await host.position()).throughSequence !== through) continue scan;
-        const cause = error instanceof Error ? error.cause : undefined;
-        if (cause && typeof cause === 'object' && 'sourceId' in cause && typeof cause.sourceId === 'string') {
-          sourceId = cause.sourceId;
-        }
-        position = await host.write({ after: through, sequence, gapSourceId: sourceId });
       }
+      const position = await host.write({ after: through, sequence, entries, ...(gapSourceId !== undefined && { gapSourceId }) });
       // Another consumer advanced partway to this sequence. The writer
       // returned its position without applying this stale batch.
       if (position.throughSequence > through && position.throughSequence < sequence) continue scan;

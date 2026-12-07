@@ -6,12 +6,13 @@ import { isDeepStrictEqual } from 'node:util';
 import { readExecutionScope, type ExecutionScope, type Message, type RoleAddress, type WorkspaceRef } from '@rawdesk/contracts/base';
 import type { MembershipSnapshot, WakeOccurrence } from '@rawdesk/contracts/collaboration';
 import type { Assignment, AssignmentClaim, Worktree } from '@rawdesk/contracts/work';
-import type { OpenRound, TreeRef } from '@rawdesk/contracts/driver';
+import type { HostSession, OpenRound, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { OccupancyStatus, RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
 import { placementStatus } from '@rawdesk/command-runtime/harness-ports';
 import { admitWorkRound, workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { submitSettings } from '@rawdesk/occupancy/applied-settings';
 import { type RoleInput } from './role-input.js';
+import type { PendingOriginal } from './pending-recovery.js';
 import type { RowRef, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { BudgetPort } from '@rawdesk/command-runtime/round-ports';
 import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
@@ -58,6 +59,25 @@ export const reconnectRef = (id: string) => ({ domain: 'execution.reconnect', id
 export const deliveryRef = (messageId: string, roleId: string) =>
   ({ domain: 'conversations.delivery', id: JSON.stringify([messageId, roleId]) });
 export const inputRef = (delivery: RowRef) => ({ domain: 'execution.mailInput', id: delivery.id });
+
+type WaitRelease<S extends HostSession | undefined> = PendingOriginal<'wakeups.finishRound', { target: VendorRoundRef; session: S }>;
+
+export function pendingWaitRelease<S extends HostSession | undefined>(tx: TransactionReader, target: VendorRoundRef, session: S): WaitRelease<S> | undefined {
+  const { round } = target, id = round.attemptId;
+  const wait = tx.readRow({ domain: 'wakeups.finishRound', id });
+  const seat = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
+  if (!wait || wait.value.disposition || !isDeepStrictEqual(wait.value.round, round) ||
+      seat?.attemptId !== id || seat.sessionId !== round.sessionId || seat.occupancyGeneration !== round.occupancyGeneration ||
+      !isDeepStrictEqual(tx.readRow({ domain: 'execution.vendorRound', id })?.value, target) ||
+      !isDeepStrictEqual(tx.readRow({ domain: 'execution.hostSession', id })?.value, session)) return;
+  return { domain: 'wakeups.finishRound', world: tx.world, originalId: id, generation: round.occupancyGeneration,
+    identity: { target, session }, version: wait.version, evidenceRefs: session ? [target.vendorSessionId, session.tree.launchId] : [target.vendorSessionId] };
+}
+
+export function currentWaitRelease(tx: TransactionReader, original: WaitRelease<HostSession>) {
+  const { target, session } = original.identity;
+  return isDeepStrictEqual(pendingWaitRelease(tx, target, session), original);
+}
 
 export function lostRoundHost(tx: TransactionReader, attempt: Pick<RoundAttempt<'wire'>, 'state' | 'binding'>) {
   return sameInstance(tx.world, attempt.binding.execution) && attempt.state === 'needsReconciliation' &&
@@ -253,7 +273,7 @@ function placedMailWorkspace(db: DatabaseSync, tx: TransactionReader, role: Role
   return placed.workspace;
 }
 
-function nextMail(db: DatabaseSync, tx: TransactionReader, role: RoleAddress) {
+export function nextMail(db: DatabaseSync, tx: TransactionReader, role: RoleAddress) {
   if (tx.readRow(mailWakeupRef(role))?.value.status !== 'pending') return;
   const first = available(db, role).find(mail => mailWakesRole(db, role, mail));
   if (!first) return;

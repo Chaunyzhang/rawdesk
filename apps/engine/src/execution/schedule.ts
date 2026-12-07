@@ -17,6 +17,7 @@ import { recheckWait } from '@rawdesk/command-runtime/wait-commands';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { explicitProfile } from './account-config.js';
+import { reconcileInterruptedOpens } from './round-admission.js';
 import { roleAgent } from './role-agent.js';
 import { broker, BrokerNotConnected } from './broker.js';
 import { waitServices } from './world-commands.js';
@@ -302,6 +303,7 @@ export function mailSchedule(deps: {
   }
   function recover() {
     if (!active()) return;
+    reconcileInterruptedOpens(db, change, options.launch);
     deps.recoverPlacement?.();
     for (const controls of liveControls.values()) controls.drive();
     schedule();

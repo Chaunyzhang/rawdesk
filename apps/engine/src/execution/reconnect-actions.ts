@@ -26,10 +26,11 @@ import { ingestControlResponse, lookupIssuedIntervention, recordTreeControl } fr
 import { executionConfig, budgetFor } from './round-config.js';
 import { heldAttempts, holdsRound, type LiveControl, type roundControls } from './round-control.js';
 import type { DriverCheckpoint } from '@rawdesk/contracts/driver';
+import type { RoundAttempt } from '@rawdesk/contracts/round';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { archiveRemote } from './peer-archive.js';
 import { peerRoundAction } from './peer-round-actions.js';
-import { put, type MailIntent } from './wake.js';
+import { attemptRef, put, reconnectRef, type MailIntent } from './wake.js';
 
 const driverFrame: (value: unknown) => boolean = getValidator();
 
@@ -214,8 +215,17 @@ export function roundWriterActions(deps: {
     },
     markUnconfirmed(value) {
       const { round, reason } = value as { round: MailIntent['round']; reason: string };
-      commit('execution.unconfirmed', tx => markUnconfirmed(tx, { attemptId: round.attemptId, reason, hostLost: true }));
+      const changed = commit('execution.unconfirmed', tx => {
+        const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+        if (!attempt || !equal(attempt.binding.round, round) || attempt.terminalSourceId ||
+            attempt.state === 'released' || attempt.state === 'terminated' ||
+            attempt.state === 'needsReconciliation' && tx.readRow(reconnectRef(round.attemptId))?.value.hostLost) return false;
+        markUnconfirmed(tx, { attemptId: round.attemptId, reason, hostLost: true });
+        return true;
+      });
+      if (!changed) return {};
       if (liveControls.get(round.role.roleId)?.attemptId === round.attemptId) liveControls.delete(round.role.roleId);
+      committed.postMessage(watermark(db));
       setImmediate(schedule);
       return {};
     },
