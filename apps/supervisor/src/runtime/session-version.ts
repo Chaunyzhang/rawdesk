@@ -1,3 +1,4 @@
+import { compareResumeEvidence, type ResumeComparisonInput } from '@rawdesk/contracts/session-resume';
 import { hostSystemEnvironment } from '../host-platform.js';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -16,15 +17,15 @@ import { versionDirectory } from './launcher.js';
 
 type Program = { path: string; digest: string; version: string };
 type Version = { build: BuildRef; driverVersion: string; executable: Program };
-type Running = { session: HostSession; vendorSessionId: string; generation: number; version: Version;
-  runtime: RuntimeIdentity; bootId: string; agent: ProcessIdentity };
+type Running = ResumeComparisonInput & { session: HostSession; vendorSessionId: string; generation: number; version: Version;
+  bootId: string; agent: ProcessIdentity };
 type ReleaseRequest = { handoffId: string; original: Running; target: VendorRoundRef; positions: StreamPosition[] };
 type Claim = { tree: TreeRef; destination: 'candidate' | 'previous' | 'carry'; version: Version; sessionId: string };
 type RestoreRequest = ReleaseRequest & { claim: Claim };
 type Context = { versionRoot: string; executable: Program; environment: NodeJS.ProcessEnv };
 type RestoreFailure = { reason: 'missingSession' | 'incompatible' | 'unavailable'; sourceRef: string };
-type Handshake = {
-  session: HostSession; vendorSessionId: string; generation: number; runtime: RuntimeIdentity;
+type Handshake = ResumeComparisonInput & {
+  session: HostSession; vendorSessionId: string; generation: number;
   loadedProgram: Program; positions: StreamPosition[];
 };
 
@@ -35,8 +36,8 @@ type Ports = {
   version(path: string, environment: NodeJS.ProcessEnv): Promise<string>;
   probe(context: Context, version: Version, runtime: RuntimeIdentity): Promise<{
     compatible: boolean; sourceRef: string; actualHostBuild?: string; actualDriverVersion?: string; actualExecutableVersion?: string }>;
-  inspect(session: HostSession): Promise<{ checkpoint: Checkpoint; positions: StreamPosition[]; resources: LiveResource[];
-    resume: CapabilityEvidence; runtime: RuntimeIdentity; loadedProgram: Program }>;
+  inspect(session: HostSession): Promise<ResumeComparisonInput & { checkpoint: Checkpoint; positions: StreamPosition[]; resources: LiveResource[];
+    resume: CapabilityEvidence; loadedProgram: Program }>;
   // Executed by the serving host under its safe-point fence. Refuse a changed
   // cut or new callback; on success its protocol writer is already detached.
   seal(request: ReleaseRequest): Promise<{ state: 'sealed'; sourceRef: string; status: HandoffStatus } |
@@ -45,8 +46,8 @@ type Ports = {
   // and challenged, never spawned again. Only setup/resume is allowed here.
   // An incomplete launch with no proxy may report failed only after synchronous
   // confirmation that nothing started. Ambiguous or outstanding startup is unconfirmed.
-  connect(context: Context, request: {
-    tree: TreeRef; sessionId: string; runtime: RuntimeIdentity; vendorSessionId?: string;
+  connect(context: Context, request: ResumeComparisonInput & {
+    tree: TreeRef; sessionId: string; vendorSessionId?: string;
     generation: number; positions: StreamPosition[]; reattach: boolean;
   }): Promise<{ state: 'connected'; handshake: Handshake } | { state: 'unconfirmed'; reason: string } |
     ({ state: 'failed'; relinquished?: HostSession } & RestoreFailure)>;
@@ -201,7 +202,8 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
         entry.bootId !== original.bootId || await ports.bootId() !== original.bootId)
       throw new Error('Cannot verify the live holder of the original session');
     const status = checkpointBoundary(observed.checkpoint, original.session, target, observed.positions, observed.resources);
-    return { status, resume: observed.resume, runtime: observed.runtime, loadedProgram: observed.loadedProgram };
+    return { status, resume: observed.resume, runtime: observed.runtime,
+      ...(observed.resumeEvidence !== undefined && { resumeEvidence: observed.resumeEvidence }), loadedProgram: observed.loadedProgram };
   }
   async function release(request: ReleaseRequest) {
     const { directory, file } = paths(request);
@@ -289,6 +291,7 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
       const context = serving ? { versionRoot: join(instanceRoot, versionDirectory(serving.version.build)), executable: serving.version.executable, environment: {} } : await pin(version, original.runtime);
       if (!context) return failure({ reason: 'unavailable', sourceRef: 'program/' + tree.launchId });
       const attached = await ports.connect(context, { tree, sessionId: claim.sessionId, runtime: original.runtime,
+        ...(original.resumeEvidence !== undefined && { resumeEvidence: original.resumeEvidence }),
         ...(claim.destination !== 'carry' && { vendorSessionId: original.vendorSessionId }),
         generation: original.generation + 1, positions: release.positions, reattach: !!journal.serving || !!await readLaunch(instanceRoot, tree.launchId) });
       if (attached.state === 'unconfirmed') return { ...address, ...attached };
@@ -306,9 +309,7 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
           !allocation || allocation.hostLaunchId !== h.session.driverLaunchId || allocation.state === 'released' ||
           allocation.accountRef !== original.runtime.accountRef || !equal(allocation.execution, original.runtime.execution) ||
           !equal(entry.execution, actual.execution) || !equal(h.session.tree, tree) || !pinned ||
-          !equal(actual.execution, original.runtime.execution) || actual.accountRef !== original.runtime.accountRef ||
-          actual.accountConfigVersion !== original.runtime.accountConfigVersion || actual.configurationDigest !== original.runtime.configurationDigest ||
-          actual.driverId !== original.runtime.driverId || actual.authMode !== original.runtime.authMode || h.generation !== original.generation + 1 ||
+          compareResumeEvidence(original, h) !== 'compatible' || h.generation !== original.generation + 1 ||
           (claim.destination === 'carry' ? !h.vendorSessionId || h.vendorSessionId === original.vendorSessionId : h.vendorSessionId !== original.vendorSessionId) ||
           !matchesCut(h.positions, release.positions) || !equal(h.loadedProgram, pinned.executable) ||
           ((!equal(version.build, original.version.build) || version.driverVersion !== original.version.driverVersion) && h.session.driverLaunchId === original.session.driverLaunchId) ||
@@ -316,7 +317,7 @@ export function sessionVersions(instanceRoot: string, versionRoot: string, pool:
           actual.actualDriverVersion !== version.driverVersion || actual.actualExecutableVersion !== h.loadedProgram.version)
         return { ...address, state: 'unconfirmed' as const, reason: 'runtimeMismatch' };
       const connection: Running = { session: h.session, vendorSessionId: h.vendorSessionId, generation: h.generation,
-        version: { ...version, executable: h.loadedProgram }, runtime: actual, bootId: entry.bootId, agent };
+        version: { ...version, executable: h.loadedProgram }, runtime: actual, ...(h.resumeEvidence !== undefined && { resumeEvidence: h.resumeEvidence }), bootId: entry.bootId, agent };
       if (serving && !equal(serving, connection))
         return { ...address, state: 'unconfirmed' as const, reason: 'servingIdentityChanged' };
       if (!serving) {

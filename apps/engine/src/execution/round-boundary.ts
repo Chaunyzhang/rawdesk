@@ -1,3 +1,4 @@
+import { compareResumeEvidence, type ResumeComparisonInput } from '@rawdesk/contracts/session-resume';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
@@ -21,8 +22,8 @@ import { currentProviderSession, abandonedRequest } from './provider-requests.js
 import { releaseExitedResources, sessionResources } from './subagent-reports.js';
 import { attemptRef, available, deliveryRef, inputRef, intentRef, prepareMailWake, put, type MailIntent } from './wake.js';
 
-export type BoundaryObservation = { status: HandoffStatus; resume: CapabilityEvidence;
-  runtime: SessionConnection['runtime']; loadedProgram: SessionVersion['executable'] };
+export type BoundaryObservation = ResumeComparisonInput & { status: HandoffStatus; resume: CapabilityEvidence;
+  loadedProgram: SessionVersion['executable'] };
 type Release = { handoffId: string; target: VendorRoundRef; session: HandoffStatus['session']; positions: StreamPosition[] }
   & ({ state: 'released'; sourceRef: string; exited?: true } | { state: 'blocked'; blockers: LiveResource[]; reason: string });
 export type ResumeSession = {
@@ -115,7 +116,8 @@ function boundaryCut(db: DatabaseSync, tx: TransactionReader, record: SessionTra
   const terminal = attempt.terminalSourceId;
   let reason: string | undefined;
   if (!equal(currentProviderSession(tx, round.attemptId), original.session)) reason = 'holderChanged';
-  else if (!equal(observation.runtime, original.runtime) || !equal(observation.loadedProgram, original.version.executable)) reason = 'runtimeChanged';
+  else if (!equal(observation.runtime, original.runtime) || !equal(observation.resumeEvidence, original.resumeEvidence) ||
+      compareResumeEvidence(original, observation) !== 'compatible' || !equal(observation.loadedProgram, original.version.executable)) reason = 'runtimeChanged';
   else if (!terminal) reason = 'roundInProgress';
   else if (resume.state !== 'supported' || !resume.sourceRef) reason = 'resumeUnverified';
   else if (!status.positions.some(p => p.stream === 'rawOutput' && p.consumer === 'driverHost')) reason = 'checkpointUnverified';
@@ -136,8 +138,6 @@ function claim(record: SessionTransfer, destination: RestoreClaim['destination']
 
 function verifiedResume(record: SessionTransfer, connection: SessionConnection, positions: StreamPosition[]) {
   const { original, claim, cut } = record;
-  const { runtime } = connection;
-  const prior = original.runtime;
   return claim && cut && matchesVersion(connection, claim.version) &&
     equal(connection.session.tree, claim.tree) && !equal(connection.session.tree, original.session.tree) &&
     connection.generation === original.generation + 1 && sameSessionPositions(cut.positions, positions) &&
@@ -147,9 +147,7 @@ function verifiedResume(record: SessionTransfer, connection: SessionConnection, 
       connection.session.driverLaunchId !== original.session.driverLaunchId) &&
     !(connection.bootId === original.bootId && connection.agent.pid === original.agent.pid &&
       connection.agent.startedAtUnixMicros === original.agent.startedAtUnixMicros) &&
-    runtime.accountRef === prior.accountRef && runtime.accountConfigVersion === prior.accountConfigVersion &&
-    runtime.configurationDigest === prior.configurationDigest && runtime.driverId === prior.driverId &&
-    runtime.authMode === prior.authMode && equal(runtime.execution, prior.execution);
+    compareResumeEvidence(original, connection) === 'compatible';
 }
 
 function finishSuperseded(tx: WriteTransaction, record: SessionTransfer): SessionTransfer {
@@ -355,25 +353,31 @@ export function boundaryRoundVersion(db: DatabaseSync, tx: TransactionReader, ro
   const handoff = typeof id === 'string' ? sessionTransfer(tx, id) : undefined;
   if (!handoff?.restored) return;
   const connection = handoff.restored;
+  const identity = tx.readRow({ domain: 'execution.send', id: round.attemptId })?.value.identity as
+    TreeIdentityReport | undefined;
   const key = JSON.stringify([round.attemptId]);
   for (const row of db.prepare(`SELECT value_json -> '$.fact' AS fact FROM current_rows
-    WHERE domain='execution.report' AND id>=? AND id<? AND value_json ->> '$.fact.kind'='driver.roundOpenedV2'`)
+    WHERE domain='execution.report' AND id>=? AND id<? AND value_json ->> '$.fact.kind'='driver.roundOpenedV2'
+    ORDER BY (json_type(value_json, '$.fact.resumeEvidence') IS NOT NULL) DESC`)
     .iterate(key.slice(0, -1) + ',', key)) {
     const opened = JSON.parse(String(row.fact)) as Omit<RoundOpenedV2, 'header'>;
-    const identity = tx.readRow({ domain: 'execution.send', id: round.attemptId })?.value.identity as
-      import('@rawdesk/contracts/tree').TreeIdentityReport | undefined;
-    if (identity?.agent && equal(identity.tree, opened.session.tree) && selected?.replacementTree && equal(opened.session.tree, selected.replacementTree) && equal(opened.target.round, round) &&
+    if (!equal(opened.target.round, round)) continue;
+    const replacement = !!identity?.agent && equal(identity.tree, opened.session.tree) && equal(opened.session.tree, selected?.replacementTree) &&
         (handoff.claim?.destination === 'carry'
           ? opened.target.vendorSessionId !== connection.vendorSessionId && opened.target.vendorSessionId !== handoff.original.vendorSessionId && opened.target.vendorConnectionGeneration === 1
-          : opened.target.vendorSessionId === connection.vendorSessionId && opened.target.vendorConnectionGeneration === connection.generation + 1) &&
-        equal(opened.runtime, connection.runtime))
-      return { handoffId: handoff.handoffId, previous: handoff.original, round, connection: { ...connection,
-        session: opened.session, vendorSessionId: opened.target.vendorSessionId, generation: opened.target.vendorConnectionGeneration, bootId: identity.bootId, agent: identity.agent }, sourceRef: opened.sourceRef,
-        ...(handoff.cut && { sourceWatermark: handoff.cut.sourceWatermark, positions: handoff.cut.positions }) };
-    if (equal(opened.target.round, round) && opened.target.vendorSessionId === connection.vendorSessionId &&
-        opened.target.vendorConnectionGeneration === connection.generation && equal(opened.session, connection.session) &&
-        equal(opened.runtime, connection.runtime))
-      return { handoffId: handoff.handoffId, previous: handoff.original, round, connection, sourceRef: opened.sourceRef,
-        ...(handoff.cut && { sourceWatermark: handoff.cut.sourceWatermark, positions: handoff.cut.positions }) };
+          : opened.target.vendorSessionId === connection.vendorSessionId && opened.target.vendorConnectionGeneration === connection.generation + 1);
+    const same = equal(opened.session, connection.session) && opened.target.vendorSessionId === connection.vendorSessionId &&
+      opened.target.vendorConnectionGeneration === connection.generation;
+    if (!replacement && !same) continue;
+    // Prefer the evidence-bearing receipt for this serving generation. A replay to a
+    // previous engine may also have committed the same open without its evidence.
+    if (compareResumeEvidence(connection, opened) !== 'compatible') return;
+    const { resumeEvidence: _preparedEvidence, ...prepared } = connection;
+    const serving = { ...prepared, runtime: opened.runtime, ...(opened.resumeEvidence && { resumeEvidence: opened.resumeEvidence }),
+      ...(replacement && identity?.agent && { session: opened.session, vendorSessionId: opened.target.vendorSessionId,
+        generation: opened.target.vendorConnectionGeneration, bootId: identity.bootId, agent: identity.agent }) };
+    if (!matchesVersion(serving, connection.version) || (same && !equal(opened.runtime, connection.runtime))) return;
+    return { handoffId: handoff.handoffId, previous: handoff.original, round, connection: serving, sourceRef: opened.sourceRef,
+      ...(handoff.cut && { sourceWatermark: handoff.cut.sourceWatermark, positions: handoff.cut.positions }) };
   }
 }

@@ -125,7 +125,9 @@ export class EngineLink {
     this.require(connection, header);
     const admission = this.store.snapshot().admission;
     if (!admission?.opened || admission.requestId !== header.requestId) return;
-    const delivery = reportForPeer({ ...admission.opened, header: outbound(connection, admission.requestId) }, this.versions);
+    const delivery = reportForPeer({ ...admission.opened,
+      ...(admission.opened.kind === 'driver.roundOpenedV2' && admission.resumeEvidence !== undefined &&
+        { resumeEvidence: admission.resumeEvidence }), header: outbound(connection, admission.requestId) }, this.versions);
     if (delivery.state === 'send') await connection.deliver(delivery.report);
   }
 
@@ -191,7 +193,10 @@ export class EngineLink {
   private nextExtra(state: SessionCheckpoint, connection: EngineConnection, before: number) {
     for (const entry of state.extraReports ?? []) {
       if (entry.order >= before) break;
-      const delivery = reportForPeer({ ...entry.report, header: outbound(connection, entry.id) }, this.versions);
+      const opened = entry.report;
+      const resumeEvidence = opened.kind === 'driver.roundOpenedV2' ? entry.resumeEvidence ??
+        (state.admission?.requestId === opened.openRequestId ? state.admission.resumeEvidence : undefined) : undefined;
+      const delivery = reportForPeer({ ...opened, ...(resumeEvidence !== undefined && { resumeEvidence }), header: outbound(connection, entry.id) }, this.versions);
       if (delivery.state === 'localOnly') return { id: entry.id, order: entry.order, report: undefined };
       if (delivery.state === 'send' && !(entry.legacyDelivered && delivery.report.kind === 'driver.roundOpened')) {
         return { id: entry.id, order: entry.order, report: delivery.report };

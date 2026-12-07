@@ -1,9 +1,11 @@
+import { compareResumeEvidence, legacyConfigurationDigest, resumeEvidenceReportVersion } from '@rawdesk/contracts/session-resume';
+import { driverDeclaration } from './driver-declaration.js';
 import { localIpcPath } from '@rawdesk/device-transport/local';
 import { once } from 'node:events';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { EngineEndpointRegistration, InstanceAddress } from '@rawdesk/contracts/base';
@@ -51,7 +53,7 @@ export async function prepareVersionHost({ root, local, sockets, hosts, allocate
         equal(known.handshake.positions, claim.positions) && known.handshake.generation === claim.generation) {
       const { loadedProgram, ...recorded } = known.handshake;
       const current = await hostRequest(previous.child, 'resumeStatus', 'resumedStatus', {}).catch(() => undefined);
-      if (equal(recorded, current) && equal(loadedProgram, ctx.executable)) return known;
+      if (equal(recorded, current) && equal(loadedProgram, ctx.executable) && compareResumeEvidence(claim, known.handshake) === 'compatible') return known;
     }
     // A lost IPC link or incomplete registry cannot authorize a second writer.
     return { state: 'unconfirmed', reason: 'candidateReattachPending' };
@@ -62,7 +64,7 @@ export async function prepareVersionHost({ root, local, sockets, hosts, allocate
   const challenge: TreeChallenge = { kind: 'tree.challenge', tree, header: { ...header, requestId: randomUUID() }, challenge: randomUUID() };
   const { driverVersion: _priorVersion, ...priorConfig } = saved.config;
   const legacy = saved.legacySettings ?? (priorConfig.settingsVersion !== undefined && priorConfig.systemPrompt !== undefined &&
-    createHash('sha256').update(JSON.stringify(priorConfig)).digest('hex') === claim.runtime.configurationDigest
+    legacyConfigurationDigest(priorConfig) === claim.runtime.configurationDigest
     ? { settingsVersion: priorConfig.settingsVersion, systemPrompt: priorConfig.systemPrompt } : undefined);
   const config = { ...saved.config, driverVersion: version.driverVersion, ...(systemPrompt !== undefined && { systemPrompt }) };
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -78,6 +80,8 @@ export async function prepareVersionHost({ root, local, sockets, hosts, allocate
   }
   const credentials = { ...environment, RAWDESK_SESSION_TOKEN: secret, RAWDESK_INSTANCE: local.instanceId, RAWDESK_INSTANCE_ROOT: root,
     RAWDESK_ROLE: JSON.stringify(target.round.role), RAWDESK_WORKSPACE: JSON.stringify(saved.open.workspace) };
+  const declaration = await driverDeclaration(ctx.versionRoot, claim.runtime.driverId);
+  const evidenceVersion = declaration.resumeEvidenceVersion === resumeEvidenceReportVersion ? resumeEvidenceReportVersion : undefined;
   const vendor = await allocate(config, ctx.versionRoot, open, challenge, () => false);
   if (!vendor) return { state: 'failed', reason: 'incompatible', sourceRef: 'noResumeEncoder/' + tree.launchId };
   const host: Host = { versionRoot: ctx.versionRoot, open, tree, registration, header, child: vendor.peer, vendor, seat: { role: target.round.role,
@@ -116,10 +120,13 @@ export async function prepareVersionHost({ root, local, sockets, hosts, allocate
     type Refusal = Extract<Awaited<ReturnType<Connect>>, { state: 'failed' }>;
     const proof = await hostRequest<Omit<Connected['handshake'], 'loadedProgram'> | Refusal>(host.child, 'prepareResume', 'preparedResume', {
       open, challenge, registration, config, ...workspace, wrapperPath, sockets: dir, checkpoint: join(journal, 'driver.json'),
-      boundary: { ...(legacy && { legacySettings: legacy }), checkpoint: join(root, 'trees', saved.open.tree.launchId, 'driver.json'), target, sessionId: claim.sessionId, generation: claim.generation },
+      boundary: { ...(evidenceVersion && { resumeEvidenceVersion: evidenceVersion,
+        original: { runtime: claim.runtime, ...(claim.resumeEvidence !== undefined && { resumeEvidence: claim.resumeEvidence }) } }), ...(legacy && { legacySettings: legacy }), checkpoint: join(root, 'trees', saved.open.tree.launchId, 'driver.json'), target, sessionId: claim.sessionId, generation: claim.generation },
       positions: claim.positions, ...(claim.vendorSessionId && { resume: { generation: claim.generation, vendorSessionId: claim.vendorSessionId } }),
     });
     if ('state' in proof) return proof;
+    if ((!!evidenceVersion !== (proof.resumeEvidence !== undefined)) || compareResumeEvidence(claim, proof) !== 'compatible')
+      return { state: 'unconfirmed', reason: 'runtimeMismatch' };
     const result: Connected = { state: 'connected', handshake: { ...proof, loadedProgram: ctx.executable } };
     await publishRecord(join(journal, 'session-origin.json'), { ...saved, config, version, open, injectedNames: Object.keys(environment), ...(legacy && { legacySettings: legacy }) });
     await publishRecord(file, result);

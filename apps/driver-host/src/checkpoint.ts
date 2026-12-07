@@ -1,3 +1,4 @@
+import { splitOpenedEvidence, type ResumeEvidence } from '@rawdesk/contracts/session-resume';
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -39,12 +40,14 @@ export interface SessionCheckpoint {
   host?: Pick<HostSession, 'driverLaunchId'> & { generation: number };
   engine?: { engineLaunchId: string; generation: number };
   admission?: { requestId: string; digest: string; permit: RoundPermit<'wire'>; receipt: SendEvidence; platformBudgetPending?: true;
+    resumeEvidence?: ResumeEvidence;
     opened?: Omit<RoundOpened, 'header'> | Omit<RoundOpenedV2, 'header'> };
   // Claude's existing active.live and its SDK mappings stay in their original location.
   childPermissions?: Record<string, { child: import('@rawdesk/contracts/driver').SubagentRef; target: LiveRound['target']; permit: RoundPermit<'wire'>;
     toolCallId: string; parameterDigest: string }>;
   sealedCut?: { target: import('@rawdesk/contracts/driver').VendorRoundRef; positions: import('@rawdesk/contracts/driver').StreamPosition[] };
   previousCut?: import('@rawdesk/contracts/driver').StreamPosition[];
+  runningOpeningEvidence?: ResumeEvidence;
   runningOpening?: Omit<RoundOpenedV2, 'header'>;
   protocolRound?: LiveRound;
   children?: import('./child-observations.js').ChildIndex;
@@ -53,7 +56,7 @@ export interface SessionCheckpoint {
   forms?: FormPending[];
   commands?: { id: string; key: string; digest: string; receipt: SendEvidence }[];
   // Old hosts can still drain their original reports array after a rollback.
-  extraReports?: { id: string; report: WithoutHeader<ExtraReport>; order: number; legacyDelivered?: true }[];
+  extraReports?: { id: string; report: WithoutHeader<ExtraReport>; resumeEvidence?: ResumeEvidence; order: number; legacyDelivered?: true }[];
   reportOrder?: number;
 }
 
@@ -247,10 +250,18 @@ export function enqueueHarnessReport(state: SessionCheckpoint, report: WithoutHe
   // Multiple observations can come from a single proxy frame. Its header ID
   // identifies that frame, not each individual commit in the engine.
   const id = report.kind === 'driver.roundOpenedV2' ? report.openRequestId : randomUUID();
-  if (report.kind === 'driver.roundOpenedV2' && state.admission?.requestId === id) {
-    state.admission.opened = structuredClone(report);
-  }
   const order = nextOrder(state);
+  if (report.kind === 'driver.roundOpenedV2') {
+    const { opened, resumeEvidence } = splitOpenedEvidence(structuredClone(report));
+    const admission = state.admission;
+    if (admission?.requestId === id) {
+      if (resumeEvidence !== undefined) admission.resumeEvidence = resumeEvidence;
+      else if (!isDeepStrictEqual(admission.opened, opened)) delete admission.resumeEvidence;
+      admission.opened = opened;
+    }
+    (state.extraReports ??= []).push({ id, order, report: opened, ...(resumeEvidence !== undefined && { resumeEvidence }) });
+    return;
+  }
   // Several complete JSON lines can arrive in one proxy read. Order each delta,
   // including across an engine reconnect, independently of the raw frame number.
   (state.extraReports ??= []).push({ id, report: report.kind === 'driver.speechDraft' ? { ...report, sequence: order } : structuredClone(report), order });

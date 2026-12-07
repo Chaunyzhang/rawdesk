@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { hostSystemEnvironment } from './host-platform.js';
 
 interface Declaration {
+  resumeEvidenceVersion?: number;
   sharedHost?: boolean;
   coldStartSerialization?: boolean;
   singleDeviceSubscription?: boolean;

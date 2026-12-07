@@ -221,11 +221,14 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
     }
     const promptId = randomUUID();
     const previous = this.sdk && state.admission?.opened;
+    const resumeEvidence = state.admission?.resumeEvidence;
     return {
       record(next, live) {
         if (previous?.kind === 'driver.roundOpenedV2' && previous.target.vendorSessionId === live.target.vendorSessionId &&
             previous.target.vendorConnectionGeneration === live.target.vendorConnectionGeneration) {
           const { settings: _previousSettings, ...running } = previous;
+          if (resumeEvidence !== undefined) next.runningOpeningEvidence = resumeEvidence;
+          else delete next.runningOpeningEvidence;
           next.runningOpening = { ...running, session: { ...running.session, driverLaunchId: next.host?.driverLaunchId ?? running.session.driverLaunchId }, openRequestId: frame.header.requestId, target: live.target,
             sourceRef: previous.sourceRef };
         }

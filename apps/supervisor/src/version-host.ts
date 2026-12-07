@@ -1,3 +1,4 @@
+import type { ResumeEvidence } from '@rawdesk/contracts/session-resume';
 import { sameWorld } from '@rawdesk/contracts/devices';
 import { hostSystemEnvironment, vendorDescendants } from './host-platform.js';
 import { localIpcPath } from '@rawdesk/device-transport/local';
@@ -22,12 +23,14 @@ type Ports = Parameters<typeof sessionVersions>[3];
 type Running = Parameters<ReturnType<typeof sessionVersions>['observe']>[0];
 type Version = Running['version'];
 type Checkpoint = Parameters<typeof checkpointBoundary>[0] & {
-  admission?: { opened?: Omit<RoundOpenedV2, 'header'> }; resumableSession?: string;
+  admission?: { opened?: Omit<RoundOpenedV2, 'header'>; resumeEvidence?: ResumeEvidence }; resumableSession?: string;
 };
 function currentOpening(checkpoint?: Checkpoint) {
   const opened = checkpoint?.admission?.opened;
   if (opened?.kind !== 'driver.roundOpenedV2') return;
-  return checkpoint?.host ? { ...opened, session: { ...opened.session, driverLaunchId: checkpoint.host.driverLaunchId } } : opened;
+  const resumeEvidence = checkpoint?.admission?.resumeEvidence;
+  return { ...opened, ...(resumeEvidence !== undefined && { resumeEvidence }),
+    ...(checkpoint?.host && { session: { ...opened.session, driverLaunchId: checkpoint.host.driverLaunchId } }) };
 }
 export type Origin = { open: Pick<OpenRound, 'tree' | 'header' | 'workspace' | 'permit'>; config: VendorConfig & { settingsVersion?: string; systemPrompt?: string }; version: Version; injectedNames?: string[]; legacySettings?: { settingsVersion: string; systemPrompt: string }; credentialNames: Record<string, string> };
 const run = promisify(execFile);
@@ -132,7 +135,8 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
       if (!entry?.agent || !entry.proxy || opened.runtime.actualHostBuild !== saved.version.build.buildId ||
           opened.runtime.actualExecutableVersion !== saved.version.executable.version || opened.runtime.actualDriverVersion !== saved.version.driverVersion) continue;
       const original: Running = { version: saved.version, session: opened.session, vendorSessionId: opened.target.vendorSessionId,
-        generation: opened.target.vendorConnectionGeneration, runtime: opened.runtime, agent: entry.agent, bootId: entry.bootId };
+        generation: opened.target.vendorConnectionGeneration, runtime: opened.runtime,
+        ...(opened.resumeEvidence !== undefined && { resumeEvidence: opened.resumeEvidence }), agent: entry.agent, bootId: entry.bootId };
       const mode = equal(candidate, saved.version) ? 'idle' : 'upgrade';
       result.push({ handoffId: inventoryKey([id, opened.target.round.attemptId, JSON.stringify(candidate)]), mode, original, candidate, target: opened.target });
     }
@@ -164,7 +168,8 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
       const resources = vendorDescendants(processes, proof.proxy, proof.agent).map(process => ({
           kind: 'unknownWrite' as const, target, state: 'unconfirmed' as const, requestId: String(process.pid),
           sourceRef: JSON.stringify([id, process.pid, process.startedAtUnixMicros]) }));
-      return { checkpoint, positions: proof.positions, resources, runtime: opened.runtime, loadedProgram: saved.version.executable,
+      return { checkpoint, positions: proof.positions, resources, runtime: opened.runtime,
+        ...(opened.resumeEvidence !== undefined && { resumeEvidence: opened.resumeEvidence }), loadedProgram: saved.version.executable,
         resume: checkpoint.resumableSession === target.vendorSessionId ? { state: 'supported', sourceRef: opened.sourceRef } : { state: 'unknown' } };
     };
     const service = sessionVersions(root, directory, pool, {
@@ -180,7 +185,8 @@ export function versionHost(root: string, local: InstanceAddress, sockets: strin
         const observed = await inspect(original.session);
         const status = checkpointBoundary(observed.checkpoint, original.session, target, observed.positions, observed.resources);
         const blocked = { state: 'blocked' as const, blockers: status.blockers, reason: 'checkpointChanged' };
-        if (status.state !== 'active' || !equal(status.positions, cut.positions) || !host) return blocked;
+        if (status.state !== 'active' || !equal(status.positions, cut.positions) || !equal(observed.runtime, original.runtime) ||
+            !equal(observed.resumeEvidence, original.resumeEvidence) || !host) return blocked;
         const sealed = await hostRequest<boolean>(host.child, 'sealSession', 'sessionSealed', { target, positions: status.positions, through: observed.checkpoint.contiguousThrough });
         return sealed ? { state: 'sealed', sourceRef: inventoryKey([id, cut.handoffId, JSON.stringify(cut.positions)]), status } : blocked;
       },
