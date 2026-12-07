@@ -41,16 +41,17 @@ export function failureBody(kind: string, role: string, agent: string) {
 
 export const detailsRef = (id: string) => ({ domain: 'owner-inbox.systemDetails', id });
 
-export function clearReminder(tx: Reader, id: string, kind: SystemMessage['kind']) {
+export function clearReminder(tx: Reader, id: string, kind: SystemMessage['kind'], expectedVersion?: number) {
   const ref = { domain: 'owner-inbox.item', id };
   const row = tx.readRow(ref);
   // The binding or ledger trigger may already have applied this same transition in this transaction.
-  return row?.value.kind === kind && row.value.status === 'open' ? [{ ref,
+  return row?.value.kind === kind && row.value.status === 'open' && (expectedVersion === undefined || row.version === expectedVersion)
+    ? [{ ref, ...(expectedVersion !== undefined && { expectedVersion }),
     next: { version: row.version + 1, value: { ...row.value, status: 'resolved' } } }] : [];
 }
 
-export function clearAgentMissing(tx: Reader, role: RoleAddress, scope: { businessId?: string }) {
-  return clearReminder(tx, JSON.stringify(['execution.accountMissing', scope.businessId ?? null, role.roleId]), 'execution.accountMissing');
+export function clearAgentMissing(tx: Reader, role: RoleAddress, scope: { businessId?: string }, version?: number) {
+  return clearReminder(tx, JSON.stringify(['execution.accountMissing', scope.businessId ?? null, role.roleId]), 'execution.accountMissing', version);
 }
 
 // Use the original threshold event's identity when the ledger's brake is lifted.

@@ -1,10 +1,11 @@
+import { compareResumeEvidence, type ResumeComparisonInput, legacyConfigurationDigest, resumeEvidenceReportVersion, type ResumeEvidence } from '@rawdesk/contracts/session-resume';
 import { prepareSpeechDrafts } from '@rawdesk/contracts/harness';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { localIpcPath } from '@rawdesk/device-transport/local';
 import { installedDriver } from './installed-runtime.js';
 import { agyChildren, childForTool, codexChildNotification, codexChildren, observeChild } from './child-observations.js';
 import { agyAccountStatus } from './account-probe.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
@@ -16,8 +17,8 @@ import type { DriverHandshake, DriverHandshakeACK, FrameHeader, HostSession, Res
 import { checkExecutionFrame, executionDigest, officialEnvironment, type ExecutionFrame, type LiveExecution, type OpenRound as HarnessOpen, type RegisteredAccount,
   type SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
-import { agyArguments } from '@rawdesk/driver-agy/capabilities';
-import { codexLaunchArgs } from '@rawdesk/driver-codex/capabilities';
+import { agyArguments, agyResumeEvidence } from '@rawdesk/driver-agy/capabilities';
+import { codexLaunchArgs, codexResumeEvidence } from '@rawdesk/driver-codex/capabilities';
 import { writeSdkInput } from '@rawdesk/driver-claude/sdk';
 import { CheckpointFile } from './checkpoint.js';
 import { EngineLink, type EngineConnection } from './engine-link.js';
@@ -27,7 +28,7 @@ import { vendorAdapter, NativeResumeRefused } from './vendor-adapter.js';
 
 export interface VendorBoot {
   legacySettings?: { settingsVersion: string; systemPrompt: string };
-  boundary?: { legacySettings?: { settingsVersion: string; systemPrompt: string }; checkpoint: string; target: import('@rawdesk/contracts/driver').VendorRoundRef; sessionId: string; generation: number };
+  boundary?: { original?: ResumeComparisonInput; resumeEvidenceVersion?: number; legacySettings?: { settingsVersion: string; systemPrompt: string }; checkpoint: string; target: import('@rawdesk/contracts/driver').VendorRoundRef; sessionId: string; generation: number };
   meterSource?: { tree: TreeChallenge['tree']; checkpoint: string };
   resume?: { vendorSessionId: string; generation: number };
   open: Pick<HarnessOpen, 'tree' | 'header' | 'permit'>; challenge: TreeChallenge; registration: EngineEndpointRegistration; checkpoint: string; cwd: string;
@@ -68,6 +69,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   let input: Socket | undefined, output: Socket | undefined;
   let closed = false, lostReported = false;
   let adapter: ReturnType<typeof vendorAdapter> | undefined;
+  let resumeEvidence: ResumeEvidence | undefined;
   let runtime: Awaited<ReturnType<ReturnType<typeof vendorAdapter>['initialize']>> | undefined;
   prepareSpeechDrafts();
   const engine = new EngineLink(store, hosts.driverLaunchId, async () => boot.registration, () => !!input && !input.destroyed, engineDetached);
@@ -244,6 +246,10 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     }
     void read().catch(fail);
     runtime = await adapter.initialize();
+    const work = { executable: config.executable, configDir: config.configDir, workspace: boot.workspaceIdentity,
+      cwd: boot.cwd, selectedModel: config.officialDefaultModel ? undefined : config.model };
+    resumeEvidence = runtime.handshake ? agyResumeEvidence(work, args, runtime)
+      : codexResumeEvidence(work, args, runtime);
     await sample('idle');
   }
 
@@ -255,7 +261,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
             ...(installed.actualHostBuild && { actualHostBuild: installed.actualHostBuild }),
             ...(installed.actualDriverVersion && { actualDriverVersion: installed.actualDriverVersion }),
             ...(observed.version && { actualExecutableVersion: observed.version }),
-            configurationDigest: createHash('sha256').update(JSON.stringify(configuration)).digest('hex') };
+            configurationDigest: legacyConfigurationDigest(configuration) };
   }
 
   const endpoint = await hosts.bind(store, { ...address, execution: binding.execution, role: binding.round.role,
@@ -287,7 +293,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         endpoint.observe(next, { kind: 'driver.roundOpenedV2', header: replyHeader(frame.header.requestId),
           openRequestId: frame.header.requestId, session: address, target, workspaceIdentity: boot.workspaceIdentity,
           sourceRef: observed.sourceRef, ...(typeof observed.model === 'string' && { actualModel: observed.model }),
-          runtime: runtimeIdentity(observed),
+          ...(resumeEvidence && { resumeEvidence }), runtime: runtimeIdentity(observed),
           settings: { state: 'submitted', sourceRef: observed.sourceRef, settingsVersion: config.settingsVersion } });
       }, send: async () => {
         engine.flush();
@@ -329,8 +335,14 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         await call('resource', { milestone: { phase: 'ready', sourceRef: runtime.sourceRef } });
         firstResponse = false;
       }
-      const handshake = { session: address, runtime: runtimeIdentity(runtime), vendorSessionId: runtime.sessionId,
+      const handshake = { session: address, runtime: runtimeIdentity(runtime),
+        ...(initial.boundary?.resumeEvidenceVersion === resumeEvidenceReportVersion && resumeEvidence && { resumeEvidence }), vendorSessionId: runtime.sessionId,
         generation: initial.boundary?.generation ?? initial.resume?.generation ?? 1, positions: source.sealedCut.positions, sourceRef: runtime.sourceRef };
+      if (initial.boundary.original && (!handshake.resumeEvidence || compareResumeEvidence(initial.boundary.original, handshake) !== 'compatible')) {
+        closed = true;
+        await endpoint.releaseAtSafePoint();
+        return { state: 'failed' as const, reason: 'incompatible' as const, sourceRef: runtime.sourceRef, relinquished: address };
+      }
       await store.update(next => { next.vendorSessionId = runtime!.sessionId; next.previousCut = positions; });
       return handshake;
     },
@@ -353,7 +365,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       const state = store.snapshot();
       if (closed || !input || input.destroyed || !output || output.destroyed || !runtime?.sessionId || !state.previousCut ||
           state.vendorSessionId !== runtime.sessionId) throw Error('Native session is no longer attached');
-      return { session: address, runtime: runtimeIdentity(runtime), vendorSessionId: state.vendorSessionId,
+      return { session: address, runtime: runtimeIdentity(runtime),
+        ...(initial.boundary?.resumeEvidenceVersion === resumeEvidenceReportVersion && resumeEvidence && { resumeEvidence }), vendorSessionId: state.vendorSessionId,
         generation: state.vendorConnectionGeneration, positions: state.previousCut, sourceRef: runtime.sourceRef };
     },
     async accountStatus() {

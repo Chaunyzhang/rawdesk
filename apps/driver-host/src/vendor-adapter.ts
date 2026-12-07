@@ -214,7 +214,7 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
         if (p.model && model !== p.model) { await request(agy.setModel(sessionId, p.model)); model = p.model; }
         actualModel = nonEmptyString(model) ? model : undefined;
         return { sessionId, resumable: !!(agy.handshake?.resume || agy.handshake?.load), version: agy.handshake?.executableVersion,
-          model: actualModel, sourceRef: ready.evidence.sourceRef };
+          model: actualModel, handshake: agy.handshake!, modes: ready.result.modes, configOptions: ready.result.configOptions, sourceRef: ready.evidence.sourceRef };
       }
       await initializeCodex(io);
       const thread = await openCodexThread(io, { cwd: p.cwd, ...(p.model && { model: p.model }), baseInstructions: p.systemPrompt,
@@ -228,7 +228,8 @@ export function vendorAdapter(driver: 'codex' | 'agy', p: Ports) {
       }, thread.threadId, p.resume ? 'resume' : 'start', p.meterCheckpoint,
       typeof thread.model === 'string' && thread.model ? thread.model : undefined);
       return { sessionId: thread.threadId, resumable: thread.persisted, version: typeof thread.cliVersion === 'string' ? thread.cliVersion : undefined,
-        model: thread.model, sourceRef: thread.evidence.sourceRef };
+        model: thread.model, cwd: thread.cwd, sandbox: thread.sandbox, approvalPolicy: thread.approvalPolicy,
+        approvalsReviewer: thread.approvalsReviewer, sourceRef: thread.evidence.sourceRef };
     },
     execute(frame: ExecutionFrame) { return (agy ?? codex!).execute(frame); },
     meterCheckpoint() { return codex?.meter.checkpoint; },

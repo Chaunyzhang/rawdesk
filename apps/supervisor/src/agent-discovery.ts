@@ -8,7 +8,7 @@ import { readRecord } from './inventory.js';
 import { homedir } from 'node:os';
 import { join, posix, win32 } from 'node:path';
 import type { InstanceAddress } from '@rawdesk/contracts/base';
-import { prepareAgentEnvironment, localAgentNames as names, type LocalAgent } from '@rawdesk/contracts/harness';
+import { loginObservationFor, prepareAgentEnvironment, type LoginObservationCapabilities, localAgentNames as names, type LocalAgent } from '@rawdesk/contracts/harness';
 import { installedAccountStatus } from './account-probe.js';
 import { driverDeclaration } from './driver-declaration.js';
 import { hostSystemEnvironment } from './host-platform.js';
@@ -111,6 +111,7 @@ export async function discoverAgents(root: string, versionRoot: string, executio
       agent.driverVersion = declaration.actualDriverVersion;
     }
     let balance: Pick<NonNullable<Awaited<ReturnType<typeof installedAccountStatus>>>, 'ordinaryUsageAllowed' | 'credits'> | undefined;
+    let loginObservation: LoginObservationCapabilities | undefined;
     let windowIds: string[] | undefined;
     let subject: { subjectId: string; sourceRef: string } | undefined;
     if (!selected || !version || !agent.driverVersion) {
@@ -120,6 +121,7 @@ export async function discoverAgents(root: string, versionRoot: string, executio
       const reading = await installedAccountStatus(root, versionRoot, { driverId, configDir, executable, accountRef: configRef }, signal, location.home)
         .catch(() => undefined);
       if (signal.aborted) return;
+      if (reading) loginObservation = loginObservationFor(reading);
       if (reading?.subjectId && reading.identitySource) subject = { subjectId: reading.subjectId, sourceRef: reading.identitySource };
       if (reading?.credits || typeof reading?.ordinaryUsageAllowed === 'boolean')
         balance = { ...(typeof reading.ordinaryUsageAllowed === 'boolean' && { ordinaryUsageAllowed: reading.ordinaryUsageAllowed }),
@@ -134,13 +136,13 @@ export async function discoverAgents(root: string, versionRoot: string, executio
       } else if (reading?.state?.state === 'exhausted') {
         agent.state = 'exhausted';
         agent.reason = '这个 Agent 的常规额度已用完。';
-      } else if (reading?.authenticated && (driverId === 'claude' || reading.state?.state === 'available')) {
+      } else if (reading?.authenticated && (loginObservation?.loginOnlyRecovery || reading.state?.state === 'available')) {
         agent.state = 'available';
       } else {
         agent.reason = reading?.authenticated ? '这个 Agent 已登录，暂时查不到可用额度。' : '找到程序了，但还无法确认这个 Agent 的登录状态。';
       }
     }
-    return { agent, windowIds, subject, balance };
+    return { agent, windowIds, subject, balance, loginObservation };
   }));
   signal.throwIfAborted();
   return found.filter(entry => entry !== undefined);

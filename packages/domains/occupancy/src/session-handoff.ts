@@ -1,3 +1,4 @@
+import type { ResumeEvidence } from '@rawdesk/contracts/session-resume';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { HandoffStatus, HostSession, LiveResource, RoundRef, RuntimeIdentity, StreamPosition, VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { ProcessIdentity } from '@rawdesk/contracts/tree';
@@ -18,6 +19,7 @@ export type SessionConnection = {
   generation: number;
   version: SessionVersion;
   runtime: RuntimeIdentity;
+  resumeEvidence?: ResumeEvidence;
   bootId: string;
   agent: ProcessIdentity;
 };

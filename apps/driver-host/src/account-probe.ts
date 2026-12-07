@@ -1,6 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { officialEnvironment } from '@rawdesk/contracts/harness';
+import { loginObservationFor, officialEnvironment, type AccountProbeResult, type LoginObservationCapabilities } from '@rawdesk/contracts/harness';
+import { loginObservation as claudeLogin } from '@rawdesk/driver-claude/login-observation';
+import { loginObservation as codexLogin } from '@rawdesk/driver-codex/login-observation';
+import { loginObservation as agyLogin } from '@rawdesk/driver-agy/login-observation';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import type { AccountState } from '@rawdesk/contracts/driver';
@@ -11,6 +14,11 @@ import { accountSnapshot, windowReadings, type AccountSnapshot } from '@rawdesk/
 type Config = { executable: string; configDir: string; accountRef: string };
 const run = promisify(execFile);
 const subject = (email: string) => createHash('sha256').update(email).digest('hex');
+function declared(sample: AccountProbeResult, declaration: LoginObservationCapabilities): AccountProbeResult {
+  const loginObservation = loginObservationFor(sample, declaration);
+  return loginObservation ? { ...sample, loginObservation } : sample;
+}
+
 export function codexBalance(snapshot: AccountSnapshot) {
   const balances = new Set<bigint>();
   for (const { credits } of Object.values(snapshot.buckets)) {
@@ -29,17 +37,18 @@ type IdentityReply = { result: Record<string, unknown>; evidence: { observedAtMs
 export async function codexAccountStatus(accountRef: string, identity: IdentityReply, limits: () => Promise<AccountSnapshot>) {
   const { observedAtMs: identityTime, sourceRef: identitySource } = identity.evidence;
   const state = { accountRef, observedAtMs: identityTime, sourceRef: identitySource };
-  if (identity.result.account === null && identity.result.requiresOpenaiAuth === true) return { state: { ...state, state: 'loginRequired' } };
+  if (identity.result.account === null && identity.result.requiresOpenaiAuth === true) return { state: { ...state, state: 'loginRequired' as const } };
   const account = identity.result.account as { type?: string; email?: string } | undefined;
   if (account?.type !== 'chatgpt' || !account.email) return;
   const identityOnly = { state: { ...state, state: 'unknown' as const }, subjectId: subject(account.email), identitySource, authenticated: true };
   const snapshot = await limits().catch(() => undefined);
-  if (!snapshot) return identityOnly;
+  if (!snapshot) return declared(identityOnly, codexLogin);
   const { ordinaryUsageAllowed, sourceRef, observedAtMs } = snapshot;
   const reading: AccountState = { accountRef, sourceRef, observedAtMs, state: ordinaryUsageAllowed === true ? 'available' :
     ordinaryUsageAllowed === false ? 'exhausted' : 'unknown', windows: windowReadings(snapshot) };
-  return { state: reading, subjectId: subject(account.email), identitySource: state.sourceRef, authenticated: true,
-    ordinaryUsageAllowed, credits: codexBalance(snapshot) };
+  const credits = codexBalance(snapshot);
+  return declared({ state: reading, subjectId: subject(account.email), identitySource: state.sourceRef, authenticated: true,
+    ordinaryUsageAllowed, ...(credits && { credits }) }, codexLogin);
 }
 
 export async function claudeAccountStatus(config: Config, cwd: string) {
@@ -54,9 +63,9 @@ export async function claudeAccountStatus(config: Config, cwd: string) {
   const status = JSON.parse(stdout);
   const observedAtMs = Date.now(), sourceRef = 'claude/auth-status/' + randomUUID();
   const state = { accountRef: config.accountRef, observedAtMs, sourceRef };
-  if (status.loggedIn === false) return { state: { ...state, state: 'loginRequired' } };
+  if (status.loggedIn === false) return { state: { ...state, state: 'loginRequired' as const } };
   if (status.loggedIn !== true || typeof status.email !== 'string' || !status.email) return;
-  return { state: { ...state, state: 'unknown' }, authenticated: true, identitySource: sourceRef, subjectId: subject(status.email) };
+  return declared({ state: { ...state, state: 'unknown' }, authenticated: true, identitySource: sourceRef, subjectId: subject(status.email) }, claudeLogin);
 }
 
 export async function agyAccountStatus(config: Config, cwd: string, version: string, instanceRoot = cwd) {
@@ -76,8 +85,8 @@ export async function agyAccountStatus(config: Config, cwd: string, version: str
   if (!windows.length) return;
   const groups = new Set(windows.map(w => w.modelGroup));
   const exhausted = new Set(windows.filter(w => w.remainingFraction === 0).map(w => w.modelGroup));
-  return { boundUsage: true, authenticated: true, state: { accountRef: config.accountRef, observedAtMs, sourceRef,
-    state: exhausted.size === groups.size ? 'exhausted' : exhausted.size ? 'unknown' : 'available', windows: windows.map(w => w.reading) } };
+  return declared({ boundUsage: true, authenticated: true, state: { accountRef: config.accountRef, observedAtMs, sourceRef,
+    state: exhausted.size === groups.size ? 'exhausted' : exhausted.size ? 'unknown' : 'available', windows: windows.map(w => w.reading) } }, agyLogin);
 }
 
 // This process has no thread or tool session. Only initialization and the two account reads are sent.

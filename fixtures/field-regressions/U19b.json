@@ -6,8 +6,9 @@
   "status": "enforced",
   "owner": "F04",
   "b": {
-    "path": "apps/engine/test/stage-3/task-ichain/appointments.test.ts",
-    "name": "redeems an existing queued Stage-1 dispatch in owner/ceo using the preset PM’s Agent and the original scope"
+    "path": "apps/engine/test/stage-3/task-3f-04/appointments.test.ts",
+    "name": "U19b 016 world mail uses the appointment shown by default and exact queries",
+    "coverage": "世界派单经过正式开轮许可；核对默认查询的业务任命、显式世界查询、原世界工作区和授权。"
   },
   "assertion": "已有，世界来信给业务岗，开轮实际命中业务范围任命。",
   "d": "派单，在世界级发信后观察业务 PM 领单并开轮。",

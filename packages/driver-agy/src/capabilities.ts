@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { canonicalJson } from '@rawdesk/contracts/base';
+import type { ResumeEvidence } from '@rawdesk/contracts/session-resume';
 import type { HarnessCapabilities, RuntimeIdentity } from '@rawdesk/contracts/harness';
 import { nonEmptyString, object } from './events.js';
 
@@ -47,4 +50,24 @@ export function sessionParameters(config: AgySessionConfig, handshake: ReturnTyp
   if (append && !handshake.append) throw new Error('ACP did not advertise systemPrompt.append');
   return { cwd: config.cwd, mcpServers: config.mcpServers,
     ...(append ? { _meta: { antigravity: { systemPrompt: { append } } } } : {}) };
+}
+
+export function agyResumeEvidence(work: object, args: readonly string[], observed: {
+  sourceRef: string; model: unknown; handshake: ReturnType<typeof negotiate>;
+  modes: unknown; configOptions: unknown;
+}): ResumeEvidence {
+  const digest = (value: unknown) => createHash('sha256').update(canonicalJson(value)).digest('hex');
+  const options = Array.isArray(observed.configOptions) ? observed.configOptions.map(option => {
+    const entry = object(option);
+    return [entry?.id, entry?.currentValue];
+  }).sort(([a], [b]) => {
+    const x = String(a), y = String(b);
+    return x < y ? -1 : x > y ? 1 : 0;
+  }) : undefined;
+  return { version: 1, sourceRef: observed.sourceRef,
+    executionDigest: digest({ work, model: observed.model, append: observed.handshake.append,
+      options: args.filter(arg => !['--stdio', '--disable-telemetry'].includes(arg) && !arg.startsWith('--include-default-customizations')) }),
+    authorizationDigest: digest({ mcp: 'rawdesk', permission: 'session/request_permission',
+      customizations: args.filter(arg => arg.startsWith('--include-default-customizations')),
+      currentMode: object(observed.modes)?.currentModeId, options }) };
 }

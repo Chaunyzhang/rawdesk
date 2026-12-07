@@ -5,17 +5,17 @@ import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { OpenRound } from '@rawdesk/contracts/driver';
-import { readAccountBinding, readRegisteredAccount } from '@rawdesk/occupancy/accounts';
+import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { handoffInputRef, type Occupant } from '@rawdesk/occupancy/attempt';
 import { claimHandoffInput } from '@rawdesk/occupancy/handoff';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { explicitProfile, missingAccountNotice, type LaunchProfile, type LegacyExecutionConfig } from './account-config.js';
-import { observeDiscoveredLogin } from './account-recovery.js';
+import { accountProfileSnapshotRef, observeDiscoveredLogin, readOriginalAccountSnapshot } from './account-recovery.js';
 import { currentBoundaryCredentials } from './boundary-credentials.js';
 import { handoffPrompt } from './handoff-material.js';
 import { remoteProfile, type PeerLink } from './peer-placement.js';
-import { roleAgent } from './role-agent.js';
+import { appointedInput, roleAgent } from './role-agent.js';
 import { prepareRoleSession, settingsFor, type RoleSelection } from './role-input.js';
 import type { LocalMail, LocalRoundDeps } from './round-admission.js';
 import { boundaryServed } from './round-boundary.js';
@@ -28,32 +28,34 @@ export interface IdleRound {
   configuration: string; systemPrompt?: string; through: number; cliSecret: string; occupancyGeneration: number;
 }
 
-const accountSnapshot = (binding: Pick<LaunchProfile, 'accountRef' | 'accountConfigVersion'>) =>
-  ({ domain: 'backups.configuration', id: JSON.stringify(['account', binding.accountRef, binding.accountConfigVersion, null]) });
-
 // Both phases run in the caller's writer transaction. Only an admitted intent freezes the profile and claims a handoff input.
 export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'options' | 'db' | 'idle'>,
   tx: WriteTransaction, role: RoleAddress, { selected, prior, currentId, wait, trigger }: LocalMail,
   local: LegacyExecutionConfig | undefined, unsent?: MailIntent) {
   const { scope, workspace } = selected;
-  const snapshot = prior && tx.readRow(accountSnapshot(prior.binding))?.value.contents;
-  const frozen: LaunchProfile | undefined = unsent?.launchProfile ?? (typeof snapshot === 'string' ? JSON.parse(snapshot) : undefined);
-  const account = roleAgent(tx, role, scope, local, true);
-  // The Stage-1 profile describes exactly one local Claude installation. Never
-  // use its executable, price, or credentials for a different registration.
-  const localBinding = account.source === 'explicit' && isDeepStrictEqual(account.account.registration.execution, options.instance);
-  const configured = account.source === 'legacy' ? account.config : localBinding
+  const original = unsent && readOriginalAccountSnapshot(tx, unsent.round);
+  if (unsent && (!original || original.intent.intentId !== unsent.intentId || !isDeepStrictEqual(unsent.tree, original.intent.tree) ||
+      !isDeepStrictEqual(selected.scope, original.scope) || !isDeepStrictEqual(selected.workspace, original.intent.workspace))) return;
+  if (original) unsent = original.intent;
+  // Early Stage-1 writers only recorded the local profile ID and version.
+  const frozen = original?.profile ?? (original && local?.accountRef === original.binding.accountRef &&
+    local.accountConfigVersion === original.binding.accountConfigVersion ? local : undefined);
+  const account = !unsent ? roleAgent(tx, role, scope, local, true) : undefined;
+  const localBinding = account?.source === 'explicit' && isDeepStrictEqual(account.execution, options.instance);
+  const configured = account?.source === 'legacy' ? account.config : localBinding
     ? explicitProfile(options.endpoint.instanceRoot, account.account, account.binding.selection, local) : undefined;
-  const profile: LaunchProfile | undefined = frozen ?? configured;
+  const profile: LaunchProfile | undefined = unsent ? frozen : configured;
   if (!profile) {
-    if (account.source === 'missing' || localBinding) {
-      const notice = missingAccountNotice(tx, role, scope, localBinding);
+    if (account?.source === 'missing' || account?.source === 'unavailable' || localBinding) {
+      const notice = missingAccountNotice(tx, role, scope, !!localBinding || account?.source === 'unavailable');
       if (notice.rows.length) tx.apply(notice);
     }
     return;
   }
   if (configured) {
-    const rows = clearAgentMissing(tx, role, scope);
+    const id = JSON.stringify(['execution.accountMissing', scope.businessId ?? null, role.roleId]);
+    const version = tx.readRow({ domain: 'owner-inbox.item', id })?.version;
+    const rows = clearAgentMissing(tx, role, scope, version);
     if (rows.length) tx.apply({ rows });
   }
   if (!unsent && profile.account) {
@@ -67,11 +69,11 @@ export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'o
   }
   const currentSession = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.sessionId;
   const restored = typeof currentSession === 'string' ? restoredRound(tx, role.roleId, currentSession) : undefined;
-  const config = restored && restored.runtime.accountRef === profile.accountRef && restored.runtime.accountConfigVersion === profile.accountConfigVersion
+  const config = !unsent && restored && restored.runtime.accountRef === profile.accountRef && restored.runtime.accountConfigVersion === profile.accountConfigVersion
     ? { ...profile, driverVersion: restored.version.driverVersion } : profile;
-  const model = !frozen && account.source === 'explicit' ? account.binding.selection.model ?? config.model : config.model;
-  const appointed = config.account || account.source === 'legacy' && 'inherited' in account;
-  const input = unsent?.roleInput ?? settingsFor(tx, role, selected);
+  const model = account?.source === 'explicit' ? account.binding.selection.model ?? config.model : config.model;
+  const appointed = config.account || account?.provenance === 'inherited' || unsent?.launchProfile;
+  const input = unsent?.roleInput ?? appointedInput(settingsFor(tx, role, selected), account);
   const pendingTree = restored && !boundaryServed(db, restored.handoffId) ? restored.session.tree : undefined;
   const immutableSeat = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
   const sameBoundary = !!pendingTree && !!immutableSeat && immutableSeat.model === model &&
@@ -127,7 +129,7 @@ export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'o
   };
   const budget = budgetFor(config, db);
   const finish = (intent: MailIntent) => {
-    const ref = accountSnapshot(config);
+    const ref = accountProfileSnapshotRef(config);
     if (!tx.readRow(ref)) tx.apply({ rows: [{ ref, expectedVersion: 0, next: { version: 1,
       value: { contents: canonicalOwnerJSON(config) } } }] });
     const first = claimHandoffInput(tx, round)?.input;
@@ -144,16 +146,24 @@ export function prepareLocalInput({ options, db, idle }: Pick<LocalRoundDeps, 'o
 
 export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress, link: PeerLink, seat: Occupant,
   selected: RoleSelection & { workspace: WorkspaceRef }, unsent?: MailIntent) {
-  const selection = readAccountBinding(tx, role, selected.scope)?.selection ?? { accountRef: seat.accountRef, model: seat.model };
-  const account = readRegisteredAccount(tx, seat.accountRef);
-  if (!account || account.suspectedIdentitySourceRef || selection.accountRef !== seat.accountRef) return;
-  const profile = remoteProfile(db, tx, role, 'execution.prepare', seat.execution, selection, account.account, selected.workspace);
+  const original = unsent && readOriginalAccountSnapshot(tx, unsent.round);
+  if (unsent && (!original?.account || original.intent.intentId !== unsent.intentId || !isDeepStrictEqual(unsent.tree, original.intent.tree) ||
+      !isDeepStrictEqual(selected.scope, original.scope) || !isDeepStrictEqual(selected.workspace, original.intent.workspace))) return;
+  if (original) unsent = original.intent;
+  const appointed = !unsent ? roleAgent(tx, role, selected.scope, undefined, true) : undefined;
+  if (appointed && appointed.source !== 'missing' && appointed.source !== 'explicit') return;
+  const account = original?.account ?? readRegisteredAccount(tx, seat.accountRef)?.account;
+  const selection = appointed?.selection ?? { accountRef: seat.accountRef, model: seat.model };
+  const registered = account && readRegisteredAccount(tx, account.accountRef);
+  if (!account || !registered || registered.suspectedIdentitySourceRef || !isDeepStrictEqual(registered.account, account) ||
+      selection.accountRef !== seat.accountRef || account.accountRef !== seat.accountRef) return;
+  const profile = remoteProfile(db, tx, role, 'execution.prepare', seat.execution, selection, account, selected.workspace);
   if ('error' in profile) return;
   const estimate = link.estimate;
   if (!estimate || !Number.isSafeInteger(estimate.estimatedMicros) || estimate.estimatedMicros < 0) return;
   const windows = profile.accountWindowIds.map(id => estimate.windows?.find(w => w.windowId === id));
   if (windows.some(w => !w || !Number.isSafeInteger(w.reservedBps) || w.reservedBps < 0)) return;
-  const input = unsent?.roleInput ?? settingsFor(tx, role, selected);
+  const input = unsent?.roleInput ?? appointedInput(settingsFor(tx, role, selected), appointed);
   const holder = unsent?.round ?? prepareRoleSession(db, tx, role, input, {
     execution: profile.execution, accountRef: profile.accountRef, accountConfigVersion: profile.accountConfigVersion,
     driverVersion: link.driverVersion ?? profile.driverVersion, model: seat.model, accountWindowIds: profile.accountWindowIds,
@@ -164,5 +174,5 @@ export function preparePeerInput(db: DatabaseSync, tx: WriteTransaction, role: R
   const round = unsent?.round ?? { role, sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration,
     roundId: randomUUID(), attemptId: randomUUID() };
   const tree = unsent?.tree ?? { launchId: randomUUID(), treeId: randomUUID(), treeGeneration: 1 };
-  return { account: account.account, profile, estimate, windows, input, round, tree };
+  return { account, profile, estimate, windows, input, round, tree };
 }

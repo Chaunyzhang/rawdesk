@@ -1,3 +1,4 @@
+import { resumeEvidenceReportVersion } from '@rawdesk/contracts/session-resume';
 import { posix } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -42,7 +43,7 @@ export const driverHandshakeAck: D.DriverHandshakeACK = { kind: 'driver.handshak
 // The legacy control loop installs its live handle on driver.roundOpened.
 // Register this advertisement with the typed session/control path.
 export const harnessHandshakeAck: D.DriverHandshakeACK = { kind: 'driver.handshakeAck', reportVersions: {
-  ...driverHandshakeAck.reportVersions, 'driver.roundOpenedV2': 1, 'driver.formPending': 1, 'driver.subagent': 1,
+  ...driverHandshakeAck.reportVersions, 'driver.roundOpenedV2': resumeEvidenceReportVersion, 'driver.formPending': 1, 'driver.subagent': 1,
   'driver.commandCapabilities': 1, 'driver.accountState': 1, 'driver.meterReading': 1, 'driver.speechDraft': 1,
 } };
 

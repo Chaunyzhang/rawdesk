@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isCreateWorldRequest, readExecutionScope } from '@rawdesk/contracts/base';
 import type { CommandError, WorldAddress, ExecutionScope, FailedReceipt, MessageAuthor, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { HarnessSelection } from '@rawdesk/contracts/harness';
-import { accountBindingRef, readAccountBinding, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
+import { accountBindingRef, inheritedBindingChange, readAccountBinding, readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
 import type {
   OrganizationObject, OrganizationRevision, OrganizationSubject, RevisionList, RoleAvatarRef, RoleSettings,
 } from '@rawdesk/contracts/organization';
@@ -329,6 +329,8 @@ export function organizationHandlers(preset: WorldPreset, definitions: readonly 
             readExecutionScope(tx.world.worldId, executionScope), selection, 0, previous);
           if ('error' in appointment) return appointment;
           rows.push(...appointment.rows);
+          if (!requested && readRegisteredAccount(tx, selection.accountRef))
+            rows.push(inheritedBindingChange({ ...tx.world, roleId: id }, readExecutionScope(tx.world.worldId, executionScope)));
         }
         // This is the legacy roster projection. The authoritative new object has its own version.
         rows.push({ ref: worldRef, expectedVersion: world.version, next: { version: world.version,
