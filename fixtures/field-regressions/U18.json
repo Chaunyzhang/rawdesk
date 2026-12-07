@@ -10,11 +10,15 @@
     "name": "RAW builds Skill实验室 and its reporting lines, appoints an Agent and delivers mail to the new Leader"
   },
   "assertion": "已有，岗位用最少参数建业务，参数错时指出正确分支。",
-  "d": "派单，RAW 从正式 MCP 建业务再按公开接口核实。",
+  "d": "派单与读侧（apps/supervisor/test/slice-ichain/chain.test.ts、apps/engine/test/slice-3f-08/views.slice.test.ts），RAW 从正式 MCP 建业务再按公开接口核实。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
     "required": "老板原信、RAW 工具回执、重开后「Skill实验室」业务版本。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "cac2d79~1（8f23952）：MCP 工具提示暴露建世界分支、错字段定位含糊；另 6fd7476 前 node+selection 错误映射仍缺精确 hint（早期契约早于 184d375 world 改名）。",
+    "green": "原修 cac2d79/8a90fc8（iorg）、08800c4（i18 #18 direct 会话）及 4eecf60（F08 node+selection 提示与 views.slice.test.ts 建 lab 节点）；B 用例 task-iorg/organization.test.ts 在 4eecf60 通过。"
+  }
 }
