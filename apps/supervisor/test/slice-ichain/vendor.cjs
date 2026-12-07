@@ -1,6 +1,6 @@
 // A Claude stream-json peer. Only the SDK's actual user input can produce a
 // receipt. Each simulated Agent calls the MCP endpoint supplied to its own process.
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { appendFileSync, existsSync, readFileSync, renameSync, unwatchFile, watchFile, writeFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { createInterface } = require('node:readline');
@@ -35,9 +35,16 @@ createInterface({ input: process.stdin }).on('line', line => {
       const reply = join(dir, 'reply-' + rpc.id);
       let response;
       try {
-        const result = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', connection: 'close' },
-          body: JSON.stringify(rpc), signal: AbortSignal.timeout(5000) });
-        response = { status: result.status, rpc: await result.json() };
+        if (rpc.method === 'fixture/document') {
+          const file = join(process.cwd(), '验收记录.md');
+          if (rpc.params.body !== undefined) writeFileSync(file, rpc.params.body, { flag: 'wx' });
+          const bytes = readFileSync(file);
+          response = { status: 200, body: bytes.toString('utf8'), digest: createHash('sha256').update(bytes).digest('hex') };
+        } else {
+          const result = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', connection: 'close' },
+            body: JSON.stringify(rpc), signal: AbortSignal.timeout(5000) });
+          response = { status: result.status, rpc: await result.json() };
+        }
       } catch (error) { response = { error: String(error) }; }
       writeFileSync(reply + '.tmp', JSON.stringify(response), { mode: 0o600 });
       renameSync(reply + '.tmp', reply);
