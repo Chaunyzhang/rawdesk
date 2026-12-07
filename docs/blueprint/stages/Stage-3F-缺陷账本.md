@@ -1,6 +1,6 @@
 # Stage-3F 缺陷账本
 
-**施工起点为 `184d375`，F12 首轮收口截面为 `4eecf60`（含 `i18`/`i19`、`F01`～`F11`、`del1`、`del2`），本轮复审按当前 `build/int2` 基线 `9fe2e9d` 同步更新（已合入 `F08b`，关闭 `R-3f-08-r2-01`、`R-3f-08-r2-02`、`G3f-alloc` 三项；并行 `del3` 仍正改写 `U17` 并清理 `del2` 两项遗留）。** 原诊断表取 `f9093e7` 和协调 1～389 的 499 条并按 `184d375` 更新至 501 条；本次随 `Stage-3F` 补入 #18（`U21`，`08800c4`）、#19（`U22`，`cbab3fa`）、12-06～12-07 全部 Stage-3F 审查记录（`R-i18-*`、`R-i19-*`、`R-3f-*`、`R-3f-del*`）及门槛记录（`G3f-*`），并重核原 12 条未修与 56 条不确定记录。现有 **575 条记录**，真实使用 31 条、审查拦下 491 条、门槛发现 53 条。
+**施工起点为 `184d375`，F12 首轮收口截面为 `4eecf60`（含 `i18`/`i19`、`F01`～`F11`、`del1`、`del2`），本轮复审按当前 `build/int2` 基线 `9fe2e9d` 同步更新（已合入 `F08b`，关闭 `R-3f-08-r2-01`、`R-3f-08-r2-02`、`G3f-alloc` 三项；`del3` 已于 `a96712c` 合入，改写 `U17` 并清理 `del2` 两项遗留）。** 原诊断表取 `f9093e7` 和协调 1～389 的 499 条并按 `184d375` 更新至 501 条；本次随 `Stage-3F` 补入 #18（`U21`，`08800c4`）、#19（`U22`，`cbab3fa`）、12-06～12-07 全部 Stage-3F 审查记录（`R-i18-*`、`R-i19-*`、`R-3f-*`、`R-3f-del*`）及门槛记录（`G3f-*`），并重核原 12 条未修与 56 条不确定记录。现有 **575 条记录**，真实使用 31 条、审查拦下 491 条、门槛发现 53 条。
 
 原表代码位置保留诊断时的路径和行号。有提交前缀的位置按该提交读取。用 `git diff --name-status -M --diff-filter=R 1eada77 184d375` 查 16 个改名路径，用 `git show 184d375:<新路径>` 查施工源码。回归栏的 i17 新增用例按施工起点读取。
 
@@ -46,7 +46,7 @@
 
 ## 真实使用
 
-本表保留原现场和诊断行号，修复状态及 B/D 回归测试已随 Stage-3F 更新至 F12 收口截面 `4eecf60`（并标明并行 `del3` 改写中的 `U17` 及待闭源桌面/原现场验证的 `U07f`、`U07g`）。
+本表保留原现场和诊断行号，修复状态及 B/D 回归测试已随 Stage-3F 更新至 F12 收口截面 `4eecf60`（`U17` 已由 `del3` 于 `a96712c` 改写，另标待闭源桌面/原现场验证的 `U07f`、`U07g`）。
 
 | 编号 | 发现日期 | 来源及出处 | 现象 | 类别 | 根因及主线位置 | 严重度 | 状态 | 回归测试 | 是否复发 |
 |---|---|---|---|---|---|---|---|---|---|
@@ -74,7 +74,7 @@
 | U14 | 2026-12-06 | 真实使用 · #14 | 空闲常驻 Agent 接到老板的话需 0.21–0.42 秒。 | 性能与资源 | 交接各段原无同一消息的时间证据。提交、宿主检查点和树身份核对均有开销。 `apps/engine/src/execution/open-round.ts:83` | 一般 | 已修并进主线 | `scripts/test-3f-performance.mjs`（`U14` 快测 B 已 `enforced`，F11 `f280e38`）；D：`apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts`（厂商确收留 F 阶段） | 第1次（未见同根复现） |
 | U15 | 2026-12-06 | 真实使用 · #15 | 模型动手或轮结束后，岗位页最多晚 1.5 秒才更新。 | 读写投影与控制入口 | 只订阅信箱行，活动与在岗提交未唤醒同一订阅。 `apps/engine/src/runtime/final-collection.ts:44` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i16/subscription.test.ts`（B 已 `enforced`）及 `apps/engine/test/stage-3/task-3f-08/field.test.ts`（`4eecf60` `activity.subscribe` 唤醒）；D：`apps/engine/test/slice-3f-08/views.slice.test.ts` | 第1次（未见同根复现） |
 | U16 | 2026-12-06 | 真实使用 · #16 | 长回答要等整段生成才出现。 | 厂商协议 | 驱动只上报正式段落，宿主和读侧缺按轮的临时草稿通道。 `packages/driver-claude/src/sdk.ts:151` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-08/field.test.ts`（`U16` F08 `4eecf60` B 已 `enforced`）；D：`apps/engine/test/slice-3f-08/views.slice.test.ts`、`apps/supervisor/test/slice-i16/{claude,codex,agy}.slice.test.ts` | 第1次（未见同根复现） |
-| U17 | 2026-12-06 | 真实使用 · #17 | 给岗位选 Agent 仍需先登记账号和配置目录。 | 岗位任命与登录 | 旧任命以账号引用为主体。1eada77 中 016 已从旧绑定投影岗位 Agent 及登录去向。 `packages/domains/occupancy/src/accounts.ts:91` 已核合入 1eada77。**del3 改写中**（`9508d0d` del1 暂留 A1 回补以保 `U17`，正交 `del3` 按 `{accounts, localAgents}` 改写） | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-i17/agents.test.ts`（`U17` 现仍 `enforced` 钉旧格式，**del3 改写中**）、`apps/engine/test/slice-i17/agents.slice.test.ts` | 第1次（未见同根复现） |
+| U17 | 2026-12-06 | 真实使用 · #17 | 给岗位选 Agent 仍需先登记账号和配置目录。 | 岗位任命与登录 | 旧任命以账号引用为主体。1eada77 中 016 已从旧绑定投影岗位 Agent 及登录去向。 `packages/domains/occupancy/src/accounts.ts:91` 已核合入 1eada77。`del3`（`a96712c`）已删 A1 回补，按 `{accounts, localAgents}` 改写 | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-i17/agents.test.ts`（`U17` `enforced`，`del3` `a96712c` 已改写为新格式）、`apps/engine/test/slice-i17/agents.slice.test.ts` | 第1次（未见同根复现） |
 | U18 | 2026-12-06 | 真实使用 · iorg 现场、ichain 现场3、协调347 | RAW 建「Skill实验室」试三次都报目标字段错，误以为无权限。 | 读写投影与控制入口 | MCP 拿互斥分支第一条错误，岗位工具还展示只有老板可走的建世界分支。说明缺最小建业务参数。 `apps/engine/src/mcp/tool-schema.ts:157` | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-iorg/organization.test.ts`（B 已 `enforced`）及 `apps/engine/test/stage-3/task-3f-08/field.test.ts`（`4eecf60` `node+selection` 提示）；D：`apps/supervisor/test/slice-ichain/chain.test.ts`、`apps/engine/test/slice-3f-08/views.slice.test.ts` | 第1次（未见同根复现） |
 | U19a | 2026-12-06 | 真实使用 · ichain 现场1、协调348 | PM 有黄点，打开岗位页却没有派单正文。 | 消息与事务 | 正文随原信存进 owner/ceo，只查 owner/pm 会漏读。派单原来强制挑会话。 `packages/command-runtime/src/assignment-commands.ts:214` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-07/field.test.ts`（`U19a` F07 `6fd7476` B 已 `enforced`）；D：`apps/supervisor/test/slice-ichain/chain.test.ts`、`apps/supervisor/test/slice-3f-07/paired-chain.slice.test.ts` | 第1次（未见同根复现） |
 | U19b | 2026-12-06 | 真实使用 · ichain 现场1、作者回复 | 同一单已经入库并点名 PM，却长期 queued、没人领。 | 岗位任命与登录 | 原单以世界为工作范围，旧解析器在此查业务岗任命失败，缺开轮和消费回执。 `apps/engine/src/execution/role-agent.ts:24` | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-04/appointments.test.ts`（`U19b` F04 `43412ff` 独立 B 已 `enforced`）；D：`apps/supervisor/test/slice-ichain/chain.test.ts`、`apps/engine/test/slice-i17/agents.slice.test.ts` | 开轮类入口只在工作范围查任命 · 第1次 |
@@ -788,8 +788,8 @@
 
 ## Stage-3F 尚未关闭与并行收口项汇总
 
-1. **并行 `del3` 在途项**：
-   - `U17`（`fixtures/field-regressions/U17.json` & `apps/engine/test/stage-3/task-i17/agents.test.ts:172`）：当前仍钉根 `execution.json` 旧格式（`del1` 保留），**del3 改写中**；
+1. **`del3` 已关闭项**（`a96712c` 合入，调度方 12-07 核对生产代码零残留；仅 `packages/sqlite-store/test/stage-3/task-del2/legacy-schema-snapshot.json` 旧快照仍含两名，归 Stage-3G G04 删除）：
+   - `U17`（`fixtures/field-regressions/U17.json` & `apps/engine/test/stage-3/task-i17/agents.test.ts:172`）：已按 `{accounts, localAgents}` 改写，A1 回补删除；
    - `R-3f-del2-r1-01`（`packages/domains/budget/src/limits.ts:57,92-102`、`reserve.ts:186,245`、`settle.ts:64,116` `windowResetAtMs` 与 `cycle===undefined` 回退）；
    - `R-3f-del2-r1-02`（`packages/sqlite-store/migrations/world.sql:725` `inbox_time_update` 触发器 `$.legacyResolved`）及 `del3-待并入.md` 其馀 3 项（`inbox_legacy_account_reminders`、F05 阻塞项 `A1a`/`A2`/`A4`/`A9`、跨版本 `version-host`/`version-resume` 删净）。
 2. **随当前基线 `build/int2 9fe2e9d`（`F08b`）新关闭项**（原 F12 初稿标为 `未修`，现已合入主线）：
