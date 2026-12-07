@@ -3,7 +3,7 @@ import type { firstWorldThreads } from './world-threads.js';
 import { controlRoute } from '../execution/host-control.js';
 import { peerArtifactAccess, assignmentAttachments, executionAttachments } from '../execution/peer-artifacts.js';
 import type { ScopedArtifactRef } from '@rawdesk/contracts/work';
-import { BroadcastChannel, MessageChannel, type MessagePort } from 'node:worker_threads';
+import { BroadcastChannel, MessageChannel, Worker, type MessagePort } from 'node:worker_threads';
 import { RoundUpdates, type DraftInput, type RoundCommit } from './round-updates.js';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
@@ -34,7 +34,7 @@ import { readOriginalGraph, workRecordId, type GraphAccess } from '@rawdesk/sear
 import { sessionBoundaryStatus } from '@rawdesk/occupancy/session-handoff';
 import { boundaryRoundVersion } from '../execution/round-boundary.js';
 import {
-  startWorldThread, worldThreadClient, serveWorldThread, verifyWorld, watermark, type WorldDatabase,
+  worldThreadClient, serveWorldThread, verifyWorld, watermark, type WorldDatabase,
 } from '@rawdesk/sqlite-store/world-db';
 import { snapshotReader, type WorldRead, type WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import { type ApprovalReader, lookupTool } from '../execution/approval-commands.js';
@@ -69,22 +69,26 @@ type FinalQuery =
 
 export function createFinalReaders(entry: URL, sharedPort?: MessagePort, takePreloaded?: ReturnType<typeof firstWorldThreads>['take']) {
   const remote = sharedPort && worldThreadClient<FinalQuery, unknown>(sharedPort);
-  const startFinalReader = (options: WorldDatabase & { channel: string }) =>
-    startWorldThread<FinalQuery, unknown, typeof options & { finalReader: true }>(entry, { ...options, finalReader: true }, takePreloaded);
-  const finalReaders = new Map<string, ReturnType<typeof startFinalReader>>();
+  const finalReaders = new Map<string, ReturnType<typeof worldThreadClient<FinalQuery, unknown>>>();
+  let closing = false;
   function finalReader(options: Start, worldId: string) {
+    if (closing) throw new Error('World reader is closing');
     if (remote) return remote;
     const path = worldFile(options, worldId);
-    let reader = finalReaders.get(path);
-    if (!reader) {
-      reader = startFinalReader({ path, world: { ...options.instance, worldId }, channel: options.launch + '/' + worldId });
-      finalReaders.set(path, reader);
-    }
+    const current = finalReaders.get(path);
+    if (current) return current;
+    const data = { path, world: { ...options.instance, worldId }, channel: options.launch + '/' + worldId, finalReader: true };
+    const worker = takePreloaded?.(data) ?? new Worker(entry, { workerData: data });
+    const reader = worldThreadClient<FinalQuery, unknown>(worker);
+    finalReaders.set(path, reader);
+    worker.once('exit', () => {
+      if (finalReaders.get(path) === reader) finalReaders.delete(path);
+    });
     return reader;
   }
   function worldReader(options: Start, worldId: string) {
     return {
-      read: (query: WorldRead = {}) => finalReader(options, worldId).request({ kind: 'snapshot', query }) as Promise<WorldSnapshot>,
+      read: async (query: WorldRead = {}) => finalReader(options, worldId).request({ kind: 'snapshot', query }) as Promise<WorldSnapshot>,
       writerPort() {
         const { port1, port2 } = new MessageChannel();
         serveWorldThread<FinalQuery, unknown>(q => finalReader(options, worldId).request(q), () => {}, port1);
@@ -92,7 +96,10 @@ export function createFinalReaders(entry: URL, sharedPort?: MessagePort, takePre
       },
     };
   }
-  const closeFinalReaders = () => Promise.all([...finalReaders.values(), ...(remote ? [remote] : [])].map(reader => reader.close()));
+  function closeFinalReaders() {
+    closing = true;
+    return Promise.all([...finalReaders.values(), ...(remote ? [remote] : [])].map(reader => reader.close()));
+  }
   return { finalReader, worldReader, closeFinalReaders };
 }
 export type FinalReaders = ReturnType<typeof createFinalReaders>;

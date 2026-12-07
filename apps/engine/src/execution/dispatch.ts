@@ -207,7 +207,7 @@ export function markUnconfirmed(tx: WriteTransaction, send: UnconfirmedSend & { 
   const { attemptId, reason } = send;
   const ref = attemptRef(attemptId);
   const attempt = tx.readRow(ref)?.value as RoundAttempt<'wire'> | undefined;
-  if (!attempt || attempt.terminalSourceId || attempt.state === 'released') return;
+  if (!attempt || attempt.terminalSourceId || attempt.state === 'released' || attempt.state === 'terminated') return;
   const intent = tx.readRow(intentRef(attemptId))!.value as MailIntent;
   const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as RoundPermit<'wire'>;
   const itemId = invalidReportItemId(attemptId);

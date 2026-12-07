@@ -23,11 +23,12 @@ import { placementRef } from '@rawdesk/occupancy/attempt';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { agentName, clearReminder, failureBody, openReminder, organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
+import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
 import { roleAgent, type AppointedRoleInput, type RoundAppointment } from './role-agent.js';
 import { sameVendorRound } from './ingest.js';
 import { confirmedProviderHost, observeProviderSession, witnessedProviderSession } from './provider-requests.js';
 import { sessionResources } from './subagent-reports.js';
-import { attemptRef, intentRef, nextMailSelection, occurrenceSelection, put, type MailIntent, type WakeRequest } from './wake.js';
+import { attemptRef, intentRef, nextMail, nextMailSelection, occurrenceSelection, put, type MailIntent, type WakeRequest } from './wake.js';
 
 const loginKind = 'execution.ACCOUNT_LOGIN_REQUIRED';
 const quotaKind = 'execution.ACCOUNT_QUOTA_EXHAUSTED';
@@ -500,14 +501,16 @@ export type PeerAccountCheck = Pick<WakeRequest, 'round' | 'tree' | 'occurrence'
 function recheckSelection(db: DatabaseSync, tx: TransactionReader, request: WakeRequest | PeerAccountCheck) {
   const { round, roleInput } = request;
   const occurrence = request.occurrence && occurrenceSelection(db, tx, round.role, request.occurrence);
-  const wake = request.occurrence ? occurrence : nextMailSelection(db, tx, round.role);
+  const mail = !request.occurrence && nextMail(db, tx, round.role);
+  const wake = occurrence || (mail && mail.selection);
   if (!wake || (roleInput && (!equal(roleInput.scope, wake.scope) || !equal(roleInput.workspace, wake.workspace)))) return;
+  const source = mail ? { domain: 'conversations.message', id: mail.first.messageId } : occurrenceRef(request.occurrence!.id);
   const target = recheckTarget(db, tx, round.role, wake.scope);
   if (!target || target.sessionId !== round.sessionId || target.occupancyGeneration !== round.occupancyGeneration) return;
   const { attempt } = occupancyOf(tx, round.role);
   if (attempt?.state === 'needsReconciliation' || (attempt && attempt.binding.round.sessionId === round.sessionId &&
       !attempt.terminalSourceId && attempt.state !== 'released' && attempt.state !== 'terminated')) return;
-  return { wake, target, conversationId: occurrence?.conversationId };
+  return { wake, source, sourceVersion: tx.readRow(source)!.version, target, conversationId: occurrence?.conversationId };
 }
 
 // A window reset, reconnect and the owner's Continue action use the same two
@@ -521,7 +524,16 @@ export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest 
   const { round, tree } = request;
   const selected = await ports.write(tx => {
     const selection = recheckSelection(db, tx, request);
-    if (selection) return { ...selection,
+    if (!selection) return;
+    const { target, wake, source, sourceVersion } = selection;
+    const pending = accountRecheckRef(round.role, round.sessionId, wake.scope, target.account.accountRef);
+    const before = tx.readRow(pending);
+    if ('estimate' in request) {
+      const value = { pending: true, wake: source, sourceVersion, occupancyGeneration: target.occupancyGeneration,
+        bindingVersion: target.bindingVersion, ...(target.session && { originalAttemptId: target.session.round.attemptId }) };
+      if (!equal(before?.value, value)) put(tx, pending, value);
+    }
+    return { ...selection, pending, pendingVersion: tx.readRow(pending)?.version,
       statusVersion: tx.readRow(accountStatusRef(selection.target.account.accountRef))?.version ?? 0 };
   });
   if (!selected) return;
@@ -529,7 +541,8 @@ export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest 
   if (!observed) return;
   return ports.write(tx => {
     const selection = recheckSelection(db, tx, request);
-    if (!selection) return;
+    if (!selection || !equal(selection.source, selected.source) || selection.sourceVersion !== selected.sourceVersion ||
+        tx.readRow(selected.pending)?.version !== selected.pendingVersion) return;
     const { wake, target: current, conversationId } = selection;
     if (!equal(wake.scope, selected.wake.scope) || !equal(wake.workspace, selected.wake.workspace) ||
         !equal(current, selected.target)) return;
