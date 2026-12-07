@@ -69,7 +69,7 @@ export function fixture() {
       db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND json_extract(value_json,?)=?').all(domain, path, id);
     return rows.map(r => JSON.parse(String(r.value_json)));
   };
-  const budget = createBudgetPort(() => undefined, undefined, history);
+  const budget = createBudgetPort();
   const handler = pricingHandlers(history, actor => actor === boss ? control : undefined)['pricing.publish'];
   const publish = (table: PublishedPriceTable, actor = boss, commandId = 'publish/' + ++n) =>
     execute(writer, { ...env, commandId, method: 'pricing.publish', params: { table } }, actor, handler);

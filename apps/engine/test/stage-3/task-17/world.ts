@@ -17,11 +17,10 @@ import type { Start } from '../../../src/runtime/writer-config.js';
 import { mailHandlers } from '../../../src/server.js';
 import { interventionMailHandler } from '../../../src/execution/intervene.js';
 import { assignmentSettings } from '../../../src/execution/round-config.js';
-import { put } from '../../../src/execution/wake.js';
+import { prepareMailWake, put } from '../../../src/execution/wake.js';
 import { worldAccountProbes } from '../../../src/execution/account-probes.js';
 import { invalidReportItemId } from '../../../src/execution/ingest.js';
 import { drivePeerRound } from '../../../src/execution/prepare-round.js';
-import { prepareBoundaryWake } from '../../../src/execution/round-boundary.js';
 import { roundWriterActions } from '../../../src/execution/reconnect-actions.js';
 import { roundControls } from '../../../src/execution/round-control.js';
 import { worldSessions, groups } from '../../../src/runtime/readers.js';
@@ -89,7 +88,7 @@ export function worldForPeer(root: string, executor: PeerIdentity, generation: n
           recipients: [role], workspace: studio } }, owner, mail);
       if ('error' in sent) throw Error(sent.error.location);
       await drivePeerRound({ db, world, commit, options, state: { active: true, closing: false, relinquished: false }, peer, probes,
-        prepareWake: prepareBoundaryWake }, role);
+        prepareWake: prepareMailWake }, role);
     }
   };
 }

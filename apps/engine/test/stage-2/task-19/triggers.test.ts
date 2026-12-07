@@ -54,14 +54,14 @@ const roleCaller = (role: RoleAddress) => ({ ...owner, principal: 'role' as cons
 
 function take(f: ReturnType<typeof fixture>, request: WakeRequest) {
   return f.write(tx => takeOpen(tx, request.round.attemptId, link,
-    { kind: 'tree.challenge', challenge: 'verify', tree: request.tree, header: header('occurrence') }, 'build', versions));
+    { kind: 'tree.challenge', challenge: 'verify', tree: request.tree, header: header('occurrence') }, 'build'));
 }
 
 function prepare(db: ReturnType<typeof openWorldDatabase>, commit: ReturnType<typeof worldCommit>,
-  budget: ReturnType<typeof fixture>['budget'], occurrenceId: string, commandVersions: Record<string, number> = versions,
+  budget: ReturnType<typeof fixture>['budget'], occurrenceId: string,
   boundary: SafeBoundary = () => true): WakeRequest | undefined {
   return commit('prepare', tx => {
-    const occurrence = { id: occurrenceId, nowMs: now, boundary, commandVersions };
+    const occurrence = { id: occurrenceId, nowMs: now, boundary };
     const selection = occurrenceSelection(db, tx, editor, occurrence);
     if (!selection) return;
     const input = settingsFor(tx, editor, selection);
@@ -169,7 +169,7 @@ it('creates a loop only from the authentic terminal and leaves it pending until 
   expect(occurrence).toMatchObject({ terminalAttemptId: f.round.attemptId,
     reason: 'Previous round ended: vendor/terminal', occurredAt: 1000, scope, workspace: repo });
   const commit = worldCommit(f.writer, world, owner);
-  expect(prepare(f.db, commit, f.budget, occurrence!.occurrenceId, versions, () => false)).toBeUndefined();
+  expect(prepare(f.db, commit, f.budget, occurrence!.occurrenceId, () => false)).toBeUndefined();
   expect(prepare(f.db, commit, f.budget, occurrence!.occurrenceId)).toBeDefined();
 });
 
@@ -237,14 +237,12 @@ it('polls a real local command, survives a rollback and restart, and redeems an 
     expect(prepare(runtime.db, runtime.commit, seeded.budget, ref.id)).toBeUndefined();
     runtime.commit('resume', tx => tx.apply(setDispatch(tx, editor, false, 1).changes));
 
-    expect(prepare(runtime.db, runtime.commit, seeded.budget, ref.id, {})).toBeUndefined();
     const request = prepare(runtime.db, runtime.commit, seeded.budget, ref.id)!;
     runtime = restart();
     expect(recoverWakeWork(runtime.db, now).unsent).toEqual([request.round.attemptId]);
     expect(runtime.commit('prepare again', tx => prepareMailWake(runtime.db, tx, seeded.budget, request)?.round)).toEqual(request.round);
     const challenge = { kind: 'tree.challenge' as const, tree: request.tree, header: header('verify'), challenge: 'nonce' };
-    expect(runtime.commit('legacy', tx => takeOpen(tx, request.round.attemptId, link, challenge, 'old'))).toBeUndefined();
-    const frame = runtime.commit('send', tx => takeOpen(tx, request.round.attemptId, link, challenge, 'current', versions));
+    const frame = runtime.commit('send', tx => takeOpen(tx, request.round.attemptId, link, challenge, 'current'));
     expect(frame?.kind).toBe('driver.openRoundV2');
     if (frame?.kind !== 'driver.openRoundV2') throw new Error('Missing occurrence frame');
     expect(getValidator('#/definitions/OpenRoundV2')(frame)).toBe(true);
@@ -254,7 +252,7 @@ it('polls a real local command, survives a rollback and restart, and redeems an 
       expect.objectContaining({ messageId: 'owner-mail', sender: expect.objectContaining({ kind: 'owner' }) }),
     ]);
     expect(runtime.commit('permit', tx => consumeOpenPermit(tx, seeded.budget, frame.permit))).toBe('consumed');
-    expect(runtime.commit('duplicate', tx => takeOpen(tx, request.round.attemptId, link, challenge, 'current', versions))).toBeUndefined();
+    expect(runtime.commit('duplicate', tx => takeOpen(tx, request.round.attemptId, link, challenge, 'current'))).toBeUndefined();
     expect(prepare(runtime.db, runtime.commit, seeded.budget, ref.id)).toBeUndefined();
     expect(runtime.commit('status', () => wakeStatus(statusSnapshot(runtime.db), world, editor, { occurrenceId: ref.id })).occurrences[0])
       .toMatchObject({ status: 'dispatched', round: request.round, inputPosition: 0, receipt: first?.[0]?.receipt });
@@ -347,7 +345,7 @@ it.each(['notSent rejection', 'unconfirmed send'] as const)(
     const [occurrence] = recoverWakeWork(f.db, now).occurrences;
     const commit = worldCommit(f.writer, world, owner);
     const positiveBoundary = (round: typeof f.round) => round.attemptId === f.round.attemptId;
-    const request = prepare(f.db, commit, f.budget, occurrence!.occurrenceId, versions, positiveBoundary)!;
+    const request = prepare(f.db, commit, f.budget, occurrence!.occurrenceId, positiveBoundary)!;
     const frame = take(f, request)!;
     expect(frame.inputs).toMatchObject([
       { occurrenceId: occurrence?.occurrenceId }, { messageId: 'unmentioned', sender: { kind: 'role', subjectId: reviewer.roleId } },
@@ -368,7 +366,7 @@ it.each(['notSent rejection', 'unconfirmed send'] as const)(
     const input = inputRef(deliveryRef('unmentioned', editor.roleId));
     expect(f.row(input.domain, input.id)).toEqual({ attemptId: null });
     expect(recoverWakeWork(f.db, now).occurrences).toEqual([occurrence]);
-    const retry = prepare(f.db, commit, f.budget, occurrence!.occurrenceId, versions, positiveBoundary)!;
+    const retry = prepare(f.db, commit, f.budget, occurrence!.occurrenceId, positiveBoundary)!;
     expect(retry.round.attemptId).not.toBe(request.round.attemptId);
     expect(take(f, retry)?.inputs).toEqual(frame.inputs);
   });
@@ -403,8 +401,8 @@ it('redeems a registered wait only after its own terminal and a confirmed safe b
   const commit = worldCommit(f.writer, world, owner);
   expect(prepare(f.db, commit, f.budget, id)).toBeUndefined();
   f.report({ kind: 'driver.terminal', header: header('wait-terminal'), target: f.target, sourceRef: 'vendor/wait', state: 'completed' });
-  expect(prepare(f.db, commit, f.budget, id, versions, () => false)).toBeUndefined();
-  const request = prepare(f.db, commit, f.budget, id, versions, round => round.attemptId === f.round.attemptId)!;
+  expect(prepare(f.db, commit, f.budget, id, () => false)).toBeUndefined();
+  const request = prepare(f.db, commit, f.budget, id, round => round.attemptId === f.round.attemptId)!;
   expect(take(f, request)?.inputs).toEqual([{ kind: 'occurrence', occurrenceId: id, reason: 'Waiting deadline reached (400 ms UTC)', scope }]);
 });
 

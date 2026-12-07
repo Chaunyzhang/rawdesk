@@ -20,7 +20,7 @@ import { CheckpointFile } from '../../../src/checkpoint.js';
 import type { EngineConnection } from '../../../src/engine-link.js';
 import type { ClaudeToolAction } from '../../../src/permission.js';
 import { openAttachedPipe } from '../../../src/reattach.js';
-import { HostedSession, type HolderConfig, type MailOpen } from '../../../src/session.js';
+import { HostedSession, type HolderConfig } from '../../../src/session.js';
 import { claudeProtocol, HostedSessions, type SessionEndpoint } from '../../../src/sessions.js';
 import type { Request } from '../sdk-capacity.js';
 import { device, header, setup } from '../task-7/fixtures.js';
@@ -46,7 +46,7 @@ type HostContext = {
   requests: Map<string, Pick<Request, 'deadlineAtMs' | 'target'>>;
   actions: Map<string, { request: VendorInvocation; approved: boolean }>;
   permissionGate(id: string): PromiseWithResolvers<void>;
-  holder: HostedSession<MailOpen>;
+  holder: HostedSession;
   connection: EngineConnection;
   generations: number;
   resultBytes: number;
@@ -102,7 +102,7 @@ function runFixtureHost(root: string, launch: string) {
         if (!gate) { gate = Promise.withResolvers<void>(); decisions.set(id, gate); }
         return gate;
       }
-      const holder = new HostedSession<MailOpen>(store, {
+      const holder = new HostedSession(store, {
         proxy: { ...tracedPipe, launch: () => ({
           events: new EventEmitter(), output: pipe.output, killed: false, exitCode: null,
           kill: () => false, endInput: pipe.detach,
@@ -163,7 +163,7 @@ function runFixtureHost(root: string, launch: string) {
       const connection: EngineConnection = {
         peer: device, local: device, engineLaunchId: 'engine', generation,
         async deliver(fact) {
-          if (fact.kind === 'driver.checkpoint') return { kind: 'driver.handshakeAck', reportVersions: { 'driver.activity': 1, 'driver.toolResult': 2, 'driver.vendorReply': 1 } };
+          if (fact.kind === 'driver.checkpoint') return {};
           if (fact.kind === 'driver.vendorReply' && fact.outcome === 'timedOut')
             appendFileSync(join(directory, 'expired'), fact.vendorRequestId + '\n');
           if (fact.kind === 'driver.toolResult' && fact.toolCallId === 'load-result')
@@ -194,7 +194,7 @@ function runFixtureHost(root: string, launch: string) {
     assert.equal(command.method, 'work');
     const { target, work } = command as Extract<HostCommand, { method: 'work' }>;
     await context.holder.intervene(context.connection, header(randomUUID(), generation), target,
-      [{ ...open.inputs[0], messageId: randomUUID(), body: JSON.stringify(work) }]);
+      [{ ...setup(name, claudeDriverVersion).mail, messageId: randomUUID(), body: JSON.stringify(work) }]);
   }
 
   process.on('message', (command: HostCommand & { rpcId: string; challengeReply?: TreeIdentityReport; challengeError?: string }) => {

@@ -220,7 +220,7 @@ it('keeps an exhausted account and delegates only an explicit live switch with t
     const round: RoundRef = { role, occupancyGeneration: 1, sessionId: 'session', attemptId: 'attempt', roundId: 'round' };
     f.place(a, round.sessionId);
     expect(f.send('start').status).toBe('received');
-    const budget = createBudgetPort(() => undefined);
+    const budget = createBudgetPort();
     const tree = { treeId: 'tree', launchId: 'launch', treeGeneration: 1 };
     const link = { local, peer: local, engineLaunchId: 'engine', connectionGeneration: 1 };
     const header = (requestId: string) => ({ sender: local, receiver: local, protocolMajor: 1,

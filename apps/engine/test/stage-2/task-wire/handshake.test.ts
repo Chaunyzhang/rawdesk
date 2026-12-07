@@ -4,7 +4,7 @@ import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { roundReportMessages, type RoundMessageContext } from '../../../src/execution/round-messages.js';
 import { ceo, world, fixture, global, host, office, owner } from '../task-4/fixture.js';
 
-it('correlates the checkpoint, stored capabilities and negotiated V2 open with the issued world permit', async () => {
+it('correlates the checkpoint and V2 open with the issued world permit', async () => {
   const f = fixture();
   try {
     expect(f.post(global, 'letter', office).status).toBe('received');
@@ -15,17 +15,16 @@ it('correlates the checkpoint, stored capabilities and negotiated V2 open with t
     const context = { state: { relinquished: false }, db: f.db, commit: worldCommit(f.writer, world, owner),
       frame, intent, challenge, link, handshaken: false } as RoundMessageContext;
     const report = (params: object) => roundReportMessages.report!(context, { method: 'report', id: 'rpc', params });
-    expect(await report({ kind: 'driver.checkpoint', header, tree, challenge: challenge.challenge, driverLaunchId: 'host', positions: [] }))
-      .toMatchObject({ result: { handshake: { reportVersions: { 'driver.commandCapabilities': 1 } } } });
-    const capabilities = { kind: 'driver.commandCapabilities', header: { ...header, requestId: 'cap' },
-      tree, driverLaunchId: 'host', commandVersions: { 'harness.execute': 1, 'driver.openRoundV2': 1 } };
-    await expect(report({ ...capabilities, driverLaunchId: 'stale' })).rejects.toThrow();
+    const capabilities = { permissionReply: false, formReply: false, interrupt: false, intervene: false,
+      stopSubagent: false, accountProbe: false, accountIdentityAnchor: false };
+    const checkpoint = { kind: 'driver.checkpoint', header, tree, challenge: challenge.challenge, driverLaunchId: 'host', capabilities, positions: [] };
+    await expect(report({ ...checkpoint, challenge: 'stale' })).rejects.toThrow();
     const digest = openRoundDigest(frame);
-    expect(await report(capabilities)).toMatchObject({ result: {
+    expect(await report(checkpoint)).toMatchObject({ result: {
       issued: { permit: frame.permit, originalRequestId: header.requestId, parameterDigest: digest },
       open: { kind: 'driver.openRoundV2', inputs: frame.inputs, header, parameterDigest: digest },
     } });
     expect(f.write(tx => tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })?.value))
-      .toMatchObject({ tree, link, driverLaunchId: 'host', commandVersions: capabilities.commandVersions });
+      .toMatchObject({ tree, link, driverLaunchId: 'host' });
   } finally { f.db.close(); }
 });

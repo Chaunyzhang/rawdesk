@@ -5,13 +5,11 @@
   "oneOf": [
     {"$ref": "#/definitions/DriverHandshake"},
     {"$ref": "#/definitions/DriverCheckpoint"},
-    {"$ref": "#/definitions/OpenRound"},
     {"$ref": "#/definitions/OpenRoundV2"},
     {"$ref": "#/definitions/RoundOpenedV2"},
     {"$ref": "#/definitions/SubagentReport"},
     {"$ref": "#/definitions/AccountReport"},
     {"$ref": "#/definitions/UsageReport"},
-    {"$ref": "#/definitions/RoundOpened"},
     {"$ref": "#/definitions/OpenRoundRejected"},
     {"$ref": "#/definitions/VendorAccepted"},
     {"$ref": "#/definitions/InputConsumed"},
@@ -24,8 +22,6 @@
     {"$ref": "#/definitions/ToolResult"},
     {"$ref": "#/definitions/RoundActivity"},
     {"$ref": "#/definitions/ToolProgress"},
-    {"$ref": "#/definitions/DriverHandshakeAck"},
-    {"$ref": "#/definitions/CommandCapabilities"},
     {"$ref": "#/definitions/FormPending"},
     {"$ref": "#/definitions/DriverUsage"},
     {"$ref": "#/definitions/RoundTerminal"},
@@ -102,6 +98,21 @@
       },
       "required": ["kind", "header", "tree", "challenge"]
     },
+    "DriverCapabilities": {
+      "description": "Single-version host capability declaration reported by the driver in driver.checkpoint.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "permissionReply": {"type": "boolean"},
+        "formReply": {"type": "boolean"},
+        "interrupt": {"type": "boolean"},
+        "intervene": {"type": "boolean"},
+        "stopSubagent": {"type": "boolean"},
+        "accountProbe": {"type": "boolean"},
+        "accountIdentityAnchor": {"type": "boolean"}
+      },
+      "required": ["permissionReply", "formReply", "interrupt", "intervene", "stopSubagent", "accountProbe", "accountIdentityAnchor"]
+    },
     "DriverCheckpoint": {
       "description": "After re-handshake, report the persisted protocol position and any live callbacks under their original IDs.",
       "type": "object",
@@ -112,27 +123,14 @@
         "tree": {"$ref": "round.json#/definitions/TreeRef"},
         "challenge": {"type": "string", "minLength": 1},
         "driverLaunchId": {"type": "string", "minLength": 1},
+        "capabilities": {"$ref": "#/definitions/DriverCapabilities"},
         "liveRound": {"$ref": "#/definitions/LiveRound"},
         "positions": {"type": "array", "items": {"$ref": "tree.json#/definitions/StreamPosition"}}
       },
-      "required": ["kind", "header", "tree", "challenge", "driverLaunchId", "positions"]
-    },
-    "OpenRound": {
-      "description": "Send once on the authenticated execution connection. Only the workspace holder resolves a local directory.",
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "kind": {"type": "string", "enum": ["driver.openRound"]},
-        "header": {"$ref": "round.json#/definitions/FrameHeader"},
-        "tree": {"$ref": "round.json#/definitions/TreeRef"},
-        "permit": {"$ref": "round.json#/definitions/RoundPermit"},
-        "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
-        "inputs": {"type": "array", "items": {"$ref": "#/definitions/RoundInput"}, "minItems": 1}
-      },
-      "required": ["kind", "header", "tree", "permit", "workspace", "inputs"]
+      "required": ["kind", "header", "tree", "challenge", "driverLaunchId", "capabilities", "positions"]
     },
     "OpenRoundRejected": {
-      "description": "The driver-host verified that the original open input was never sent to the vendor. Echo the OpenRound header.requestId, permitId and attemptId so the engine can release that reservation.",
+      "description": "The driver-host verified that the original open input was never sent to the vendor. Echo the OpenRoundV2 header.requestId, permitId and attemptId so the engine can release that reservation.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -144,34 +142,6 @@
         "error": {"$ref": "base.json#/definitions/CommandError"}
       },
       "required": ["kind", "header", "permitId", "attemptId", "dispatch", "error"]
-    },
-    "RoundOpened": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "kind": {"type": "string", "enum": ["driver.roundOpened"]},
-        "header": {"$ref": "round.json#/definitions/FrameHeader"},
-        "tree": {"$ref": "round.json#/definitions/TreeRef"},
-        "target": {"$ref": "#/definitions/VendorRoundRef"},
-        "workspaceIdentity": {"$ref": "#/definitions/ResolvedWorkspace"},
-        "actualSettingsVersion": {"type": "string", "minLength": 1},
-        "actualDriverVersion": {"type": "string", "minLength": 1},
-        "actualModel": {"type": "string", "minLength": 1},
-        "actualAccountRef": {"type": "string", "minLength": 1},
-        "actualAccountConfigVersion": {"type": "string", "minLength": 1}
-      },
-      "required": [
-        "kind",
-        "header",
-        "tree",
-        "target",
-        "workspaceIdentity",
-        "actualSettingsVersion",
-        "actualDriverVersion",
-        "actualModel",
-        "actualAccountRef",
-        "actualAccountConfigVersion"
-      ]
     },
     "VendorAccepted": {
       "description": "Acceptance acknowledges the input at the vendor.",
@@ -283,15 +253,6 @@
         "outcome": {"type": "string", "enum": ["acknowledged", "rejected", "cancelled", "timedOut", "disconnected"]}
       },
       "required": ["kind", "header", "target", "vendorRequestId", "sourceRef", "outcome"]
-    },
-    "DriverHandshakeAck": {
-      "description": "The registered engine advertises the report kinds and field versions it accepts in the reply to the authenticated checkpoint.",
-      "type": "object", "additionalProperties": false,
-      "properties": {
-        "kind": {"type": "string", "enum": ["driver.handshakeAck"]},
-        "reportVersions": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}}
-      },
-      "required": ["kind", "reportVersions"]
     },
     "ToolProgress": {
       "type": "object", "additionalProperties": false,
@@ -446,17 +407,6 @@
       },
       "required": ["execution", "driverId", "platform", "authMode", "accountRef", "accountConfigVersion", "configurationDigest"]
     },
-    "ResumeEvidence": {
-      "description": "Version 1 binds observed execution settings and effective tool/approval policy. The driver records the original evidence under sourceRef. Display and transport flags are outside both digests.",
-      "type": "object", "additionalProperties": false,
-      "properties": {
-        "version": {"type": "integer", "const": 1},
-        "executionDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-        "authorizationDigest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-        "sourceRef": {"type": "string", "minLength": 1}
-      },
-      "required": ["version", "executionDigest", "authorizationDigest", "sourceRef"]
-    },
     "SettingsEvidence": {
       "type": "object",
       "additionalProperties": false,
@@ -481,7 +431,6 @@
         "openRequestId": {"type": "string", "minLength": 1},
         "workspaceIdentity": {"$ref": "#/definitions/ResolvedWorkspace"},
         "runtime": {"$ref": "#/definitions/RuntimeIdentity"},
-        "resumeEvidence": {"description": "Sent only for driver.roundOpenedV2 report version 2 or later. runtime.configurationDigest always retains its original byte contract.", "$ref": "#/definitions/ResumeEvidence"},
         "sourceRef": {"type": "string", "minLength": 1},
         "actualModel": {"type": "string", "minLength": 1},
         "settings": {"$ref": "#/definitions/SettingsEvidence"}
@@ -641,19 +590,6 @@
         "positions": {"type": "array", "items": {"$ref": "tree.json#/definitions/StreamPosition"}}
       },
       "required": ["session", "target", "state", "blockers", "positions"]
-    },
-    "CommandCapabilities": {
-      "description": "Sent on the authenticated link after the engine advertises this report kind in its handshake ACK. An older peer receives its original checkpoint and mail protocol.",
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "kind": {"enum": ["driver.commandCapabilities"], "type": "string"},
-        "header": {"$ref": "round.json#/definitions/FrameHeader"},
-        "tree": {"$ref": "round.json#/definitions/TreeRef"},
-        "driverLaunchId": {"type": "string", "minLength": 1},
-        "commandVersions": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1}}
-      },
-      "required": ["kind", "header", "tree", "driverLaunchId", "commandVersions"]
     },
     "FormPending": {
       "description": "An ordinary request for answers from the live vendor session. Secret fields expose their field IDs and accept only an authorized credential reference.",

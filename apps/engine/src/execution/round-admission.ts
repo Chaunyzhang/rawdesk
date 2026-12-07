@@ -185,8 +185,8 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   const { db } = deps;
   if (unsent && (!sameInstance(unsent.execution, seat.execution) || unsent.round.sessionId !== seat.sessionId ||
       unsent.round.occupancyGeneration !== seat.occupancyGeneration || unsent.round.attemptId !== seat.attemptId)) return;
-  if (dispatchStatus(tx, role).paused || (link.commandVersions?.['execution.openRound'] ?? 0) < 1) return;
-  const trigger = occurrence && { ...occurrence, commandVersions: link.commandVersions!,
+  if (dispatchStatus(tx, role).paused) return;
+  const trigger = occurrence && { ...occurrence,
     boundary: (round: RoundAttempt['binding']['round']) => safeWakeBoundary(db, tx, round) };
   const selected = unsent ? { scope: unsent.scope, workspace: unsent.workspace } :
     trigger ? occurrenceSelection(db, tx, role, trigger) : nextMailSelection(db, tx, role);
@@ -198,7 +198,7 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   const business = selected.scope.businessId;
   const requested = (business ? link.credentialRefs?.[business] ?? [] : []).map(item =>
     typeof item === 'string' ? { credentialRef: item, resourceKind: 'credential' as const } : item);
-  const intent = deps.prepareWake(db, tx, budgetFor(undefined, db), { round, tree, workspace: profile.workspace,
+  const intent = deps.prepareWake(db, tx, budgetFor(), { round, tree, workspace: profile.workspace,
     credentialRefs: requested.filter(item => item.resourceKind !== 'browserIdentity').map(item => item.credentialRef), roleInput: input, ...(trigger && { occurrence: trigger }), estimate: {
       intentId: unsent?.intentId ?? randomUUID(), estimatedMicros: estimate.estimatedMicros, currency,
       ...(estimate.tokens && { tokens: estimate.tokens }), ...(estimate.estimatedCredits && { estimatedCredits: estimate.estimatedCredits }), windows: windows.map(w => w!),
@@ -210,7 +210,7 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   const header = { sender: local, receiver: link.execution, protocolMajor: 1, requestId: intent.intentId,
     connectionGeneration: link.connectionGeneration, engineLaunchId: link.engineLaunchId };
   const open = takeOpen(tx, round.attemptId, { local, peer: link.execution, ...header },
-    { kind: 'tree.challenge', challenge: randomUUID(), tree, header }, deps.options.buildId, link.commandVersions!);
+    { kind: 'tree.challenge', challenge: randomUUID(), tree, header }, deps.options.buildId);
   if (!open) return;
   const { permit, workspace, inputs } = open;
   const launch = { header: open.header, tree, permit, workspace, parameterDigest: openRoundDigest(open) };
@@ -382,7 +382,7 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
            ownerRequestedRecheck(tx, role, { accountRef: seat.accountRef, sourceRef: String(status.sourceRef) })))) {
         await deps.probes.recover({ round: { role, sessionId: seat.sessionId, occupancyGeneration: seat.occupancyGeneration,
           roundId: randomUUID(), attemptId: randomUUID() }, tree: { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
-          ...(occurrence && { occurrence: { ...occurrence, boundary: round => safeWakeBoundary(deps.db, tx, round) } }) }, budgetFor(undefined, deps.db));
+          ...(occurrence && { occurrence: { ...occurrence, boundary: round => safeWakeBoundary(deps.db, tx, round) } }) }, budgetFor());
         if (!activeWriter(deps)) return 'handled';
       }
     }

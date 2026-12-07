@@ -60,9 +60,7 @@ it.each(['disconnect', 'reattach', 'open', 'report failure'])('releases an unans
     const { method, id, params } = message!;
     const respond = (result: unknown) => deliver({ id, result });
     if (method === 'report' || method === 'handoffReport') {
-      if (params.kind === 'driver.checkpoint') return respond({ handshake: { kind: 'driver.handshakeAck',
-        reportVersions: { 'driver.commandCapabilities': 1, 'driver.roundOpenedV2': 1, 'driver.formPending': 1 } } });
-      if (params.kind === 'driver.commandCapabilities') {
+      if (params.kind === 'driver.checkpoint') {
         const negotiated = { ...open, header: header(open.header.requestId, generation), kind: 'driver.openRoundV2', parameterDigest: openRoundDigest(open) };
         return respond({ open: negotiated, issued: { ...negotiated, originalRequestId: open.header.requestId } });
       }

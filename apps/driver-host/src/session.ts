@@ -18,7 +18,6 @@ import { recordClaudeReports } from './child-observations.js';
 import { reattachSession, SessionHandoff } from './reattach.js';
 
 export type HolderConfig = SessionConfig & AppliedConfig & { grantVersion: number };
-const validMailOpen = getValidator('#/definitions/OpenRound');
 
 // A live query can serve several permits. A query-wide SDK limit cannot
 // express their separate amounts. Each open still consumes its reservation.
@@ -106,12 +105,7 @@ export async function openOnce(store: CheckpointFile, frame: OpenRound, requireC
   });
 }
 
-export type MailOpen = Pick<D.OpenRound, 'tree' | 'workspace' | 'inputs' | 'header' | 'kind'> & {
-  permit: Omit<D.RoundPermit<'wire'>, 'binding'> & { binding: Omit<D.RoundBinding<'wire'>, never> };
-};
-
-type SessionOpen = MailOpen | Extract<OpenRound, { kind: 'driver.openRoundV2' }>;
-export interface SessionPorts<Frame extends SessionOpen = D.OpenRound> {
+export interface SessionPorts<Frame extends OpenRound = OpenRound> {
   proxy: TreeProcessPort;
   // Supply the bound descriptors when the cold SDK tree can be handed off.
   pipe?: Pick<AttachedPipe, 'hasUnreadOutput' | 'detach'>;
@@ -134,7 +128,9 @@ export interface SessionPorts<Frame extends SessionOpen = D.OpenRound> {
   bindWrapperDispatch: ConstructorParameters<typeof ClaudePermissions>[4];
 }
 
-export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
+const validOpen = getValidator('#/definitions/OpenRoundV2');
+
+export class HostedSession<Frame extends OpenRound = OpenRound> {
   readonly engine: EngineLink;
   readonly permissions: ClaudePermissions;
   private config?: HolderConfig;
@@ -178,7 +174,7 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
   }
 
   async open(connection: EngineConnection, frame: Frame) {
-    if (!validMailOpen(frame)) throw new Error('Invalid mail open frame');
+    if (!validOpen(frame)) throw new Error('Invalid open frame');
     const current = () => this.engine.require(connection, frame.header);
     const wire = { ...frame, permit: { ...frame.permit, binding: { ...frame.permit.binding } } };
     const work = () => openOnce(this.store, wire, current, () => this.ports.consumePermit(frame.permit),
@@ -221,14 +217,11 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
     }
     const promptId = randomUUID();
     const previous = this.sdk && state.admission?.opened;
-    const resumeEvidence = state.admission?.resumeEvidence;
     return {
       record(next, live) {
         if (previous?.kind === 'driver.roundOpenedV2' && previous.target.vendorSessionId === live.target.vendorSessionId &&
             previous.target.vendorConnectionGeneration === live.target.vendorConnectionGeneration) {
           const { settings: _previousSettings, ...running } = previous;
-          if (resumeEvidence !== undefined) next.runningOpeningEvidence = resumeEvidence;
-          else delete next.runningOpeningEvidence;
           next.runningOpening = { ...running, session: { ...running.session, driverLaunchId: next.host?.driverLaunchId ?? running.session.driverLaunchId }, openRequestId: frame.header.requestId, target: live.target,
             sourceRef: previous.sourceRef };
         }
@@ -281,38 +274,6 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
     }
     this.sdk = sdk;
     return sdk;
-  }
-
-  async prepareNative(frame: Frame) {
-    if (this.sdk || this.initializing || this.store.snapshot().admission) throw Error('Claude session already initialized');
-    this.initializing = true;
-    try {
-      const config = sharedQueryConfig(await this.ports.resolve(frame));
-      this.config = config;
-      const sdk = await this.initializeSdk(config, frame, () => {}, () => this.disconnected.signal.throwIfAborted());
-      const launch = sdk.launchEvidence();
-      if (launch) this.ports.opening?.(launch);
-      return sdk.nativeSetup?.();
-    } finally { this.initializing = false; }
-  }
-
-  async sealBoundary(target: D.VendorRoundRef, positions: D.StreamPosition[], through: number) {
-    if (!this.handoff) return false;
-    const cut = { target, positions };
-    const check = () => {
-      const state = this.store.snapshot();
-      return !this.initializing && !this.store.openInProgress && !state.active && !state.protocolRound &&
-        !state.partialLine && !state.forms?.length && !state.reports.length && !state.extraReports?.length &&
-        !Object.values(state.children ?? {}).some(child => !child.ended) && !Object.keys(state.childPermissions ?? {}).length &&
-        state.contiguousThrough === through && positions.some(p => p.consumer === 'driverHost' && p.stream === 'rawOutput' && p.contiguousThrough === through) &&
-        state.vendorSessionId === target.vendorSessionId && state.vendorConnectionGeneration === target.vendorConnectionGeneration &&
-        isDeepStrictEqual(state.admission?.permit.binding.round, target.round);
-    };
-    if (this.store.snapshot().sealedCut) return isDeepStrictEqual(this.store.snapshot().sealedCut, cut);
-    if (!check() || !await this.handoff.tryRelease(check)) return false;
-    this.engine.release();
-    await this.store.update(next => { next.sealedCut = cut; });
-    return true;
   }
 
   private coldPipe(beforeLaunch: () => void): TreeProcessPort {

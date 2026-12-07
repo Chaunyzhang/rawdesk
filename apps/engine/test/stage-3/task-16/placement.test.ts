@@ -134,12 +134,12 @@ it.each(['world', 'business', 'accountMoney'] as const)('applies %s-only EUR 80/
   }
   f.link.estimate.estimatedMicros = 20;
   const timer = schedule(second);
-  await drivePeerRound(f.deps, second, undefined, { id: timer, nowMs: at, commandVersions: {} });
+  await drivePeerRound(f.deps, second, undefined, { id: timer, nowMs: at });
   expect(f.frames[1]?.inputs[0]).toMatchObject({ kind: 'occurrence', occurrenceId: timer });
   expect(f.row('budget.ledger', ledgerId(scope))).toMatchObject({ reserved: 100, notified: 100 });
   expect(f.row('budget.ledger', ledgerId({ kind: 'business', scopeId: 'a' }))).toMatchObject({ reserved: 100 });
   const blocked = schedule(third);
-  await drivePeerRound(f.deps, third, undefined, { id: blocked, nowMs: at, commandVersions: {} });
+  await drivePeerRound(f.deps, third, undefined, { id: blocked, nowMs: at });
   expect(f.row('wakeups.occurrence', blocked)).toMatchObject({ status: 'pending' });
   expect(f.post(third, 'after-brake').status).toBe('received');
   await f.wake(third);
@@ -148,7 +148,7 @@ it.each(['world', 'business', 'accountMoney'] as const)('applies %s-only EUR 80/
   const alerts = f.db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='owner-inbox.item' AND value_json->>'$.kind'='budget.alert'").get();
   expect(alerts?.n).toBe(2);
   const { permit, header } = f.frames[0]!.launch;
-  f.commit('settleOriginal', tx => tx.apply(budgetFor(undefined, f.db).settle(tx, permit.consumptionId, {
+  f.commit('settleOriginal', tx => tx.apply(budgetFor().settle(tx, permit.consumptionId, {
     kind: 'driver.terminal', header: { ...header, receiver: header.sender, sender: header.receiver },
     target: { round: permit.binding.round, vendorSessionId: 'session', vendorConnectionGeneration: 1 },
     state: 'completed', sourceRef: 'terminal-1',
@@ -172,16 +172,12 @@ it('attributes an initial zero limit to the first letter and skips later connect
   expect(f.frames).toHaveLength(0);
 });
 
-it('keeps the same seat when capability is missing and releases its hold only on a verified rejection of that launch', async () => {
+it('keeps the same seat and releases its hold only on a verified rejection of that launch', async () => {
   const f = setup();
   applied(await f.run('occupancy.start', editor, { ...f.params, occupancyGeneration: 0 }));
   expect(f.post(editor, 'rejected-letter').status).toBe('received');
   expect(f.commit('accountStatus', tx => readAccountStatus(tx, f.selection.accountRef))).toEqual({
     accountRef: f.selection.accountRef, state: 'unknown' });
-  f.link.commandVersions = { 'driver.openRoundV2': 1 };
-  await f.wake(editor);
-  expect(f.frames).toHaveLength(0);
-  f.link.commandVersions = { 'execution.openRound': 1 };
   f.behavior.drop = true;
   await f.wake(editor);
   const { permit } = f.frames[0]!.launch;
@@ -287,7 +283,7 @@ it('does not undo an already used permit or consume it twice on a late lookup', 
   expect(f.row('budget.reservation', permit.intentId).state).toBe('reserved');
   expect(f.row('occupancy.attempt', permit.binding.round.attemptId).state).toBe('needsReconciliation');
   const { header } = f.frames[0]!.launch;
-  f.commit('priorSettlement', tx => tx.apply(budgetFor(undefined, f.db).settle(tx, permit.consumptionId, {
+  f.commit('priorSettlement', tx => tx.apply(budgetFor().settle(tx, permit.consumptionId, {
     kind: 'driver.terminal', header: { ...header, receiver: header.sender, sender: header.receiver },
     target: { round: permit.binding.round, vendorSessionId: 'session', vendorConnectionGeneration: 1 },
     state: 'completed', sourceRef: 'terminal-before-ack',
@@ -403,8 +399,7 @@ it('prefers explicit local mail and source directories on a locally placed seat'
     put(tx, { domain: 'wakeups.occurrence', id }, { role: editor, kind: 'source', status: 'pending', dueAtMs: 1,
       sourceId: 'office-source', eventId: 'change', occurredAt: 1, actionId: 'source-dispatch',
       receipt: { commandId: 'receive-source', commitSequence: tx.commitSequence }, occurrenceId: id, scope: business('a'), workspace: studio });
-    expect(occurrenceSelection(f.db, tx, editor, { id, nowMs: 1, boundary: () => true,
-      commandVersions: { 'driver.openRoundV2': 1 } })?.workspace).toEqual(studio);
+    expect(occurrenceSelection(f.db, tx, editor, { id, nowMs: 1, boundary: () => true })?.workspace).toEqual(studio);
   });
   for (const [accountRef, code] of [['missing', 'NOT_FOUND'], [f.selection.accountRef, 'PEER_IDENTITY_MISMATCH']]) {
     expect(await f.run('organization.spawnWorker', editor, { ...host, ...f.spawn, selection: { accountRef } })).toMatchObject({ error: { code } });

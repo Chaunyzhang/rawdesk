@@ -39,7 +39,7 @@ export function assignOccupant(tx: Reader, role: RoleAddress, settings: Occupant
     if (placement?.state !== 'pendingHandoff' || placement.handoffId !== authority.handoffId) throw conflict('occupancy.placement');
   } else if (authority === 'start') {
     if (current?.sessionId || placement?.state === 'pendingHandoff') throw conflict('occupancy.placement');
-  } else if (placement && (placement.state !== 'active' || placement.handoffId || placement.sessionBoundaryId)) throw conflict('occupancy.placement');
+  } else if (placement && (placement.state !== 'active' || placement.handoffId)) throw conflict('occupancy.placement');
   if ((current?.occupancyGeneration ?? 0) !== expectedGeneration) throw conflict('occupancy.generation');
   const occupant: Occupant = { ...settings, role, occupancyGeneration: expectedGeneration + 1 };
   return { rows: [change('occupancy.current', role.roleId, row?.version ?? 0, occupant)] };

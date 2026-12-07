@@ -1,4 +1,5 @@
-import type { FrameHeader, InstanceAddress, OpenRound, TreeRef } from '@rawdesk/contracts/driver';
+import type { FrameHeader, InstanceAddress, RoundInput, TreeRef } from '@rawdesk/contracts/driver';
+import { openRoundDigest, type OpenRound } from '@rawdesk/contracts/harness';
 import type { SeatBinding } from '../../../src/checkpoint.js';
 
 export const device = { deviceId: 'mac', instanceId: 'sandbox' };
@@ -18,8 +19,9 @@ export function setup(name: string, version: string, execution: InstanceAddress 
     accountRef: 'account-' + name, accountConfigVersion: '1', model: 'model', settingsVersion: 'config', relationVersion: 1, accountWindowIds: [] };
   const permit = { permitId: 'permit-' + name, intentId: 'intent-' + name, reservationId: 'held-' + name,
     consumptionId: 'usage-' + name, binding };
-  const open: OpenRound<'wire'> = { kind: 'driver.openRound', tree, header: header('open-' + name), permit, workspace,
-    inputs: [{ messageId: 'mail-' + name, conversationId: name, recipients: [role], workspace, body: 'first-' + name,
-      sender: { ...device, worldId: role.worldId, subjectId: 'owner', kind: 'owner' } }] };
-  return { tree, seat, round, workspace, permit, open };
+  const mail: RoundInput = { messageId: 'mail-' + name, conversationId: name, recipients: [role], workspace, body: 'first-' + name,
+    sender: { ...device, worldId: role.worldId, subjectId: 'owner', kind: 'owner' } };
+  const body = { tree, header: header('open-' + name), permit, workspace, inputs: [mail] as OpenRound['inputs'] };
+  const open: OpenRound = { kind: 'driver.openRoundV2', ...body, parameterDigest: openRoundDigest(body) };
+  return { tree, seat, round, workspace, permit, mail, open };
 }

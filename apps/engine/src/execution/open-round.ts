@@ -11,7 +11,6 @@ import { createConnection, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { DatabaseSync } from 'node:sqlite';
-import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { BroadcastChannel } from 'node:worker_threads';
 import {
@@ -41,7 +40,7 @@ export function forgetWaitTree(idle: Map<string, IdleRound>, roleId: string, lau
   if (idle.get(roleId)?.tree.launchId === launchId) idle.delete(roleId);
 }
 
-export async function waitForRawAck(consumer: Socket, ack: StreamACK, confirmed: () => Promise<boolean>, signal: AbortSignal) {
+export async function waitForRawAck(consumer: Socket, ack: StreamACK) {
   const receipt = async () => {
     const lines = createInterface({ input: consumer });
     const close = () => lines.close();
@@ -52,21 +51,14 @@ export async function waitForRawAck(consumer: Socket, ack: StreamACK, confirmed:
         return;
       }
     } finally { consumer.off('close', close); lines.close(); }
-    // Older proxies return an empty stream. Check what they applied.
-    if (!await confirmed()) throw Error('Proxy did not apply raw output ACK');
-  };
-  const legacy = async () => {
-    for (;;) {
-      await delay(5000, undefined, { signal });
-      if (await confirmed()) return;
-    }
+    throw Error('Proxy did not return raw output ACK receipt');
   };
   const failure = Promise.withResolvers<never>();
   consumer.on('error', failure.reject);
   try {
     const applied = receipt();
     consumer.end(JSON.stringify(ack) + '\n');
-    await Promise.race([applied, legacy(), failure.promise]);
+    await Promise.race([applied, failure.promise]);
   } finally { consumer.off('error', failure.reject); }
 }
 
@@ -95,7 +87,7 @@ export async function wake(deps: {
       if (!plan) return;
       const link = { local: options.instance, peer: options.instance, engineLaunchId: options.launch,
         connectionGeneration: (plan.reuse?.generation ?? 0) + 1 };
-      const dispatch = prepareDispatch(tx, plan.intent, link, options.buildId, occurrence?.commandVersions);
+      const dispatch = prepareDispatch(tx, plan.intent, link, options.buildId);
       return dispatch && { ...plan, link, dispatch };
     });
   }
@@ -107,7 +99,7 @@ export async function wake(deps: {
   if (!prepared) return;
   const committedAt = timing && controlClockMs();
   const { intent, request, credentials, configuration, reuse, systemPrompt, config, budget, link, dispatch } = prepared;
-  const { previous, boundaryTree } = prepared;
+  const { previous } = prepared;
   const id = intent.round.attemptId;
   const mark = (stage: string, at?: number) => timing?.(world.worldId, intent.messageIds, stage, at, id);
   mark('openStarted', startedAt);
@@ -122,11 +114,6 @@ export async function wake(deps: {
     }
     idle.delete(role.roleId);
     const cliSecret = reuse?.cliSecret ?? commit('session.issue', tx => {
-      if (boundaryTree && isDeepStrictEqual(boundaryTree, intent.tree)) {
-        const secret = readFileSync(join(root, 'trees', intent.tree.launchId, 'boundary-cli'), 'utf8');
-        tx.apply(registerSessionToken(tokenBinding, sessionDigest(secret)));
-        return secret;
-      }
       const issued = issueSessionToken(tokenBinding);
       tx.apply(issued.changes);
       return issued.secret;
@@ -158,15 +145,9 @@ export async function wake(deps: {
     async function acknowledge(ack: StreamACK) {
       const consumer = createConnection(localIpcPath(treeSockets, ack.position.consumer + '.sock'));
       sockets.add(consumer);
-      const done = new AbortController();
-      async function confirmed() {
-        const { positions } = await rawBoundary(false, done.signal);
-        return positions.some(p => p.consumer === ack.position.consumer && p.stream === ack.position.stream &&
-          p.contiguousThrough >= ack.position.contiguousThrough && !p.gaps.some(g => g.first <= ack.position.contiguousThrough));
-      }
       try {
-        await waitForRawAck(consumer, ack, confirmed, done.signal);
-      } finally { done.abort(); sockets.delete(consumer); consumer.destroy(); }
+        await waitForRawAck(consumer, ack);
+      } finally { sockets.delete(consumer); consumer.destroy(); }
     }
     async function rawBoundary(sealTail: boolean, signal?: AbortSignal) {
       if (state.closing) throw new Error('World writer closing');
@@ -326,7 +307,7 @@ export async function wake(deps: {
       await once(socket, 'connect');
       const connectedAt = timing && controlClockMs();
       const packet = JSON.stringify({
-        token: process.env.RAWDESK_EXECUTION_LINK, ...(intent.resume && { resume: intent.resume }), ...(request.replacesPrepared && { replacesPrepared: request.replacesPrepared }),
+        token: process.env.RAWDESK_EXECUTION_LINK, ...(intent.resume && { resume: intent.resume }),
         ...(occurrence?.generation && { wakeGeneration: occurrence.generation }), open: frame, challenge, enginePid: process.pid, credentialNames: credentials,
         config: {
           executable: config.executable, configDir: config.configDir, accountRef: config.accountRef,
@@ -370,7 +351,7 @@ export async function wake(deps: {
           socket.write(JSON.stringify(reply) + '\n');
           if (timing && !context.terminalHandled) {
             const stage = message.method === 'report' ? message.params?.kind : message.method;
-            if (['driver.checkpoint', 'driver.commandCapabilities', 'credentials', 'consume', 'confirm'].includes(stage)) mark(stage, replyAt);
+            if (['driver.checkpoint', 'credentials', 'consume', 'confirm'].includes(stage)) mark(stage, replyAt);
           }
         }
       }

@@ -47,6 +47,7 @@ export interface PairOptions {
   chunksReady?: LanPorts['chunksReady'];
   remote?: Pick<LanPorts, 'operations' | 'deliver'>;
   worldRemote?: Pick<LanPorts, 'operations' | 'deliver'>;
+  requiredPeerOperations?(peer: PeerIdentity, required: readonly string[]): readonly string[];
   bindListener?: (listener: ReturnType<typeof createLanNode>, host: string, port: number) => Promise<number>
 }
 type Snapshot = { peers: RegisteredPeer[]; watermark: number };
@@ -55,6 +56,19 @@ const changes = ['owner.challenge', 'devices.pair', 'devices.unpair'];
 const valid = getValidator();
 const validObservation = getValidator('#/definitions/DeviceObservation');
 const validPeer = getValidator('#/definitions/PeerIdentity');
+const workspaceOperations = [
+  'workspaces.routeRead', 'workspaces.routeWrite', 'workspaces.copyOpen', 'workspaces.copyBlock',
+  'workspaces.copyStatus', 'workspaces.copyFinish', 'workspaces.copyApply',
+] as const;
+export const executorDeliveryOperations = ['execution.deliveryManifest', 'execution.deliveryBlock', 'execution.deliveryReceived'] as const;
+const worldExecutionOperations = [
+  'execution.managedTool', 'execution.segment', 'execution.roundCallback',
+  'execution.rpc', 'execution.rpcLookup', 'execution.rpcLink',
+] as const;
+const executorExecutionOperations = [
+  'execution.resumeStreams', 'execution.approval', 'execution.control', 'execution.describe',
+  'execution.openRound', 'execution.lookup', 'execution.release', 'execution.accountProbe',
+] as const;
 
 export async function startPairing(endpoint: LocalEndpoint, config: InstanceConfiguration, options: PairOptions = {},
   previewHost?: ReturnType<typeof portPreviewHost>) {
@@ -150,6 +164,17 @@ export async function startPairing(endpoint: LocalEndpoint, config: InstanceConf
       if (item) void publish(item).catch(() => { });
     },
     operations: available,
+    requiredPeerOperations(peer) {
+      const required: string[] = [];
+      if (peer.mode === 'world' && worldRemote) required.push(...Object.keys(worldRemote.operations));
+      if (Object.hasOwn(available, 'workspaces.routeRead')) required.push(...workspaceOperations);
+      if (Object.hasOwn(available, listPortsMethod)) required.push(...Object.keys(previewOperations));
+      if (mode === 'world' && peer.mode === 'executor' && Object.hasOwn(available, 'execution.roundCallback'))
+        required.push(...executorExecutionOperations);
+      if (mode === 'executor' && peer.mode === 'world' && Object.hasOwn(available, 'execution.openRound'))
+        required.push(...worldExecutionOperations);
+      return options.requiredPeerOperations ? options.requiredPeerOperations(peer, required) : required;
+    },
     async *deliver(kind, wire, hello, signal, bytes) {
       if (worldRemote && Object.hasOwn(worldRemote.operations, wire.method) && !Object.hasOwn(operations, wire.method)) {
         yield* worldRemote.deliver(kind, wire, hello, signal, bytes);

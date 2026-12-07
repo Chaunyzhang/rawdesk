@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import type { UUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
-import { reportForPeer } from '@rawdesk/contracts/harness';
 import { modelSourceId, modelUsageDifferences } from '@rawdesk/contracts/round';
 import { claudeCapabilities, claudeSkillRead, compareClaudeWindow } from '../../../src/capabilities.js';
 import { sendClaudeMail, translateClaudeControlLine } from '../../../src/control.js';
@@ -153,7 +152,6 @@ it('reports the actual CLI and SDK, launch identity and first effective attempt 
   expect(JSON.parse(init.body)).toMatchObject({ cwd: '/fixture/work/changed', launch: { cwd: '/fixture/work' } });
   const report = { ...opened, header };
   expect(getValidator('#/definitions/RoundOpenedV2')(report)).toBe(true);
-  expect(reportForPeer(report).state).toBe('retainLocally');
   expect(claudeCapabilities(opened.runtime, opened.sourceRef).subagents.start.state).toBe('unknown');
   const firstEffectiveRound = { ...target.round, attemptId: 'first-attempt' };
   const appliedSettings = { firstEffectiveRound, settingsVersion: config.settingsVersion,
@@ -161,9 +159,6 @@ it('reports the actual CLI and SDK, launch identity and first effective attempt 
   const [effective] = host({ opening: { ...opening, appliedSettings } }).output(fixture[0]);
   expect(effective).toMatchObject({ settings: { state: 'effective', firstEffectiveRound, sourceRef: 'first-observation' } });
   if (effective?.kind !== 'driver.roundOpenedV2') throw new Error('Missing applied settings');
-  expect(reportForPeer({ ...effective, header })).toMatchObject({
-    state: 'send', report: { kind: 'driver.roundOpened', actualSettingsVersion: config.settingsVersion },
-  });
 });
 
 it('marks the subscription window estimate until the same account, window and reset supply a unit', () => {

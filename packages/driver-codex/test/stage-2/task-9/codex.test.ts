@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import type { ApprovalPending, FormPending, RoundInput, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
-import { executionDigest, reportForPeer, type ExecutionFrame, type ExecutionIntent,
+import { executionDigest, type ExecutionFrame, type ExecutionIntent,
   type LiveExecution, type SessionObservation } from '@rawdesk/contracts/harness';
 import { CodexAppServer, initializeCodex, openCodexThread, type CodexHost, type CodexStdio } from '../../../src/app-server.js';
 import { codexCapabilities, codexLaunchArgs, globalMcpNames } from '../../../src/capabilities.js';
@@ -59,7 +59,6 @@ it('differences raw thread totals across turns, restores the checkpoint, and lea
     const [r] = report(meter, p, seq);
     if (r?.kind !== 'driver.meterReading') throw Error('missing measurement');
     expect(getValidator()(r)).toBe(true);
-    expect(reportForPeer(r)).toEqual({ state: 'localOnly' });
     return r.usage.reading.tokens;
   };
   expect(read(driver.meter, samples[0]!, 1)).toEqual({ input: 14924, cacheRead: 0, cacheCreation: 0, output: 37 });
@@ -395,7 +394,6 @@ it('publishes contract window readings for queries and sparse notifications with
   expect(getValidator()(update)).toBe(true);
   expect(update.account.windows).toEqual([...windowReadings(snapshot), { accountRef: 'account', windowId: 'codex.secondary',
     usedBps: 4213, basis: { kind: 'reported', sourceRef: 'raw:2', observedAtMs: 2 } }]);
-  expect(reportForPeer(update)).toEqual({ state: 'localOnly' });
 });
 
 it('preserves retry, reroute and unknown notifications and prices subsequent readings on the reported model', () => {

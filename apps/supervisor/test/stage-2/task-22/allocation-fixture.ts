@@ -1,4 +1,4 @@
-import { copyFile, link, mkdir, mkdtemp, rm, symlink } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RegisteredAccount } from '@rawdesk/contracts/harness';
@@ -30,6 +30,10 @@ export async function fixture(run: (root: string, a: LocalInventory, b: LocalInv
     } else {
       await symlink(source, target);
     }
+    await writeFile(
+      join(root, 'bin/driver-host.js'),
+      `import(${JSON.stringify(new URL('../../../../../apps/driver-host/target/src/main.js', import.meta.url).href)});\n`,
+    );
     await run(root, local('a'), local('b'), processes);
   } finally { await rm(root, { recursive: true, force: true }); }
 }

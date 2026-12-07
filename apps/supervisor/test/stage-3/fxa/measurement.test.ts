@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import type { Host } from '../../../src/host-session.js';
-import { readChildStopMeasurement } from '../../../src/version-host.js';
+import { readChildStopMeasurement } from '../../../src/host-session.js';
 import { executorBuildVerifier, versionDirectory } from '../../../src/runtime/launcher.js';
 import { artifactDigest } from '../../../src/runtime/artifact-digest.js';
 import { withRoot } from '../task-6/fixture.js';

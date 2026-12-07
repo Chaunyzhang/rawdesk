@@ -2,6 +2,7 @@ import { BroadcastChannel } from 'node:worker_threads';
 import { expect, it, vi } from 'vitest';
 import type { AccountReport } from '@rawdesk/contracts/driver';
 import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
+import { registerAccount } from '@rawdesk/occupancy/accounts';
 import { confirmTree } from '../../../src/execution/dispatch.js';
 import * as broker from '../../../src/execution/broker.js';
 import { workCommands } from '../../../src/execution/work-commands.js';
@@ -10,20 +11,26 @@ import { currentProviderSession, replaceProviderHost } from '../../../src/execut
 import { roundReportMessages, type RoundMessageContext } from '../../../src/execution/round-messages.js';
 import { sessionResources } from '../../../src/execution/subagent-reports.js';
 import { worldCommit } from '../../../src/runtime/writer-commands.js';
-import { world, editor, owner, repo } from '../task-4/fixture.js';
+import { account as defaultAccount, host, world, editor, owner, repo } from '../task-4/fixture.js';
 import { header, link, running, scope } from '../task-11/fixture.js';
 
 function activeRound() {
-  const f = running(false);
+  const f = running(false, base => base.write(tx => {
+    const registration = { execution: host, driverId: 'fixture', authMode: 'subscription' as const, configRef: 'fixture' };
+    const identity = { registration, subjectId: 'subject/fixture', sourceRef: 'verified/fixture' };
+    const reg = registerAccount(tx, { ...registration, identityEvidenceRef: identity.sourceRef }, identity);
+    tx.apply(reg.changes);
+    return { ...defaultAccount, accountRef: reg.result.accountRef, accountConfigVersion: String(reg.result.version) };
+  }));
   const { tree } = f.frame;
-  f.accept(f.frame);
+  f.accept(f.frame, false);
   const challenge = { kind: 'tree.challenge', header: f.frame.header, tree, challenge: 'nonce' };
   const context = { state: { relinquished: false }, db: f.db, frame: f.frame, intent: f.intent, challenge, link,
     commit: worldCommit(f.writer, world, owner), handshaken: false } as RoundMessageContext;
-  async function handshake(driverLaunchId: string, commandVersions: Record<string, number> = { 'driver.openRoundV2': 1 }) {
+  async function handshake(driverLaunchId: string) {
     const send = (params: object) => roundReportMessages.report!(context, { id: 'rpc', method: 'report', params });
-    await send({ kind: 'driver.checkpoint', tree, header: challenge.header, challenge: challenge.challenge, driverLaunchId, positions: [] });
-    await send({ kind: 'driver.commandCapabilities', tree, header: header('caps/' + driverLaunchId), driverLaunchId, commandVersions });
+    await send({ kind: 'driver.checkpoint', tree, header: challenge.header, challenge: challenge.challenge, driverLaunchId,
+      capabilities: { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: true, accountProbe: false, accountIdentityAnchor: false }, positions: [] });
   }
   const report = (fact: Parameters<typeof reportWithApprovals>[5]) =>
     f.write(tx => reportWithApprovals(f.db, tx, f.budget, link, tree, fact));
@@ -97,7 +104,7 @@ it('sends occupancy.stopSubagent for the original child to the replacement after
   f.report({ kind: 'driver.subagent', header: header('child'), session: f.session, target: f.target, child,
     event: 'start', sourceRef: 'raw/child' });
   const { subagentId } = sessionResources(f.db, f.round.sessionId)[0]!;
-  await f.handshake(f.replacement.driverLaunchId, { 'harness.execute': 1, 'harness.stopSubagent': 1 });
+  await f.handshake(f.replacement.driverLaunchId);
   expect(f.current()).toEqual(f.replacement);
 
   const options = { instance: link.local, endpoint: { instanceRoot: '/fixture', instanceId: link.local.instanceId },

@@ -9,7 +9,7 @@ import { account, ceo, fixture, global, office } from '../task-4/fixture.js';
 it('keeps every letter pending through login, cooldown and exhaustion, then redeems one original mail intent', () => {
   const f = fixture();
   try {
-    const budget = createBudgetPort(() => undefined);
+    const budget = createBudgetPort();
     const roleInput = f.write(tx => settingsFor(tx, ceo, { scope: global, workspace: office }));
     const session = f.write(tx => prepareRoleSession(f.db, tx, ceo, roleInput, account, { hotReload: true }))!;
     const round = { role: ceo, roundId: 'original', attemptId: 'one-attempt', sessionId: session.sessionId, occupancyGeneration: session.occupancyGeneration };

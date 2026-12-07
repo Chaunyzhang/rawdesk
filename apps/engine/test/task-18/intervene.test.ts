@@ -36,7 +36,7 @@ const link = { local, peer: local, engineLaunchId: 'engine', connectionGeneratio
 const header = (requestId: string) => ({ sender: local, receiver: local, protocolMajor: 1,
   requestId, engineLaunchId: 'engine', connectionGeneration: 1 });
 const challenge = { kind: 'tree.challenge' as const, challenge: 'nonce', tree, header: header('verify') };
-const budget = createBudgetPort(() => undefined);
+const budget = createBudgetPort();
 const validRequest = interventionValidator();
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanup.splice(0)) await close(); });
@@ -110,11 +110,14 @@ function fixture() {
         agent: { pid: 22, parentPid: 21, processGroupId: 21, startedAtUnixMicros: 2 },
         proxy: { pid: 21, parentPid: 1, processGroupId: 21, startedAtUnixMicros: 1 } });
     });
-    report({ kind: 'driver.roundOpened', header: header(frame.header.requestId), target: vendor, tree,
-      workspaceIdentity: { workspace, fileId: 'file', volumeId: 'vol' }, actualAccountRef: 'account', actualDriverVersion: 'sdk',
-      actualModel: 'model', actualAccountConfigVersion: 'cfg', actualSettingsVersion: 'settings' });
+    report({ kind: 'driver.roundOpenedV2', header: header('open/' + selected.attemptId), target: vendor, openRequestId: frame.header.requestId,
+      session: { tree, driverLaunchId: 'host', vendorInstanceId: 'vendor' }, sourceRef: 'open/' + selected.attemptId,
+      runtime: { execution: local, driverId: 'claude', platform: process.platform, authMode: 'subscription',
+        accountRef: frame.permit.binding.accountRef, accountConfigVersion: frame.permit.binding.accountConfigVersion,
+        actualDriverVersion: frame.permit.binding.driverVersion, configurationDigest: 'cfg' },
+      workspaceIdentity: { workspace, fileId: 'file', volumeId: 'vol' }, actualModel: 'model' });
     report({ kind: 'driver.consumed', header: header(selected.attemptId + '/echo'), target: vendor,
-      messageIds: [frame.inputs[0].messageId, ...frame.inputs.slice(1).map(i => i.messageId)],
+      messageIds: frame.inputs.flatMap(i => 'messageId' in i ? [i.messageId] : []) as [string, ...string[]],
       vendorRequestId: 'open/' + selected.attemptId, evidenceRef: selected.attemptId + '/echo' });
   }
   function releasedEvents() {

@@ -232,7 +232,7 @@ export function translateClaudeControlLine(round: ActiveRound | undefined, confi
   }, owners);
   for (const frame of frames) {
     if (frame.kind !== 'driver.terminal') {
-      if ((frame.kind !== 'driver.roundOpened' && frame.kind !== 'driver.roundOpenedV2') || !mail.results.length) reports.push(frame);
+      if (frame.kind !== 'driver.roundOpenedV2' || !mail.results.length) reports.push(frame);
       continue;
     }
     if (original || !echoes.size && !mail.results.length) mail.originalFinished = true;

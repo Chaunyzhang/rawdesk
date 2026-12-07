@@ -173,7 +173,6 @@ export async function proveWakeups(f: {
 
 export async function proveWaitRecovery(scenario: string, f: {
   world: WorldAddress; scope: object; workspace: WorkspaceRef; root: string; hosts: Map<string, Host>; db: DatabaseSync;
-  holdBudget?(): Promise<void>; changeBoundary?(role: WorldAddress & { roleId: string }): Promise<void>;
   accountRef: string; driver: string; activity(roleId: string): Promise<any>; unblock(): void;
   cmd(method: string, target: WorldAddress, params: object, version?: number): Promise<any>;
 }) {
@@ -213,55 +212,19 @@ export async function proveWaitRecovery(scenario: string, f: {
   } else {
     const until = (fn: () => unknown) => vi.waitFor(fn, { timeout: 10000 });
     await until(() => expect(db.prepare("SELECT 1 FROM current_rows WHERE domain='execution.cancelReady'").get()).toBeDefined());
-    const versionedIdle = scenario === 'agy-resume' || scenario.startsWith('agy-carry');
     const receipt = await cmd('wakeups.wait', role, { scope, waitId: 'wait', conversationId: 'collect',
-      condition: { kind: 'deadline', atMs: Date.now() + (versionedIdle ? 24 * 3600000 : 0) } });
-    let prewarmed: { pid: number; native: string } | undefined;
-    if (versionedIdle) {
-      await until(async () => expect((await f.activity(role.roleId)).state).toBe('idleReleased'));
-      await f.holdBudget?.();
-      if (scenario.startsWith('agy-carry')) writeFileSync(join(root, 'missing-native'), '');
-      await cmd('conversation.send', world, { ...scope, workspace, recipients: [role], mentions: [role],
-        messageId: 'resume-mail', conversationId: 'collect', body: 'wake up' });
-      if (f.changeBoundary) {
-        prewarmed = await vi.waitFor(() => {
-          const row = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.sessionHandoff' AND value_json->>'$.phase'='committed'").get();
-          expect(row).toBeDefined();
-          const restored = JSON.parse(String(row!.value_json)).restored;
-          return { pid: Number(restored.agent.pid), native: String(restored.vendorSessionId) };
-        }, { timeout: 15000 });
-        await f.changeBoundary(role);
-      }
-    }
+      condition: { kind: 'deadline', atMs: Date.now() } });
     const id = receipt.result.round.attemptId;
     await until(() => expect(rows('vendor-inputs')).toHaveLength(2));
     const [first, next] = rows('vendor-inputs');
     expect(rows('interrupts')).toEqual([{ thread: first.thread, status: 'cancelled' }]);
-    if (!versionedIdle) expect(next.body.inputs[0].kind).toBe('occurrence');
-    else expect(next.body.inputs[0].messageId).toBe('resume-mail');
+    expect(next.body.inputs[0].kind).toBe('occurrence');
     const wait = JSON.parse(String(db.prepare("SELECT value_json FROM current_rows WHERE domain='wakeups.finishRound' AND id=?").get(id)!.value_json));
-    if (scenario.startsWith('agy-')) {
+    if (scenario === 'agy-load') {
       expect(wait.disposition).toBe('released');
       expect(next.pid).not.toBe(first.pid);
-      if (scenario.startsWith('agy-carry')) {
-        expect(next.thread).not.toBe(first.thread);
-        const material = JSON.parse(String(db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.handoffInput'").get()!.value_json)).input;
-        expect(rows('carry-settings')).toHaveLength(scenario === 'agy-carry-revoke' ? 2 : 1);
-        if (prewarmed) {
-          await vi.waitFor(async () => expect((await f.activity(role.roleId)).version?.connection.vendorSessionId).toBe(next.thread), { timeout: 5000 });
-          if (scenario === 'agy-carry-revoke') {
-            expect(next.pid).not.toBe(prewarmed.pid);
-            expect(next.thread).not.toBe(prewarmed.native);
-            expect(next.grants).toEqual([false, false]);
-            expect(rows('restores').some(row => row.thread === prewarmed!.native)).toBe(false);
-            expect(rows('carry-settings')[1].params._meta.antigravity.systemPrompt.append).toContain(material.input.body);
-          } else expect(next.pid).toBe(prewarmed.pid);
-        }
-        expect(rows('carry-settings')[0].params._meta.antigravity.systemPrompt.append).toContain(material.input.body);
-      } else {
-      expect(rows('restores')).toEqual([{ method: scenario === 'agy-load' ? 'session/load' : 'session/resume', thread: first.thread, pid: next.pid }]);
+      expect(rows('restores')).toEqual([{ method: 'session/load', thread: first.thread, pid: next.pid }]);
       expect(next.thread).toBe(first.thread);
-      }
     } else {
       expect(wait.disposition).toBe('retained');
       expect(wait.resume).toBeUndefined();

@@ -5,7 +5,7 @@ import { cachedProgram, proxyName } from '../../stage-3/slice-7/approval-program
 import { execFile, execFileSync, fork, type ChildProcess } from 'node:child_process';
 import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFileSync, cpSync, existsSync, mkdirSync, renameSync, symlinkSync, unlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, symlinkSync, unlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, unwatchFile, watchFile, writeFileSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -44,10 +44,10 @@ async function timingSupervisor(root: string) {
 }
 const localSupervisor = { hostTrees, hostDispatch, dispatchControls, launchMessages, reportMessages, hostSessions };
 
-const versionStallMs = 60_000;
-class VersionStall extends Error {}
+const progressStallMs = 60_000;
+class ProgressStall extends Error {}
 
-async function waitForVersionProgress(db: DatabaseSync, files: string[], engine: ReturnType<typeof fork>, label: string, check: () => unknown) {
+async function waitForProgress(db: DatabaseSync, files: string[], engine: ReturnType<typeof fork>, label: string, check: () => unknown) {
   let revision = 0, last: unknown;
   let fatal: Error | undefined;
   const readVersion = db.prepare('PRAGMA data_version');
@@ -63,13 +63,13 @@ async function waitForVersionProgress(db: DatabaseSync, files: string[], engine:
     idle.refresh();
   };
   // Limit a stalled fixture, even when it never emits the next expected event.
-  const idle = setTimeout(() => stop(Error('No version progress before ' + label, { cause: last })), versionStallMs);
+  const idle = setTimeout(() => stop(Error('No progress before ' + label, { cause: last })), progressStallMs);
   // SQLite can commit into its existing WAL without an observable file stat change.
   const commits = setInterval(() => {
     try {
       const version = readVersion.get()!.data_version;
       if (version !== databaseVersion) { databaseVersion = version; progressed(); }
-    } catch (error) { stop(Error('Could not read version progress before ' + label, { cause: error })); }
+    } catch (error) { stop(Error('Could not read progress before ' + label, { cause: error })); }
   }, 50);
   for (const file of files) watchFile(file, { interval: 50 }, progressed);
   engine.once('exit', exited);
@@ -86,7 +86,7 @@ async function waitForVersionProgress(db: DatabaseSync, files: string[], engine:
         return;
       } catch (error) {
         if (fatal) throw fatal;
-        if (error instanceof VersionStall) throw error;
+        if (error instanceof ProgressStall) throw error;
         last = error;
       }
       if (revision === seen) await Promise.race([change.promise, closed.promise]);
@@ -173,23 +173,11 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
   const packaged = timing && existsSync(join(checkout, 'bin/engine.js'));
   const engineEntry = join(checkout, packaged ? 'bin/engine.js' : 'apps/engine/target/src/main.js');
   const hostEntry = join(checkout, packaged ? 'bin/driver-host.js' : 'apps/driver-host/target/src/main.js');
-  const versions = scenario.startsWith('versions');
-  const claudeBoundary = scenario === 'claude-upgrade' || scenario === 'claude-rollback';
-  const firstVersion = scenario === 'claude-rollback' ? 2 : 1;
-  const nextVersion = firstVersion === 1 ? 2 : 1;
   const secretForm = scenario === 'codex-form' || scenario === 'codex-form-revoked';
-  async function wait<T>(label: string, work: Promise<T>): Promise<T> {
-    if (!versions) return work;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([work, new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new VersionStall('No version progress while waiting for ' + label)), versionStallMs);
-      })]);
-    } finally { clearTimeout(timer); }
-  }
+  const wait = <T>(_label: string, work: Promise<T>) => work;
   const directSelection = ['codex', 'agy', 'claude'].includes(scenario);
-  const driver = exercise ? exercise.driver : secretForm ? 'codex' : (chain || claudeBoundary || timing) ? 'claude' : (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['pricing','versions','versions-refused','versions-credentials','versions-settings','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
-    : ['agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke','agy-load','wait-exited','wait-resident'].includes(scenario) ? 'agy' : scenario;
+  const driver = exercise ? exercise.driver : secretForm ? 'codex' : (chain || timing) ? 'claude' : (scenario.endsWith('-account') || scenario.endsWith('-child')) ? scenario.split('-')[0]! : scenario === 'waiting-tool' ? 'claude' : ['pricing','placement','accounts','wakeups','concurrent','clock-race'].includes(scenario) ? 'codex'
+    : ['agy-load','wait-exited','wait-resident'].includes(scenario) ? 'agy' : scenario;
   const { claudeDriverVersion } = createRequire(join(checkout, 'apps/driver-host/package.json'))('@rawdesk/driver-claude/sdk');
   const home = mkdtempSync(join(tmpdir(), 'rd-'));
   const { layout, deliveryLog, executable: vendor, script: vendorScript } = mailboxPlatform();
@@ -202,10 +190,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
   const key = randomUUID(), cfg = join(root, 'account'), bin = join(root, 'bin');
   const installed = (name: string, source: string) => writeFileSync(join(bin, name), '#!' + process.execPath + '\n' + readFileSync(source, 'utf8'), { mode: 0o700 });
   let servingVersion = root;
-  const changedCredentials = scenario === 'versions-credentials', changedSettings = scenario === 'versions-settings';
-  const carrySettings = scenario === 'agy-carry-settings', carryRevoke = scenario === 'agy-carry-revoke';
-  const changeAfterCommit = changedCredentials || changedSettings || carrySettings || carryRevoke;
-  const versionRoot = (n: number) => join(root, 'versions', 'v' + n + '-' + String(n).repeat(64));
+  const buildRoot = join(root, 'versions', 'v1-' + '1'.repeat(64));
   const registration = { ...local, engineLaunchId: launch };
   const trees = new Map<ChildProcess, Promise<void>>();
   spawnedTrees.set(local.instanceId, trees);
@@ -290,9 +275,8 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
   const serveHost = supervisorRuntime.hostSessions({ ...services, messages } as any);
   const serve = supervisorRuntime.hostDispatch({ ...services, releaseSeatTree: releaseTree, key, resolvingSeats, recordHost, serveHost, handlers: new Map(Object.entries({ ...supervisorRuntime.dispatchControls(services as any), treeControl, holder,
       approval: (_notification: unknown, socket: Socket) => { socket.end(JSON.stringify({ value: null }) + '\n'); } })),
-    ...(['claude-upgrade','claude-rollback','versions','versions-refused','versions-credentials','versions-settings','agy-child','agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke'].includes(scenario) && { verifyBuild(build: { buildId: string; artifactDigest: string }) {
-      const n = Number(build.buildId.slice(1));
-      if (![1,2].includes(n) || build.artifactDigest !== String(n).repeat(64)) throw Error('Untrusted build');
+    ...(scenario === 'agy-child' && { verifyBuild(build: { buildId: string; artifactDigest: string }) {
+      if (build.buildId !== 'v1' || build.artifactDigest !== '1'.repeat(64)) throw Error('Untrusted build');
       return Promise.resolve();
     } }), supervisor } as any);
   let beforeClockJump: (round: Host['open']['permit']['binding']['round']) => Promise<void>;
@@ -365,49 +349,18 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     const helpers = process.platform === 'darwin' ? ['process-identity', 'boot-probe.dylib'] as const
       : process.platform === 'win32' ? ['vendor.exe'] as const : [];
     for (const name of helpers) copyFileSync(cachedProgram(fixtureRoot, name), join(bin, name));
-    if (['claude-upgrade','claude-rollback','versions','versions-refused','versions-credentials','versions-settings','agy-child','agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke'].includes(scenario)) {
-      for (const n of [1,2]) {
-        const directory = versionRoot(n);
-        mkdirSync(directory, { recursive: true });
-        cpSync(bin, join(directory, 'bin'), { recursive: true });
-        const program = join(directory, 'bin/vendor');
-        if (claudeBoundary) {
-          if (n === 1) {
-            const host = join(directory, 'bin/driver-host.js');
-            const legacy = readFileSync(join(checkout, 'apps/supervisor/test/slice-i16/legacy-claude.cjs'), 'utf8');
-            writeFileSync(host, legacy + '\n' + readFileSync(host, 'utf8'));
-          }
-          if (n === 2) {
-            const host = join(directory, 'bin/driver-host.js');
-            writeFileSync(host, "process.once('SIGWINCH', () => { process.memoryUsage.rss = () => 513 * 1024 ** 2; });\n" + readFileSync(host, 'utf8'));
-          }
-          const fixture = readFileSync(program, 'utf8')
-            .replace("const role = ", "if (process.argv.includes('--version')) { console.log('" + n + ".0'); process.exit(0); }\nconst role = ")
-            .replace("response = { commands: []", "response = { claude_code_version: '" + n + ".0', commands: []")
-            .replace("model: 'fixture-model', tools:", "claude_code_version: '" + n + ".0', model: 'fixture-model', tools:")
-            .replace("observe({ prompt: msg.uuid });", "observe({ prompt: msg.uuid, messages: JSON.parse(typeof msg.message.content === 'string' ? msg.message.content : msg.message.content[0].text).inputs.map(input => input.messageId).filter(Boolean), session: msg.session_id, resumed: process.argv.includes('--resume=' + msg.session_id), partial: process.argv.includes('--include-partial-messages'), version: " + n + " });");
-          writeFileSync(program, fixture);
-        }
-        if (changedCredentials && n === 1) {
-          const host = join(directory, 'bin/driver-host.js');
-          writeFileSync(host, readFileSync(join(checkout, 'apps/supervisor/test/stage-2/task-wire/legacy-digest.cjs'), 'utf8') + '\n' + readFileSync(host, 'utf8'));
-        }
-        if (scenario === 'versions-refused' && n === 2)
-          writeFileSync(program, readFileSync(program, 'utf8').replace("if (method === 'thread/resume') thread",
-            "if (method === 'thread/resume') return send({ id, error: { code: -32601, message: 'method not found' } });\n  if (method === 'thread/resume') thread"));
-        if (scenario === 'agy-resume' || scenario.startsWith('agy-carry'))
-          writeFileSync(program, readFileSync(program, 'utf8').replace("'fake-agy'", "'1.5.22'"));
-        if (scenario.startsWith('versions')) writeFileSync(program, readFileSync(program, 'utf8').replace('agy 1.5.22', 'codex ' + n + '.0').replace('fake-codex', n + '.0'));
-        writeFileSync(join(directory, 'build-manifest.json'), JSON.stringify({ manifest: { build: { buildId: 'v' + n, artifactDigest: String(n).repeat(64) } } }));
-      }
-      servingVersion = versionRoot(firstVersion);
+    if (scenario === 'agy-child') {
+      mkdirSync(buildRoot, { recursive: true });
+      cpSync(bin, join(buildRoot, 'bin'), { recursive: true });
+      writeFileSync(join(buildRoot, 'build-manifest.json'), JSON.stringify({ manifest: { build: { buildId: 'v1', artifactDigest: '1'.repeat(64) } } }));
+      servingVersion = buildRoot;
       unlinkSync(join(bin, 'vendor')); symlinkSync(join(servingVersion, 'bin/vendor'), join(bin, 'vendor'));
     }
     writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance: local, key }));
     writeFileSync(join(root, 'workspace-roots.json'), JSON.stringify([{ ...workspace, localPath: root }]));
     const profile = { driverId: driver, executable: join(bin, vendor),
       configDir: cfg, ...(driver === 'agy' && { sharedRoot: cfg }),
-      ...(scenario.startsWith('agy-carry') && { contextCapacity: { model: 'fixture-model', contextTokens: 1000000, outputReserveTokens: 100, estimateMarginTokens: 100 } }), driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' || changeAfterCommit ? 1 : 0, estimateSource: 'local-test', windows: [], ...((secretForm || scenario === 'wakeups' || changedCredentials || carryRevoke) && { credentials: { business: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) };
+      driverVersion: driver === 'claude' ? claudeDriverVersion : 'adapter-test', model: 'fixture-model', currency: 'USD', estimatedMicros: scenario === 'wakeups' ? 1 : 0, estimateSource: 'local-test', windows: [], ...((secretForm || scenario === 'wakeups') && { credentials: { business: { allowed: 'SOURCE_ALLOWED', ungranted: 'SOURCE_DENIED' } } }) };
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ accounts: { official: profile },
       ...(directSelection && { localAgents: [{ registration: { execution: local, driverId: driver, authMode: 'subscription', configRef: 'official' },
         name: driver, executable: profile.executable, configDir: cfg, state: 'available', authenticated: true }] }) }));
@@ -553,7 +506,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       await cmd('conversation.send', world, { ...scope, workspace, recipients: [role], mentions: [role],
         messageId: 'form-mail', conversationId: 'forms', body: 'secret form' });
       const formRow = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.providerRequest' AND value_json->>'$.form.vendorRequestId'='310'");
-      await waitForVersionProgress(db, [], engine!, 'Codex form', () => expect(formRow.get()).toBeDefined());
+      await waitForProgress(db, [], engine!, 'Codex form', () => expect(formRow.get()).toBeDefined());
       const list = (): Promise<{ items: InboxItem<'wire'>[] }> => client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'inbox.list', target: world, params: {} });
       const item = (await list()).items.find(row => row.kind === 'execution.formPending');
       if (!item) throw Error('Owner inbox is missing the Codex form');
@@ -574,7 +527,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       expect(await reply('allowed')).toBe('possiblySent');
       const terminalRow = db.prepare("SELECT value_json->>'$.terminalSourceId' AS source FROM current_rows WHERE domain='occupancy.attempt' AND id=?");
       const attemptId = JSON.parse(String(formRow.get()!.value_json)).attemptId;
-      await waitForVersionProgress(db, [witness], engine!, 'original Codex response and terminal', () => {
+      await waitForProgress(db, [witness], engine!, 'original Codex response and terminal', () => {
         expect(readFileSync(witness, 'utf8').trim()).toBe('310');
         expect(terminalRow.get(attemptId)?.source).toBeTruthy();
       });
@@ -652,183 +605,6 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         AND r.value_json->>'$.fact.target.round.attemptId'=a.id
         AND r.value_json->>'$.fact.sourceRef'=a.value_json->>'$.terminalSourceId'
         WHERE a.domain='occupancy.attempt' AND a.id=? AND r.value_json->>'$.fact.kind'='driver.terminal'`).get(attemptId)?.state;
-    if (claudeBoundary) {
-      const role = { ...world, roleId: 'pm' };
-      await cmd('occupancy.bindAccount', role, { scope, occupancyGeneration: 0,
-        selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
-      services.writers.set(world.worldId, { world, engineLaunchId: launch, writerEpoch: 1, build: { buildId: 'test', artifactDigest: '1'.repeat(64) } });
-      const prompts = () => readFileSync(join(cfg, 'pm.ndjson'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.prompt);
-      await cmd('conversation.send', world, { ...scope, workspace, recipients: [role], mentions: [role],
-        messageId: 'first', conversationId: 'upgrade', body: 'first turn' });
-      const first = await vi.waitFor(() => { expect(prompts()).toHaveLength(1); return prompts()[0]; }, { timeout: 10000 });
-      expect(first).toMatchObject({ version: firstVersion, partial: firstVersion === 2 });
-      servingVersion = versionRoot(nextVersion);
-      symlinkSync(join(servingVersion, 'bin/vendor'), join(bin, 'candidate'));
-      renameSync(join(bin, 'candidate'), join(bin, 'vendor'));
-      await cmd('wakeups.setLoop', role, { scope, loopId: 'upgrade', prompt: 'second turn', active: true });
-      await vi.waitFor(async () => {
-        const status: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'occupancy.status', target: role, params: {} } as any);
-        expect(status.handoff?.state).toBe('blocked');
-      }, { timeout: 10000 });
-      writeFileSync(join(cfg, 'finish-' + first.prompt), '');
-      await vi.waitFor(() => expect(prompts()[1]).toMatchObject({ session: first.session, resumed: true, version: nextVersion, partial: nextVersion === 2 }), { timeout: 20000 });
-      expect(prompts()[1].pid).not.toBe(first.pid);
-      expect(() => process.kill(first.pid, 0)).toThrow();
-      await cmd('wakeups.setLoop', role, { scope, loopId: 'upgrade', prompt: 'second turn', active: false });
-      if (scenario === 'claude-rollback') return;
-      const resumed = prompts()[1];
-      const live = [...hosts.values()].find(h => readCheckpoint(h).active?.promptId === resumed.prompt)!;
-      const attemptId = live.open.permit.binding.round.attemptId;
-      expect(db!.prepare("SELECT value_json->>'$.resume' AS resume FROM current_rows WHERE domain='execution.mailIntent' AND id=?")
-        .get(attemptId)).toMatchObject({ resume: null });
-      const before = readCheckpoint(live);
-      expect(before.vendorConnectionGeneration).toBeGreaterThanOrEqual(2);
-      const outgoing = live.child.pid!;
-      const moved = once(live.child, 'carrierChanged', { signal: AbortSignal.timeout(12000) });
-      process.kill(outgoing, 'SIGWINCH');
-      await moved;
-      await vi.waitFor(() => {
-        expect(live.child.pid).not.toBe(outgoing);
-        expect(() => process.kill(outgoing, 0)).toThrow();
-      }, { timeout: 12000 });
-      const replacementPid = live.child.pid;
-      const after = readCheckpoint(live);
-      expect(after).toMatchObject({ vendorSessionId: first.session, vendorConnectionGeneration: before.vendorConnectionGeneration,
-        host: { generation: before.host.generation + 1 }, active: { promptId: resumed.prompt } });
-
-      writeFileSync(join(cfg, 'finish-' + resumed.prompt), '');
-      await vi.waitFor(() => expect(terminalState(attemptId)).toBe('completed'), { timeout: 5000 });
-      await vi.waitFor(async () => {
-        const page: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query', target: world, params: { roleId: 'pm' } } as any);
-        const data = page.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
-        expect(data.version.connection.runtime.actualExecutableVersion).toBe('2.0');
-        expect(data.terminalSourceId).toBeTruthy();
-      });
-      await cmd('conversation.send', world, { ...scope, workspace, recipients: [role], mentions: [role],
-        messageId: 'after-recycle', conversationId: 'upgrade', body: 'continue after recycle' });
-      await vi.waitFor(() => expect(prompts()[2]).toMatchObject({ pid: resumed.pid, proxy: resumed.proxy, session: first.session, version: 2 }), { timeout: 8000 });
-      const next = hosts.get(live.tree.launchId)!;
-      expect(next.child.pid).toBe(replacementPid);
-      expect(next.open.permit.binding.round.attemptId).not.toBe(attemptId);
-      expect(readCheckpoint(next).vendorConnectionGeneration).toBe(before.vendorConnectionGeneration);
-      writeFileSync(join(cfg, 'finish-' + prompts()[2].prompt), '');
-      await vi.waitFor(() => expect(terminalState(next.open.permit.binding.round.attemptId)).toBe('completed'), { timeout: 5000 });
-      const observed = prompts();
-      expect(observed).toHaveLength(3);
-      expect(new Set(observed.map(p => p.prompt)).size).toBe(3);
-      expect(observed.flatMap(p => p.messages)).toEqual(['first', 'after-recycle']);
-      return;
-    }
-    if (versions) {
-      const files = [join(cfg, 'in-turn'),
-        ...['old-effect', 'vendor-inputs', 'resume-ownership'].map(name => join(root, name))];
-      const advance = (label: string, check: () => unknown) => waitForVersionProgress(db!, files, engine!, label, check);
-      const role = { ...world, roleId: 'pm' };
-      const mail = (body: string) => cmd('conversation.send', world, { ...scope, workspace, recipients: [role], mentions: [role],
-        messageId: body, conversationId: 'versions', body });
-      const status = () => client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'occupancy.status', target: role, params: {} } as any) as Promise<any>;
-      await cmd('occupancy.bindAccount', role, { scope, occupancyGeneration: 0, selection: { accountRef, driverId: driver, model: 'fixture-model' } }, 0);
-      const grant = (granted: boolean, version: number) => authorise('privacy.setGrant',
-        ['privacy.grant', 'business',local.deviceId,local.instanceId,'allowed'].join(':'),
-        { grant: { businessId: 'business', execution: local, credentialRef: 'allowed', granted } }, version);
-      const budget = (limit: number, version: number) => authorise('budget.setLimit', 'budget.limit:business:business',
-        { limit: { scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, limit } }, version);
-      if (changedCredentials) {
-        await stopEngine();
-        rmSync(join(sockets, macOSLayout.engineSocket(launch)), { force: true });
-        await startEngine([world]);
-        await privateCall('run', {});
-        await grant(true, 0);
-      }
-      if (changedCredentials) writeFileSync(join(cfg, 'meter-recycle'), '');
-      writeFileSync(join(cfg, 'version-test'), '');
-      await authorise('approvals.setRules', 'approvals.rules:' + world.worldId,
-        { rules: [{ ruleId: 'publish', operation: 'item/commandExecution/requestApproval', parameters: { command: 'publish' } }] }, 0);
-      await mail('same-binding');
-      await advance('opening the original turn', () => expect(existsSync(join(cfg, 'in-turn'))).toBe(true));
-      // The vendor writes in-turn before sending its permission request.
-      // Start the version boundary after the original pending card commits.
-      const pending = db.prepare(`SELECT a.value_json AS action FROM current_rows a JOIN current_rows p
-        ON p.domain='approvals.approval' AND p.value_json->>'$.actionId'=a.id
-        WHERE a.domain='approvals.action' AND p.value_json->>'$.state'='pending'`);
-      await advance('committing the original approval', () => expect(pending.get()).toBeDefined());
-      const action = JSON.parse(String(pending.get()!.action));
-      servingVersion = versionRoot(2);
-      symlinkSync(join(servingVersion, 'bin/vendor'), join(bin, 'candidate'));
-      renameSync(join(bin, 'candidate'), join(bin, 'vendor'));
-      await cmd('wakeups.setLoop', role, { scope, loopId: 'upgrade', prompt: 'one loop', active: true });
-      await advance('the handoff reporting the pending approval', async () => expect((await status()).handoff?.state).toBe('blocked'));
-      if (changeAfterCommit) await budget(0, 0);
-      await mail('new-build');
-      const approvalId = 'approval/' + action.binding.actionId;
-      const card: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'approvals.read', target: world, params: { approvalId } } as any);
-      expect(card.approval.state).toBe('pending');
-      await authorise('approvals.reject', approvalId, { approvalId, actionId: action.binding.actionId, bindingDigest: action.bindingDigest, reason: 'Do not publish' }, card.version);
-      let preparedPid: number | undefined;
-      if (changeAfterCommit) {
-        await advance('the candidate writer committing handoff', () => {
-          const ready = db!.prepare("SELECT value_json->>'$.restored.agent.pid' AS pid FROM current_rows WHERE domain='occupancy.sessionHandoff' AND value_json->>'$.phase'='committed'").get();
-          expect(ready?.pid).toBeGreaterThan(0);
-          preparedPid = Number(ready!.pid);
-        });
-        if (changedCredentials) {
-          const audits = db!.prepare("SELECT value_json->>'$.scope.credentialRef' AS ref,value_json->>'$.result' AS result FROM current_rows WHERE domain='privacy.injectionAudit' AND value_json->>'$.boundaryLaunchId' IS NOT NULL ORDER BY ref").all();
-          expect(audits).toEqual([{ ref: 'allowed', result: 'injected' }, { ref: 'ungranted', result: 'notGranted' }]);
-          await grant(false, 1);
-        } else {
-          const subject = { kind: 'role', id: role.roleId };
-          const version = db!.prepare("SELECT version FROM current_rows WHERE domain='organization.role' AND id=?").get(role.roleId)!.version;
-          await cmd('organization.update', world, { subject, changes: { responsibility: 'updated at the version boundary' } }, Number(version));
-        }
-        await budget(100, 1);
-      }
-      await advance('the replacement receiving the original mail', () => {
-        const rows = db!.prepare("SELECT value_json FROM current_rows WHERE domain='execution.sessionVersion'").all();
-        expect(rows.length).toBeGreaterThan(0);
-        const inputs = readFileSync(join(root, 'vendor-inputs'), 'utf8').trim().split('\n').map(s => JSON.parse(s));
-        expect(inputs.filter(i => i.body.inputs.some((item: any) => item.messageId === 'new-build'))).toHaveLength(1);
-        expect(new Set(inputs.map(i => i.pid)).size).toBe(2);
-        const original = inputs.find(i => i.body.inputs.some((item: any) => item.messageId === 'same-binding'));
-        const native = readFileSync(join(root, 'resume-ownership'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-        if (changeAfterCommit) {
-          const next = inputs.find(i => i.body.inputs.some((item: any) => item.messageId === 'new-build'));
-          expect(next.pid).not.toBe(preparedPid);
-          expect(() => process.kill(preparedPid!, 0)).toThrow();
-          expect(native).toHaveLength(2);
-          if (changedCredentials) {
-            expect(native[0].grants).toEqual([true, false]);
-            expect(next.grants).toEqual([false, false]);
-          } else expect(native.at(-1).prompt).toContain('updated at the version boundary');
-        }
-        expect(native[0]).toMatchObject({ oldAlive: false, old: original.pid, thread: original.thread });
-        expect(JSON.parse(readFileSync(join(root, 'old-effect'), 'utf8'))).toMatchObject({ pid: original.pid, decision: 'decline' });
-      });
-      await cmd('wakeups.setLoop', role, { scope, loopId: 'upgrade', prompt: 'one loop', active: false });
-      await advance('the activity read showing the version boundary', async () => {
-        const page: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query',
-          target: world, params: { roleId: role.roleId } } as any);
-        const view = page.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
-        const launchId = view.version.connection.session.tree.launchId;
-        expect(db!.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='session.token' AND value_json->>'$.tree.launchId'=? AND value_json->>'$.revoked'=0").get(launchId)!.n).toBeGreaterThanOrEqual(2);
-        expect(view.version.positions).toContainEqual(expect.objectContaining({ stream: 'rawOutput', consumer: 'driverHost', gaps: [] }));
-        expect(view.version.sourceWatermark).toBeGreaterThan(0);
-        expect(view.version.previous.runtime.actualHostBuild).toBe('v1');
-        expect(view.version.connection.runtime.actualHostBuild).toBe(scenario === 'versions-refused' ? 'v1' : 'v2');
-        expect(view.version.connection.vendorSessionId).toBe(view.version.previous.vendorSessionId);
-        expect(view.version.connection.runtime.accountRef).toBe(view.version.previous.runtime.accountRef);
-      });
-      writeFileSync(join(root, 'finish-loop'), '');
-      await advance('terminal evidence for every turn', () => expect(db!.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.terminalSourceId' IS NULL").get()?.n).toBe(0));
-      if (changedCredentials) {
-        const readings = db.prepare("SELECT value_json FROM current_rows WHERE domain='budget.usage'").all()
-          .map(row => JSON.parse(String(row.value_json)).reading);
-        expect(readings.map(r => r.tokens.output).sort()).toEqual([3, 4]);
-        expect(new Set(readings.map(r => r.consumptionId)).size).toBe(2);
-      }
-      expect(db.prepare("SELECT value_json->>'$.restored.version.build.buildId' AS build FROM current_rows WHERE domain='occupancy.sessionHandoff'").all())
-        .toContainEqual({ build: scenario === 'versions-refused' ? 'v1' : 'v2' });
-      return;
-    }
     if (scenario.endsWith('-child')) {
       const role = { ...world, roleId: 'pm' };
       const activity = async () => {
@@ -979,28 +755,8 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         condition: { kind: 'deadline', atMs: Date.now() + 120000 } });
       expect(registered.result.round).toEqual(round);
     };
-    if (['agy-resume','agy-carry','agy-carry-settings','agy-carry-revoke','agy-load','wait-exited','wait-resident','concurrent','clock-race'].includes(scenario)) {
-      const grant = (granted: boolean, version: number) => authorise('privacy.setGrant',
-        ['privacy.grant', 'business', local.deviceId, local.instanceId, 'allowed'].join(':'),
-        { grant: { businessId: 'business', execution: local, credentialRef: 'allowed', granted } }, version);
-      const limit = (amount: number, version: number) => authorise('budget.setLimit', 'budget.limit:business:business',
-        { limit: { scope: { kind: 'business', scopeId: 'business', currency: 'USD' }, limit: amount } }, version);
-      if (carryRevoke) {
-        const done = once(engine!, 'exit'); engine!.kill(); await done;
-        rmSync(join(sockets, macOSLayout.engineSocket(launch)), { force: true });
-        await startEngine([world]); await privateCall('run', {}); await grant(true, 0);
-      }
-      await proveWaitRecovery(scenario, { ...(carrySettings || carryRevoke ? {
-        holdBudget: () => limit(0, 0),
-        async changeBoundary(role: typeof world & { roleId: string }) {
-          if (carryRevoke) await grant(false, 1);
-          else {
-            const { version } = db!.prepare("SELECT version FROM current_rows WHERE domain='organization.role' AND id=?").get(role.roleId)!;
-            await cmd('organization.update', world, { subject: { kind: 'role', id: role.roleId }, changes: { responsibility: 'updated after frozen carry' } }, Number(version));
-          }
-          await limit(100, 1);
-        },
-      } : {}), world, scope, workspace, root, hosts, db, cmd, accountRef, driver, async activity(roleId) {
+    if (['agy-load','wait-exited','wait-resident','concurrent','clock-race'].includes(scenario)) {
+      await proveWaitRecovery(scenario, { world, scope, workspace, root, hosts, db, cmd, accountRef, driver, async activity(roleId) {
         const page: any = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'activity.query', target: world, params: { roleId } } as any);
         return page.events.find((e: any) => e.kind === 'activity.roleSnapshot').data;
       }, unblock: launchGate.resolve });

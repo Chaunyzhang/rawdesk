@@ -127,7 +127,6 @@ function currentAttempt(tx: TransactionReader, round: RoundRef) {
 
 // Called in the world writer. Hand the returned batch to the original live handle only after commit.
 export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, round: RoundRef, mode: 'inRound' | 'nextRound') {
-  if (tx.readRow({ domain: 'occupancy.placement', id: round.role.roleId })?.value.sessionBoundaryId) return;
   const attempt = currentAttempt(tx, round);
   if (!attempt || !['inRound', 'waitingOwner'].includes(attempt.state) || tx.readRow(interruptRef(round.attemptId))) return;
   const target = tx.readRow(vendorRef(round.attemptId))?.value as D.VendorRoundRef | undefined;

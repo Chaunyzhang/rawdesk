@@ -31,8 +31,8 @@ export function worldAccountProbes(options: Start, world: WorldAddress, db: Data
       const account = intent && samplingAccount(tx, intent);
       if (!account || !intent) return;
       const { tree } = intent;
-      const versions = tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })?.value.commandVersions as Record<string, number> | undefined;
-      const liveProbe = !!versions?.['driver.accountProbe'];
+      const capabilities = tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })?.value.capabilities as import('@rawdesk/contracts/driver').DriverCapabilities | undefined;
+      const liveProbe = !!capabilities?.accountProbe;
       if (liveProbe || recovery) return { account, tree, session, liveProbe, recovery };
     });
     if (!probe) return Promise.resolve(undefined);
@@ -60,7 +60,7 @@ export function worldAccountProbes(options: Start, world: WorldAddress, db: Data
         if (!active()) return;
         if (reading) change('execution.accountObservation', tx => {
           const intent = tx.readRow(intentRef(attemptId))?.value as MailIntent | undefined;
-          if (intent) captureAccountSample(tx, intent, reading, budgetFor(intent.launchProfile, db));
+          if (intent) captureAccountSample(tx, intent, reading, budgetFor());
         });
       } while (observation.again);
     }

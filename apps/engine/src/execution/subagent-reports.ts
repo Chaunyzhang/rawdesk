@@ -9,7 +9,7 @@ import { checkInboundHeader, type AuthenticatedRoundLink } from '@rawdesk/comman
 import { canonicalJson, readExecutionScope } from '@rawdesk/contracts/base';
 import type * as D from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
-import { checkExecutionFrame, commandForPeer, executionDigest, type ExecutionFrame, type SendEvidence, type SubagentStopReceipt } from '@rawdesk/contracts/harness';
+import { checkExecutionFrame, executionDigest, type ExecutionFrame, type SendEvidence, type SubagentStopReceipt } from '@rawdesk/contracts/harness';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { liveResourceDomain, readResource, recordResource, sameResourceRound, type ResourceEnd, type ResourceRecord } from '@rawdesk/occupancy/live-resources';
@@ -224,7 +224,7 @@ function stopReceipt(child: Subagent, stop: Stop | undefined, end?: ResourceEnd)
 }
 
 type StopHost = { link: AuthenticatedRoundLink; opened: D.RoundOpenedV2; session?: D.HostSession; child: D.SubagentRef;
-  capabilities: D.HarnessCapabilities; evidence: HarnessEvidenceReader; commandVersions?: Readonly<Record<string, number>> };
+  capabilities: D.HarnessCapabilities; evidence: HarnessEvidenceReader; stopSubagent?: boolean };
 export type StopMeasurement = { runtime: D.RuntimeIdentity; feature: 'subagent.independentStop'; state: 'supported' | 'unsupported'; sourceRef: string };
 
 export function observedStopHost(db: DatabaseSync, tx: TransactionReader, childId: string, measured?: StopMeasurement): StopHost | undefined {
@@ -243,9 +243,9 @@ export function observedStopHost(db: DatabaseSync, tx: TransactionReader, childI
   if (!session || !peer || !equal(peer.tree, session.tree)) return;
   const unknown = { state: 'unknown' as const };
   const match = measured?.feature === 'subagent.independentStop' && equal(measured.runtime, opened.runtime) && measured.sourceRef ? measured : undefined;
-  const versions = peer.commandVersions as Record<string,number>;
+  const caps = peer.capabilities as D.DriverCapabilities | undefined;
   return { opened, session, child: child.child, link: peer.link as AuthenticatedRoundLink,
-    commandVersions: versions['harness.stopSubagent'] ? versions : {},
+    stopSubagent: Boolean(caps?.stopSubagent),
     capabilities: { runtime: opened.runtime, runtimeSourceRef: opened.sourceRef, features: {}, subagents: { start: unknown, output: unknown,
       terminal: unknown, preExecutionApproval: unknown, independentStop: match ? { state: match.state, sourceRef: match.sourceRef } : unknown } },
     evidence: { runtime: ref => ref === opened.sourceRef ? { runtime: opened.runtime, opened } : undefined,
@@ -283,7 +283,7 @@ export function takeSubagentStop(tx: WriteTransaction, request: HarnessRequest<'
   const stop = readStop(tx, child.subagentId);
   if (!resource || resource.end || (stop && stop.send?.state !== 'notSent') || !host)
     return { receipt: stopReceipt(child, stop, resource?.end) };
-  const { link, opened, session = opened.session, capabilities, evidence, commandVersions } = host;
+  const { link, opened, session = opened.session, capabilities, evidence } = host;
   const target = child.target.vendorRoundId ? child.target : opened.target;
   const id = child.target.round.attemptId;
   const context = originalSend(tx, link, opened.session.tree, child.target.round);
@@ -303,7 +303,7 @@ export function takeSubagentStop(tx: WriteTransaction, request: HarnessRequest<'
   const capability = readCapability(capabilities, 'subagent.independentStop', evidence);
   if (capability === 'unsupported') return { receipt: { ...unavailable, impact: 'wholeRound',
     sourceRef: capabilities.subagents.independentStop.sourceRef! } };
-  if (capability !== 'supported') return { receipt: { ...unavailable, impact: 'unknown' } };
+  if (capability !== 'supported' || host.stopSubagent === false) return { receipt: { ...unavailable, impact: 'unknown' } };
 
   const requestId = randomUUID();
   const intent = { kind: 'stopSubagent' as const, child: native };
@@ -314,8 +314,6 @@ export function takeSubagentStop(tx: WriteTransaction, request: HarnessRequest<'
     engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration, sender: link.local, receiver: link.peer } };
   const checked = checkExecutionFrame({ ...link, local: link.peer, peer: link.local }, frame, { ...live, parameterDigest });
   if (checked) throw new Error(checked);
-  if (commandForPeer(frame, commandVersions).state !== 'ready')
-    return { receipt: { ...unavailable, impact: 'unknown' } };
   const pending = { childId: child.subagentId, requestId, frame };
   saveStop(tx, pending);
   put(tx, { domain: 'execution.childStopRequest', id: requestId }, { childId: child.subagentId });

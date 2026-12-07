@@ -93,9 +93,8 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
   const committed = new BroadcastChannel(root);
   const dispatch = host.worldDispatch(async (_world: unknown, _engine: string, v: any) => {
     reports.push(v.method + '/' + v.params?.kind);
-    // Advertise the legacy host's command subset, so the world must use the tree control socket.
-    if (scenario === 'tree-interrupt' && v.method === 'report' && v.params.kind === 'driver.commandCapabilities')
-      delete v.params.commandVersions['harness.interrupt'];
+    if (scenario === 'tree-interrupt' && v.method === 'report' && v.params.kind === 'driver.checkpoint')
+      v.params.capabilities.interrupt = false;
     const answer = replacement ? await replacement.peerRound!(v) : await fixture!.callback(v.peer, v.launch, v.method, v.params);
     const kind = (v.params?.report ?? v.params)?.kind;
     if (!progress?.observe(v.launch.header.requestId, v.peer.connectionGeneration, v.peer.engineLaunchId,

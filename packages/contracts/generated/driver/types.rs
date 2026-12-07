@@ -4,6 +4,91 @@ use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundInput {
+    pub body: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_kind: Option<MessageCauseKind>,
+
+    pub conversation_id: String,
+
+    pub message_id: String,
+
+    pub recipients: Vec<RoleAddress>,
+
+    pub sender: MessageAuthor,
+
+    pub workspace: WorkspaceRef,
+}
+
+/// Meaning of causeId: a replied-to message, a related assignment, the original source being
+/// corrected, or an action referenced by approval mail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageCauseKind {
+    Action,
+
+    Assignment,
+
+    Correction,
+
+    Message,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub role_id: String,
+
+    pub world_id: String,
+}
+
+/// The owner, role or system that sent the message. For a role, subjectId is its stable
+/// roleId.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageAuthor {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub kind: SenderKind,
+
+    pub subject_id: String,
+
+    pub world_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SenderKind {
+    Owner,
+
+    Role,
+
+    System,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRef {
+    pub owner_device_id: String,
+
+    /// POSIX path under the registered root. Use . for the root itself.
+    pub relative_path: String,
+
+    pub root_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DriverHandshake {
     pub challenge: String,
 
@@ -62,6 +147,8 @@ pub struct TreeRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DriverCheckpoint {
+    pub capabilities: DriverCapabilities,
+
     pub challenge: String,
 
     pub driver_launch_id: String,
@@ -76,6 +163,25 @@ pub struct DriverCheckpoint {
     pub positions: Vec<StreamPosition>,
 
     pub tree: TreeRef,
+}
+
+/// Single-version host capability declaration reported by the driver in driver.checkpoint.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverCapabilities {
+    pub account_identity_anchor: bool,
+
+    pub account_probe: bool,
+
+    pub form_reply: bool,
+
+    pub interrupt: bool,
+
+    pub intervene: bool,
+
+    pub permission_reply: bool,
+
+    pub stop_subagent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,18 +243,6 @@ pub struct RoundRef {
     pub session_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoleAddress {
-    pub device_id: String,
-
-    pub instance_id: String,
-
-    pub role_id: String,
-
-    pub world_id: String,
-}
-
 /// Only a durable contiguous prefix may be acknowledged. The enclosing frame fixes the tree
 /// and connection generations.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,168 +286,8 @@ pub enum Stream {
     RawOutput,
 }
 
-/// Send once on the authenticated execution connection. Only the workspace holder resolves a
-/// local directory.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OpenRound {
-    pub header: FrameHeader,
-
-    pub inputs: Vec<RoundInput>,
-
-    pub kind: OpenRoundKind,
-
-    pub permit: RoundPermit,
-
-    pub tree: TreeRef,
-
-    pub workspace: WorkspaceRef,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoundInput {
-    pub body: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cause_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cause_kind: Option<MessageCauseKind>,
-
-    pub conversation_id: String,
-
-    pub message_id: String,
-
-    pub recipients: Vec<RoleAddress>,
-
-    pub sender: MessageAuthor,
-
-    pub workspace: WorkspaceRef,
-}
-
-/// Meaning of causeId: a replied-to message, a related assignment, the original source being
-/// corrected, or an action referenced by approval mail.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MessageCauseKind {
-    Action,
-
-    Assignment,
-
-    Correction,
-
-    Message,
-}
-
-/// The owner, role or system that sent the message. For a role, subjectId is its stable
-/// roleId.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageAuthor {
-    pub device_id: String,
-
-    pub instance_id: String,
-
-    pub kind: SenderKind,
-
-    pub subject_id: String,
-
-    pub world_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SenderKind {
-    Owner,
-
-    Role,
-
-    System,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceRef {
-    pub owner_device_id: String,
-
-    /// POSIX path under the registered root. Use . for the root itself.
-    pub relative_path: String,
-
-    pub root_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum OpenRoundKind {
-    #[serde(rename = "driver.openRound")]
-    DriverOpenRound,
-}
-
-/// Single-use credential issued with the reservation. Reattach reports the original attempt
-/// and consumption without presenting a new permit.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoundPermit {
-    pub binding: RoundBinding,
-
-    pub consumption_id: String,
-
-    pub intent_id: String,
-
-    pub permit_id: String,
-
-    pub reservation_id: String,
-}
-
-/// The writer fixes these facts for this attempt. An empty window list means the optional
-/// account brake does not apply.
-///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoundBinding {
-    pub account_config_version: String,
-
-    pub account_ref: String,
-
-    pub account_window_ids: Vec<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
-    pub driver_version: String,
-
-    pub execution: InstanceAddress,
-
-    pub grant_version: i64,
-
-    pub model: String,
-
-    pub relation_version: i64,
-
-    pub round: RoundRef,
-
-    pub rule_version: i64,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
-
-    pub settings_version: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScopeKind {
-    Business,
-
-    World,
-}
-
 /// The driver-host verified that the original open input was never sent to the vendor. Echo
-/// the OpenRound header.requestId, permitId and attemptId so the engine can release that
+/// the OpenRoundV2 header.requestId, permitId and attemptId so the engine can release that
 /// reservation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -450,48 +384,6 @@ pub enum Retry {
 pub enum OpenRoundRejectedKind {
     #[serde(rename = "driver.openRejected")]
     DriverOpenRejected,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RoundOpened {
-    pub actual_account_config_version: String,
-
-    pub actual_account_ref: String,
-
-    pub actual_driver_version: String,
-
-    pub actual_model: String,
-
-    pub actual_settings_version: String,
-
-    pub header: FrameHeader,
-
-    pub kind: RoundOpenedKind,
-
-    pub target: VendorRoundRef,
-
-    pub tree: TreeRef,
-
-    pub workspace_identity: ResolvedWorkspace,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum RoundOpenedKind {
-    #[serde(rename = "driver.roundOpened")]
-    DriverRoundOpened,
-}
-
-/// The workspace holder returns volume and file identifiers as lossless strings after
-/// resolving the reference locally.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResolvedWorkspace {
-    pub file_id: String,
-
-    pub volume_id: String,
-
-    pub workspace: WorkspaceRef,
 }
 
 /// Acceptance acknowledges the input at the vendor.
@@ -714,22 +606,6 @@ pub enum Outcome {
 
     #[serde(rename = "timedOut")]
     TimedOut,
-}
-
-/// The registered engine advertises the report kinds and field versions it accepts in the
-/// reply to the authenticated checkpoint.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DriverHandshakeAck {
-    pub kind: DriverHandshakeAckKind,
-
-    pub report_versions: HashMap<String, i64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum DriverHandshakeAckKind {
-    #[serde(rename = "driver.handshakeAck")]
-    DriverHandshakeAck,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1144,6 +1020,14 @@ pub struct ExecutionScope {
     pub world_id: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Business,
+
+    World,
+}
+
 /// Negotiated open for a batch that can include an occurrence. A peer with no occurrence
 /// input support retains the occurrence for a later dispatch.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1217,6 +1101,62 @@ pub enum OpenRoundV2Kind {
     DriverOpenRoundV2,
 }
 
+/// Single-use credential issued with the reservation. Reattach reports the original attempt
+/// and consumption without presenting a new permit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundPermit {
+    pub binding: RoundBinding,
+
+    pub consumption_id: String,
+
+    pub intent_id: String,
+
+    pub permit_id: String,
+
+    pub reservation_id: String,
+}
+
+/// The writer fixes these facts for this attempt. An empty window list means the optional
+/// account brake does not apply.
+///
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoundBinding {
+    pub account_config_version: String,
+
+    pub account_ref: String,
+
+    pub account_window_ids: Vec<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub business_id: Option<String>,
+
+    pub driver_version: String,
+
+    pub execution: InstanceAddress,
+
+    pub grant_version: i64,
+
+    pub model: String,
+
+    pub relation_version: i64,
+
+    pub round: RoundRef,
+
+    pub rule_version: i64,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    pub settings_version: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
+}
+
 /// The original request, observed runtime and directory are independently addressable.
 /// Absence of a vendor round ID preserves the original RawDesk attempt.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1230,11 +1170,6 @@ pub struct RoundOpenedV2 {
     pub kind: RoundOpenedV2Kind,
 
     pub open_request_id: String,
-
-    /// Sent only for driver.roundOpenedV2 report version 2 or later. runtime.configurationDigest
-    /// always retains its original byte contract.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resume_evidence: Option<ResumeEvidence>,
 
     pub runtime: RuntimeIdentity,
 
@@ -1254,24 +1189,6 @@ pub struct RoundOpenedV2 {
 pub enum RoundOpenedV2Kind {
     #[serde(rename = "driver.roundOpenedV2")]
     DriverRoundOpenedV2,
-}
-
-/// Version 1 binds observed execution settings and effective tool/approval policy. The
-/// driver records the original evidence under sourceRef. Display and transport flags are
-/// outside both digests.
-///
-/// Sent only for driver.roundOpenedV2 report version 2 or later. runtime.configurationDigest
-/// always retains its original byte contract.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResumeEvidence {
-    pub authorization_digest: String,
-
-    pub execution_digest: String,
-
-    pub source_ref: String,
-
-    pub version: i64,
 }
 
 /// The registered driver and effective configuration select an evidence combination. Only
@@ -1344,6 +1261,18 @@ pub enum SettingsEvidenceState {
     Effective,
 
     Submitted,
+}
+
+/// The workspace holder returns volume and file identifiers as lossless strings after
+/// resolving the reference locally.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedWorkspace {
+    pub file_id: String,
+
+    pub volume_id: String,
+
+    pub workspace: WorkspaceRef,
 }
 
 /// A missing feature has no measurement. Each native child capability is reported
@@ -1703,28 +1632,6 @@ pub enum HandoffStatusState {
     PendingRecovery,
 
     Released,
-}
-
-/// Sent on the authenticated link after the engine advertises this report kind in its
-/// handshake ACK. An older peer receives its original checkpoint and mail protocol.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CommandCapabilities {
-    pub command_versions: HashMap<String, i64>,
-
-    pub driver_launch_id: String,
-
-    pub header: FrameHeader,
-
-    pub kind: CommandCapabilitiesKind,
-
-    pub tree: TreeRef,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum CommandCapabilitiesKind {
-    #[serde(rename = "driver.commandCapabilities")]
-    DriverCommandCapabilities,
 }
 
 /// An ordinary request for answers from the live vendor session. Secret fields expose their

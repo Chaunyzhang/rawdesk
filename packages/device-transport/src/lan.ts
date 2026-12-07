@@ -21,6 +21,7 @@ export interface LanPorts {
   chunksReady?(subject: TrustSubject, signal: AbortSignal): void;
   changed(subject: TrustSubject, binding: Binding, online: boolean): void;
   operations: Record<string, { kind: Kind; version: number }>;
+  requiredPeerOperations?(peer: PeerIdentity): readonly string[];
   deliver(kind: Kind, request: WireCommandEnvelope, peer: PeerHello, signal: AbortSignal, bytes?: Buffer): AsyncIterable<unknown>;
 }
 const validEnvelope = baseValidator('#/definitions/CommandEnvelope');
@@ -69,7 +70,7 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
       const op = Object.hasOwn(ports.operations, wire.method) && ports.operations[wire.method];
       if (wire.protocolMajor !== 1 || !op || op.kind !== kind || frame.version !== op.version ||
         (hello.channel === 'chunks') !== (kind === 'chunk') || (bytes !== undefined) !== (kind === 'chunk'))
-        throw localFailure('PROTOCOL_UNSUPPORTED');
+        throw localFailure('PROTOCOL_UNSUPPORTED', wire.commandId, 'lan.protocol.' + wire.method);
       signal.throwIfAborted();
       for await (const value of ports.deliver(kind, wire, hello, signal, bytes)) {
         producedValue = true;
@@ -114,7 +115,7 @@ function rpc(socket: PairSocket, hello: PeerHello, self: PeerIdentity, ports: La
       socket.signal.throwIfAborted();
       if (!targetMatches(wire.target, hello.source)) throw localFailure('INSTANCE_MISMATCH', wire.commandId);
       const version = Object.hasOwn(hello.commandVersions ?? {}, wire.method) && hello.commandVersions![wire.method];
-      if (version !== 1) throw localFailure('PROTOCOL_UNSUPPORTED', wire.commandId);
+      if (version !== 1) throw localFailure('PROTOCOL_UNSUPPORTED', wire.commandId, 'lan.peerCapability.' + wire.method);
       const id = randomUUID(), queue: Record<string, any>[] = [];
       let wake = Promise.withResolvers<void>();
       let ended = false;
@@ -175,7 +176,11 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
     if (!validHello(h) || !equal(h.target, self) || socket.fingerprint !== h.source.fingerprint ||
       (expected && !equal(h.source, expected)) || checkPeerIdentity(h.source, h.source, scope(h.source, self)) ||
       checkPeerIdentity(self, self, scope(self, h.source))) throw localFailure('PEER_IDENTITY_MISMATCH');
-    if (!h.protocolMajors.includes(1)) throw localFailure('PROTOCOL_UNSUPPORTED');
+    if (!h.protocolMajors.includes(1)) throw localFailure('PROTOCOL_UNSUPPORTED', undefined, 'lan.protocolMajor');
+    if (h.channel === 'control' && ports.requiredPeerOperations) {
+      const missing = ports.requiredPeerOperations(h.source).filter(method => h.commandVersions?.[method] !== 1);
+      if (missing.length) throw localFailure('PROTOCOL_UNSUPPORTED', undefined, 'lan.peerCapabilities:' + missing.join(','));
+    }
   }
   async function bind(h: PeerHello) {
     const subject = { peer: h.source, connectionGeneration: h.connectionGeneration }, world = scope(h.source, self);
@@ -274,7 +279,8 @@ export function createLanNode(self: PeerIdentity, identity: DeviceIdentity, port
       const { frame } = await socket.read();
       if (frame.type !== 'identity' || !validPeer(frame.peer) || socket.fingerprint !== (frame.peer as PeerIdentity).fingerprint ||
         (expected && !equal(expected, frame.peer))) throw localFailure('PEER_IDENTITY_MISMATCH');
-      if (!Array.isArray(frame.majors) || !frame.majors.includes(1)) throw localFailure('PROTOCOL_UNSUPPORTED');
+      if (!Array.isArray(frame.majors) || !frame.majors.includes(1))
+        throw localFailure('PROTOCOL_UNSUPPORTED', undefined, 'lan.protocolMajor');
       return { socket, peer: frame.peer as PeerIdentity, untie };
     } catch (e) { untie(); socket.close(); throw e; }
   }

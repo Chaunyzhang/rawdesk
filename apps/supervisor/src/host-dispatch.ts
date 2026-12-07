@@ -1,6 +1,5 @@
 import { forkDriverHost } from './host-platform.js';
 import { probeHostAccount } from './account-probe.js';
-import { versionHost } from './version-host.js';
 import { wakeHost } from './wake-host.js';
 import { vendorHosts, type VendorAllocation, type VendorConfig } from './vendor-hosts.js';
 import { sampleActiveTrees } from './host-capacity.js';
@@ -15,7 +14,7 @@ import type { TreeChallenge } from '@rawdesk/contracts/tree';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
 import { installManagedTools } from '@rawdesk/system-integrations/git/managed-tools';
-import type { OpenRound, WorkerSeat, Host, hostSessions } from './host-session.js';
+import { readChildStopMeasurement, type OpenRound, type WorkerSeat, type Host, type hostSessions } from './host-session.js';
 import type { hostTrees } from './host-trees.js';
 import type { WriterCall } from './runtime/engine-control.js';
 import { resolveWorkspace } from './start-tree.js';
@@ -75,14 +74,13 @@ export function hostDispatch(deps: {
   key: string; local: InstanceAddress; supervisor: Awaited<ReturnType<typeof startSupervisor>>; instanceRoot: string;
   sockets: string; hosts: Map<string, Host>; resolvingSeats: Set<WorkerSeat>; stopping(): boolean;
   releaseSeatTree: ReturnType<typeof hostTrees>['releaseSeatTree']; serveHost: ReturnType<typeof hostSessions>;
-  verifyBuild?: Parameters<typeof versionHost>[5];
+  verifyBuild?: Parameters<typeof readChildStopMeasurement>[2];
   recordHost?: Parameters<typeof vendorHosts>[2];
   handlers: ReadonlyMap<string, DispatchHandler>;
 }) {
   const { key, local, supervisor, instanceRoot, sockets, hosts, resolvingSeats, stopping, releaseSeatTree, serveHost, handlers } = deps;
   const triggers = wakeHost(instanceRoot, local, sockets, hosts, releaseSeatTree);
   const allocate = vendorHosts(instanceRoot, local, deps.recordHost);
-  const versions = deps.verifyBuild && versionHost(instanceRoot, local, sockets, hosts, allocate, deps.verifyBuild, triggers.register);
   async function serve(socket: Socket, versionRoot: string, engineLaunchId: string) {
     const input = createInterface({ input: socket });
     socket.once('close', () => input.close());
@@ -114,14 +112,8 @@ export function hostDispatch(deps: {
       try {
         if (initial.wakeHost.childStopMeasurement) {
           const { session, runtime } = initial.wakeHost.childStopMeasurement;
-          const value = await versions?.childStopMeasurement(versionRoot, world, session, runtime);
-          socket.end(JSON.stringify({ value }) + '\n');
-          return;
-        }
-        if (initial.wakeHost.boundary) {
-          if (!versions) throw localFailure('PROTOCOL_UNSUPPORTED');
-          const value = await versions.control(versionRoot, world, initial.wakeHost.enginePid,
-            supervisor.endpointFor(world.worldId)!, initial.wakeHost.boundary);
+          const value = deps.verifyBuild && await readChildStopMeasurement(instanceRoot, hosts, deps.verifyBuild,
+            versionRoot, world, session, runtime).catch(() => undefined);
           socket.end(JSON.stringify({ value }) + '\n');
           return;
         }
@@ -130,8 +122,7 @@ export function hostDispatch(deps: {
         const probe = initial.wakeHost.accountProbe;
         if (probe && probe.session.round.role.worldId !== world.worldId) throw localFailure('INSTANCE_MISMATCH');
         const value = probe ? await probeHostAccount(instanceRoot, versionRoot, hosts, probe, abort.signal) : wait ? await triggers.releaseWait(wait.target, wait.session, versionRoot) : source ? await triggers.page(source, cursor, cwd, env, abort.signal)
-          : resolve ? await resolveWorkspace(instanceRoot, local, resolve) : { ...await triggers.observe(world, versionRoot),
-            ...(versions && { boundaries: await versions.offers(world, versionRoot, initial.wakeHost.boundaryRoles ?? []) }) };
+          : resolve ? await resolveWorkspace(instanceRoot, local, resolve) : await triggers.observe(world, versionRoot);
         socket.end(JSON.stringify({ value }) + '\n');
       } catch { socket.end(JSON.stringify(localFailure('EFFECT_UNKNOWN')) + '\n'); }
       return;
@@ -147,18 +138,9 @@ export function hostDispatch(deps: {
       !isDeepStrictEqual(open.header.sender, local) || !isDeepStrictEqual(open.header.receiver, local) ||
       !isDeepStrictEqual(open.tree, challenge.tree) || !isDeepStrictEqual(open.permit.binding.execution, local))
       throw localFailure('ACCESS_DENIED');
-    const source = initial.replacesPrepared ?? initial.resume?.sourceTree;
+    const source = initial.resume?.sourceTree;
     if (source && !/^[0-9a-f-]{36}$/.test(source.launchId)) throw localFailure('INVALID_ARGUMENT');
     const meterSource = initial.resume && source && { tree: source, checkpoint: join(instanceRoot, 'trees', source.launchId, 'driver.json') };
-    let legacySettings: { settingsVersion: string; systemPrompt: string } | undefined;
-    let replacementProgram: string | undefined;
-    if (initial.replacesPrepared) {
-      if (!versions) throw localFailure('PROTOCOL_UNSUPPORTED');
-      const selected = await versions.replacement(initial.replacesPrepared, open);
-      versionRoot = selected.directory;
-      replacementProgram = selected.executable;
-      legacySettings = selected.legacySettings;
-    }
     const { launchId } = open.tree;
     if (!/^[0-9a-f-]{36}$/.test(launchId)) throw localFailure('INVALID_ARGUMENT');
     const send = (message: object) => socket.write(JSON.stringify(message) + '\n');
@@ -207,14 +189,8 @@ export function hostDispatch(deps: {
     const current: Host = { versionRoot: previous?.versionRoot ?? versionRoot, child: host, ...(vendor && { vendor }), socket, header: previous?.header ?? challenge.header, seat,
       open, credentialNames: initial.credentialNames ?? {}, environment: previous?.environment ?? {},
       tree: open.tree, registration, generation: open.header.connectionGeneration, verified: previous?.verified ?? false };
-    if (versions && !previous) {
-      const requested = (config as VendorConfig).executable;
-      const path = await versions.register(versionRoot, open, config as VendorConfig, current.credentialNames, replacementProgram, legacySettings)
-        .catch(error => { console.error('Session version evidence', launchId, String(error)); });
-      if (replacementProgram || path) current.pinnedProgram = { requested, path: replacementProgram ?? path! };
-    }
     triggers.register(current, previous);
-    return serveHost(current, previous, current.versionRoot ?? versionRoot, { lines, workspace, config, enginePid, challenge, wrapperPath, ...(meterSource && { meterSource }), ...(legacySettings && { legacySettings }), ...(initial.resume && { resume: initial.resume }) });
+    return serveHost(current, previous, current.versionRoot ?? versionRoot, { lines, workspace, config, enginePid, challenge, wrapperPath, ...(meterSource && { meterSource }), ...(initial.resume && { resume: initial.resume }) });
   }
   return Object.assign(serve, { detachShared: allocate.detach });
 }

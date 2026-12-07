@@ -29,7 +29,8 @@ export function seat(f: Fixture, role: RoleAddress, scope: ExecutionScope, works
   });
   const { accountRef } = registered;
   const roleInput = f.write(tx => settingsFor(tx, role, { scope, workspace }));
-  const occupant = f.write(tx => prepareRoleSession(f.db, tx, role, roleInput, { ...account, accountRef }, { hotReload: true }))!;
+  const occupant = f.write(tx => prepareRoleSession(f.db, tx, role, roleInput,
+    { ...account, accountRef, accountConfigVersion: String(registered.version) }, { hotReload: true }))!;
   const tree = { launchId: occupant.sessionId, treeId: occupant.sessionId, treeGeneration: 1 };
   function request(): WakeRequest {
     const attemptId = randomUUID();
@@ -48,7 +49,7 @@ export function seat(f: Fixture, role: RoleAddress, scope: ExecutionScope, works
     consumeOpenPermit(tx, f.budget, frame.permit);
     return frame;
   });
-  f.accept(frame);
+  f.accept(frame, false);
   const target = { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 };
   const session = { tree, driverLaunchId: 'host/' + role.roleId, vendorInstanceId: 'endpoint/' + role.roleId };
   const report = (data: Parameters<typeof ingestInterventionReport>[5], at = 1000) =>

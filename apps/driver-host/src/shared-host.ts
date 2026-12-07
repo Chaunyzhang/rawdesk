@@ -31,7 +31,7 @@ export function serveSharedHost(hostLaunchId: string) {
       return;
     }
     let slot = trees.get(treeId);
-    if (message.method === 'open' || message.method === 'prepareResume' || message.method === 'adoptLive') {
+    if (message.method === 'open' || message.method === 'adoptLive') {
       const { driverId, execution } = message.config.account.registration;
       if (treeId !== message.open.tree.launchId || execution.instanceId !== process.env.RAWDESK_INSTANCE_ID ||
           execution.deviceId !== message.open.header.receiver.deviceId || message.open.header.receiver.instanceId !== execution.instanceId)
@@ -70,13 +70,6 @@ export function serveSharedHost(hostLaunchId: string) {
           send(treeId, { method: 'unconfirmed', params: { reason: String(reason) } }), engineDetached) };
         trees.set(treeId, slot);
       }
-      if (message.method === 'prepareResume') {
-        try {
-          const result = await (await slot.session).prepareResume((message as typeof message & { positions: import('@rawdesk/contracts/driver').StreamPosition[] }).positions);
-          send(treeId, { method: 'preparedResume', id: message.id, result });
-        } catch (error) { send(treeId, { method: 'preparedResume', id: message.id, error: String(error) }); }
-        return;
-      }
       await (await slot.session).open(message);
       send(treeId, { method: 'opened' });
       return;
@@ -95,17 +88,6 @@ export function serveSharedHost(hostLaunchId: string) {
     const pending = slot.pending.get(message.id);
     if (pending) { if (message.error) pending.reject(Error(message.error)); else pending.resolve(message.result); return; }
     const session = await slot.session;
-    if (message.method === 'resumeStatus') {
-      try { send(treeId, { method: 'resumedStatus', id: message.id, result: session.resumeStatus() }); }
-      catch (error) { send(treeId, { method: 'resumedStatus', id: message.id, error: String(error) }); }
-      return;
-    }
-    if (message.method === 'sealSession') {
-      const cut = message as typeof message & { target: import('@rawdesk/contracts/driver').VendorRoundRef; positions: import('@rawdesk/contracts/driver').StreamPosition[]; through: number };
-      try { send(treeId, { method: 'sessionSealed', id: message.id, result: await session.seal(cut.target, cut.through, cut.positions) }); }
-      catch (error) { send(treeId, { method: 'sessionSealed', id: message.id, error: String(error) }); }
-      return;
-    }
     if (message.method === 'disconnect') { session.disconnect((message as { remoteApproval?: boolean }).remoteApproval === true); return; }
     if (message.method === 'accountProbe') {
       try { send(treeId, { method: 'accountProbed', id: message.id, result: await session.accountStatus() }); }
@@ -119,7 +101,7 @@ export function serveSharedHost(hostLaunchId: string) {
       const challenge = message.challenge as unknown as DriverHandshake;
       try { await session.reattach(message.registration, challenge); send(treeId, { method: 'attached', id: challenge.challenge }); }
       catch (error) { send(treeId, { method: 'attached', id: challenge.challenge, error: String(error) }); }
-    } else if (message.method === 'mail') send(treeId, { method: 'controlled', id: message.id, result: { notSent: true } });
+    }
   }
   process.on('message', (packet: { treeId: string; message: Parameters<typeof receive>[1] }) => {
     void receive(packet.treeId, packet.message).catch(error => send(packet.treeId, { method: 'unconfirmed',

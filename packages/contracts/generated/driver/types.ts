@@ -1,5 +1,52 @@
 // Generated from packages/contracts/schema/driver.json by scripts/gen-contracts.mjs. Do not edit.
 
+export type RoundInput = {
+    body:           string;
+    causeId?:       string;
+    causeKind?:     MessageCauseKind;
+    conversationId: string;
+    messageId:      string;
+    recipients:     RoleAddress[];
+    sender:         MessageAuthor;
+    workspace:      WorkspaceRef;
+}
+
+/**
+ * Meaning of causeId: a replied-to message, a related assignment, the original source being
+ * corrected, or an action referenced by approval mail.
+ */
+export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
+
+export type RoleAddress = {
+    deviceId:   string;
+    instanceId: string;
+    roleId:     string;
+    worldId:    string;
+}
+
+/**
+ * The owner, role or system that sent the message. For a role, subjectId is its stable
+ * roleId.
+ */
+export type MessageAuthor = {
+    deviceId:   string;
+    instanceId: string;
+    kind:       SenderKind;
+    subjectId:  string;
+    worldId:    string;
+}
+
+export type SenderKind = "owner" | "role" | "system";
+
+export type WorkspaceRef = {
+    ownerDeviceId: string;
+    /**
+     * POSIX path under the registered root. Use . for the root itself.
+     */
+    relativePath: string;
+    rootId:       string;
+}
+
 export type DriverHandshake = {
     challenge: string;
     header:    FrameHeader;
@@ -39,6 +86,7 @@ export type TreeRef = {
  * their original IDs.
  */
 export type DriverCheckpoint = {
+    capabilities:   DriverCapabilities;
     challenge:      string;
     driverLaunchId: string;
     header:         FrameHeader;
@@ -46,6 +94,19 @@ export type DriverCheckpoint = {
     liveRound?:     LiveRound;
     positions:      StreamPosition[];
     tree:           TreeRef;
+}
+
+/**
+ * Single-version host capability declaration reported by the driver in driver.checkpoint.
+ */
+export type DriverCapabilities = {
+    accountIdentityAnchor: boolean;
+    accountProbe:          boolean;
+    formReply:             boolean;
+    interrupt:             boolean;
+    intervene:             boolean;
+    permissionReply:       boolean;
+    stopSubagent:          boolean;
 }
 
 export type DriverCheckpointKind = "driver.checkpoint";
@@ -85,13 +146,6 @@ export type RoundRef = {
     sessionId:           string;
 }
 
-export type RoleAddress = {
-    deviceId:   string;
-    instanceId: string;
-    roleId:     string;
-    worldId:    string;
-}
-
 /**
  * Only a durable contiguous prefix may be acknowledged. The enclosing frame fixes the tree
  * and connection generations.
@@ -116,101 +170,8 @@ export type SequenceGap = {
 export type Stream = "rawOutput" | "mcpRequest";
 
 /**
- * Send once on the authenticated execution connection. Only the workspace holder resolves a
- * local directory.
- */
-export type OpenRound<View extends "legacy" | "wire" = "legacy"> = {
-    header:    FrameHeader;
-    inputs:    [RoundInput, ...RoundInput[]];
-    kind:      OpenRoundKind;
-    permit:    RoundPermit<View>;
-    tree:      TreeRef;
-    workspace: WorkspaceRef;
-}
-
-export type RoundInput = {
-    body:           string;
-    causeId?:       string;
-    causeKind?:     MessageCauseKind;
-    conversationId: string;
-    messageId:      string;
-    recipients:     RoleAddress[];
-    sender:         MessageAuthor;
-    workspace:      WorkspaceRef;
-}
-
-/**
- * Meaning of causeId: a replied-to message, a related assignment, the original source being
- * corrected, or an action referenced by approval mail.
- */
-export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
-
-/**
- * The owner, role or system that sent the message. For a role, subjectId is its stable
- * roleId.
- */
-export type MessageAuthor = {
-    deviceId:   string;
-    instanceId: string;
-    kind:       SenderKind;
-    subjectId:  string;
-    worldId:    string;
-}
-
-export type SenderKind = "owner" | "role" | "system";
-
-export type WorkspaceRef = {
-    ownerDeviceId: string;
-    /**
-     * POSIX path under the registered root. Use . for the root itself.
-     */
-    relativePath: string;
-    rootId:       string;
-}
-
-export type OpenRoundKind = "driver.openRound";
-
-/**
- * Single-use credential issued with the reservation. Reattach reports the original attempt
- * and consumption without presenting a new permit.
- */
-export type RoundPermit<View extends "legacy" | "wire" = "legacy"> = {
-    binding:       RoundBinding<View>;
-    consumptionId: string;
-    intentId:      string;
-    permitId:      string;
-    reservationId: string;
-}
-
-/**
- * The writer fixes these facts for this attempt. An empty window list means the optional
- * account brake does not apply.
- *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
- */
-export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
-    accountConfigVersion: string;
-    accountRef:           string;
-    accountWindowIds:     string[];
-    businessId?:          string;
-    driverVersion:        string;
-    execution:            InstanceAddress;
-    grantVersion:         number;
-    model:                string;
-    relationVersion:      number;
-    round:                RoundRef;
-    ruleVersion:          number;
-    scope?:               ScopeKind;
-    settingsVersion:      string;
-    worldId?:             string;
-} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
-
-export type ScopeKind = "world" | "business";
-
-/**
  * The driver-host verified that the original open input was never sent to the vendor. Echo
- * the OpenRound header.requestId, permitId and attemptId so the engine can release that
+ * the OpenRoundV2 header.requestId, permitId and attemptId so the engine can release that
  * reservation.
  */
 export type OpenRoundRejected = {
@@ -236,31 +197,6 @@ export type ErrorCode = "HOST_OFFLINE" | "ACCOUNT_LOGIN_REQUIRED" | "PROTOCOL_UN
 export type Retry = "sameCommand" | "reconcileFirst" | "loginAgain" | "correctInput" | "none";
 
 export type OpenRoundRejectedKind = "driver.openRejected";
-
-export type RoundOpened = {
-    actualAccountConfigVersion: string;
-    actualAccountRef:           string;
-    actualDriverVersion:        string;
-    actualModel:                string;
-    actualSettingsVersion:      string;
-    header:                     FrameHeader;
-    kind:                       RoundOpenedKind;
-    target:                     VendorRoundRef;
-    tree:                       TreeRef;
-    workspaceIdentity:          ResolvedWorkspace;
-}
-
-export type RoundOpenedKind = "driver.roundOpened";
-
-/**
- * The workspace holder returns volume and file identifiers as lossless strings after
- * resolving the reference locally.
- */
-export type ResolvedWorkspace = {
-    fileId:    string;
-    volumeId:  string;
-    workspace: WorkspaceRef;
-}
 
 /**
  * Acceptance acknowledges the input at the vendor.
@@ -379,17 +315,6 @@ export type VendorReply = {
 export type VendorReplyKind = "driver.vendorReply";
 
 export type Outcome = "acknowledged" | "rejected" | "cancelled" | "timedOut" | "disconnected";
-
-/**
- * The registered engine advertises the report kinds and field versions it accepts in the
- * reply to the authenticated checkpoint.
- */
-export type DriverHandshakeACK = {
-    kind:           DriverHandshakeACKKind;
-    reportVersions: { [key: string]: number };
-}
-
-export type DriverHandshakeACKKind = "driver.handshakeAck";
 
 export type ToolProgress = {
     header:  FrameHeader;
@@ -597,6 +522,8 @@ export type ExecutionScope = {
     worldId:     string;
 }
 
+export type ScopeKind = "world" | "business";
+
 /**
  * Negotiated open for a batch that can include an occurrence. A peer with no occurrence
  * input support retains the occurrence for a later dispatch.
@@ -638,19 +565,50 @@ export type HarnessInput = {
 export type OpenRoundV2Kind = "driver.openRoundV2";
 
 /**
+ * Single-use credential issued with the reservation. Reattach reports the original attempt
+ * and consumption without presenting a new permit.
+ */
+export type RoundPermit<View extends "legacy" | "wire" = "legacy"> = {
+    binding:       RoundBinding<View>;
+    consumptionId: string;
+    intentId:      string;
+    permitId:      string;
+    reservationId: string;
+}
+
+/**
+ * The writer fixes these facts for this attempt. An empty window list means the optional
+ * account brake does not apply.
+ *
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
+ */
+export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
+    accountConfigVersion: string;
+    accountRef:           string;
+    accountWindowIds:     string[];
+    businessId?:          string;
+    driverVersion:        string;
+    execution:            InstanceAddress;
+    grantVersion:         number;
+    model:                string;
+    relationVersion:      number;
+    round:                RoundRef;
+    ruleVersion:          number;
+    scope?:               ScopeKind;
+    settingsVersion:      string;
+    worldId?:             string;
+} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+
+/**
  * The original request, observed runtime and directory are independently addressable.
  * Absence of a vendor round ID preserves the original RawDesk attempt.
  */
 export type RoundOpenedV2 = {
-    actualModel?:  string;
-    header:        FrameHeader;
-    kind:          RoundOpenedV2Kind;
-    openRequestId: string;
-    /**
-     * Sent only for driver.roundOpenedV2 report version 2 or later. runtime.configurationDigest
-     * always retains its original byte contract.
-     */
-    resumeEvidence?:   ResumeEvidence;
+    actualModel?:      string;
+    header:            FrameHeader;
+    kind:              RoundOpenedV2Kind;
+    openRequestId:     string;
     runtime:           RuntimeIdentity;
     session:           HostSession;
     settings?:         SettingsEvidence;
@@ -660,21 +618,6 @@ export type RoundOpenedV2 = {
 }
 
 export type RoundOpenedV2Kind = "driver.roundOpenedV2";
-
-/**
- * Version 1 binds observed execution settings and effective tool/approval policy. The
- * driver records the original evidence under sourceRef. Display and transport flags are
- * outside both digests.
- *
- * Sent only for driver.roundOpenedV2 report version 2 or later. runtime.configurationDigest
- * always retains its original byte contract.
- */
-export type ResumeEvidence = {
-    authorizationDigest: string;
-    executionDigest:     string;
-    sourceRef:           string;
-    version:             number;
-}
 
 /**
  * The registered driver and effective configuration select an evidence combination. Only
@@ -714,6 +657,16 @@ export type SettingsEvidence = {
 }
 
 export type SettingsEvidenceState = "submitted" | "effective";
+
+/**
+ * The workspace holder returns volume and file identifiers as lossless strings after
+ * resolving the reference locally.
+ */
+export type ResolvedWorkspace = {
+    fileId:    string;
+    volumeId:  string;
+    workspace: WorkspaceRef;
+}
 
 /**
  * A missing feature has no measurement. Each native child capability is reported
@@ -870,20 +823,6 @@ export type LiveResourceKind = "tool" | "subagent" | "approval" | "queuedInput" 
 export type LiveResourceState = "live" | "unconfirmed";
 
 export type HandoffStatusState = "active" | "released" | "pendingRecovery" | "blocked";
-
-/**
- * Sent on the authenticated link after the engine advertises this report kind in its
- * handshake ACK. An older peer receives its original checkpoint and mail protocol.
- */
-export type CommandCapabilities = {
-    commandVersions: { [key: string]: number };
-    driverLaunchId:  string;
-    header:          FrameHeader;
-    kind:            CommandCapabilitiesKind;
-    tree:            TreeRef;
-}
-
-export type CommandCapabilitiesKind = "driver.commandCapabilities";
 
 /**
  * An ordinary request for answers from the live vendor session. Secret fields expose their

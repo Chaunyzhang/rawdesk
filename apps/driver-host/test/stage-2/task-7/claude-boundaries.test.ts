@@ -3,17 +3,17 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { executionDigest, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
+import { executionDigest, openRoundDigest, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
 import type { TreeOutput } from '@rawdesk/contracts/tree';
 import * as sdk from '@rawdesk/driver-claude/sdk';
 import { CheckpointFile } from '../../../src/checkpoint.js';
 import type { EngineConnection } from '../../../src/engine-link.js';
-import { HostedSession, type MailOpen } from '../../../src/session.js';
+import { HostedSession } from '../../../src/session.js';
 import { claudeProtocol, HostedSessions } from '../../../src/sessions.js';
 import { device, header, setup } from './fixtures.js';
 
 async function fixture(dir: string) {
-  const { seat, tree, open, workspace, permit } = setup('A', sdk.claudeDriverVersion);
+  const { seat, tree, open, mail, workspace, permit } = setup('A', sdk.claudeDriverVersion);
   const store = await CheckpointFile.load(join(dir, 'state'), tree, 1, 'vendor-A');
   const written = vi.fn(), detach = vi.fn(async () => {});
   const launch = vi.fn(() => ({ events: new EventEmitter(), output: (async function* () {})(), killed: false,
@@ -35,7 +35,7 @@ async function fixture(dir: string) {
   const config = { executable: process.execPath, cwd: dir, configDir: dir, tree, environment: {}, model: 'model', systemPrompt: '',
     grantVersion: 1, driverVersion: sdk.claudeDriverVersion, settingsVersion: 'config', accountConfigVersion: '1', accountRef: permit.binding.accountRef,
     workspaceIdentity: { workspace, volumeId: 'v', fileId: 'f' }, apiBudget: { scope: 'query' as const, remainingUsd: 1 } };
-  const hosted = new HostedSession<MailOpen>(store, { proxy: { tree, header, launch, write: written, acknowledge: vi.fn() },
+  const hosted = new HostedSession(store, { proxy: { tree, header, launch, write: written, acknowledge: vi.fn() },
     pipe: { hasUnreadOutput: () => false, detach }, registration: async () => ({ ...device, engineLaunchId: 'engine' }),
     resolve: async () => config, consumePermit: consume, decide: vi.fn(), admit: vi.fn(), bindWrapperDispatch: undefined,
     rawdeskMcpUrl: async () => 'http://localhost/test', modelUsageDifferences: vi.fn() }, 'host');
@@ -48,8 +48,7 @@ async function fixture(dir: string) {
   const reports: Parameters<EngineConnection['deliver']>[0][] = [];
   let connection: EngineConnection = { local: device, peer: device, generation: 1, engineLaunchId: 'engine', async deliver(report) {
     reports.push(report);
-    if (report.kind === 'driver.checkpoint') return { kind: 'driver.handshakeAck', reportVersions: {
-      'driver.activity': 1, 'driver.roundOpened': 1, 'driver.terminal': 1, 'driver.accepted': 1 } };
+    if (report.kind === 'driver.checkpoint') return {};
   } };
   const handshake = () => endpoint.handshake(connection, { kind: 'driver.handshake', tree, header: header('connect', connection.generation), challenge: 'q' });
   await handshake();
@@ -59,15 +58,16 @@ async function fixture(dir: string) {
   }
   function begin(n: number) {
     const id = 'open-' + n;
-    const frame = { ...open, header: header(id, connection.generation), permit: { ...permit, consumptionId: 'usage-' + n, permitId: 'permit-' + n,
+    const body = { ...open, header: header(id, connection.generation), permit: { ...permit, consumptionId: 'usage-' + n, permitId: 'permit-' + n,
       binding: { ...permit.binding, round: { ...permit.binding.round, attemptId: 'attempt-' + n, roundId: 'round-' + n } } } };
+    const frame = { ...body, parameterDigest: openRoundDigest(body) };
     opens.set(id, frame);
     return endpoint.open(connection, frame);
   }
   function intervene(id: string) {
     const state = store.snapshot();
     const command = { session: endpoint.address, target: state.active!.live.target, permit: state.admission!.permit,
-      originalRequestId: state.admission!.requestId, intent: { kind: 'intervene' as const, inputs: open.inputs } };
+      originalRequestId: state.admission!.requestId, intent: { kind: 'intervene' as const, inputs: [mail] as [typeof mail] } };
     const frame: ExecutionFrame = { ...command, kind: 'harness.execute', header: header(id, connection.generation), parameterDigest: executionDigest(command) };
     commands.set(id, frame);
     return endpoint.execute(connection, frame);

@@ -10,7 +10,7 @@ import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import { placementFailure } from '@rawdesk/command-runtime/occupancy-commands';
 import { readWorldTrust, requireWorldPeer } from '@rawdesk/privacy/device-trust';
 import type { ReservationInput } from '@rawdesk/budget/reserve';
-import type { LegacyExecutionConfig } from './account-config.js';
+import type { ExecutionConfig } from './account-config.js';
 import type { Start } from '../runtime/writer-config.js';
 import { broker } from './broker.js';
 
@@ -61,7 +61,7 @@ export function remoteProfile(db: DatabaseSync | undefined, tx: TransactionReade
 export type PeerRoute = AuthenticatedExecutionLink & { accountRef: string; subject: TrustSubject; trustVersion: number };
 export type PeerLink = PeerRoute & {
   estimate: Pick<ReservationInput, 'estimatedMicros' | 'windows' | 'tokens' | 'estimatedCredits'>;
-  driverVersion?: string; contextCapacity?: NonNullable<LegacyExecutionConfig['contextCapacity']>; credentialRefs?: Record<string, (string | { credentialRef: string; resourceKind?: 'credential' | 'browserIdentity' })[]>;
+  driverVersion?: string; contextCapacity?: NonNullable<ExecutionConfig['contextCapacity']>; credentialRefs?: Record<string, (string | { credentialRef: string; resourceKind?: 'credential' | 'browserIdentity' })[]>;
   credentialNames?: Record<string, Record<string, string>> };
 export type PeerOpenContext = { account: RegisteredAccount; systemPrompt: string; settingsVersion: string;
   challenge: TreeChallenge; credentialNames: Record<string, string> };

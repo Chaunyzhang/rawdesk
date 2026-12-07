@@ -32,7 +32,7 @@ const owner: AuthenticatedCaller = { source: world, principal: 'owner', subjectI
 const publisher: AuthenticatedCaller = { ...owner, principal: 'role', subjectId: 'catalog-editor' };
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const control = { address: world, controlId: 'desktop', publicKey };
-const budget = createBudgetPort(() => undefined);
+const budget = createBudgetPort();
 const units: AccountUnits = () => ({ worldCurrency: 'USD', creditsCurrency: 'CREDIT' });
 const money: LedgerScope = { kind: 'accountMoney', scopeId: 'account', currency: 'USD' };
 const credits: LedgerScope = { kind: 'accountCredits', scopeId: 'account', currency: 'CREDIT' };

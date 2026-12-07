@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { commandForPeer, openRoundDigest, operations as harnessOperations, reportForPeer, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
-import type { CommandCapabilities, DriverCheckpoint, LiveRound, RoundOpenedV2, RoundPermit } from '@rawdesk/contracts/driver';
-import { driverHandshakeAck, harnessHandshakeAck, hostCommandVersions, InvalidDriverReport } from '../../../src/execution/ingest.js';
+import { openRoundDigest, operations as harnessOperations, type ExecutionFrame, type LiveExecution } from '@rawdesk/contracts/harness';
+import type { DriverCheckpoint, LiveRound, RoundPermit } from '@rawdesk/contracts/driver';
+import { InvalidDriverReport } from '../../../src/execution/ingest.js';
 import { interventionAssembly, interventionMailHandler, interruptHandler, interruptUnconfirmed, mailNotSent, mailUnconfirmed, recordMailSend,
   takeHarnessInterrupt, takeHarnessMail } from '../../../src/execution/intervene.js';
 import { takePermissionReply } from '../../../src/execution/provider-requests.js';
@@ -76,7 +76,7 @@ it.each(['long tool', 'pending approval'])('commits the host receipt on the orig
     const endpoint = await new HostedSessions('test', '1', session.driverLaunchId).bind(store, {
       execution: host, role: editor, sessionId: round.sessionId, occupancyGeneration: round.occupancyGeneration,
       vendorInstanceId: session.vendorInstanceId, driverId: 'test', driverVersion: '1' }, 1, {
-      engine, occurrenceInputs: false, io: (work: () => Promise<unknown>) => work(), releaseAtSafePoint: async () => {},
+      engine, io: (work: () => Promise<unknown>) => work(), releaseAtSafePoint: async () => {},
       prepareOpen: async () => { throw new Error('The original attempt is already open'); },
       encoders: { async intervene(command: ExecutionFrame) {
         expect(command.target).toEqual(target);
@@ -94,21 +94,17 @@ it.each(['long tool', 'pending approval'])('commits the host receipt on the orig
           parameterDigest: permission.parameterDigest }] : [] };
     });
     let checkpoint: DriverCheckpoint | undefined;
-    let versions: CommandCapabilities['commandVersions'] | undefined;
     const connection = { local: host, peer: host, engineLaunchId: 'engine', generation: 1,
-      async deliver(report: DriverCheckpoint | CommandCapabilities) {
+      async deliver(report: DriverCheckpoint) {
         if (report.kind === 'driver.checkpoint') {
           checkpoint = report;
-          return harnessHandshakeAck;
+          return {};
         }
-        versions = hostCommandVersions(link, checkpoint!, report);
-        expect(() => hostCommandVersions(link, checkpoint!, { ...report, driverLaunchId: 'other' })).toThrow(InvalidDriverReport);
       } };
     await endpoint.handshake(connection, { kind: 'driver.handshake', tree: frame.tree, challenge: 'check', header: header('connect') });
-    expect(versions).toEqual({ 'harness.execute': 1, 'harness.intervene': 1 });
+    expect(checkpoint).toMatchObject({ kind: 'driver.checkpoint', tree: frame.tree });
     f.post(scope, 'owner-now', repo, editor);
     const send = f.write(tx => takeHarnessMail(f.db, tx, round, link, 'inRound'))!;
-    expect(commandForPeer(send, versions)).toMatchObject({ state: 'ready' });
     authority.set(send.header.requestId, send);
     const acceptance = vendor.receive();
     const receipt = await endpoint.execute(connection, send);
@@ -204,7 +200,6 @@ it('claims one interrupt after the original cancelReady and reads its reply and 
         row: { version: 1, value: f.row('occupancy.interrupt', f.round.attemptId)! }, commitSequence: 1 }] }) }) });
   expect((await stream[Symbol.asyncIterator]().next()).value).toMatchObject({ round: f.round, commandId: 'stop',
     cancelState: 'vendorAcknowledged', replyRef: 'ack', terminal: { state: 'interrupted', sourceRef: 'end' } });
-  expect(driverHandshakeAck.reportVersions?.['driver.roundOpenedV2']).toBeUndefined();
 });
 
 it('sends the owner first and advances only the letters named by each vendor receipt', () => {
@@ -226,34 +221,9 @@ it('sends the owner first and advances only the letters named by each vendor rec
   expect(f.row('conversations.consumePosition', editor.roleId)?.throughSequence).toBe(f.row('conversations.message', 'owner')?.commitSequence);
 });
 
-it('replays a downgraded open and the negotiated richer evidence under their original, distinct receipts', () => {
-  const f = running(false);
-  f.accept(f.frame);
-  const { binding } = f.frame.permit;
-  const raw: RoundOpenedV2 = { kind: 'driver.roundOpenedV2', header: f.frame.header, openRequestId: f.intent.intentId,
-    session: f.session, target: f.target, sourceRef: 'host/open', workspaceIdentity: { workspace: repo, volumeId: 'volume', fileId: repo.relativePath },
-    actualModel: binding.model, runtime: { driverId: 'fixture', platform: process.platform, authMode: 'subscription', execution: host,
-      actualDriverVersion: binding.driverVersion, accountRef: binding.accountRef, accountConfigVersion: binding.accountConfigVersion, configurationDigest: 'cfg' },
-    settings: { state: 'effective', settingsVersion: binding.settingsVersion, sourceRef: 'vendor/settings', firstEffectiveRound: f.round } };
-  const old = reportForPeer(raw, driverHandshakeAck.reportVersions);
-  const fresh = reportForPeer(raw, harnessHandshakeAck.reportVersions);
-  if (old.state !== 'send' || old.report.kind !== 'driver.roundOpened' || fresh.state !== 'send' || fresh.report.kind !== 'driver.roundOpenedV2')
-    throw Error('Missing negotiated open');
-  expect(old.report.header.requestId).toBe(raw.openRequestId);
-  expect(fresh.report.header.requestId).not.toBe(old.report.header.requestId);
-  expect(f.check('input/' + f.round.attemptId)).toMatchObject({ result: { state: 'confirmed', sourceRef: 'echo/' + f.round.attemptId } });
-  const oldSequence = f.report(old.report).commitSequence;
-  const newSequence = f.report(fresh.report).commitSequence;
-  expect(newSequence).toBeGreaterThan(oldSequence);
-  expect(f.report(old.report).commitSequence).toBe(oldSequence);
-  expect(f.report(fresh.report).commitSequence).toBe(newSequence);
-});
-
-it('exposes each shared operation once and keeps the legacy handshake compatible', () => {
+it('exposes each shared operation once without duplicate control operations', () => {
   const shared = interventionAssembly.groups!.flatMap(group => Object.keys(group.operations)).filter(key => key in harnessOperations);
   expect(shared.sort()).toEqual(['actions.reconcile', 'occupancy.interruptStatus']);
-  expect(driverHandshakeAck.reportVersions?.['driver.commandCapabilities']).toBeUndefined();
-  expect(harnessHandshakeAck.reportVersions?.['driver.commandCapabilities']).toBe(1);
 });
 
 it('retains separate child requests when their source, child and event coincide', () => {

@@ -129,7 +129,9 @@ it('freezes a measured carry for the target role and keeps clear free of old inp
 
   // Put the prepared text into the existing driver input body. The clear
   // request has only the current mail and the common configuration.
-  const currentMail = { ...frame.inputs[0], body: '本轮新信' };
+  const first = frame.inputs[0];
+  if (!('messageId' in first)) throw Error('Expected mail input');
+  const currentMail: RoundInput = { ...first, body: '本轮新信' };
   const requestBytes = (body: string | undefined) => {
     const inputs: RoundInput[] = body ? [{ ...currentMail, body, messageId: 'handoff',
       sender: { ...world, kind: 'system', subjectId: 'handoff' } }, currentMail] : [currentMail];

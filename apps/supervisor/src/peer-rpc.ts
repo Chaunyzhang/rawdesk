@@ -259,21 +259,14 @@ export function executorSessionRpc(root: string, local: InstanceAddress, version
       const { generation, engineLaunchId, drain } = JSON.parse(first.value);
       if (!Number.isSafeInteger(generation) || generation < 1 || typeof engineLaunchId !== 'string' || !engineLaunchId)
         throw localFailure('INVALID_ARGUMENT');
+      if (drain !== true) throw localFailure('PROTOCOL_UNSUPPORTED');
       const handled = new Set<Promise<void>>();
-      attached.finish = drain === true
-        ? () => { if (!socket.destroyed) socket.write('{"kind":"mcp.drain"}\n'); }
-        : () => { void (async () => {
-          while (handled.size) await Promise.allSettled(handled);
-          socket.end();
-        })(); };
-      if (signal.aborted) {
-        if (drain !== true) throw localFailure('HOST_OFFLINE');
-        detach(session, attached);
-      }
+      attached.finish = () => { if (!socket.destroyed) socket.write('{"kind":"mcp.drain"}\n'); };
+      if (signal.aborted) detach(session, attached);
       void (async () => {
         for await (const line of { [Symbol.asyncIterator]: () => frames }) {
           const frame = JSON.parse(line);
-          if (frame.kind === 'mcp.drained' && stop.signal.aborted && drain === true) {
+          if (frame.kind === 'mcp.drained' && stop.signal.aborted) {
             // The proxy stopped admitting HTTP before emitting this FIFO marker.
             await Promise.allSettled(handled);
             socket.end();

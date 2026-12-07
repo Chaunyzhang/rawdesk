@@ -21,9 +21,9 @@ import type { DraftSink } from '../runtime/round-updates.js';
 import { checkIssuedPermission, closeAttemptApprovals, closePeerApprovals } from './peer-approval.js';
 import { reportWithApprovals } from './approval-commands.js';
 import { beginRoundReconnect, confirmRoundReconnect, markUnconfirmed, requireReconnectedReport } from './dispatch.js';
-import { sameVendorRound, harnessHandshakeAck, hostCommandVersions, InvalidDriverReport } from './ingest.js';
+import { sameVendorRound, InvalidDriverReport } from './ingest.js';
 import { ingestControlResponse, lookupIssuedIntervention, recordTreeControl } from './intervene.js';
-import { executionConfig, budgetFor } from './round-config.js';
+import { budgetFor } from './round-config.js';
 import { heldAttempts, holdsRound, type LiveControl, type roundControls } from './round-control.js';
 import type { DriverCheckpoint } from '@rawdesk/contracts/driver';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
@@ -62,8 +62,7 @@ function abandonedReport(tx: WriteTransaction, budget: ReturnType<typeof budgetF
   const normalized = fact.kind === 'driver.approvalPending' ? { ...fact, kind: 'driver.toolRequest' } :
     fact.kind === 'driver.formPending' ? publicForm(fact) : fact;
   if (previous) {
-    const saved = { ...previous.fact as object, ...previous.extra as object };
-    if (previous.fingerprint ? previous.fingerprint !== fingerprint : !equal(normalized, saved))
+    if (previous.fingerprint ? previous.fingerprint !== fingerprint : !equal(normalized, previous.fact))
       throw new InvalidDriverReport('Conflicting abandoned report');
     return ack(Number(previous.commitSequence));
   }
@@ -103,20 +102,11 @@ export function roundWriterActions(deps: {
       if (!deps.drafts) throw new InvalidDriverReport('Draft reader unavailable');
       return deps.drafts({ report, tree, link, attemptId: value.attemptId, reconnect });
     }
-    if (report.kind === 'driver.commandCapabilities') {
-      const checkpoint = checkpoints.get(tree.launchId);
-      if (!checkpoint) throw new InvalidDriverReport('No checkpoint on this connection');
-      const commandVersions = hostCommandVersions(link, checkpoint, report);
-      commit('execution.hostCommands', tx => put(tx, { domain: 'execution.hostCommands', id: tree.launchId },
-        { tree, link, driverLaunchId: checkpoint.driverLaunchId, commandVersions }));
-      liveControls.get(checkpoint.liveRound?.target.round.role.roleId ?? '')?.permissions?.();
-      return {};
-    }
     const source = report.target?.round.attemptId ?? report.attemptId ?? value.attemptId;
     const stored = typeof source === 'string' && db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.mailIntent' AND id=?").get(source);
     const intent = stored ? JSON.parse(String(stored.value_json)) as MailIntent : undefined;
     const remote = intent && !sameInstance(intent.execution, identity.world);
-    const budget = budgetFor(remote ? undefined : intent?.launchProfile ?? executionConfig(root), db);
+    const budget = budgetFor();
     let ignored = false;
     const result = commit('execution.report', tx => {
       if (reconnect) requireReconnectedReport(tx, value.attemptId, link, tree, report);
@@ -131,14 +121,14 @@ export function roundWriterActions(deps: {
     if (ignored) return result;
     if (report.kind === 'driver.roundOpenedV2' || report.kind === 'driver.accountState') deps.observeAccount?.(report.target);
     const round = report.target?.round;
-    if (round && (report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2') &&
+    if (round && report.kind === 'driver.roundOpenedV2' &&
         (!remote || value.remoteControl && holdsRound(db, round)))
       liveControls.set(round.role.roleId, controlForRound(round, tree, link, value.remoteControl));
     const controls = round && liveControls.get(round.role.roleId);
     if (controls && controls.attemptId === round.attemptId) {
       if (report.kind === 'driver.terminal') { controls.closePermissions?.(); liveControls.delete(round.role.roleId); }
       else if (report.kind === 'driver.approvalPending') controls.permissions?.();
-      else if (['driver.roundOpened', 'driver.roundOpenedV2', 'driver.cancelReady', 'driver.toolResult'].includes(report.kind)) controls.drive();
+      else if (['driver.roundOpenedV2', 'driver.cancelReady', 'driver.toolResult'].includes(report.kind)) controls.drive();
     }
     if (report.kind === 'driver.terminal' || report.kind === 'driver.approvalPending' || report.kind === 'driver.vendorReply' || report.kind === 'driver.subagent' ||
       (report.kind === 'driver.activity' && report.activity.kind === 'backgroundTask')) setImmediate(schedule);
@@ -185,17 +175,13 @@ export function roundWriterActions(deps: {
           closeAttemptApprovals(db, tx, value.launch.permit.binding.round.attemptId, value.peer.connectionGeneration);
         return response;
       });
-      if (value.method === 'report' && value.params.kind === 'driver.commandCapabilities' &&
-          result && typeof result === 'object' && 'open' in result &&
-          value.peer.commandVersions?.['execution.approval'] === 1 && value.peer.commandVersions?.['execution.control'] === 1)
-        return { ...result, remoteApprovalVersion: 1 };
-      if (result && typeof result === 'object' && 'forward' in result) return report({ ...result, remoteControl: value.method !== 'retainedReport' && value.peer.commandVersions?.['execution.control'] && value.peer }, value.method === 'reconnectReport');
-      if (value.method === 'reconnectCheckpoint' && value.params.checkpoint.liveRound && value.peer.commandVersions?.['execution.control']) {
+      if (result && typeof result === 'object' && 'forward' in result) return report({ ...result, remoteControl: value.method !== 'retainedReport' && value.peer }, value.method === 'reconnectReport');
+      if (value.method === 'reconnectCheckpoint' && value.params.checkpoint.liveRound) {
         const { round } = value.launch.permit.binding;
         if (holdsRound(db, round)) liveControls.set(round.role.roleId, controlForRound(round, value.launch.tree, { local: value.launch.header.sender,
           peer: value.peer.execution, engineLaunchId: value.peer.engineLaunchId, connectionGeneration: value.peer.connectionGeneration }, value.peer));
       }
-      if (value.method === 'reconnectCheckpoint' || value.method === 'reconnectReport' && value.params.kind === 'driver.commandCapabilities') {
+      if (value.method === 'reconnectCheckpoint') {
         const { round } = value.launch.permit.binding;
         const control = liveControls.get(round.role.roleId);
         if (control && control.attemptId === round.attemptId) control.drive();
@@ -245,20 +231,27 @@ export function roundWriterActions(deps: {
       const { round } = commit('execution.confirmReconnect', tx => confirmRoundReconnect(tx, value.attemptId,
         value.link, value.identity, value.checkpoint));
       checkpoints.set(value.checkpoint.tree.launchId, value.checkpoint);
-      const result = { handshake: harnessHandshakeAck };
-      if (value.checkpoint.liveRound) liveControls.set(round.role.roleId,
-        controlForRound(round, value.identity.tree, value.link));
-      return result;
+      if (value.checkpoint.liveRound) {
+        liveControls.set(round.role.roleId, controlForRound(round, value.identity.tree, value.link));
+        liveControls.get(round.role.roleId)?.permissions?.();
+      }
+      return {};
     },
     checkpoint(value) {
-      const resumed = commit('execution.reattach', tx => resumeCheckpoint(tx, identity, value.link,
-        value.challenge, value.checkpoint, value.proxy));
+      const resumed = commit('execution.reattach', tx => {
+        const result = resumeCheckpoint(tx, identity, value.link, value.challenge, value.checkpoint, value.proxy);
+        put(tx, { domain: 'execution.hostCommands', id: value.proxy.tree.launchId }, {
+          tree: value.proxy.tree, link: value.link, driverLaunchId: value.checkpoint.driverLaunchId, capabilities: value.checkpoint.capabilities,
+        });
+        return result;
+      });
       if (resumed.liveRound) {
         const round = resumed.liveRound.target.round;
         liveControls.set(round.role.roleId, controlForRound(round, value.proxy.tree, value.link));
+        liveControls.get(round.role.roleId)?.permissions?.();
       }
       checkpoints.set(value.checkpoint.tree.launchId, value.checkpoint);
-      return { ...resumed, handshake: harnessHandshakeAck };
+      return resumed;
     },
     archive(value) {
       return commit('execution.archive', tx => registerSegment(tx, value));

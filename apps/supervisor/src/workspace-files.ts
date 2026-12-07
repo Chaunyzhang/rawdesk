@@ -21,7 +21,7 @@ import { createWorkspaceTransfer } from '@rawdesk/system-integrations/git/transf
 import { resolveWorkspace } from './start-tree.js';
 import type { DispatchHandler } from './host-dispatch.js';
 import type { startPairing } from './pairing.js';
-import { errorCode, fault, hash, linkWorld, manifest, packedWire, problem, reference, routeOperations, workspaceReadForPeer } from './workspace-transport.js';
+import { errorCode, fault, hash, linkWorld, manifest, packedWire, problem, reference, routeOperations } from './workspace-transport.js';
 
 type Remote = Pick<LanPorts, 'operations' | 'deliver'>;
 type Pairing = Awaited<ReturnType<typeof startPairing>>;
@@ -278,11 +278,11 @@ export function workspaceFilesHost(endpoint: LocalEndpoint, versionRoot: string,
       if (issue) fault(issue, wire?.commandId);
       signal.throwIfAborted();
       switch (wire.method) {
-        case 'workspaces.list': return workspaceReadForPeer(await copy.list(wire.params as ListWorkspaceParams, signal), hello);
+        case 'workspaces.list': return copy.list(wire.params as ListWorkspaceParams, signal);
         case 'workspaces.find': return copy.files.find(wire.params as FindWorkspaceParams);
         case 'workspaces.read': return copy.files.read(wire.params as ReadWorkspaceParams);
         case 'workspaces.diff': return copy.diff(wire.params as FileComparison | CommitComparison, signal);
-        case 'workspaces.gitGraph': return workspaceReadForPeer(await copy.graph(wire.params as ListWorkspaceParams, signal), hello);
+        case 'workspaces.gitGraph': return copy.graph(wire.params as ListWorkspaceParams, signal);
       }
       if (typeof occurrence !== 'string' || !occurrenceId.test(occurrence)) fault('INVALID_ARGUMENT', wire.commandId);
       if (wire.method === 'workspaces.transfer') return transfer(wire, occurrence!, worldId, signal, hello?.source.address);

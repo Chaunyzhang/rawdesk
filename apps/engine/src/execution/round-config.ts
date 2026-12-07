@@ -16,20 +16,17 @@ import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import { readExecutionScope, type WorldAddress, type InstanceAddress } from '@rawdesk/contracts/base';
 import type { WorldCommand } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { explicitProfile, readLegacyExecutionConfig as executionConfig, type LegacyExecutionConfig } from './account-config.js';
+import { explicitProfile, type ExecutionConfig } from './account-config.js';
 import { roleAgent } from './role-agent.js';
-
-// Retain executionConfig re-export for F05 in-flight callers and frozen field regression U17.
-export { executionConfig };
 
 export function creatorAgent(_root?: string): CreatorAgent {
   return (tx, role, scope) => {
-    const agent = roleAgent(tx, role, scope, undefined, true);
+    const agent = roleAgent(tx, role, scope, true);
     return agent.source === 'explicit' ? agent.selection : undefined;
   };
 }
 
-export function settingsFor(execution: InstanceAddress, config: LegacyExecutionConfig, relationVersion: number, roleVersion: number) {
+export function settingsFor(execution: InstanceAddress, config: ExecutionConfig, relationVersion: number, roleVersion: number) {
   return { execution, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,
     accountWindowIds: config.windows.map(w => w.windowId), model: config.model, driverVersion: config.driverVersion,
     relationVersion, settingsVersion: String(roleVersion), grantVersion: 0, ruleVersion: 0 };
@@ -44,8 +41,8 @@ function budgetHistory(db: DatabaseSync): PricingHistory {
   };
 }
 
-export function budgetFor(_config: LegacyExecutionConfig | undefined, db?: DatabaseSync) {
-  return createBudgetPort(() => undefined, undefined, db && budgetHistory(db));
+export function budgetFor() {
+  return createBudgetPort();
 }
 
 export function worldPricing(db: DatabaseSync, _root?: string) {
@@ -62,7 +59,7 @@ export function assignmentSettings(options: Start, world: WorldAddress, db?: Dat
     // Remote placement resolves its Agent on the execution device. Reading a
     // local launch profile here would make an unrelated local error block it.
     const remote = qualified && !sameInstance(qualified, options.instance);
-    const parent = roleAgent(tx, role, scope, undefined, true);
+    const parent = roleAgent(tx, role, scope, true);
     const inherited = parent.selection;
     const requested = qualified?.selection ?? inherited;
     const registered = requested && readRegisteredAccount(tx, requested.accountRef);
@@ -113,7 +110,7 @@ export function budgetCommands(root: string, writer: TransactionPort, schedule: 
       return { worldCurrency: (ledger as { currency?: string } | undefined)?.currency ?? profile?.currency ?? 'USD',
         ...(state?.credits && { creditsCurrency: state.credits.currency }) };
     };
-    return [budgetFor(undefined, db), units] as const;
+    return [budgetFor(), units] as const;
   }
   return {
     'budget.setLimit'(command, caller, registered) {

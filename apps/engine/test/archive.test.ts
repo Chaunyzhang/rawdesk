@@ -91,7 +91,7 @@ it.each([{ businessId: 'b' }, { scope: 'world', worldId: 'c' }] as const)(
     expect(rows('artifacts.rawGap')[0]?.value.gaps).toEqual(snapshot.gaps);
     expect(rows('occupancy.attempt')[0]?.value.state).toBe('needsReconciliation');
     const link = { local: instance, peer: instance, engineLaunchId: 'engine', connectionGeneration: 1 };
-    write('execution.report', tx => ingestReport(db, tx, createBudgetPort(() => undefined), link, tree, {
+    write('execution.report', tx => ingestReport(db, tx, createBudgetPort(), link, tree, {
       kind: 'driver.cancelReady', header: { ...header, requestId: 'cancel-ready' }, evidenceRef: 'ready',
       target: { round, vendorSessionId: 'vendor', vendorConnectionGeneration: 1 },
     }));

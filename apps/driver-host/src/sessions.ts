@@ -34,7 +34,6 @@ export interface ProtocolOutput {
 
 export interface SessionProtocol {
   engine: EngineLink;
-  occurrenceInputs: boolean;
   accountProbe?: boolean;
   identityAnchor?: boolean;
   prepareOpen(frame: OpenRound, current: () => void): Promise<PreparedOpen>;
@@ -46,9 +45,23 @@ export interface SessionProtocol {
   releaseAtSafePoint(): Promise<void>;
 }
 
+function protocolCapabilities(protocol: SessionProtocol): D.DriverCapabilities {
+  return {
+    permissionReply: !!protocol.encoders.permissionReply,
+    formReply: !!protocol.encoders.formReply,
+    interrupt: !!protocol.encoders.interrupt,
+    intervene: !!protocol.encoders.intervene,
+    stopSubagent: !!protocol.encoders.stopSubagent,
+    accountProbe: !!protocol.accountProbe,
+    accountIdentityAnchor: !!protocol.accountProbe && !!protocol.identityAnchor,
+  };
+}
+
 export function claudeProtocol(session: HostedSession<OpenRound>): SessionProtocol {
   return {
-    engine: session.engine, occurrenceInputs: true, accountProbe: true, identityAnchor: true,
+    engine: session.engine,
+    accountProbe: true,
+    identityAnchor: true,
     prepareOpen: (frame, current) => session.prepareOpen(frame, current),
     encoders: { async stopSubagent(frame) {
       if (frame.intent.kind !== 'stopSubagent') throw Error('Expected original child stop');
@@ -85,11 +98,10 @@ function treeKey(tree: D.TreeRef) {
 }
 
 const validReport = getValidator();
-const validLegacyOpen = getValidator('#/definitions/OpenRound');
 // The driver schema also validates commands and ACKs. Only the observation
 // subset can enter the outbox from an output translator.
 const observations = {
-  'driver.roundOpened': true, 'driver.roundOpenedV2': true, 'driver.subagent': true, 'driver.accountState': true,
+  'driver.roundOpenedV2': true, 'driver.subagent': true, 'driver.accountState': true,
   'driver.meterReading': true, 'driver.formPending': true, 'driver.accepted': true, 'driver.consumed': true,
   'driver.cancelReady': true, 'driver.approvalPending': true, 'driver.vendorReply': true, 'driver.activity': true,
   'driver.toolProgress': true, 'driver.toolResult': true, 'driver.usage': true, 'driver.terminal': true, 'driver.speechDraft': true,
@@ -169,14 +181,8 @@ class SessionEndpoint {
   async handshake(connection: EngineConnection, request: D.DriverHandshake, continueEngine = false) {
     if (!equal(connection.local, this.seat.execution) || connection.peer.deviceId !== this.seat.role.deviceId ||
         connection.peer.instanceId !== this.seat.role.instanceId) throw new Error('Engine does not own this seat');
-    const versions: Record<string, number> = { 'harness.execute': 1 };
-    for (const name of Object.keys(this.protocol.encoders)) versions['harness.' + name] = 1;
-    if (this.protocol.accountProbe) {
-      versions['driver.accountProbe'] = 1;
-      if (this.protocol.identityAnchor) versions['driver.accountIdentityAnchor'] = 1;
-    }
-    if (this.protocol.occurrenceInputs) versions['driver.openRoundV2'] = 1;
-    return this.protocol.engine.handshake(connection, request, versions, () => this.protocol.engineReconnected?.(), continueEngine);
+    return this.protocol.engine.handshake(connection, request, protocolCapabilities(this.protocol),
+      () => this.protocol.engineReconnected?.(), continueEngine);
   }
 
   disconnect(connection: EngineConnection) { this.protocol.engine.disconnect(connection); }
@@ -202,17 +208,13 @@ class SessionEndpoint {
     const current = () => this.protocol.engine.require(connection, frame.header);
     return this.protocol.io(async () => {
       current();
-      if (frame.kind !== 'driver.openRound' && frame.kind !== 'driver.openRoundV2') throw new Error('INVALID_ARGUMENT');
-      if (frame.kind === 'driver.openRound' && !validLegacyOpen(frame)) throw new Error('INVALID_ARGUMENT');
+      if (frame.kind !== 'driver.openRoundV2') throw new Error('INVALID_ARGUMENT');
       const expected = await this.authority.issuedOpen(frame.header.requestId);
       current();
       if (!expected || !equal(frame.tree, this.address.tree) || !belongsToSeat(frame.permit.binding.round, this.seat) ||
           frame.permit.binding.driverVersion !== this.seat.driverVersion) throw new Error('No issued open for this host session');
-      const v2 = frame.kind === 'driver.openRoundV2' ? frame :
-        { ...frame, kind: 'driver.openRoundV2' as const, parameterDigest: openRoundDigest(frame) };
-      const error = checkOpenRound({ ...connection, connectionGeneration: connection.generation }, v2, expected);
+      const error = checkOpenRound({ ...connection, connectionGeneration: connection.generation }, frame, expected);
       if (error) throw new Error(error);
-      if (!this.protocol.occurrenceInputs && frame.inputs.some(item => 'kind' in item)) throw new Error('Unsupported occurrence input');
 
       const state = this.store.snapshot();
       const receipt = await openOnce(this.store, frame, current, permit => this.authority.consumePermit(permit),
@@ -342,9 +344,9 @@ class SessionEndpoint {
         target.vendorSessionId !== state.vendorSessionId || target.vendorConnectionGeneration !== state.vendorConnectionGeneration))) {
       throw new Error('Observation does not belong to this session');
     }
-    if ((report.kind === 'driver.roundOpened' || report.kind === 'driver.roundOpenedV2') &&
+    if (report.kind === 'driver.roundOpenedV2' &&
         (!equal(report.target.round, state.admission?.permit.binding.round) ||
-         (report.kind === 'driver.roundOpenedV2' && report.openRequestId !== state.admission?.requestId))) {
+         report.openRequestId !== state.admission?.requestId)) {
       throw new Error('Opened report does not match the original request');
     }
     const live = state.protocolRound;

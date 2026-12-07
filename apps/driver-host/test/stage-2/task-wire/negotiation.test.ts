@@ -11,7 +11,7 @@ import { expect, it } from 'vitest';
 import { device, header, setup } from '../task-7/fixtures.js';
 
 // Stage-2 shipped on macOS. The SDK fixture binds filesystem socket paths for input and output.
-it.runIf(process.platform === 'darwin').each([true, false])('runs a mail round through the host entry and SDK with capability negotiation %s', async modern => {
+it.runIf(process.platform === 'darwin')('runs a mail round through the host entry and SDK on the current protocol', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'wire-sdk-'));
   const sockets = new Set<Socket>();
   const servers: Server[] = [];
@@ -58,12 +58,7 @@ it.runIf(process.platform === 'darwin').each([true, false])('runs a mail round t
         if (msg.method === 'report') {
           const report = msg.params;
           reports.push(report.kind);
-          if (report.kind === 'driver.checkpoint') result = { handshake: { kind: 'driver.handshakeAck',
-            reportVersions: { 'driver.roundOpened': 1, 'driver.accepted': 1, 'driver.consumed': 1, 'driver.terminal': 1,
-              ...(modern && { 'driver.commandCapabilities': 1, 'driver.roundOpenedV2': 1 }) } } };
-          if (report.kind === 'driver.commandCapabilities') {
-            expect(modern).toBe(true);
-            expect(report.commandVersions).toMatchObject({ 'harness.execute': 1 });
+          if (report.kind === 'driver.checkpoint') {
             expect(report.tree).toEqual(tree);
             result = { open, issued: { ...open, kind: 'driver.openRoundV2',
               originalRequestId: open.header.requestId, parameterDigest: openRoundDigest(open) } };
@@ -108,8 +103,8 @@ it.runIf(process.platform === 'darwin').each([true, false])('runs a mail round t
       workspaceIdentity: { workspace, fileId: String(ino), volumeId: String(dev) } });
     await Promise.race([done.promise, exited.then(() => { throw Error('Host exited before terminal'); })]);
     expect(consumed).toEqual([open.permit.consumptionId]);
-    expect(reports.includes('driver.commandCapabilities')).toBe(modern);
-    expect(reports).toContain(modern ? 'driver.roundOpenedV2' : 'driver.roundOpened');
+    expect(reports).not.toContain('driver.commandCapabilities');
+    expect(reports).toContain('driver.roundOpenedV2');
   } finally {
     if (host.exitCode === null && host.signalCode === null) host.kill();
     if (vendor && vendor.exitCode === null && vendor.signalCode === null) vendor.kill();

@@ -54,7 +54,6 @@ type StoredLedger = LedgerBalance & {
   windowObservedAtMs?: number;
   windowReportedBps?: number;
   windowCycle?: number;
-  windowResetAtMs?: number;
   creditsBalance?: { amount: number; observedAtMs: number };
   pendingCredits?: { amount: number; throughMs: number }[];
 };
@@ -89,16 +88,14 @@ export function updateWindowReading(balance: StoredLedger, sample: WindowReading
   return lastReport !== undefined && balance.used < lastReport;
 }
 
-export function resetWindow(balance: StoredLedger, atMs: number) {
+export function resetWindow(balance: StoredLedger) {
   balance.windowCycle = (balance.windowCycle ?? 0) + 1;
-  balance.windowResetAtMs = atMs;
   balance.reserved = 0;
   delete balance.notified;
 }
 
-export function isPriorWindow(balance: StoredLedger, cycle: number | undefined, reservedAtMs: number) {
-  if (cycle !== undefined) return cycle !== (balance.windowCycle ?? 0);
-  return balance.windowResetAtMs !== undefined && reservedAtMs < balance.windowResetAtMs;
+export function isPriorWindow(balance: StoredLedger, cycle: number) {
+  return cycle !== (balance.windowCycle ?? 0);
 }
 
 // Both domains come from the same committed reader snapshot. Include windows with

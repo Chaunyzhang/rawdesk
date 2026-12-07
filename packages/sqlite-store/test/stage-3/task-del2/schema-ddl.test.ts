@@ -31,7 +31,7 @@ it('builds the exact sqlite_master DDL of 001..016 minus removed backfill view a
 
     const removed = [...legacyMap.keys()].filter(key => !currentMap.has(key)).sort();
     const added = [...currentMap.keys()].filter(key => !legacyMap.has(key)).sort();
-    expect(removed).toEqual(['view:inbox_full_budget']);
+    expect(removed).toEqual(['view:inbox_full_budget', 'view:inbox_legacy_account_reminders']);
     expect(added).toEqual([]);
 
     const changed: string[] = [];
@@ -41,9 +41,14 @@ it('builds the exact sqlite_master DDL of 001..016 minus removed backfill view a
       expect(after.tbl_name).toBe(before.tbl_name);
       if (after.normalized !== before.normalized) changed.push(key);
     }
-    expect(changed.sort()).toEqual(['table:world_state', 'trigger:inbox_budget_recovered']);
+    expect(changed.sort()).toEqual([
+      'table:world_state',
+      'trigger:inbox_budget_recovered',
+      'trigger:inbox_time_update',
+      'view:inbox_recovered_account_reminders',
+    ]);
 
-    // Verify each intentional diff is strictly the rollback-window removal.
+    // Verify each intentional diff matches expected del2/del3 schema removals.
     const expectedWorldState = normalize(
       legacyMap.get('table:world_state')!.sql.replace(
         /,\s*minimum_engine_version\s+INTEGER\s+NOT\s+NULL\s+DEFAULT\s+1\s+CHECK\s*\(minimum_engine_version\s*>=\s*1\)/,
@@ -59,6 +64,22 @@ it('builds the exact sqlite_master DDL of 001..016 minus removed backfill view a
       ),
     );
     expect(currentMap.get('trigger:inbox_budget_recovered')!.normalized).toBe(expectedBudgetTrigger);
+
+    const expectedInboxTimeUpdate = normalize(
+      legacyMap.get('trigger:inbox_time_update')!.sql.replace(
+        /json_remove\(json_set\(([^)]+)\),\s*'\$\.legacyResolved'\)/,
+        'json_set($1)',
+      ),
+    );
+    expect(currentMap.get('trigger:inbox_time_update')!.normalized).toBe(expectedInboxTimeUpdate);
+
+    const expectedRecoveredView = normalize(
+      legacyMap.get('view:inbox_recovered_account_reminders')!.sql.replace(
+        /SELECT id FROM inbox_legacy_account_reminders WHERE account_ref=s\.id\s+UNION ALL\s+/,
+        '',
+      ),
+    );
+    expect(currentMap.get('view:inbox_recovered_account_reminders')!.normalized).toBe(expectedRecoveredView);
   } finally {
     db.close();
   }

@@ -1,4 +1,3 @@
-import type { ResumeEvidence } from '@rawdesk/contracts/session-resume';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -15,47 +14,6 @@ export interface ClaudeLaunchEvidence {
   cwd: string;
   args: string[];
   promptDigest: string;
-  resume?: { executionDigest: string; authorizationDigest: string; model: string };
-}
-
-// The proxy sees the actual SDK argv after the SDK has selected its defaults.
-// Keep the semantic switches and callback routing, leaving session IDs and stream framing out.
-export function claudeLaunchSemantics(config: { executable: string; configDir: string; model: string },
-  workspace: D.ResolvedWorkspace, cwd: string, args: string[], hooks: import('./pre-tool.js').PreToolUseHooks) {
-  const execution: string[][] = [], authorization: string[][] = [];
-  for (let i = 0; i < args.length; i++) {
-    const option = args[i]!, separator = option.indexOf('=');
-    const key = separator < 0 ? option : option.slice(0, separator);
-    if (key === '--append-system-prompt') {
-      // A split prompt consumes exactly one value, even when the text begins with '-'.
-      if (separator < 0) i++;
-      continue;
-    }
-    const group = separator < 0 ? [key] : [key, option.slice(separator + 1)];
-    while (i + 1 < args.length && !args[i + 1]!.startsWith('-')) group.push(args[++i]!);
-    if (['--session-id', '--resume', '--input-format', '--output-format', '--include-partial-messages',
-      '--verbose', '--replay-user-messages'].includes(key)) continue;
-    if (['--permission-mode', '--permission-prompt-tool', '--allowedTools', '--disallowedTools', '--tools',
-      '--strict-mcp-config', '--mcp-config', '--dangerously-skip-permissions'].includes(key)) authorization.push(group);
-    else execution.push(group);
-  }
-  // Distinct switches commute. Keep the SDK's precedence for repeated switches and their values.
-  for (const options of [execution, authorization]) options.sort(([a], [b]) => a! < b! ? -1 : a! > b! ? 1 : 0);
-  const work = { executable: config.executable, profile: config.configDir, workspace, cwd, options: execution };
-  const policy = { options: authorization, hooks: Object.keys(hooks).sort(),
-    matchers: hooks.PreToolUse.map(hook => hook.matcher ?? ''), permission: 'canUseTool', mcp: 'rawdesk' };
-  return { model: config.model, executionDigest: claudePromptDigest(canonicalJson(work)),
-    authorizationDigest: claudePromptDigest(canonicalJson(policy)) };
-}
-
-// Native preparation has no system/init model. Both receipts attest the selected launch model.
-export function claudeResumeEvidence(context: ClaudeOpeningContext, _model: string | undefined, sourceRef: string): ResumeEvidence | undefined {
-  const launch = context.launch.resume;
-  if (!launch) return;
-  const digest = (value: unknown) => createHash('sha256').update(canonicalJson(value)).digest('hex');
-  return { version: 1, sourceRef,
-    executionDigest: digest([launch.executionDigest, launch.model]),
-    authorizationDigest: launch.authorizationDigest };
 }
 
 type AppliedSettings = {
@@ -78,10 +36,8 @@ export function claudeOpened(context: ClaudeOpeningContext, config: {
   cwd?: string; claude_code_version?: string; model?: string; uuid: string;
 }): [WithoutHeader<D.RoundOpenedV2>, WithoutHeader<D.RoundActivity>] {
   const { launch, runtime, session, appliedSettings } = context;
-  const { resume: _resume, ...recordedLaunch } = launch;
   const { accountRef, accountConfigVersion, settingsVersion, workspaceIdentity } = config;
   const sourceRef = target.vendorSessionId + '/' + init.uuid;
-  const resumeEvidence = claudeResumeEvidence(context, undefined, sourceRef);
   const first = appliedSettings?.firstEffectiveRound;
   const effective = first && first.sessionId === target.round.sessionId &&
     first.occupancyGeneration === target.round.occupancyGeneration && isDeepStrictEqual(first.role, target.round.role) &&
@@ -92,13 +48,12 @@ export function claudeOpened(context: ClaudeOpeningContext, config: {
     : { state: 'submitted', settingsVersion, sourceRef };
   return [{
     kind: 'driver.roundOpenedV2', target, session, openRequestId, sourceRef, settings, workspaceIdentity,
-    ...(resumeEvidence && { resumeEvidence }),
     ...(init.model && { actualModel: init.model }),
     runtime: { ...runtime, accountRef, accountConfigVersion, actualDriverVersion: launch.sdkVersion,
       ...(init.claude_code_version && { actualExecutableVersion: init.claude_code_version }) },
   }, {
     kind: 'driver.activity', target, sourceRef: sourceRef + '/init', activity: { kind: 'vendorEvent' },
-    body: JSON.stringify({ type: 'system', subtype: 'init', cwd: init.cwd, launch: recordedLaunch, workspaceIdentity }),
+    body: JSON.stringify({ type: 'system', subtype: 'init', cwd: init.cwd, launch, workspaceIdentity }),
   }];
 }
 

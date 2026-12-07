@@ -33,7 +33,7 @@ function schedule(f: Fixture, now: number) {
     protocolMajor: 1, commandId: 'schedule' }, owner, triggerHandlers(() => now)['wakeups.schedule']).status).toBe('applied');
   f.write(tx => scanSchedules(f.db, tx, now, now, 'scan'));
   const [occurrence] = recoverWakeWork(f.db, now).occurrences;
-  return { id: occurrence!.occurrenceId, nowMs: now, boundary: () => true, commandVersions: { 'driver.openRoundV2': 1 } };
+  return { id: occurrence!.occurrenceId, nowMs: now, boundary: () => true };
 }
 
 it('keeps every letter and redeems one wake per original account across repeated reports and concurrent recovery requests', async () => {
@@ -268,6 +268,7 @@ it('accepts the original host observation drained after reconnect on the authent
     f.write(tx => confirmRoundReconnect(tx, attemptId, resumedLink,
       { ...original, header: request.header, challenge: request.challenge, activeRound: round },
       { kind: 'driver.checkpoint', tree, header: request.header, challenge: request.challenge, driverLaunchId: 'replacement-host',
+        capabilities: { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: false, accountProbe: true, accountIdentityAnchor: true },
         positions: [], liveRound: { consumptionId: permit.consumptionId, target: a.target, pendingRequests: [] } }));
     const report: AccountReport = { kind: 'driver.accountState', header: { ...request.header, requestId: 'drained-account' },
       target: a.target, session: a.session,
@@ -406,7 +407,8 @@ it('shows a pending wake as rechecking when its bound account has no verified id
   try {
     const a = seat(f, editor, scope, repo, { verifyIdentity: false });
     f.write(tx => tx.apply({ rows: [{ ref: { domain: 'execution.hostCommands', id: a.session.tree.launchId },
-      expectedVersion: 0, next: { version: 1, value: { tree: a.session.tree, commandVersions: { 'driver.accountIdentityAnchor': 1 } } } }] }));
+      expectedVersion: 0, next: { version: 1, value: { tree: a.session.tree,
+        capabilities: { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: false, accountProbe: true, accountIdentityAnchor: true } } } }] }));
     a.driverState({ state: 'available', observedAtMs: 1000, sourceRef: 'available' });
     f.finish(a.frame);
     a.mail('queued');

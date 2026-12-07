@@ -34,11 +34,11 @@ export function isWorkspaceOperation(method: string) {
   return isWorkspaceTool(method) || method === 'workspaces.gitGraph';
 }
 
-export function localFailure(code: ErrorCode, id?: unknown): { error: CommandError } {
+export function localFailure(code: ErrorCode, id?: unknown, location = 'local'): { error: CommandError } {
   const correlationId = typeof id === 'string' && id.length > 0 ? id : randomUUID();
   const retry = code === 'EFFECT_UNKNOWN' || code === 'HOST_OFFLINE' ? 'sameCommand' :
     code === 'INVALID_ARGUMENT' ? 'correctInput' : 'none';
-  return { error: { code, retry, location: 'local', correlationId } };
+  return { error: { code, retry, location, correlationId } };
 }
 
 function failure(reason: unknown, fallback: ErrorCode, id?: string): { error: CommandError } {

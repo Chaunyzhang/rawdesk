@@ -21,7 +21,7 @@ import type { RuntimeSupervisor } from './runtime/rollback.js';
 import { resolveWorkspace } from './start-tree.js';
 import { activePeerRpcWriter, peerRoundRoute } from './peer-round-route.js';
 import type { startPairing } from './pairing.js';
-import { runInstanceMode } from './pairing.js';
+import { executorDeliveryOperations, runInstanceMode } from './pairing.js';
 import { deviceDispatch } from './pairing-dispatch.js';
 import { startSupervisor } from './start.js';
 import { peerArtifactRoutes, withArtifactRoutes } from './peer-artifacts.js';
@@ -58,7 +58,10 @@ const supervisor = await startSupervisor(endpoint, versionRoot, runtimeReady.pro
 }, config => {
   const options = peerRounds.options(config);
   return { ...options, remote: delivery.remote(config, workspaceFiles.remote(config.address, options.remote)),
-    worldRemote: withArtifactRoutes(peerMail.remote, peerArtifacts.remote) };
+    worldRemote: withArtifactRoutes(peerMail.remote, peerArtifacts.remote),
+    ...(config.mode === 'world' && {
+      requiredPeerOperations: (peer, base) => peer.mode === 'executor' ? [...base, ...executorDeliveryOperations] : base,
+    }) };
 });
 pair = supervisor.pairing;
 peerRounds.start();

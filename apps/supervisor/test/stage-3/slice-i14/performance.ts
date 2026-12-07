@@ -89,7 +89,7 @@ export async function measureDeliveries(client: Client, world: WorldAddress, wor
     const { messageId } = command.params;
     const correlationId = createHash('sha256').update(JSON.stringify([world.worldId, messageId])).digest('hex');
     const stages = ['received', 'committed', 'openStarted', 'budgetReserved', 'dispatchCommitted', i ? 'sessionReused' : 'sessionIssued',
-      'socketConnected', 'dispatched', 'hostReceived', 'driver.checkpoint', 'driver.commandCapabilities', 'credentials', 'consume', 'confirm', 'stdinWritten'];
+      'socketConnected', 'dispatched', 'hostReceived', 'driver.checkpoint', 'credentials', 'consume', 'confirm', 'stdinWritten'];
     const rows = await vi.waitFor(() => {
       const log = readFileSync(mailboxPlatform().deliveryLog(root), 'utf8');
       const marks = deliverySample(log, correlationId);

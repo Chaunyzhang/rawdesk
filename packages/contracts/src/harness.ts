@@ -3,7 +3,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalJson, readExecutionScope, type ErrorCode, type ExecutionScope, type InstanceAddress } from './base.js';
-import { resumeEvidenceReportVersion, splitOpenedEvidence } from './session-resume.js';
 import type { ActionBinding, ApprovalConsumption, ApprovalDecision } from '../generated/approval/types.js';
 import { getValidator } from '../generated/harness/validate.js';
 import { getValidator as driverValidator } from '../generated/driver/validate.js';
@@ -47,9 +46,9 @@ export type OccurrenceInput = Omit<D.OccurrenceInput, 'scope'> & { scope: Execut
 export type HarnessInput = D.RoundInput | OccurrenceInput;
 export type InputBatch = [HarnessInput, ...HarnessInput[]];
 export type OpenRoundV2 = Omit<D.OpenRoundV2<'wire'>, 'inputs'> & { inputs: InputBatch };
-export type OpenRound = D.OpenRound<'wire'> | OpenRoundV2;
-export type OpenedReport = D.RoundOpened | D.RoundOpenedV2;
-export type HarnessReport = OpenedReport | D.CommandCapabilities | D.SubagentReport | D.AccountReport | D.UsageReport | D.FormPending | SpeechDraftReport;
+export type OpenRound = OpenRoundV2;
+export type OpenedReport = D.RoundOpenedV2;
+export type HarnessReport = OpenedReport | D.SubagentReport | D.AccountReport | D.UsageReport | D.FormPending | SpeechDraftReport;
 
 const draftValidator = roundValidator('#/definitions/SpeechDraftReport');
 export function prepareSpeechDrafts() {
@@ -70,79 +69,6 @@ export type ExecutionIntent =
   | H.InterveneIntent | H.InterruptIntent | H.StopChildIntent | H.CloseIntent
   | (Omit<H.FormReplyIntent, 'answers'> & { answers: FormAnswer[] }) | H.PermissionReplyIntent;
 export type ExecutionFrame = Omit<H.ExecutionFrame<'wire'>, 'intent'> & { intent: ExecutionIntent };
-
-type Versions = Readonly<Record<string, number>>;
-
-// A retained batch keeps the occurrence ID and mailbox inputs together. Only
-// the host on this authenticated connection may advertise driver.openRoundV2.
-type OpenDelivery = { state: 'ready'; frame: OpenRound } | { state: 'pending'; frame: OpenRoundV2 };
-type IntentDelivery = { state: 'ready' | 'pending' | 'legacy' | 'unsupported'; frame: ExecutionFrame };
-export function commandForPeer(frame: OpenRoundV2, commandVersions?: Versions): OpenDelivery;
-export function commandForPeer(frame: ExecutionFrame, commandVersions?: Versions): IntentDelivery;
-export function commandForPeer(frame: OpenRoundV2 | ExecutionFrame, commandVersions?: Versions): OpenDelivery | IntentDelivery {
-  const acceptsOccurrence = (commandVersions?.['driver.openRoundV2'] ?? 0) >= 1;
-  if (frame.kind === 'harness.execute') {
-    const needsOccurrence = frame.intent.kind === 'submit' && frame.intent.inputs.some(input => 'kind' in input);
-    const acceptsExecute = (commandVersions?.[frame.kind] ?? 0) >= 1;
-    if (needsOccurrence && (!acceptsExecute || !acceptsOccurrence)) return { state: 'pending', frame };
-    if (acceptsExecute) return { state: 'ready', frame };
-    // Keep the original target and request for the existing control path. Stage-1
-    // has no single-child stop, child-scoped approval or ordinary form answer.
-    const { intent } = frame;
-    if (intent.kind === 'stopSubagent' || intent.kind === 'formReply' || (intent.kind === 'permissionReply' && intent.child)) {
-      return { state: 'unsupported', frame };
-    }
-    return { state: 'legacy', frame };
-  }
-  if (acceptsOccurrence) return { state: 'ready', frame };
-  const [first, ...rest] = frame.inputs;
-  const mail = (input: HarnessInput): input is D.RoundInput => 'messageId' in input;
-  const { binding } = frame.permit;
-  if (binding.businessId && binding.scope === undefined && binding.worldId === undefined && mail(first) && rest.every(mail)) {
-    const { parameterDigest, ...legacy } = frame;
-    return { state: 'ready', frame: { ...legacy, kind: 'driver.openRound', inputs: [first, ...rest] } };
-  }
-  return { state: 'pending', frame };
-}
-
-// A host drains supplemental reports only to a peer that advertised them.
-// Retain a v2-only open for reconciliation if its required legacy facts are
-// missing. Never substitute the desired model, CLI version or submitted settings.
-type ReportDelivery = { state: 'send'; report: HarnessReport } | { state: 'localOnly' }
-  | { state: 'retainLocally'; report: OpenedReport | D.FormPending };
-export function reportForPeer(report: HarnessReport, reportVersions?: Versions): ReportDelivery {
-  const acceptsLegacy = reportVersions === undefined || (reportVersions['driver.roundOpened'] ?? 0) >= 1;
-  const version = reportVersions?.[report.kind] ?? 0;
-  if (version >= 1 || (report.kind === 'driver.roundOpened' && acceptsLegacy)) {
-    if (report.kind === 'driver.roundOpenedV2' && report.resumeEvidence !== undefined) {
-      // A lost ACK may cross an upgrade or rollback. The ledger compares the
-      // complete fact on replay, so each representation needs its own stable ID.
-      if (version >= resumeEvidenceReportVersion) {
-        const requestId = JSON.stringify([report.kind, report.header.requestId, resumeEvidenceReportVersion]);
-        return { state: 'send', report: { ...report, header: { ...report.header, requestId } } };
-      }
-      report = splitOpenedEvidence(report).opened;
-    }
-    // The legacy writer keys its opened receipt by the original open ID. Keep
-    // the richer fact under a different stable ID, including after a lost ACK.
-    if (report.kind === 'driver.roundOpenedV2' && report.header.requestId === report.openRequestId) {
-      return { state: 'send', report: { ...report, header: {
-        ...report.header, requestId: JSON.stringify([report.kind, report.openRequestId]),
-      } } };
-    }
-    return { state: 'send', report };
-  }
-  if (report.kind === 'driver.formPending' || report.kind === 'driver.roundOpened') return { state: 'retainLocally', report };
-  if (report.kind !== 'driver.roundOpenedV2') return { state: 'localOnly' };
-  if (!acceptsLegacy || !report.runtime.actualDriverVersion || !report.actualModel || report.settings?.state !== 'effective') {
-    return { state: 'retainLocally', report };
-  }
-  return { state: 'send', report: { kind: 'driver.roundOpened', header: { ...report.header, requestId: report.openRequestId },
-    tree: report.session.tree, target: report.target,
-    workspaceIdentity: report.workspaceIdentity, actualModel: report.actualModel,
-    actualAccountRef: report.runtime.accountRef, actualAccountConfigVersion: report.runtime.accountConfigVersion,
-    actualSettingsVersion: report.settings.settingsVersion, actualDriverVersion: report.runtime.actualDriverVersion } };
-}
 
 const validFrame = getValidator('#/definitions/ExecutionFrame');
 const validOpen = driverValidator('#/definitions/OpenRoundV2');
@@ -258,7 +184,7 @@ export interface ManagedTransport {
   observe(afterSequence: number): AsyncIterable<TreeOutput | EndpointRecord>;
 }
 
-export type SessionObservation = Exclude<HarnessReport, D.CommandCapabilities>
+export type SessionObservation = HarnessReport
   | D.VendorAccepted | D.InputConsumed | D.CancelReady | D.ApprovalPending | D.VendorReply
   | D.RoundActivity | D.ToolProgress | D.ToolResult | D.DriverUsage | D.RoundTerminal;
 

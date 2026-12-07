@@ -59,29 +59,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }],
             })?
         }
-        Some("driver.openRound") => {
-            let r: d::OpenRound = serde_json::from_value(frame)?;
+        Some("driver.openRoundV2") => {
+            let r: d::OpenRoundV2 = serde_json::from_value(frame)?;
             r.header
                 .check_inbound(&link)
                 .map_err(|e| format!("{e:?}"))?;
+            let open_request_id = r.header.request_id.clone();
             let mut header = r.header;
             swap(&mut header.sender, &mut header.receiver);
             let binding = r.permit.binding;
-            to_string(&d::RoundOpened {
-                kind: d::RoundOpenedKind::DriverRoundOpened,
+            to_string(&d::RoundOpenedV2 {
+                kind: d::RoundOpenedV2Kind::DriverRoundOpenedV2,
                 header,
-                tree: r.tree,
+                session: d::HostSession {
+                    tree: r.tree,
+                    driver_launch_id: "driver-launch-70".into(),
+                    vendor_instance_id: "vendor-instance-70".into(),
+                },
                 target: d::VendorRoundRef {
                     round: binding.round,
                     vendor_session_id: "vendor-session-83".into(),
                     vendor_connection_generation: 19,
                     vendor_round_id: Some("vendor-round-71".into()),
                 },
-                actual_settings_version: binding.settings_version,
-                actual_driver_version: binding.driver_version,
-                actual_model: binding.model,
-                actual_account_ref: binding.account_ref,
-                actual_account_config_version: binding.account_config_version,
+                open_request_id,
+                actual_model: Some(binding.model),
+                runtime: d::RuntimeIdentity {
+                    execution: binding.execution,
+                    driver_id: "codex".into(),
+                    platform: "darwin".into(),
+                    auth_mode: d::AuthMode::ApiKey,
+                    account_ref: binding.account_ref,
+                    account_config_version: binding.account_config_version,
+                    configuration_digest: "cfg-digest".into(),
+                    actual_host_build: None,
+                    actual_driver_version: Some(binding.driver_version),
+                    actual_executable_version: None,
+                },
+                settings: None,
+                source_ref: "open-source-43".into(),
                 workspace_identity: d::ResolvedWorkspace {
                     workspace: r.workspace,
                     volume_id: "volume-92".into(),

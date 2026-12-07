@@ -38,7 +38,7 @@ it('delivers legacy desktop and rootless scoped chat into a running Worker and r
     f.post(scope, 'change', studio, editor);
     expect(f.write(tx => takeInterventionMail(f.db, tx, again.round, 'inRound'))).toBeUndefined();
     f.finish(again.frame);
-    expect(f.open(editor, scope, studio).frame.inputs.map(m => m.messageId)).toEqual(['change']);
+    expect(f.open(editor, scope, studio).frame.inputs.map(m => 'messageId' in m ? m.messageId : m.occurrenceId)).toEqual(['change']);
   } finally { f.db.close(); }
 });
 
@@ -62,7 +62,7 @@ it('delivers work to the origin in its own root and returns rework to the claima
       expect(nextMailSelection(f.db, tx, ceo)).toEqual({ scope, workspace: studio });
     });
     const origin = f.open(ceo, scope, studio);
-    expect(origin.frame.inputs.map(input => input.messageId)).toEqual(['delivery']);
+    expect(origin.frame.inputs.map(input => 'messageId' in input ? input.messageId : input.occurrenceId)).toEqual(['delivery']);
     f.accept(origin.frame);
     const followup = execute(f.writer, { protocolMajor: 1, commandId: 'more', target: editor, method: 'assignments.deliver',
       params: { assignmentId, claimVersion: 2, messageId: 'more-delivery', body: 'more', artifacts: [] } }, owner, f.assignments['assignments.deliver']);
@@ -75,7 +75,7 @@ it('delivers work to the origin in its own root and returns rework to the claima
     const rework = execute(f.writer, { protocolMajor: 1, commandId: 'redo', target: ceo, method: 'assignments.returnForRework',
       params: { assignmentId, messageId: 'rework', body: 'revise' } }, owner, f.assignments['assignments.returnForRework']);
     expect(rework.status).toBe('applied');
-    expect(f.open(editor, scope, checkout).frame.inputs.map(input => input.messageId)).toEqual(['rework']);
+    expect(f.open(editor, scope, checkout).frame.inputs.map(input => 'messageId' in input ? input.messageId : input.occurrenceId)).toEqual(['rework']);
   } finally { f.db.close(); }
 });
 
@@ -124,7 +124,7 @@ it('distinguishes delivery from rework when the same seat dispatched and claimed
     f.finish(received.frame);
     expect(execute(f.writer, { protocolMajor: 1, commandId: 'self-return', method: 'assignments.returnForRework', target: editor,
       params: { assignmentId, messageId: 'rework', body: 'revise' } }, owner, f.assignments['assignments.returnForRework']).status).toBe('applied');
-    expect(f.open(editor, scope, checkout).frame.inputs.map(i => i.messageId)).toEqual(['rework']);
+    expect(f.open(editor, scope, checkout).frame.inputs.map(i => 'messageId' in i ? i.messageId : i.occurrenceId)).toEqual(['rework']);
   } finally { f.db.close(); }
 });
 

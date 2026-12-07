@@ -30,7 +30,9 @@ it.each(['replacement host', 'engine handoff'])('keeps original requests live af
     { ...form, session: address }, 'form-reply', [{ fieldId: 'title', text: 'yes' }]));
   const resumedHeader = { engineLaunchId: resumed.engineLaunchId, connectionGeneration: resumed.connectionGeneration };
   const checkpoint: DriverCheckpoint = { kind: 'driver.checkpoint', tree, header: { ...header('checkpoint'), ...resumedHeader },
-    challenge: 'checkpoint', driverLaunchId: session.driverLaunchId, positions: [], liveRound: { target, consumptionId: permit.consumptionId,
+    challenge: 'checkpoint', driverLaunchId: session.driverLaunchId, positions: [],
+    capabilities: { permissionReply: true, formReply: true, interrupt: true, intervene: true, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false },
+    liveRound: { target, consumptionId: permit.consumptionId,
       pendingRequests: [{ vendorRequestId: 'form' }, { vendorRequestId: 'request', toolCallId: 'tool', parameterDigest: f.permission.parameterDigest }] } };
   expect(mail(resumed)).toBeUndefined();
   if (mode === 'replacement host') {

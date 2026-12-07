@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { readExecutionScope, type WorldAddress, type InstanceAddress } from '@rawdesk/contracts/base';
@@ -7,8 +8,17 @@ import { requestGrantItem } from '@rawdesk/owner-inbox/item';
 import { requireWorldPeer } from '@rawdesk/privacy/device-trust';
 import { browserRuntimeReason, grantRef, isCredentialKind, type CredentialScope } from '@rawdesk/privacy/grant';
 import { injectNamedCredential } from '@rawdesk/privacy/injection';
-import { scopedCredentialValue } from './boundary-credentials.js';
 import { attemptRef, intentRef, put, type MailIntent } from './wake.js';
+
+// Callers first validate the frozen grant on the authenticated execution.
+export function scopedCredentialValue(worldId: string, scope: CredentialScope) {
+  if (!isCredentialKind(scope.resourceKind)) return;
+  const { businessId, execution, credentialRef } = scope;
+  const key = createHash('sha256').update(JSON.stringify([
+    worldId, businessId, execution.deviceId, execution.instanceId, credentialRef,
+  ])).digest('hex');
+  return process.env['RAWDESK_CREDENTIAL_' + key];
+}
 
 type NamedResource = Pick<CredentialScope, 'credentialRef' | 'resourceKind'>;
 type FrozenResource = Required<NamedResource> & { version: number };

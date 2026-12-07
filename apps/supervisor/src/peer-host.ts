@@ -1,4 +1,3 @@
-import { readChildStopMeasurement } from './version-host.js';
 import { driverDeclaration } from './driver-declaration.js';
 import { hostSystemEnvironment } from './host-platform.js';
 import { peerDecisions } from './peer-decisions.js';
@@ -25,7 +24,7 @@ import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
 import { installManagedTools } from '@rawdesk/system-integrations/git/managed-tools';
 import { holderLaunchMessages } from './host-messages.js';
-import type { Host, HostMessage } from './host-session.js';
+import { readChildStopMeasurement, type Host, type HostMessage } from './host-session.js';
 import { readInventory, readLaunch, readRecord } from './inventory.js';
 import { releaseRegisteredTree } from './release-tree.js';
 import { vendorHosts, type VendorConfig } from './vendor-hosts.js';

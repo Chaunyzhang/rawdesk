@@ -212,7 +212,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
         const engineLaunchId = activeWriter?.(world.worldId)?.engineLaunchId;
         if (!engineLaunchId) throw localFailure('HOST_OFFLINE');
         const peer = { world, execution: live.peer.address, engineLaunchId, subject: { peer: live.peer, connectionGeneration: live.connectionGeneration },
-          trustVersion: live.trustVersion, connectionGeneration: live.connectionGeneration, commandVersions: route.chunk ? live.commandVersions : {} };
+          trustVersion: live.trustVersion, connectionGeneration: live.connectionGeneration, commandVersions: live.commandVersions };
         const commit = (value: object) => writer!(world, engineLaunchId, value, signal);
         if (wire.method === 'execution.segment' && bytes) {
           const segment = p.segment;
@@ -304,7 +304,7 @@ export function peerRoundRoute(endpoint: LocalEndpoint, versionRoot: string, pai
         const method = methods[p.method as keyof typeof methods];
         const args = p.method === 'approval' ? p.query : p.method === 'control' ? { tree: p.tree, round: p.round, action: p.action, requestId: p.requestId, frame: p.frame, session: p.session, runtime: p.runtime } : p.method === 'connect' ? { account: p.account, model: p.model } : p.method === 'open' ? { frame: p.frame, context: p.context } :
           p.method === 'lookup' ? { original: p.original } : p.method === 'release' ? { seat: p.seat } : { probe: p.probe };
-        const result = p.method === 'connect' && (!p.account || !live.commandVersions['execution.describe']) ? {} : await route.request(live.peer, live.connectionGeneration,
+        const result = p.method === 'connect' && !p.account ? {} : await route.request(live.peer, live.connectionGeneration,
           executorOps[method]!.kind === 'query' ? 'query' : 'command', { protocolMajor: 1, commandId: randomUUID(), target: execution, method,
             params: { ...args, engineLaunchId } }, p.method === 'approval' ? AbortSignal.any([stop.signal, AbortSignal.timeout(30_000)]) : stop.signal);
         const value = p.method === 'approval' ? { ...(result as object), peer: { world, execution, engineLaunchId,

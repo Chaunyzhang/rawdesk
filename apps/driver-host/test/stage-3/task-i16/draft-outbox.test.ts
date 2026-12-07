@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as files from '@rawdesk/process-platform/files';
 import { expect, it, vi } from 'vitest';
-import { reportForPeer } from '@rawdesk/contracts/harness';
 import { CheckpointFile, enqueue } from '../../../src/checkpoint.js';
 import { header, setup } from '../../stage-2/task-7/fixtures.js';
 
@@ -22,10 +21,6 @@ it('orders two deltas in one stdout frame, retains only the complete speech afte
     expect(snapshots).toEqual([['driver.speechDraft', 'driver.speechDraft']]);
     const drafts = store.snapshot().extraReports!.map(e => e.report);
     expect(drafts).toMatchObject([{ sequence: 1, delta: 'first' }, { sequence: 2, delta: 'second' }]);
-    const wire = { ...report, header: header('draft') };
-    expect(reportForPeer(wire, { 'driver.speechDraft': 1 })).toEqual({ state: 'send', report: wire });
-    expect(reportForPeer(wire)).toEqual({ state: 'localOnly' });
-    expect(reportForPeer(wire, { 'driver.roundOpened': 1 })).toEqual({ state: 'localOnly' });
     expect(await readFile(file, 'utf8')).not.toContain('driver.speechDraft');
     const restored = (await CheckpointFile.load(file, tree, 1, 'vendor')).snapshot();
     expect(restored.extraReports).toEqual([]);

@@ -29,12 +29,9 @@ createInterface({ input: process.stdin }).on('line', line => {
       prompt = id;
       if (codex) {
         if (params.threadId !== session) throw Error('Wrong thread');
-        const early = readFileSync(join(config, 'scenario'), 'utf8') === 'codex old host';
-        const started = () => reply({ turn: { id: turn, status: 'inProgress', items: [] } });
-        if (!early) started();
+        reply({ turn: { id: turn, status: 'inProgress', items: [] } });
         emit({ id: permissionId, method: 'item/commandExecution/requestApproval',
           params: { threadId: session, turnId: turn, itemId: 'commit', command: 'count' } });
-        if (early) started();
       } else {
         if (params.sessionId !== session) throw Error('Wrong session');
         emit({ method: 'session/update', params: { sessionId: session, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working' } } } });

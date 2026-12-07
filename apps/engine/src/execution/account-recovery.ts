@@ -5,13 +5,13 @@ import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { prepareBoundaryWake } from './round-boundary.js';
+import { prepareMailWake } from './wake.js';
 import { recoverWakeWork } from './triggers.js';
 import type { HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { readExecutionScope, type ExecutionScope, type RoleAddress } from '@rawdesk/contracts/base';
-import type { AccountReport, AccountState, RoundTerminal, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { AccountReport, AccountState, DriverCapabilities, RoundTerminal, TreeRef, VendorRoundRef } from '@rawdesk/contracts/driver';
 import { getValidator } from '@rawdesk/contracts/driver/validate';
 import { loginObservationFor, type LocalAgent, type LoginObservationCapabilities, type RecoveryStatus, type RegisteredAccount } from '@rawdesk/contracts/harness';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
@@ -88,13 +88,10 @@ function writeObservation(tx: WriteTransaction, observed: AccountState, origin: 
     } else if (recovered) {
       // 016 handles visible availability and login-only recovery. The separate
       // quota recovery while still logged out is the one transition it cannot see.
-      const ids = origin?.attemptId ? [itemId, JSON.stringify([kind, origin.attemptId])] : [itemId];
-      for (const id of ids) {
-        const version = tx.readRow({ domain: 'owner-inbox.item', id })?.version;
-        if (version !== undefined) {
-          const rows = clearReminder(tx, id, kind, version);
-          if (rows.length) tx.apply({ rows });
-        }
+      const version = tx.readRow({ domain: 'owner-inbox.item', id: itemId })?.version;
+      if (version !== undefined) {
+        const rows = clearReminder(tx, itemId, kind, version);
+        if (rows.length) tx.apply({ rows });
       }
     }
   }
@@ -103,7 +100,7 @@ function writeObservation(tx: WriteTransaction, observed: AccountState, origin: 
 
 // Reads and writes compare the same official sample with the registered login.
 export function discoveryObservation(tx: TransactionReader, account: RegisteredAccount,
-  agent: LocalAgent, subject?: { subjectId: string; sourceRef: string }, capabilities?: LoginObservationCapabilities, legacyReady = false) {
+  agent: LocalAgent, subject?: { subjectId: string; sourceRef: string }, capabilities?: LoginObservationCapabilities) {
   const { observation: sample, authenticated } = agent;
   if (agent.state === 'unavailable' || !sample?.sourceRef || sample.observedAtMs === undefined) return;
   const { accountRef, registration } = account;
@@ -122,9 +119,7 @@ export function discoveryObservation(tx: TransactionReader, account: RegisteredA
     ...(capabilities?.boundUsageProbe && { boundUsage: true }) }, capabilities);
   const needsOriginal = !previous && !identityEvidenceRef && !!tx.readRow({ domain: 'execution.accountStop', id: accountRef });
   const verified = authenticated === true && !mismatch && (!!identity && !needsOriginal || !!trust?.boundUsageProbe);
-  // Old inventories also carried an explicit readiness result. Keep that fact
-  // on an identified login without treating it as a quota observation.
-  const ready = trust?.loginOnlyRecovery || (identity && legacyReady);
+  const ready = trust?.loginOnlyRecovery;
   const state = verified && ready && sample.state === 'unknown'
     ? 'available' : verified || sample.state === 'loginRequired' ? sample.state : 'unknown';
   const observed = { ...sample, state, accountRef,
@@ -135,7 +130,7 @@ export function discoveryObservation(tx: TransactionReader, account: RegisteredA
 export function observeDiscoveredLogin(tx: WriteTransaction, root: string, account: RegisteredAccount,
   role?: RoleAddress, scope?: ExecutionScope) {
   const found = discoveredLogin(root, account);
-  const reading = found && discoveryObservation(tx, account, found.agent, found.subject, found.capabilities, found.legacyReady);
+  const reading = found && discoveryObservation(tx, account, found.agent, found.subject, found.capabilities);
   if (!reading) return;
   if (reading.stale && !reading.verified) return;
   const { identity, previous, anchor, mismatch, verified, observed } = reading;
@@ -150,7 +145,7 @@ export function observeDiscoveredLogin(tx: WriteTransaction, root: string, accou
   const origin = role && scope ? { role, scope, conversationId: 'owner/' + role.roleId } : undefined;
   const status = writeObservation(tx, observed, origin, verified, reading.reportedState, verified ? true : undefined).state;
   if (found.balance && verified) applyAccountBalance(tx, accountRef, { ...found.balance, state: observed },
-    createBudgetPort(() => undefined));
+    createBudgetPort());
   return status;
 }
 
@@ -196,12 +191,6 @@ export function recordTerminalAccountState(tx: WriteTransaction, report: RoundTe
     ...(sameWindow && { retryAtMs: prior.retryAtMs! }),
     sourceRef: fact.sourceRef, observedAtMs: original.occurredAtMs },
   { role, attemptId, scope: snapshot.scope, conversationId: intent.conversationId });
-  // The original terminal and its raw reason remain in the chat evidence.
-  // Task-11 may already have created a round-level item for this failure.
-  if (error.code === 'ACCOUNT_LOGIN_REQUIRED') {
-    const rows = clearReminder(tx, JSON.stringify([loginKind, attemptId]), loginKind);
-    if (rows.length) tx.apply({ rows });
-  }
   return account;
 }
 
@@ -298,8 +287,8 @@ export function latestVendorRound(db: DatabaseSync, role: RoleAddress, sessionId
 }
 
 function recoveryAgent(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {
-  const agent = roleAgent(tx, role, scope, undefined, true);
-  if (agent.source === 'legacy' || agent.source === 'missing') return;
+  const agent = roleAgent(tx, role, scope, true);
+  if (agent.source === 'missing') return;
   if (agent.binding && equal(agent.binding.role, role) && equal(agent.binding.scope, agent.selectionScope)) return { ...agent, binding: agent.binding };
 }
 
@@ -319,8 +308,7 @@ function recheckTarget(db: DatabaseSync, tx: TransactionReader, role: RoleAddres
     if (!original || original.binding.accountRef !== agent.account.accountRef ||
         !equal(original.binding.execution, agent.execution) || current.accountConfigVersion !== original.binding.accountConfigVersion ||
         (original.account && !equal(original.account, agent.account)) ||
-        (original.appointment && (original.appointment.version !== agent.version || !equal(original.appointment.scope, agent.selectionScope))) ||
-        (!original.account && /^\d+$/.test(original.binding.accountConfigVersion) && String(agent.account.version) !== original.binding.accountConfigVersion)) return;
+        (original.appointment && (original.appointment.version !== agent.version || !equal(original.appointment.scope, agent.selectionScope)))) return;
   }
   return { account: agent.account, bindingVersion: agent.binding.version, bindingScope: agent.selectionScope,
     sessionId: current.sessionId, occupancyGeneration: current.occupancyGeneration, ...(session && { session }) };
@@ -421,11 +409,8 @@ function originalLoginIsCurrent(tx: TransactionReader, original: OriginalAccount
   const current = occupancyOf(tx, round.role, false).current;
   if (!current || current.sessionId !== round.sessionId || current.occupancyGeneration !== round.occupancyGeneration) return false;
   const saved = readRegisteredAccount(tx, original.binding.accountRef);
-  if (original.account) return !!saved && !saved.suspectedIdentitySourceRef && equal(saved.account, original.account);
-  // Older local profiles used opaque revisions. Their authenticated round and original
-  // account reference remain evidence unless this registration was replaced.
-  return !saved || !saved.suspectedIdentitySourceRef && saved.account.version === 1 && equal(saved.account.registration.execution, original.binding.execution) &&
-    !/^\d+$/.test(original.binding.accountConfigVersion);
+  if (!original.account) return false;
+  return !!saved && !saved.suspectedIdentitySourceRef && equal(saved.account, original.account);
 }
 
 function probeCapabilities(observed: OfficialObservation) {
@@ -582,7 +567,7 @@ export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest 
     if ('observeCredits' in ports.budget) applyAccountBalance(tx, account.accountRef, observed, ports.budget as ReturnType<typeof createBudgetPort>);
     if (!('estimate' in request)) return;
     const resume = cold ? { vendorSessionId: session.vendorSessionId, generation: session.vendorConnectionGeneration + 1 } : request.resume;
-    const intent = prepareBoundaryWake(db, tx, ports.budget, { ...request, ...(cold && equal(tree, originalTree) && { tree: { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 } }), ...(resume && { resume }) });
+    const intent = prepareMailWake(db, tx, ports.budget, { ...request, ...(cold && equal(tree, originalTree) && { tree: { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 } }), ...(resume && { resume }) });
     if (intent) {
       const pending = accountRecheckRef(round.role, round.sessionId, wake.scope, account.accountRef);
       if (tx.readRow(pending)?.value.pending) put(tx, pending, { pending: false, attemptId: round.attemptId });
@@ -635,8 +620,9 @@ export function readAccountRecovery(db: DatabaseSync, tx: TransactionReader, rol
     attempt.state === 'needsReconciliation';
   const retrying = target && tx.readRow(accountRecheckRef(role, target.sessionId, scope, accountRef))?.value.pending;
   const tree = session && (tx.readRow(intentRef(session.round.attemptId))?.value as MailIntent | undefined)?.tree;
-  const commands = tree && tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })?.value.commandVersions as Record<string, number> | undefined;
-  const needsAnchor = commands?.['driver.accountIdentityAnchor'] && !target?.account.registration.identityEvidenceRef &&
+  const capabilities = tree && tx.readRow({ domain: 'execution.hostCommands', id: tree.launchId })?.value.capabilities as DriverCapabilities | undefined;
+  const needsAnchor = !!capabilities?.accountIdentityAnchor &&
+    !target?.account.registration.identityEvidenceRef &&
     !tx.readRow({ domain: 'execution.accountAnchor', id: accountRef });
   const state = account.state === 'loginRequired' ? 'needsOfficialLogin' :
     accountIsStopped(account, nowMs) ? 'waiting' :

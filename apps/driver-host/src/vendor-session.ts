@@ -1,34 +1,31 @@
-import { compareResumeEvidence, type ResumeComparisonInput, legacyConfigurationDigest, resumeEvidenceReportVersion, type ResumeEvidence } from '@rawdesk/contracts/session-resume';
 import { prepareSpeechDrafts } from '@rawdesk/contracts/harness';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { localIpcPath } from '@rawdesk/device-transport/local';
 import { installedDriver } from './installed-runtime.js';
 import { agyChildren, childForTool, codexChildNotification, codexChildren, observeChild } from './child-observations.js';
 import { agyAccountStatus } from './account-probe.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { createConnection, type Socket } from 'node:net';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
-import type { EngineEndpointRegistration } from '@rawdesk/contracts/base';
-import type { DriverHandshake, DriverHandshakeACK, FrameHeader, HostSession, ResolvedWorkspace } from '@rawdesk/contracts/driver';
+import { canonicalJson, type EngineEndpointRegistration } from '@rawdesk/contracts/base';
+import type { DriverHandshake, FrameHeader, HostSession, ResolvedWorkspace } from '@rawdesk/contracts/driver';
 import { checkExecutionFrame, executionDigest, officialEnvironment, type ExecutionFrame, type LiveExecution, type OpenRound as HarnessOpen, type RegisteredAccount,
   type SessionObservation } from '@rawdesk/contracts/harness';
 import type { TreeChallenge, TreeOutput } from '@rawdesk/contracts/tree';
-import { agyArguments, agyResumeEvidence } from '@rawdesk/driver-agy/capabilities';
-import { codexLaunchArgs, codexResumeEvidence } from '@rawdesk/driver-codex/capabilities';
+import { agyArguments } from '@rawdesk/driver-agy/capabilities';
+import { codexLaunchArgs } from '@rawdesk/driver-codex/capabilities';
 import { writeSdkInput } from '@rawdesk/driver-claude/sdk';
 import { CheckpointFile } from './checkpoint.js';
 import { EngineLink, type EngineConnection } from './engine-link.js';
 import { rootCredentialReader } from './session.js';
 import { HostedSessions, type SessionAuthority } from './sessions.js';
-import { vendorAdapter, NativeResumeRefused } from './vendor-adapter.js';
+import { vendorAdapter } from './vendor-adapter.js';
 
 export interface VendorBoot {
-  legacySettings?: { settingsVersion: string; systemPrompt: string };
-  boundary?: { original?: ResumeComparisonInput; resumeEvidenceVersion?: number; legacySettings?: { settingsVersion: string; systemPrompt: string }; checkpoint: string; target: import('@rawdesk/contracts/driver').VendorRoundRef; sessionId: string; generation: number };
   meterSource?: { tree: TreeChallenge['tree']; checkpoint: string };
   resume?: { vendorSessionId: string; generation: number };
   open: Pick<HarnessOpen, 'tree' | 'header' | 'permit'>; challenge: TreeChallenge; registration: EngineEndpointRegistration; checkpoint: string; cwd: string;
@@ -37,7 +34,7 @@ export interface VendorBoot {
     settingsVersion: string; systemPrompt: string; officialDefaultModel?: boolean };
 }
 type Call = <T>(method: string, params?: unknown) => Promise<T>;
-type Reply = { remoteApprovalVersion?: number; handshake?: DriverHandshakeACK; open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
+type Reply = { open?: HarnessOpen; issued?: Awaited<ReturnType<SessionAuthority['issuedOpen']>> };
 
 function immutableConfig({ systemPrompt: _prompt, settingsVersion: _settings, ...identity }: VendorBoot['config']) {
   return identity;
@@ -49,7 +46,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   const instanceRoot = resolve(dirname(initial.checkpoint), '..', '..');
   let permissionsClosed: 'cancelled' | 'disconnected' | undefined;
   const { tree } = initial.open;
-  const store = await CheckpointFile.load(initial.checkpoint, tree, initial.boundary?.generation ?? initial.resume?.generation ?? 1, initial.resume?.vendorSessionId);
+  const store = await CheckpointFile.load(initial.checkpoint, tree, initial.resume?.generation ?? 1, initial.resume?.vendorSessionId);
   const config = initial.config;
   const driver = config.account.registration.driverId;
   if (driver !== 'codex' && driver !== 'agy') throw Error('Unregistered vendor protocol');
@@ -69,7 +66,6 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   let input: Socket | undefined, output: Socket | undefined;
   let closed = false, lostReported = false;
   let adapter: ReturnType<typeof vendorAdapter> | undefined;
-  let resumeEvidence: ResumeEvidence | undefined;
   let runtime: Awaited<ReturnType<ReturnType<typeof vendorAdapter>['initialize']>> | undefined;
   prepareSpeechDrafts();
   const engine = new EngineLink(store, hosts.driverLaunchId, async () => boot.registration, () => !!input && !input.destroyed, engineDetached);
@@ -78,13 +74,11 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     local: header.receiver, peer: header.sender, engineLaunchId: header.engineLaunchId, generation: header.connectionGeneration,
     async deliver(frame) {
       const reply = await call<Reply>(delivery, frame);
-      if (frame.kind === 'driver.commandCapabilities') {
-        issued = reply.issued;
-        negotiated = reply.open;
-        if (delivery === 'report' && !sameInstance(initial.open.header.sender, binding.execution) && reply.remoteApprovalVersion !== 1)
-          permissionsClosed ??= 'cancelled';
+      if (frame.kind === 'driver.checkpoint') {
+        issued = reply?.issued;
+        negotiated = reply?.open;
       }
-      if (frame.kind === 'driver.checkpoint') return reply.handshake;
+      return reply;
     },
   });
   let connection = connect(initial.open.header, 'report');
@@ -156,7 +150,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
   }
   const readCredentials = rootCredentialReader(hosts.driverLaunchId, call);
   async function start() {
-    const { environment: credentials, systemPrompt } = await readCredentials(boot.open, !!input || !!boot.boundary, config.systemPrompt);
+    const { environment: credentials, systemPrompt } = await readCredentials(boot.open, !!input, config.systemPrompt);
     const env = await officialEnvironment(driver, config.configDir, instanceRoot);
     const args = driver === 'codex' ? await codexLaunchArgs(config.configDir, ['rawdesk']) :
       [...agyArguments, '--app-data-dir', config.configDir];
@@ -246,28 +240,23 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     }
     void read().catch(fail);
     runtime = await adapter.initialize();
-    const work = { executable: config.executable, configDir: config.configDir, workspace: boot.workspaceIdentity,
-      cwd: boot.cwd, selectedModel: config.officialDefaultModel ? undefined : config.model };
-    resumeEvidence = runtime.handshake ? agyResumeEvidence(work, args, runtime)
-      : codexResumeEvidence(work, args, runtime);
     await sample('idle');
   }
 
   function runtimeIdentity(observed: NonNullable<typeof runtime>) {
-    const legacy = initial.boundary?.legacySettings ?? initial.legacySettings;
-    const { driverVersion: _adapterVersion, ...configuration } = legacy ? { ...config, ...legacy } : immutableConfig(config);
+    const { driverVersion: _adapterVersion, ...configuration } = immutableConfig(config);
     return { execution: binding.execution, driverId: driver, authMode: config.account.registration.authMode,
             accountRef: binding.accountRef, accountConfigVersion: binding.accountConfigVersion, platform: process.platform + '-' + process.arch,
             ...(installed.actualHostBuild && { actualHostBuild: installed.actualHostBuild }),
             ...(installed.actualDriverVersion && { actualDriverVersion: installed.actualDriverVersion }),
             ...(observed.version && { actualExecutableVersion: observed.version }),
-            configurationDigest: legacyConfigurationDigest(configuration) };
+            configurationDigest: createHash('sha256').update(canonicalJson(configuration)).digest('hex') };
   }
 
   const endpoint = await hosts.bind(store, { ...address, execution: binding.execution, role: binding.round.role,
-    sessionId: initial.boundary?.sessionId ?? binding.round.sessionId, occupancyGeneration: binding.round.occupancyGeneration, driverId: driver,
+    sessionId: binding.round.sessionId, occupancyGeneration: binding.round.occupancyGeneration, driverId: driver,
     driverVersion: config.driverVersion }, 1, {
-    engine, occurrenceInputs: true, accountProbe: config.account.registration.authMode === 'subscription', identityAnchor: driver === 'codex',
+    engine, accountProbe: config.account.registration.authMode === 'subscription', identityAnchor: driver === 'codex',
     io, async releaseAtSafePoint() { input?.destroy(); output?.destroy(); },
     encoders: { ...(driver === 'agy' && { stopSubagent: frame => adapter!.execute(frame) }), ...(driver === 'codex' && { intervene: frame => adapter!.execute(frame), formReply: frame => adapter!.execute(frame) }),
       interrupt: frame => adapter!.execute(frame), permissionReply: frame => {
@@ -284,7 +273,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       sampling = undefined;
       current();
       const observed = runtime!;
-      const target = { round: frame.permit.binding.round, vendorSessionId: observed.sessionId, vendorConnectionGeneration: initial.boundary?.generation ?? initial.resume?.generation ?? 1 };
+      const target = { round: frame.permit.binding.round, vendorSessionId: observed.sessionId, vendorConnectionGeneration: initial.resume?.generation ?? 1 };
       return { record(next, live) {
         next.vendorSessionId = observed.sessionId;
         if (observed.resumable) next.resumableSession = observed.sessionId;
@@ -293,7 +282,7 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
         endpoint.observe(next, { kind: 'driver.roundOpenedV2', header: replyHeader(frame.header.requestId),
           openRequestId: frame.header.requestId, session: address, target, workspaceIdentity: boot.workspaceIdentity,
           sourceRef: observed.sourceRef, ...(typeof observed.model === 'string' && { actualModel: observed.model }),
-          ...(resumeEvidence && { resumeEvidence }), runtime: runtimeIdentity(observed),
+          runtime: runtimeIdentity(observed),
           settings: { state: 'submitted', sourceRef: observed.sourceRef, settingsVersion: config.settingsVersion } });
       }, send: async () => {
         engine.flush();
@@ -311,64 +300,6 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
     consumePermit: permit => call('consume', permit), execution: id => executions.get(id) });
 
   return {
-    async prepareResume(positions: import('@rawdesk/contracts/driver').StreamPosition[]) {
-      // Only protocol initialization and native resume run on this path. Business input
-      // still goes through endpoint.open and its original world permit.
-      if (!initial.boundary) throw Error('Missing original handoff checkpoint');
-      const source = JSON.parse(await readFile(initial.boundary.checkpoint, 'utf8')) as import('./checkpoint.js').SessionCheckpoint;
-      if (!source.sealedCut || !isDeepStrictEqual(source.sealedCut.target, initial.boundary.target) ||
-          !isDeepStrictEqual(source.sealedCut.positions, positions)) throw Error('Original handoff cut differs');
-      if (!runtime) {
-        const meter = source.codexMeter;
-        if (meter && meter.threadId === initial.resume?.vendorSessionId)
-          await store.update(next => { next.codexMeter = meter; });
-        try { await start(); }
-        catch (error) {
-          if (!(error instanceof NativeResumeRefused)) throw error;
-          closed = true;
-          await endpoint.releaseAtSafePoint();
-          return { state: 'failed' as const, reason: error.reason, sourceRef: error.sourceRef, relinquished: address };
-        }
-      }
-      if (!runtime || !runtime.sourceRef || !runtime.sessionId) throw Error('Missing native initialization evidence');
-      if (driver === 'agy' && firstResponse) {
-        await call('resource', { milestone: { phase: 'ready', sourceRef: runtime.sourceRef } });
-        firstResponse = false;
-      }
-      const handshake = { session: address, runtime: runtimeIdentity(runtime),
-        ...(initial.boundary?.resumeEvidenceVersion === resumeEvidenceReportVersion && resumeEvidence && { resumeEvidence }), vendorSessionId: runtime.sessionId,
-        generation: initial.boundary?.generation ?? initial.resume?.generation ?? 1, positions: source.sealedCut.positions, sourceRef: runtime.sourceRef };
-      if (initial.boundary.original && (!handshake.resumeEvidence || compareResumeEvidence(initial.boundary.original, handshake) !== 'compatible')) {
-        closed = true;
-        await endpoint.releaseAtSafePoint();
-        return { state: 'failed' as const, reason: 'incompatible' as const, sourceRef: runtime.sourceRef, relinquished: address };
-      }
-      await store.update(next => { next.vendorSessionId = runtime!.sessionId; next.previousCut = positions; });
-      return handshake;
-    },
-    async seal(target: import('@rawdesk/contracts/driver').VendorRoundRef, through: number, positions: import('@rawdesk/contracts/driver').StreamPosition[]) {
-      return io(async () => {
-        const next = store.snapshot();
-        if (next.sealedCut) return isDeepStrictEqual(next.sealedCut, { target, positions });
-        if (!positions.some(p => p.stream === 'rawOutput' && p.consumer === 'driverHost' && p.contiguousThrough === through) ||
-            Object.keys(next.childPermissions ?? {}).length || next.contiguousThrough !== through || next.partialLine || next.protocolRound || next.active || next.forms?.length ||
-            next.reports.length || next.extraReports?.length || Object.values(next.children ?? {}).some(child => !child.ended) ||
-            next.vendorSessionId !== target.vendorSessionId || next.vendorConnectionGeneration !== target.vendorConnectionGeneration ||
-            !isDeepStrictEqual(next.admission?.permit.binding.round, target.round)) return false;
-        await store.update(next => { next.sealedCut = { target, positions }; });
-        closed = true;
-        await endpoint.releaseAtSafePoint();
-        return true;
-      });
-    },
-    resumeStatus() {
-      const state = store.snapshot();
-      if (closed || !input || input.destroyed || !output || output.destroyed || !runtime?.sessionId || !state.previousCut ||
-          state.vendorSessionId !== runtime.sessionId) throw Error('Native session is no longer attached');
-      return { session: address, runtime: runtimeIdentity(runtime),
-        ...(initial.boundary?.resumeEvidenceVersion === resumeEvidenceReportVersion && resumeEvidence && { resumeEvidence }), vendorSessionId: state.vendorSessionId,
-        generation: state.vendorConnectionGeneration, positions: state.previousCut, sourceRef: runtime.sourceRef };
-    },
     async accountStatus() {
       if (config.account.registration.authMode !== 'subscription') return;
       const sample = driver === 'agy' && runtime?.version ? await agyAccountStatus({ ...config, accountRef: config.account.accountRef }, boot.cwd, runtime.version, instanceRoot) :
@@ -376,9 +307,8 @@ export async function vendorSession(initial: VendorBoot, hosts: HostedSessions, 
       return sample && { ...sample, account: config.account, tree, resumable: runtime?.resumable, vendorSessionId: runtime?.sessionId };
     },
     async open(next: VendorBoot) {
-      if (closed || store.snapshot().sealedCut) throw Error('Original host surrendered this session');
-      const sameConfig = initial.boundary ? isDeepStrictEqual(immutableConfig(next.config), immutableConfig(config)) : isDeepStrictEqual(next.config, config);
-      if (!sameConfig || !isDeepStrictEqual(next.workspaceIdentity, initial.workspaceIdentity) ||
+      if (closed) throw Error('Original host surrendered this session');
+      if (!isDeepStrictEqual(next.config, config) || !isDeepStrictEqual(next.workspaceIdentity, initial.workspaceIdentity) ||
           next.open.permit.binding.accountRef !== config.account.accountRef ||
           next.open.permit.binding.accountConfigVersion !== String(config.account.version)) throw Error('Vendor account or workspace changed');
       endpoint.disconnect(connection);

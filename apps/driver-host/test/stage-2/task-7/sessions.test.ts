@@ -34,13 +34,16 @@ it('retains an SDK opening with partial evidence until an engine can accept it u
     const link = (generation: number): EngineConnection => ({ peer: device, local: device, engineLaunchId: 'engine', generation,
       async deliver(fact) {
         facts.push(fact);
-        if (fact.kind === 'driver.checkpoint' && generation === 2) return { kind: 'driver.handshakeAck', reportVersions: { 'driver.roundOpenedV2': 1 } };
+        if (fact.kind === 'driver.checkpoint') return {};
       } });
-    const connect = (c: EngineConnection) => engine.handshake(c, { kind: 'driver.handshake', header: header('connect', c.generation), tree, challenge: 'q' });
+    const caps = { permissionReply: false, formReply: false, interrupt: false, intervene: false,
+      stopSubagent: false, accountProbe: false, accountIdentityAnchor: false };
+    const connect = (c: EngineConnection) => engine.handshake(c, { kind: 'driver.handshake', header: header('connect', c.generation), tree, challenge: 'q' }, caps);
     await connect(link(1));
     await vi.waitFor(() => expect(store.snapshot().reports).toHaveLength(0));
-    expect(facts.map(f => f.kind)).toEqual(['driver.checkpoint', 'driver.cancelReady']);
-    expect(store.snapshot().extraReports).toHaveLength(1);
+    expect(facts.map(f => f.kind)).toEqual(['driver.checkpoint', 'driver.roundOpenedV2', 'driver.cancelReady']);
+    const opened = facts[1]!;
+    expect(opened).toMatchObject({ kind: 'driver.roundOpenedV2', openRequestId: id, sourceRef: 'raw/init' });
     const updated = link(2);
     const acknowledged = Promise.withResolvers<void>();
     const announcing = Promise.withResolvers<void>();
@@ -50,24 +53,21 @@ it('retains an SDK opening with partial evidence until an engine can accept it u
       return deliver(fact);
     };
     const connected = vi.fn(() => engine.require(updated, header('live', 2)));
-    const pending = engine.handshake(updated, { kind: 'driver.handshake', header: header('connect', 2), tree, challenge: 'q' }, {}, connected);
+    const pending = engine.handshake(updated, { kind: 'driver.handshake', header: header('connect', 2), tree, challenge: 'q' }, caps, connected);
     await announcing.promise;
     const invalid = link(3);
-    await expect(engine.handshake(invalid, { kind: 'driver.handshake', header: header('wrong', 3), tree: { ...tree, treeId: 'other' }, challenge: 'q' })).rejects.toThrow();
+    await expect(engine.handshake(invalid, { kind: 'driver.handshake', header: header('wrong', 3), tree: { ...tree, treeId: 'other' }, challenge: 'q' }, caps)).rejects.toThrow();
     await expect(connect(link(1))).rejects.toThrow();
     acknowledged.resolve();
     await pending;
     expect(connected).toHaveBeenCalledTimes(1);
-    await vi.waitFor(() => expect(store.snapshot().extraReports).toHaveLength(0));
-    const opened = facts.at(-1)!;
-    expect(opened).toMatchObject({ kind: 'driver.roundOpenedV2', openRequestId: id, sourceRef: 'raw/init' });
     await engine.replayOpened(updated, header(id, 2));
-    expect(facts.at(-1)).toEqual(opened);
+    expect(facts.at(-1)).toMatchObject({ ...opened, header: expect.objectContaining({ connectionGeneration: 2 }) });
 
     const newer = link(3), checkpointSent = Promise.withResolvers<void>(), ack = Promise.withResolvers<void>();
     newer.deliver = async () => { checkpointSent.resolve(); await ack.promise; };
     const obsoleteCallback = vi.fn();
-    const superseded = engine.handshake(newer, { kind: 'driver.handshake', tree, header: header('connect', 3), challenge: 'q' }, {}, obsoleteCallback);
+    const superseded = engine.handshake(newer, { kind: 'driver.handshake', tree, header: header('connect', 3), challenge: 'q' }, caps, obsoleteCallback);
     await checkpointSent.promise;
     await connect(link(4));
     ack.resolve();
@@ -100,7 +100,7 @@ it('checks a registered encoder against the live request and keeps committed rep
     const send = vi.fn(async () => ({ state: 'possiblySent' as const, sourceRef: v2.header.requestId }));
     const consume = vi.fn(async () => 'consumed' as const);
     const protocol: SessionProtocol = {
-      engine, occurrenceInputs: true, prepareOpen: async () => ({ send }), encoders: { formReply: encode, permissionReply: encode, interrupt: encode },
+      engine, prepareOpen: async () => ({ send }), encoders: { formReply: encode, permissionReply: encode, interrupt: encode },
       io: work => work(), releaseAtSafePoint: async () => {},
       output: { header: id => header(id), map: () => ({ reports: outputs, mapping: { original: round.attemptId } }),
         async acknowledge(ack) {
@@ -124,11 +124,10 @@ it('checks a registered encoder against the live request and keeps committed rep
     const lost = Promise.withResolvers<void>();
     const c1 = link(1, async r => {
       first.push(r);
-      if (r.kind === 'driver.checkpoint') return { kind: 'driver.handshakeAck', reportVersions: { 'driver.formPending': 1, 'driver.commandCapabilities': 1 } };
+      if (r.kind === 'driver.checkpoint') return {};
       if (r.kind === 'driver.formPending') await lost.promise;
     });
     await handshake(c1);
-    expect(first[1]).toMatchObject({ kind: 'driver.commandCapabilities', commandVersions: { 'driver.openRoundV2': 1, 'harness.execute': 1 } });
     await expect(endpoint.open(c1, { ...v2, permit: { ...permit, reservationId: 'unissued' } })).rejects.toThrow();
     await expect(endpoint.open(c1, { ...v2, inputs: open.inputs })).rejects.toThrow();
     await expect(endpoint.open(c1, { ...v2, tree: { ...tree, treeId: 'B' } })).rejects.toThrow();
@@ -146,9 +145,7 @@ it('checks a registered encoder against the live request and keeps committed rep
     await endpoint.record(output);
     await vi.waitFor(() => expect(first.at(-1)).toMatchObject({ kind: 'driver.formPending' }));
     endpoint.disconnect(c1);
-    const skipped: string[] = [];
     const c2 = link(2, async r => { old.push(r); });
-    c2.skipped = id => skipped.push(id);
     const checkpoint = await handshake(c2);
     expect(checkpoint.positions[0]).toMatchObject({ consumer: 'driverHost', contiguousThrough: 1 });
     expect(checkpoint.liveRound).toMatchObject({ target, consumptionId: permit.consumptionId });
@@ -159,26 +156,25 @@ it('checks a registered encoder against the live request and keeps committed rep
     expect(store.snapshot().forms).toEqual([form]);
     await endpoint.record(output);
     expect(acks.map(a => a.position.contiguousThrough)).toEqual([1, 1]);
+    await vi.waitFor(() => expect(old.map(r => r.kind)).toEqual(['driver.checkpoint', 'driver.formPending']));
+    expect(old[1]?.header.requestId).toBe(first.at(-1)?.header.requestId);
     outputs = [{ kind: 'driver.accountState', target, session, account: { accountRef: 'account-A', state: 'available', sourceRef: 'raw/2', observedAtMs: 1 }, header: header('account') },
       { kind: 'driver.cancelReady', target, evidenceRef: 'raw/2', header: header('ready') }];
     await endpoint.record({ ...output, sequence: 2 });
-    await vi.waitFor(() => expect(old.map(r => r.kind)).toEqual(['driver.checkpoint', 'driver.cancelReady']));
+    await vi.waitFor(() => expect(old.map(r => r.kind)).toEqual(['driver.checkpoint', 'driver.formPending', 'driver.accountState', 'driver.cancelReady']));
     await vi.waitFor(() => expect(store.snapshot().reports).toEqual([]));
     await endpoint.record({ ...output, sequence: 2 });
     expect(old.filter(r => r.kind === 'driver.cancelReady')).toHaveLength(1);
-    expect(skipped).toHaveLength(1);
-    expect(store.snapshot().extraReports?.map(r => r.report.kind)).toEqual(['driver.formPending']);
-    lost.resolve(); // a delayed ACK from the detached link must not erase the pending form
+    lost.resolve(); // a delayed ACK from the detached link must not erase the live form
     const c3 = link(3, async r => {
       resumed.push(r);
-      if (r.kind === 'driver.checkpoint') return { kind: 'driver.handshakeAck', reportVersions: { 'driver.formPending': 1 } };
+      if (r.kind === 'driver.checkpoint') return {};
     });
     await handshake(c3);
-    await vi.waitFor(() => expect(store.snapshot().extraReports).toEqual([]));
-    expect(resumed[1]?.header.requestId).toBe(first.at(-1)?.header.requestId);
+    await vi.waitFor(() => expect(store.snapshot().reports).toEqual([]));
     const f: ExecutionFrame = { kind: 'harness.execute', session, target, permit, header: header('reply', 3),
       originalRequestId: form.vendorRequestId, parameterDigest: form.parameterDigest, intent: { kind: 'formReply', answers: [{ fieldId: 'comment', text: 'hello' }] } };
-    authority.set('reply', { ...f, form: { ...form, header: resumed[1]!.header } });
+    authority.set('reply', { ...f, form: { ...form, header: old[1]!.header } });
     await expect(endpoint.execute(c1, f)).rejects.toThrow();
     await expect(endpoint.execute(c3, { ...f, session: { ...session, vendorInstanceId: 'B' } })).rejects.toThrow();
     await expect(endpoint.execute(c3, { ...f, intent: { kind: 'permissionReply', basis: 'notListed', decision: 'allow', actionId: 'a', toolCallId: 't' } })).rejects.toThrow();

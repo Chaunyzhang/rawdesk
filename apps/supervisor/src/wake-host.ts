@@ -1,27 +1,43 @@
 import { hostSystemEnvironment, vendorDescendants } from './host-platform.js';
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { promisify, isDeepStrictEqual as equal } from 'node:util';
+import { isDeepStrictEqual as equal } from 'node:util';
 import type { WorldAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import type { SourceDefinition } from '@rawdesk/contracts/collaboration';
 import { readLocalSource } from '@rawdesk/system-integrations/sources/local-command';
 import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
-import type { HostSession, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { HostSession, StreamPosition, VendorRoundRef } from '@rawdesk/contracts/driver';
+import type { TreeRef } from '@rawdesk/contracts/tree';
 import { readProcessSnapshot, sameProcess, verifyTreeIdentity } from '@rawdesk/process-platform/process-identity';
 import { challengeTree } from './control.js';
 import type { Host } from './host-session.js';
 import { publishRecord, readLaunch, readRecord, recordedIdentity } from './inventory.js';
-import { checkpointBoundary } from './runtime/session-version.js';
 import type { hostTrees } from './host-trees.js';
 import { resolveWorkspace } from './start-tree.js';
+
+type WaitCheckpoint = {
+  tree: TreeRef; vendorSessionId: string; vendorConnectionGeneration: number; contiguousThrough: number; partialLine: string;
+  host?: { driverLaunchId: string }; active?: { live: unknown }; protocolRound?: unknown; forms?: unknown[];
+  children?: Record<string, { ended?: boolean }>; childPermissions?: Record<string, unknown>;
+  reports: readonly unknown[]; extraReports?: readonly unknown[];
+};
+
+function checkpointIdle(checkpoint: WaitCheckpoint, session: HostSession, target: VendorRoundRef, positions: StreamPosition[]) {
+  if (!equal(checkpoint.tree, session.tree) || (checkpoint.host && checkpoint.host.driverLaunchId !== session.driverLaunchId) ||
+      checkpoint.vendorSessionId !== target.vendorSessionId || checkpoint.vendorConnectionGeneration !== target.vendorConnectionGeneration)
+    throw new Error('Checkpoint belongs to another native session');
+  const cursor = positions.find(p => p.stream === 'rawOutput' && p.consumer === 'driverHost');
+  return !checkpoint.active?.live && !checkpoint.protocolRound && !checkpoint.forms?.length && !checkpoint.partialLine &&
+    !checkpoint.reports.length && !checkpoint.extraReports?.length &&
+    !Object.values(checkpoint.children ?? {}).some(entry => !entry.ended) && !Object.keys(checkpoint.childPermissions ?? {}).length &&
+    cursor?.contiguousThrough === checkpoint.contiguousThrough;
+}
 
 export function wakeHost(instanceRoot: string, local: InstanceAddress, sockets: string, hosts: Map<string, Host>,
   release: ReturnType<typeof hostTrees>['releaseSeatTree']) {
   let generation = randomUUID();
   let clock: { wall: number; monotonic: number } | undefined;
   const checked = new WeakMap<Host, string>();
-  const builds = new Map<string, Record<string, number>>();
   function currentGeneration() {
     const wall = Date.now(), monotonic = performance.now();
     if (clock && (wall < clock.wall || wall - clock.wall > 65_000 ||
@@ -52,17 +68,7 @@ export function wakeHost(instanceRoot: string, local: InstanceAddress, sockets: 
       if (!verifyTreeIdentity(snapshot, recordedIdentity(entry), challenge, reply)) return { generation: current, ready: false };
       checked.set(host, current);
     }
-    let commands = builds.get(versionRoot);
-    if (!commands) {
-      // Query the installed binary for this build. An older host has no occurrence encoder.
-      try {
-        const { stdout } = await promisify(execFile)(process.execPath, [join(versionRoot, 'bin/driver-host.js'), '--open-commands'],
-          { env: { ...hostSystemEnvironment(), PATH: process.env.PATH }, windowsHide: true, encoding: 'utf8' });
-        commands = JSON.parse(stdout) as Record<string, number>;
-      } catch { commands = {}; }
-      builds.set(versionRoot, commands);
-    }
-    return { generation: current, ready: current === generation, commandVersions: commands };
+    return { generation: current, ready: current === generation };
   }
   async function page(source: SourceDefinition, cursor: unknown, cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal) {
     const actual = await resolveWorkspace(instanceRoot, local, source.workspace);
@@ -72,7 +78,7 @@ export function wakeHost(instanceRoot: string, local: InstanceAddress, sockets: 
   async function releaseWait(target: VendorRoundRef, session: HostSession, versionRoot: string) {
     const { round } = target, { tree } = session;
     if (!/^[0-9a-f-]{36}$/.test(tree.launchId)) throw localFailure('INVALID_ARGUMENT');
-    const checkpoint = await readRecord<Parameters<typeof checkpointBoundary>[0] & {
+    const checkpoint = await readRecord<WaitCheckpoint & {
       resumableSession?: string; admission?: { permit: { binding: { round: typeof round } } };
     }>(join(instanceRoot, 'trees', tree.launchId, 'driver.json'));
     if (!checkpoint || !equal(checkpoint.admission?.permit.binding.round, round) || !equal(checkpoint.tree, tree) ||
@@ -97,7 +103,7 @@ export function wakeHost(instanceRoot: string, local: InstanceAddress, sockets: 
         challenge: randomUUID(), header: { ...host.header, requestId: randomUUID() } }).catch(() => undefined);
       if (!identity || !equal(identity.activeRound, round) || !identity.agent || !sameProcess(identity.agent, entry.agent) ||
           !sameProcess(identity.proxy, entry.proxy)) return { disposition: 'retained', forgetTree: true };
-      if (checkpointBoundary(checkpoint, session, target, identity.positions, []).state !== 'active') return { disposition: 'blocked' };
+      if (!checkpointIdle(checkpoint, session, target, identity.positions)) return { disposition: 'blocked' };
       await publishRecord(file, { cut, positions: identity.positions });
       if (hosts.get(tree.launchId) !== host || host.closing) return { disposition: 'blocked' };
       await release({ role: round.role, occupancyGeneration: round.occupancyGeneration, tree });

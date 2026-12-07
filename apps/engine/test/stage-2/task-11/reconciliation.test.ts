@@ -98,7 +98,9 @@ it.each(['ACCOUNT_LOGIN_REQUIRED', 'ACCOUNT_QUOTA_EXHAUSTED', 'VENDOR_ERROR'] as
     const previous = f.row('execution.send', id)!.identity as TreeIdentityReport;
     const identity = { ...previous, header: request.header, challenge: request.challenge, activeRound: round };
     f.write(tx => confirmRoundReconnect(tx, id, resumed, identity, { kind: 'driver.checkpoint', tree, header: request.header,
-      challenge: request.challenge, driverLaunchId: f.session.driverLaunchId, positions: [], liveRound: { consumptionId: permit.consumptionId, target, pendingRequests: [] } }));
+      challenge: request.challenge, driverLaunchId: f.session.driverLaunchId, positions: [],
+      capabilities: { permissionReply: false, formReply: false, interrupt: false, intervene: false, stopSubagent: false, accountProbe: false, accountIdentityAnchor: false },
+      liveRound: { consumptionId: permit.consumptionId, target, pendingRequests: [] } }));
     const terminal: RoundTerminal = { kind: 'driver.terminal', header: { ...request.header, requestId: 'end' }, target, state: 'failed', sourceRef: 'vendor/end',
       error: { code, evidenceLevel: 'direct', vendorReason: 'provider-specific original reason', vendorRequestId: 'vendor/request' } };
     f.write(tx => {

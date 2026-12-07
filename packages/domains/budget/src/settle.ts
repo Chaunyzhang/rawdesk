@@ -61,7 +61,7 @@ function accountWindows(
     const ledger = readLedger(tx, scope);
     const balance = ledger.value;
     let remaining = window.remainingBps ?? window.reservedBps;
-    if (isPriorWindow(balance, window.cycle, reservation.basis.observedAtMs)) {
+    if (isPriorWindow(balance, window.cycle)) {
       if (sample && reading) {
         const sourceId = usageKey(reading);
         if (!tx.readRow({ domain: 'budget.posting', id: JSON.stringify([permit.consumptionId, ledger.id, sourceId]) })) {
@@ -74,7 +74,7 @@ function accountWindows(
       }
       continue;
     }
-    let resetAtMs: number | undefined;
+    let reset = false;
     let changed = false;
     if (sample && reading) {
       // The reading is absolute for this verified account/window, including use outside this world.
@@ -82,7 +82,7 @@ function accountWindows(
       const previous = tx.readRow({ domain: 'budget.posting', id: JSON.stringify([permit.consumptionId, ledger.id, sourceId]) });
       if (!previous && sample.basis.observedAtMs >= (balance.windowObservedAtMs ?? -1)) {
         const previousUsed = balance.used;
-        if (updateWindowReading(balance, sample)) resetAtMs = sample.basis.observedAtMs;
+        if (updateWindowReading(balance, sample)) reset = true;
         const delta = balance.used - previousUsed;
         const kind = reservation.state === 'settled' || delta < 0 ? 'correction' : 'used';
         if (kind === 'correction') balance.correction += delta;
@@ -113,7 +113,7 @@ function accountWindows(
       changed = true;
     }
     if (changed) {
-      if (resetAtMs !== undefined) resetWindow(balance, resetAtMs);
+      if (reset) resetWindow(balance);
       saveLedger(changes, ledger, budgetSource(permit, reading?.sourceId ?? closingSource!));
     }
   }

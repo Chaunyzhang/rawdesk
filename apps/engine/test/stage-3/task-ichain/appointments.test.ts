@@ -198,8 +198,7 @@ it.each(['wait', 'loop'] as const)('opens the world-scope %s on the business Age
   await releaseWaitRounds(f.db, f.deps.commit, { active: () => true, release: async () => ({ disposition: 'retained' }), forget() {} });
   const [occurrence] = recoverWakeWork(f.db, 110).occurrences;
   expect(occurrence).toMatchObject({ kind, scope: global });
-  const prepared = prepareRound(f.deps, editor, undefined, { id: occurrence!.occurrenceId, nowMs: 110,
-    commandVersions: { 'driver.openRoundV2': 1 } });
+  const prepared = prepareRound(f.deps, editor, undefined, { id: occurrence!.occurrenceId, nowMs: 110 });
   expect(prepared).toMatchObject({ scope: global, config: { accountRef }, intent: { workspace: office,
     occurrence: { occurrenceId: occurrence!.occurrenceId } } });
 });

@@ -36,7 +36,7 @@ import { assignmentSettings, budgetCommands, worldPricing, creatorAgent } from '
 import { type LiveControl, roundControls } from './execution/round-control.js';
 import { roundLinkMessages, roundPermitMessages, liveRoundReportMessages } from './execution/round-messages.js';
 import { mailSchedule } from './execution/schedule.js';
-import { prepareBoundaryWake } from './execution/round-boundary.js';
+import { prepareMailWake } from './execution/wake.js';
 import { workCommands } from './execution/work-commands.js';
 import { workspaceCommands } from './execution/peer-workspaces.js';
 import { callCli, createSessionTools } from './mcp/server.js';
@@ -127,7 +127,7 @@ function worldWriter(options: Start, world: WorldAddress) {
   const tools = createSessionTools(groups, new Map([...readTools(worldReaders(options, control, finalReaders), readContext), ...writeHandlers]));
   const wakeDeps = { peer,
     options, world, db, commit, state, idle, sockets, liveControls, tools, sessions, committed, controlForRound, schedule,
-    probes, prepareWake: prepareBoundaryWake,
+    probes, prepareWake: prepareMailWake,
     messages: new Map(Object.entries({
       ...roundLinkMessages,
       ...roundPermitMessages,
