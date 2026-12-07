@@ -121,8 +121,7 @@ export function mailHandlers(directory: string, world: WorldAddress, worldDirect
         commitSequence: tx.commitSequence,
         ...(membership && { membership: { version: membership.version, value: membership.value as ConversationMembership } }),
       });
-      validateGroupSelection(tx, owner, params, !membership?.value.kind && decision.message.recipients.length === 1
-        ? decision.message.recipients : decision.message.mentions ?? []);
+      validateGroupSelection(tx, owner, params, decision.wakeRecipients);
       const wakes = decision.wakeRecipients.flatMap(recipient =>
         markMailPending(decision.message, recipient, tx.readRow(mailWakeupRef(recipient))?.version ?? 0).rows);
       return { status: 'received', result: decision.result,

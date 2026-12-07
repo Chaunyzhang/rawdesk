@@ -46,7 +46,7 @@
         "required": ["expectedVersion"], "x-kind": "command", "x-owner": "privacy", "x-callers": ["trustedOwner"], "x-result": {"$ref": "owner.json#/definitions/OwnerChangeReceipt"}
       },
       {
-        "description": "给当前世界的岗位发信，recipients 填一个完整岗位地址，带上 messageId 和 body。省略 conversationId 使用双方的专属会话，岗位给老板发信时 recipients 填 []。群聊用 kind=post 和 mentions 点名。也支持跨世界信、盲评答复和揭示。",
+        "description": "给本世界的岗位直接传话，recipients 填一个或多个完整岗位地址，并提供 messageId 和 body。引擎按参与岗位确定会话。默认叫醒其他收件岗位，指定 mentions 时只叫醒被点名的收件岗位。给老板传话填 recipients=[]。群内显式发言用 kind=post，只叫醒 mentions 点名的岗位。也支持跨世界信、盲评答复和揭示。",
         "properties": {"method": {"const": "conversation.send"}, "target": {"$ref": "base.json#/definitions/WorldAddress"}, "params": {"$ref": "#/definitions/SendMailParams"}},
         "x-kind": "command", "x-owner": "conversations", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/SendMailResult"}
       },

@@ -158,16 +158,21 @@ it.each(['legacy', 'explicit'] as const)('runs a new business from the owner thr
       [worker, [task, product], [sub]],
     ] as const) {
       const page = await query('conversation.read', who);
+      const history = await query('conversation.readRounds', who);
+      const items = history.rounds.flatMap((entry: any) => entry.items);
       for (const item of letters) {
         const mail = page.messages.find((m: Letter) => m.messageId === item.messageId);
         expect(mail).toMatchObject(item);
+        if (mail.sender.kind === 'role' && mail.sender.subjectId === who.roleId) {
+          expect(items).toContainEqual(expect.objectContaining({ activity: { kind: 'speech', speechSource: 'message' },
+            ...item, recipients: mail.recipients, conversationId: mail.conversationId }));
+        }
         for (const recipient of mail.recipients) expect(page.deliveries).toContainEqual(expect.objectContaining({
           messageId: item.messageId, recipient, status: 'consumed',
         }));
       }
       const work = await query('assignments.list', who);
       for (const { assignmentId } of assignments) expect(work.assignments).toContainEqual(expect.objectContaining({ assignmentId }));
-      const history = await query('conversation.readRounds', who);
       expect(history.rounds.some((entry: any) => entry.terminalSourceId && entry.round.role.roleId === who.roleId)).toBe(true);
     }
     // #18: the public round view exposes the committed send and its real recipients.

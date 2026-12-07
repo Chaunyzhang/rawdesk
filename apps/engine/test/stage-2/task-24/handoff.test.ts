@@ -287,7 +287,9 @@ it('automatically collects scoped assignments, related originals, constraints, c
       f.write(tx => {
         if (!tx.readRow({ domain: 'memory.original', id: cause.record.recordId }))
           tx.apply(appendOriginal(tx, cause.record, cause.relations));
-        tx.apply(appendOriginal(tx, entry.record, entry.relations));
+        // #18: even an explicitly supplemented work item keeps the final report in the speech block.
+        tx.apply(appendOriginal(tx, entry.record, [...entry.relations,
+          explicitRelation(entry.record.recordId, 'supplements', jobOriginal.recordId)]));
       });
     }
   }

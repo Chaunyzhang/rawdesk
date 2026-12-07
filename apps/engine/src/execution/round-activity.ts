@@ -382,7 +382,7 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     ${params.sourceId ? "AND (s.value_json ->> '$.sourceId'=? OR (s.domain='execution.toolProgress' AND s.id=?))" : ''}
     ORDER BY s.commit_sequence,s.id`).iterate(JSON.stringify([...rounds.keys()]), ...(params.sourceId ? [params.sourceId, params.sourceId] : []));
   const originalCommit = db.prepare(`SELECT commit_sequence,value_json ->> '$.origin.messageId' AS dispatch_mail,
-    value_json ->> '$.actionId' AS action_id FROM current_rows WHERE domain=? AND id=?`);
+    value_json ->> '$.mail.messageId' AS delivery_mail,value_json ->> '$.actionId' AS action_id FROM current_rows WHERE domain=? AND id=?`);
   function sourceSequence(source: Source) {
     if (source.kind === 'approval') {
       const card = originalCommit.get('approvals.approval', source.sourceId);
@@ -395,10 +395,23 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     const domain = source.kind === 'delivery' ? 'assignments.delivery' : source.kind === 'rejection' ? 'approvals.decision' : 'conversations.message';
     return originalCommit.get(domain, source.sourceId)?.commit_sequence;
   }
-  const sentLetter = db.prepare(`SELECT m.value_json FROM current_rows m JOIN command_receipts c
-    ON c.commit_sequence=m.commit_sequence AND c.command_id=m.value_json ->> '$.commandId'
-    WHERE c.request_json ->> '$.method'='conversation.send' AND m.domain='conversations.message' AND m.id=? AND m.value_json ->> '$.sender.kind'='role'
-    AND m.value_json ->> '$.sender.subjectId'=? AND m.value_json ->> '$.sender.worldId'=?`);
+  const sentLetter = db.prepare(`SELECT m.value_json FROM current_rows m
+    WHERE m.domain='conversations.message' AND m.id=? AND m.value_json ->> '$.sender.kind'='role'
+    AND (m.value_json ->> '$.sender.deviceId',m.value_json ->> '$.sender.instanceId',
+      m.value_json ->> '$.sender.worldId',m.value_json ->> '$.sender.subjectId')=(?,?,?,?)
+    AND NOT EXISTS (SELECT 1 FROM current_rows old WHERE old.domain='execution.mailSource' AND old.id=m.id)`);
+  function outgoingLetter(source: Source): Message | undefined {
+    if (source.author?.kind !== 'role' || source.author.subjectId !== role) return;
+    let id;
+    switch (source.kind) {
+      case 'assignment': id = originalCommit.get('assignments.assignment', source.sourceId)?.dispatch_mail; break;
+      case 'delivery': id = originalCommit.get('assignments.delivery', source.sourceId)?.delivery_mail; break;
+      case 'message': case 'reply': case 'correction': id = source.sourceId; break;
+      default: return;
+    }
+    const row = id && sentLetter.get(id, target.deviceId, target.instanceId, target.worldId, role);
+    if (row) return JSON.parse(String(row.value_json)) as Message;
+  }
   let progressCommit: number | undefined;
   for (const r of rows) {
     if (r.domain === 'execution.toolProgress') {
@@ -426,16 +439,16 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     // The collected copy follows the immutable driver/source row. Keep its wire details and original order.
     if (group.items.has(recordId)) continue;
     group.sequence = Math.max(group.sequence, Number(r.commit_sequence));
-    const activity = detail(source);
-    if (activity.kind === 'speech' && (source.kind === 'action' || source.kind === 'reply' || source.kind === 'message'))
-      activity.speechSource = source.kind;
-    // A message with an explicit cause may be indexed as a reply in the memory graph.
-    // Only a committed outgoing letter supplies the routing fields in the round view.
-    const letterRow = activity.kind === 'speech' && r.domain === 'memory.original' &&
-      (source.kind === 'message' || source.kind === 'reply') && sentLetter.get(source.sourceId, role, target.worldId);
-    const letter = letterRow ? JSON.parse(String(letterRow.value_json)) as Message : undefined;
-    if (letter) activity.speechSource = 'message';
-    const conversationId = letter?.conversationId ?? (activity.speechSource === 'reply' ? source.conversationId : undefined);
+    // Work and inbox commands can emit letters too. A reply edge in the memory graph
+    // describes its cause, while the committed letter identifies its recipients.
+    const letter = r.domain === 'memory.original' ? outgoingLetter(source) : undefined;
+    const activity: ActivityDetail = letter ? { kind: 'speech', speechSource: 'message' } : detail(source);
+    if (!letter && activity.kind === 'speech') {
+      if (source.kind === 'reply' && (r.domain !== 'memory.original' || originalCommit.get('execution.mailSource', source.sourceId)))
+        activity.speechSource = 'reply';
+      else if (source.kind === 'action' || source.kind === 'message') activity.speechSource = source.kind;
+    }
+    const conversationId = letter?.conversationId ?? (activity.speechSource === 'reply' ? 'owner/' + role : undefined);
     group.items.set(recordId, { ...(letter && { messageId: letter.messageId, recipients: letter.recipients }),
       ...(conversationId && { conversationId }), round: source.round, holder: source.holder, sourceId: source.sourceId, recordId,
       commitSequence: Number(source.sourceSequence ?? (r.domain === 'memory.original' ? sourceSequence(source) : undefined) ?? r.commit_sequence), activity, body: source.body });

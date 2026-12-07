@@ -1,10 +1,19 @@
 import { fileURLToPath } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
+import { groupHandlers } from '@rawdesk/command-runtime/group-commands';
+import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
+import { issueSessionToken, sessionCaller, tokenRef, sessionDigest } from '@rawdesk/command-runtime/session-caller';
+import type { SessionToken } from '@rawdesk/contracts/work';
+import { asMember } from '@rawdesk/conversations/members';
+import { appendOriginal } from '@rawdesk/memory/originals';
+import { readRoundActivity } from '../../../src/execution/round-activity.js';
+import { committedMail } from '../../../src/memory/consume-final.js';
+import { mailEvidence } from '../../../src/memory/mail-evidence.js';
 import { execute } from '@rawdesk/command-runtime/execute';
 import type { ConversationSnapshot, RoleAddress } from '@rawdesk/contracts/base';
 import { getValidator } from '@rawdesk/contracts/devices/validate';
 import { spawnWorker } from '@rawdesk/organization/workers';
-import { readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
+import { canReadMailSource, readBlindReply, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
 import { ingestInterventionReport, interventionMailHandler } from '../../../src/execution/intervene.js';
 import { RoundUpdates } from '../../../src/runtime/round-updates.js';
 import { readWorldView } from '../../../src/runtime/world-views.js';
@@ -111,4 +120,108 @@ it('#18 routes explicit local mail by its participants even with no conversation
   expect(send(editor, [ceo, pm], 'follow-up', 'made-up')).toMatchObject({ status: 'received', result: { conversationId } });
   expect(send(editor, [], 'for-owner', 'owner/pm')).toMatchObject({ status: 'received',
     result: { conversationId: 'owner/editor', deliveries: [] } });
+});
+
+it.each(['all', 'mentioned'] as const)('#18 writes pending wakes for %s direct recipients', mode => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  const pm = { ...world, roleId: 'pm' };
+  f.write(tx => f.configure(tx, pm, business('a'), 'PM', 1));
+  const handler = interventionMailHandler(mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), world)('conversation.send'));
+  const messageId = 'brief';
+  const sent = execute(f.writer, { method: 'conversation.send', target: world, commandId: messageId, protocolMajor: 1,
+    params: { body: '核对结果', messageId, recipients: [pm, editor, ceo], ...(mode === 'mentioned' && { mentions: [pm] }) } },
+  { ...owner, principal: 'role', subjectId: ceo.roleId }, handler);
+  expect(sent).toMatchObject({ status: 'received', result: { deliveries: [{ recipient: pm }, { recipient: editor }, { recipient: ceo }] } });
+  f.write(tx => {
+    for (const role of [pm, editor, ceo]) {
+      const wake = tx.readRow({ domain: 'wakeups.mail', id: role.roleId })?.value;
+      const selection = nextMailSelection(f.db, tx, role);
+      if (role === pm || (role === editor && mode === 'all')) {
+        expect(wake).toMatchObject({ status: 'pending', messageId });
+        expect(selection).toBeDefined();
+      } else {
+        expect(wake).toBeUndefined();
+        expect(selection).toBeUndefined();
+      }
+    }
+  });
+});
+
+it('#18 validates a direct letter’s group for each role it wakes', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  const pm = { ...world, roleId: 'pm' };
+  f.write(tx => f.configure(tx, pm, business('a'), 'PM', 1, [{ kind: 'collaborates', relationId: 'review',
+    from: { kind: 'role', id: pm.roleId }, to: { kind: 'node', id: 'a' }, responsibility: '核对' }]));
+  const send = mailHandlers(fileURLToPath(new URL('../../../../../presets', import.meta.url)), world)('conversation.send');
+  const letter = (id: string, mentions?: RoleAddress[]) => execute(f.writer, {
+    method: 'conversation.send', target: world, commandId: id, protocolMajor: 1,
+    params: { messageId: id, body: '请核对', recipients: [pm, editor], groupId: 'a', ...(mentions && { mentions }) },
+  }, { ...owner, principal: 'role', subjectId: ceo.roleId }, send);
+  expect(letter('both')).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'params.groupId' } });
+  expect(letter('only-pm', [pm])).toMatchObject({ status: 'received' });
+});
+
+it('#18 distinguishes explicit letters with reply edges from the final report in one round', () => {
+  const f = fixture();
+  onTestFinished(() => f.db.close());
+  const scope = business('a');
+  const trustedOwner = (caller: { principal: string }) => caller.principal === 'owner';
+  const groups = groupHandlers({ trustedOwner, readBlindReply: (...args) => readBlindReply(f.db, ...args) });
+  const inbox = inboxHandlers({ trustedOwner, canReadSource: (_tx, viewer, ref) => canReadMailSource(f.db, viewer, ref) });
+  const conversationId = 'review';
+  const base = { protocolMajor: 1, target: world };
+  expect(execute(f.writer, { ...base, method: 'conversation.open', commandId: 'group',
+    params: { conversationId, members: [asMember(editor), asMember(ceo)] } }, owner, groups['conversation.open']).status).toBe('applied');
+  f.write(tx => f.configure(tx, ceo, scope, 'CEO', 2));
+  const question = execute(f.writer, { ...base, target: ceo, method: 'inbox.ask', commandId: 'ask',
+    params: { itemId: 'check', conversationId, recipient: asMember(editor), messageId: 'question', body: '进度如何？' } },
+  { ...owner, principal: 'role', subjectId: ceo.roleId }, inbox['inbox.ask']);
+  expect(question.status).toBe('applied');
+  const { round, frame } = f.open(editor, scope, studio);
+  f.accept(frame);
+  const caller = f.write(tx => {
+    const token = issueSessionToken({ role: editor, execution: host, ...scope, tree: frame.tree,
+      sessionId: round.sessionId, occupancyGeneration: round.occupancyGeneration });
+    tx.apply(token.changes);
+    return sessionCaller(tx.readRow(tokenRef(sessionDigest(token.secret)))!.value as SessionToken<'wire'>);
+  });
+  const body = '已完成核对';
+  const cause = { causeKind: 'message', causeId: 'question', body };
+  const post = execute(f.writer, { ...base, method: 'conversation.send', commandId: 'post',
+    params: { kind: 'post', conversationId, messageId: 'progress', ...cause } }, caller, groups['conversation.send']);
+  const answer = execute(f.writer, { ...base, method: 'inbox.reply', commandId: 'answer', expectedVersion: 1,
+    params: { kind: 'answer', itemId: 'check', messageId: 'answer', ...cause } }, caller, inbox['inbox.reply']);
+  const material = execute(f.writer, { ...base, target: editor, method: 'inbox.requestMaterial', commandId: 'material',
+    params: { itemId: 'sample', messageId: 'material', conversationId, recipient: asMember(ceo), body,
+      materials: [{ content: '原稿', reason: '核对' }] } }, caller, inbox['inbox.requestMaterial']);
+  expect(post.status).toBe('received');
+  expect(answer.status).toBe('applied');
+  expect(material.status).toBe('applied');
+  const context = mailEvidence(f.db, world.worldId);
+  for (const [id, receipt] of [['question', question], ['progress', post], ['answer', answer], ['material', material]] as const) {
+    if ('error' in receipt) throw Error(JSON.stringify(receipt.error));
+    const seq = receipt.commitSequence;
+    const entry = committedMail(f.db, id, seq, context(id, seq));
+    if (id === 'material') expect(entry.record).toMatchObject({ kind: 'message', round });
+    if (id === 'progress' || id === 'answer') expect(entry.record).toMatchObject({ kind: 'reply', round });
+    f.write(tx => tx.apply(appendOriginal(tx, entry.record, entry.relations)));
+  }
+  const header = { ...frame.header, requestId: 'final' };
+  f.write(tx => ingestInterventionReport(f.db, tx, f.budget, { local: host, peer: host, ...header }, frame.tree, {
+    kind: 'driver.terminal', header, target: { round, vendorSessionId: round.sessionId, vendorConnectionGeneration: 1 },
+    state: 'completed', sourceRef: 'final', finalText: body,
+  }));
+  const { rounds } = readRoundActivity(f.db, { ...base, method: 'conversation.readRounds', commandId: 'round',
+    target: editor, params: { attemptId: round.attemptId } }, owner);
+  const speech = rounds[0]!.items.filter(item => item.activity.kind === 'speech');
+  expect(speech).toHaveLength(4);
+  for (const id of ['progress', 'answer', 'material']) expect.soft(speech.find(item => item.sourceId === id)).toMatchObject({
+    activity: { speechSource: 'message' }, messageId: id, recipients: [ceo], conversationId, body,
+  });
+  const report = speech.find(item => item.sourceId === JSON.stringify([round.attemptId, 'reply', 'final', null]));
+  expect(report).toMatchObject({ activity: { speechSource: 'reply' }, conversationId: 'owner/editor', body });
+  expect(report).not.toHaveProperty('messageId');
+  expect(report).not.toHaveProperty('recipients');
 });
