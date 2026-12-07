@@ -18,6 +18,7 @@
 | [需求范围裁决](ARCHITECTURE.md#需求范围裁决) | 以原 Requirement 编号查裁决、binding Atom、施工归属和复议条件 |
 | [ROADMAP.md](ROADMAP.md) | 从能够自迭代到正式上线第一版，各阶段完成后能用什么、依赖什么、怎样验收 |
 | [阶段契约目录](stages/) · [Stage-1](stages/Stage-1.md) · [Stage-2（已冻结）](stages/Stage-2.md) | Stage-1 是当前施工依据。拦截实验触发架构升级，仅重开 Decision-3。调度方完成 [Claude 拦截裁定](stages/Stage-2.md#claude-hook)后，Stage-2 于 2026-12-02 冻结。其余阶段见 [ROADMAP](ROADMAP.md) |
+| [Stage-3G 阶段契约](stages/Stage-3G.md) · [施工蓝图](../blueprint/stages/Stage-3G.md) | 修复阶段收口后实施世界模板、在途信箱、记忆聊天及恢复对账。 |
 
 **编号例外。** `H-n`、`A-n`、`B-n` 是老板已审定、全文引用的公开操作编号，分别表示主动工具、自动能力和刹车，保留原号。需求范围始终挂在产品的 Requirement 原编号上。[公开操作目录](ARCHITECTURE.md#原则-7-与公开操作)
 
