@@ -11,17 +11,23 @@ const repo = resolve(import.meta.dirname, '..');
 const native = join(repo, 'packages/system-integrations/native/macos');
 const destination = join(repo, 'target/dev-owner-proof');
 
+export function developmentOwnerLayout(output, arch = process.arch) {
+  if (arch !== 'arm64' && arch !== 'x64') throw Error('Unsupported development owner module architecture: ' + arch);
+  return { binary: join(output, 'owner-proof.node'), machArchitecture: arch === 'arm64' ? 'arm64' : 'x86_64' };
+}
+
 export function buildDevOwner(output, { instance, root, cdhash }) {
   if (typeof instance !== 'string' || !/^dev-[A-Za-z0-9_-]+$/.test(instance) ||
       typeof root !== 'string' || !isAbsolute(root) || root.includes('\0') ||
       typeof cdhash !== 'string' || !/^[a-f0-9]{40}$/.test(cdhash))
     throw Error('开发实例的首装签名记录无效。');
   const ipc = join(native, 'key-agent/Sources/KeyAgentIPC');
+  const layout = developmentOwnerLayout(output);
   mkdirSync(output, { recursive: true });
   const temp = mkdtempSync(join(output, '.build-'));
   try {
     const binary = join(temp, 'owner-proof.node');
-    const compile = args => execFileSync('/usr/bin/xcrun', ['clang', '-arch', process.arch === 'arm64' ? 'arm64' : 'x86_64', '-O2', '-fblocks',
+    const compile = args => execFileSync('/usr/bin/xcrun', ['clang', '-arch', layout.machArchitecture, '-O2', '-fblocks',
       '-I', join(ipc, 'include'), ...args], { stdio: 'inherit' });
     const paths = join(temp, 'paths.o');
     compile(['-c', join(ipc, 'paths.c'), '-o', paths]);
@@ -31,9 +37,9 @@ export function buildDevOwner(output, { instance, root, cdhash }) {
       '-I', resolve(dirname(process.execPath), '../include/node'), '-bundle', '-undefined', 'dynamic_lookup',
       join(native, 'owner/owner-proof.mm'), join(native, 'owner/dev-owner.mm'), paths,
       '-lc++', '-framework', 'Foundation', '-framework', 'Security', '-framework', 'CoreFoundation', '-o', binary]);
-    renameSync(binary, join(output, 'owner-proof.node'));
+    renameSync(binary, layout.binary);
   } finally { rmSync(temp, { recursive: true, force: true }); }
-  return join(output, 'owner-proof.node');
+  return layout.binary;
 }
 
 export function installEnvironment(inherited) {
