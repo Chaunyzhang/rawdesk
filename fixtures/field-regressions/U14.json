@@ -3,9 +3,12 @@
   "source": "真实使用 · #14",
   "operation": "向空闲常驻 Agent 发一封信，测引擎收到到原树写完输入。",
   "observed": "空闲常驻 Agent 接到老板的话需 0.21–0.42 秒。",
-  "status": "pendingOwner",
+  "status": "enforced",
   "owner": "F11",
-  "b": null,
+  "b": {
+    "path": "scripts/test-3f-performance.mjs",
+    "name": "U14"
+  },
   "assertion": "新增，快测五热，引擎至原树写完输入的 P50 ≤100 ms。",
   "d": "测速，三批各 20 次，核原号与五段读数，厂商确收另在 F 验。",
   "f": {
@@ -13,5 +16,10 @@
     "evidence": null,
     "required": "原空闲 Claude 岗位的同号引擎收信、原树写入和可观测的厂商确收时间。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "原 #14 的两例实测 205/418 ms（成功回执日志至 Claude queue-operation，现场提交未载）；同机 i14 第二轮 r2-final1（基线 8f23952 加交接改动）20 次引擎收信至代理写入的最近秩 P50 为 113.84 ms。4ad2bf5 开工前该编号 pendingOwner，B 无同号终点强制检查。交接回放删去 stdinWritten 时返回证据错误。",
+    "green": "4ad2bf5 已构建产物 e0890062518c（F11 施工工作树），一次明确预热后五次同树交接，原消息收到至 stdin 写完 P50 66.05 ms，最大 67.26 ms。",
+    "capture": "apps/supervisor/test/stage-3/slice-i14/performance-quick.json"
+  }
 }
