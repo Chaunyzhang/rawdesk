@@ -1,18 +1,17 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { canonicalJson } from '@rawdesk/contracts/base';
 import type { RemoteDeliveryLink } from '@rawdesk/contracts/collaboration';
 import { world, samples } from './samples.js';
 
-const migrations = new URL('../../../../sqlite-store/migrations/', import.meta.url);
+const schema = new URL('../../../../sqlite-store/migrations/world.sql', import.meta.url);
 
-it('upgrades a populated v13 world, preserves the original order and approval, and joins the same remote attempt to its evidence', () => {
+it('preserves the original order and approval, and joins the same remote attempt to its evidence', () => {
   const db = new DatabaseSync(':memory:');
   try {
-    const migrate = (file: string) => db.exec(readFileSync(new URL(file, migrations), 'utf8'));
-    for (const file of readdirSync(migrations).filter(f => /^\d+-/.test(f) && f < '014-').sort()) migrate(file);
+    db.exec(readFileSync(schema, 'utf8'));
     db.prepare('INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES(1,?,?,?)')
       .run(world.deviceId, world.instanceId, world.worldId);
     const insert = db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,1,?,?)');
@@ -38,19 +37,12 @@ it('upgrades a populated v13 world, preserves the original order and approval, a
     put('owner-inbox.item', itemId, item, 8);
     put('approvals.approval', approvalId, approval, 8);
 
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(13);
-    const minimum = db.prepare('SELECT minimum_engine_version FROM world_state').get();
-    db.exec('BEGIN IMMEDIATE');
-    migrate('014-remote-execution.sql');
-    db.exec('COMMIT');
-    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(14);
-    expect(db.prepare('SELECT minimum_engine_version FROM world_state').get()).toEqual(minimum);
+    expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(17);
     for (const [domain, id, value] of [
       ['assignments.assignment', order.assignmentId, order], ['approvals.action', actionId, action],
       ['approvals.approval', approvalId, approval], ['owner-inbox.item', itemId, item],
     ] as const) expect(row.get(domain, id)?.value_json).toBe(JSON.stringify(value));
 
-    // An old writer can still use the original approval and append a local delivery.
     db.prepare("UPDATE current_rows SET version=2,value_json=json_set(value_json,'$.state','expired'),commit_sequence=9 WHERE domain='approvals.approval' AND id=?")
       .run(approvalId);
     const delivery = { assignmentId: order.assignmentId, deliveryId: 'delivery-1', commandId: 'deliver-1',

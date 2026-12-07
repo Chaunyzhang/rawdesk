@@ -6,7 +6,7 @@ import type { RoundPermit, RoundRef } from '@rawdesk/contracts/round';
 import { budgetConflict, limitTarget, setLimit } from '@rawdesk/budget/limits';
 import { consumePermit, observeCreditsBalance, releaseUnsent, reservationFor, reserve,
   type AccountBudgetState, type CreditBalance, type ReservationInput } from '@rawdesk/budget/reserve';
-import { budgetHistoryView, localPrices, type PricingHistory } from '@rawdesk/budget/prices';
+import { localPrices, type PricingHistory } from '@rawdesk/budget/prices';
 import { correct, priceUsage, recordMeter, settle, type BudgetMeter, type PriceLookup } from '@rawdesk/budget/settle';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import { bind, checkHolder, finishAttempt, releaseUnsentAttempt, start } from '@rawdesk/occupancy/attempt';
@@ -36,7 +36,7 @@ export function transactionPrices(tx: TransactionReader, legacy: PriceLookup): P
   };
 }
 
-export function createBudgetPort(prices: PriceLookup, readState: ReadBudgetAccountState = committedAccountState, history?: PricingHistory) {
+export function createBudgetPort(prices: PriceLookup, readState: ReadBudgetAccountState = committedAccountState, _history?: PricingHistory) {
   return {
     reserve(tx: TransactionReader, input: ReservationInput): ReservationDecision {
       if (!isDeepStrictEqual(bind(tx, input.binding.round), input.binding)) throw budgetConflict('occupancy.binding');
@@ -52,7 +52,7 @@ export function createBudgetPort(prices: PriceLookup, readState: ReadBudgetAccou
           ...(quote.pricedModel && { pricedModel: quote.pricedModel }) };
       }
       const vendor = registration?.driverId ?? table?.vendor;
-      const decision = reserve(budgetHistoryView(tx, history), estimate, { ...(vendor && { vendor }), ...(registration && { authMode: registration.authMode }),
+      const decision = reserve(tx, estimate, { ...(vendor && { vendor }), ...(registration && { authMode: registration.authMode }),
         ...(status && { status }) });
       return { ...decision, changes: withBudgetAlerts(tx, decision.changes) };
     },
@@ -60,11 +60,11 @@ export function createBudgetPort(prices: PriceLookup, readState: ReadBudgetAccou
       checkHolder(tx, permit.binding);
       return consumePermit(tx, permit);
     },
-    settle(tx, consumptionId, terminal) { return withBudgetAlerts(tx, settle(budgetHistoryView(tx, history), consumptionId, terminal, transactionPrices(tx, prices))); },
-    correct(tx, reading) { return withBudgetAlerts(tx, correct(budgetHistoryView(tx, history), reading, transactionPrices(tx, prices))); },
-    recordMeter(tx, meter: BudgetMeter, rawTokens) { return withBudgetAlerts(tx, recordMeter(budgetHistoryView(tx, history), meter, transactionPrices(tx, prices), rawTokens)); },
+    settle(tx, consumptionId, terminal) { return withBudgetAlerts(tx, settle(tx, consumptionId, terminal, transactionPrices(tx, prices))); },
+    correct(tx, reading) { return withBudgetAlerts(tx, correct(tx, reading, transactionPrices(tx, prices))); },
+    recordMeter(tx, meter: BudgetMeter, rawTokens) { return withBudgetAlerts(tx, recordMeter(tx, meter, transactionPrices(tx, prices), rawTokens)); },
     observeCredits(tx, accountRef, balance) { return withBudgetAlerts(tx, observeCreditsBalance(tx, accountRef, balance)); },
-    setLimit(tx, limit, decision) { return withBudgetAlerts(tx, setLimit(budgetHistoryView(tx, history), limit, decision)); },
+    setLimit(tx, limit, decision) { return withBudgetAlerts(tx, setLimit(tx, limit, decision)); },
   } satisfies BudgetPort & Pick<PricingPort, 'recordMeter'> & {
     observeCredits(tx: TransactionReader, accountRef: string, balance: CreditBalance): DomainChanges;
   };

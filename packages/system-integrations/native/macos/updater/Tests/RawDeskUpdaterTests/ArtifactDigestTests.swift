@@ -44,12 +44,11 @@ final class ArtifactDigestTests: XCTestCase {
         let target = try PackageTarget(["linux", "arm64", "/offline/node.tar.xz"])
         XCTAssertNil(target.world)
         XCTAssertEqual(target.arch, "arm64")
-        XCTAssertEqual(try firstInstallCompatibility(target: target, instanceRoot: root, hasVersions: true),
-                       ["test:compat", "--fixtures"])
-        XCTAssertThrowsError(try firstInstallCompatibility(target: nil, instanceRoot: root, hasVersions: true))
+        try validateFirstInstall(target: target, hasVersions: true)
+        XCTAssertThrowsError(try validateFirstInstall(target: nil, hasVersions: true))
         let merged = try PackageTarget(["world", "win32", "x64", "/offline/node.exe"])
         XCTAssertEqual(merged.world, "world")
-        XCTAssertThrowsError(try firstInstallCompatibility(target: merged, instanceRoot: root, hasVersions: true))
+        XCTAssertThrowsError(try validateFirstInstall(target: merged, hasVersions: true))
         XCTAssertThrowsError(try PackageTarget(["linux", "x64", "relative"]))
         let commit = String(repeating: "a", count: 40), tree = String(repeating: "b", count: 40)
         let hash = String(repeating: "1", count: 64)
@@ -89,9 +88,7 @@ final class ArtifactDigestTests: XCTestCase {
             let staged = temp.appendingPathComponent("staged-\(index)")
             var invoked: [[String]] = []
             let version = try stagePackage(instanceID: "dev-proof", instanceRoot: instance, target: target,
-                                           checkout: checkout, staged: staged, compatibility: { _ in
-                try firstInstallCompatibility(target: target, instanceRoot: instance, hasVersions: target != nil)
-            }) { command, args, cwd, capture in
+                                           checkout: checkout, staged: staged) { command, args, cwd, capture in
                 XCTAssertEqual(cwd, checkout)
                 XCTAssertFalse(capture)
                 invoked.append([command] + args)
@@ -101,12 +98,10 @@ final class ArtifactDigestTests: XCTestCase {
                 }
                 return ""
             }
-            let check = target == nil
-                ? ["pnpm", "test:compat", "--instance-root", instance.path, "--first-install", "--candidate", staged.path]
-                : ["pnpm", "test:compat", "--fixtures"]
-            XCTAssertEqual(invoked, [["pnpm", "install", "--frozen-lockfile"]] + commands + [check])
+            XCTAssertEqual(invoked, [["pnpm", "install", "--frozen-lockfile"]] + commands)
             XCTAssertEqual(invoked.filter { $0.starts(with: ["pnpm", "test"]) ||
-                $0.starts(with: ["cargo", "test"]) || $0.contains("vitest") }.count, 0)
+                $0.starts(with: ["pnpm", "test:compat"]) || $0.starts(with: ["cargo", "test"]) ||
+                $0.contains("vitest") }.count, 0)
             XCTAssertEqual(version, 7)
             try discardBuildDirectory(output.deletingLastPathComponent())
         }
@@ -133,10 +128,9 @@ final class ArtifactDigestTests: XCTestCase {
         let tools = try Toolchain(path: path, home: root, instanceID: "dev-f09", firstInstallScratch: scratch)
         defer { try? discardBuildDirectory(scratch) }
         try createDirectory(tools.checkout)
+        try validateFirstInstall(target: nil, hasVersions: false)
         _ = try stagePackage(instanceID: "dev-f09", instanceRoot: rootURL, target: nil,
-                             checkout: tools.checkout, staged: URL(fileURLWithPath: staged), compatibility: { _ in
-            try firstInstallCompatibility(target: nil, instanceRoot: rootURL, hasVersions: false)
-        }, run: tools.run)
+                             checkout: tools.checkout, staged: URL(fileURLWithPath: staged), run: tools.run)
     }
 
     func testSelectedFirstVersionFinishesWithoutRepointingCurrent() throws {

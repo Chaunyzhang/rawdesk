@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { PriceVersionRef, ReadAccountingParams } from '@rawdesk/contracts/accounting';
 import { getValidator } from '@rawdesk/contracts/accounting/validate';
 import { budgetConflict, rowChange } from '@rawdesk/budget/limits';
-import { budgetHistoryView, priceCatalog, repriceConsumption, type PricingHistory } from '@rawdesk/budget/prices';
+import { priceCatalog, repriceConsumption, type PricingHistory } from '@rawdesk/budget/prices';
 import { reservationFor, type StoredReservation } from '@rawdesk/budget/reserve';
 import { recordMeter, type BudgetMeter, type PriceLookup } from '@rawdesk/budget/settle';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
@@ -44,7 +44,7 @@ export function createPricingPort(view: TransactionReader, history: PricingHisto
   return {
     prices: transactionPrices(view, legacy),
     recordMeter(tx, meter: BudgetMeter, rawTokens) {
-      return withBudgetAlerts(tx, recordMeter(budgetHistoryView(tx, history), meter, transactionPrices(tx, legacy), rawTokens));
+      return withBudgetAlerts(tx, recordMeter(tx, meter, transactionPrices(tx, legacy), rawTokens));
     },
     reprice(tx, consumptionId, table) {
       if (!isDeepStrictEqual(tx.readRow(priceTableRef(table))?.value, table)) throw budgetConflict('budget.pricing.version');

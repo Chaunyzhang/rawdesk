@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
-import type { Activation, BuildRef, DatabaseCompatibility, HandoffTicket, ProxyWatermark, SignedBaseline,
+import type { Activation, BuildRef, HandoffTicket, ProxyWatermark, SignedBaseline,
   SignedBuild, VersionSelection, WriterAcquired, WriterIdentity } from '@rawdesk/contracts/update';
 import type { TransactionReader, WriteTransaction } from './ports.js';
 import type { ActivationPort } from './update-ports.js';
@@ -8,9 +8,7 @@ import type { ActivationPort } from './update-ports.js';
 export type HandoffRequest = Parameters<ActivationPort['handoff']>[0];
 export type PreparedLaunch = HandoffRequest & {
   firstBaselineDigest: string;
-  migrationDigest: string;
-  before: DatabaseCompatibility;
-  after: DatabaseCompatibility;
+  schemaVersion: number;
 };
 
 export const writerRef = { domain: 'runtime.writer', id: 'current' };

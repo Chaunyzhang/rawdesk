@@ -6,19 +6,6 @@ import { budgetSource, moneyHold, moneyScopes, reservationFor, settlementEstimat
 export type PricingHistory = (tx: BudgetReader, domain: 'budget.reservation' | 'budget.usage' | 'budget.posting',
   consumptionId?: string) => Iterable<Record<string, unknown>>;
 
-export function budgetHistoryView(tx: BudgetReader, history?: PricingHistory): BudgetReader {
-  if (!history) return tx;
-  return { world: tx.world, commitSequence: tx.commitSequence, readRow: ref => tx.readRow(ref),
-    *openWindowIntents(scope) {
-      for (const row of history(tx, 'budget.reservation')) {
-        const r = row as StoredReservation;
-        if (r.state === 'reserved' && r.permit.binding.accountRef === scope.scopeId && r.windows.some(w => w.windowId === scope.windowId)) {
-          yield r.permit.intentId;
-        }
-      }
-    } };
-}
-
 export function priceCatalog(vendor: string, currency: string) {
   return { domain: 'budget.priceCatalog', id: JSON.stringify([vendor, currency]) };
 }

@@ -25,7 +25,7 @@ sqlite.DatabaseSync = class extends OriginalDatabase {
     const start = this.profileWriter && sql === 'COMMIT' ? now() : undefined;
     const result = super.exec(sql);
     if (start !== undefined) commits.push([start, now()]);
-    if (this.profileWriter && /^PRAGMA user_version\s*=\s*\d+$/i.test(sql)) this.migratedAt = now();
+    if (this.profileWriter && /\bPRAGMA user_version\s*=\s*\d+/i.test(sql)) this.migratedAt = now();
     if (start !== undefined && this.migratedAt !== undefined) {
       log('lastMigration', this.migratedAt);
       this.migratedAt = undefined;
