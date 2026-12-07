@@ -1,14 +1,14 @@
 import { remoteProfile, seatChange } from './peer-placement.js';
 import { placementFailure } from '@rawdesk/command-runtime/occupancy-commands';
-import { readAccountBinding } from '@rawdesk/occupancy/accounts';
 import type { DatabaseSync } from 'node:sqlite';
 import type { PricingHistory } from '@rawdesk/budget/prices';
 import type { PriceLookup } from '@rawdesk/budget/settle';
 import { pricingHandlers } from '@rawdesk/command-runtime/pricing-commands';
 import { ledgerId } from '@rawdesk/budget/limits';
-import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
+import { readRegisteredAccount, selectAccount } from '@rawdesk/occupancy/accounts';
 import type { AccountBudgetState } from '@rawdesk/budget/reserve';
 import { createBudgetPort } from '@rawdesk/command-runtime/admit-round';
+import type { CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
 import { sameInstance } from '@rawdesk/command-runtime/session-caller';
 import { workScope, type assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { executeSettings } from '@rawdesk/command-runtime/owner-settings';
@@ -17,9 +17,17 @@ import type { TransactionPort } from '@rawdesk/command-runtime/ports';
 import { readExecutionScope, type CompanyAddress, type InstanceAddress } from '@rawdesk/contracts/base';
 import type { CompanyCommand } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { explicitProfile, resolveAccountConfig, readLegacyExecutionConfig as executionConfig, type LegacyExecutionConfig } from './account-config.js';
+import { explicitProfile, readLegacyExecutionConfig as executionConfig, type LegacyExecutionConfig } from './account-config.js';
+import { roleAgent } from './role-agent.js';
 
 export { executionConfig };
+
+export function creatorAgent(root: string): CreatorAgent {
+  return (tx, role, scope) => {
+    const agent = roleAgent(tx, role, scope, executionConfig(root), true);
+    return agent.source === 'legacy' ? agent.selection : agent.source === 'explicit' ? agent.binding.selection : undefined;
+  };
+}
 
 export function settingsFor(execution: InstanceAddress, config: LegacyExecutionConfig, relationVersion: number, roleVersion: number) {
   return { execution, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,
@@ -53,17 +61,29 @@ export function companyPricing(db: DatabaseSync, root: string) {
 }
 
 export function assignmentSettings(options: Start, company: CompanyAddress, db?: DatabaseSync): Parameters<typeof assignmentHandlers>[0]['settingsFor'] {
-  return (tx, worker, deviceId, request) => {
+  return (tx, worker, deviceId, request, creator) => {
     const root = options.endpoint.instanceRoot;
-    const seat = tx.readRow({ domain: 'occupancy.current', id: worker.parent.roleId })?.value;
-    const scope = seat?.sessionId && (seat.scope || seat.businessId)
-      ? readExecutionScope(company.companyId, seat) : workScope(tx, {}, worker.parent);
+    const role = creator?.role ?? worker.parent;
+    const seat = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
+    const scope = creator ? readExecutionScope(company.companyId, creator) : seat?.sessionId && (seat.scope || seat.businessId)
+      ? readExecutionScope(company.companyId, seat) : workScope(tx, {}, role);
     const params = request?.params;
     const qualified = params && 'instanceId' in params ? params : undefined;
-    const selection = qualified?.selection ?? readAccountBinding(tx, worker.parent, scope)?.selection;
-    const registered = selection && readRegisteredAccount(tx, selection.accountRef);
+    // Remote placement resolves its Agent on the execution device. Reading a
+    // local launch profile here would make an unrelated local error block it.
+    const remote = qualified && !sameInstance(qualified, options.instance);
+    const legacy = remote ? undefined : executionConfig(root);
+    const parent = roleAgent(tx, role, scope, legacy, true);
+    const inherited = parent.source === 'legacy' ? parent.selection : parent.source === 'missing' ? undefined : parent.binding.selection;
+    const requested = qualified?.selection ?? inherited;
+    const registered = requested && readRegisteredAccount(tx, requested.accountRef);
+    const driverId = registered?.account.registration.driverId ?? (requested?.accountRef === inherited?.accountRef ? inherited?.driverId : undefined);
+    if (request && qualified?.selection?.driverId && driverId && qualified.selection.driverId !== driverId)
+      return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection.driverId');
+    const selection = requested && selectAccount({ ...requested, ...(driverId && { driverId }) },
+      inherited?.accountRef === requested.accountRef ? inherited : undefined);
     if (registered?.suspectedIdentitySourceRef && request) return placementFailure(request.commandId, 'EFFECT_UNKNOWN', 'account.identity');
-    if (request && qualified && !sameInstance(qualified, options.instance)) {
+    if (request && remote) {
       if (!selection) return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection');
       const profile = remoteProfile(db, tx, worker.parent, request.commandId, { deviceId, instanceId: qualified.instanceId },
         selection, registered?.account, qualified.workspace);
@@ -75,24 +95,24 @@ export function assignmentSettings(options: Start, company: CompanyAddress, db?:
     }
     if (request && qualified?.workspace && qualified.workspace.ownerDeviceId !== deviceId)
       return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.workspace');
-    if (request && qualified?.selection) {
+    const useLegacy = parent.source === 'legacy' && selection?.accountRef === parent.selection.accountRef;
+    if (request && useLegacy && qualified?.selection?.model === null)
+      return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection.model');
+    if (request && qualified?.selection && !useLegacy) {
       if (!registered) return placementFailure(request.commandId, 'NOT_FOUND', 'params.selection.accountRef');
       if (!sameInstance(registered.account.registration.execution, options.instance))
         return placementFailure(request.commandId, 'PEER_IDENTITY_MISMATCH', 'params.selection.accountRef');
-      if (selection?.driverId && selection.driverId !== registered.account.registration.driverId)
-        return placementFailure(request.commandId, 'INVALID_ARGUMENT', 'params.selection.driverId');
     }
-    const legacy = executionConfig(root);
-    const parent = resolveAccountConfig(tx, worker.parent, scope, legacy);
-    const config = qualified?.selection && registered ? explicitProfile(root, registered.account, qualified.selection, legacy) : parent.source === 'explicit'
+    const config = qualified?.selection && registered && selection ? explicitProfile(root, registered.account, selection, legacy) : parent.source === 'explicit'
       ? sameInstance(parent.account.registration.execution, options.instance) && explicitProfile(root, parent.account, parent.binding.selection, legacy)
-      : parent.source === 'legacy' || parent.source === 'missing' ? legacy : undefined;
+      : useLegacy ? { ...parent.config, model: selection?.model ?? parent.config.model }
+      : !creator && !requested && parent.source === 'missing' ? legacy : undefined;
     if (!config || deviceId !== options.instance.deviceId)
       throw Object.assign(new Error('Missing local execution configuration'), { code: 'INVALID_ARGUMENT', location: 'execution', retry: 'correctInput' });
     const organization = tx.readRow({ domain: 'organization.company', id: company.companyId })!;
     return { ...settingsFor(options.instance, config, organization.version, 1),
       ...(qualified?.workspace && { changes: seatChange(tx, worker.role, 1, options.instance, qualified.workspace) }),
-      ...(qualified?.selection ? { selection: qualified.selection } : parent.source === 'explicit' && { selection: parent.binding.selection }) };
+      ...(selection && { selection }) };
   };
 }
 

@@ -57,7 +57,8 @@ test('defers compilation and matches eager Ajv for requests, branches and refere
   compare('#', [create, createMember], [invalidCreate, { ...create, protocolMajor: 2 }, { ...createMember, expectedVersion: 1 }]);
   compare(branch, [create, createMember], [invalidCreate, { ...createMember, expectedVersion: 1 }]);
   compare(workspaceRef, [workspace], [invalidWorkspace, { rootId: 'office', relativePath: '.' }]);
-  compare('organization.json#/definitions/CreateMemberParams', [member], [{ ...member, executionScope: {} }]);
+  compare('organization.json#/definitions/CreateMemberParams', [member, { ...member, selection: { accountRef: 'agent' } }],
+    [{ ...member, executionScope: {} }, { ...member, selection: {} }]);
   compare('#/definitions/Kind', ['owner'], ['unknown']);
   expect(() => getValidator('#/definitions/Missing')).toThrow('Expected a synchronous schema at base.json#/definitions/Missing');
 });

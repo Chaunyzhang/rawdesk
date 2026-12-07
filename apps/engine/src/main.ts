@@ -50,7 +50,7 @@ import { publicGroups, accountingVariants, accountingValidator } from './runtime
 import { forgetWaitTree, wake } from './execution/open-round.js';
 import type { IdleRound } from './execution/prepare-round.js';
 import { roundWriterActions } from './execution/reconnect-actions.js';
-import { assignmentSettings, budgetCommands, companyPricing } from './execution/round-config.js';
+import { assignmentSettings, budgetCommands, companyPricing, creatorAgent } from './execution/round-config.js';
 import { type LiveControl, roundControls } from './execution/round-control.js';
 import { roundLinkMessages, roundPermitMessages, liveRoundReportMessages } from './execution/round-messages.js';
 import { mailSchedule } from './execution/schedule.js';
@@ -120,8 +120,8 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const inboxWriter = publishInboxChanges(collection.writer, sequence => !!inboxRows.get(sequence), sequence => committed.postMessage(sequence));
   const writer = peerMailCommits(artifactLeaseCommits(inboxWriter, options, company, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
   const control = controls(options, binding.enrollment);
-  const mail = mailHandlers(options.presets, company, dirname(binding.path));
   const root = options.endpoint.instanceRoot;
+  const mail = mailHandlers(options.presets, company, dirname(binding.path), creatorAgent(root));
   const profiles = watchRoundProfiles(root, new BroadcastChannel('execution-config/' + options.launch), () => schedule());
   const idle = new Map<string, IdleRound>();
   const sockets = new Set<Socket>();

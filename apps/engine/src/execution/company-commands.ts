@@ -43,7 +43,8 @@ export function companyMutations(db: DatabaseSync, mail: ReturnType<typeof mailH
     'organization.create': mail('organization.create'), 'organization.archive': mail('organization.archive'),
     'organization.update': mail('organization.update'), 'organization.reviseSettings': mail('organization.reviseSettings'),
     'conversation.send': { ...ordinary,
-      versionedRow: (wire: WireCommandEnvelope) => (remote && 'destination' in wire.params ? remote : ordinary).versionedRow!(wire),
+      versionedRow: (wire: WireCommandEnvelope, caller: AuthenticatedCaller, tx: Parameters<typeof ordinary.decide>[0]) =>
+        (remote && 'destination' in wire.params ? remote : ordinary).versionedRow!(wire, caller, tx),
       decide(...args: Parameters<typeof ordinary.decide>) {
         const { params } = args[1];
         if (remote && 'destination' in params) return remote.decide(...args);

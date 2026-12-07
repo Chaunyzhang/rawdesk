@@ -28,6 +28,9 @@ const examples: Example[] = [
   ['artifacts.register', role, { transfer: { uploadId: 'upload', asset: { scope, version: ref }, byteLength: 0, chunks: [] } }, '/params/transfer/uploadId', false],
   ['conversation.send', company, { kind: 'post', conversationId: 'chat', messageId: 'letter', body: 'hello' }, '/params/body', false],
   ['conversation.deliveryStatus', role, { conversationId: 'chat' }, '/params/conversationId', 42],
+  ['conversation.send', company, { recipients: [role], body: 'hello', messageId: 'letter' }, '/params/recipients/0/roleId', undefined],
+  ['assignments.dispatch', role, { workspace, offeredTo: { ...role, roleId: 'pm' }, body: 'task', messageId: 'letter' }, '/params/offeredTo/roleId', undefined],
+  ['assignments.dispatch', role, { workspace, offeredTo: { ...role, roleId: 'pm' }, body: 'task', messageId: 'letter' }, '/params/workspace', undefined],
   ['assignments.dispatch', role, dispatch, '/params/workspace/rootId', false],
   ['assignments.deliver', role, { assignmentId: 'a', messageId: 'm', body: 'done', artifacts: [] }, '/params/artifacts', false],
   ['assignments.read', company, { assignmentId: 'a' }, '/params/assignmentId', false],
@@ -100,4 +103,14 @@ it('reports the object type at the wait condition when given an array', async ()
   const params = { waitId: 'w', scope, condition: [] };
   await expect(tools.call({ commandId: 'wait', protocolMajor: 1, method: 'wakeups.wait', target: role, params }, session))
     .rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/params/condition' }, hint: 'must be object' });
+});
+
+it('publishes direct dispatch and mail examples that the same MCP tools accept', async () => {
+  for (const [method, name, target] of [['assignments.dispatch', 'assignments_dispatch', role],
+    ['conversation.send', 'conversation_send', company]] as const) {
+    const description = tools.tools.find(tool => tool.name === name)!.description;
+    const params = JSON.parse(description.match(/params 示例 (\{.+?\})。/)![1]!);
+    expect(description).toContain('省略 conversationId');
+    expect(await tools.call({ commandId: 'example', protocolMajor: 1, method, target, params }, session)).toBe('accepted');
+  }
 });

@@ -3,8 +3,10 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ProcessIdentity } from '@rawdesk/contracts/tree';
-import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/darwin/process-identity';
+import { readProcessSnapshot, sameProcess } from '@rawdesk/process-platform/process-identity';
 import { readInventory } from '../../../src/inventory.js';
+
+const snapshotProgram = process.platform === 'darwin' ? 'process-identity' : process.platform === 'win32' ? 'rawdesk-tree-proxy.exe' : 'rawdesk-tree-proxy';
 
 // Tree registrations can disappear before the native proxy and CLI. Keep the
 // carrier identities too, including replacements which have never owned a seat.
@@ -29,7 +31,7 @@ function fixtureFamily(initial: ReadonlyMap<number, ProcessIdentity>, owners: Pr
 
 // Capture the supervisor's live descendants before it is killed and they reparent.
 export async function witnessFixtureFamily(root: string, supervisorPid: number) {
-  if (!existsSync(join(root, 'bin/process-identity'))) return;
+  if (!existsSync(join(root, 'bin', snapshotProgram))) return;
   const snapshot = await readProcessSnapshot(root);
   const owner = snapshot.get(supervisorPid);
   if (!owner || owner.parentPid !== process.pid) return;
@@ -38,7 +40,7 @@ export async function witnessFixtureFamily(root: string, supervisorPid: number) 
 }
 
 export async function reapFixtureProcesses(root: string) {
-  if (!existsSync(join(root, 'bin/process-identity'))) return;
+  if (!existsSync(join(root, 'bin', snapshotProgram))) return;
   const file = join(root, 'fixture-processes.jsonl');
   const owners: ProcessIdentity[] = existsSync(file)
     ? (await readFile(file, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];

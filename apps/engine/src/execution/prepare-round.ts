@@ -37,7 +37,8 @@ import { grantRef } from '@rawdesk/privacy/grant';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
 import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
-import { explicitProfile, missingAccountNotice, resolveAccountConfig, watchExecutionConfig, type LaunchProfile } from './account-config.js';
+import { explicitProfile, missingAccountNotice, watchExecutionConfig, type LaunchProfile } from './account-config.js';
+import { roleAgent } from './role-agent.js';
 import { accountRecheckRef, latestVendorRound, ownerRequestedRecheck } from './account-recovery.js';
 import { restoredRound } from './version-schedule.js';
 import { currentBoundaryCredentials } from './boundary-credentials.js';
@@ -89,7 +90,7 @@ export function prepareRound(deps: {
     const { scope, workspace } = selected;
     const snapshot = prior && tx.readRow(accountSnapshot(prior.binding))?.value.contents;
     const frozen: LaunchConfig | undefined = unsent?.launchProfile ?? (typeof snapshot === 'string' ? JSON.parse(snapshot) : undefined);
-    const account = resolveAccountConfig(tx, role, scope, local);
+    const account = roleAgent(tx, role, scope, local, true);
     // The Stage-1 profile describes exactly one local Claude installation. Never
     // use its executable, price, or credentials for a different registration.
     const localBinding = account.source === 'explicit' && isDeepStrictEqual(account.account.registration.execution, options.instance);
@@ -112,6 +113,7 @@ export function prepareRound(deps: {
     const config = restored && restored.runtime.accountRef === profile.accountRef && restored.runtime.accountConfigVersion === profile.accountConfigVersion
       ? { ...profile, driverVersion: restored.version.driverVersion } : profile;
     const model = !frozen && account.source === 'explicit' ? account.binding.selection.model ?? config.model : config.model;
+    const appointed = config.account || account.source === 'legacy' && 'inherited' in account;
     const input = unsent?.roleInput ?? settingsFor(tx, role, selected);
     const pendingTree = restored && !boundaryServed(db, restored.handoffId) ? restored.session.tree : undefined;
     const immutableSeat = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value;
@@ -122,7 +124,7 @@ export function prepareRound(deps: {
       execution: options.instance, accountRef: config.accountRef, accountConfigVersion: config.accountConfigVersion,
       accountWindowIds: config.windows.map(window => window.windowId), model,
       driverVersion: config.driverVersion, grantVersion: 0, ruleVersion: 0,
-    }, { hotReload: sameBoundary, ...(config.account && !config.officialDefaultModel && { selectedModel: model }) });
+    }, { hotReload: sameBoundary, ...(appointed && !config.officialDefaultModel && { selectedModel: model }) });
     if (!holder) return;
     const round = unsent?.round ?? { role, attemptId: randomUUID(), roundId: randomUUID(),
       sessionId: holder.sessionId, occupancyGeneration: holder.occupancyGeneration };
@@ -157,7 +159,7 @@ export function prepareRound(deps: {
     }
     const request: WakeRequest = {
       round, ...(replacePrepared && (!unsent || !isDeepStrictEqual(unsent.tree, pendingTree)) && { replacesPrepared: pendingTree }), ...(resume && { resume }), ...(trigger && { occurrence: trigger }), tree: unsent?.tree ?? selectedTree ?? reuse?.tree ?? { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 },
-      workspace, roleInput: input, ...(config.account && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
+      workspace, roleInput: input, ...(appointed && { launchProfile: config }), credentialRefs: Object.keys(credentials), estimate: {
         intentId: unsent?.intentId ?? randomUUID(), currency: config.currency,
         estimatedMicros: config.estimatedMicros, ...(config.estimatedCredits && { estimatedCredits: config.estimatedCredits }), windows: config.windows, basis: {
           kind: 'estimated', observedAtMs: Date.now(), confidence: 'low',

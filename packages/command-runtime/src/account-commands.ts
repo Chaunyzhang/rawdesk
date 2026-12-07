@@ -53,6 +53,20 @@ function checkCaller(request: HarnessRequest<AccountMethod>, caller: Authenticat
   if (code) return failure(request.commandId, code, 'target');
 }
 
+// A new appointment and an idle bind publish the same versioned binding.
+// For an occupied role the handler below defers publication until the handoff.
+export function bindRegisteredAccount(commandId: string, selected: ReturnType<typeof readRegisteredAccount>,
+  proposed: AccountBinding, previous: () => HarnessSelection | undefined) {
+  const { selection } = proposed;
+  if (!selected) return failure(commandId, 'NOT_FOUND', 'params.selection.accountRef');
+  if (selected.suspectedIdentitySourceRef) return failure(commandId, 'EFFECT_UNKNOWN', 'account.identity');
+  const { driverId } = selected.account.registration;
+  if (selection.driverId !== undefined && selection.driverId !== driverId)
+    return failure(commandId, 'INVALID_ARGUMENT', 'params.selection.driverId');
+  const binding = { ...proposed, selection: selectAccount({ ...selection, driverId }, previous()) };
+  return { result: binding, changes: accountBindingChange(binding), status: 'applied' as const };
+}
+
 export function accountHandlers(ports: AccountCommandPorts) {
   const register: CommandHandler<RegisteredAccount> = {
     decide(tx, request, caller) {
@@ -92,20 +106,12 @@ export function accountHandlers(ports: AccountCommandPorts) {
       if ((occupied ? current.occupancyGeneration : 0) !== occupancyGeneration) {
         return failure(commandId, 'WRITE_CONFLICT', 'params.occupancyGeneration');
       }
-      const selected = readRegisteredAccount(tx, selection.accountRef);
-      if (!selected) return failure(commandId, 'NOT_FOUND', 'params.selection.accountRef');
-      if (selected.suspectedIdentitySourceRef) return failure(commandId, 'EFFECT_UNKNOWN', 'account.identity');
-      const { driverId } = selected.account.registration;
-      if (selection.driverId !== undefined && selection.driverId !== driverId) {
-        return failure(commandId, 'INVALID_ARGUMENT', 'params.selection.driverId');
-      }
-      const previous = readAccountBinding(tx, target, scope)?.selection ?? ports.legacySelection?.(tx, target, scope);
-      const binding = { role: target, scope, selection: selectAccount({ ...selection, driverId }, previous),
-        version: expectedVersion + 1, occupancyGeneration };
-      if (!occupied) {
-        return { result: binding, changes: { rows: [...clearAgentMissing(tx, target, scope), ...accountBindingChange(binding).rows] }, status: 'applied' };
-      }
-
+      const decision = bindRegisteredAccount(commandId, readRegisteredAccount(tx, selection.accountRef),
+        { role: target, scope, selection, version: expectedVersion + 1, occupancyGeneration },
+        () => readAccountBinding(tx, target, scope)?.selection ?? ports.legacySelection?.(tx, target, scope));
+      if ('error' in decision) return decision;
+      if (!occupied) return { ...decision, changes: { rows: [...clearAgentMissing(tx, target, scope), ...decision.changes.rows] } };
+      const binding = decision.result;
       if (!mode) return failure(commandId, 'INVALID_ARGUMENT', 'params.mode');
       if (!ports.handoff) return failure(commandId, 'PROTOCOL_UNSUPPORTED', 'occupancy.handoff');
       const originalScope: ExecutionScope = typeof current.businessId === 'string'

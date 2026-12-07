@@ -60,7 +60,7 @@
           "x-result": {"$ref": "#/definitions/SentMessage"}
         },
         {
-          "description": "Read a page of a role’s mailbox at a committed watermark. With a conversationId, include every message visible to that role in the conversation, including its own outgoing messages.",
+          "description": "读指定岗位在所有会话中收到和发出的信及逐封回执。岗位主页传空参数，只看某段会话时再传 conversationId。派单读 assignments.list，轮次读 conversation.readRounds。",
           "properties": {
             "method": {"const": "conversation.read"},
             "target": {"$ref": "#/definitions/RoleAddress"},
@@ -125,6 +125,17 @@
   "definitions": {
     "Kind": {"$ref": "#/definitions/MessageAuthor/properties/kind"},
     "ScopeKind": {"type": "string", "enum": ["company", "business"]},
+    "HarnessSelection": {
+      "description": "An omitted model preserves the previous selection, null selects the official default, and a string explicitly selects a model.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "accountRef": {"type": "string", "minLength": 1},
+        "driverId": {"type": "string", "minLength": 1},
+        "model": {"type": ["string", "null"], "minLength": 1}
+      },
+      "required": ["accountRef"]
+    },
     "ExecutionScope": {
       "description": "A workspace is selected separately. Company work omits businessId, business work identifies both owners.",
       "type": "object",
