@@ -18,6 +18,8 @@ it.runIf(process.platform === 'darwin')('loads the development addon only for it
     const root = join(temp, id);
     mkdirSync(root);
     const binary = buildDevOwner(temp, { instance: id, root, cdhash: '0'.repeat(40) });
+    expect(execFileSync('/usr/bin/xcrun', ['lipo', '-archs', binary], { encoding: 'utf8' }).trim())
+      .toBe(process.arch === 'arm64' ? 'arm64' : 'x86_64');
     const run = (instance: string, dir: string, action: string, ...args: string[]) => execFileSync(process.execPath,
       ['--input-type=commonjs', '-e', `(async () => {
         try { const addon = require(process.argv[1]); console.log(await (${action})); }

@@ -44,7 +44,7 @@ export function readCatalog(root) {
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 const performanceId = id => id === 'U03' || id === 'U14';
 
-export function inspectCatalog(rows, previous, owner, log = console.log) {
+export function inspectCatalog(rows, previous, owner, log = console.log, host = platform()) {
   const errors = [];
   const byId = new Map(rows.map(row => [row.id, row]));
   const baseline = Object.entries(initial).flatMap(([status, ids]) => ids.split(' ').map(id => ({ id, status })));
@@ -83,6 +83,13 @@ export function inspectCatalog(rows, previous, owner, log = console.log) {
       } else if (!/^(apps|packages)\/[\w./-]+\/test\/[\w./-]+\.test\.tsx?$/.test(b.path) ||
         b.path.split('/').includes('..') || /\.(slice|stage)\.test\./.test(b.path) || b.path === dispatchSlice) fail('不是 B 层入口 ' + b.path);
     }
+    if (row.platforms !== undefined && (!b || performanceId(id) || !Array.isArray(row.platforms) ||
+      row.platforms.length === 0 || new Set(row.platforms).size !== row.platforms.length ||
+      row.platforms.some(platform => !['darwin', 'win32', 'linux'].includes(platform)))) {
+      fail('B 适用平台无效');
+    }
+    if (b?.fixture !== undefined && (b.fixture !== 'macos-updater-xctest' ||
+      row.platforms?.length !== 1 || row.platforms[0] !== 'darwin')) fail('B 原生夹具与适用平台不符');
     if ((status === 'enforced' && old?.status !== 'enforced') || (b && old?.status === 'externalProductPending' && !old.b)) {
       if (![row.proof?.red, row.proof?.green].every(nonempty)) fail('缺旧版红、新版绿的版本和证据');
     }
@@ -90,7 +97,12 @@ export function inspectCatalog(rows, previous, owner, log = console.log) {
   const speeds = rows.filter(row => performanceId(row.id) && row.status === 'enforced');
   if (speeds.length === 1) errors.push('U03/U14 共用快测，必须同时启用');
   if (errors.length) throw Error([...new Set(errors)].join('\n'));
-  return { fields: rows.filter(row => row.b && row.status !== 'pendingOwner' && !performanceId(row.id)), quick: speeds.length === 2 };
+  const fields = rows.filter(row => row.b && row.status !== 'pendingOwner' && !performanceId(row.id)).filter(row => {
+    if (!row.platforms || row.platforms.includes(host)) return true;
+    log(row.id + ' B 不适用于 ' + host + ' · 登记平台 ' + row.platforms.join(', '));
+    return false;
+  });
+  return { fields, quick: speeds.length === 2 };
 }
 
 const escapeRegex = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

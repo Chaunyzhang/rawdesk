@@ -1,4 +1,16 @@
 #!/bin/bash
+
+# A key-only install has no versions directory. A full install can be
+# interrupted after selecting current but before retiring the bootstrap.
+pending_first_install() {
+    local root=$1
+    [[ -d "$root/versions" ]] && {
+        [[ ! -e "$root/current" && ! -L "$root/current" ]] ||
+            [[ -e "$root/bootstrap/bin/RawDeskUpdater" || -L "$root/bootstrap/bin/RawDeskUpdater" ]]
+    }
+}
+
+if [[ ${BASH_SOURCE[0]} != "$0" ]]; then return; fi
 set -euo pipefail
 umask 077
 
@@ -69,13 +81,8 @@ helper="$root/bin/rawdesk-dev-keychain"
 password="$root/test-keychain.password"
 chain="$root/Library/Keychains/test.keychain-db"
 present() { [[ -e "$1" || -L "$1" ]]; }
-pending_first_install() {
-    # A full first install prepares versions/ before installing the keys. Older
-    # bootstraps created it before building. The key-only install does neither.
-    [[ -d "$root/versions" ]] && ! present "$root/current"
-}
 print_resume_command() {
-    if ! pending_first_install || ! present "$root/bootstrap/bin/RawDeskUpdater"; then return 0; fi
+    if ! pending_first_install "$root" || ! present "$root/bootstrap/bin/RawDeskUpdater"; then return 0; fi
     echo 'After fixing the error, resume this instance with this command' >&2
     printf '  %q %q %q %q %q %q %q' "$script" resume "$instance" "$root" "$repository" "$commit" "$backend" >&2
     if [[ -n $local_source ]]; then printf ' %q' "$local_source" >&2; fi
@@ -177,7 +184,7 @@ finish_first_install() {
 }
 if [[ $mode == resume ]]; then
     "$installer" resume "$scratch/layout.json" "$template"
-    if pending_first_install; then finish_first_install; fi
+    if pending_first_install "$root"; then finish_first_install; fi
     exit
 fi
 cp "$scratch/RawDeskInstance.swift" "$native/updater/Sources/RawDeskUpdater/RawDeskInstance.swift"
