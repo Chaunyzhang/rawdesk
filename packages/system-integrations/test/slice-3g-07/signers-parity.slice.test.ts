@@ -226,6 +226,24 @@ it.runIf(process.platform === 'darwin')('executes rebuilt macOS RawDeskKeyAgent 
       { label: 'standalone approve targetId mismatch', expectedError: 'OWNER_DIGEST_MISMATCH',
         ...makeChallenges('approvals.approve', 'other-card',
           { approvalId: 'card-9', actionId: 'act-1', bindingDigest: sha256(bindingStr) }, 1, bindingStr) },
+      { label: 'standalone approve empty actionId', expectedError: 'INVALID_ARGUMENT',
+        ...(() => {
+          const badBinding = canonicalJson({ ...approvalAction, actionId: '' });
+          return makeChallenges('approvals.approve', 'card-9',
+            { approvalId: 'card-9', actionId: '', bindingDigest: sha256(badBinding) }, 1, badBinding);
+        })() },
+      { label: 'standalone reject non-string actionId', expectedError: 'INVALID_ARGUMENT',
+        ...(() => {
+          const badBinding = canonicalJson({ ...approvalAction, actionId: 123 });
+          return makeChallenges('approvals.reject', 'card-9',
+            { approvalId: 'card-9', actionId: 123, bindingDigest: sha256(badBinding), reason: 'bad' }, 1, badBinding);
+        })() },
+      { label: 'standalone node budget NUL targetId', expectedError: 'INVALID_ARGUMENT',
+        ...makeChallenges('budget.setLimit', 'budget.limit:node:a\0b',
+          { limit: { scope: { kind: 'node', scopeId: 'a\0b', currency: 'USD' }, limit: 100 } }, 1) },
+      { label: 'standalone approve NUL targetId', expectedError: 'INVALID_ARGUMENT',
+        ...makeChallenges('approvals.approve', 'card\0-9',
+          { approvalId: 'card\0-9', actionId: 'act-1', bindingDigest: sha256(bindingStr) }, 1, bindingStr) },
       { label: 'standalone approve legacy binding businessId', expectedError: 'OWNER_DIGEST_MISMATCH',
         ...(() => {
           const badBinding = canonicalJson({ ...approvalAction, businessId: 'news' });
@@ -275,15 +293,21 @@ it.runIf(process.platform === 'darwin')('executes rebuilt macOS RawDeskKeyAgent 
     for (const [op, targetId, err] of [
       ['budget.setLimit', 'budget.limit:accountCredits:agent-1', 'PROTOCOL_UNSUPPORTED'],
       ['budget.setLimit', 'budget.limit:business:news', 'INVALID_ARGUMENT'],
+      ['budget.setLimit', 'budget.limit:node:a\0b', 'INVALID_ARGUMENT'],
       ['budget.setLimit', 'proof-target', 'INVALID_ARGUMENT'],
       ['privacy.setGrant', 'privacy.grant:business:news:device-a:exec-1:api-key', 'INVALID_ARGUMENT'],
       ['privacy.setGrant', 'privacy.browserIdentityGrant:["business","studio","news","device-a","exec-1","api-key"]', 'INVALID_ARGUMENT'],
+      ['approvals.approve', 'card\0-9', 'INVALID_ARGUMENT'],
       ['approvals.setRules', 'row', 'OWNER_DIGEST_MISMATCH'],
     ] as const) {
       const v1 = makeChallenges(op, targetId, {}, 3);
       expect(macConfirm({ challenge: v1.macChallenge, shown: sha256(v1.details) }), `${op}:${targetId}`)
         .toEqual({ signed: false, error: err });
     }
+    const v1Valid = makeChallenges('budget.setLimit', 'budget.limit:world:studio', {}, 3);
+    expect(macConfirm({ challenge: v1Valid.macChallenge })).toEqual({ signed: false, error: 'OWNER_DIGEST_MISMATCH' });
+    const v1Mismatch = v1Valid.macChallenge.replace('"instanceId":"test"', '"instanceId":"other"');
+    expect(macConfirm({ challenge: v1Mismatch, shown: 'bad' })).toEqual({ signed: false, error: 'INSTANCE_MISMATCH' });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

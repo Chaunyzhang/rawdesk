@@ -63,8 +63,7 @@ func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instan
         let details = try nonempty(request?["settingsBytes"])
         review = try reviewOperation(identity: identity, controlId: control, challenge: data, details: details, binding: "")
     } else {
-        try check(shown != nil && validHex(shown!, count: 64) && request?["operationDigest"] as? String == shown, "OWNER_DIGEST_MISMATCH")
-        review = try reviewShownOperation(identity: identity, controlId: control, challenge: data, shown: shown!)
+        review = try reviewShownOperation(identity: identity, controlId: control, challenge: data, shown: shown ?? "")
     }
     func fresh() throws { try check(Date().timeIntervalSince1970 * 1000 < Double(review.expiry), "OWNER_CHALLENGE_EXPIRED") }
     try fresh()

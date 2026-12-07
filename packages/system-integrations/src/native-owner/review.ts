@@ -40,7 +40,7 @@ export function reviewChallengeEnvelope(identityJson: string, controlId: string,
     reject('INSTANCE_MISMATCH');
   if (world && operation !== 'owner.applySettings' && challenge.kind !== undefined) reject('INVALID_ARGUMENT');
   if (typeof operation !== 'string' || !operation.length ||
-      typeof targetId !== 'string' || !targetId.length ||
+      typeof targetId !== 'string' || !targetId.length || targetId.includes('\0') ||
       typeof challenge.challengeId !== 'string' || !challenge.challengeId.length ||
       !Number.isSafeInteger(challenge.expiresAtMs) || challenge.expiresAtMs < 0 ||
       !Number.isSafeInteger(targetVersion) || targetVersion < 0)
@@ -107,6 +107,7 @@ export function reviewChallenge(identityJson: string, controlId: string, raw: st
     const expectedKeys = rejectOp ? ['approvalId', 'actionId', 'bindingDigest', 'reason'] : ['approvalId', 'actionId', 'bindingDigest'];
     if (Object.keys(params).length !== expectedKeys.length || !expectedKeys.every(key => Object.hasOwn(params, key)))
       reject('INVALID_ARGUMENT');
+    if (typeof params.actionId !== 'string' || !params.actionId.length) reject('INVALID_ARGUMENT');
     if (rejectOp && (typeof params.reason !== 'string' || !params.reason.length)) reject('INVALID_ARGUMENT');
     if (!binding || bindingHash !== params.bindingDigest || params.approvalId !== targetId) reject('OWNER_DIGEST_MISMATCH');
     let parsed: unknown;

@@ -133,6 +133,24 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
   const accepted = [
     { label: 'batch settings (node budget + per-device cred/browser grants + rules)',
       challenge: batchChallenge, details: batchDetails, binding: '', trust: false, prompt: batchExpectedPrompt },
+    { label: 'standalone world budget edit',
+      ...(() => {
+        const d = ownerOperationBytes({ method: 'budget.setLimit', target, expectedVersion: 1,
+          params: { limit: { scope: worldScope, limit: 5_000_000 } } });
+        return { details: d, binding: '', trust: false,
+          challenge: canonicalJson({ world: target, controlId, challengeId: 'w1', expiresAtMs: Number.MAX_SAFE_INTEGER,
+            request: { operation: 'budget.setLimit', targetId: 'budget.limit:world:studio', targetVersion: 1, operationDigest: hash(d) } }),
+          prompt: '世界「studio」的预算设置（实例「test」，版本 1）\n世界预算上限改为5 USD' };
+      })() },
+    { label: 'standalone accountWindow budget edit',
+      ...(() => {
+        const d = ownerOperationBytes({ method: 'budget.setLimit', target, expectedVersion: 3,
+          params: { limit: { scope: windowScope, limit: 8500 } } });
+        return { details: d, binding: '', trust: false,
+          challenge: canonicalJson({ world: target, controlId, challengeId: 'aw1', expiresAtMs: Number.MAX_SAFE_INTEGER,
+            request: { operation: 'budget.setLimit', targetId: 'budget.limit:accountWindow:agent-1:weekly', targetVersion: 3, operationDigest: hash(d) } }),
+          prompt: '世界「studio」的预算设置（实例「test」，版本 3）\nAgent「agent-1」的「weekly」额度上限改为85%' };
+      })() },
     { label: 'standalone node budget clear',
       ...(() => {
         const d = ownerOperationBytes({ method: 'budget.setLimit', target, expectedVersion: 4,
@@ -254,6 +272,23 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
     { label: 'standalone approve replaced targetId', error: 'OWNER_DIGEST_MISMATCH',
       ...single('approvals.approve', 'other-card',
         { approvalId: 'card-1', actionId: 'act-1', bindingDigest: hash(approvalBinding) }, approvalBinding) },
+    { label: 'standalone approve empty actionId', error: 'INVALID_ARGUMENT',
+      ...(() => {
+        const b = canonicalJson({ ...approvalAction, actionId: '' });
+        return single('approvals.approve', 'card-1', { approvalId: 'card-1', actionId: '', bindingDigest: hash(b) }, b);
+      })() },
+    { label: 'standalone reject non-string actionId', error: 'INVALID_ARGUMENT',
+      ...(() => {
+        const b = canonicalJson({ ...approvalAction, actionId: 123 });
+        return single('approvals.reject', 'card-1',
+          { approvalId: 'card-1', actionId: 123, bindingDigest: hash(b), reason: 'wrong branch' }, b);
+      })() },
+    { label: 'standalone node budget NUL targetId', error: 'INVALID_ARGUMENT',
+      ...single('budget.setLimit', 'budget.limit:node:a\0b',
+        { limit: { scope: { kind: 'node', scopeId: 'a\0b', currency: 'USD' }, limit: 100 } }) },
+    { label: 'standalone approve NUL targetId', error: 'INVALID_ARGUMENT',
+      ...single('approvals.approve', 'card\0-1',
+        { approvalId: 'card\0-1', actionId: 'act-1', bindingDigest: hash(approvalBinding) }, approvalBinding) },
     { label: 'standalone approve legacy binding businessId', error: 'OWNER_DIGEST_MISMATCH',
       ...(() => {
         const b = canonicalJson({ ...approvalAction, businessId: 'news' });
@@ -301,11 +336,13 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
   for (const [op, targetId, err] of [
     ['budget.setLimit', 'budget.limit:accountCredits:agent-1', 'PROTOCOL_UNSUPPORTED'],
     ['budget.setLimit', 'budget.limit:business:news', 'INVALID_ARGUMENT'],
+    ['budget.setLimit', 'budget.limit:node:a\0b', 'INVALID_ARGUMENT'],
     ['budget.setLimit', 'proof-target', 'INVALID_ARGUMENT'],
     ['budget.setLimit', 'budget.limit:world:other', 'OWNER_DIGEST_MISMATCH'],
     ['privacy.setGrant', 'privacy.grant:business:news:laptop-a:worker-1:api-key', 'INVALID_ARGUMENT'],
     ['privacy.setGrant', 'privacy.browserIdentityGrant:["business","studio","news","laptop-a","worker-1","api-key"]', 'INVALID_ARGUMENT'],
     ['privacy.setGrant', 'privacy.grant:world:other:laptop-a:worker-1:api-key', 'OWNER_DIGEST_MISMATCH'],
+    ['approvals.approve', 'card\0-1', 'INVALID_ARGUMENT'],
     ['approvals.setRules', 'row', 'OWNER_DIGEST_MISMATCH'],
   ] as const) {
     const { ch, d } = single(op, targetId, {});
@@ -320,7 +357,4 @@ it('keeps TS, Windows/Linux review-source.h, and Swift EmbeddedSettingsReview id
   expect(programs.enrollment(canonicalJson({ ...config, address: { ...config.address, instanceId: 'test' } })).prompt)
     .toContain('为实例「test」登记预算凭据');
   expect(programs.swift.desktopEnrollmentPrompt('dev-proof')).toContain('为开发实例「dev-proof」登记预算凭据');
-  // Window budget helper keeps exact world scope tuple alignment.
-  expect(windowScope.windowId).toBe('weekly');
-  expect(worldScope.scopeId).toBe(target.worldId);
 });
