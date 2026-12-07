@@ -35,7 +35,7 @@ it('lists every inbox kind produced by the engine and its domains', () => {
       const fields = new Map(node.properties.flatMap(field =>
         field.name && ts.isIdentifier(field.name) ? [[field.name.text, field] as const] : []));
       const kind = fields.get('kind');
-      if (kind && fields.has('itemId') && fields.has('body') && (fields.has('visibility') || fields.has('sourceRole'))) {
+      if (kind && !fields.has('category') && fields.has('itemId') && fields.has('body') && (fields.has('visibility') || fields.has('sourceRole'))) {
         if (ts.isPropertyAssignment(kind)) {
           values(kind.initializer).forEach(value => kinds.add(value));
         } else if (ts.isShorthandPropertyAssignment(kind)) {

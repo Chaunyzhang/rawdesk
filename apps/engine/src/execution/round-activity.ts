@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { ActivityEvent, Message, RoleAddress } from '@rawdesk/contracts/base';
 import type { ActionResult, ApprovalConsumption, ManagedAction } from '@rawdesk/contracts/approval';
 import type { ActivityDetail, OriginalRecord, ReadRoundsParams, RoundActivityItem, RoundActivitySnapshot, RoundActivityView } from '@rawdesk/contracts/original';
-import type { OriginalSource, RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
+import type { OriginalSource, RoundAttempt, RoundRef, ToolProgressReading } from '@rawdesk/contracts/round';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import type { AuthenticatedCaller, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import type { WorkRequest } from '@rawdesk/command-runtime/work-ports';
@@ -295,7 +295,12 @@ function boundedSnapshot(snapshot: RoundActivitySnapshot, max: number, start: nu
   return result;
 }
 
-function canReadRound(db: DatabaseSync, caller: AuthenticatedCaller, target: RoleAddress) {
+export function toolProgressSource(holder: RoleAddress, sourceId: string, { round, reading }: { round: RoundRef; reading: ToolProgressReading }) {
+  return { holder, sourceId, round, body: reading.body,
+    activity: { kind: 'toolResult' as const, ...(reading.toolCallId && { toolCallId: reading.toolCallId }) } };
+}
+
+export function canReadRound(db: DatabaseSync, caller: AuthenticatedCaller, target: RoleAddress) {
   if (caller.principal === 'owner') return true;
   const session = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
   if (!session || session.role.roleId !== caller.subjectId || session.role.companyId !== target.companyId ||
@@ -394,8 +399,7 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
   for (const r of rows) {
     if (r.domain === 'execution.toolProgress') {
       const progress = JSON.parse(String(r.value_json));
-      if (!visible({ holder: target, sourceId: String(r.id), round: progress.round,
-        activity: { kind: 'toolResult', toolCallId: progress.reading.toolCallId } })) continue;
+      if (!visible(toolProgressSource(target, String(r.id), progress))) continue;
       if (sourceId) progressCommit = Number(r.commit_sequence);
       const group = rounds.get(progress.round.attemptId)!;
       (group.view.latestProgress ??= []).push(progress.reading);
@@ -418,8 +422,11 @@ export function readRoundActivity(db: DatabaseSync, request: WorkRequest<'conver
     // The collected copy follows the immutable driver/source row. Keep its wire details and original order.
     if (group.items.has(recordId)) continue;
     group.sequence = Math.max(group.sequence, Number(r.commit_sequence));
+    const activity = detail(source);
+    if (activity.kind === 'speech' && (source.kind === 'action' || source.kind === 'reply' || source.kind === 'message'))
+      activity.speechSource = source.kind;
     group.items.set(recordId, { round: source.round, holder: source.holder, sourceId: source.sourceId, recordId,
-      commitSequence: Number(source.sourceSequence ?? (r.domain === 'memory.original' ? sourceSequence(source) : undefined) ?? r.commit_sequence), activity: detail(source), body: source.body });
+      commitSequence: Number(source.sourceSequence ?? (r.domain === 'memory.original' ? sourceSequence(source) : undefined) ?? r.commit_sequence), activity, body: source.body });
   }
   const changed = [];
   for (const { view, sequence, detailed, legacyTool, items } of rounds.values()) {

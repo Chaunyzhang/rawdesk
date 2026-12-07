@@ -439,6 +439,7 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
 
   private async record(frame: TreeOutput): Promise<'new' | 'replayed'> {
     checkHeader(frame.header, this.ports.proxy.header(frame.header.requestId));
+    const observedAtMs = Date.now();
     const result = await this.store.record(frame, state => {
       if (frame.stream === 'stdout') {
         const bytes = Buffer.concat([Buffer.from(state.partialLine, 'base64'), Buffer.from(frame.bytesBase64, 'base64')]);
@@ -452,14 +453,14 @@ export class HostedSession<Frame extends SessionOpen = D.OpenRound> {
           const opening = launch && this.ports.opening?.(launch);
           const config = opening ? { ...this.config!, opening, accountState: (report: Omit<D.AccountReport, 'header'>) =>
             enqueueHarnessReport(state, report) } : this.config!;
-          const reports = translateClaudeControlLine(state.active, config, line, frame.sequence, Date.now(),
+          const reports = translateClaudeControlLine(state.active, config, line, frame.sequence, observedAtMs,
             consumptionId ? snapshot => reconcileResultUsage(state, consumptionId, snapshot, this.ports.modelUsageDifferences) : undefined, state);
           recordClaudeReports(state, reports, line, frame.sequence, opening?.session);
           if (reports.some(report => report.kind === 'driver.terminal')) delete state.active;
         }
         state.partialLine = bytes.subarray(start).toString('base64');
       }
-    });
+    }, () => this.engine.flush());
     this.engine.flush();
     return result;
   }

@@ -23,7 +23,7 @@ import { recordTerminalLoops, recoverWakeWork, triggerHandlers } from '../../../
 import { releaseWaitRounds } from '../../../src/execution/wait-boundary.js';
 import { consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
 import { ingestInterventionReport } from '../../../src/execution/intervene.js';
-import { refreshExecutionConfig } from '../../../src/execution/account-config.js';
+import { missingAccountNotice, refreshExecutionConfig } from '../../../src/execution/account-config.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { assignmentSettings, creatorAgent } from '../../../src/execution/round-config.js';
 import { nextMailSelection, prepareMailWake, put, type WakeRequest } from '../../../src/execution/wake.js';
@@ -177,6 +177,31 @@ function appointEditor(f: ReturnType<typeof setup>) {
   });
   return { accountRef, identity };
 }
+
+it('clears only the missing-Agent reminder for the dispatched role and work scope in the opening commit', () => {
+  const f = setup();
+  expect(f.offer(global, 'offer', office, editor).status).toBe('applied');
+  expect(prepareRound(f.deps, editor)).toBeUndefined();
+  f.write(tx => {
+    tx.apply(missingAccountNotice(tx, editor, business('b')));
+    tx.apply(missingAccountNotice(tx, ceo, global));
+  });
+  const item = (roleId: string, businessId: string | null) => JSON.stringify(['execution.accountMissing', businessId, roleId]);
+  const reminder = item(editor.roleId, null);
+  const row = f.db.prepare("SELECT commit_sequence, value_json->>'$.status' AS status FROM current_rows WHERE domain=? AND id=?");
+  const readReminder = (id: string) => row.get('owner-inbox.item', id);
+  expect(readReminder(reminder)?.status).toBe('open');
+  const { accountRef } = appointEditor(f);
+  expect(readReminder(reminder)?.status).toBe('open');
+
+  const opened = prepareRound(f.deps, editor)!;
+  expect(opened).toMatchObject({ scope: global, config: { accountRef }, intent: { workspace: office, messageIds: ['offer'] } });
+  const intent = row.get('execution.mailIntent', opened.intent.round.attemptId)!;
+  expect(readReminder(reminder)).toEqual({ status: 'resolved', commit_sequence: intent.commit_sequence });
+  expect(readReminder(item(editor.roleId, 'b'))?.status).toBe('open');
+  expect(readReminder(item(ceo.roleId, null))?.status).toBe('open');
+  expect(readReminder(item(editor.roleId, 'a'))).toBeUndefined();
+});
 
 it.each(['wait', 'loop'] as const)('opens the company-scope %s on the business Agent after the original round ends', async kind => {
   const f = setup(), { accountRef } = appointEditor(f);

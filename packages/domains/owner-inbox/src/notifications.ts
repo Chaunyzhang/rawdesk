@@ -12,16 +12,16 @@ function targetKey({ deviceId, instanceId, companyId, kind, subjectId }: Message
   return [deviceId, instanceId, companyId, kind, subjectId];
 }
 
-const settingsRef = (tx: Reader) => ({ domain: 'notifications.settings', id: tx.company.companyId });
+export const notificationSettingsRef = (companyId: string) => ({ domain: 'notifications.settings', id: companyId });
 
 export function notificationStatus(tx: Reader): NotificationStatus {
-  const row = tx.readRow(settingsRef(tx));
+  const row = tx.readRow(notificationSettingsRef(tx.company.companyId));
   return row ? { settings: row.value as NotificationSettings, version: row.version }
     : { settings: { enabled: false, sound: false }, version: 0 };
 }
 
 export function configureNotifications(tx: Reader, settings: NotificationSettings) {
-  const ref = settingsRef(tx);
+  const ref = notificationSettingsRef(tx.company.companyId);
   const previous = notificationStatus(tx);
   if (settings.enabled === previous.settings.enabled && settings.sound === previous.settings.sound) {
     return { result: previous, rows: [] };

@@ -173,6 +173,7 @@ export function turnObservations(method: string, p: Fields, binding: TurnBinding
     const item = fields(p.item);
     const completed = method === 'item/completed';
     const detail = activity(item, completed);
+    if (detail.kind === 'speech' && (!completed || typeof item.text !== 'string' || !item.text)) return [];
     if (completed && detail.kind === 'toolResult') {
       return [{ kind: 'driver.toolResult', target, header, sourceRef, activity: { ...detail,
         vendorResult: JSON.stringify(item), isError: item.status === 'failed' || item.status === 'declined' },
@@ -182,8 +183,8 @@ export function turnObservations(method: string, p: Fields, binding: TurnBinding
     return [{ kind: 'driver.activity', target, header, sourceRef, activity: detail, body }];
   }
   if (typeof p.itemId === 'string' && typeof p.delta === 'string' && p.delta) {
-    if (method === 'item/agentMessage/delta') return [{ kind: 'driver.activity', target, header, sourceRef,
-      activity: { kind: 'speech' }, body: p.delta }];
+    if (method === 'item/agentMessage/delta') return [{ kind: 'driver.speechDraft', target, header,
+      segmentId: p.itemId, delta: p.delta, sequence: evidence.sequence, observedAtMs: evidence.observedAtMs }];
     if (method === 'item/commandExecution/outputDelta') return [{ kind: 'driver.toolProgress', target, header,
       reading: { toolCallId: p.itemId, sourceSequence: evidence.sequence, body: p.delta } }];
   }

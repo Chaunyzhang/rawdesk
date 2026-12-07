@@ -20,7 +20,7 @@ import { accountIsStopped, accountStatusRef, observeAccountStatus, readAccountSt
 import { readRegisteredAccount, registerAccount, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
 import { placementRef } from '@rawdesk/occupancy/attempt';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
-import { record } from '@rawdesk/owner-inbox/item';
+import { agentName, clearReminder, failureBody, openReminder, organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
 import { roleAgent } from './role-agent.js';
 import { sameVendorRound } from './ingest.js';
@@ -29,7 +29,7 @@ import { sessionResources } from './subagent-reports.js';
 import { attemptRef, intentRef, nextMailSelection, occurrenceSelection, put, type MailIntent, type WakeRequest } from './wake.js';
 
 const loginKind = 'execution.ACCOUNT_LOGIN_REQUIRED';
-const loginItem = (id: string) => ({ domain: 'owner-inbox.item', id: JSON.stringify([loginKind, 'account', id]) });
+const quotaKind = 'execution.ACCOUNT_QUOTA_EXHAUSTED';
 const vendorRound = (tx: TransactionReader, id: string) =>
   tx.readRow({ domain: 'execution.vendorRound', id })?.value as VendorRoundRef | undefined;
 
@@ -66,18 +66,18 @@ function writeObservation(tx: WriteTransaction, observed: AccountState, origin: 
   if (origin.attemptId && account.sourceRef === observed.sourceRef &&
       ['loginRequired', 'cooldown', 'exhausted'].includes(account.state))
     put(tx, { domain: 'execution.accountStop', id: account.accountRef }, { sourceRef: account.sourceRef, attemptId: origin.attemptId });
-  const ref = loginItem(account.accountRef);
-  const item = tx.readRow(ref);
-  if (account.state === 'loginRequired' && item?.value.status !== 'open') {
-    const location = { ...origin.scope, sourceRole: origin.role, conversationId: origin.conversationId,
-      sourceId: account.sourceRef!, status: 'open' as const };
-    if (item) {
-      const { scope, companyId, businessId, ...history } = item.value;
-      put(tx, ref, { ...history, ...location });
-    } else tx.apply(record(tx, { ...location, itemId: ref.id, kind: loginKind, visibility: 'owner',
-      body: '账号 ' + account.accountRef + ' 需要在官方程序中重新登录。' }));
-  } else if (account.state === 'available' && item?.value.status === 'open') {
-    put(tx, ref, { ...item.value, status: 'resolved' });
+  for (const kind of [loginKind, quotaKind] as const) {
+    const itemId = JSON.stringify([kind, 'account', account.accountRef]);
+    const active = kind === loginKind ? account.state === 'loginRequired' : account.state === 'exhausted' || account.state === 'cooldown';
+    if (active && tx.readRow({ domain: 'owner-inbox.item', id: itemId })?.value.status !== 'open') {
+      const role = organizationName(tx, 'role', origin.role.roleId) ?? '这个岗位';
+      tx.apply(openReminder(tx, { ...origin.scope, sourceRole: origin.role, conversationId: origin.conversationId,
+        sourceId: account.sourceRef ?? itemId, status: 'open', itemId, kind: kind, visibility: 'owner',
+        body: failureBody(kind, role, agentName(tx, account.accountRef)) }, { ...account }));
+    } else if (account.state === 'available') {
+      const rows = clearReminder(tx, itemId, kind);
+      if (rows.length) tx.apply({ rows });
+    }
   }
   return account;
 }

@@ -156,6 +156,8 @@ it('keeps every letter and redeems one wake per original account across repeated
     const multiple = (current: typeof a) => Promise.all(
       [1, 2, 3].map(i => current.recheck(current.request(), async () => current.official(1000 + i))));
     const aResults = (await multiple(a)).filter(Boolean);
+    const quotaId = JSON.stringify(['execution.ACCOUNT_QUOTA_EXHAUSTED', 'account', a.accountRef]);
+    expect(f.write(tx => tx.readRow({ domain: 'owner-inbox.item', id: quotaId }))?.value.status).toBe('resolved');
     expect(aResults).toHaveLength(1);
     expect(aResults[0]?.messageIds).toEqual([a.accountRef + '/one', a.accountRef + '/two']);
     expect(f.write(tx => tx.readRow({ domain: 'execution.accountRecovery', id: aResults[0]!.round.attemptId }))?.value)

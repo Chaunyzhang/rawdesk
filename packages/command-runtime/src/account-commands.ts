@@ -8,6 +8,7 @@ import {
   accountBindingChange, accountBindingRef, readAccountBinding, readRegisteredAccount, registerAccount, selectAccount,
   type AccountIdentityEvidence,
 } from '@rawdesk/occupancy/accounts';
+import { clearAgentMissing } from '@rawdesk/owner-inbox/system-messages';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { organizationObject } from '@rawdesk/organization/relations';
 import { canAppointRole } from '@rawdesk/organization/workers';
@@ -108,7 +109,8 @@ export function accountHandlers(ports: AccountCommandPorts) {
       const decision = bindRegisteredAccount(commandId, readRegisteredAccount(tx, selection.accountRef),
         { role: target, scope, selection, version: expectedVersion + 1, occupancyGeneration },
         () => readAccountBinding(tx, target, scope)?.selection ?? ports.legacySelection?.(tx, target, scope));
-      if ('error' in decision || !occupied) return decision;
+      if ('error' in decision) return decision;
+      if (!occupied) return { ...decision, changes: { rows: [...clearAgentMissing(tx, target, scope), ...decision.changes.rows] } };
       const binding = decision.result;
       if (!mode) return failure(commandId, 'INVALID_ARGUMENT', 'params.mode');
       if (!ports.handoff) return failure(commandId, 'PROTOCOL_UNSUPPORTED', 'occupancy.handoff');

@@ -18,6 +18,7 @@ export interface Prompt {
   id: RpcId;
   consumptionId: string;
   originalRequestId: string;
+  messageIds?: [string, ...string[]];
   seenUpdate: boolean;
   cancelled: boolean;
 }
@@ -136,6 +137,7 @@ export function quotaWindows(snapshot: Fields, accountRef: string, observedAtMs:
 
 export type Observation =
   | ReturnType<typeof promptTerminal>
+  | Omit<import('@rawdesk/contracts/driver').VendorAccepted, 'header'>
   | { kind: 'missingTerminal'; target: VendorRoundRef; requestId: RpcId; reason: string }
   | { kind: 'driver.cancelReady'; target: VendorRoundRef; evidenceRef: string }
   | { kind: 'permission'; request: PendingApproval }

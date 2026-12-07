@@ -429,13 +429,22 @@ export type ActivityDetail = {
     isError?:          boolean;
     kind:              ActivityKind;
     parentToolCallId?: string;
-    taskId?:           string;
-    toolCallId?:       string;
-    toolName?:         string;
-    vendorResult?:     string;
+    /**
+     * Provenance in the round read view. A reply is the copy delivered to the conversation.
+     */
+    speechSource?: SpeechSource;
+    taskId?:       string;
+    toolCallId?:   string;
+    toolName?:     string;
+    vendorResult?: string;
 }
 
 export type ActivityKind = "speech" | "toolCall" | "command" | "toolResult" | "fileChange" | "subagent" | "backgroundTask" | "approval" | "intervention" | "interrupt" | "message" | "terminal" | "vendorEvent";
+
+/**
+ * Provenance in the round read view. A reply is the copy delivered to the conversation.
+ */
+export type SpeechSource = "action" | "reply" | "message";
 
 export type RoundActivityKind = "driver.activity";
 

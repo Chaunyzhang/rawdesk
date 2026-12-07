@@ -51,6 +51,7 @@
       "additionalProperties": false,
       "properties": {
         "kind": {"type": "string", "enum": ["speech", "toolCall", "command", "toolResult", "fileChange", "subagent", "backgroundTask", "approval", "intervention", "interrupt", "message", "terminal", "vendorEvent"]},
+        "speechSource": {"type": "string", "enum": ["action", "reply", "message"], "description": "Provenance in the round read view. A reply is the copy delivered to the conversation."},
         "toolCallId": {"type": "string"},
         "parentToolCallId": {"type": "string"},
         "toolName": {"type": "string"},
@@ -438,6 +439,20 @@
         "parameterDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
       },
       "required": ["header", "permit", "tree", "workspace", "parameterDigest"]
+    },
+    "SpeechDraftReport": {
+      "description": "Ephemeral text delta from the original vendor stream. The host orders deltas on its negotiated report channel. Discard on restart.",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string", "enum": ["driver.speechDraft"]},
+        "header": {"$ref": "#/definitions/FrameHeader"},
+        "target": {"$ref": "driver.json#/definitions/VendorRoundRef"},
+        "segmentId": {"type": "string", "minLength": 1},
+        "delta": {"type": "string", "minLength": 1},
+        "sequence": {"type": "integer", "minimum": 1},
+        "observedAtMs": {"type": "integer", "minimum": 0}
+      },
+      "required": ["kind", "header", "target", "segmentId", "delta", "sequence", "observedAtMs"]
     }
   }
 }

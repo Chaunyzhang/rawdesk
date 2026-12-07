@@ -1,3 +1,4 @@
+import { publishInboxChanges } from '@rawdesk/command-runtime/inbox-commands';
 import { watchExecutionConfig } from './execution/account-config.js';
 import { rescanAgents } from './execution/agent-commands.js';
 import { artifactLeaseCommits, artifactTransport, companyArtifacts } from './execution/peer-artifacts.js';
@@ -36,7 +37,7 @@ import {
 import { peerReconciliation } from './execution/peer-approval.js';
 import { deliveryStore } from './execution/broker.js';
 import { companyAccountProbes } from './execution/account-probes.js';
-import { reconcileRetiredLaunch } from './execution/prepare-round.js';
+import { reconcileRetiredLaunch, watchRoundProfiles } from './execution/prepare-round.js';
 import { supervisorPeerExecution } from './execution/peer-placement.js';
 import { companyPlacement } from './execution/placement.js';
 import { interruptHandler } from './execution/intervene.js';
@@ -50,7 +51,7 @@ import type { IdleRound } from './execution/prepare-round.js';
 import { roundWriterActions } from './execution/reconnect-actions.js';
 import { assignmentSettings, budgetCommands, companyPricing, creatorAgent } from './execution/round-config.js';
 import { type LiveControl, roundControls } from './execution/round-control.js';
-import { roundLinkMessages, roundPermitMessages, roundReportMessages } from './execution/round-messages.js';
+import { roundLinkMessages, roundPermitMessages, liveRoundReportMessages } from './execution/round-messages.js';
 import { mailSchedule } from './execution/schedule.js';
 import { prepareBoundaryWake } from './execution/round-boundary.js';
 import { workCommands } from './execution/work-commands.js';
@@ -111,12 +112,14 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const collection = startCollection(finalReaders, options, company, db, bound.transactions);
   if (state.active && !previous) collection.register(identity);
   if (state.active) collection.start();
-  const writer = peerMailCommits(artifactLeaseCommits(collection.writer, options, company, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
-  const control = controls(options, workerData.enrollment);
   const committed = new BroadcastChannel(options.launch + '/' + company.companyId);
+  const inboxRows = db.prepare("SELECT 1 FROM current_rows WHERE domain='owner-inbox.item' AND commit_sequence=? LIMIT 1");
+  const inboxWriter = publishInboxChanges(collection.writer, sequence => !!inboxRows.get(sequence), sequence => committed.postMessage(sequence));
+  const writer = peerMailCommits(artifactLeaseCommits(inboxWriter, options, company, (peer): void => peerArtifacts.unpaired(peer)), (): void => peerMail.notify());
+  const control = controls(options, workerData.enrollment);
   const root = options.endpoint.instanceRoot;
-  const profiles = watchExecutionConfig(root, new BroadcastChannel('execution-config/' + options.launch));
   const mail = mailHandlers(options.presets, company, dirname(workerData.path), creatorAgent(root));
+  const profiles = watchRoundProfiles(root, new BroadcastChannel('execution-config/' + options.launch), () => schedule());
   const idle = new Map<string, IdleRound>();
   const sockets = new Set<Socket>();
   const actor: AuthenticatedCaller = { source: options.instance, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
@@ -159,7 +162,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
   const writeHandlers = new Map([...work.handlers, ...placement.handlers, ...Object.entries(companySkillCommands(options, writer, committed)),
     ...workspaceCommands(options, company, writer, work.pending)]);
   writeHandlers.set('actions.reconcile', peerReconciliation(options, db, commit, mutations.get('actions.reconcile')!, work.handlers.get('actions.reconcile')!));
-  writeHandlers.set('agents.rescan', rescanAgents(options, writer, commit, profiles.publish));
+  writeHandlers.set('agents.rescan', rescanAgents(options, writer, commit, profiles.rescanned));
   writeHandlers.set('devices.attachVm', devices.attach);
   writeHandlers.set('approvals.request', approvalRequestCommand({ options, company, db, writer, committed, decisionsChanged }));
   const cliTools = createSessionTools(groups, writeHandlers);
@@ -171,7 +174,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
     messages: new Map(Object.entries({
       ...roundLinkMessages,
       ...roundPermitMessages,
-      ...roundReportMessages,
+      ...liveRoundReportMessages(collection.drafts),
     })),
   };
   const actions = new Map(Object.entries({
@@ -179,7 +182,7 @@ function companyWriter(options: Start, company: CompanyAddress) {
     deviceTrust: peerMail.trust(devices.trust),
     peerMail: peerMail.incoming, peerArtifact: peerArtifacts.incoming,
     ...runtimeActions({ db, options, company, actor, commit, mail, cut, bound, collection, state, schedule, recover }),
-    ...roundWriterActions({ observeAccount: probes.observe, db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule }),
+    ...roundWriterActions({ drafts: collection.drafts, observeAccount: probes.observe, db, commit, identity, root, liveControls, controlForRound, tools, sessions, committed, schedule }),
     ...managedToolActions({ options, company, db, writer, commit, committed }),
   }));
   const commands = new Map<string, CompanyCommand>([
