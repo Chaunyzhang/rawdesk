@@ -140,7 +140,7 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     const pm = roleBy('PM');
     const leader = roleBy('Leader');
     const bindings = await client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'agents.bindings', target: world, params: {} }) as {
-      roles: { role: RoleAddress; scope: { scope: 'business'; worldId: string; businessId: string } }[];
+      roles: { role: RoleAddress; scope: { scope: 'world'; worldId: string } | { scope: 'node'; worldId: string; scopeId: string } }[];
     };
     const scope = bindings.roles.find(entry => entry.role.roleId === pm.roleId)!.scope;
     const { result: { accountRef } } = await setup<{ accountRef: string }>('occupancy.registerAccount', world,

@@ -26,14 +26,14 @@ export function roleAgent(tx: TransactionReader, role: RoleAddress, scope?: Exec
     return { selectionScope, selection, agent, execution: agent?.execution, version, provenance, model: selection?.model, ...result };
   }
   const current = !scope && occupancyOf(tx, role, false).current;
-  const work = scope ?? (current && current.sessionId && (current.scope || current.businessId)
+  const work = scope ?? (current && current.sessionId && current.scope
     ? readExecutionScope(tx.world.worldId, current) : workScope(tx, {}, role));
   const selected = at(work);
   if (scope && !useHomeScope || selected.provenance === 'explicit' || selected.provenance === 'inherited') {
     return selected;
   }
   const home = organizationObject(tx, { kind: 'role', id: role.roleId })?.values.executionScope;
-  if (!home || home.scope === work.scope && home.businessId === work.businessId) {
+  if (!home || home.scope === work.scope && (home.scope !== 'node' || work.scope !== 'node' || home.scopeId === work.scopeId)) {
     return selected;
   }
   const appointed = at(readExecutionScope(tx.world.worldId, home));

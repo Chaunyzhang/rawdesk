@@ -42,12 +42,12 @@ export function worldForPeer(root: string, executor: PeerIdentity, generation: n
     put(tx, trustRef(execution), { peer: executor, connectionGeneration: generation, paired: true, decisionId: 'pair' });
     return result.result.accountRef;
   });
-  const ref = grantRef({ businessId: 'a', execution, credentialRef: 'sample' });
-  const grant = (granted: boolean) => commit('test.grant', tx => put(tx, ref, { businessId: 'a', execution,
+  const ref = grantRef({ scope: 'node', worldId: world.worldId, scopeId: 'a', execution, credentialRef: 'sample' });
+  const grant = (granted: boolean) => commit('test.grant', tx => put(tx, ref, { scope: 'node', worldId: world.worldId, scopeId: 'a', execution,
     credentialRef: 'sample', granted, decisionId: randomUUID() }));
   grant(true);
   commit('test.browserGrant', tx => {
-    const scope = { businessId: 'a', execution, resourceKind: 'browserIdentity' as const, credentialRef: 'missing-browser' };
+    const scope = { scope: 'node' as const, worldId: world.worldId, scopeId: 'a', execution, resourceKind: 'browserIdentity' as const, credentialRef: 'missing-browser' };
     put(tx, grantRef(scope), { ...scope, granted: true, decisionId: randomUUID() });
   });
   const unused = (): never => { throw Error('Unexpected service'); };

@@ -68,10 +68,10 @@ export function setRules(tx: Reader, request: RequestEnvelope<'approvals.setRule
   return { result, changes: { rows: [change(rulesRef.domain, rulesRef.id, result, version)] } };
 }
 
-export function actionFor(tx: Reader, actionId: string): ManagedAction<'wire'> {
+export function actionFor(tx: Reader, actionId: string): ManagedAction {
   const row = tx.readRow({ domain: 'approvals.action', id: actionId });
   if (!row) throw new ApprovalError('INVALID_ARGUMENT', 'actionId');
-  return row.value as ManagedAction<'wire'>;
+  return row.value as ManagedAction;
 }
 
 export function approvalFor(tx: Reader, approvalId: string) {
@@ -85,7 +85,7 @@ export function publicApproval({ approvalId, actionId, itemId, state }: Approval
   return { approvalId, actionId, itemId, state };
 }
 
-export function request(tx: Reader, action: ManagedAction<'wire'>, item: InboxItem<'wire'>, conditionsDigest?: string, content: Report = {}, unpinnedConditions?: string) {
+export function request(tx: Reader, action: ManagedAction, item: InboxItem, conditionsDigest?: string, content: Report = {}, unpinnedConditions?: string) {
   const { actionId } = action.binding;
   const approvalId = approvalIdFor(actionId);
   const previous = tx.readRow(approvalRef(approvalId));
@@ -118,7 +118,7 @@ export function request(tx: Reader, action: ManagedAction<'wire'>, item: InboxIt
   ] } };
 }
 
-export function bindingInvalidation(original: ActionBinding<'wire'>, current: ActionBinding<'wire'>, nowMs: number): Invalidation | undefined {
+export function bindingInvalidation(original: ActionBinding, current: ActionBinding, nowMs: number): Invalidation | undefined {
   if (nowMs >= original.expiresAtMs) return expiredApproval;
   if (!isDeepStrictEqual(original.request, current.request)) return { state: 'requestClosed', reason: '原工具调用或其连接已改变。' };
   if (!isDeepStrictEqual(original.originalAction.round, current.originalAction.round) || !isDeepStrictEqual(original.execution, current.execution)) {
@@ -172,7 +172,7 @@ export function decide(tx: Reader, request: DecisionRequest, owner: OwnerDecisio
 }
 
 // The caller resolves current from the live request inside this same write transaction.
-export function consume(tx: Reader, approvalId: string, decisionId: string, current: ActionBinding<'wire'>, commandId: string, nowMs: number) {
+export function consume(tx: Reader, approvalId: string, decisionId: string, current: ActionBinding, commandId: string, nowMs: number) {
   const { value, version } = approvalFor(tx, approvalId);
   const original = actionFor(tx, value.actionId).binding;
   const decision = tx.readRow({ domain: 'approvals.decision', id: decisionId })?.value as ApprovalDecision | undefined;

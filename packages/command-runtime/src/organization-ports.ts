@@ -19,7 +19,7 @@ export type OrganizationRequest<M extends OrganizationMethod = OrganizationMetho
 
 // The receiver supplies the authenticated connection or session, never a caller from params.
 export function checkOrganizationCreate(
-  command: OrganizationRequest<'organization.create'>, caller: AuthenticatedCaller & { session?: SessionToken<'wire'> },
+  command: OrganizationRequest<'organization.create'>, caller: AuthenticatedCaller & { session?: SessionToken },
 ): CommandError | undefined {
   const { target, params, commandId } = command;
   if ('executionScope' in params && params.executionScope.worldId !== target.worldId) {

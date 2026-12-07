@@ -43,12 +43,12 @@ export function registered(tx: RowReader, ref: ArtifactVersionRef) {
   return value && isDeepStrictEqual(value.ref, ref) ? value : undefined;
 }
 
-function assignmentFor(tx: RowReader, id: string): Assignment<'wire'> {
+function assignmentFor(tx: RowReader, id: string): Assignment {
   const row = tx.readRow({ domain: 'assignments.assignment', id });
   if (!row) throw Object.assign(new Error('Unknown assignment'), {
     code: 'INVALID_ARGUMENT', location: 'params.assignmentId', retry: 'correctInput',
   });
-  return row.value as Assignment<'wire'>;
+  return row.value as Assignment;
 }
 
 function treeFor(tx: RowReader, worktreeId: string, assignmentId: string, holder: InstanceAddress) {
@@ -58,11 +58,10 @@ function treeFor(tx: RowReader, worktreeId: string, assignmentId: string, holder
   return tree;
 }
 
-function assignmentDirectory(worldId: string, assignment: Assignment<'wire'>) {
+function assignmentDirectory(worldId: string, assignment: Assignment) {
   const owner = readExecutionScope(worldId, assignment);
   const hash = createHash('sha256');
-  if (owner.scope === 'business') return hash.update(owner.businessId).digest('hex');
-  // Old business IDs can be any string. Their directories are always bare hex.
+  if (owner.scope === 'node') return hash.update(owner.scopeId).digest('hex');
   return 'world-' + hash.update('world\0').update(owner.worldId).digest('hex');
 }
 
@@ -161,7 +160,7 @@ export interface DeliveryServices {
   };
   // Receiver supplies the addressed world's committed snapshot and current read authority.
   readWorld<T>(world: WorldAddress, read: (tx: WorldReader) => T): Promise<T>;
-  canRead(tx: WorldReader, caller: AuthenticatedCaller, assignment: Assignment<'wire'>): boolean;
+  canRead(tx: WorldReader, caller: AuthenticatedCaller, assignment: Assignment): boolean;
 }
 
 export function createDeliveryStore(services: DeliveryServices): ArtifactPort {

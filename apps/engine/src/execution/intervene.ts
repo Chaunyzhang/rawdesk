@@ -118,7 +118,7 @@ export const interruptHandler: CommandHandler = { decide(tx, wire) {
 
 function currentAttempt(tx: TransactionReader, round: RoundRef) {
   const current = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
-  const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt | undefined;
   return current?.attemptId === round.attemptId && current.occupancyGeneration === round.occupancyGeneration &&
     current.sessionId === round.sessionId && isDeepStrictEqual(attempt?.binding.round, round) && !attempt?.terminalSourceId &&
     attempt?.state !== 'released' && attempt?.state !== 'terminated'
@@ -143,11 +143,11 @@ export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, rou
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
   const owner = intent?.scope ?? readExecutionScope(tx.world.worldId, attempt.binding);
   for (const row of rows) {
-    const mail = JSON.parse(String(row.mail)) as Message<'wire'>;
+    const mail = JSON.parse(String(row.mail)) as Message;
     const queued = queuedDelivery(mail, round.role);
     const selected = dispatchWorkspace(tx, round.role, mail, db);
     if (mode === 'nextRound' || (selected && !isDeepStrictEqual(selected, intent?.workspace)) ||
-        !isDeepStrictEqual(mailScope(tx, round.role, mail, owner), owner) || !matchesMailGroup(tx, round.role, owner, mail, intent?.roleInput)) {
+        !isDeepStrictEqual(mailScope(tx, round.role, mail), owner) || !matchesMailGroup(tx, round.role, owner, mail, intent?.roleInput)) {
       tx.apply(recordDelivery(tx, { ...queued, state: 'nextRound' }));
     } else {
       tx.apply(recordDelivery(tx, { ...queued, round, state: 'dispatching' }));
@@ -256,12 +256,12 @@ export function takeHarnessMail(db: DatabaseSync, tx: WriteTransaction, round: R
 
 function interventionInput(tx: TransactionReader, intent: MailIntent, session: D.HostSession, batch: MailBatch) {
   const inputs = batch.messageIds.map(id => {
-    const mail = tx.readRow({ domain: 'conversations.message', id })!.value as Message<'wire'>;
+    const mail = tx.readRow({ domain: 'conversations.message', id })!.value as Message;
     const { messageId, body, conversationId, recipients, sender, causeId, causeKind } = mail;
     return { messageId, body, conversationId, recipients, sender, workspace: mail.workspace ?? intent.workspace,
       ...(causeId && { causeId }), ...(causeKind && { causeKind }) };
   }).sort((a, b) => Number(b.sender.kind === 'owner') - Number(a.sender.kind === 'owner'));
-  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit<'wire'>;
+  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit;
   return { session, target: batch.target, permit, originalRequestId: batch.promptId,
     intent: { kind: 'intervene', inputs: [inputs[0]!, ...inputs.slice(1)] } } satisfies Pick<ExecutionFrame, 'session' | 'target' | 'permit' | 'originalRequestId' | 'intent'>;
 }
@@ -349,7 +349,7 @@ export function takeHarnessInterrupt(tx: WriteTransaction, round: RoundRef, link
 }
 
 function interruptFrame(tx: TransactionReader, intent: MailIntent, session: D.HostSession, cancel: D.InterruptRound): ExecutionFrame {
-  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit<'wire'>;
+  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value.permit as D.RoundPermit;
   const command = { session, target: cancel.target, permit, originalRequestId: intent.intentId, intent: { kind: 'interrupt' as const } };
   return { kind: 'harness.execute', header: cancel.header, ...command, parameterDigest: executionDigest(command) };
 }

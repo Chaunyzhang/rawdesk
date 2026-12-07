@@ -36,7 +36,7 @@ const budget = createBudgetPort();
 const units: AccountUnits = () => ({ worldCurrency: 'USD', creditsCurrency: 'CREDIT' });
 const money: LedgerScope = { kind: 'accountMoney', scopeId: 'account', currency: 'USD' };
 const credits: LedgerScope = { kind: 'accountCredits', scopeId: 'account', currency: 'CREDIT' };
-const business: LedgerScope = { kind: 'business', scopeId: 'books', currency: 'USD' };
+const business: LedgerScope = { kind: 'node', scopeId: 'books', currency: 'USD' };
 const global: LedgerScope = { kind: 'world', scopeId: world.worldId, currency: 'USD' };
 const envelope = { protocolMajor: 1, target: world };
 
@@ -86,8 +86,8 @@ it('keeps business and two window ledgers writable alongside both account limits
     const rows = db.prepare("SELECT domain,id,version,value_json FROM current_rows WHERE domain IN ('budget.limit','budget.ledger')").all()
       .map(r => ({ ref: { domain: String(r.domain), id: String(r.id) }, row: { version: Number(r.version), value: JSON.parse(String(r.value_json)) } }));
     const watermark = Number(db.prepare('SELECT commit_sequence FROM world_state').get()!.commit_sequence);
-    const snapshot = readBudget(world, 'USD', { businessId: 'books', accountRef: 'account' }, { rows, watermark });
-    expect(snapshot.business.limit).toBe(200);
+    const snapshot = readBudget(world, 'USD', { scope: 'node', worldId: world.worldId, scopeId: 'books', accountRef: 'account' }, { rows, watermark });
+    expect(snapshot.node?.limit).toBe(200);
     expect(snapshot.accountWindows.map(w => w.limit).sort()).toEqual([202, 203]);
     expect(snapshot).not.toHaveProperty('accountCredits');
     expect(rows.filter(r => r.ref.domain === 'budget.ledger')).toHaveLength(6);
@@ -165,7 +165,8 @@ it('binds the credits flag, amount, unit, account and rule version to a single a
 
 function charge(writer: TransactionPort, basis: UsageBasis, attemptId: string, estimatedMicros: number) {
   const role = { ...world, roleId: 'writer' };
-  const binding = { accountConfigVersion: '1', accountRef: 'account', accountWindowIds: [], businessId: 'books',
+  const binding = { accountConfigVersion: '1', accountRef: 'account', accountWindowIds: [],
+    scope: 'node' as const, worldId: world.worldId, scopeId: 'books',
     driverVersion: '1', execution: { deviceId: world.deviceId, instanceId: world.instanceId },
     grantVersion: 0, model: 'new', relationVersion: 1, ruleVersion: 0, settingsVersion: '1',
     round: { role, occupancyGeneration: 1, sessionId: 'session', roundId: attemptId, attemptId } };
@@ -338,7 +339,8 @@ it('carries each account ledger identity through an 80 percent budget alert', ()
         const ledger = readLedger(tx, scope);
         ledger.value.used = 90;
         const changes: BudgetChanges = { rows: [], events: [] };
-        saveLedger(changes, ledger, { role: { ...world, roleId: 'writer' }, businessId: 'books',
+        saveLedger(changes, ledger, { role: { ...world, roleId: 'writer' },
+          scope: 'node', worldId: world.worldId, scopeId: 'books',
           consumptionId: 'round/one', intentId: 'intent', sourceId: 'report' });
         expect(changes.events).toHaveLength(1);
         expect(changes.events[0]).toMatchObject({ kind: 'budget.threshold', data: { scope, threshold: 80, limit: 100, used: 90 } });

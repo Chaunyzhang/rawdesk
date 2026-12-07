@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { isDeepStrictEqual } from 'node:util';
 import { roleAvatars } from '@rawdesk/artifact-store/role-avatars';
 import { registered } from '@rawdesk/artifact-store/delivery';
-import { assignmentHandlers, workScope, workDirectory } from '@rawdesk/command-runtime/assignment-commands';
+import { assertSelectableExecutionScope, assignmentHandlers, workScope, workDirectory } from '@rawdesk/command-runtime/assignment-commands';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import { organizationHandlers, type CreatorAgent } from '@rawdesk/command-runtime/organization-commands';
 import { cancelPeerMailHandler } from '@rawdesk/command-runtime/peer-outbox';
@@ -25,8 +25,8 @@ export function mailHandlers(directory: string, world: WorldAddress, worldDirect
   creatorSelection?: CreatorAgent) {
   const preset = presetManifest(directory);
   const organization = organizationHandlers(preset, worldDirectory === undefined ? undefined : roleAvatars(worldDirectory).prepare, creatorSelection);
-  type OriginalSend = CommandEnvelope<'conversation.send', 'wire'>;
-  type LocalSend = Omit<OriginalSend, 'params'> & { params: OriginalSend['params'] | (DirectMessageParams<'wire'> & { conversationId?: never }) };
+  type OriginalSend = CommandEnvelope<'conversation.send'>;
+  type LocalSend = Omit<OriginalSend, 'params'> & { params: OriginalSend['params'] | (DirectMessageParams & { conversationId?: never }) };
   function mailConversation(wire: WireCommandEnvelope, caller: AuthenticatedCaller, tx: Parameters<CommandHandler['decide']>[0], systemNotice: boolean) {
     if (wire.params.kind !== undefined || systemNotice) return String(wire.params.conversationId);
     const { recipients, conversationId } = (wire as LocalSend).params;
@@ -45,14 +45,16 @@ export function mailHandlers(directory: string, world: WorldAddress, worldDirect
     },
     decide(tx, wire, caller) {
       const request = wire as LocalSend;
-      const session = (caller as AuthenticatedCaller & { session?: SessionToken<'wire'> }).session;
+      const session = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
       const conversationId = mailConversation(request, caller, tx, systemNotice);
       const role = request.params.recipients[0];
-      const explicit = request.params.scope || request.params.businessId || request.params.worldId;
-      const owner = workScope(tx, explicit ? request.params : session ?? {}, role);
+      const raw = request.params as Record<string, unknown>;
+      const explicit = raw.scope !== undefined || raw.scopeId !== undefined || raw.worldId !== undefined || raw.businessId !== undefined;
+      const rawOwner = workScope(tx, explicit ? request.params : session ?? {}, role);
+      const owner = systemNotice ? rawOwner : assertSelectableExecutionScope(tx, rawOwner);
       const directory = workDirectory(tx, owner, role, request.params.workspace);
       const membership = tx.readRow(membershipRef(conversationId));
-      const params = { ...request.params, ...(explicit || session?.scope ? owner : {}), conversationId };
+      const params = { ...request.params, ...owner, conversationId };
       const decision = sendMessage({ ...request, params }, {
         ...directory,
         sender: { ...tx.world, kind: systemNotice ? 'system' : caller.principal, subjectId: caller.subjectId },

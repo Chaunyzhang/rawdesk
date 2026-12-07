@@ -20,7 +20,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
       const states = new Map<string, Set<string>>();
       const receipts = new Map<string, Set<string>>();
       let recent: unknown;
-      async function until(label: string, match: (update: ConversationUpdate<'wire'>) => boolean, timeoutMs = 6500) {
+      async function until(label: string, match: (update: ConversationUpdate) => boolean, timeoutMs = 6500) {
         let timeout: NodeJS.Timeout | undefined;
         const stalled = new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(Error(label + ' stalled; last event ' + JSON.stringify(recent) +
           '; attempt ' + JSON.stringify(db.prepare("SELECT value_json->>'$.state' state FROM current_rows WHERE domain='occupancy.attempt' ORDER BY rowid DESC LIMIT 1").get()))), timeoutMs); });
@@ -29,7 +29,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
             const { done, value } = await Promise.race([events.next(), stalled]);
             const arrived = Date.now();
             if (done) throw Error('Subscription ended before ' + label);
-            const update = value as ConversationUpdate<'wire'>;
+            const update = value as ConversationUpdate;
             if (!update.speechDraft) expect(update.timing?.firstDeltaAtMs).toBeUndefined();
             for (const change of update.roundChanges ?? []) {
               const seen = states.get(change.attemptId) ?? new Set<string>();
@@ -112,9 +112,9 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
           return step.value;
         } finally { clearTimeout(timer); }
       }
-      async function until(label: string, match: (update: ConversationUpdate<'wire'>) => boolean, timeoutMs = 8000) {
+      async function until(label: string, match: (update: ConversationUpdate) => boolean, timeoutMs = 8000) {
         for (;;) {
-          const update = await nextWithTimeout(events as AsyncIterator<ConversationUpdate<'wire'>>, label, timeoutMs);
+          const update = await nextWithTimeout(events as AsyncIterator<ConversationUpdate>, label, timeoutMs);
           if (match(update)) return update;
         }
       }
@@ -213,7 +213,7 @@ export function streamProof(driver: 'claude' | 'codex' | 'agy') {
           const resumedEvents: ActivityEvent[] = [await nextWithTimeout(resumedAct as AsyncIterator<ActivityEvent>, 'resumed activity.subscribe')];
           expect(resumedEvents[0]!.commitSequence).toBeGreaterThan(beforeInterrupt);
           expect(resumedEvents.some(e => e.eventId.length > 0)).toBe(true);
-          const resumedConvUpdate = await nextWithTimeout(resumedConv as AsyncIterator<ConversationUpdate<'wire'>>, 'resumed conversation.subscribe');
+          const resumedConvUpdate = await nextWithTimeout(resumedConv as AsyncIterator<ConversationUpdate>, 'resumed conversation.subscribe');
           expect(resumedConvUpdate.speechDraft).toBeUndefined();
           expect(resumedConvUpdate.roundChanges?.some(c => c.attemptId === roundRef.attemptId)).toBe(true);
         } finally {

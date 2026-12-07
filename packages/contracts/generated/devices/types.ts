@@ -13,12 +13,9 @@ type LocalProofBinding = unknown;
 /**
  * Local direct mail. The engine selects a dialogue from the participating roles. An empty
  * list from a role addresses the owner.
- *
- * Some Stage-1 messages and original source references had no ownership fields at all.
  */
-export type DirectMessageParams<View extends "legacy" | "wire" = "legacy"> = {
+export type DirectMessageParams = {
     body:            string;
-    businessId?:     string;
     causeId?:        string;
     causeKind?:      MessageCauseKind;
     conversationId?: string;
@@ -28,9 +25,10 @@ export type DirectMessageParams<View extends "legacy" | "wire" = "legacy"> = {
     recipients:      RoleAddress[];
     relationId?:     string;
     scope?:          ScopeKind;
+    scopeId?:        string;
     workspace?:      WorkspaceRef;
     worldId?:        string;
-} & (View extends "legacy" ? { scope?: "business" } : {})
+}
 
 /**
  * Meaning of causeId: a replied-to message, a related assignment, the original source being
@@ -45,7 +43,7 @@ export type RoleAddress = {
     worldId:    string;
 }
 
-export type ScopeKind = "world" | "business";
+export type ScopeKind = "world" | "node";
 
 export type WorkspaceRef = {
     ownerDeviceId: string;
@@ -82,21 +80,19 @@ export type PeerSendStatus = "queued" | "possiblySent" | "needsReconciliation" |
 /**
  * Address this local role directly and use the two roles’ conversation for the original and
  * return mail.
- *
- * Some Stage-1 messages and original source references had no ownership fields at all.
  */
-export type DirectDispatchParams<View extends "legacy" | "wire" = "legacy"> = {
+export type DirectDispatchParams = {
     body:        string;
-    businessId?: string;
     causeId?:    string;
     groupId?:    string;
     messageId:   string;
     offeredTo:   RoleAddress;
     relationId?: string;
     scope?:      ScopeKind;
+    scopeId?:    string;
     workspace:   WorkspaceRef;
     worldId?:    string;
-} & (View extends "legacy" ? { scope?: "business" } : {})
+}
 
 /**
  * Check the presented TLS key against the registered peer, selected target and current
@@ -191,10 +187,12 @@ export type ChallengeRequest = {
      * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
      * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
      * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-     * credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
-     * For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
-     * array of the same four strings. Pairing and revocation use devices.trust: followed by the
-     * compact JSON array [peerDeviceId,peerInstanceId].
+     * credential grant use
+     * privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
+     * privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
+     * browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
+     * [scope,worldId,scopeIdOrNull,deviceId,instanceId,credentialRef]. Pairing and revocation
+     * use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].
      */
     targetId: string;
     /**
@@ -262,10 +260,12 @@ export type DeviceChallengeRequest = {
      * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
      * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
      * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-     * credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
-     * For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
-     * array of the same four strings. Pairing and revocation use devices.trust: followed by the
-     * compact JSON array [peerDeviceId,peerInstanceId].
+     * credential grant use
+     * privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
+     * privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
+     * browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
+     * [scope,worldId,scopeIdOrNull,deviceId,instanceId,credentialRef]. Pairing and revocation
+     * use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].
      */
     targetId: string;
     /**
@@ -390,9 +390,9 @@ export type MailboxRef = {
  * paramsDigest is SHA-256 of the UTF-8 canonical JSON of content. A sender cannot
  * acknowledge its own delivery.
  */
-export type PeerMailEnvelope<View extends "legacy" | "wire" = "legacy"> = {
+export type PeerMailEnvelope = {
     connectionGeneration: number;
-    content:              PeerMailContent<View>;
+    content:              PeerMailContent;
     mail:                 PeerMailRecord;
     protocolMajor:        number;
 }
@@ -401,11 +401,11 @@ export type PeerMailEnvelope<View extends "legacy" | "wire" = "legacy"> = {
  * The committed letter contains the original author, membership version and addresses. Each
  * attachment is only a scoped immutable reference with its transfer manifest.
  */
-export type PeerMailContent<View extends "legacy" | "wire" = "legacy"> = {
+export type PeerMailContent = {
     attachments: ChunkManifest[];
     delivery?:   Delivery;
     kind:        PeerMailContentKind;
-    message:     Message<View>;
+    message:     Message;
     original?:   RemoteAssignmentRef;
 }
 
@@ -431,16 +431,15 @@ export type ScopedArtifactRef = {
 }
 
 /**
- * A workspace is selected separately. World work omits businessId, business work identifies
- * both owners.
+ * A workspace is selected separately. World work omits scopeId; node work identifies the
+ * world and node.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
 export type ExecutionScope = {
-    businessId?: string;
-    scope:       ScopeKind;
-    worldId:     string;
+    scope:    ScopeKind;
+    scopeId?: string;
+    worldId:  string;
 }
 
 /**
@@ -543,11 +542,10 @@ export type PeerMailContentKind = "message" | "dispatch" | "delivery";
  * Sender comes from the authenticated connection. Recipients and membership version are
  * fixed on commit.
  *
- * Some Stage-1 messages and original source references had no ownership fields at all.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
-export type Message<View extends "legacy" | "wire" = "legacy"> = {
+export type Message = {
     body:           string;
-    businessId?:    string;
     causeId?:       string;
     causeKind?:     MessageCauseKind;
     commandId:      string;
@@ -566,11 +564,12 @@ export type Message<View extends "legacy" | "wire" = "legacy"> = {
      */
     recordId?:   string;
     relationId?: string;
-    scope?:      ScopeKind;
+    scope:       ScopeKind;
+    scopeId?:    string;
     sender:      MessageAuthor;
     workspace?:  WorkspaceRef;
-    worldId?:    string;
-} & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
+    worldId:     string;
+}
 
 /**
  * Stable occurrence, reused across connections. A sequence starts at 1 for each directed

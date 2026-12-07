@@ -12,15 +12,15 @@ import { execute } from './execute.js';
 import { checkPeerAudience, joinMailChanges, peerChange, peerFailure, peerLetter, type PeerMailIndex } from './peer-outbox.js';
 import type { DomainChanges, TransactionPort, TransactionReader } from './ports.js';
 
-type Content = PeerMailContent<'wire'>;
-type InboxDirectory = (tx: TransactionReader, recipient: RoleAddress | undefined, original?: Assignment<'wire'>) =>
+type Content = PeerMailContent;
+type InboxDirectory = (tx: TransactionReader, recipient: RoleAddress | undefined, original?: Assignment) =>
   { owner: ExecutionScope; workspace: WorkspaceRef; roots: WorkspaceRef[] };
 
 export function remoteAssignmentKey({ origin: { role }, assignmentId }: RemoteAssignmentRef) {
   return JSON.stringify([role.deviceId, role.instanceId, role.worldId, assignmentId]);
 }
 
-export type PeerAssignment = { original: RemoteAssignmentRef; assignment: Assignment<'wire'>; conversationId: string; memberVersion: number };
+export type PeerAssignment = { original: RemoteAssignmentRef; assignment: Assignment; conversationId: string; memberVersion: number };
 
 export function rememberPeerAssignment(value: PeerAssignment) {
   return { ref: { domain: 'assignments.peerOriginal', id: remoteAssignmentKey(value.original) }, expectedVersion: 0,
@@ -69,10 +69,13 @@ function incomingDispatch(tx: TransactionReader, mail: PeerMailRecord, content: 
   }
   const { deviceId, instanceId, worldId } = origin.role;
   const conversationId = JSON.stringify([deviceId, instanceId, worldId, origin.conversationId]);
-  const { scope, businessId, groupId, relationId } = message;
-  const assignment: Assignment<'wire'> = { assignmentId: original.assignmentId, origin, offeredTo: assignee,
-    dispatchCommandId: mail.commandId, workspace: message.workspace, ...(scope && { scope, worldId }), ...(businessId && { businessId }),
-    ...(groupId && { groupId }), ...(relationId && { relationId }) };
+  const { scope, scopeId, groupId, relationId } = message;
+  const assignment: Assignment = {
+    assignmentId: original.assignmentId, origin, offeredTo: assignee,
+    dispatchCommandId: mail.commandId, workspace: message.workspace, scope, worldId,
+    ...(scope === 'node' && scopeId !== undefined && { scopeId }),
+    ...(groupId && { groupId }), ...(relationId && { relationId }),
+  };
   return { assignment, original, conversationId };
 }
 
@@ -120,7 +123,7 @@ function incomingDelivery(tx: TransactionReader, mail: PeerMailRecord, content: 
   return { assignment, changes, memberVersion: saved.memberVersion };
 }
 
-function fileIncoming(tx: TransactionReader, index: PeerMailIndex, envelope: PeerMailEnvelope<'wire'>, directory: InboxDirectory) {
+function fileIncoming(tx: TransactionReader, index: PeerMailIndex, envelope: PeerMailEnvelope, directory: InboxDirectory) {
   const { mail, content } = envelope;
   const { message } = content;
   if (index.receivedCommand(mail) !== undefined || tx.readRow(cancelledSequence(mail))) throw peerFailure('WRITE_CONFLICT', 'peer.sourceSequence');
@@ -129,7 +132,7 @@ function fileIncoming(tx: TransactionReader, index: PeerMailIndex, envelope: Pee
   checkPeerAudience(content, tx.world);
   const id = peerCommandKey(mail);
   // Keep the public ID when free. Independent issuers may legitimately choose the same ID.
-  const used = tx.readRow({ domain: 'conversations.message', id: message.messageId })?.value as Message<'wire'> | undefined;
+  const used = tx.readRow({ domain: 'conversations.message', id: message.messageId })?.value as Message | undefined;
   if (used && sameWorld(used.sender, mail.source)) {
     const previous = peerCommandKey({ ...mail, commandId: used.commandId });
     if (tx.readRow({ domain: 'devices.peerLetter', id: previous })?.value.messageId === message.messageId)
@@ -180,7 +183,7 @@ export function lookupPeerAcknowledgement(tx: TransactionReader, index: PeerMail
       saved.sourceCommitSequence !== mail.sourceCommitSequence) throw peerFailure('WRITE_CONFLICT', 'peer.occurrence');
   const file = tx.readRow({ domain: 'devices.peerLetter', id })!.value as
     { messageId: string; sourceMessageId: string; attachments: PeerAttachmentEvidence[] };
-  const message = tx.readRow({ domain: 'conversations.message', id: file.messageId })!.value as Message<'wire'>;
+  const message = tx.readRow({ domain: 'conversations.message', id: file.messageId })!.value as Message;
   const roles = message.recipients.filter(role => sameWorld(role, tx.world)).map(role => {
     const key = JSON.stringify([file.messageId, role.roleId]);
     const receipt = tx.readRow({ domain: 'conversations.delivery', id: key })?.value as RecipientReceipt | undefined;
@@ -240,7 +243,7 @@ export function reconcilePeerMail(writer: TransactionPort, world: WorldAddress, 
 }
 
 export function receivePeerMail(writer: TransactionPort, world: WorldAddress, index: PeerMailIndex,
-  directory: InboxDirectory, link: AuthenticatedMailLink, envelope: PeerMailEnvelope<'wire'>): PeerMailAcknowledgement {
+  directory: InboxDirectory, link: AuthenticatedMailLink, envelope: PeerMailEnvelope): PeerMailAcknowledgement {
   const error = checkInboundPeerMail(link, envelope);
   if (error) throw peerFailure(error, 'peer.envelope');
   if (!sameWorld(world, link.target) || sameWorld(world, link.source)) throw peerFailure('PEER_IDENTITY_MISMATCH', 'peer.target');

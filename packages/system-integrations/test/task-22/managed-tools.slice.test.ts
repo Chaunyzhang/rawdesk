@@ -45,9 +45,9 @@ let head: string, base: string;
 const now = Date.now;
 const header = { protocolMajor: 1, target: world };
 const original: OriginalToolRequest = {
-  binding: { actionId: 'original', businessId: 'business', execution: instance, expiresAtMs: now() + 3_600_000,
+  binding: { actionId: 'original', scope: 'node', worldId: world.worldId, scopeId: 'business', execution: instance, expiresAtMs: now() + 3_600_000,
     originalAction: { sourceId: 'source', commandId: 'tool-command', causeId: 'job', originalRef: 'original/tool', round,
-      holder: instance, settingsVersion: '1' },
+      scope: 'node', worldId: world.worldId, scopeId: 'business', holder: instance, settingsVersion: '1' },
     mailbox: { role, conversationId: 'owner/worker', messageId: 'approval-message' }, parameterDigest: 'd'.repeat(64),
     request: { kind: 'session', connectionId: 'connection', requestId: 'tool-call' } }, coverage: [],
 };
@@ -130,7 +130,7 @@ if (args[0] === 'pr' && args[1] === 'view') {
 else { process.exit(9); }
 `;
 
-function approve(card: ApprovalCard<'wire'>) {
+function approve(card: ApprovalCard) {
   expect(puts()).toHaveLength(0);
   const { approvalId, actionId } = card.approval;
   const command = { ...header, expectedVersion: card.version, commandId: randomUUID(), method: 'approvals.approve' as const,
@@ -210,11 +210,11 @@ beforeEach(async () => {
     const put = (domain: string, id: string, value: Record<string, unknown>) =>
       tx.apply({ rows: [{ ref: { domain, id }, next: { value, version: 1 } }] });
     const repoWorkspace = { ownerDeviceId: 'mac', rootId: 'repo', relativePath: '.' };
-    put('organization.role', role.roleId, { businessId: 'business' });
+    put('organization.role', role.roleId, { scope: 'node', worldId: world.worldId, scopeId: 'business' });
     put('organization.business', 'business', { roots: { preferredRoot: repoWorkspace, roots: [{ kind: 'folder', workspace: repoWorkspace }] } });
     put('occupancy.current', role.roleId, { role, sessionId: round.sessionId, occupancyGeneration: 1, attemptId: round.attemptId });
     put('occupancy.attempt', round.attemptId, { state: 'waitingOwner', binding: {
-      round, execution: instance, businessId: 'business', settingsVersion: '1' } });
+      round, execution: instance, scope: 'node', worldId: world.worldId, scopeId: 'business', settingsVersion: '1' } });
     put('approvals.rules', 'world', { version: 1, rules: [
       { ruleId: 'merge', operation: 'git.merge', repository, targetBranch: 'main' },
     ] });

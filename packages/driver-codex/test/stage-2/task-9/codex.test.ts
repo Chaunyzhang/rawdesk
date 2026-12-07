@@ -25,7 +25,7 @@ function target(thread: string, turn: string): VendorRoundRef {
 }
 function frame(t: VendorRoundRef, intent: ExecutionIntent, original = 'original', digest?: string): ExecutionFrame {
   const permit = { permitId: 'p', consumptionId: 'usage', intentId: 'i', reservationId: 'r', binding: {
-    round: t.round, execution: device, businessId: 'b', relationVersion: 1, ruleVersion: 1, grantVersion: 1,
+    round: t.round, execution: device, scope: 'node' as const, worldId: t.round.role.worldId, scopeId: 'b', relationVersion: 1, ruleVersion: 1, grantVersion: 1,
     accountRef: 'account', accountConfigVersion: '1', accountWindowIds: [], driverVersion: 'cli', model: 'm', settingsVersion: 'v1' } };
   const base = { kind: 'harness.execute' as const, header, session, target: t, originalRequestId: original, permit };
   const parameterDigest = intent.kind === 'permissionReply' || intent.kind === 'formReply' ? digest! : executionDigest({ ...base, intent });
@@ -235,7 +235,7 @@ it('binds the original submitted batch and enables interrupt only after receivin
   grant(cancel);
   await expect(driver.execute(cancel)).rejects.toThrow('turn id pending');
   const occurrence = { kind: 'occurrence', occurrenceId: 'o', prompt: 'prompt', reason: 'reason',
-    scope: { scope: 'business', worldId: 'c', businessId: 'b' } } as const;
+    scope: { scope: 'node', worldId: 'c', scopeId: 'b' } } as const;
   const colleague = { ...mail, messageId: 'colleague-mail', sender: { ...mail.sender, kind: 'role' as const, subjectId: 'peer' } };
   const submit = frame(t, { kind: 'submit', inputs: [mail, occurrence, colleague] });
   grant(submit);

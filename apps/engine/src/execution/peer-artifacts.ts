@@ -58,7 +58,7 @@ function rows(db: DatabaseSync, world: WorldAddress): Reader {
 }
 function currentSession(tx: Reader, caller: AuthenticatedCaller) {
   if (isLocalOwner(caller, tx.world)) return;
-  const token = (caller as AuthenticatedCaller & { session?: SessionToken<'wire'> }).session;
+  const token = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
   if (caller.principal !== 'role' || !token || caller.subjectId !== token.role.roleId || !sameWorld(token.role, tx.world) ||
       token.revoked || token.occupancyGeneration !== caller.sourceGeneration || !sameInstance(token.execution, caller.source) ||
       !equal(token, value(tx, 'session.token', token.tokenDigest))) denied();
@@ -83,8 +83,8 @@ function visible(db: DatabaseSync, world: WorldAddress, caller: AuthenticatedCal
 }
 function permitsLetter(db: DatabaseSync, tx: Reader, caller: AuthenticatedCaller, letter: Letter) {
   const session = currentSession(tx, caller);
-  const message = value<Message<'wire'>>(tx, 'conversations.message', letter.messageId);
-  return message && (!session?.businessId || session.businessId === message.businessId) &&
+  const message = value<Message>(tx, 'conversations.message', letter.messageId);
+  return message && (!session || session.scope === 'world' || (message.scope === 'node' && session.scopeId === message.scopeId)) &&
     visible(db, tx.world, caller).mailIsVisible(letter.messageId);
 }
 function receivedKey(asset: ScopedArtifactRef) {
@@ -97,9 +97,9 @@ function locate(db: DatabaseSync, tx: Reader, asset: ScopedArtifactRef, caller: 
   if (sameInstance(version.holder, tx.world)) {
     const received = tx.readRow(executionFileRef(asset))?.value as ExecutionFile | undefined;
     if (received) {
-      const a = value<Assignment<'wire'>>(tx, 'assignments.assignment', received.assignmentId);
+      const a = value<Assignment>(tx, 'assignments.assignment', received.assignmentId);
       if (!a || !equal(received.asset, asset) || !equal(asset.scope, readExecutionScope(tx.world.worldId, a)) ||
-          (session?.businessId && session.businessId !== a.businessId)) denied();
+          (session && session.scope !== 'world' && (a.scope !== 'node' || session.scopeId !== a.scopeId))) denied();
       const view = visible(db, tx.world, caller);
       if (!view.canReadId(version.artifactId) || !view.canReadId(a.assignmentId) || !view.mailIsVisible(a.origin.messageId)) denied();
       for (const r of db.prepare("SELECT value_json FROM current_rows WHERE domain='artifacts.deliveryReceipt' AND value_json->>'$.assignmentId'=?").iterate(a.assignmentId)) {
@@ -112,9 +112,9 @@ function locate(db: DatabaseSync, tx: Reader, asset: ScopedArtifactRef, caller: 
     }
     const artifact = registered(tx, version);
     if (!artifact) transferConflict();
-    const assignment = value<Assignment<'wire'>>(tx, 'assignments.assignment', artifact.assignmentId);
+    const assignment = value<Assignment>(tx, 'assignments.assignment', artifact.assignmentId);
     if (!assignment || !equal(asset.scope, readExecutionScope(tx.world.worldId, assignment)) ||
-        (session?.businessId && session.businessId !== assignment.businessId)) denied();
+        (session && session.scope !== 'world' && (assignment.scope !== 'node' || session.scopeId !== assignment.scopeId))) denied();
     const view = visible(db, tx.world, caller);
     const id = JSON.stringify([version.holder.deviceId, version.holder.instanceId, version.artifactId, version.version]);
     if (!view.canReadId(id) || !view.canReadId(version.artifactId) || !view.canReadId(artifact.assignmentId) ||
@@ -253,7 +253,7 @@ export async function readPeerArtifact(options: Start, world: WorldAddress, para
   const result: PeerArtifactChunk = { asset, offset, byteLength: file.byteLength, bytesBase64: bytes.toString('base64'),
     nextOffset, complete: nextOffset === file.byteLength, digest: digest(bytes) };
   if (params.mode === 'path') {
-    const session = (caller as AuthenticatedCaller & { session?: SessionToken<'wire'> }).session;
+    const session = (caller as AuthenticatedCaller & { session?: SessionToken }).session;
     if (caller.principal !== 'role' || !session) result.pathUnavailableReason = 'noVendorSession';
     else if (!sameInstance(session.execution, options.instance)) result.pathUnavailableReason = 'sessionOnAnotherInstance';
     else {
@@ -591,7 +591,7 @@ export function worldArtifacts(options: Start, world: WorldAddress, db: Database
   }
   const leases = join(root, 'leases');
   function recover() {
-    cleanLeases(leases, lease => value<SessionToken<'wire'>>(tx, 'session.token', lease.token)?.revoked !== false ||
+    cleanLeases(leases, lease => value<SessionToken>(tx, 'session.token', lease.token)?.revoked !== false ||
       lease.peers.some(peer => !readWorldTrust(tx, peer)?.paired), true);
     reset(); scan();
   }

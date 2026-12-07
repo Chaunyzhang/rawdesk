@@ -16,8 +16,8 @@ const checkout = { ...repo, relativePath: 'worktrees/w1' };
 it('delivers legacy desktop and rootless scoped chat into a running Worker and retains its checkout for the next wake', () => {
   const f = fixture();
   try {
-    f.write(tx => put(tx, { domain: 'organization.worker', id: editor.roleId }, { role: editor, parent: ceo, archived: false,
-      version: 1, templateRoleId: 'editor', businessId: 'a', displayName: '编辑' }));
+    f.write(tx => put(tx, { domain: 'organization.worker', id: editor.roleId }, { role: editor, initiatorRole: ceo, commandId: 'spawn', archived: false,
+      version: 1, presetRoleKey: 'editor', scope: 'node', worldId: world.worldId, scopeId: 'a', displayName: '编辑' }));
     expect(f.offer(scope, 'dispatch', checkout).status).toBe('applied');
     const first = f.open(editor, scope, checkout);
     f.accept(first.frame);
@@ -25,14 +25,18 @@ it('delivers legacy desktop and rootless scoped chat into a running Worker and r
     expect(f.post(scope, 'rootless', undefined, editor).status).toBe('received');
     f.write(tx => {
       const message = (id: string) => tx.readRow({ domain: 'conversations.message', id })!.value;
-      expect(message('desktop')).not.toHaveProperty('scope');
+      expect(message('desktop')).toMatchObject(scope);
       expect(message('desktop').workspace).toEqual(studio);
       expect(message('rootless')).not.toHaveProperty('workspace');
-      expect(takeInterventionMail(f.db, tx, first.round, 'inRound')?.messageIds).toEqual(['desktop', 'rootless']);
+      expect(takeInterventionMail(f.db, tx, first.round, 'inRound')?.messageIds).toEqual(['rootless']);
     });
     f.finish(first.frame);
+    const deferred = f.open(editor, scope, studio);
+    expect(deferred.frame.inputs.map(m => 'messageId' in m ? m.messageId : m.occurrenceId)).toEqual(['desktop']);
+    f.accept(deferred.frame);
+    f.finish(deferred.frame);
     expect(f.post(scope, 'later', undefined, editor).status).toBe('received');
-    expect(f.write(tx => roleWorkspace(f.db, tx, editor, 'a'))).toEqual(checkout);
+    expect(f.write(tx => roleWorkspace(f.db, tx, editor, scope))).toEqual(checkout);
     const again = f.open(editor, scope, checkout);
     f.accept(again.frame);
     f.post(scope, 'change', studio, editor);
@@ -47,7 +51,7 @@ it('delivers work to the origin in its own root and returns rework to the claima
   try {
     const offer = f.offer(scope, 'offer', checkout);
     if ('error' in offer) throw offer.error;
-    const assignmentId = (offer.result as AssignmentView<'wire'>).assignment.assignmentId;
+    const assignmentId = (offer.result as AssignmentView).assignment.assignmentId;
     const worker = f.open(editor, scope, checkout);
     const claim = execute(f.writer, { protocolMajor: 1, commandId: 'claim', target: editor, expectedVersion: 1,
       method: 'assignments.claim', params: { assignmentId } }, owner, f.assignments['assignments.claim']);
@@ -57,7 +61,7 @@ it('delivers work to the origin in its own root and returns rework to the claima
       params: { assignmentId, claimVersion: 2, messageId: 'delivery', body: 'done', artifacts: [] } }, owner, f.assignments['assignments.deliver']);
     expect(deliver.status).toBe('applied');
     f.write(tx => {
-      const delivery = tx.readRow({ domain: 'conversations.message', id: 'delivery' })!.value as Message<'wire'>;
+      const delivery = tx.readRow({ domain: 'conversations.message', id: 'delivery' })!.value as Message;
       expect(dispatchWorkspace(tx, ceo, { ...delivery, workspace: checkout })).toBeUndefined();
       expect(nextMailSelection(f.db, tx, ceo)).toEqual({ scope, workspace: studio });
     });
@@ -68,7 +72,7 @@ it('delivers work to the origin in its own root and returns rework to the claima
       params: { assignmentId, claimVersion: 2, messageId: 'more-delivery', body: 'more', artifacts: [] } }, owner, f.assignments['assignments.deliver']);
     expect(followup.status).toBe('applied');
     f.write(tx => {
-      const mail = tx.readRow({ domain: 'conversations.message', id: 'more-delivery' })!.value as Message<'wire'>;
+      const mail = tx.readRow({ domain: 'conversations.message', id: 'more-delivery' })!.value as Message;
       tx.apply(recordDelivery(tx, queuedDelivery(mail, ceo)));
       expect(takeInterventionMail(f.db, tx, origin.round, 'inRound')?.messageIds).toEqual(['more-delivery']);
     });
@@ -109,7 +113,7 @@ it('distinguishes delivery from rework when the same seat dispatched and claimed
   try {
     const offer = f.offer(scope, 'self-offer', checkout, editor, editor);
     if ('error' in offer) throw offer.error;
-    const { assignmentId } = (offer.result as AssignmentView<'wire'>).assignment;
+    const { assignmentId } = (offer.result as AssignmentView).assignment;
     const first = f.open(editor, scope, checkout);
     expect(execute(f.writer, { protocolMajor: 1, commandId: 'self-claim', method: 'assignments.claim', target: editor,
       expectedVersion: 1, params: { assignmentId } }, owner, f.assignments['assignments.claim']).status).toBe('applied');
@@ -117,7 +121,7 @@ it('distinguishes delivery from rework when the same seat dispatched and claimed
     expect(execute(f.writer, { protocolMajor: 1, commandId: 'self-deliver', method: 'assignments.deliver', target: editor,
       params: { assignmentId, claimVersion: 2, messageId: 'delivery', body: 'done', artifacts: [] } }, owner, f.assignments['assignments.deliver']).status).toBe('applied');
     f.write(tx => {
-      const delivery = tx.readRow({ domain: 'conversations.message', id: 'delivery' })!.value as Message<'wire'>;
+      const delivery = tx.readRow({ domain: 'conversations.message', id: 'delivery' })!.value as Message;
       expect(dispatchWorkspace(tx, editor, { ...delivery, workspace: checkout }, f.db)).toBeUndefined();
     });
     const received = f.open(editor, scope, studio);
@@ -139,7 +143,7 @@ it('uses the versioned office, accepts a world-only caller and honors a cleared 
     expect(f.offer(undefined, 'office-offer', currentOffice)).toMatchObject({ status: 'applied', result: { assignment: global } });
     expect(f.write(tx => workDirectory(tx, global, ceo).workspace)).toEqual(currentOffice);
     f.write(tx => {
-      const token: SessionToken<'wire'> = { ...global, role: ceo, tokenDigest: 'a'.repeat(64), revoked: false,
+      const token: SessionToken = { ...global, role: ceo, tokenDigest: 'a'.repeat(64), revoked: false,
         sessionId: 'session', occupancyGeneration: 1, execution: host, tree: { treeId: 't', launchId: 'l', treeGeneration: 1 } };
       const list = organizationRevisionReaders['revisions.list'](tx, { protocolMajor: 1, commandId: 'revisions', method: 'revisions.list',
         target: world, params: { subject: { kind: 'world', id: world.worldId } } }, sessionCaller(token), tx.commitSequence, 1);

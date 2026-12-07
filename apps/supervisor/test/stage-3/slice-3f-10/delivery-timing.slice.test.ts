@@ -18,12 +18,12 @@ async function sampleOneDelivery(artifactRoot?: string) {
     firstPage: firstWorldPage,
     async deliveries(client, world, workspace, db, root) {
       const role = { ...world, roleId: 'raw' };
-      const businessId = createHash('sha256').update(JSON.stringify([world.worldId, 'default', 'node', 'business'])).digest('hex');
+      const scopeId = createHash('sha256').update(JSON.stringify([world.worldId, 'default', 'node', 'business'])).digest('hex');
       const commandId = randomUUID(), messageId = randomUUID();
       const correlationId = createHash('sha256').update(JSON.stringify([world.worldId, messageId])).digest('hex');
       const before = controlClockMs();
       const receipt = await client.command({ protocolMajor: 1, method: 'conversation.send', target: world, commandId,
-        params: { scope: 'business', businessId, worldId: world.worldId, workspace, recipients: [role], mentions: [role],
+        params: { scope: 'node', scopeId, worldId: world.worldId, workspace, recipients: [role], mentions: [role],
           messageId, conversationId: 'timing', body: '单次投递取样' } });
       expect(receipt).toMatchObject({ commandId, status: 'received' });
       const sample = await vi.waitFor(() => {

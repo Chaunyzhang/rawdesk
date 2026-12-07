@@ -42,7 +42,7 @@ export function resolveInvalidReport(tx: WriteTransaction, id: string, body?: st
   if (notice?.status === 'open') put(tx, ref, { ...notice, status: 'resolved', ...(body && { body }) });
 }
 
-function notifyFailure(tx: WriteTransaction, intent: MailIntent, permit: D.RoundPermit<'wire'>, failure: D.TerminalFailure, sourceRef: string) {
+function notifyFailure(tx: WriteTransaction, intent: MailIntent, permit: D.RoundPermit, failure: D.TerminalFailure, sourceRef: string) {
   const { binding } = permit;
   const { role, attemptId } = intent.round;
   const kind = 'execution.' + failure.code;
@@ -70,7 +70,7 @@ export function confirmWorkspaceIdentity(tx: WriteTransaction, selected: D.Works
   if (!prior) put(tx, ref, observed);
 }
 
-function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent, attempt: RoundAttempt<'wire'>,
+function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent, attempt: RoundAttempt,
   report: D.VendorAccepted | D.InputConsumed) {
   const consumed = report.kind === 'driver.consumed';
   const { role, attemptId } = intent.round;
@@ -104,7 +104,7 @@ function recordInput(db: DatabaseSync, tx: WriteTransaction, intent: MailIntent,
   return inputState;
 }
 
-function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttempt<'wire'>, report: Report,
+function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttempt, report: Report,
   sourceRef: string, kind: 'action' | 'result' | 'reply', body: string, occurredAtMs: number, activity?: D.ActivityDetail, replyTo?: SourceKey) {
   const toolId = 'toolCallId' in report ? report.toolCallId : null;
   const identity = [intent.round.attemptId, kind, sourceRef, toolId];
@@ -115,11 +115,11 @@ function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttemp
   }
   const sourceId = JSON.stringify(identity);
   const owner = readExecutionScope(intent.round.role.worldId, attempt.binding);
-  const source: OriginalSource<'wire'> = { ...(attempt.binding.scope && owner), sourceId, originalRef: sourceRef, commandId: intent.commandId, causeId: intent.causeId,
+  const source: OriginalSource = { ...owner, sourceId, originalRef: sourceRef, commandId: intent.commandId, causeId: intent.causeId,
     holder: attempt.binding.execution, round: intent.round, settingsVersion: attempt.binding.settingsVersion };
   // A final reply has a round source and an owner-chat projection, with no mail delivery.
   const ref = { domain: 'execution.finalEvidence', id: sourceId };
-  const record = { ...source, kind, body, ...(activity && { activity }), ...(owner.scope === 'business' ? { businessId: owner.businessId } : owner),
+  const record = { ...source, kind, body, ...(activity && { activity }), ...owner,
     ...(replyTo && { replyTo }), conversationId: kind === 'reply' ? 'owner/' + intent.round.role.roleId : intent.conversationId, occurredAtMs };
   const previous = tx.readRow(ref);
   if (previous) {
@@ -147,7 +147,7 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
     wireFact.kind === 'driver.formPending' ? publicForm(wireFact) : wireFact;
   const id = 'target' in report ? report.target.round.attemptId : report.attemptId;
   const intent = tx.readRow(intentRef(id))?.value as MailIntent | undefined;
-  const attempt = tx.readRow(attemptRef(id))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(attemptRef(id))?.value as RoundAttempt | undefined;
   const send = tx.readRow({ domain: 'execution.send', id })?.value;
   if (!attempt || !intent || !send || !isDeepStrictEqual(attempt.binding.execution, link.peer) ||
       !isDeepStrictEqual(tree, intent.tree) ||
@@ -166,7 +166,7 @@ export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: Bud
     return ack(Number(previous.value.commitSequence));
   }
   const reservation = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })!.value;
-  const permit = reservation.permit as D.RoundPermit<'wire'>;
+  const permit = reservation.permit as D.RoundPermit;
   if ('target' in report) {
     if (!send.identity || attempt.state === 'released' || !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId }))
       throw new InvalidDriverReport('No consumed permit for this driver report');

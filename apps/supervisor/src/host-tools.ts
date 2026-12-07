@@ -21,7 +21,7 @@ import type { HostPeer, Host, HostMessageHandler } from './host-session.js';
 import type { WriterCall } from './runtime/engine-control.js';
 import type { startSupervisor } from './start.js';
 
-type ApprovalCard = WireApprovalCard<'wire'>;
+type ApprovalCard = WireApprovalCard;
 export function isManagedToolCwd(value: unknown, platform: NodeJS.Platform = process.platform): value is string {
   return typeof value === 'string' && (platform === 'win32' ? win32 : posix).isAbsolute(value);
 }

@@ -194,7 +194,7 @@ it('lets an authenticated world role abandon the failed attempt and wake the nex
     const token = issueSessionToken({ ...scope, role: editor, execution: host, tree: frame.tree, sessionId: round.sessionId,
       occupancyGeneration: round.occupancyGeneration });
     tx.apply(token.changes);
-    return sessionCaller(tx.readRow({ domain: 'session.token', id: sessionDigest(token.secret) })!.value as SessionToken<'wire'>);
+    return sessionCaller(tx.readRow({ domain: 'session.token', id: sessionDigest(token.secret) })!.value as SessionToken);
   });
   f.write(tx => recordRoundFailure(f.db, tx, { attemptId: round.attemptId, reason: 'host gone' }));
   const request = { protocolMajor: 1, target: editor, method: 'actions.reconcile', commandId: 'role-abandon',

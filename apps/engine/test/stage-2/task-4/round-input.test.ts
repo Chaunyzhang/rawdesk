@@ -31,16 +31,17 @@ it('batches only the same scope and directory, charges its ledgers and collects 
       expect(frame.workspace).toEqual(workspace);
       expect(frame.permit.binding).toMatchObject(scope);
       expect(intent.scope).toEqual(scope);
-      expect(input.prompt.includes('制作规则')).toBe(scope.businessId === 'a');
+      expect(input.prompt.includes('制作规则')).toBe(scope.scope === 'node' && scope.scopeId === 'a');
       expect(input.prompt).toContain('笔记（notes，v1）\n记录结果\n/installed/notes/v1');
       const injected: string[] = [];
       f.write(tx => {
         expect(intent.credentials).toEqual(scope.scope === 'world' ? [] : [['ref', 1]]);
-        injectForOpen(tx, { peer: host, round, businessId: scope.businessId ?? 'a', inject: (_ref, value) => injected.push(value) },
-          grant => grant.businessId);
+        injectForOpen(tx, { peer: host, round, scope, inject: (_ref, value) => injected.push(value) },
+          grant => grant.scope === 'node' ? grant.scopeId : grant.worldId);
         if (scope.scope === 'world') {
+          expect(frame.permit.binding).not.toHaveProperty('scopeId');
           expect(frame.permit.binding).not.toHaveProperty('businessId');
-          const message = tx.readRow({ domain: 'conversations.message', id })!.value as Message<'wire'>;
+          const message = tx.readRow({ domain: 'conversations.message', id })!.value as Message;
           const item = finalMail(message, { kind: 'message', role: ceo }, { ...global, occurredAtMs: 1 });
           applyFinalCollection(tx, { after: 0, sequence: tx.commitSequence, entries: [item] });
           expect(item.record.body).toBe('office');
@@ -54,18 +55,18 @@ it('batches only the same scope and directory, charges its ledgers and collects 
         expect(graph.items[0]).toMatchObject({ ...global, body: 'office', role: ceo });
         expect(graph.items[0]).not.toHaveProperty('businessId');
       }
-      expect(injected).toEqual(scope.businessId ? [scope.businessId] : []);
+      expect(injected).toEqual(scope.scope === 'node' ? [scope.scopeId] : []);
       f.finish(frame);
     }
     const balances = f.db.prepare("SELECT id,value_json FROM current_rows WHERE domain='budget.ledger'").all().map(row =>
       ({ ref: { domain: 'budget.ledger', id: String(row.id) }, row: { version: 1, value: JSON.parse(String(row.value_json)) } }));
     const snapshot = { watermark: 1, rows: balances };
     const sum = readBudget(world, 'USD', { ...global, accountRef: 'account' }, snapshot);
-    expect(sum).not.toHaveProperty('business');
+    expect(sum).not.toHaveProperty('node');
     expect(sum.world).toMatchObject({ used: 80, reserved: 0 });
     expect(sum.accountWindows[0]).toMatchObject({ used: 4, reserved: 0 });
-    expect(readBudget(world, 'USD', { businessId: 'a' }, snapshot).business.used).toBe(40);
-    expect(readBudget(world, 'USD', { businessId: 'b' }, snapshot).business.used).toBe(20);
+    expect(readBudget(world, 'USD', business('a'), snapshot).node?.used).toBe(40);
+    expect(readBudget(world, 'USD', business('b'), snapshot).node?.used).toBe(20);
     expect(f.write(tx => workDirectory(tx, business('b'), editor).workspace)).toEqual(shop);
   } finally { f.db.close(); }
 });
@@ -74,10 +75,10 @@ it('freezes the dispatched business and root through the receiving seat’s open
   const f = fixture();
   try {
     for (const [scope, id, where] of [[business('a'), 'repo-offer', repo], [business('b'), 'office-offer', office]] as const) {
-      expect(f.offer(scope, id, where)).toMatchObject({ status: 'applied', result: { assignment: { businessId: scope.businessId, workspace: where } } });
+      expect(f.offer(scope, id, where)).toMatchObject({ status: 'applied', result: { assignment: { ...scope, workspace: where } } });
       const { frame } = f.open(editor, scope, where);
       expect(frame.inputs.map(input => 'messageId' in input ? input.messageId : input.occurrenceId)).toEqual([id]);
-      expect(frame.permit.binding.businessId).toEqual(scope.businessId);
+      expect(frame.permit.binding).toMatchObject(scope);
       expect(frame.workspace).toEqual(where);
       f.finish(frame);
     }
@@ -92,6 +93,7 @@ it('dispatches world work in the office and keeps world ownership through open',
     const { frame } = f.open(editor, global, office);
     expect(frame.inputs.map(input => 'messageId' in input ? input.messageId : input.occurrenceId)).toEqual(['world-offer']);
     expect(frame.permit.binding).toMatchObject(global);
+    expect(frame.permit.binding).not.toHaveProperty('scopeId');
     expect(frame.permit.binding).not.toHaveProperty('businessId');
     expect(frame.workspace).toEqual(office);
     f.finish(frame);

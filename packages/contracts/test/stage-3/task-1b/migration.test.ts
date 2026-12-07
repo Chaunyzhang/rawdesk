@@ -20,16 +20,16 @@ it('preserves the original order and approval, and joins the same remote attempt
     const local = samples.localOpen;
     const round = { ...local.permit.binding.round, roundId: 'round-old', attemptId: 'attempt-old' };
     const mail = { role: round.role, conversationId: 'role-chat', messageId: 'mail-1' };
-    const order = { assignmentId: 'order-1', dispatchCommandId: 'dispatch-1', origin: mail, businessId: 'books', workspace: local.workspace };
+    const order = { assignmentId: 'order-1', dispatchCommandId: 'dispatch-1', origin: mail, scope: 'node', worldId: world.worldId, scopeId: 'books', workspace: local.workspace };
     const actionId = 'action-old', itemId = 'item-old', approvalId = 'approval-old';
     const binding = { actionId, execution: local.header.receiver, mailbox: { ...mail, messageId: 'approval-letter' },
-      businessId: 'books', operation: 'publish', target: { kind: 'object', objectId: 'draft', version: 'v1' },
+      scope: 'node', worldId: world.worldId, scopeId: 'books', operation: 'publish', target: { kind: 'object', objectId: 'draft', version: 'v1' },
       originalAction: { sourceId: 'source-1', commandId: 'action-cmd', round, holder: local.header.sender,
         causeId: 'mail-1', settingsVersion: 'settings-4', originalRef: 'original-1' },
       request: { kind: 'session', connectionId: 'session-link', requestId: 'call-old' },
       parameterDigest: 'e'.repeat(64), grantVersion: 2, ruleVersion: 1, expiresAtMs: 100 };
     const action = { binding, bindingDigest: createHash('sha256').update(canonicalJson(binding)).digest('hex'), coverage: [] };
-    const item = { itemId, kind: 'approval', visibility: 'business', businessId: 'books', sourceRole: round.role,
+    const item = { itemId, kind: 'approval', visibility: 'node', scope: 'node', worldId: world.worldId, scopeId: 'books', sourceRole: round.role,
       conversationId: mail.conversationId, sourceId: actionId, body: 'Publish this draft?', status: 'open', createdAtMs: 8 };
     const approval = { approvalId, actionId, itemId, state: 'pending' };
     put('assignments.assignment', order.assignmentId, order, 7);

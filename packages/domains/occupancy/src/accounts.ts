@@ -89,7 +89,7 @@ export function registerAccount(tx: AccountReader, registration: AccountRegistra
 }
 
 export function accountBindingRef(role: RoleAddress, scope: AccountBinding['scope']) {
-  return { domain: 'occupancy.accountBinding', id: JSON.stringify([role.roleId, scope.scope, scope.businessId ?? null]) };
+  return { domain: 'occupancy.accountBinding', id: JSON.stringify([role.roleId, scope.scope, scope.scope === 'node' ? scope.scopeId : null]) };
 }
 
 export function sameAgent(a: AgentRef, b: AgentRef) {

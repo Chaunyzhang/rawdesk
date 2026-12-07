@@ -26,7 +26,7 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
   await proveWorldChain(async ({ world, workspace, client, cfg }) => {
     const role = (roleId: string): RoleAddress => ({ ...world, roleId });
     const raw = role('raw'), pm = role('studio-pm'), leader = role('studio-leader');
-    const scope = { scope: 'business', worldId: world.worldId, businessId: 'studio' };
+    const scope = { scope: 'node', worldId: world.worldId, scopeId: 'studio' };
     const wire = (method: string, target: WorldAddress, params: object, commandId: string = randomUUID()) =>
       ({ protocolMajor: 1, method, target, params, commandId });
     const query = (name: string, target: WorldAddress, params = {}): Promise<any> => client.query(wire(name, target, params) as any);
@@ -111,7 +111,7 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     for (const [kind, id, displayName] of [['node', 'studio', '工作室'], ['role', leader.roleId, 'Leader'], ['role', pm.roleId, 'PM']]) {
       await ceo.tool('organization_create', world, { kind, id, displayName, executionScope: scope }, 0);
     }
-    const parent = (await ceo.tool('assignments_dispatch', raw, { ...offer, workspace, offeredTo: pm })).result.assignment;
+    const parent = (await ceo.tool('assignments_dispatch', raw, { ...offer, ...scope, workspace, offeredTo: pm })).result.assignment;
     const offered = await query('conversation.read', pm);
     expect(offered.messages).toContainEqual(expect.objectContaining({ ...offer, conversationId: parent.origin.conversationId }));
     expect(offered.deliveries).toContainEqual(expect.objectContaining({ messageId: offer.messageId, status: 'pending' }));
@@ -134,7 +134,7 @@ it('runs a new business from the owner through RAW, PM and a temporary worker an
     const mainClaim = await claim(manager, pm, parent.assignmentId);
     await manager.tool('conversation_send', world, { ...accepted, recipients: [raw] }, manager.received.memberVersion);
     const spawned = (await manager.tool('organization_spawn_worker', pm, { presetRoleKey: 'worker', displayName: '验收员' })).result;
-    expect(spawned).toMatchObject({ businessId: scope.businessId, parent: pm });
+    expect(spawned).toMatchObject({ scope: scope.scope, worldId: scope.worldId, scopeId: scope.scopeId, initiatorRole: pm });
     const worker: RoleAddress = spawned.role;
     const sub = (await manager.tool('assignments_dispatch', pm,
       { ...task, workspace, offeredTo: worker, conversationId: 'owner/raw', causeId: parent.assignmentId })).result.assignment;

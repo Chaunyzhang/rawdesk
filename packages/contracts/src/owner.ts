@@ -42,13 +42,13 @@ export function isChallengeControl(
 }
 
 export function scopeGrantKeys(grant: Omit<ScopeGrant, 'granted'>) {
-  const { businessId, execution, credentialRef } = grant;
+  const { scope, worldId, scopeId, execution, credentialRef } = grant;
   const domain = grant.resourceKind === 'browserIdentity' ? 'privacy.browserIdentityGrant' : 'privacy.grant';
-  const parts = [businessId, execution.deviceId, execution.instanceId, credentialRef];
-  const id = JSON.stringify(parts);
-  // Keep the installed credential target spelling. The digest also binds the
-  // complete structured scope. New browser targets use an unambiguous tuple.
-  const targetId = domain + ':' + (grant.resourceKind === 'browserIdentity' ? id : parts.join(':'));
+  const id = JSON.stringify([scope, worldId, scope === 'node' ? scopeId! : null, execution.deviceId, execution.instanceId, credentialRef]);
+  const targetParts = scope === 'node'
+    ? [scope, worldId, scopeId!, execution.deviceId, execution.instanceId, credentialRef]
+    : [scope, worldId, execution.deviceId, execution.instanceId, credentialRef];
+  const targetId = domain + ':' + (grant.resourceKind === 'browserIdentity' ? id : targetParts.join(':'));
   return { row: { domain, id }, targetId };
 }
 
@@ -62,7 +62,9 @@ export function sameSettingsTarget(item: SettingsChange, worldId: string) {
   }
   if (item.method === 'privacy.setGrant') {
     const from = item.before.grant!, to = item.params.grant!;
-    return from.businessId === to.businessId && from.credentialRef === to.credentialRef &&
+    return from.scope === to.scope && from.worldId === to.worldId && from.worldId === worldId &&
+      (from.scope !== 'node' || from.scopeId === to.scopeId) &&
+      from.credentialRef === to.credentialRef &&
       from.execution.deviceId === to.execution.deviceId && from.execution.instanceId === to.execution.instanceId &&
       (from.resourceKind ?? 'credential') === (to.resourceKind ?? 'credential');
   }

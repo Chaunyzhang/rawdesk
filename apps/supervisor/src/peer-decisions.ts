@@ -126,7 +126,7 @@ export function peerDecisions(root: string, sockets: string, hosts: Map<string, 
         const tools = await (programs ??= resolveGitTools());
         const env = await mergeReadEnvironment(host.environment, entry.cwd);
         site(host);
-        const { card } = await entry.report('managedTool', { method: 'mergeRead', source, consumptionId: key.consumptionId }) as { card: ApprovalCard<'wire'> };
+        const { card } = await entry.report('managedTool', { method: 'mergeRead', source, consumptionId: key.consumptionId }) as { card: ApprovalCard };
         site(host);
         const result = await reconcileManagedMerge(card, tools, entry.cwd, env);
         if (result.state === 'confirmed') await publishRecord(receiptFile(key), { key, result }, true);

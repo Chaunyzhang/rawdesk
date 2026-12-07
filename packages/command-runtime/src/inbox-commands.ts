@@ -18,7 +18,7 @@ import { record } from '@rawdesk/owner-inbox/item';
 import { configureNotifications, notificationSettingsRef, notificationStatus, registerNotification } from '@rawdesk/owner-inbox/notifications';
 import { appendResponse, inboxItemRef, isQuestion, openQuestion } from '@rawdesk/owner-inbox/questions';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
-import { workDirectory, workScope } from './assignment-commands.js';
+import { assertSelectableExecutionScope, workDirectory, workScope } from './assignment-commands.js';
 import { membershipVersionRef, type CollaborationRequest } from './collaboration-ports.js';
 import type { CommandDecision, CommandHandler } from './execute.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader } from './ports.js';
@@ -36,14 +36,14 @@ type Open = CollaborationRequest<'inbox.ask' | 'inbox.requestMaterial'>;
 type Reply = CollaborationRequest<'inbox.reply' | 'inbox.withdraw'>;
 type Reference = Pick<Open['params'], 'causeKind' | 'causeId' | 'recordId'>;
 type ReadRows = Pick<TransactionReader, 'world' | 'readRow'>;
-type SessionCaller = AuthenticatedCaller & { session?: SessionToken<'wire'> };
+type SessionCaller = AuthenticatedCaller & { session?: SessionToken };
 
 function inboxMetadata(tx: ReadRows, itemId: string) {
   return tx.readRow({ domain: 'owner-inbox.time', id: itemId })?.value as
-    Pick<InboxItem<'wire'>, 'createdAtMs' | 'updatedAtMs'> | undefined;
+    Pick<InboxItem, 'createdAtMs' | 'updatedAtMs'> | undefined;
 }
 
-function projectInboxItem(tx: ReadRows, item: InboxItem<'wire'>): InboxItem<'wire'> {
+function projectInboxItem(tx: ReadRows, item: InboxItem): InboxItem {
   const { createdAtMs, updatedAtMs } = inboxMetadata(tx, item.itemId) ?? {};
   const formVersion = item.kind === 'execution.formPending' ? tx.readRow({ domain: 'owner-inbox.item', id: item.itemId })?.version : undefined;
   return {
@@ -55,7 +55,7 @@ function projectInboxItem(tx: ReadRows, item: InboxItem<'wire'>): InboxItem<'wir
   };
 }
 
-const projectItemResult: NonNullable<CommandHandler<InboxItem<'wire'>>['projectResult']> = (tx, item, sequence) => {
+const projectItemResult: NonNullable<CommandHandler<InboxItem>['projectResult']> = (tx, item, sequence) => {
   if (sequence === tx.commitSequence) return projectInboxItem(tx, item);
   if (item.createdAtMs !== undefined) return item;
   // A previous engine can omit the timestamp from its receipt even though the
@@ -79,15 +79,15 @@ function sourceRef(tx: ReadRows, sourceId: string): RecordSourceRef {
 }
 
 function originalRef(tx: ReadRows, recordId: string): RecordSourceRef | undefined {
-  const original = tx.readRow({ domain: 'memory.original', id: recordId })?.value as OriginalRecord<'wire'> | undefined;
+  const original = tx.readRow({ domain: 'memory.original', id: recordId })?.value as OriginalRecord | undefined;
   if (original?.role && sameWorld(tx.world, original.role) && originalId(original) === recordId) {
     const { holder, sourceId } = original;
     return { holder, sourceId, recordId };
   }
 }
 
-function mailById(tx: ReadRows, id: string): Message<'wire'> | undefined {
-  return tx.readRow({ domain: 'conversations.message', id })?.value as Message<'wire'> | undefined;
+function mailById(tx: ReadRows, id: string): Message | undefined {
+  return tx.readRow({ domain: 'conversations.message', id })?.value as Message | undefined;
 }
 
 function checkPublication(tx: TransactionReader, { causeKind, causeId, recordId }: Reference, services: InboxServices) {
@@ -95,7 +95,7 @@ function checkPublication(tx: TransactionReader, { causeKind, causeId, recordId 
   const mail = causeKind === 'message' && cause ? mailById(tx, cause.sourceId) : undefined;
   if (causeKind === 'message' && !mail) fail('INVALID_ARGUMENT', 'params.causeId');
   const assignment = mail?.causeKind === 'assignment' && mail.causeId
-    ? tx.readRow({ domain: 'assignments.assignment', id: mail.causeId })?.value as Assignment<'wire'> | undefined : undefined;
+    ? tx.readRow({ domain: 'assignments.assignment', id: mail.causeId })?.value as Assignment | undefined : undefined;
   const dispatch = mail && assignment?.origin.messageId === mail.messageId ? assignment : undefined;
   const canonical = dispatch ? sourceRef(tx, dispatch.assignmentId) : cause;
   const original = recordId === undefined ? undefined : originalRef(tx, recordId);
@@ -118,7 +118,7 @@ function checkPublication(tx: TransactionReader, { causeKind, causeId, recordId 
   return mail ? original ?? canonical : undefined;
 }
 
-function postingMembership(tx: TransactionReader, conversationId: string, to?: RoleAddress, origin?: Message<'wire'>) {
+function postingMembership(tx: TransactionReader, conversationId: string, to?: RoleAddress, origin?: Message) {
   const stored = tx.readRow(membershipRef(conversationId));
   const current = stored && { version: stored.version, value: stored.value as ConversationMembership };
   if (origin && current?.value.kind && to && !current.value.members.some(member => memberKey(member) === memberKey(asMember(to)))) {
@@ -129,9 +129,9 @@ function postingMembership(tx: TransactionReader, conversationId: string, to?: R
 }
 
 function post(tx: TransactionReader, commandId: string, caller: SessionCaller, sender: MessageAuthor, role: RoleAddress, recipient: MessageAuthor,
-  params: Pick<Message<'wire'>, 'messageId' | 'conversationId' | 'body' | 'causeKind' | 'causeId'>,
+  params: Pick<Message, 'messageId' | 'conversationId' | 'body' | 'causeKind' | 'causeId'>,
   scope: ExecutionScope, directory: ReturnType<typeof workDirectory>, occurredAtMs: number,
-  replyTo?: RecordSourceRef, origin?: Message<'wire'>) {
+  replyTo?: RecordSourceRef, origin?: Message) {
   const to = asRole(recipient);
   const membership = postingMembership(tx, params.conversationId, to, origin);
   const recipients = to ? [to] : [];
@@ -145,7 +145,7 @@ function post(tx: TransactionReader, commandId: string, caller: SessionCaller, s
     ? occupancyOf(tx, role).attempt : undefined;
   const round = attempt && !attempt.terminalSourceId && isDeepStrictEqual(attempt.tree, session?.tree) &&
     isDeepStrictEqual(attempt.binding.round.role, role) ? attempt.binding.round : undefined;
-  const context: MailContext<'wire'> = { ...scope, workspace, occurredAtMs, role,
+  const context: MailContext = { ...scope, workspace, occurredAtMs, role,
     ...(round && attempt && { round, settingsVersion: attempt.binding.settingsVersion }), ...(replyTo && { replyTo }) };
   const wakes = sent.wakeRecipients.flatMap(address => markMailPending(sent.message, address, tx.readRow(mailWakeupRef(address))?.version ?? 0).rows);
   const queued = sent.wakeRecipients.map(address => recordDelivery(tx, queuedDelivery(sent.message, address)));
@@ -155,8 +155,8 @@ function post(tx: TransactionReader, commandId: string, caller: SessionCaller, s
   return { rows, events: [...sent.changes.events, ...queued.flatMap(change => change.events)] };
 }
 
-function itemDecision(tx: TransactionReader, request: Open | Reply, item: InboxItem<'wire'>, version: number,
-  kind: string, recipient: MessageAuthor, mail: ReturnType<typeof post>, itemRows: NonNullable<DomainChanges['rows']>): CommandDecision<InboxItem<'wire'>> {
+function itemDecision(tx: TransactionReader, request: Open | Reply, item: InboxItem, version: number,
+  kind: string, recipient: MessageAuthor, mail: ReturnType<typeof post>, itemRows: NonNullable<DomainChanges['rows']>): CommandDecision<InboxItem> {
   return { status: 'applied', result: item, changes: {
     rows: [...itemRows, ...mail.rows, ...registerNotification(tx, item, version, recipient)],
     events: [...mail.events, { eventId: JSON.stringify(['owner-inbox.item', item.itemId, version]),
@@ -179,7 +179,7 @@ function open(tx: TransactionReader, request: Open, caller: SessionCaller, actor
   if (chat?.kind && !chat.members.some(member => memberKey(member) === memberKey(actor))) fail('ACCESS_DENIED', 'params.conversationId');
   const replyTo = checkPublication(tx, params, services);
   const session = actor.kind === 'role' ? caller.session : undefined;
-  const scope = workScope(tx, session ?? {}, target);
+  const scope = assertSelectableExecutionScope(tx, workScope(tx, session ?? {}, target));
   const directory = workDirectory(tx, scope, target);
   const item = openQuestion(params, { role: target, conversationId, messageId }, scope, { commandId, commitSequence: tx.commitSequence });
   if (tx.readRow(inboxItemRef(item.itemId))) fail('WRITE_CONFLICT', 'params.itemId');
@@ -193,7 +193,7 @@ function reply(tx: TransactionReader, request: Reply, caller: SessionCaller, vie
   const { params, commandId } = request;
   const ref = inboxItemRef(params.itemId);
   const current = tx.readRow(ref);
-  const item = current?.value as InboxItem<'wire'> | undefined;
+  const item = current?.value as InboxItem | undefined;
   if (!current || !item || !sameWorld(tx.world, item.sourceRole) ||
       (item.visibility === 'owner' && !isTrustedOwner(viewer)) ||
       !services.canReadSource(tx, viewer, sourceRef(tx, item.sourceId))) fail('ACCESS_DENIED', 'params.itemId');
@@ -337,13 +337,13 @@ export function publishInboxChanges(writer: TransactionPort, changedAt: (sequenc
 export const inboxReadDomains = ['owner-inbox.item', 'owner-inbox.time', 'memory.original', 'notifications.settings', 'conversations.message'] as const;
 
 // The chat and inbox use the same projection over the same committed item rows.
-export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], viewer: ConversationViewer, canRead: CanReadSource) {
+export function inboxViews(tx: ReadRows, items: readonly InboxItem[], viewer: ConversationViewer, canRead: CanReadSource) {
   if (!sameWorld(tx.world, viewer.author)) fail('ACCESS_DENIED', 'target');
   function readableRecordId(recordId: string | undefined) {
     const source = recordId === undefined ? undefined : originalRef(tx, recordId);
     return source && canRead(viewer, source) ? source.recordId : undefined;
   }
-  function visible(item: InboxItem<'wire'>): InboxItem<'wire'> | undefined {
+  function visible(item: InboxItem): InboxItem | undefined {
     if (!sameWorld(tx.world, item.sourceRole) ||
         (item.visibility === 'owner' && !isTrustedOwner(viewer)) || !canRead(viewer, sourceRef(tx, item.sourceId))) return;
     const { recordId, responses, ...rest } = item;
@@ -361,7 +361,7 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], vi
     const item = items.find(item => item.itemId === itemId);
     return item && visible(item);
   };
-  function agentCard(item: InboxItem<'wire'>) {
+  function agentCard(item: InboxItem) {
     if (!agentItem(item)) return false;
     // A grant decision links to the mail that started the round. Its sender
     // authored the card only when the same command created both records.
@@ -369,23 +369,24 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], vi
     const mail = mailById(tx, item.origin.messageId);
     return mail?.commandId !== item.receipt.commandId || mail.sender.kind === 'role';
   }
-  function belongsInInbox(item: InboxItem<'wire'>) {
+  function belongsInInbox(item: InboxItem) {
     return agentCard(item) && !(viewer.author.kind === 'owner' && item.recipient?.kind === 'role');
   }
-  function card(item: InboxItem<'wire'>) {
+  function card(item: InboxItem) {
     return agentCard(item) ? visible(item) : undefined;
   }
   function list(params: ListInboxParams = {}) {
+    if ('businessId' in params && (params as { businessId?: unknown }).businessId !== undefined) fail('INVALID_ARGUMENT', 'params.scope');
     if (params.worldId !== undefined && params.worldId !== tx.world.worldId) fail('INVALID_ARGUMENT', 'params.worldId');
     if (params.cursor !== undefined) fail('INVALID_ARGUMENT', 'params.cursor');
     return items.filter(item => belongsInInbox(item) &&
-      (params.scope === undefined || params.scope === (item.scope ?? (item.businessId === undefined ? 'world' : 'business'))) &&
-      (params.businessId === undefined || params.businessId === item.businessId)).flatMap(item => visible(item) ?? []);
+      (params.scope === undefined || params.scope === item.scope) &&
+      (params.scope !== 'node' || params.scopeId === undefined || params.scopeId === item.scopeId)).flatMap(item => visible(item) ?? []);
   }
   return {
     read, list, card,
-    agent(item: InboxItem<'wire'>) { return belongsInInbox(item) ? visible(item) : undefined; },
-    system(item: InboxItem<'wire'>, eventData?: Record<string, unknown>) {
+    agent(item: InboxItem) { return belongsInInbox(item) ? visible(item) : undefined; },
+    system(item: InboxItem, eventData?: Record<string, unknown>) {
       if (agentItem(item)) return;
       const projected = visible(item);
       return projected && systemMessage(tx, projected, eventData);

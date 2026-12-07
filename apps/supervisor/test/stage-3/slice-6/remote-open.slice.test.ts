@@ -75,7 +75,7 @@ it.each(['codex', 'claude-js', 'claude-native'])('opens %s on its original execu
   const endpoint = { instanceRoot: execRoot, instanceId: execution.instanceId }, hostEndpoint = { instanceRoot: hostRoot, instanceId: local.instanceId };
   const sockets = socketDirectory(endpoint), guardian = createServer(peer => peer.end());
   const hostSockets = socketDirectory(hostEndpoint);
-  const secretKey = 'RAWDESK_CREDENTIAL_' + createHash('sha256').update(JSON.stringify(['studio','a','worker','blue','sample'])).digest('hex');
+  const secretKey = 'RAWDESK_CREDENTIAL_' + createHash('sha256').update(JSON.stringify(['node','studio','a','worker','blue','sample'])).digest('hex');
   const originalSecret = process.env[secretKey];
   const launches: PeerLaunch[] = [];
   let left!: Node, right!: Node, fixture: ReturnType<typeof worldForPeer>;

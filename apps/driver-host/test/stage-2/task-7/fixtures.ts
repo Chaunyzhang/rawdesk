@@ -15,7 +15,7 @@ export function setup(name: string, version: string, execution: InstanceAddress 
     vendorInstanceId: 'cli-' + name, driverId: 'driver', driverVersion: version };
   const round = { role, sessionId: seat.sessionId, occupancyGeneration: 1, roundId: 'round-' + name, attemptId: 'attempt-' + name };
   const workspace = { ownerDeviceId: execution.deviceId, rootId: name, relativePath: '.' };
-  const binding = { round, execution, businessId: name, driverVersion: version, ruleVersion: 1, grantVersion: 1,
+  const binding = { round, execution, scope: 'node' as const, worldId: role.worldId, scopeId: name, driverVersion: version, ruleVersion: 1, grantVersion: 1,
     accountRef: 'account-' + name, accountConfigVersion: '1', model: 'model', settingsVersion: 'config', relationVersion: 1, accountWindowIds: [] };
   const permit = { permitId: 'permit-' + name, intentId: 'intent-' + name, reservationId: 'held-' + name,
     consumptionId: 'usage-' + name, binding };

@@ -60,7 +60,7 @@ export function worldProof() {
   const caller = (key: string) => {
     const roleId = roleIdOf(key);
     const token = { role: { ...world, roleId }, execution: instance, tree: { treeId: roleId, launchId: 'i9', treeGeneration: 1 },
-      occupancyGeneration: 1, sessionId: roleId, businessId };
+      occupancyGeneration: 1, sessionId: roleId, scope: 'node' as const, worldId: world.worldId, scopeId: businessId };
     const digest = roleId.padEnd(64, '0');
     apply(registerSessionToken(token, digest));
     return sessionCaller({ ...token, tokenDigest: digest, revoked: false });

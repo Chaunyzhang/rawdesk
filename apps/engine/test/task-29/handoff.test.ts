@@ -114,10 +114,10 @@ function admit(tx: WriteTransaction, target: typeof round) {
 }
 
 function originalWork(writer: TransactionPort) {
-  const settings = { execution: instance, businessId: 'business', accountRef: 'account', accountConfigVersion: '1',
+  const settings = { execution: instance, scope: 'node' as const, worldId: world.worldId, scopeId: 'business', accountRef: 'account', accountConfigVersion: '1',
     accountWindowIds: [], driverVersion: '1', grantVersion: 0, model: 'model', relationVersion: 1,
     ruleVersion: 0, settingsVersion: 'settings', sessionId: round.sessionId };
-  const issued = issueSessionToken({ role, sessionId: round.sessionId, businessId: 'business',
+  const issued = issueSessionToken({ role, sessionId: round.sessionId, scope: 'node', worldId: world.worldId, scopeId: 'business',
     tree, execution: instance, occupancyGeneration: 1 });
   const actor = sessionCaller(issued.changes.rows![0]!.next.value as Parameters<typeof sessionCaller>[0]);
   const permit = transaction(writer, 'fixture.original', tx => {
@@ -126,7 +126,7 @@ function originalWork(writer: TransactionPort) {
       roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
     });
     for (const seat of [role, otherRole]) {
-      put(tx, { domain: 'organization.role', id: seat.roleId }, { businessId: 'business', address: seat });
+      put(tx, { domain: 'organization.role', id: seat.roleId }, { scope: 'node', worldId: world.worldId, scopeId: 'business', address: seat });
       tx.apply(assignOccupant(tx, seat, settings, 0));
     }
     tx.apply(issued.changes);
@@ -144,9 +144,9 @@ function originalWork(writer: TransactionPort) {
   const handler = assignmentHandlers({ settingsFor: unused, sessions: { revoke: unused }, artifacts: { registered: unused } })['assignments.dispatch'];
   const originalReceipt = execute(writer, dispatch, actor, handler);
   result(originalReceipt);
-  const live: LiveManagedAction = { binding: { actionId: 'tool', businessId: 'business', operation: 'publish', execution: instance,
+  const live: LiveManagedAction = { binding: { actionId: 'tool', scope: 'node', worldId: world.worldId, scopeId: 'business', operation: 'publish', execution: instance,
     target: { kind: 'object', objectId: 'report', version: '1' }, originalAction: { sourceId: 'origin', originalRef: 'original/tool',
-      commandId: 'tool-call', causeId: 'job', round, holder: instance, settingsVersion: 'settings' },
+      scope: 'node', worldId: world.worldId, scopeId: 'business', commandId: 'tool-call', causeId: 'job', round, holder: instance, settingsVersion: 'settings' },
     mailbox: { role, conversationId: 'owner/worker', messageId: 'approval-letter' }, parameterDigest: '1'.repeat(64),
     request: { kind: 'vendor', target: vendor, toolCallId: 'tool', vendorRequestId: 'callback' }, expiresAtMs: Date.now() + 60_000 },
     parameters: {}, coverage: [] };

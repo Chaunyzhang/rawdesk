@@ -6,6 +6,7 @@ it('marks the receiving role through the mail commit with the same workspace ref
   const world = { deviceId: 'installed-mac', instanceId: 'dev', worldId: 'world' };
   const recipient = { ...world, roleId: 'ceo' };
   const message: Message = {
+    scope: 'world', worldId: world.worldId,
     messageId: 'letter', conversationId: 'chat', commandId: 'post', body: '第一封信',
     sender: { ...world, kind: 'owner', subjectId: 'boss' }, recipients: [recipient],
     memberVersion: 1, commitSequence: 2,

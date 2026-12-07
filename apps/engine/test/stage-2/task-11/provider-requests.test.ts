@@ -4,7 +4,7 @@ import { checkExecutionFrame, type FormAnswer } from '@rawdesk/contracts/harness
 import { grantRef } from '@rawdesk/privacy/grant';
 import { takeFormReply, recordProviderReply, takePermissionReply } from '../../../src/execution/provider-requests.js';
 import { put } from '../../../src/execution/wake.js';
-import { editor, host, repo } from '../task-4/fixture.js';
+import { editor, host, repo, world } from '../task-4/fixture.js';
 import { decide, header, link, requested, running, scope } from './fixture.js';
 
 it('answers the live form by option ID and granted credential reference while preserving safe evidence', () => {
@@ -40,7 +40,7 @@ it('answers the live form by option ID and granted credential reference while pr
   expect(f.row('owner-inbox.item', itemId)?.status).toBe('resolved');
   expect(f.check(form.vendorRequestId)).toMatchObject({ result: { state: 'confirmed', sourceRef: 'vendor/form' } });
   f.report({ ...form, vendorRequestId: 'new-form', header: header('new-form') });
-  f.write(tx => put(tx, grantRef({ execution: host, businessId: 'a', credentialRef: 'ref' }), { granted: false }));
+  f.write(tx => put(tx, grantRef({ execution: host, scope: 'node', worldId: world.worldId, scopeId: 'a', credentialRef: 'ref' }), { granted: false }));
   expect(() => f.write(tx => takeFormReply(tx, link, { ...form, vendorRequestId: 'new-form' }, 'revoked', values))).toThrow();
   const data = JSON.stringify(f.db.prepare('SELECT value_json FROM current_rows').all()) +
     JSON.stringify(f.db.prepare('SELECT event_json FROM events').all());

@@ -40,7 +40,7 @@ function abandonedReport(tx: WriteTransaction, budget: ReturnType<typeof budgetF
   if (!abandonedRequest(tx, intent.round, intent.intentId)) return;
   const { header, ...fact } = report;
   const { attemptId } = intent.round;
-  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value.permit as RoundPermit<'wire'> | undefined;
+  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value.permit as RoundPermit | undefined;
   const vendor = tx.readRow({ domain: 'execution.vendorRound', id: attemptId })?.value as VendorRoundRef | undefined;
   if (!permit || !equal(permit.binding.round, intent.round) || !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId }) ||
       !driverFrame(report) || checkInboundHeader(link, header) || !sameInstance(link.local, tx.world) ||
@@ -202,7 +202,7 @@ export function roundWriterActions(deps: {
     markUnconfirmed(value) {
       const { round, reason } = value as { round: MailIntent['round']; reason: string };
       const changed = commit('execution.unconfirmed', tx => {
-        const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+        const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt | undefined;
         if (!attempt || !equal(attempt.binding.round, round) || attempt.terminalSourceId ||
             attempt.state === 'released' || attempt.state === 'terminated' ||
             attempt.state === 'needsReconciliation' && tx.readRow(reconnectRef(round.attemptId))?.value.hostLost) return false;

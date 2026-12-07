@@ -21,7 +21,7 @@ import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attemp
 import { loadWorldPresetDirectory, worldAddressFor, type WorldPreset } from '@rawdesk/organization/preset';
 import { BUILTIN_RAW_ROLE_ID, stablePresetObjectId } from '@rawdesk/organization/world-preset';
 import { organizationObject, roleRelations } from '@rawdesk/organization/relations';
-import { businessWorkspace, canAppointRole, hasRole } from '@rawdesk/organization/workers';
+import { canAppointRole, hasRole, nodeWorkspace } from '@rawdesk/organization/workers';
 import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
 import { startWorldReader } from '@rawdesk/sqlite-store/read-worker';
 import { worldTransactions, startWorldWriter } from '@rawdesk/sqlite-store/writer';
@@ -59,8 +59,8 @@ const workerEntry = new URL('../../../target/test/stage-2/task-2/organization-wr
 
 type Mutation = keyof ReturnType<typeof organizationHandlers>;
 
-function occupantSettings(businessId: string): OccupantSettings {
-  return { businessId, execution: instance, sessionId: 'proof-occupant', accountConfigVersion: '1', accountRef: 'account',
+function occupantSettings(worldId: string, scopeId: string): OccupantSettings {
+  return { scope: 'node', worldId, scopeId, execution: instance, sessionId: 'proof-occupant', accountConfigVersion: '1', accountRef: 'account',
     accountWindowIds: [], driverVersion: '1', grantVersion: 0, model: 'proof-model', relationVersion: 1,
     ruleVersion: 1, settingsVersion: '1' };
 }
@@ -88,7 +88,7 @@ for (const { preset } of presets) {
         : stablePresetObjectId(world.worldId, preset.id, 'role', key);
       const worldSubject = { kind: 'world' as const, id: world.worldId };
       const worldScope = { scope: 'world' as const, worldId: world.worldId };
-      const businessScope = { scope: 'business' as const, worldId: world.worldId, businessId };
+      const businessScope = { scope: 'node' as const, worldId: world.worldId, scopeId: businessId };
       const role = (id: string) => ({ ...world, roleId: id });
       const dbOptions = { world, path: join(directory, preset.id + '.sqlite'), testSkipFullfsync: true as const };
       const db = openWorldDatabase(dbOptions);
@@ -130,7 +130,7 @@ for (const { preset } of presets) {
         assert.deepEqual(organizationReadPort.roots(reader, businessScope)!.value.preferredRoot, workspace);
 
         const lead = role(roleIdFor(preset.roles[0]!.key));
-        const session = { role: lead, execution: instance, businessId, sessionId: 'chat',
+        const session = { role: lead, execution: instance, ...businessScope, sessionId: 'chat',
           tree: { treeId: 'tree', launchId: 'launch', treeGeneration: 1 }, occupancyGeneration: 1 };
         const tokenDigest = 'a'.repeat(64);
         const leadCaller = sessionCaller({ ...session, tokenDigest, revoked: false });
@@ -143,10 +143,10 @@ for (const { preset } of presets) {
         assert.equal(failure(run(add, wrongWorld)).code, 'ACCESS_DENIED');
         assert.equal(read('organization.role', subject.id), undefined);
         const project = { kind: 'node' as const, id: 'campaign' };
-        const projectScope = { ...businessScope, businessId: project.id };
+        const projectScope = { ...businessScope, scopeId: project.id };
         assert.equal(success(run(makeRequest('organization.create', world, 'add-node',
           { ...project, displayName: '项目', executionScope: projectScope }, 0), leadCaller)).version, 1);
-        assert.equal(revision(project, 1).state.values.executionScope!.businessId, project.id);
+        assert.equal((revision(project, 1).state.values.executionScope as { scopeId?: string } | undefined)?.scopeId, project.id);
         assert.equal(success(run(add, leadCaller)).version, 1);
         assert.ok(read('organization.role', subject.id));
         assert.equal(read('organization.world', world.worldId)!.roleIds, undefined);
@@ -201,7 +201,7 @@ for (const { preset } of presets) {
         const dispatch = makeRequest('assignments.dispatch', lead, 'dispatch',
           { offeredTo: role(subject.id), workspace, messageId: 'offer', conversationId: 'proof-chat', body: '旧的派单' });
         const assigned = success(execute(writer, dispatch, owner, ops[dispatch.method])).assignment as Assignment;
-        privateWrite(assignOccupant(reader, role(subject.id), occupantSettings(businessId), 0));
+        privateWrite(assignOccupant(reader, role(subject.id), occupantSettings(world.worldId, businessId), 0));
         const delivered = success(execute(writer, makeRequest('assignments.deliver', role(subject.id), 'deliver',
           { assignmentId: assigned.assignmentId, messageId: 'delivery', artifacts: [], body: '交货原文' }),
         owner, ops['assignments.deliver'])) as Delivery;
@@ -242,12 +242,12 @@ for (const { preset } of presets) {
         assert.deepEqual(revision(worldSubject, 1).state.values.office, workspace);
         assert.deepEqual(organizationReadPort.office(reader)!.value, third);
         assert.equal(success(run(makeRequest('organization.update', world, 'multi-root', { subject: node, changes: { roots } }, 1))).version, 2);
-        assert.deepEqual(businessWorkspace(reader, node.id), second);
+        assert.deepEqual(nodeWorkspace(reader, node.id), second);
         assert.deepEqual(organizationReadPort.roots(reader, businessScope)!.value, roots);
         assert.equal(success(run(makeRequest('organization.reviseSettings', world, 'rule', { subject: node, settings: { businessRules: '业务规则' } }, 2))).version, 3);
         assert.equal(revision(node, 3).state.settings!.businessRules, '业务规则');
         assert.equal(success(run(makeRequest('organization.update', world, 'old-root', { subject: node, restoreVersion: 1 }, 3))).version, 4);
-        assert.deepEqual(businessWorkspace(reader, node.id), workspace);
+        assert.deepEqual(nodeWorkspace(reader, node.id), workspace);
         assert.equal(organizationObject(reader, node)!.settingsVersion, 3);
         assert.deepEqual(revisions(subject).revisions.map(({ version }) => version), [8, 7, 6, 5, 4, 3, 2, 1]);
       } finally {
@@ -306,7 +306,7 @@ function organizationFixture(path: string) {
     role: (key: string) => ({ ...world, roleId: roleId(key) }),
     worldSubject: { kind: 'world' as const, id: world.worldId },
     nodeSubject: { kind: 'node' as const, id: businessId },
-    businessScope: { scope: 'business' as const, worldId: world.worldId, businessId },
+    businessScope: { scope: 'node' as const, worldId: world.worldId, scopeId: businessId },
     notice(result: Record<string, unknown>) {
       return (reader.readRow({ domain: 'owner-inbox.item', id: String(result.itemId) })!.value as InboxItem).body;
     },
@@ -335,7 +335,7 @@ it('1. creates the default world with initial revisions and preserves credential
     assert.equal(notice.status, 'resolved');
 
     const ref = { domain: 'privacy.grant', id: 'existing-grant' };
-    const grant = { businessId: businessScope.businessId, execution: instance, credentialRef: 'credential', granted: false };
+    const grant = { scope: 'node' as const, worldId: world.worldId, scopeId: businessScope.scopeId, execution: instance, credentialRef: 'credential', granted: false };
     seed({ rows: [{ ref, expectedVersion: 0, next: { version: 1, value: grant } }] });
     const subject = roleSubject(roleId('pm'));
     const result = success(run(makeRequest('organization.update', world, 'tags', { subject,
@@ -355,7 +355,7 @@ it('1. allows any authenticated role in the world to page and read revisions and
       success(run(makeRequest('organization.update', world, 'rename-' + version, { subject,
         changes: { displayName: 'Worker ' + version } }, version)));
     }
-    const caller = sessionCaller({ role: role('raw'), execution: instance, businessId: businessScope.businessId,
+    const caller = sessionCaller({ role: role('raw'), execution: instance, scope: 'node', worldId: world.worldId, scopeId: businessScope.scopeId,
       sessionId: 'raw-chat', tree: { treeId: 'tree', launchId: 'launch', treeGeneration: 1 },
       occupancyGeneration: 1, tokenDigest: 'a'.repeat(64), revoked: false });
     const foreign = sessionCaller({ ...caller.session, role: { ...caller.session.role, worldId: 'foreign' } });
@@ -385,7 +385,7 @@ it('1. allows any authenticated role in the world to page and read revisions and
 });
 
 const workerCommands = assignmentHandlers({
-  settingsFor: (_tx, worker) => occupantSettings(worker.businessId),
+  settingsFor: (_tx, worker) => occupantSettings(worker.worldId, worker.scope === 'node' ? worker.scopeId! : worker.worldId),
   sessions: { revoke: () => ({}) },
   artifacts: { registered: () => undefined },
 });
@@ -435,8 +435,9 @@ it('3. spawns Workers with a consistent business scope and rejects withdrawn tem
     for (const template of ['worker', 'assistant'] as const) {
       const worker = success(spawn(fixture, 'pm', template, 'spawn-' + template)) as Worker;
       const seat = reader.readRow({ domain: 'organization.role', id: worker.role.roleId })!.value;
-      assert.equal(seat.scope, 'business');
-      assert.equal(seat.businessId, businessScope.businessId);
+      assert.equal(seat.scope, 'node');
+      assert.equal(seat.worldId, world.worldId);
+      assert.equal(seat.scopeId, businessScope.scopeId);
       assert.deepEqual(organizationObject(reader, roleSubject(worker.role.roleId))!.values.executionScope, businessScope);
     }
     assert.equal(failure(spawn(fixture, 'pm', BUILTIN_RAW_ROLE_ID, 'blocked-raw')).location, 'params.presetRoleKey');

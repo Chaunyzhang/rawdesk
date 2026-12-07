@@ -86,7 +86,7 @@ it.each(['long tool', 'pending approval'])('commits the host receipt on the orig
         return { state: 'possiblySent', sourceRef: 'host/write/' + command.header.requestId };
       } },
     }, { execution: (id: string) => authority.get(id), issuedOpen: async () => undefined, consumePermit: async () => 'alreadyUsed' });
-    await store.update((state: { admission?: {requestId: string; permit: RoundPermit<'wire'>; digest: string; receipt: {state: string; sourceRef: string}}; protocolRound?: LiveRound }) => {
+    await store.update((state: { admission?: {requestId: string; permit: RoundPermit; digest: string; receipt: {state: string; sourceRef: string}}; protocolRound?: LiveRound }) => {
       state.admission = { requestId: intent.intentId, permit: frame.permit, digest: openRoundDigest(frame),
         receipt: { state: 'possiblySent', sourceRef: intent.intentId } };
       state.protocolRound = { target, consumptionId: frame.permit.consumptionId,

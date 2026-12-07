@@ -22,7 +22,7 @@ type Encoder = (frame: ExecutionFrame, connection: EngineConnection) => Promise<
 export interface SessionAuthority {
   // Read the original committed dispatch, including an already consumed reservation.
   issuedOpen(requestId: string): Promise<IssuedOpen | undefined>;
-  consumePermit(permit: D.RoundPermit<'wire'>): Promise<'consumed' | 'alreadyUsed'>;
+  consumePermit(permit: D.RoundPermit): Promise<'consumed' | 'alreadyUsed'>;
   execution(requestId: string): LiveExecution | undefined;
 }
 

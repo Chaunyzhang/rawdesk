@@ -51,10 +51,10 @@ function open(root: string, world: WorldAddress) {
   const mailbox = worldPeerMail(db, world, writer, commit);
   const workspace = { ownerDeviceId: world.deviceId, rootId: 'office', relativePath: '.' };
   commit('fixture.organization', tx => tx.apply({ rows: [
-    peerChange('organization.world', world.worldId, { office: workspace, businessId: 'work' }),
+    peerChange('organization.world', world.worldId, { office: workspace }),
     peerChange('organization.business', 'work', { workspace }),
-    peerChange('organization.role', 'author', { displayName: 'Author', businessId: 'work', scope: 'business' }),
-    peerChange('organization.role', 'other', { displayName: 'Other', businessId: 'work', scope: 'business' }),
+    peerChange('organization.role', 'author', { displayName: 'Author', scope: 'node', worldId: world.worldId, scopeId: 'work' }),
+    peerChange('organization.role', 'other', { displayName: 'Other', scope: 'node', worldId: world.worldId, scopeId: 'work' }),
     peerChange('occupancy.current', 'author', { occupancyGeneration: 1, sessionId: 'active' }),
     ...(sameWorld(world, source) ? [peerChange('devices.trust', peerId(target), trust)] : [
       peerChange('devices.trust', peerId(source), { ...trust, peer: { ...peer, worldId: source.worldId,
@@ -198,7 +198,7 @@ it('returns the cancellation failure receipt through an authenticated MCP tools/
   try {
     using first = open(root, source);
     const host = { deviceId: source.deviceId, instanceId: source.instanceId };
-    const session = { businessId: 'work', execution: host, role: author, occupancyGeneration: 1,
+    const session = { scope: 'node' as const, worldId: source.worldId, scopeId: 'work', execution: host, role: author, occupancyGeneration: 1,
       sessionId: 'active', tree: { launchId: 'launch', treeId: 'tree', treeGeneration: 1 },
       tokenDigest: sessionDigest('fixture'), revoked: false };
     const identity = createSessionIdentity(digest => digest === session.tokenDigest ? session : undefined, () => []);

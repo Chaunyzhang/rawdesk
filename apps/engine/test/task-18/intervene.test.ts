@@ -90,10 +90,10 @@ function fixture() {
     put(tx, { domain: 'organization.business', id: 'biz' }, {
       roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
     });
-    put(tx, { domain: 'organization.role', id: role.roleId }, { address: role, businessId: 'biz' });
+    put(tx, { domain: 'organization.role', id: role.roleId }, { address: role, scope: 'node', worldId: world.worldId, scopeId: 'biz' });
     tx.apply(assignOccupant(tx, role, { execution: local, sessionId: round.sessionId, driverVersion: 'sdk', settingsVersion: 'settings',
       grantVersion: 0, relationVersion: 1, ruleVersion: 1, accountConfigVersion: 'cfg', accountRef: 'account',
-      businessId: 'biz', model: 'model', accountWindowIds: ['week'] }, 0));
+      scope: 'node', worldId: world.worldId, scopeId: 'biz', model: 'model', accountWindowIds: ['week'] }, 0));
   });
   mail('first');
   function prepare(selected: D.RoundRef, intentId: string) {
@@ -189,7 +189,7 @@ it('retains individual evidence across a missing receipt, a later consumed lette
   f.open();
   const start = f.read('conversations.consumePosition', role.roleId).throughSequence;
   const action: OriginalSource = { sourceId: 'tool/action', commandId: 'first', causeId: 'first', originalRef: 'wire/action',
-    holder: local, round, settingsVersion: 'settings' };
+    scope: 'node', worldId: world.worldId, scopeId: 'biz', holder: local, round, settingsVersion: 'settings' };
   f.write(tx => {
     put(tx, { domain: 'memory.roundSource', id: action.sourceId }, action);
     put(tx, { domain: 'execution.finalEvidence', id: action.sourceId }, { ...action, kind: 'action' });
@@ -313,7 +313,7 @@ it('withdraws the unopened attempt and only its budget holds in the interrupt tr
   expect(f.write(tx => takeOpen(tx, round.attemptId, link, challenge, 'build'))).toBeUndefined();
   expect(f.read('execution.mailInput', JSON.stringify(['first', role.roleId])).attemptId).toBeNull();
   expect(await f.query('conversation.deliveryStatus', 'send/first')).toMatchObject({ messages: [{ state: 'nextRound' }] });
-  for (const key of [['business', 'biz', null], ['world', 'studio', null], ['accountWindow', 'account', 'week']])
+  for (const key of [['node', 'biz', null], ['world', 'studio', null], ['accountWindow', 'account', 'week']])
     expect(f.read('budget.ledger', JSON.stringify(key))).toMatchObject({ used: 0, reserved: 0 });
   const next = { ...round, attemptId: 'retry-attempt', roundId: 'retry-round' };
   expect(f.prepare(next, 'retry-wake')?.messageIds).toEqual(['first']);
@@ -334,7 +334,7 @@ it('resolves a waiting interrupt from the matched notSent open rejection', async
   expect(f.read('budget.reservation', 'wake')).toMatchObject({ state: 'released', rejectedRequestId: refusal.header.requestId });
   expect(f.releasedEvents()).toMatchObject([{ commandId: 'wake', causeId: refusal.header.requestId,
     data: { attemptId: round.attemptId, dispatch: 'notSent', error: refusal.error } }]);
-  for (const key of [['business', 'biz', null], ['world', 'studio', null], ['accountWindow', 'account', 'week']])
+  for (const key of [['node', 'biz', null], ['world', 'studio', null], ['accountWindow', 'account', 'week']])
     expect(f.read('budget.ledger', JSON.stringify(key))).toMatchObject({ used: 0, reserved: 0 });
   expect(await f.query('occupancy.interruptStatus', 'during-open')).toEqual({
     round, commandId: 'during-open', cancelState: 'withdrawnBeforeSend', replyRef: JSON.stringify([round.attemptId, open.header.requestId]),

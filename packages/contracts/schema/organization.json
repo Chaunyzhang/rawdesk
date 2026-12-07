@@ -213,7 +213,7 @@
       "required": ["kind", "workspace"]
     },
     "WorkspaceRoots": {
-      "description": "The organization transaction keeps the legacy business.workspace equal to preferredRoot.",
+      "description": "The organization transaction keeps the node workspace equal to preferredRoot.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

@@ -42,15 +42,16 @@ export type ActivityDetailKind = "speech" | "toolCall" | "command" | "toolResult
 export type SpeechSource = "action" | "reply" | "message";
 
 /**
- * The business and world share this monetary reservation. An applicable accountMoney ledger
- * shares the same reservation. A world-only round has no business ledger. The reservation
- * records the estimate made at admission. Its optional token vector, priced model and
- * version identify the original quote. Subscription windows reserve basis points.
+ * The node and world share this monetary reservation when the node kind carries budget. An
+ * applicable accountMoney ledger shares the same reservation. A world-only round has no
+ * node ledger. The reservation records the estimate made at admission. Its optional token
+ * vector, priced model and version identify the original quote. Subscription windows
+ * reserve basis points.
  */
-export type BudgetReservation<View extends "legacy" | "wire" = "legacy"> = {
+export type BudgetReservation = {
     basis:           UsageBasis;
     currency:        string;
-    permit:          RoundPermit<View>;
+    permit:          RoundPermit;
     pricedModel?:    string;
     pricingVersion?: string;
     reservedMicros:  number;
@@ -79,8 +80,8 @@ export type UsageBasisKind = "reported" | "estimated";
  * Single-use credential issued with the reservation. Reattach reports the original attempt
  * and consumption without presenting a new permit.
  */
-export type RoundPermit<View extends "legacy" | "wire" = "legacy"> = {
-    binding:       RoundBinding<View>;
+export type RoundPermit = {
+    binding:       RoundBinding;
     consumptionId: string;
     intentId:      string;
     permitId:      string;
@@ -91,14 +92,12 @@ export type RoundPermit<View extends "legacy" | "wire" = "legacy"> = {
  * The writer fixes these facts for this attempt. An empty window list means the optional
  * account brake does not apply.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
-export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
+export type RoundBinding = {
     accountConfigVersion: string;
     accountRef:           string;
     accountWindowIds:     string[];
-    businessId?:          string;
     driverVersion:        string;
     execution:            InstanceAddress;
     grantVersion:         number;
@@ -106,10 +105,11 @@ export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
     relationVersion:      number;
     round:                RoundRef;
     ruleVersion:          number;
-    scope?:               ScopeKind;
+    scope:                ScopeKind;
+    scopeId?:             string;
     settingsVersion:      string;
-    worldId?:             string;
-} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+    worldId:              string;
+}
 
 export type InstanceAddress = {
     deviceId:   string;
@@ -135,7 +135,7 @@ export type RoleAddress = {
     worldId:    string;
 }
 
-export type ScopeKind = "world" | "business";
+export type ScopeKind = "world" | "node";
 
 export type BudgetReservationState = "reserved" | "settled" | "released";
 
@@ -163,7 +163,7 @@ export type PermitUse = {
 
 /**
  * One posting per consumption, ledger and source. A correction is a signed delta. All
- * applicable token-priced ledgers (business, world and accountMoney) share the original
+ * applicable token-priced ledgers (node, world and accountMoney) share the original
  * consumption ID.
  */
 export type BudgetPosting = {
@@ -207,7 +207,7 @@ export type WindowReading = {
 /**
  * previousNetMicros is the sum of all signed posting amounts for this consumption ID in
  * this ledger. The signed price correction equals recalculatedMicros minus
- * previousNetMicros. Each price version applies once to each applicable business, world or
+ * previousNetMicros. Each price version applies once to each applicable node, world or
  * accountMoney ledger. Account credits track official balance changes and subscription
  * windows track basis points.
  */
@@ -217,9 +217,9 @@ export type Repricing = {
 }
 
 /**
- * scopeId is the business, world or verified account reference. All money uses millionths
- * of the world currency. Account credits use millionths of the official balance unit
- * (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.
+ * scopeId is the node, world or verified account reference. All money uses millionths of
+ * the world currency. Account credits use millionths of the official balance unit (CREDIT
+ * for pure credits). Only subscription windows have a windowId and use basis points.
  */
 export type LedgerScope = {
     currency?: string;
@@ -228,7 +228,7 @@ export type LedgerScope = {
     windowId?: string;
 }
 
-export type LedgerScopeKind = "business" | "world" | "accountWindow" | "accountMoney" | "accountCredits";
+export type LedgerScopeKind = "node" | "world" | "accountWindow" | "accountMoney" | "accountCredits";
 
 export type BudgetLimit = {
     /**
@@ -244,38 +244,34 @@ export type BudgetLimit = {
  * The immutable original or its durable content reference, the holder and the settings
  * actually in force.
  *
- * Some Stage-1 messages and original source references had no ownership fields at all.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
-export type OriginalSource<View extends "legacy" | "wire" = "legacy"> = {
-    businessId?:     string;
+export type OriginalSource = {
     causeId:         string;
     commandId:       string;
     holder:          InstanceAddress;
     originalRef:     string;
     round:           RoundRef;
-    scope?:          ScopeKind;
+    scope:           ScopeKind;
+    scopeId?:        string;
     settingsVersion: string;
     sourceId:        string;
-    worldId?:        string;
-} & (View extends "legacy" ? { scope?: "business" } : {})
+    worldId:         string;
+}
 
-/**
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
- */
-export type ReadBudgetParams<View extends "legacy" | "wire" = "legacy"> = {
+export type ReadBudgetParams = {
     accountRef?: string;
-    businessId?: string;
     scope?:      ScopeKind;
+    scopeId?:    string;
     worldId?:    string;
-} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+}
 
-export type BudgetSnapshot<View extends "legacy" | "wire" = "legacy"> = {
+export type BudgetSnapshot = {
     accountWindows: LedgerBalance[];
-    business?:      LedgerBalance;
     commitSequence: number;
+    node?:          LedgerBalance;
     world:          LedgerBalance;
-} & (View extends "legacy" ? { business: LedgerBalance } : {})
+}
 
 /**
  * used includes the signed correction. reserved is still in flight. basis describes the
@@ -303,8 +299,8 @@ export type LedgerBalance = {
 export type OccupancyStatusParams = {
 }
 
-export type OccupancyStatus<View extends "legacy" | "wire" = "legacy"> = {
-    attempt?:             RoundAttempt<View>;
+export type OccupancyStatus = {
+    attempt?:             RoundAttempt;
     commitSequence:       number;
     handoff?:             HandoffStatus;
     occupancyGeneration?: number;
@@ -312,8 +308,8 @@ export type OccupancyStatus<View extends "legacy" | "wire" = "legacy"> = {
     role:                 RoleAddress;
 }
 
-export type RoundAttempt<View extends "legacy" | "wire" = "legacy"> = {
-    binding:           RoundBinding<View>;
+export type RoundAttempt = {
+    binding:           RoundBinding;
     inputState?:       InputState;
     state:             RoundAttemptState;
     terminalSourceId?: string;
@@ -447,10 +443,10 @@ export type RemoteRoundRef = {
  * launch, directed endpoints, connection generation and original request ID.
  * parameterDigest is the existing openRoundDigest of permit, tree, workspace and inputs.
  */
-export type RemoteLaunchPermit<View extends "legacy" | "wire" = "legacy"> = {
+export type RemoteLaunchPermit = {
     header:          FrameHeader;
     parameterDigest: string;
-    permit:          RoundPermit<View>;
+    permit:          RoundPermit;
     tree:            TreeRef;
     workspace:       WorkspaceRef;
 }

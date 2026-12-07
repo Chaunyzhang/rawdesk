@@ -58,7 +58,7 @@ function settings(command: string, input: string, version: string | undefined, t
 }
 
 type OwnerClient = {
-  query(request: WireCommandEnvelope): Promise<ApprovalCard<'wire'>>;
+  query(request: WireCommandEnvelope): Promise<ApprovalCard>;
   command(request: WireCommandEnvelope): Promise<Receipt>;
 };
 

@@ -33,9 +33,12 @@ function keys(scope: CredentialScope) {
 export function grantRef(scope: CredentialScope) { return keys(scope).row; }
 export function grantTargetId(scope: CredentialScope) { return keys(scope).targetId; }
 
-function wireGrant({ businessId, execution: { deviceId, instanceId }, credentialRef, granted, resourceKind }: ScopeGrant): ScopeGrant {
-  return { businessId, execution: { deviceId, instanceId }, credentialRef, granted,
-    ...(resourceKind === 'browserIdentity' && { resourceKind }) };
+function wireGrant({ scope, worldId, scopeId, execution: { deviceId, instanceId }, credentialRef, granted, resourceKind }: ScopeGrant): ScopeGrant {
+  return {
+    scope, worldId, ...(scope === 'node' && scopeId !== undefined && { scopeId }),
+    execution: { deviceId, instanceId }, credentialRef, granted,
+    ...(resourceKind === 'browserIdentity' && { resourceKind }),
+  };
 }
 
 function compareText(a: string, b: string) {
@@ -45,23 +48,37 @@ function compareText(a: string, b: string) {
 // The trusted reader supplies one committed world snapshot. Row versions remain
 // local to their full scope, including revoked rows. All results fit in one page.
 export function listGrants(
-  snapshot: GrantRowsSnapshot, world: WorldAddress, businessId: string, connectionGeneration: number,
+  snapshot: GrantRowsSnapshot,
+  world: WorldAddress,
+  filter: { scope?: 'world' | 'node'; worldId?: string; scopeId?: string },
+  connectionGeneration: number,
 ): GrantSnapshot {
   const grants: VersionedGrant[] = [];
+  const effectiveWorldId = filter.worldId ?? world.worldId;
   for (const { ref, row } of snapshot.rows) {
-    if (row.value.businessId !== businessId || !grantDomains.some(domain => domain === ref.domain)) continue;
+    if (!grantDomains.some(domain => domain === ref.domain)) continue;
     const grant = row.value as ScopeGrant;
+    if (grant.worldId !== effectiveWorldId) continue;
+    if (filter.scope !== undefined && grant.scope !== filter.scope) continue;
+    if (filter.scope === 'node' && filter.scopeId !== undefined && grant.scopeId !== filter.scopeId) continue;
     if (ref.domain !== grantRef(grant).domain) throw Error('Grant in incorrect resource domain');
     grants.push({ grant: wireGrant(grant), version: row.version, ...(grant.resourceKind === 'browserIdentity' && {
       runtimeAvailability: { available: false, reason: browserRuntimeReason },
     }) });
   }
-  grants.sort(({ grant: a }, { grant: b }) => compareText(a.execution.deviceId, b.execution.deviceId) ||
+  grants.sort(({ grant: a }, { grant: b }) =>
+    compareText(a.scope, b.scope) ||
+    compareText(a.worldId, b.worldId) ||
+    compareText(a.scope === 'node' ? (a.scopeId ?? '') : '', b.scope === 'node' ? (b.scopeId ?? '') : '') ||
+    compareText(a.execution.deviceId, b.execution.deviceId) ||
     compareText(a.execution.instanceId, b.execution.instanceId) || compareText(a.credentialRef, b.credentialRef) ||
     Number(a.resourceKind === 'browserIdentity') - Number(b.resourceKind === 'browserIdentity'));
   const { deviceId, instanceId, worldId } = world;
+  const responseFilter = filter.scope === 'world' ? { scope: 'world' as const, worldId: effectiveWorldId } :
+    filter.scope === 'node' && filter.scopeId !== undefined ? { scope: 'node' as const, worldId: effectiveWorldId, scopeId: filter.scopeId } :
+    {};
   return { grants, position: {
-    target: { deviceId, instanceId, worldId }, filter: { businessId }, snapshotId: randomUUID(),
+    target: { deviceId, instanceId, worldId }, filter: responseFilter, snapshotId: randomUUID(),
     watermark: snapshot.watermark, connectionGeneration, complete: true,
   } };
 }

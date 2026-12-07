@@ -17,13 +17,11 @@ const role = { ...world, roleId: 'editor' };
 const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
 const ownership = { scope: 'world', worldId: world.worldId } as const;
 
-it('preserves business-only callers and carries the complete wire view through nested types and operations', () => {
-  expectTypeOf<RoundPermit['binding']['businessId']>().toEqualTypeOf<string>();
-  expectTypeOf<RoundPermit<'wire'>['binding']['businessId']>().toEqualTypeOf<string | undefined>();
-  expectTypeOf<BudgetOperations['budget.read']['result']['business']>().toEqualTypeOf<LedgerBalance>();
-  expectTypeOf<BudgetOperations<'wire'>['budget.read']['result']['business']>().toEqualTypeOf<LedgerBalance | undefined>();
-  expectTypeOf<CommandEnvelope<'conversation.send'>['params']['workspace']>().toEqualTypeOf<WorkspaceRef>();
-  const mail: CommandEnvelope<'conversation.send', 'wire'> = { protocolMajor: 1, commandId: 'mail',
+it('uses the explicit union scope shape directly across wire types and operations', () => {
+  expectTypeOf<RoundPermit['binding']['scopeId']>().toEqualTypeOf<string | undefined>();
+  expectTypeOf<BudgetOperations['budget.read']['result']['node']>().toEqualTypeOf<LedgerBalance | undefined>();
+  expectTypeOf<CommandEnvelope<'conversation.send'>['params']['workspace']>().toEqualTypeOf<WorkspaceRef | undefined>();
+  const mail: CommandEnvelope<'conversation.send'> = { protocolMajor: 1, commandId: 'mail',
     method: 'conversation.send', target: world,
     params: { ...ownership, body: '原话', messageId: 'm', conversationId: 'c', recipients: [role] } };
   expect(base()(mail)).toBe(true);
@@ -66,23 +64,26 @@ it('binds a restore to the observed version and keeps the selected Skill version
   ]);
 });
 
-it('reads world originals and legacy business originals without changing the stored evidence', () => {
+it('reads explicit world and node scopes and rejects missing, mixed or legacy shapes', () => {
   const record = { recordId: 'm', holder: instance, sourceId: 'mail', kind: 'message', role,
     author: { ...world, kind: 'role', subjectId: role.roleId }, commandId: 'send', occurredAtMs: 7, body: '原话\n' };
-  const legacy = { businessId: 'old-project' };
-  const business = { scope: 'business', worldId: world.worldId, ...legacy } as const;
-  for (const fields of [ownership, business, legacy]) {
+  const node = { scope: 'node', worldId: world.worldId, scopeId: 'node-project' } as const;
+  for (const fields of [ownership, node]) {
     const value = Object.freeze({ ...record, ...fields });
     expect(original('#/definitions/OriginalRecord')(value)).toBe(true);
-    expect(readExecutionScope(world.worldId, fields)).toEqual(fields === legacy ? business : fields);
+    expect(readExecutionScope(world.worldId, fields)).toEqual(fields);
     expect(round('#/definitions/ReadBudgetParams')(fields)).toBe(true);
   }
-  for (const invalid of [{}, { scope: 'world' }, { ...ownership, ...legacy },
-    { scope: 'business', worldId: world.worldId }, { ...business, businessId: '' }]) {
+  expect(round('#/definitions/ReadBudgetParams')({})).toBe(true);
+  for (const invalid of [{ scope: 'world' }, { ...ownership, scopeId: 'node-project' },
+    { scope: 'node', worldId: world.worldId }, { ...node, scopeId: '' }, { businessId: 'old-project' },
+    { scope: 'business', worldId: world.worldId, businessId: 'old-project' }]) {
     expect(original('#/definitions/OriginalRecord')({ ...record, ...invalid })).toBe(false);
     expect(round('#/definitions/ReadBudgetParams')(invalid)).toBe(false);
   }
+  expect(original('#/definitions/OriginalRecord')(record)).toBe(false);
   expect(() => readExecutionScope('another world', ownership)).toThrow();
+  expect(() => readExecutionScope(world.worldId, { businessId: 'old-project' })).toThrow();
 });
 
 it('preserves the signed challenge bytes and the selected database path', () => {

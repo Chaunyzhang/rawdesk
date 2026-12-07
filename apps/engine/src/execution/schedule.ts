@@ -9,6 +9,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { BroadcastChannel } from 'node:worker_threads';
 import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
+import { readExecutionScope } from '@rawdesk/contracts/base';
+import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
+import { scopedCredentialValue } from './peer-grants.js';
 import type { SourceRegistration } from '@rawdesk/contracts/collaboration';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { recheckWait } from '@rawdesk/command-runtime/wait-commands';
@@ -181,19 +184,25 @@ export function mailSchedule(deps: {
           resolveWorkspace: resolve => read({ resolve }),
           resolveCredential(target, tx) {
             const root = options.endpoint.instanceRoot;
-            const scope = { scope: 'business' as const, worldId: world.worldId, businessId: target.businessId };
+            const scope = readExecutionScope(world.worldId, target);
+            const installed = readInstalledPresets(tx);
+            if (installed.length > 0) {
+              const allowed = scope.scope === 'world'
+                ? canCarryCredentialGrant(installed, { kind: 'world' })
+                : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false;
+              if (!allowed) return;
+            }
             const account = roleAgent(tx, registration.role, scope);
             if (account.source === 'explicit' && (account.account.registration.execution.deviceId !== target.execution.deviceId ||
                 account.account.registration.execution.instanceId !== target.execution.instanceId)) return;
             const profile = account.source === 'explicit'
               ? explicitProfile(root, account.account, account.binding.selection) : undefined;
             const credentials = profile?.credentials;
-            const business = credentials && Object.hasOwn(credentials, target.businessId) && credentials[target.businessId];
-            if (!business || !Object.hasOwn(business, target.credentialRef)) return;
-            const name = business[target.credentialRef];
-            const key = createHash('sha256').update(JSON.stringify([world.worldId, target.businessId,
-              target.execution.deviceId, target.execution.instanceId, target.credentialRef])).digest('hex');
-            const value = process.env['RAWDESK_CREDENTIAL_' + key];
+            const scopeKey = scope.scope === 'world' ? 'world' : scope.scopeId;
+            const scopedCreds = credentials && Object.hasOwn(credentials, scopeKey) && credentials[scopeKey];
+            if (!scopedCreds || !Object.hasOwn(scopedCreds, target.credentialRef)) return;
+            const name = scopedCreds[target.credentialRef];
+            const value = scopedCredentialValue(world.worldId, target);
             return name && value !== undefined ? { name, value } : undefined;
           },
           readPage: (_source, cursor, cwd, env) => read({ source: registration.source, cursor, cwd, env }),

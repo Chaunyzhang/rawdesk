@@ -39,7 +39,7 @@ test('defers compilation and matches eager Ajv for requests, branches and refere
 
   const eager = new Ajv({
     schemas: [base, driver, organization, original, round, tree],
-    keywords: ['x-error', 'x-kind', 'x-owner', 'x-callers', 'x-result', 'x-legacy'],
+    keywords: ['x-error', 'x-kind', 'x-owner', 'x-callers', 'x-result'],
     strictTypes: false,
   });
   const compare = (ref: string, accepted: unknown[], rejected: unknown[]) => {

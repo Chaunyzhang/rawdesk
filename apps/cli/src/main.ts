@@ -158,7 +158,7 @@ if (wrapper) {
   const { values, positionals } = parseArgs({
     allowPositionals: true, options: {
       instance: { type: 'string' }, world: { type: 'string' }, role: { type: 'string' }, conversation: { type: 'string' },
-      business: { type: 'string' }, account: { type: 'string' }, item: { type: 'string' },
+      node: { type: 'string' }, scope: { type: 'string' }, account: { type: 'string' }, item: { type: 'string' },
     }
   });
   const methods = { ...roundOps, 'inbox.read': ownerOps['inbox.read'], 'inbox.list': ownerOps['inbox.list'] };
@@ -167,6 +167,9 @@ if (wrapper) {
   else {
     const id = values.instance;
     if (!id || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) throw localFailure('INSTANCE_MISMATCH');
+    if ((values.node !== undefined && (values.node === '' || (values.scope !== undefined && values.scope !== 'node'))) ||
+        (values.scope !== undefined && values.scope !== 'world' && values.scope !== 'node') ||
+        (values.scope === 'node' && values.node === undefined)) throw localFailure('INVALID_ARGUMENT');
     const client = await connectLocal({ instanceId: id, instanceRoot: localInstanceRoot(homedir(), id) });
     const base = { protocolMajor: 1, commandId: randomUUID() };
     let worldId = values.world;
@@ -176,8 +179,13 @@ if (wrapper) {
       worldId = worlds[0]!.world.worldId;
     }
     const target = { ...client.instance, worldId, ...(method === 'occupancy.status' && { roleId: values.role }) };
+    const scopeParams = values.node !== undefined
+      ? { scope: 'node', worldId, scopeId: values.node }
+      : values.scope !== undefined
+        ? { scope: values.scope, worldId }
+        : {};
     const params = {
-      ...(values.business && { businessId: values.business }), ...(values.account && { accountRef: values.account }),
+      ...scopeParams, ...(values.account && { accountRef: values.account }),
       ...(values.item && { itemId: values.item })
     };
     const query = client.query as (request: RequestEnvelope<string, TargetAddress, Record<string, unknown>>) => Promise<unknown>;

@@ -34,14 +34,14 @@ type CarryRequest = CommonInput & {
   blocks?: readonly BlockSelection[];
   encoder?: HandoffEncoder;
   // The existing artifact read authority, evaluated for the target role and scope.
-  canReadArtifact(assignment: Assignment<'wire'>): boolean;
+  canReadArtifact(assignment: Assignment): boolean;
 };
 
 type OriginalRef = Extract<HandoffSource, { kind: 'original' }>;
 type RoundRef = Extract<HandoffSource, { kind: 'round' }>;
 type TodoSource = Extract<HandoffSource, { kind: 'todo' }>;
 type ReadMaterial = { item: HandoffMaterial; sequence: number; correctionTopic?: string } | 'unavailable' | 'notTransferable';
-type RoundEvidence = OriginalSource<'wire'> & Pick<OriginalRecord, 'kind' | 'body'> & { activity?: ActivityDetail };
+type RoundEvidence = OriginalSource & Pick<OriginalRecord, 'kind' | 'body'> & { activity?: ActivityDetail };
 
 function originalSource({ holder: { deviceId, instanceId }, sourceId }: Source): OriginalRef {
   return { kind: 'original', holder: { deviceId, instanceId }, sourceId };
@@ -59,10 +59,10 @@ function sameHolder(a: InstanceAddress, b: InstanceAddress) {
   return a.deviceId === b.deviceId && a.instanceId === b.instanceId;
 }
 
-function scopeMatches(fields: Pick<OriginalRecord<'wire'>, 'scope' | 'worldId' | 'businessId'>, scope: ExecutionScope) {
-  return (fields.worldId === undefined || fields.worldId === scope.worldId) &&
-    (scope.scope === 'world' ? fields.scope === 'world' && fields.businessId === undefined
-      : fields.scope !== 'world' && fields.businessId === scope.businessId);
+function scopeMatches(fields: Pick<OriginalRecord, 'scope' | 'worldId' | 'scopeId'>, scope: ExecutionScope) {
+  return fields.worldId === scope.worldId &&
+    (scope.scope === 'world' ? fields.scope === 'world' && fields.scopeId === undefined
+      : fields.scope === 'node' && fields.scopeId === scope.scopeId);
 }
 
 function factKind(evidence: RoundEvidence) {
@@ -104,11 +104,11 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
 
   // An assignment's version can advance after the cut. Its immutable origin
   // letter dates the assignment, and gives the same link before and after collection.
-  const assignment = (id: string) => current<Assignment<'wire'>>('assignments.assignment', id);
-  const mailAt = (id: string) => atSource<Message<'wire'>>('conversations.message', id);
+  const assignment = (id: string) => current<Assignment>('assignments.assignment', id);
+  const mailAt = (id: string) => atSource<Message>('conversations.message', id);
   const canRead = (source: Source) => canReadMailSource(db, viewer, { ...source, recordId: originalId(source) });
-  const addressed = (mail: Message<'wire'> | undefined) => mail?.recipients.some(to => sameRole(to, role)) === true;
-  function workFor(id: string, mail?: Message<'wire'>) {
+  const addressed = (mail: Message | undefined) => mail?.recipients.some(to => sameRole(to, role)) === true;
+  function workFor(id: string, mail?: Message) {
     const work = assignment(id) ?? atSource<Delivery>('assignments.delivery', id)?.value;
     if (work || mail?.causeKind !== 'assignment' || mail.causeId === undefined) return work;
     const dispatch = assignment(mail.causeId);
@@ -149,17 +149,17 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     const recordId = originalId(source);
     const linkedId = work && workRecordId(db, work, { canRead: record => sameWorld(record.role, role) && canRead(record),
       canFollow: () => true });
-    const saved = atSource<OriginalRecord<'wire'>>('memory.original', linkedId ?? recordId);
+    const saved = atSource<OriginalRecord>('memory.original', linkedId ?? recordId);
     const stored = saved && readMailOriginal(db, viewer, linkedId ?? recordId);
     const letter = mail?.value;
     const decision = atSource<ApprovalDecision>('approvals.decision', source.sourceId);
     const actionId = decision?.value.actionId ?? (letter?.causeKind === 'action' ? letter.causeId : undefined);
-    const action = actionId && current<ManagedAction<'wire'>>('approvals.action', actionId);
+    const action = actionId && current<ManagedAction>('approvals.action', actionId);
     const decisionRole = action ? action.binding.mailbox.role : undefined;
     if (decision && (!decisionRole || !sameHolder(decisionRole, source.holder) || !sameWorld(decisionRole, role))) return 'unavailable';
     const opening = letter && action && letter.recipients.length === 0;
     const sequence = mail?.sequence ?? decision?.sequence ?? saved?.sequence;
-    const correction = letter && atSource<Correction<'wire'>>('conversations.correction', letter.messageId);
+    const correction = letter && atSource<Correction>('conversations.correction', letter.messageId);
     const oldApproval = stored?.kind === 'approval' || opening || decision?.value.outcome === 'approved';
     if (sequence === undefined || (saved && !stored)) return 'unavailable';
     if (oldApproval) return kind === 'approval' ? { item: { source, historicalApproval: true }, sequence } : 'notTransferable';
@@ -187,7 +187,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
   function roundKind(evidence: RoundEvidence): HandoffMaterialKind | undefined {
     if (evidence.activity?.kind === 'approval' ||
         (!evidence.activity && evidence.kind === 'action' && (factKind(evidence) === 'driver.toolRequest' ||
-          current<ManagedAction<'wire'>>('approvals.action', evidence.sourceId)?.binding.originalAction.sourceId === evidence.sourceId)))
+          current<ManagedAction>('approvals.action', evidence.sourceId)?.binding.originalAction.sourceId === evidence.sourceId)))
       return 'approval';
     if (isToolResult(evidence) && evidence.body !== '厂商未提供') return 'tool';
     if (evidence.kind === 'reply' || evidence.activity?.kind === 'speech') return 'interaction';
@@ -223,7 +223,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     const ids = new Set<string>();
     for (const row of db.prepare(`SELECT id, value_json FROM current_rows WHERE domain='assignments.assignment'
       AND (value_json ->> '$.origin.role.roleId'=? OR value_json ->> '$.offeredTo.roleId'=?) ORDER BY id`).iterate(role.roleId, role.roleId)) {
-      const job = JSON.parse(String(row.value_json)) as Assignment<'wire'>;
+      const job = JSON.parse(String(row.value_json)) as Assignment;
       if (sameRole(job.origin.role, role) || sameRole(job.offeredTo, role)) ids.add(String(row.id));
     }
     for (const { id, value } of through<AssignmentClaim>('assignments.claim')) {
@@ -234,7 +234,7 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
       else if (ids.has(value.assignmentId) && !sameRole(assignment(value.assignmentId)?.origin.role, role))
         ids.delete(value.assignmentId);
     }
-    const jobs = new Map<string, Assignment<'wire'>>();
+    const jobs = new Map<string, Assignment>();
     for (const id of ids) {
       const job = visibleAssignment(id);
       if (job && scopeMatches(job, scope)) jobs.set(id, job);
@@ -320,14 +320,14 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     }
 
     function* messages() {
-      for (const { value: mail } of through<Message<'wire'>>('conversations.message')) {
+      for (const { value: mail } of through<Message>('conversations.message')) {
         if (sameWorld(mail.sender, role)) yield mail;
       }
     }
-    function owned(mail: Message<'wire'>) {
+    function owned(mail: Message) {
       if ((mail.sender.kind === 'role' && mail.sender.subjectId === role.roleId) || addressed(mail)) return true;
       return mail.causeKind === 'action' && mail.causeId !== undefined &&
-        sameRole(current<ManagedAction<'wire'>>('approvals.action', mail.causeId)?.binding.mailbox.role, role);
+        sameRole(current<ManagedAction>('approvals.action', mail.causeId)?.binding.mailbox.role, role);
     }
     const aboutJobs = db.prepare(`SELECT 1 FROM command_receipts WHERE commit_sequence=? AND command_id=?
       AND request_json ->> '$.method'='assignments.returnForRework'
@@ -363,8 +363,8 @@ function materialReader(db: DatabaseSync, tx: TransactionReader, request: CarryR
     }
     for (const source of chats.values()) addOriginal('correction', source);
 
-    const records = new Map<string, OriginalRecord<'wire'>>();
-    for (const { id, value } of through<OriginalRecord<'wire'>>('memory.original')) {
+    const records = new Map<string, OriginalRecord>();
+    for (const { id, value } of through<OriginalRecord>('memory.original')) {
       if (!scopeMatches(value, scope)) continue;
       records.set(id, value);
       if (sameRole(value.role, role) && (value.kind === 'correction' || value.kind === 'rejection') &&

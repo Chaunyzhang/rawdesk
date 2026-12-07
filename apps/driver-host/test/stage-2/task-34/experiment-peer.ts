@@ -136,9 +136,9 @@ function runFixtureHost(root: string, launch: string) {
           actions.set(id, status);
           const binding: ActionBinding = {
             actionId, request, parameterDigest, execution: device, expiresAtMs: info.deadlineAtMs!,
-            businessId: name, grantVersion: 1, ruleVersion: 1, operation: tool,
+            scope: 'node', worldId: seat.role.worldId, scopeId: name, grantVersion: 1, ruleVersion: 1, operation: tool,
             target: { kind: 'object', objectId: 'fixture', version: '1' },
-            originalAction: { round, commandId: open.header.requestId, sourceId: 'source', causeId: 'source',
+            originalAction: { round, scope: 'node', worldId: seat.role.worldId, scopeId: name, commandId: open.header.requestId, sourceId: 'source', causeId: 'source',
               holder: device, settingsVersion: config.settingsVersion, originalRef: 'raw/1' },
             mailbox: { role: seat.role, messageId: 'mail', conversationId: name },
           };

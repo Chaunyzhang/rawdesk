@@ -23,7 +23,7 @@ const validLookup = getValidator('#/definitions/RemoteSessionRpcLookup') as (val
 const validError = baseValidator('#/definitions/CommandError') as (value: unknown) => value is CommandError;
 
 export function registerPeerSession(tx: WriteTransaction, launch: Launch, cli: unknown, mcp: unknown) {
-  const { round, execution, businessId, scope, worldId } = launch.permit.binding;
+  const { round, execution, scope, worldId, scopeId } = launch.permit.binding;
   const ref = bindingRef(round.attemptId), prior = tx.readRow(ref);
   if (cli === undefined && mcp === undefined && !prior) return; // A Task-17 executor can still open its round.
   if (typeof cli !== 'string' || typeof mcp !== 'string' || !digest.test(cli) || !digest.test(mcp) || cli === mcp)
@@ -34,8 +34,7 @@ export function registerPeerSession(tx: WriteTransaction, launch: Launch, cli: u
     return;
   }
   const binding = { role: round.role, execution, occupancyGeneration: round.occupancyGeneration, sessionId: round.sessionId,
-    tree: launch.tree, ...(businessId !== undefined && { businessId }), ...(scope !== undefined && { scope }),
-    ...(worldId !== undefined && { worldId }) };
+    tree: launch.tree, scope, worldId, ...(scope === 'node' && scopeId !== undefined && { scopeId }) };
   tx.apply(registerSessionToken(binding, cli));
   tx.apply(registerSessionToken(binding, mcp));
   put(tx, ref, tokens);

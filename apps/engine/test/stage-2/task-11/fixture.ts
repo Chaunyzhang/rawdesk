@@ -45,7 +45,7 @@ export function running(accept = true, setupAccount?: (f: ReturnType<typeof fixt
   const action: LiveManagedAction = { binding: { ...scope, execution: host, actionId, operation: 'files.publish',
     target: { kind: 'object', objectId: 'file', version: 'v1' }, request: { kind: 'vendor', target,
       vendorRequestId: permission.vendorRequestId, toolCallId: permission.toolCallId }, parameterDigest: permission.parameterDigest,
-    originalAction: { sourceId: actionId, originalRef: permission.sourceRef, round, holder: host, commandId: 'start',
+    originalAction: { sourceId: actionId, ...scope, originalRef: permission.sourceRef, round, holder: host, commandId: 'start',
       causeId: 'start', settingsVersion: permit.binding.settingsVersion }, expiresAtMs: 2000,
     mailbox: { role: editor, conversationId: opened.intent.conversationId, messageId: 'approval-mail' } }, parameters: {}, coverage: [] };
   return { ...f, ...opened, target, session, check, openV2, action, permission, report, row };

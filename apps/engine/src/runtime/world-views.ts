@@ -84,7 +84,7 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
   const itemRows = (since: number, id?: string) => db.prepare(
     "SELECT value_json FROM current_rows WHERE domain='owner-inbox.item' AND commit_sequence>? " +
     (id === undefined ? '' : 'AND id=? ') + 'ORDER BY commit_sequence,id'
-  ).all(since, ...(id === undefined ? [] : [id])).map(row => JSON.parse(String(row.value_json)) as InboxItem<'wire'>);
+  ).all(since, ...(id === undefined ? [] : [id])).map(row => JSON.parse(String(row.value_json)) as InboxItem);
   if (method === 'notifications.status') return inboxViews(tx, [], viewer, canRead).notificationStatus();
   if (method === 'conversation.read' || method === 'conversation.subscribe') {
     const { target } = request as CommandEnvelope<'conversation.read'>;

@@ -40,15 +40,15 @@ export const operations = {
   }
 } as const;
 
-export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
+export interface OperationTypes {
   "budget.read": {
     target: import("../base/types.js").WorldAddress;
-    params: import("./types.js").ReadBudgetParams<View>;
-    result: import("./types.js").BudgetSnapshot<View>;
+    params: import("./types.js").ReadBudgetParams;
+    result: import("./types.js").BudgetSnapshot;
   };
   "occupancy.status": {
     target: import("../base/types.js").RoleAddress;
     params: Record<string, never>;
-    result: import("./types.js").OccupancyStatus<View>;
+    result: import("./types.js").OccupancyStatus;
   };
 }

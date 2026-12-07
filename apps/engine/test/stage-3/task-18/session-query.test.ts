@@ -24,7 +24,7 @@ it('checks the session world and the paired holder before admitting a scoped wor
       yield { entries: [] };
     };
     const run = async (role = editor(A), holder = execution) => {
-      const token = issueSessionToken({ role, execution: host, tree, occupancyGeneration: 1, sessionId: 'workspace-query' });
+      const token = issueSessionToken({ role, execution: host, scope: 'world', worldId: role.worldId, tree, occupancyGeneration: 1, sessionId: 'workspace-query' });
       store.commit('test.token', tx => tx.apply(token.changes));
       const outer = { protocolMajor: 1, commandId: 'workspace-query', target: A, method: 'session.query', params: {
         secret: token.secret, command: { protocolMajor: 1, commandId: 'workspace-query', target: holder, method: 'workspaces.list',

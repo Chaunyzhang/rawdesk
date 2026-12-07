@@ -103,13 +103,13 @@ function bind(device: ReturnType<typeof pair>, businessId: string | undefined, r
   const round = { role, attemptId: randomUUID(), roundId: randomUUID(), sessionId: randomUUID(), occupancyGeneration: 1 };
   const tree = { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 };
   const scope = businessId === undefined ? { scope: 'world' as const, worldId: world.worldId }
-    : { scope: 'business' as const, worldId: world.worldId, businessId };
-  const placement = { world, execution, ...(businessId !== undefined && { businessId }), round, tree };
+    : { scope: 'node' as const, worldId: world.worldId, scopeId: businessId };
+  const placement = { world, execution, ...scope, round, tree };
   const conversationId = 'owner/' + roleId;
   const origin = command('conversation.send', {});
   const messageId = origin.commandId;
   transact(tx => {
-    const attempt: RoundAttempt<'wire'> = { state: 'starting', tree, binding: { ...(businessId === undefined ? scope : { businessId }), round, execution,
+    const attempt: RoundAttempt = { state: 'starting', tree, binding: { ...scope, round, execution,
       accountConfigVersion: '1', accountRef: 'vendor', accountWindowIds: [], driverVersion: '1', grantVersion: 0,
       model: 'model', relationVersion: 1, ruleVersion: 0, settingsVersion: '1' } };
     const intent: MailIntent = { round, tree, execution, workspace: { ownerDeviceId: execution.deviceId, rootId: 'w', relativePath: '.' },
@@ -134,8 +134,9 @@ function bind(device: ReturnType<typeof pair>, businessId: string | undefined, r
       inject(credentialRef, value, version) {
         const iv = randomBytes(12);
         const cipher = createCipheriv('aes-256-gcm', device.key, iv);
-        const { world, execution, businessId, round, tree, connectionGeneration: generation } = this;
-        cipher.setAAD(Buffer.from(canonicalJson({ world, execution, businessId, round, tree, generation })));
+        const { world, execution, scope, worldId, round, tree, connectionGeneration: generation } = this;
+        const scopeId = this.scope === 'node' ? this.scopeId : undefined;
+        cipher.setAAD(Buffer.from(canonicalJson({ world, execution, scope, worldId, ...(scopeId !== undefined && { scopeId }), round, tree, generation })));
         const payload = JSON.stringify({ credentialRef, value, version });
         channel.port1.postMessage({ iv, bytes: Buffer.concat([cipher.update(payload), cipher.final()]), tag: cipher.getAuthTag() });
         const packet = receiveMessageOnPort(channel.port2)!.message;
@@ -155,19 +156,19 @@ function deliver(port: PeerGrantPort) { return transact(tx => injectPeerGrants(t
 
 function marker(businessId: string, execution: InstanceAddress) {
   const value = 'SECRET-' + randomUUID();
-  const hash = createHash('sha256').update(JSON.stringify([world.worldId, businessId, execution.deviceId, execution.instanceId, name])).digest('hex');
+  const hash = createHash('sha256').update(JSON.stringify(['node', world.worldId, businessId, execution.deviceId, execution.instanceId, name])).digest('hex');
   vi.stubEnv('RAWDESK_CREDENTIAL_' + hash, value);
   return value;
 }
 
 function items() {
-  return snapshotReader(db)({ domains: ['owner-inbox.item'] }).rows.map(row => row.row.value as InboxItem<'wire'>);
+  return snapshotReader(db)({ domains: ['owner-inbox.item'] }).rows.map(row => row.row.value as InboxItem);
 }
 
 it('delivers exactly one scoped value, keeps missing rounds ready, and closes the same chat and inbox decisions', () => {
   const b = pair(first), c = pair(second);
   const marks = [marker('edit', first), marker('sales', first), marker('edit', second)];
-  decide({ ...credential, businessId: 'edit', execution: first, granted: true });
+  decide({ ...credential, scope: 'node', worldId: world.worldId, scopeId: 'edit', execution: first, granted: true });
   const authorized = bind(b, 'edit', 'editor');
   const sales = bind(b, 'sales', 'seller'), other = bind(c, 'edit', 'reviewer'), colleague = bind(b, 'sales', 'manager');
   expect(deliver(authorized.port)).toEqual({ status: 'ready', missing: [] });
@@ -184,15 +185,18 @@ it('delivers exactly one scoped value, keeps missing rounds ready, and closes th
       const itemId = result.missing[0]!.itemId!;
       const item = read('inbox.read', { itemId });
       expect(item).toMatchObject({ status: 'open', kind: 'decision', origin: { conversationId: target.conversationId }, recipient: owner });
-      expect(read('inbox.list', { businessId: target.port.businessId })).toMatchObject({ items: expect.arrayContaining([item]) });
-      expect(read('inbox.subscribe', { businessId: target.port.businessId, afterSequence: 0 })).toMatchObject({ items: expect.arrayContaining([item]) });
+      const filter = target.port.scope === 'node'
+        ? { scope: 'node', worldId: target.port.worldId, scopeId: target.port.scopeId }
+        : { scope: 'world', worldId: target.port.worldId };
+      expect(read('inbox.list', filter)).toMatchObject({ items: expect.arrayContaining([item]) });
+      expect(read('inbox.subscribe', { ...filter, afterSequence: 0 })).toMatchObject({ items: expect.arrayContaining([item]) });
       expect(read('conversation.read', { conversationId: target.conversationId }, target.port.round.role)).toMatchObject({ itemIds: [itemId] });
     });
   }
   expect(items()).toHaveLength(3);
-  decide({ ...credential, businessId: 'sales', execution: first, granted: true });
-  expect(items().filter(i => i.businessId === 'sales').map(i => i.status)).toEqual(['resolved', 'resolved']);
-  decide({ ...credential, businessId: 'edit', execution: second, granted: false });
+  decide({ ...credential, scope: 'node', worldId: world.worldId, scopeId: 'sales', execution: first, granted: true });
+  expect(items().filter(i => i.scope === 'node' && i.scopeId === 'sales').map(i => i.status)).toEqual(['resolved', 'resolved']);
+  decide({ ...credential, scope: 'node', worldId: world.worldId, scopeId: 'edit', execution: second, granted: false });
   expect(items().every(i => i.status === 'resolved')).toBe(true);
   // A replay retains the original zero version. Only a new attempt can use the new grant.
   transact(tx => freezePeerGrants(tx, sales.port.round, []));
@@ -231,7 +235,7 @@ async function cliGrant(params: Record<string, unknown>, version: number) {
 
 it('keeps same-name browser consent separate and never resolves it as a credential', async () => {
   const b = pair(first);
-  const scope = { businessId: 'edit', execution: first, credentialRef: name };
+  const scope = { scope: 'node' as const, worldId: world.worldId, scopeId: 'edit', execution: first, credentialRef: name };
   marker('edit', first);
   decide({ ...scope, granted: true });
   const absent = bind(b, 'edit', 'before-browser', [browser]);
@@ -248,9 +252,9 @@ it('keeps same-name browser consent separate and never resolves it as a credenti
   expect(resolver.mock.calls).toHaveLength(1);
   expect(resolver).toHaveBeenCalledWith(scope);
   transact(tx => {
-    const attempt = tx.readRow(attemptRef(target.port.round.attemptId))!.value as RoundAttempt<'wire'>;
+    const attempt = tx.readRow(attemptRef(target.port.round.attemptId))!.value as RoundAttempt;
     const sink = vi.fn();
-    expect(() => injectNamedCredential(tx, attempt, { round: target.port.round, businessId: scope.businessId, peer: first, inject: sink }, browser, 1, resolver))
+    expect(() => injectNamedCredential(tx, attempt, { round: target.port.round, scope, peer: first, inject: sink }, browser, 1, resolver))
       .toThrow('privacy.inject.resourceKind');
     expect(resolver).toHaveBeenCalledTimes(1);
     expect(sink).not.toHaveBeenCalled();
@@ -258,7 +262,7 @@ it('keeps same-name browser consent separate and never resolves it as a credenti
   expect([...target.environment]).toEqual([[name, 'only-credential']]);
   expect(scopedCredentialValue(world.worldId, { ...scope, ...browser })).toBeUndefined();
   const read = () => readOwnerGrants(world, { protocolMajor: 1, commandId: randomUUID(),
-    method: 'privacy.listGrants', target: world, params: { businessId: 'edit' } }, caller, control, 1,
+    method: 'privacy.listGrants', target: world, params: { scope: 'node', worldId: world.worldId, scopeId: 'edit' } }, caller, control, 1,
     async query => snapshotReader(db)(query));
   expect((await read()).grants).toEqual([{ grant: { ...scope, granted: true }, version: 1 },
     { grant: { ...scope, ...browser, granted: true }, version: 1, runtimeAvailability: { available: false, reason } }]);
@@ -269,12 +273,12 @@ it('keeps same-name browser consent separate and never resolves it as a credenti
 
 it('rejects a different holder or stale link and retires a prewarmed process after signed revocation', () => {
   const b = pair(first);
-  const scope = { ...credential, execution: first, businessId: 'edit' };
+  const scope = { ...credential, execution: first, scope: 'node' as const, worldId: world.worldId, scopeId: 'edit' };
   decide({ ...scope, granted: true });
   const target = bind(b, 'edit', 'editor');
   const { port } = target;
   for (const change of [{ encrypted: false }, { signal: AbortSignal.abort() }, { processKind: 'subsession' as const },
-    { execution: { ...first, instanceId: 'other' } }, { businessId: 'sales' }, { world: { ...world, worldId: 'other' } },
+    { execution: { ...first, instanceId: 'other' } }, { scopeId: 'sales' }, { world: { ...world, worldId: 'other' } },
     { tree: { ...port.tree, launchId: 'other' } }, { round: { ...port.round, sessionId: 'other' } },
     { subject: { ...port.subject, peer: { ...port.subject.peer, fingerprint: 'f'.repeat(64) } } }]) {
     expect(() => deliver({ ...port, ...change })).toThrow();
@@ -300,7 +304,7 @@ it('rejects a different holder or stale link and retires a prewarmed process aft
   expect(fresh.environment.size).toBe(0);
 });
 
-function refuse(item: InboxItem<'wire'>) {
+function refuse(item: InboxItem) {
   const handler = inboxHandlers({ trustedOwner: identity => identity === caller,
     canReadSource: (_tx, viewer, source) => canReadEvidence(db, viewer, source) })['inbox.reply'];
   const reply = command('inbox.reply', { kind: 'decision', option: '拒绝', itemId: item.itemId,
@@ -317,13 +321,13 @@ function release(port: PeerGrantPort) {
 
 it('keeps a chat refusal separate from consent and resolves outstanding items on signed revocation', () => {
   const b = pair(first);
-  const approved = { ...credential, execution: first, businessId: 'edit', granted: true };
+  const approved = { ...credential, execution: first, scope: 'node' as const, worldId: world.worldId, scopeId: 'edit', granted: true };
   decide(approved);
   const one = bind(b, 'edit', 'editor'), two = bind(b, 'edit', 'producer');
   for (const target of [one, two]) {
     transact(tx => {
       put(tx, { domain: 'organization.role', id: target.port.round.role.roleId }, { displayName: target.port.round.role.roleId,
-        scope: 'business', businessId: 'edit' });
+        scope: 'node', worldId: world.worldId, scopeId: 'edit' });
       expect(injectPeerGrants(tx, target.port, () => undefined)).toMatchObject({ status: 'ready', missing: [
         { credentialRef: name, reason: 'credentialUnavailable', itemId: expect.any(String) }] });
     });
@@ -343,7 +347,7 @@ it('keeps a chat refusal separate from consent and resolves outstanding items on
 it('keeps retries idempotent but opens a replyable item for a new source after a timer or refusal', () => {
   const device = pair(first);
   const role = 'editor';
-  transact(tx => put(tx, { domain: 'organization.role', id: role }, { displayName: role, scope: 'business', businessId: 'edit' }));
+  transact(tx => put(tx, { domain: 'organization.role', id: role }, { displayName: role, scope: 'node', worldId: world.worldId, scopeId: 'edit' }));
   const timer = bind(device, 'edit', role, [credential], 'timer');
   const itemId = (port: PeerGrantPort) => deliver(port).missing[0]!.itemId!;
   const timerId = itemId(timer.port);
@@ -365,7 +369,7 @@ it('keeps retries idempotent but opens a replyable item for a new source after a
   expect(newId).not.toBe(chatId);
   expect(items().find(i => i.itemId === newId)).toMatchObject({ status: 'open', origin: { conversationId: next.conversationId } });
   expect(itemId(next.port)).toBe(newId);
-  decide({ ...credential, execution: first, businessId: 'edit', granted: true });
+  decide({ ...credential, execution: first, scope: 'node', worldId: world.worldId, scopeId: 'edit', granted: true });
   expect(items().filter(i => i.itemId === timerId || i.itemId === newId).map(i => i.status)).toEqual(['resolved', 'resolved']);
 });
 
@@ -375,14 +379,14 @@ it('checks the resident process even for a world round with no credential reques
   const { port } = bind(device, undefined, 'ceo', []);
   expect(deliver(port)).toEqual({ status: 'ready', missing: [] });
   expect(deliver({ ...port, resident: 'unknown' }).status).toBe('replaceProcess');
-  expect(deliver({ ...port, resident: { placement: { ...port, businessId: 'edit' },
+  expect(deliver({ ...port, resident: { placement: { ...port, scope: 'node', scopeId: 'edit' },
     credentials: [{ credentialRef: name, version: 1 }] } }).status).toBe('replaceProcess');
   expect(() => transact(tx => freezePeerGrants(tx, port.round, [browser]))).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
 });
 
 it('checks every resident credential version and its original business and session', () => {
   const device = pair(first);
-  const grant = { ...credential, execution: first, businessId: 'edit', granted: true };
+  const grant = { ...credential, execution: first, scope: 'node' as const, worldId: world.worldId, scopeId: 'edit', granted: true };
   decide(grant);
   decide(grant, 1);
   const { port } = bind(device, 'edit', 'editor');
@@ -391,14 +395,14 @@ it('checks every resident credential version and its original business and sessi
   for (const credentials of [[{ ...current, version: 1 }, current], [current, { ...current, version: 1 }]]) {
     expect(deliver({ ...port, resident: { placement: port, credentials } }).status).toBe('replaceProcess');
   }
-  for (const placement of [{ ...port, businessId: 'sales' }, { ...port, round: { ...port.round, sessionId: 'previous' } }]) {
+  for (const placement of [{ ...port, scopeId: 'sales' }, { ...port, round: { ...port.round, sessionId: 'previous' } }]) {
     expect(deliver({ ...port, resident: { placement, credentials: [current] } }).status).toBe('replaceProcess');
   }
 });
 
 it('stops before resolving another secret on disconnect and audits an uncertain handoff', () => {
   const device = pair(first);
-  const grant = { ...credential, execution: first, businessId: 'edit', granted: true };
+  const grant = { ...credential, execution: first, scope: 'node' as const, worldId: world.worldId, scopeId: 'edit', granted: true };
   const secondRef = { credentialRef: 'second' };
   decide(grant);
   decide({ ...grant, ...secondRef });
@@ -420,7 +424,7 @@ it('stops before resolving another secret on disconnect and audits an uncertain 
 
 it('records a denial audit for a frozen credential whose version changed', () => {
   const { port } = bind(pair(first), 'edit', 'editor');
-  decide({ ...credential, execution: first, businessId: 'edit', granted: true });
+  decide({ ...credential, execution: first, scope: 'node', worldId: world.worldId, scopeId: 'edit', granted: true });
   const resolve = vi.fn(() => 'test-value');
   expect(transact(tx => injectPeerGrants(tx, port, resolve)).missing).toEqual([{ ...credential, resourceKind: 'credential', reason: 'grantChanged' }]);
   expect(resolve).not.toHaveBeenCalled();
@@ -430,7 +434,7 @@ it('records a denial audit for a frozen credential whose version changed', () =>
 });
 
 it('authenticates before rejecting and auditing an invalid direct grant request', () => {
-  const grant = { ...credential, businessId: 'edit', execution: first, granted: true };
+  const grant = { ...credential, scope: 'node' as const, worldId: world.worldId, scopeId: 'edit', execution: first, granted: true };
   const change = command('privacy.setGrant', { grant });
   const signed = { ...change, params: { proof: proof(change, scopeGrantKeys(grant).targetId), grant: { ...grant, resourceKind: 'unknown' as never } } };
   expect(executeSetGrant(writer, signed, caller, undefined, now)).toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED' } });

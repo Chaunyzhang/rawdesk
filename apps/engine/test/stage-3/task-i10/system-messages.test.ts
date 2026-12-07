@@ -19,11 +19,11 @@ function setup() {
     return f.write(tx => readWorldView(f.db, tx, { request: envelope(method, params), caller: owner,
       trustedOwner, ...(after === undefined ? {} : { after }) }));
   }
-  const old = (itemId: string, kind: string, overrides?: Partial<InboxItem<'wire'>>): InboxItem<'wire'> => ({
+  const old = (itemId: string, kind: string, overrides?: Partial<InboxItem>): InboxItem => ({
     itemId, kind, sourceId: itemId, sourceRole: editor, conversationId: 'owner/editor', body: '原始记录',
-    businessId: 'a', visibility: 'business', status: 'open', ...overrides,
+    scope: 'node', worldId: world.worldId, scopeId: 'a', visibility: 'node', status: 'open', ...overrides,
   });
-  const save = (items: InboxItem<'wire'>[]) => f.write(tx => {
+  const save = (items: InboxItem[]) => f.write(tx => {
     for (const item of items) put(tx, { domain: 'owner-inbox.item', id: item.itemId }, item);
   });
   return { ...f, read, old, save, envelope };
@@ -36,7 +36,7 @@ it('only lists and streams role-to-owner questions to the owner', () => {
     const boss = { ...world, kind: 'owner' as const, subjectId: owner.subjectId };
     const colleague = { ...world, kind: 'role' as const, subjectId: ceo.roleId };
     const fromEditor = { ...owner, principal: 'role' as const, subjectId: editor.roleId };
-    const { position } = f.read('inbox.list') as InboxSnapshot<'wire'>;
+    const { position } = f.read('inbox.list') as InboxSnapshot;
     for (const [id, caller, recipient] of [
       ['owner-to-role', owner, colleague], ['role-to-role', fromEditor, colleague],
       ['role-to-owner', fromEditor, boss], ['owner-to-owner', owner, boss],
@@ -45,8 +45,8 @@ it('only lists and streams role-to-owner questions to the owner', () => {
         body: '有进展吗？', recipient }), target: editor, commandId: 'ask/' + id };
       expect(execute(f.writer, request, caller, ask)).toMatchObject({ status: 'applied', result: { itemId: id, recipient } });
     }
-    const list = f.read('inbox.list') as InboxSnapshot<'wire'>;
-    const stream = f.read('inbox.subscribe', { afterSequence: position.watermark }, position.watermark) as InboxSnapshot<'wire'>;
+    const list = f.read('inbox.list') as InboxSnapshot;
+    const stream = f.read('inbox.subscribe', { afterSequence: position.watermark }, position.watermark) as InboxSnapshot;
     expect(list.items.map(item => item.itemId)).toEqual(['role-to-owner']);
     expect(stream.items).toEqual(list.items);
   } finally { f.db.close(); }
@@ -58,9 +58,9 @@ it('validates the same scope filter on both lists and their subscriptions', () =
     const validate = getValidator();
     for (const method of ['system.messages', 'system.subscribe', 'inbox.list', 'inbox.subscribe']) {
       const page = method.endsWith('.subscribe') ? { afterSequence: 0 } : {};
-      for (const filter of [{}, { businessId: 'a' }, business('a'), { scope: 'world', worldId: world.worldId }])
+      for (const filter of [{}, business('a'), { scope: 'world', worldId: world.worldId }])
         expect(validate(f.envelope(method, { ...filter, ...page })), method).toBe(true);
-      for (const filter of [{ scope: 'business', businessId: 'a' }, { scope: 'world', worldId: world.worldId, businessId: 'a' }])
+      for (const filter of [{ scope: 'node', scopeId: 'a' }, { businessId: 'a' }, { scope: 'business', businessId: 'a' }, { scope: 'world', worldId: world.worldId, scopeId: 'a' }])
         expect(validate(f.envelope(method, { ...filter, ...page })), method).toBe(false);
     }
   } finally { f.db.close(); }
@@ -137,7 +137,7 @@ it('projects legacy rows through separate feeds, including private messages and 
     ]));
     const publicPage = f.read('system.messages', {}, undefined, false) as SystemMessagePage;
     expect(publicPage.messages.map(message => message.itemId)).not.toContain('private');
-    const cards = f.read('inbox.list') as InboxSnapshot<'wire'>;
+    const cards = f.read('inbox.list') as InboxSnapshot;
     expect(cards.items.map(item => item.kind).sort()).toEqual(forms.sort());
     f.write(tx => tx.apply({ rows: clearAgentMissing(tx, editor, business('a')) }));
     const after = page.position.watermark;
@@ -187,7 +187,7 @@ it('continues a page inside one commit and sends a concurrent change from the or
     const last = f.read('system.messages', { cursor: first.position.nextCursor }) as SystemMessagePage;
     expect(last.messages.map(message => message.itemId)).toEqual(['notice/100']);
     expect(last.position).toMatchObject({ complete: true, watermark: first.position.watermark });
-    expect(() => f.read('system.messages', { cursor: first.position.nextCursor, businessId: 'other' })).toThrow();
+    expect(() => f.read('system.messages', { cursor: first.position.nextCursor, scope: 'node', worldId: world.worldId, scopeId: 'other' })).toThrow();
     const delta = f.read('system.subscribe', { afterSequence: first.position.watermark }, first.position.watermark) as SystemMessagePage;
     expect(delta.messages.map(message => message.itemId)).toEqual(['new-notice']);
   } finally { f.db.close(); }

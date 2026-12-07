@@ -51,18 +51,17 @@ pub struct WorkspaceRef {
     pub root_id: String,
 }
 
-/// A workspace is selected separately. World work omits businessId, business work identifies
-/// both owners.
+/// A workspace is selected separately. World work omits scopeId; node work identifies the
+/// world and node.
 ///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionScope {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
     pub scope: ScopeKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
 
     pub world_id: String,
 }
@@ -70,7 +69,7 @@ pub struct ExecutionScope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeKind {
-    Business,
+    Node,
 
     World,
 }
@@ -83,7 +82,7 @@ pub enum CreateMemberParamsKind {
     Role,
 }
 
-/// The organization transaction keeps the legacy business.workspace equal to preferredRoot.
+/// The organization transaction keeps the node workspace equal to preferredRoot.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceRoots {

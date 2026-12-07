@@ -10,6 +10,7 @@ it('keeps the complete first letter, sender and frozen delivery for its role', (
   const command: CommandEnvelope<'conversation.send'> = {
     protocolMajor: 1, commandId: 'post', method: 'conversation.send', target: world,
     params: {
+      scope: 'world', worldId: world.worldId,
       messageId: 'letter', conversationId: 'chat', body: '第一封信\n请读原文。', causeId: 'instruction',
       recipients: [recipient], workspace,
     },

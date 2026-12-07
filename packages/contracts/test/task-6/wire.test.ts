@@ -69,13 +69,13 @@ it('exchanges addressed tree and driver frames with a Rust peer and preserves or
     permit: {
       permitId: 'permit-149', intentId: 'intent-131', reservationId: 'reservation-107', consumptionId: 'consume-137',
       binding: {
-        round, businessId: 'business-61', execution, accountRef: 'account-113', accountConfigVersion: 'cfg-9',
+        round, scope: 'node' as const, worldId: world.worldId, scopeId: 'node-61', execution, accountRef: 'account-113', accountConfigVersion: 'cfg-9',
         accountWindowIds: ['window-79'], model: 'model-test', driverVersion: 'driver-7', settingsVersion: 'settings-2',
         relationVersion: 5, ruleVersion: 8, grantVersion: 15,
       },
     },
   };
-  const open: Driver.OpenRoundV2<'wire'> = {
+  const open: Driver.OpenRoundV2 = {
     kind: 'driver.openRoundV2',
     ...baseOpen,
     parameterDigest: openRoundDigest(baseOpen),
@@ -137,25 +137,25 @@ it('exchanges addressed tree and driver frames with a Rust peer and preserves or
 });
 
 it('exposes target versions to trusted controls, with usage evidence only when available', () => {
-  const balance: LedgerBalance = { scope: { kind: 'business', scopeId: 'b', currency: 'USD' }, limitVersion: 2, used: 0, reserved: 0, correction: 0 };
-  const budget = { business: balance, world: { ...balance, scope: { kind: 'world', scopeId: world.worldId, currency: 'USD' } }, accountWindows: [], commitSequence: 31 };
+  const balance: LedgerBalance = { scope: { kind: 'node', scopeId: 'b', currency: 'USD' }, limitVersion: 2, used: 0, reserved: 0, correction: 0 };
+  const budget = { node: balance, world: { ...balance, scope: { kind: 'world', scopeId: world.worldId, currency: 'USD' } }, accountWindows: [], commitSequence: 31 };
   const readBudget = roundValidator(roundOps['budget.read'].result);
   expect(readBudget(budget)).toBe(true);
   const { limitVersion, ...noVersion } = balance;
-  expect(readBudget({ ...budget, business: noVersion })).toBe(false);
-  expect(readBudget({ ...budget, business: { ...balance, basis: {} } })).toBe(false);
+  expect(readBudget({ ...budget, node: noVersion })).toBe(false);
+  expect(readBudget({ ...budget, node: { ...balance, basis: {} } })).toBe(false);
   expect(roundValidator('#/definitions/LedgerScope')({ kind: 'accountWindow', scopeId: 'acct', windowId: 'w', currency: 'USD' })).toBe(false);
 
-  const grant = { businessId: 'b', execution, credentialRef: 'ref', granted: false };
-  const position = { snapshotId: 'grants-1', target: world, filter: { businessId: 'b' }, watermark: 31, connectionGeneration: 11, complete: true };
+  const grant = { scope: 'node' as const, worldId: world.worldId, scopeId: 'b', execution, credentialRef: 'ref', granted: false };
+  const position = { snapshotId: 'grants-1', target: world, filter: { scope: 'node', worldId: world.worldId, scopeId: 'b' }, watermark: 31, connectionGeneration: 11, complete: true };
   const readGrants = ownerValidator(ownerOps['privacy.listGrants'].result);
   const grantRow = { grant, version: 4 };
   expect(readGrants({ grants: [grantRow], position })).toBe(true);
   expect(readGrants({ grants: [{ grant }], position })).toBe(false);
-  expect(ownerValidator()({ protocolMajor: 1, commandId: 'read', method: 'privacy.listGrants', target: world, params: { businessId: 'b' } })).toBe(true);
+  expect(ownerValidator()({ protocolMajor: 1, commandId: 'read', method: 'privacy.listGrants', target: world, params: { scope: 'node', worldId: world.worldId, scopeId: 'b' } })).toBe(true);
   for (const [method, targetId, version, change] of [
-    ['budget.setLimit', 'budget.limit:business:b', limitVersion, { limit: { scope: balance.scope, limit: 100 } }],
-    ['privacy.setGrant', 'privacy.grant:b:executor-39:dev-copper:ref', grantRow.version, { grant }],
+    ['budget.setLimit', 'budget.limit:node:b', limitVersion, { limit: { scope: balance.scope, limit: 100 } }],
+    ['privacy.setGrant', 'privacy.grant:node:' + world.worldId + ':b:executor-39:dev-copper:ref', grantRow.version, { grant }],
   ] as const) {
     const request = { operation: method, operationDigest: 'a'.repeat(64), targetId, targetVersion: version };
     const challenge = { challengeId: 'nonce', controlId: 'control', world, request, expiresAtMs: 2000 };

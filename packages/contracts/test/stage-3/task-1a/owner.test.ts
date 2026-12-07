@@ -60,7 +60,7 @@ it('signs the original world bytes and the disjoint instance-only challenge', ()
 });
 
 it('resolves old credentials under the installed row and gives the same browser name its own decision', () => {
-  const grant: ScopeGrant = { businessId: 'editing', execution: instance, credentialRef: 'same', granted: true };
+  const grant: ScopeGrant = { scope: 'node', worldId: world.worldId, scopeId: 'editing', execution: instance, credentialRef: 'same', granted: true };
   const legacy = scopeGrantKeys(grant);
   const browser = { ...grant, resourceKind: 'browserIdentity' } as const;
   const separate = scopeGrantKeys(browser);

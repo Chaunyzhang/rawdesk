@@ -41,9 +41,9 @@ export function rootCredentialReader(driverLaunchId: string, call: <T>(method: s
     const { header, permit: { binding }, tree } = open;
     if (isDeepStrictEqual(header.sender, header.receiver))
       return { environment: await call<Record<string,string>>('credentials'), systemPrompt };
-    const { round, execution, businessId } = binding;
+    const { round, execution, scope, worldId, scopeId } = binding;
     const placement = { world: { ...header.sender, worldId: round.role.worldId }, tree, round, execution,
-      ...(businessId !== undefined && { businessId }) };
+      scope, worldId, ...(scope === 'node' && scopeId !== undefined && { scopeId }) };
     const result = await call<{ environment: Record<string,string>; held: RootGrant[];
       missing: { credentialRef: string; resourceKind?: string; reason: string }[] }>('credentials', {
         driverLaunchId, resident: running ? held ?? 'unknown' : { placement, credentials: [] }
@@ -62,7 +62,7 @@ export interface PreparedOpen {
 // Shared by the legacy open and the negotiated endpoints. The disk claim precedes
 // the first byte. An uncertain send keeps its receipt across engine and host changes.
 export async function openOnce(store: CheckpointFile, frame: OpenRound, requireCurrent: () => void,
-  consume: (permit: D.RoundPermit<'wire'>) => Promise<'consumed' | 'alreadyUsed'>,
+  consume: (permit: D.RoundPermit) => Promise<'consumed' | 'alreadyUsed'>,
   prepare: () => Promise<PreparedOpen>) {
   requireCurrent();
   const { permit, header: { requestId } } = frame;

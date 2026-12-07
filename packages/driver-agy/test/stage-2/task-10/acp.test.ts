@@ -29,7 +29,7 @@ const config = { cwd: '/work', rolePrompt: 'Read the role Skill.', skillPaths: [
 function command(intent: Exclude<ExecutionFrame['intent'], { kind: 'permissionReply' | 'formReply' }>,
   ref: VendorRoundRef = target, consumptionId = ref.round.attemptId): ExecutionFrame {
   const permit = { permitId: 'permit', intentId: 'intent', reservationId: 'reservation', consumptionId,
-    binding: { round: ref.round, businessId: 'business', relationVersion: 1, execution: local, accountRef: 'official',
+    binding: { round: ref.round, scope: 'node' as const, worldId: ref.round.role.worldId, scopeId: 'business', relationVersion: 1, execution: local, accountRef: 'official',
       accountConfigVersion: '1', accountWindowIds: [], model: 'model', driverVersion: '1', settingsVersion: 'v2', ruleVersion: 2, grantVersion: 1 } };
   const payload = { intent, permit, target: ref, session: hostSession, originalRequestId: intent.kind + '-' + ref.round.attemptId };
   return { kind: 'harness.execute', header, ...payload, parameterDigest: executionDigest(payload) };
@@ -361,8 +361,8 @@ it.each(['approved', 'rejected', 'expired'] as const)('honors the owner decision
   const frame: ExecutionFrame = { ...interrupt(), originalRequestId: vendorRequestId, parameterDigest,
     intent: { kind: 'permissionReply', toolCallId, actionId: ids.actionId, decisionId: ids.decisionId, basis: 'ownerDecision', decision: deny ? 'deny' : 'allow' } };
   const permission: NonNullable<LiveExecution['permission']> = { basis: 'ownerDecision', nowMs: outcome === 'expired' ? 20 : 19,
-    binding: { actionId: ids.actionId, businessId: 'business', execution: local, operation: 'run_command',
-      originalAction: { sourceId: 'input', commandId: 'open', round, holder: peer, causeId: 'input', settingsVersion: 'v2', originalRef: 'raw' },
+    binding: { actionId: ids.actionId, scope: 'node', worldId: role.worldId, scopeId: 'business', execution: local, operation: 'run_command',
+      originalAction: { sourceId: 'input', commandId: 'open', scope: 'node', worldId: role.worldId, scopeId: 'business', round, holder: peer, causeId: 'input', settingsVersion: 'v2', originalRef: 'raw' },
       mailbox: { role, messageId: mail.messageId, conversationId: mail.conversationId },
       request: { kind: 'vendor', target, vendorRequestId, toolCallId }, target: { kind: 'object', objectId: 'script', version: '1' },
       parameterDigest, expiresAtMs: 20, ruleVersion: 2, grantVersion: 1 },

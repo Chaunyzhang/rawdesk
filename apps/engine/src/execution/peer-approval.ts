@@ -55,7 +55,7 @@ export function verifyToolEntry(tx: WriteTransaction, launch: Launch, peer: Peer
   method: string, result?: ActionResult) {
   verifyApprovalLink(tx, launch, peer, method !== 'record');
   const { binding, round, tree } = source, { actionId, request } = binding;
-  const stored = tx.readRow({ domain: 'approvals.action', id: actionId })?.value as ManagedAction<'wire'> | undefined;
+  const stored = tx.readRow({ domain: 'approvals.action', id: actionId })?.value as ManagedAction | undefined;
   if (!equal(round, launch.permit.binding.round) || !equal(tree, launch.tree) ||
       !hasOriginalPermitUse(tx, launch) ||
       (stored && (!equal(stored.binding.originalAction.round, round) || !equal(stored.binding.request, request) ||
@@ -111,7 +111,7 @@ export function recordRemoteToolReport(db: DatabaseSync, tx: WriteTransaction, r
     AND value_json->>'$.binding.originalAction.round.attemptId'=? AND value_json->>'$.binding.request.toolCallId'=?`).all(target.round.attemptId, toolCallId);
   if (rows.length !== 1) return;
   const actionId = String(rows[0]!.id);
-  const { binding } = tx.readRow({ domain: 'approvals.action', id: actionId })!.value as ManagedAction<'wire'>;
+  const { binding } = tx.readRow({ domain: 'approvals.action', id: actionId })!.value as ManagedAction;
   const approval = tx.readRow({ domain: 'approvals.approval', id: approvalIdFor(actionId) })?.value;
   const prior = tx.readRow({ domain: 'approvals.result', id: actionId })?.value;
   // A Bash exit does not establish a protected git/gh effect. Its wrapper owns the receipt.

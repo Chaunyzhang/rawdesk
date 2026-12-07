@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { readExecutionScope, type ActivityEvent, type Message } from '@rawdesk/contracts/base';
+import { readExecutionScope, type ActivityEvent, type ExecutionScope, type Message } from '@rawdesk/contracts/base';
 import { sameWorld } from '@rawdesk/contracts/devices';
 import type { Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
 import type { Correction } from '@rawdesk/contracts/intervention';
@@ -13,45 +13,43 @@ import { advanceCollection, appendOriginal, collectionPosition, collectionRef, o
   originalRecord, type SourceKey } from '@rawdesk/memory/originals';
 import { explicitRelation } from '@rawdesk/memory/relations';
 
-type OwnerFields = Pick<OriginalRecord<'wire'>, 'scope' | 'worldId' | 'businessId'>;
+type OwnerFields = Pick<OriginalRecord, 'scope' | 'worldId' | 'scopeId'>;
 type Context = OwnerFields & { occurredAtMs: number };
 
-export function originalOwnership(worldId: string, fields: OwnerFields): OwnerFields {
-  const owner = readExecutionScope(worldId, fields);
-  return fields.scope === undefined && owner.scope === 'business' ? { businessId: owner.businessId } : owner;
+export function originalOwnership(worldId: string, fields: OwnerFields): ExecutionScope {
+  return readExecutionScope(worldId, fields);
 }
 export type MailOrigin =
   | { kind: 'message'; role: OriginalRecord['role'] }
   | { kind: 'reply'; role: OriginalRecord['role']; replyTo: SourceKey }
-  | { kind: 'assignment'; assignment: Assignment<'wire'> }
+  | { kind: 'assignment'; assignment: Assignment }
   | { kind: 'delivery'; delivery: Delivery }
   | { kind: 'correction'; correction: Correction };
 
 export interface FinalEntry {
-  record: OriginalRecord<'wire'>;
+  record: OriginalRecord;
   relations: OriginalRelation[];
 }
 
-function entry(source: Omit<OriginalRecord<'wire'>, 'recordId'>, link?: { kind: OriginalRelation['kind']; target: SourceKey }): FinalEntry {
+function entry(source: Omit<OriginalRecord, 'recordId'>, link?: { kind: OriginalRelation['kind']; target: SourceKey }): FinalEntry {
   const record = originalRecord(source);
   const relations = link ? [explicitRelation(record.recordId, link.kind, originalId(link.target))] : [];
   return { record, relations };
 }
 
-function verifyMail(ref: MailboxRef, message: Message<'wire'>, commandId: string) {
+function verifyMail(ref: MailboxRef, message: Message, commandId: string) {
   if (ref.messageId !== message.messageId || ref.conversationId !== message.conversationId ||
       commandId !== message.commandId) throw new Error('Final source refers to another message');
 }
 
 // A domain submits its committed message once, with the dispatch/delivery/correction
 // that owns it. Do not also collect the mailbox projection as a second message.
-export function finalMail(message: Message<'wire'>, origin: MailOrigin, context: Context &
+export function finalMail(message: Message, origin: MailOrigin, context: Context &
   Pick<OriginalRecord, 'round' | 'settingsVersion'>): FinalEntry {
-  const { scope, worldId, businessId, ...facts } = context;
-  const owner = message.scope || message.businessId ? message : { scope, worldId, businessId } as OwnerFields;
+  const { scope: _scope, worldId: _world, scopeId: _scopeId, ...facts } = context;
   const role = origin.kind === 'assignment' ? origin.assignment.origin.role : origin.kind === 'delivery' ? origin.delivery.mail.role :
     origin.kind === 'correction' ? origin.correction.message.role : origin.role;
-  const mail = { ...facts, ...originalOwnership(role.worldId, origin.kind === 'assignment' ? origin.assignment : owner),
+  const mail = { ...facts, ...originalOwnership(role.worldId, origin.kind === 'assignment' ? origin.assignment : message),
     body: message.body, author: message.sender, conversationId: message.conversationId,
     commandId: message.commandId, ...(message.causeId !== undefined && { causeId: message.causeId }) };
   switch (origin.kind) {
@@ -92,7 +90,7 @@ export function committedMail(db: DatabaseSync, messageId: string, sequence: num
   const read = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
   const row = read.get('conversations.message', messageId);
   if (!row) throw new Error('Missing committed message');
-  const message: Message<'wire'> = JSON.parse(String(row.value_json));
+  const message: Message = JSON.parse(String(row.value_json));
   if (message.commitSequence !== sequence || message.messageId !== messageId) throw new Error('Mail does not match its commit');
   const { role, replyTo, ...fields } = context;
   const correction = read.get('conversations.correction', messageId);
@@ -113,7 +111,7 @@ export function committedMail(db: DatabaseSync, messageId: string, sequence: num
     if (typeof rework.assignmentId !== 'string') throw new Error('Missing rework assignment ID');
     const row = read.get('assignments.assignment', rework.assignmentId);
     if (!row) throw new Error('Missing assignment for rework message ' + messageId);
-    const assignment: Assignment<'wire'> = JSON.parse(String(row.value_json));
+    const assignment: Assignment = JSON.parse(String(row.value_json));
     return finalMail(message, { kind: 'reply', role,
       replyTo: { holder: assignment.origin.role, sourceId: assignment.assignmentId } }, fields);
   }
@@ -124,15 +122,15 @@ function instance({ deviceId, instanceId }: OriginalRecord['holder']) {
   return { deviceId, instanceId };
 }
 
-export function finalRoundSource(kind: 'action' | 'result' | 'reply', source: OriginalSource<'wire'>,
+export function finalRoundSource(kind: 'action' | 'result' | 'reply', source: OriginalSource,
   context: Context & Pick<OriginalRecord, 'author' | 'body' | 'conversationId'>, replyTo?: SourceKey, approvalAction?: SourceKey): FinalEntry {
-  const { scope: _scope, worldId: _world, businessId: _business, ...facts } = context;
-  return entry({ ...facts, ...source, ...originalOwnership(source.round.role.worldId, source.scope || source.businessId ? source : context),
+  const { scope: _scope, worldId: _world, scopeId: _scopeId, ...facts } = context;
+  return entry({ ...facts, ...source, ...originalOwnership(source.round.role.worldId, source),
     kind, role: source.round.role },
     approvalAction ? { kind: 'approvalAction', target: approvalAction } : replyTo && { kind: 'reply', target: replyTo });
 }
 
-export function finalApproval(action: ManagedAction<'wire'>, approval: Approval, context:
+export function finalApproval(action: ManagedAction, approval: Approval, context:
   Pick<OriginalRecord, 'author' | 'occurredAtMs' | 'commandId'>,
   evidence: { kind: 'approval'; body: string } | { kind: 'rejection'; decision: ApprovalDecision }): FinalEntry {
   const { binding } = action;
@@ -233,7 +231,7 @@ export function readFinalPosition(db: DatabaseSync): CollectionPosition {
 // fields missing from a pre-round message. All object joins stay on durable IDs.
 export interface FinalEvidence {
   mail(messageId: string, sequence: number): Parameters<typeof committedMail>[3];
-  round(source: OriginalSource<'wire'>): { kind: 'action' | 'reply' | 'result';
+  round(source: OriginalSource): { kind: 'action' | 'reply' | 'result';
     context: Parameters<typeof finalRoundSource>[2]; replyTo?: SourceKey; approvalAction?: SourceKey };
   approval(approval: Approval, sequence: number): Parameters<typeof finalApproval>[2] & { body: string };
   owner(decision: OwnerDecision): OriginalRecord['author'];
@@ -267,7 +265,7 @@ function readFinalChange(db: DatabaseSync, change: FinalChange, evidence: FinalE
     return JSON.parse(String(row.value_json));
   }
   if (change.domain === 'memory.roundSource') {
-    const source = required<OriginalSource<'wire'>>(change.domain, sourceId);
+    const source = required<OriginalSource>(change.domain, sourceId);
     const { kind, context, replyTo, approvalAction } = evidence.round(source);
     return [finalRoundSource(kind, source, context, replyTo, approvalAction)];
   }
@@ -276,11 +274,11 @@ function readFinalChange(db: DatabaseSync, change: FinalChange, evidence: FinalE
     if (decision.outcome !== 'rejected') return [];
     const owner = required<OwnerDecision>('owner.decision', decision.decisionId);
     const approval = required<Approval>('approvals.approval', decision.approvalId);
-    const action = required<ManagedAction<'wire'>>('approvals.action', decision.actionId);
+    const action = required<ManagedAction>('approvals.action', decision.actionId);
     return [finalApproval(action, approval, { author: evidence.owner(owner), occurredAtMs: owner.decidedAtMs,
       commandId: owner.commandId }, { kind: 'rejection', decision })];
   }
-  const action = required<ManagedAction<'wire'>>('approvals.action', sourceId);
+  const action = required<ManagedAction>('approvals.action', sourceId);
   const row = db.prepare(`SELECT value_json FROM current_rows WHERE domain='approvals.approval'
     AND json_extract(value_json,'$.actionId')=?`).get(sourceId);
   if (!row) throw new Error('Missing approval for action ' + sourceId);

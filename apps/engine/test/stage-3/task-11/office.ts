@@ -91,7 +91,7 @@ export function office(root: string, world: WorldAddress, other: PeerIdentity, t
     return receipt.result;
   }
   async function source(bytes: Buffer): Promise<ScopedArtifactRef> {
-    const view: AssignmentView<'wire'> = await call(wire('assignments.dispatch', role, { workspace, conversationId: 'source',
+    const view: AssignmentView = await call(wire('assignments.dispatch', role, { workspace, conversationId: 'source',
       messageId: 'source-brief', body: 'prepare the material', offeredTo: role }));
     const assignmentId = view.assignment.assignmentId, worktreeId = 'source-tree';
     commit('fixture.tree', tx => tx.apply({ rows: [{ ref: { domain: 'workspaces.worktree', id: worktreeId }, expectedVersion: 0,
@@ -104,7 +104,7 @@ export function office(root: string, world: WorldAddress, other: PeerIdentity, t
   }
   function session(execution = options.instance) {
     const tokenDigest = hash(randomUUID());
-    const token: SessionToken<'wire'> = { tokenDigest, sessionId, role, execution, occupancyGeneration: 1, revoked: false,
+    const token: SessionToken = { tokenDigest, sessionId, role, execution, occupancyGeneration: 1, revoked: false,
       scope: 'world', worldId: world.worldId, tree: { launchId: 'proof', treeId: 'tree', treeGeneration: 1 } };
     commit('fixture.session', tx => tx.apply(registerSessionToken(token, tokenDigest)));
     return sessionCaller(token);

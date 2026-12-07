@@ -44,7 +44,7 @@ export const exact: PublishedPriceTable = { ...comparable, version: 'public', mo
   { model: 'new', rates: { input: 500_000, output: 500_000, cacheRead: 0, cacheCreation: 0 } },
 ] };
 export const global: LedgerScope = { kind: 'world', scopeId: world.worldId, currency: 'USD' };
-export const business: LedgerScope = { kind: 'business', scopeId: 'books', currency: 'USD' };
+export const business: LedgerScope = { kind: 'node', scopeId: 'books', currency: 'USD' };
 const env = { target: world, protocolMajor: 1 };
 const validSnapshot = getValidator('#/definitions/AccountingSnapshot');
 
@@ -84,7 +84,7 @@ export function fixture() {
     const role = { ...world, roleId };
     const sessionId = 'session/' + roleId + '/' + generation;
     write(tx => tx.apply(assignOccupant(tx, role, {
-      ...(office ? scope : { businessId: 'books' }), execution: device, driverVersion: '1', accountConfigVersion: '1',
+      ...(office ? scope : { scope: 'node' as const, worldId: world.worldId, scopeId: 'books' }), execution: device, driverVersion: '1', accountConfigVersion: '1',
       accountRef, model, relationVersion: 1, ruleVersion: 0, grantVersion: 0, settingsVersion: '1', accountWindowIds: windows, sessionId,
     }, generation)));
     return (id: string): RoundRef => ({ role, occupancyGeneration: generation + 1, roundId: id, attemptId: id, sessionId });
@@ -123,7 +123,7 @@ export function fixture() {
     return executeAccountingLimit(writer, { ...unsigned, params: { limit, proof } }, actor, actor === boss ? control : undefined, budget,
       () => ({ worldCurrency: 'USD', creditsCurrency }));
   }
-  function read(params: ReadAccountingParams<'wire'>, unit?: string) {
+  function read(params: ReadAccountingParams, unit?: string) {
     const domains = accountingReadDomains(params);
     const rows = db.prepare('SELECT domain,id,version,value_json FROM current_rows WHERE domain IN (SELECT value FROM json_each(?)) ORDER BY commit_sequence,id')
       .all(JSON.stringify(domains)).map(r => ({ ref: { domain: String(r.domain), id: String(r.id) },

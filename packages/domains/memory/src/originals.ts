@@ -9,7 +9,7 @@ export function originalId({ holder, sourceId }: SourceKey): string {
   return JSON.stringify([holder.deviceId, holder.instanceId, sourceId]);
 }
 
-export function originalRecord(source: Omit<OriginalRecord<'wire'>, 'recordId'>): OriginalRecord<'wire'> {
+export function originalRecord(source: Omit<OriginalRecord, 'recordId'>): OriginalRecord {
   return { ...source, recordId: originalId(source) };
 }
 
@@ -24,7 +24,7 @@ function storedValue(value: Record<string, unknown>): Record<string, unknown> {
   return JSON.parse(JSON.stringify(value));
 }
 
-function insertOnce(tx: ReadRows, domain: string, id: string, value: OriginalRecord<'wire'> | OriginalRelation): Change[] {
+function insertOnce(tx: ReadRows, domain: string, id: string, value: OriginalRecord | OriginalRelation): Change[] {
   const ref = { domain, id };
   const saved = tx.readRow(ref);
   const stored = storedValue(value);
@@ -33,7 +33,7 @@ function insertOnce(tx: ReadRows, domain: string, id: string, value: OriginalRec
   return [];
 }
 
-export function appendOriginal(tx: ReadRows, record: OriginalRecord<'wire'>, relations: readonly OriginalRelation[]) {
+export function appendOriginal(tx: ReadRows, record: OriginalRecord, relations: readonly OriginalRelation[]) {
   const { role } = record;
   if (record.recordId !== originalId(record) || role.worldId !== tx.world.worldId ||
       role.deviceId !== tx.world.deviceId || role.instanceId !== tx.world.instanceId) {

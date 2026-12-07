@@ -205,7 +205,7 @@ async function runProcessProof(scenario) {
     assert.equal(malformed.error?.code, 'INVALID_ARGUMENT');
     assert.equal((await mcp(leader, 'approvals_read', world, { actionId: 'merge-pr-6' })).error?.code, 'NOT_FOUND');
     await assert.rejects(client.command(wire('budget.setLimit', world, {
-      limit: { scope: { kind: 'business', scopeId: view.assignment.businessId, currency: 'USD' }, limit: 6000000 },
+      limit: { scope: { kind: 'node', scopeId: view.assignment.scopeId, currency: 'USD' }, limit: 6000000 },
     }, { expectedVersion: 0 })), e => e.error?.code === 'ACCESS_DENIED');
 
     await proveRound({ client, command, wire, mcp, prompt, finish, terminal, sendMail, rows,

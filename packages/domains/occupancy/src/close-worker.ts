@@ -1,4 +1,4 @@
-import type { RoleAddress } from '@rawdesk/contracts/base';
+import { readExecutionScope, type ExecutionScope, type RoleAddress } from '@rawdesk/contracts/base';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { DispatchStatus } from '@rawdesk/contracts/work';
 import { currentRef, placementRef, type bind } from './attempt.js';
@@ -35,9 +35,10 @@ export function occupancyOf(tx: Pick<Reader, 'readRow'>, role: RoleAddress, incl
   return { current, attempt };
 }
 
-export function executionBusiness(tx: Reader, role: RoleAddress) {
-  const businessId = tx.readRow(currentRef(role))?.value.businessId;
-  return typeof businessId === 'string' ? businessId : undefined;
+export function executionScope(tx: Reader, role: RoleAddress): ExecutionScope | undefined {
+  const row = tx.readRow(currentRef(role))?.value;
+  if (!row || (row.scope !== 'world' && row.scope !== 'node')) return undefined;
+  return readExecutionScope(tx.world.worldId, row);
 }
 
 // Retain the generation and its last attempt for history. Removing the session

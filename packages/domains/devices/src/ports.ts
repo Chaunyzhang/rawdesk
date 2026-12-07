@@ -32,7 +32,7 @@ export interface DeviceStatusPort {
 
 export interface PeerMailboxPort {
   // Return the original command's receipt only after the receiving world commits.
-  receive(link: AuthenticatedMailLink, envelope: PeerMailEnvelope<'wire'>): Promise<PeerMailAcknowledgement>;
+  receive(link: AuthenticatedMailLink, envelope: PeerMailEnvelope): Promise<PeerMailAcknowledgement>;
   // The original source is now local. Only the authenticated target can acknowledge.
   acknowledge(link: AuthenticatedMailLink, ack: PeerMailAcknowledgement): Promise<void>;
 }

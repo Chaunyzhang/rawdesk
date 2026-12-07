@@ -32,11 +32,11 @@ function verifiedExit(tx: TransactionReader, sessionId: string, tree: D.TreeRef)
 
 function originalSend(tx: TransactionReader, link: AuthenticatedRoundLink, tree: D.TreeRef, round: D.RoundRef) {
   const id = round.attemptId;
-  const attempt = tx.readRow(attemptRef(id))?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = tx.readRow(attemptRef(id))?.value as RoundAttempt | undefined;
   const intent = tx.readRow(intentRef(id))?.value as MailIntent | undefined;
   if (!intent || !attempt || attempt.state === 'released' || !equal(round, intent.round) ||
       !equal(attempt.binding.execution, link.peer) || !equal(tree, intent.tree)) return;
-  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value.permit as D.RoundPermit<'wire'> | undefined;
+  const permit = tx.readRow({ domain: 'budget.reservation', id: intent.intentId })?.value.permit as D.RoundPermit | undefined;
   if (!permit || !tx.readRow({ domain: 'budget.permitUse', id: permit.permitId })) return;
   return { permit, scope: readExecutionScope(tx.world.worldId, attempt.binding) };
 }
@@ -265,7 +265,7 @@ export function issuedSubagentStop(tx: TransactionReader, id: string, carrier: D
   return frame;
 }
 
-type Caller = AuthenticatedCaller & { session?: SessionToken<'wire'> };
+type Caller = AuthenticatedCaller & { session?: SessionToken };
 
 // Write the intent before handing the frame to the independently validated host.
 // Task-11's caller check uses the current organization control relation.

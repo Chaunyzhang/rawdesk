@@ -71,8 +71,8 @@ if (import.meta.main) {
           decision.request.resolve(action.request);
           const { actionId, request, parameterDigest } = action;
           const binding: ActionBinding = { actionId, request, parameterDigest, execution: device, expiresAtMs: action.deadlineMs,
-            businessId: name, grantVersion: 1, ruleVersion: 1, operation: action.tool, target: { kind: 'object', objectId: 'notes', version: '1' },
-            originalAction: { round: request.target.round, commandId: open.header.requestId, sourceId: 'source', causeId: 'source',
+            scope: 'node', worldId: seat.role.worldId, scopeId: name, grantVersion: 1, ruleVersion: 1, operation: action.tool, target: { kind: 'object', objectId: 'notes', version: '1' },
+            originalAction: { round: request.target.round, scope: 'node', worldId: seat.role.worldId, scopeId: name, commandId: open.header.requestId, sourceId: 'source', causeId: 'source',
               holder: device, settingsVersion: config.settingsVersion, originalRef: 'raw/1' }, mailbox: { role: seat.role, messageId: 'mail', conversationId: name } };
           const approvalId = 'approval/' + actionId;
           return { kind: 'card', card: { version: 1, action: { binding, coverage: action.coverage,

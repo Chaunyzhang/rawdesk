@@ -5,7 +5,7 @@ import { chmod, lstat, mkdir, realpath, writeFile } from 'node:fs/promises';
 import { constants } from 'node:os';
 import { delimiter, join, posix, resolve, win32 } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
-import type { ActionResult, ApprovalCard as Card, MergeTarget, Strategy } from '@rawdesk/contracts/approval';
+import type { ActionResult, ApprovalCard, MergeTarget, Strategy } from '@rawdesk/contracts/approval';
 import type { CommandError, WorldAddress } from '@rawdesk/contracts/base';
 import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
@@ -22,7 +22,6 @@ import { wrapperMarker, type GitTools } from './resolve.js';
 const run = promisify(execFile);
 
 // gh failed to run or exited with an error: GitHub is unreachable, gh is not signed in or gh is missing.
-type ApprovalCard = Card<'wire'>;
 
 export class ExternalUnavailable extends Error {}
 async function runGh(gh: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) {

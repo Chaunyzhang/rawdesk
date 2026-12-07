@@ -1,7 +1,7 @@
 // Generated from packages/contracts/schema/intervention.json by scripts/gen-contracts.mjs. Do not edit.
 
-export type DeliveryStatus<View extends "legacy" | "wire" = "legacy"> = {
-    corrections: Correction<View>[];
+export type DeliveryStatus = {
+    corrections: Correction[];
     messages:    MessageDelivery[];
     /**
      * Visible cross-world deliveries at this snapshot; older readers and local-only snapshots
@@ -15,10 +15,10 @@ export type DeliveryStatus<View extends "legacy" | "wire" = "legacy"> = {
  * The message references the committed delivery to the original action’s role. Owner-only
  * mail creates no role delivery. The correction text stays in the message.
  */
-export type Correction<View extends "legacy" | "wire" = "legacy"> = {
+export type Correction = {
     commandId:      string;
     message:        MailboxRef;
-    originalAction: OriginalSource<View>;
+    originalAction: OriginalSource;
 }
 
 /**
@@ -42,20 +42,20 @@ export type RoleAddress = {
  * The immutable original or its durable content reference, the holder and the settings
  * actually in force.
  *
- * Some Stage-1 messages and original source references had no ownership fields at all.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
-export type OriginalSource<View extends "legacy" | "wire" = "legacy"> = {
-    businessId?:     string;
+export type OriginalSource = {
     causeId:         string;
     commandId:       string;
     holder:          InstanceAddress;
     originalRef:     string;
     round:           RoundRef;
-    scope?:          ScopeKind;
+    scope:           ScopeKind;
+    scopeId?:        string;
     settingsVersion: string;
     sourceId:        string;
-    worldId?:        string;
-} & (View extends "legacy" ? { scope?: "business" } : {})
+    worldId:         string;
+}
 
 export type InstanceAddress = {
     deviceId:   string;
@@ -74,7 +74,7 @@ export type RoundRef = {
     sessionId:           string;
 }
 
-export type ScopeKind = "world" | "business";
+export type ScopeKind = "world" | "node";
 
 /**
  * Each recipient and message keeps its own evidence, including when several messages enter
@@ -122,16 +122,15 @@ export type ScopedArtifactRef = {
 }
 
 /**
- * A workspace is selected separately. World work omits businessId, business work identifies
- * both owners.
+ * A workspace is selected separately. World work omits scopeId; node work identifies the
+ * world and node.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
 export type ExecutionScope = {
-    businessId?: string;
-    scope:       ScopeKind;
-    worldId:     string;
+    scope:    ScopeKind;
+    scopeId?: string;
+    worldId:  string;
 }
 
 /**

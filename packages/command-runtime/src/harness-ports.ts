@@ -17,11 +17,11 @@ import { sameInstance } from './session-caller.js';
 
 export { checkExecutionFrame, checkOpenRound, executionDigest, openRoundDigest, type LiveExecution } from '@rawdesk/contracts/harness';
 
-export type HarnessOperations = Omit<AddedOperations, 'occupancy.start' | 'occupancy.replace'> & Pick<Devices, 'occupancy.start' | 'occupancy.replace'> & Pick<RoundOperations<'wire'>, 'occupancy.status'>
+export type HarnessOperations = Omit<AddedOperations, 'occupancy.start' | 'occupancy.replace'> & Pick<Devices, 'occupancy.start' | 'occupancy.replace'> & Pick<RoundOperations, 'occupancy.status'>
   & Pick<Interventions, 'occupancy.interrupt'> & {
     'occupancy.close': Omit<WorkOperations['occupancy.close'], 'params' | 'result'> & {
       params: WorkOperations['occupancy.close']['params'] | ClosePlacementParams;
-      result: CloseOccupancyResult<'wire'>;
+      result: CloseOccupancyResult;
     };
     'occupancy.interruptStatus': Omit<Interventions['occupancy.interruptStatus'], 'params'> & {
       params: InterruptStatusLookup;
@@ -37,8 +37,8 @@ export type HarnessRequest<M extends keyof HarnessOperations = keyof HarnessOper
 // can target another role in the world. Only single-child stop has a supervisor
 // control requirement. The host resolves this from the current organization.
 export function checkHarnessCaller(
-  request: HarnessRequest, caller: AuthenticatedCaller & { session?: SessionToken<'wire'> },
-  controlsChild?: (caller: SessionToken<'wire'>, target: D.RoleAddress) => boolean,
+  request: HarnessRequest, caller: AuthenticatedCaller & { session?: SessionToken },
+  controlsChild?: (caller: SessionToken, target: D.RoleAddress) => boolean,
 ): ErrorCode | undefined {
   const { target } = request;
   if (request.method === 'agents.login' && caller.principal !== 'owner') return 'ACCESS_DENIED';
@@ -59,7 +59,7 @@ export function checkHarnessCaller(
 // Called on a single read snapshot, including a placement which has never
 // opened a round. Generation comes from the current seat even after an old
 // attempt ends. The legacy status fields are preserved.
-export function placementStatus(tx: Pick<TransactionReader, 'readRow'>, status: OccupancyStatus<'wire'>): OccupancyStatus<'wire'> {
+export function placementStatus(tx: Pick<TransactionReader, 'readRow'>, status: OccupancyStatus): OccupancyStatus {
   const { current: seat } = occupancyOf(tx, status.role, false);
   if (typeof seat?.sessionId !== 'string') {
     const { occupancyGeneration, ...unoccupied } = status;

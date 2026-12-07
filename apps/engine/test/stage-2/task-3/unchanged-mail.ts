@@ -19,6 +19,7 @@ try {
   const command: CommandEnvelope<'conversation.send'> = {
     protocolMajor: 1, method: 'conversation.send', commandId: 'old-mail', target: world,
     params: {
+      scope: 'world', worldId: world.worldId,
       messageId: 'previous-version-letter', conversationId: 'owner/ceo', body: '原有处理器继续投信',
       recipients: [role], mentions: [role], workspace,
     },

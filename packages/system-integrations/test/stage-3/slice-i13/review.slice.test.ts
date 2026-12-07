@@ -17,8 +17,9 @@ import { bindOwnerClient } from '../../../src/native-owner/service.js';
 
 const config = { address: { deviceId: '笔记本', instanceId: 'test' }, kind: 'test' as const, mode: 'world' as const };
 const target = { ...config.address, worldId: 'studio' };
-const scope = { kind: 'business', scopeId: '销售', currency: 'USD' };
-const grant = { businessId: '销售', execution: config.address, credentialRef: '报价', granted: true };
+const scope = { kind: 'node', scopeId: '销售', currency: 'USD' };
+const grant = { scope: 'node', worldId: target.worldId, scopeId: '销售', execution: config.address, credentialRef: '报价', granted: true };
+const worldGrant = { scope: 'world', worldId: target.worldId, execution: config.address, credentialRef: '报价', granted: true };
 const params = { changes: [
   { method: 'budget.setLimit', expectedVersion: 3, before: { limit: { scope, limit: 2500000 } }, params: { limit: { scope, limit: null } } },
   { method: 'approvals.setRules', expectedVersion: 0, before: { rules: [] },
@@ -32,9 +33,9 @@ const request = settingsChallengeRequest(target, details, hash(details));
 const challenge = canonicalJson({ request, kind: 'settings', challengeId: 'n', controlId: 'owner', world: target, expiresAtMs: Number.MAX_SAFE_INTEGER });
 const expected = [
   '保存世界「studio」的设置',
-  '业务「销售」预算上限从2.5 USD改为不限',
+  '节点「销售」预算上限从2.5 USD改为不限',
   '需要本人批准的操作从「无」改为「合并代码，仓库 studio/web，分支 main」',
-  '业务「销售」在设备「笔记本」的实例「test」使用凭据「报价」从不允许改为允许',
+  '节点「销售」在设备「笔记本」的实例「test」使用凭据「报价」从不允许改为允许',
   '系统通知从关改为开，声音从关改为开',
 ].join('\n');
 
@@ -66,11 +67,13 @@ function reviewCases() {
     { ...single({ ...worldScope, scopeId: uuid }, 'budget.limit:world:' + uuid, null, { ...target, worldId: uuid }),
       prompt: '所选世界的预算设置（实例「test」，版本 3）\n世界预算上限改为不限' },
     { ...one, prompt: title + '世界预算上限改为不限' },
-    { ...single(scope, 'budget.limit:business:销售', 'unlimited'), prompt: title + '业务「销售」预算上限改为不限' },
+    { ...single(scope, 'budget.limit:node:销售', 'unlimited'), prompt: title + '节点「销售」预算上限改为不限' },
     { ...single(window, 'budget.limit:accountWindow:甲:每周'), prompt: title + 'Agent「甲」的「每周」额度上限改为不限' },
     { ...batch([reviewRule]), prompt: '保存世界「studio」的设置\n需要本人批准的操作从「无」改为「合并代码，10为a，2为b，prefix为空文本」' },
     { ...batch([grantEdit({ ...devGrant, granted: false }, { ...devGrant, resourceKind: 'credential' })]),
-      prompt: '保存世界「studio」的设置\n业务「销售」在设备「笔记本」的实例「开发实例」使用凭据「报价」从不允许改为允许' },
+      prompt: '保存世界「studio」的设置\n节点「销售」在设备「笔记本」的实例「开发实例」使用凭据「报价」从不允许改为允许' },
+    { ...batch([grantEdit({ ...worldGrant, granted: false }, worldGrant)]),
+      prompt: '保存世界「studio」的设置\n世界「studio」在设备「笔记本」的实例「test」使用凭据「报价」从不允许改为允许' },
   ];
   const singleEnvelope = JSON.parse(one.challenge);
   accepted.push({ ...one, challenge: canonicalJson({ ...singleEnvelope, extra: ['future', 1] }), prompt: title + '世界预算上限改为不限' });
@@ -91,9 +94,11 @@ function reviewCases() {
     batch([{ ...params.changes[0], before: { limit: { scope, limit: 0, extra: true } } }]),
     batch([{ ...params.changes[0], params: { limit: { scope: { ...scope, kind: 'accountCredits' }, limit: 0, creditsEnabled: 'false' } },
       before: { limit: { scope: { ...scope, kind: 'accountCredits' }, limit: 0 } } }]),
-    ...[{ businessId: '别处' }, { execution: { ...grant.execution, deviceId: '别机' } },
+    ...[{ scopeId: '别处' }, { worldId: '别处' }, { scope: 'world' }, { execution: { ...grant.execution, deviceId: '别机' } },
       { execution: { ...grant.execution, instanceId: '别处' } }, { credentialRef: '别的凭据' }, { resourceKind: 'browserIdentity' },
-      { granted: 'false' }, { resourceKind: '未知' }, { extra: true }].map(patch => batch([grantEdit({ ...grant, ...patch })])),
+      { granted: 'false' }, { resourceKind: '未知' }, { businessId: '销售' }, { extra: true }].map(patch => batch([grantEdit({ ...grant, ...patch })])),
+    batch([grantEdit(worldGrant, grant)]),
+    batch([grantEdit({ ...worldGrant, scope: 'world' }, { ...worldGrant, scope: 'business' })]),
     batch([grantEdit({ ...grant, credentialRef: '' }, { ...grant, credentialRef: '' })]),
     batch([{ ...reviewRule, params: { rules: [{ ...rule, extra: true }] } }]),
   ];

@@ -57,7 +57,7 @@ try {
   assert(!verify('sha256', Buffer.from(original.replace('original', 'changed')), publicKey(point), signature));
   const tls = createPublicKey({ key: os.device(a, config, true), format: 'der', type: 'pkcs8' });
   assert(!verify('sha256', Buffer.from(original), tls, signature));
-  assert.deepEqual(Object.getOwnPropertyNames(os).sort(), ['confirm', 'device', 'enroll']);
+  assert.deepEqual(Object.getOwnPropertyNames(os).sort(), ['confirm', 'device', 'enroll', 'enrollDesktop']);
   console.log('PASS native signer: exact bytes, locked/cancelled, instance/digest, expiry, key purposes, address order and peer scope');
 } finally {
   delete process.env.RAWDESK_TEST_LOCKED;

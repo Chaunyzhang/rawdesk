@@ -9,12 +9,12 @@ type Reader = {
   readRow(ref: { domain: string; id: string }): { version: number; value: Record<string, unknown> } | undefined;
 };
 
-// Inbox queries select this row by business/visibility; the source chat selects it by conversationId.
-export function record(tx: Reader, input: InboxItem<'wire'> & { details?: Record<string, unknown> }) {
+// Inbox queries select this row by node/world/visibility; the source chat selects it by conversationId.
+export function record(tx: Reader, input: InboxItem & { details?: Record<string, unknown> }) {
   const { details, ...item } = input;
   if (item.kind === 'budget.alert' && details?.scope) {
     const scope = details.scope as LedgerScope;
-    item.body = budgetBody(scope, Number(details.threshold), scope.kind === 'business' ?
+    item.body = budgetBody(scope, Number(details.threshold), scope.kind === 'node' ?
       organizationName(tx, 'business', scope.scopeId) : agentName(tx, scope.scopeId));
   }
   const ref = { domain: 'owner-inbox.item', id: item.itemId };
@@ -40,8 +40,8 @@ function pendingGrantsRef(scope: GrantScope) {
 
 export function requestGrantItem(tx: Reader, scope: GrantScope, version: number, source: MailboxRef, unavailable: boolean) {
   const ref = pendingGrantsRef(scope);
-  const key = [scope.resourceKind ?? 'credential', scope.businessId, scope.execution.deviceId,
-    scope.execution.instanceId, scope.credentialRef, version, source.role.roleId, source.conversationId];
+  const key = [scope.resourceKind ?? 'credential', scope.scope, scope.worldId, scope.scope === 'node' ? scope.scopeId : null,
+    scope.execution.deviceId, scope.execution.instanceId, scope.credentialRef, version, source.role.roleId, source.conversationId];
   const idForSource = (messageId: string) => 'grant/' + JSON.stringify([...key, messageId]);
   const itemId = idForSource(source.messageId);
   if (tx.readRow({ domain: 'owner-inbox.item', id: itemId })) return { itemId, rows: [] };
@@ -56,7 +56,7 @@ export function requestGrantItem(tx: Reader, scope: GrantScope, version: number,
   const index = tx.readRow(ref);
   const ids: string[] = [];
   for (const id of (index?.value.itemIds ?? []) as string[]) {
-    const current = tx.readRow({ domain: 'owner-inbox.item', id })?.value as InboxItem<'wire'> | undefined;
+    const current = tx.readRow({ domain: 'owner-inbox.item', id })?.value as InboxItem | undefined;
     if (current?.status !== 'open') continue;
     // Match the version as well as the role and chat, including pending rows
     // left over from a grant change by an older writer.
@@ -82,7 +82,7 @@ export function resolveGrantItems(tx: Reader, grant: ScopeGrant, previouslyGrant
     const ref = { domain: 'owner-inbox.item', id };
     const row = tx.readRow(ref);
     if (!row || row.value.status !== 'open') return [];
-    const item = row.value as InboxItem<'wire'>;
+    const item = row.value as InboxItem;
     return [{ ref, expectedVersion: row.version, next: { version: row.version + 1, value: { ...item,
       version: (item.version ?? 1) + 1, status: 'resolved', resolution: 'answered',
       body: item.body + '（' + outcome + '）' } } }];

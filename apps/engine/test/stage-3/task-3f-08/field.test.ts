@@ -17,7 +17,7 @@ import { collectRoundNotice, RoundUpdates, type DraftInput, type RoundNotice } f
 import { groups, worldReaders, worldSessions } from '../../../src/runtime/readers.js';
 import { conversationViewer, readWorldView } from '../../../src/runtime/world-views.js';
 import { mailHandlers } from '../../../src/server.js';
-import { ceo, editor, host, owner, repo, world } from '../../stage-2/task-4/fixture.js';
+import { business, ceo, editor, host, owner, repo, world } from '../../stage-2/task-4/fixture.js';
 import { header, link, running } from '../../stage-2/task-11/fixture.js';
 
 it('U16 streams same-round incremental drafts before terminal, survives fast multi-segment commits of identical text and retains spoken content after interrupt', () => {
@@ -31,7 +31,7 @@ it('U16 streams same-round incremental drafts before terminal, survives fast mul
     caller: owner, trustedOwner: true, after,
     request: { protocolMajor: 1, commandId: 'sub', method: 'conversation.subscribe', target: editor,
       params: { includeRoundActivity: true, includeTiming: true, afterSequence: after } },
-  }, updates)) as ConversationSnapshot<'wire'> & Partial<ConversationUpdate<'wire'>>;
+  }, updates)) as ConversationSnapshot & Partial<ConversationUpdate>;
   const draft = (segmentId: string, sequence: number, text: string) => {
     const input: DraftInput = {
       attemptId: f.round.attemptId, tree: f.frame.tree, link,
@@ -332,7 +332,7 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
 
   // Part 2: Gi10 owner vs role inbox routing & no-arg reads
   const ask = inboxHandlers({ trustedOwner: c => c.principal === 'owner', canReadSource: () => true })['inbox.ask'];
-  const asEditor = sessionCaller({ role: editor, execution: host, businessId: 'a', sessionId: 's1', occupancyGeneration: 1,
+  const asEditor = sessionCaller({ role: editor, execution: host, ...business('a'), sessionId: 's1', occupancyGeneration: 1,
     tree: { treeId: 't', launchId: 'l', treeGeneration: 1 }, tokenDigest: 'd', revoked: false });
   expect(execute(f.writer, { protocolMajor: 1, commandId: 'ask-owner', method: 'inbox.ask', target: editor, params: {
     itemId: 'q-owner', messageId: 'm-owner', conversationId: 'owner/' + editor.roleId, body: '请问老板？',
@@ -346,7 +346,7 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
     request: { protocolMajor: 1, commandId: 'l1', method: 'inbox.list', target: world, params: {} } })) as { items: { itemId: string }[] };
   expect(ownerList.items.map(i => i.itemId)).toEqual(['q-owner']);
   const noArgRead = f.write(tx => readWorldView(f.db, tx, { caller: owner, trustedOwner: true,
-    request: { protocolMajor: 1, commandId: 'r1', method: 'conversation.read', target: editor, params: {} } })) as ConversationSnapshot<'wire'>;
+    request: { protocolMajor: 1, commandId: 'r1', method: 'conversation.read', target: editor, params: {} } })) as ConversationSnapshot;
   expect(noArgRead.messages.length).toBeGreaterThanOrEqual(2);
 
   // Part 3: U18 MCP schema targets, selection-on-node hint & invariant permissions
@@ -381,17 +381,17 @@ it('enforces U07c speech attribution and dedup, unavailable fields, visibility s
     const beforeRole = db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.role' AND id='raw'").get();
     const badSelection = await callMcp('organization_create', {
       target: createdWorld, expectedVersion: 0,
-      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', executionScope: { scope: 'business', worldId: createdWorld.worldId, businessId: 'lab' }, selection: { accountRef: 'a' } },
+      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', executionScope: { scope: 'node', worldId: createdWorld.worldId, scopeId: 'lab' }, selection: { accountRef: 'a' } },
     }, true);
     expect(badSelection).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/params/kind' }, hint: expect.stringContaining('selection') });
     const missingBiz = await callMcp('organization_create', {
       target: createdWorld, expectedVersion: 0,
-      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', executionScope: { scope: 'business', worldId: createdWorld.worldId } },
+      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', executionScope: { scope: 'node', worldId: createdWorld.worldId } },
     }, true);
-    expect(missingBiz).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/params/executionScope/businessId' } });
+    expect(missingBiz).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: '/params/executionScope/scopeId' } });
     const created = await callMcp('organization_create', {
       target: createdWorld, expectedVersion: 0,
-      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', executionScope: { scope: 'business', worldId: createdWorld.worldId, businessId: 'lab' } },
+      params: { kind: 'node', id: 'lab', displayName: 'Skill实验室', executionScope: { scope: 'node', worldId: createdWorld.worldId, scopeId: 'lab' } },
     });
     expect(created).toMatchObject({ status: 'applied', result: { kind: 'node', id: 'lab', version: 1 } });
     expect(db.prepare("SELECT value_json FROM current_rows WHERE domain='organization.role' AND id='raw'").get()).toEqual(beforeRole);

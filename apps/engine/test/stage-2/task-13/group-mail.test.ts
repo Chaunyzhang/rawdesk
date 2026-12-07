@@ -108,7 +108,7 @@ it('freezes each post’s recipients and reads an unmentioned group post once on
   expect(f.post(business('a'), 'next', studio, editor).status).toBe('received');
   expect(f.open(editor, business('a'), studio).intent.messageIds).toEqual(['next']);
   const context = f.row('execution.mailContext', 'while-member')?.value;
-  expect(context).toMatchObject({ occurredAtMs: 1234, role: reviewer, scope: 'business', businessId: 'a', workspace: studio });
+  expect(context).toMatchObject({ occurredAtMs: 1234, role: reviewer, scope: 'node', worldId: world.worldId, scopeId: 'a', workspace: studio });
   const sequence = f.read(editor).messages[0]!.commitSequence;
   const entries = resolveFinalChange(f.db, { domain: 'conversations.message', sourceId: 'while-member', commitSequence: sequence },
     { mail: mailEvidence(f.db, world.worldId), round: () => { throw Error('Unexpected round'); },
@@ -137,7 +137,7 @@ it('keeps the role cursor at 4 while delivery 5 is pending and skips consumed de
   expect(available(f.db, editor)).toEqual([]);
   expect(available(f.db, ceo)).toEqual([]);
   f.write(tx => {
-    const mail = tx.readRow({ domain: 'conversations.message', id: '5' })!.value as Message<'wire'>;
+    const mail = tx.readRow({ domain: 'conversations.message', id: '5' })!.value as Message;
     put(tx, deliveryRef('5', editor.roleId), { messageId: '5', recipient: editor, status: 'pending',
       commitSequence: mail.commitSequence, memberVersion: mail.memberVersion });
   });
@@ -155,7 +155,7 @@ it('uses the actual viewer for blind text, evidence, counts and subscription win
   const f = groupFixture();
   openBlind(f);
   const record = originalRecord({ holder: host, sourceId: 'private-action', author: author(editor), role: editor,
-    kind: 'action', body: 'private action', commandId: 'output', occurredAtMs: 42 });
+    ...business('a'), kind: 'action', body: 'private action', commandId: 'output', occurredAtMs: 42 });
   const { holder, sourceId, recordId } = record;
   const source = { holder, sourceId, recordId };
   f.write(tx => put(tx, { domain: 'memory.original', id: recordId }, record));
@@ -274,12 +274,12 @@ it('keeps the cause’s record ID in the reply reference and leaves the new mess
   expect(f.command('conversation.open', 'open', { conversationId: phase, members: [editor, reviewer].map(author) }).status).toBe('applied');
   expect(f.postGroup('cause').status).toBe('received');
   const origin = originalRecord({ holder: host, sourceId: 'cause', author: author(reviewer), role: reviewer,
-    kind: 'message', body: 'cause', commandId: 'cause', occurredAtMs: 1234 });
+    ...business('a'), kind: 'message', body: 'cause', commandId: 'cause', occurredAtMs: 1234 });
   f.write(tx => put(tx, { domain: 'memory.original', id: origin.recordId }, origin));
   const params = { kind: 'post', conversationId: phase, messageId: 'response', body: 'reply',
     causeKind: 'message', causeId: origin.sourceId, recordId: origin.recordId };
   expect(f.command('conversation.send', 'reply', params, asCaller(editor)).status).toBe('received');
-  const message = f.row('conversations.message', 'response')!.value as Message<'wire'>;
+  const message = f.row('conversations.message', 'response')!.value as Message;
   expect(message).toMatchObject({ causeKind: 'message', causeId: 'cause' });
   expect(message).not.toHaveProperty('recordId');
   const replyTo = { holder: host, sourceId: origin.sourceId, recordId: origin.recordId };
@@ -311,13 +311,13 @@ it('uses the author’s scope for a reveal executed from a collector’s differe
   expect(f.command('conversation.open', 'control-group', { conversationId: 'session-group', members: [ceo, reviewer].map(author) }).status).toBe('applied');
   expect(f.command('conversation.send', 'from-session', { kind: 'post', conversationId: 'session-group',
     messageId: 'from-session', body: 'Collector’s own post' }, caller).status).toBe('received');
-  expect(f.row('conversations.message', 'from-session')?.value).toMatchObject({ businessId: 'b', workspace: shop });
+  expect(f.row('conversations.message', 'from-session')?.value).toMatchObject({ scope: 'node', worldId: world.worldId, scopeId: 'b', workspace: shop });
 
   expect(f.command('conversation.send', 'file', blindAnswer, asCaller(editor)).status).toBe('received');
   const reveal = { conversationId: phase, kind: 'reveal', replyId: 'answer', messageId: 'shown', recipients: [artist], memberVersion: 1 };
   expect(f.command('conversation.send', 'publish', reveal, caller).status).toBe('applied');
-  expect(f.row('conversations.message', 'shown')?.value).toMatchObject({ sender: author(editor), businessId: 'a', workspace: studio });
-  expect(f.row('execution.mailContext', 'shown')?.value).toMatchObject({ role: editor, scope: 'business', businessId: 'a', workspace: studio });
+  expect(f.row('conversations.message', 'shown')?.value).toMatchObject({ sender: author(editor), scope: 'node', worldId: world.worldId, scopeId: 'a', workspace: studio });
+  expect(f.row('execution.mailContext', 'shown')?.value).toMatchObject({ role: editor, scope: 'node', worldId: world.worldId, scopeId: 'a', workspace: studio });
   expect(f.post(business('a'), 'wake', studio, artist).status).toBe('received');
   const wake = f.open(artist, business('a'), studio);
   expect(wake.intent.messageIds).toEqual(['shown', 'wake']);

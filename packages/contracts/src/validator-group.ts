@@ -20,7 +20,7 @@ function catalogSchema(root: AnySchemaObject, pointer?: string): AnySchema | und
 export function schemaCompiler(Compiler: typeof Ajv, schemas: readonly AnySchemaObject[]) {
   return new Compiler({
     schemas: [...schemas],
-    keywords: ['x-error', 'x-kind', 'x-owner', 'x-callers', 'x-result', 'x-legacy'],
+    keywords: ['x-error', 'x-kind', 'x-owner', 'x-callers', 'x-result'],
     strictTypes: false, // Operation branches inherit object constraints through allOf.
   });
 }

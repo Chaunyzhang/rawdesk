@@ -196,7 +196,7 @@ it('uses the waiting role’s blind visibility and treats a revealed copy as the
   f.start(reviewer);
   const offered = f.offer(business('a'), 'blind-todo-offer', studio);
   if ('error' in offered) throw offered.error;
-  const { assignmentId } = (offered.result as AssignmentView<'wire'>).assignment;
+  const { assignmentId } = (offered.result as AssignmentView).assignment;
   const source = { conversationId: panel, role: editor, messageId: 'public/other' };
   expect(f.work('assignments.putTodo', 'blind-todo', { assignmentId, todoId: 'blind-todo', title: 'Review', status: 'ready', source }, 0)
     .status).toBe('applied');
@@ -213,12 +213,12 @@ it('combines world-wide delivery and todo facts without counting the original di
   f.start(reviewer);
   const offered = f.offer(business('a'), 'offer', studio);
   if ('error' in offered) throw offered.error;
-  const { assignmentId } = (offered.result as AssignmentView<'wire'>).assignment;
+  const { assignmentId } = (offered.result as AssignmentView).assignment;
   const targetStatus = JSON.stringify([assignmentId, 'review', 'accepted by editor']);
   const condition: WaitCondition = { kind: 'allOf', conditions: [quorum([assignmentId], 1), quorum([targetStatus], 1, 'status')] };
   expect(f.register('work', condition, reviewer, roleCaller(reviewer), null)).toMatchObject({ result: { status: 'pending', seenSources: [] } });
   // #18: waits for dispatch and delivery follow the original assignment's actual conversation.
-  const chat = (offered.result as AssignmentView<'wire'>).assignment.origin.conversationId;
+  const chat = (offered.result as AssignmentView).assignment.origin.conversationId;
   expect(f.register('offered', quorum([assignmentId], 1), editor, roleCaller(editor), chat))
     .toMatchObject({ result: { status: 'pending', seenSources: [] } });
   expect(f.work('assignments.deliver', 'delivery', { assignmentId, messageId: 'delivery', body: 'ready', artifacts: [] }, 1).status)

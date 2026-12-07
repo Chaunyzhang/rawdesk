@@ -63,7 +63,7 @@ function requestDecision(f: Fixture, scope: ExecutionScope, open: ReturnType<Fix
     headSha: 'a'.repeat(40), baseSha: 'b'.repeat(40), strategy: 'squash' } as const;
   const actionId = 'action/' + round.attemptId;
   const live: LiveManagedAction = { binding: { ...scope, actionId, operation: 'git.merge', target, execution: host,
-    originalAction: { sourceId: 'tool', originalRef: 'tool', commandId: 'tool-command', causeId: 'job', holder: host, round, settingsVersion: input.settingsVersion },
+    originalAction: { ...scope, sourceId: 'tool', originalRef: 'tool', commandId: 'tool-command', causeId: 'job', holder: host, round, settingsVersion: input.settingsVersion },
     mailbox: { role: round.role, conversationId: 'owner/' + round.role.roleId, messageId: 'tool-mail' }, parameterDigest: 'tool-digest',
     request: { kind: 'vendor', target: { round, vendorConnectionGeneration: 1, vendorSessionId: round.sessionId },
       toolCallId: 'tool', vendorRequestId: 'request' }, expiresAtMs: 2000 }, parameters: { strategy: 'squash' }, coverage: [] };
@@ -107,7 +107,7 @@ it('keeps a signed world approval on its original tool request when a new sessio
       const token = issueSessionToken({ ...global, role: ceo, execution: host, tree: cold.frame.tree,
         sessionId: cold.round.sessionId, occupancyGeneration: cold.round.occupancyGeneration });
       tx.apply(token.changes);
-      return sessionCaller(tx.readRow({ domain: 'session.token', id: sessionDigest(token.secret) })!.value as SessionToken<'wire'>);
+      return sessionCaller(tx.readRow({ domain: 'session.token', id: sessionDigest(token.secret) })!.value as SessionToken);
     });
     const result = consumeManagedAction(f.writer, { ...header, method: 'approvals.consume', commandId: 'consume',
       params: { approvalId: approval.approvalId, decisionId: decision.decisionId } }, caller, lookup, now);
@@ -132,7 +132,7 @@ it('delivers a signed rejection to a running Worker inside its checkout', () => 
     expect(decision.outcome).toBe('rejected');
     const row = f.db.prepare("SELECT event_json ->> '$.data.message.messageId' AS id FROM events WHERE event_json ->> '$.kind'='approvals.correction'").get()!;
     f.write(tx => {
-      const message = tx.readRow({ domain: 'conversations.message', id: String(row.id) })!.value as Message<'wire'>;
+      const message = tx.readRow({ domain: 'conversations.message', id: String(row.id) })!.value as Message;
       expect(message).toMatchObject({ ...scope, causeKind: 'action', causeId: decision.actionId, recipients: [editor] });
       expect(message).not.toHaveProperty('workspace');
       expect(dispatchWorkspace(tx, editor, { ...message, workspace: repo })).toBeUndefined();

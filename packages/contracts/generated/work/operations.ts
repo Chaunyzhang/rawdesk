@@ -292,21 +292,21 @@ export const operations = {
   }
 } as const;
 
-export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
+export interface OperationTypes {
   "organization.listWorkers": {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").WorkerListParams;
-    result: import("./types.js").WorkerList<View>;
+    result: import("./types.js").WorkerList;
   };
   "organization.spawnWorker": {
     target: import("../base/types.js").RoleAddress;
     params: import("./types.js").SpawnWorkerParams;
-    result: import("./types.js").Worker<View>;
+    result: import("./types.js").Worker;
   };
   "occupancy.close": {
     target: import("../base/types.js").RoleAddress;
     params: import("./types.js").CloseWorkerParams;
-    result: import("./types.js").Worker<View>;
+    result: import("./types.js").Worker;
   };
   "occupancy.dispatchStatus": {
     target: import("../base/types.js").RoleAddress;
@@ -325,8 +325,8 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
   };
   "assignments.dispatch": {
     target: import("../base/types.js").RoleAddress;
-    params: import("./types.js").DispatchParams<View>;
-    result: import("./types.js").AssignmentView<View>;
+    params: import("./types.js").DispatchParams;
+    result: import("./types.js").AssignmentView;
   };
   "assignments.claim": {
     target: import("../base/types.js").RoleAddress;
@@ -346,12 +346,12 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
   "assignments.list": {
     target: import("../base/types.js").RoleAddress;
     params: Record<string, never>;
-    result: import("./types.js").AssignmentList<View>;
+    result: import("./types.js").AssignmentList;
   };
   "assignments.read": {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").AssignmentKey;
-    result: import("./types.js").AssignmentView<View>;
+    result: import("./types.js").AssignmentView;
   };
   "workspaces.createWorktree": {
     target: import("../base/types.js").RoleAddress;

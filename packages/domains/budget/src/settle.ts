@@ -124,7 +124,7 @@ function accountMoney(
   reading?: UsageReading, closingSource?: string, closingProblem?: string, meter?: BudgetMeter, rawTokens?: TokenUsage,
 ) {
   const { permit, currency } = reservation;
-  const scopes = moneyScopes(permit.binding, currency, reservation.accountMoney);
+  const scopes = moneyScopes(permit.binding, currency, reservation.accountMoney, reservation.nodeBudget ?? true);
   const previousHold = moneyHold(reservation);
   const metered = reservation.meteredBasis && !reservation.unpricedSources;
   const estimate = reservation.repricedEstimate ?? reservation;

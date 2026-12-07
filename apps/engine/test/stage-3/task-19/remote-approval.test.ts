@@ -23,7 +23,7 @@ it.each(['approve twice', 'expire', 'reject', 'disconnect before release', 'lose
     const execution = { deviceId: 'executor', instanceId: 'red' };
     const round = { role: editor, occupancyGeneration: 3, sessionId: 'session', roundId: 'round', attemptId: 'attempt' };
     const tree = { treeId: 'original-tree', treeGeneration: 1, launchId: 'original-launch' };
-    const binding = { round, businessId: 'a', execution, settingsVersion: '1', ruleVersion: 1 };
+    const binding = { round, scope: 'node' as const, worldId: world.worldId, scopeId: 'a', execution, settingsVersion: '1', ruleVersion: 1 };
     const launch = { tree, header: { connectionGeneration: 2, engineLaunchId: 'host-process' }, permit: { intentId: 'intent', consumptionId: 'turn-charge', permitId: 'permit', binding } } as Launch;
     const address = { address: execution, mode: 'executor' as const, fingerprint: 'a'.repeat(64), allowedWorlds: [world] };
     const peer = { world, execution, engineLaunchId: 'host-process', connectionGeneration: 2, trustVersion: 1,
@@ -36,7 +36,7 @@ it.each(['approve twice', 'expire', 'reject', 'disconnect before release', 'lose
       requestId: 'call' }, parameterDigest: 'original-argv', expiresAtMs: Date.now() + 60_000 }, coverage: [],
       observed: { operation: 'test.count', parameters: { file: 'count' }, target: { kind: 'object', objectId: 'count', version: 'first' } } };
     if (scenario === 'git tool result') source.observed.operation = 'git.commit';
-    const grant = grantRef({ businessId: 'a', execution, credentialRef: 'test-token' });
+    const grant = grantRef({ scope: 'node', worldId: world.worldId, scopeId: 'a', execution, credentialRef: 'test-token' });
     if (scenario === 'revoked credential') source.credentialRef = 'test-token';
     const counter = join(remoteRoot, 'count');
     const call = (method: string, fields: object = {}, route = peer) =>
@@ -54,10 +54,10 @@ it.each(['approve twice', 'expire', 'reject', 'disconnect before release', 'lose
         put(tx, { domain: 'organization.business', id: 'a' }, {
           roots: { preferredRoot: testWorkspace, roots: [{ kind: 'folder', workspace: testWorkspace }] },
         });
-        put(tx, { domain: 'organization.role', id: editor.roleId }, { businessId: 'a' });
+        put(tx, { domain: 'organization.role', id: editor.roleId }, { scope: 'node', worldId: world.worldId, scopeId: 'a' });
         put(tx, { domain: 'occupancy.current', id: editor.roleId }, { role: editor, sessionId: round.sessionId, occupancyGeneration: 3, attemptId: round.attemptId });
         put(tx, { domain: 'occupancy.attempt', id: round.attemptId }, { binding, state: 'inRound' });
-        put(tx, { domain: 'execution.mailIntent', id: round.attemptId }, { round, tree, execution, credentials: source.credentialRef ? [[source.credentialRef, 1]] : [], conversationId: 'desk/editor', commandId: 'open', causeId: 'mail' });
+        put(tx, { domain: 'execution.mailIntent', id: round.attemptId }, { round, tree, execution, scope: 'node', worldId: world.worldId, scopeId: 'a', credentials: source.credentialRef ? [[source.credentialRef, 1]] : [], conversationId: 'desk/editor', commandId: 'open', causeId: 'mail' });
       });
       expect(await db.rules(source.observed.operation)).toMatchObject({ status: 'applied' });
       if (scenario === 'invalid request') {

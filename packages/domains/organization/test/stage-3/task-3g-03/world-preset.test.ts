@@ -127,7 +127,7 @@ describe('world-preset parsing, instantiation, and provenance', () => {
     const biz = first.nodes[0]!;
     expect(biz.id).toBe(DEFAULT_ALPHA_BUSINESS_NODE_ID);
     expect(otherWorld.nodes[0]!.id).toBe(DEFAULT_BETA_BUSINESS_NODE_ID);
-    expect(biz.executionScope).toEqual({ scope: 'business', worldId: worldA.worldId, businessId: DEFAULT_ALPHA_BUSINESS_NODE_ID });
+    expect(biz.executionScope).toEqual({ scope: 'node', worldId: worldA.worldId, scopeId: DEFAULT_ALPHA_BUSINESS_NODE_ID });
     expect(biz.roots).toEqual({ preferredRoot: office, roots: [{ kind: 'folder', workspace: office }] });
     expect(biz.provenance).toEqual({
       kind: 'node',
@@ -149,7 +149,7 @@ describe('world-preset parsing, instantiation, and provenance', () => {
     for (const role of first.roles) {
       expect(role.address).toEqual({ ...worldA, roleId: role.id });
       expect(role.ownerConversationId).toBe(`owner/${role.id}`);
-      expect(role.executionScope).toEqual({ scope: 'business', worldId: worldA.worldId, businessId: DEFAULT_ALPHA_BUSINESS_NODE_ID });
+      expect(role.executionScope).toEqual({ scope: 'node', worldId: worldA.worldId, scopeId: DEFAULT_ALPHA_BUSINESS_NODE_ID });
       expect(role.provenance).toEqual({
         kind: 'role',
         roleId: role.id,
@@ -320,7 +320,7 @@ describe('world-preset parsing, instantiation, and provenance', () => {
       kind: 'node',
       id: 'vault-auto',
       displayName: '自动凭据节点',
-      executionScope: { scope: 'business', worldId: worldA.worldId, businessId: 'vault-auto' },
+      executionScope: { scope: 'node', worldId: worldA.worldId, scopeId: 'vault-auto' },
     });
     expect(vaultNode.provenance).toEqual({
       kind: 'node',
@@ -338,7 +338,7 @@ describe('world-preset parsing, instantiation, and provenance', () => {
       kind: 'role',
       id: 'auditor-1',
       displayName: '审计一号',
-      executionScope: { scope: 'business', worldId: worldA.worldId, businessId: 'vault-auto' },
+      executionScope: { scope: 'node', worldId: worldA.worldId, scopeId: 'vault-auto' },
       presetRoleKey: 'auditor',
     });
     expect(inheritedRole.provenance).toEqual({
@@ -407,7 +407,7 @@ describe('world-preset parsing, instantiation, and provenance', () => {
       kind: 'role',
       id: 'worker-2',
       displayName: '二号执行',
-      executionScope: { scope: 'business', worldId: worldB.worldId, businessId: DEFAULT_BETA_BUSINESS_NODE_ID },
+      executionScope: { scope: 'node', worldId: worldB.worldId, scopeId: DEFAULT_BETA_BUSINESS_NODE_ID },
       presetRoleKey: 'worker',
     });
     expect(stampedWorker.organization.values.responsibility).toBe('自己执行领到的工作，把成果交回交办岗位。');
@@ -542,7 +542,7 @@ describe('world-preset parsing, instantiation, and provenance', () => {
       assertBuiltinRawIntact(
         {
           ...validRawEdit,
-          values: { ...validRawEdit.values, executionScope: { scope: 'business', worldId: worldA.worldId, businessId: 'b1' } },
+          values: { ...validRawEdit.values, executionScope: { scope: 'node', worldId: worldA.worldId, scopeId: 'b1' } },
         },
         worldA.worldId,
       ),
@@ -662,9 +662,9 @@ describe('world-preset parsing, instantiation, and provenance', () => {
         kind: 'role',
         id: 'blocked-by-archive',
         displayName: '归档节点下岗位',
-        executionScope: { scope: 'business', worldId: worldA.worldId, businessId: DEFAULT_ALPHA_BUSINESS_NODE_ID },
+        executionScope: { scope: 'node', worldId: worldA.worldId, scopeId: DEFAULT_ALPHA_BUSINESS_NODE_ID },
       }),
-    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.executionScope.businessId' }));
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.executionScope.scopeId' }));
 
     const companyReader = emptyWorldReader(worldA, first.rows);
     expect(() =>
@@ -688,7 +688,7 @@ describe('world-preset parsing, instantiation, and provenance', () => {
         kind: 'role',
         id: 'bad-scope-kind',
         displayName: '非法域',
-        executionScope: { scope: 'bogus' as 'business', worldId: worldA.worldId, businessId: DEFAULT_ALPHA_BUSINESS_NODE_ID },
+        executionScope: { scope: 'bogus' as 'node', worldId: worldA.worldId, scopeId: DEFAULT_ALPHA_BUSINESS_NODE_ID },
       }),
     ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.executionScope.scope' }));
     expect(() =>
@@ -727,9 +727,9 @@ describe('world-preset parsing, instantiation, and provenance', () => {
         kind: 'role',
         id: 'missing-node-preset',
         displayName: '缺出处节点下岗位',
-        executionScope: { scope: 'business', worldId: worldA.worldId, businessId: DEFAULT_ALPHA_BUSINESS_NODE_ID },
+        executionScope: { scope: 'node', worldId: worldA.worldId, scopeId: DEFAULT_ALPHA_BUSINESS_NODE_ID },
       }),
-    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.executionScope.businessId' }));
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.executionScope.scopeId' }));
 
     // Non-carrier department nodes & flat presets reject invalid node creation.
     const withDept = instantiateWorldPreset(multiCarrierWorldPreset, { world: worldA, office });
@@ -740,18 +740,18 @@ describe('world-preset parsing, instantiation, and provenance', () => {
         kind: 'role',
         id: 'bad-scope-role',
         displayName: '越权范围岗',
-        executionScope: { scope: 'business', worldId: worldA.worldId, businessId: deptId },
+        executionScope: { scope: 'node', worldId: worldA.worldId, scopeId: deptId },
       }),
-    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.executionScope.businessId' }));
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.executionScope.scopeId' }));
     expect(() =>
       stampCreatedMember(deptReader, {
         kind: 'node',
         id: 'self-dept',
         nodeKind: 'department',
         displayName: '自定范围部门',
-        executionScope: { scope: 'business', worldId: worldA.worldId, businessId: 'self-dept' },
+        executionScope: { scope: 'node', worldId: worldA.worldId, scopeId: 'self-dept' },
       }),
-    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.executionScope.businessId' }));
+    ).toThrowError(expect.objectContaining({ code: 'INVALID_ARGUMENT', location: 'params.executionScope.scopeId' }));
     const flatReader = emptyWorldReader(worldA, instantiateWorldPreset(minimalPeerWorldPreset, { world: worldA, office }).rows);
     expect(() =>
       stampCreatedMember(flatReader, {

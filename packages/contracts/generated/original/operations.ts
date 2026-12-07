@@ -40,7 +40,7 @@ export const operations = {
   }
 } as const;
 
-export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
+export interface OperationTypes {
   "conversation.readRounds": {
     target: import("../base/types.js").RoleAddress;
     params: import("./types.js").ReadRoundsParams;
@@ -49,6 +49,6 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
   "memory.graph": {
     target: import("../base/types.js").WorldAddress;
     params: import("./types.js").GraphParams;
-    result: import("./types.js").GraphResult<View>;
+    result: import("./types.js").GraphResult;
   };
 }

@@ -147,7 +147,7 @@ type ChainFixture = { world: WorldAddress; workspace: WorkspaceRef; cfg: string;
 type MailboxExercise = {
   driver: 'claude' | 'codex' | 'agy'; program: string;
   run(f: { client: ReturnType<typeof engineAt>; world: WorldAddress; role: RoleAddress; workspace: WorkspaceRef;
-    scope: { scope: string; worldId: string; businessId: string }; root: string; db: DatabaseSync }): Promise<void>;
+    scope: { scope: string; worldId: string; scopeId: string }; root: string; db: DatabaseSync }): Promise<void>;
 };
 export const proveMailbox = (scenario: string) => runMailbox(scenario);
 export const proveWorldChain = (chain: (fixture: ChainFixture) => Promise<void>) => runMailbox('world-chain', chain);
@@ -403,7 +403,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     const startEngine = async (initial: (typeof local & { worldId: string })[] = []) => {
       const sourceEnvironment: Record<string, string> = {};
       for (const world of initial) for (const ref of ['allowed','ungranted']) {
-        const hash = createHash('sha256').update(JSON.stringify([world.worldId, presetObjectId(world.worldId, 'node', 'business'), local.deviceId, local.instanceId, ref])).digest('hex');
+        const hash = createHash('sha256').update(JSON.stringify(['node', world.worldId, presetObjectId(world.worldId, 'node', 'business'), local.deviceId, local.instanceId, ref])).digest('hex');
         sourceEnvironment['RAWDESK_CREDENTIAL_' + hash] = 'fixture-' + ref;
       }
       engine = fork(engineEntry, ['--instance=' + local.instanceId], { cwd: root, execArgv: timing ? ['--require', join(fixtureRoot, 'apps/supervisor/test/stage-3/slice-i14/profile.cjs')] : scenario === 'wakeups' ? ['--require', clockModule] : [],
@@ -453,7 +453,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
     }
     db = new DatabaseSync(layout.worldDatabase(root, world.worldId), { readOnly: true });
     const role = (key: string) => ({ ...world, roleId: presetRoleId(world.worldId, key) });
-    const scope = { scope: 'business', worldId: world.worldId, businessId };
+    const scope = { scope: 'node', worldId: world.worldId, scopeId: businessId };
     const select = (target: typeof world) => cmd('occupancy.selectAgent', target, { scope, agent: { execution: local, driverId: driver },
       model: 'fixture-model', occupancyGeneration: 0 }, 0);
     let accountRef: string;
@@ -499,8 +499,8 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
       await startEngine([world]);
       await privateCall('run', {});
       const grant = (credentialRef: string, granted: boolean, version: number) => authorise('privacy.setGrant',
-        ['privacy.grant', businessId, local.deviceId, local.instanceId, credentialRef].join(':'),
-        { grant: { businessId, execution: local, credentialRef, granted } }, version);
+        ['privacy.grant', 'node', world.worldId, businessId, local.deviceId, local.instanceId, credentialRef].join(':'),
+        { grant: { scope: 'node', worldId: world.worldId, scopeId: businessId, execution: local, credentialRef, granted } }, version);
       await grant('allowed', true, 0);
       const revoke = scenario === 'codex-form-revoked';
       let revoked = false;
@@ -520,7 +520,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         messageId: 'form-mail', conversationId: 'forms', body: 'secret form' });
       const formRow = db.prepare("SELECT value_json FROM current_rows WHERE domain='execution.providerRequest' AND value_json->>'$.form.vendorRequestId'='310'");
       await waitForProgress(db, [], engine!, 'Codex form', () => expect(formRow.get()).toBeDefined());
-      const list = (): Promise<{ items: InboxItem<'wire'>[] }> => client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'inbox.list', target: world, params: {} });
+      const list = (): Promise<{ items: InboxItem[] }> => client.query({ protocolMajor: 1, commandId: randomUUID(), method: 'inbox.list', target: world, params: {} });
       const item = (await list()).items.find(row => row.kind === 'execution.formPending');
       if (!item) throw Error('Owner inbox is missing the Codex form');
       expect(item).toMatchObject({ status: 'open', kind: 'execution.formPending' });
@@ -597,7 +597,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         const before = await vi.waitFor(async () => {
           const statement = await read();
           expect(statement.consumption.postings.filter((p: any) => p.kind === 'used').map((p: any) => [p.scope.kind, p.amount]).sort())
-            .toEqual([['accountMoney', 33], ['business', 33], ['world', 33]]);
+            .toEqual([['accountMoney', 33], ['node', 33], ['world', 33]]);
           return statement;
         }, { timeout: 15000 });
         expect(before.consumption.usage).toContainEqual(expect.objectContaining({ amount: 33, pricedModel: 'b',
@@ -607,7 +607,7 @@ export async function runMailbox(scenario: string, exerciseOrChain?: MailboxExer
         await publish('exact', exact);
         const after = await read();
         expect(after.consumption.postings.filter((p: any) => p.repricing).map((p: any) => [p.scope.kind, p.amount]).sort())
-          .toEqual([['accountMoney', -15], ['business', -15], ['world', -15]]);
+          .toEqual([['accountMoney', -15], ['node', -15], ['world', -15]]);
         expect(after.consumption.originalEstimate).toEqual(before.consumption.originalEstimate);
         expect(after.consumption.priceTables.map((p: any) => p.version).sort()).toEqual(['comparable', 'exact']);
       } finally { await discovery.close(); }

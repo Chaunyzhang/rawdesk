@@ -11,15 +11,10 @@ pub type LocalProofBinding = Option<serde_json::Value>;
 
 /// Local direct mail. The engine selects a dialogue from the participating roles. An empty
 /// list from a role addresses the owner.
-///
-/// Some Stage-1 messages and original source references had no ownership fields at all.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectMessageParams {
     pub body: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_id: Option<String>,
@@ -45,6 +40,9 @@ pub struct DirectMessageParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
@@ -82,7 +80,7 @@ pub struct RoleAddress {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeKind {
-    Business,
+    Node,
 
     World,
 }
@@ -145,15 +143,10 @@ pub enum PeerSendStatus {
 
 /// Address this local role directly and use the two roles’ conversation for the original and
 /// return mail.
-///
-/// Some Stage-1 messages and original source references had no ownership fields at all.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectDispatchParams {
     pub body: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_id: Option<String>,
@@ -170,6 +163,9 @@ pub struct DirectDispatchParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
 
     pub workspace: WorkspaceRef,
 
@@ -309,10 +305,12 @@ pub struct ChallengeRequest {
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
     /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
     /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-    /// credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
-    /// For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
-    /// array of the same four strings. Pairing and revocation use devices.trust: followed by the
-    /// compact JSON array [peerDeviceId,peerInstanceId].
+    /// credential grant use
+    /// privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
+    /// privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
+    /// browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
+    /// [scope,worldId,scopeIdOrNull,deviceId,instanceId,credentialRef]. Pairing and revocation
+    /// use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].
     pub target_id: String,
 
     /// Use the target's limitVersion from budget.read or its grant version from
@@ -395,10 +393,12 @@ pub struct DeviceChallengeRequest {
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
     /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
     /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-    /// credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
-    /// For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
-    /// array of the same four strings. Pairing and revocation use devices.trust: followed by the
-    /// compact JSON array [peerDeviceId,peerInstanceId].
+    /// credential grant use
+    /// privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
+    /// privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
+    /// browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
+    /// [scope,worldId,scopeIdOrNull,deviceId,instanceId,credentialRef]. Pairing and revocation
+    /// use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].
     pub target_id: String,
 
     /// Use the target's limitVersion from budget.read or its grant version from
@@ -660,18 +660,17 @@ pub struct ScopedArtifactRef {
     pub version: ArtifactVersionRef,
 }
 
-/// A workspace is selected separately. World work omits businessId, business work identifies
-/// both owners.
+/// A workspace is selected separately. World work omits scopeId; node work identifies the
+/// world and node.
 ///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionScope {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
     pub scope: ScopeKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
 
     pub world_id: String,
 }
@@ -827,14 +826,11 @@ pub enum PeerMailContentKind {
 /// Sender comes from the authenticated connection. Recipients and membership version are
 /// fixed on commit.
 ///
-/// Some Stage-1 messages and original source references had no ownership fields at all.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
     pub body: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_id: Option<String>,
@@ -868,16 +864,17 @@ pub struct Message {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relation_id: Option<String>,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     pub sender: MessageAuthor,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
 /// Stable occurrence, reused across connections. A sequence starts at 1 for each directed

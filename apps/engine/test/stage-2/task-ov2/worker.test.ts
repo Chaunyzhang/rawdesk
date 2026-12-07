@@ -45,6 +45,6 @@ it('F-15 sends the failure message in the world office when the business has no 
     put(tx, { domain: 'organization.business', id: 'a' }, { organization: { archived: false, values: { executionScope: business('a') } } });
     failureNotice(tx, mail, owner, 'update', editor, 'failed', '换版失败');
     expect(tx.readRow({ domain: 'conversations.message', id: 'failed' })?.value.workspace).toEqual(office);
-    expect(tx.readRow({ domain: 'owner-inbox.item', id: 'failed' })?.value.businessId).toBe('a');
+    expect(tx.readRow({ domain: 'owner-inbox.item', id: 'failed' })?.value).toMatchObject(business('a'));
   });
 });

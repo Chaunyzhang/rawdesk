@@ -8,7 +8,7 @@ type Reader = {
   world: WorldAddress;
   readRow(ref: { domain: string; id: string }): { version: number; value: Record<string, unknown> } | undefined;
 };
-export type OccupantSettings = Omit<RoundBinding<'wire'>, 'round'> & { sessionId: string };
+export type OccupantSettings = Omit<RoundBinding, 'round'> & { sessionId: string };
 export type Occupant = OccupantSettings & { role: RoleAddress; occupancyGeneration: number; attemptId?: string };
 export const currentRef = (role: RoleAddress) => ({ domain: 'occupancy.current', id: role.roleId });
 export const placementRef = (role: RoleAddress) => ({ domain: 'occupancy.placement', id: role.roleId });
@@ -27,8 +27,8 @@ function change(domain: string, id: string, version: number, value: Record<strin
   return { ref: { domain, id }, expectedVersion: version, next: { version: version + 1, value } };
 }
 
-// Called when assigning a holder. Organization supplies the execution business, including
-// the inherited business of a temporary worker. The admission request cannot override it.
+// Called when assigning a holder. Organization supplies the execution scope, including
+// the inherited scope of a temporary worker. The admission request cannot override it.
 export function assignOccupant(tx: Reader, role: RoleAddress, settings: OccupantSettings, expectedGeneration: number,
   authority?: 'start' | { handoffId: string }) {
   checkRole(tx, role);
@@ -74,7 +74,8 @@ export function prepareOccupant(tx: Reader, role: RoleAddress, desired: Omit<Occ
   const attempt = attemptId && tx.readRow({ domain: 'occupancy.attempt', id: attemptId })?.value;
   if (attempt && !attempt.terminalSourceId && attempt.state !== 'released' && attempt.state !== 'terminated') return;
   // A new process environment or a different account cannot be applied to an existing connection.
-  const reusable = !options.reopen && options.hotReload && settings.businessId === desired.businessId &&
+  const reusable = !options.reopen && options.hotReload &&
+    settings.scope === desired.scope && settings.worldId === desired.worldId && settings.scopeId === desired.scopeId &&
     isDeepStrictEqual(settings.execution, desired.execution) && settings.accountRef === desired.accountRef &&
     settings.accountConfigVersion === desired.accountConfigVersion && settings.driverVersion === desired.driverVersion;
   const nextSession = reusable ? sessionId : randomUUID();
@@ -83,7 +84,7 @@ export function prepareOccupant(tx: Reader, role: RoleAddress, desired: Omit<Occ
     changes: { rows: [change(ref.domain, ref.id, row.version, next)] } };
 }
 
-export function bind(tx: Reader, round: RoundRef): RoundBinding<'wire'> {
+export function bind(tx: Reader, round: RoundRef): RoundBinding {
   checkRole(tx, round.role);
   if (tx.readRow(placementRef(round.role))?.value.state === 'pendingHandoff') throw conflict('occupancy.placement');
   const current = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value as Occupant | undefined;
@@ -94,7 +95,7 @@ export function bind(tx: Reader, round: RoundRef): RoundBinding<'wire'> {
   return { ...settings, round };
 }
 
-export function checkHolder(tx: Reader, binding: RoundBinding<'wire'>): void {
+export function checkHolder(tx: Reader, binding: RoundBinding): void {
   // Budget pins the applicable rule revision at admission. A later limit change keeps the issued round live.
   const current = { ...bind(tx, binding.round), ruleVersion: binding.ruleVersion };
   if (!isDeepStrictEqual(current, binding)) throw conflict('occupancy.binding');
@@ -123,12 +124,12 @@ export function claimHandoffInput(tx: Reader, round: RoundRef) {
   return firstInputFor(tx, round);
 }
 
-export function start(tx: Reader, permit: RoundPermit<'wire'>) {
+export function start(tx: Reader, permit: RoundPermit) {
   const { round } = permit.binding;
   checkHolder(tx, permit.binding);
   const row = tx.readRow({ domain: 'occupancy.attempt', id: round.attemptId });
   if (row) {
-    const attempt = row.value as RoundAttempt<'wire'>;
+    const attempt = row.value as RoundAttempt;
     if (attempt.state === 'released' || attempt.terminalSourceId || !isDeepStrictEqual(attempt.binding, permit.binding)) {
       throw conflict('occupancy.attempt');
     }
@@ -140,7 +141,7 @@ export function start(tx: Reader, permit: RoundPermit<'wire'>) {
     const state = tx.readRow({ domain: 'occupancy.attempt', id: previousId })?.value.state;
     if (state === 'starting' || state === 'inRound' || state === 'waitingOwner') throw conflict('occupancy.active');
   }
-  const attempt: RoundAttempt<'wire'> = { binding: permit.binding, state: 'starting', inputState: 'intentRecorded' };
+  const attempt: RoundAttempt = { binding: permit.binding, state: 'starting', inputState: 'intentRecorded' };
   return { rows: [change('occupancy.attempt', round.attemptId, 0, attempt),
     change('occupancy.current', round.role.roleId, current.version, { ...current.value, attemptId: round.attemptId }),
     ...firstInputFor(tx, round)?.changes.rows ?? []] };
@@ -148,7 +149,7 @@ export function start(tx: Reader, permit: RoundPermit<'wire'>) {
 
 export function finishAttempt(tx: Reader, round: RoundRef, terminalSourceId: string) {
   const row = tx.readRow({ domain: 'occupancy.attempt', id: round.attemptId });
-  const attempt = row?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = row?.value as RoundAttempt | undefined;
   if (!row || !attempt || attempt.state === 'released' || !isDeepStrictEqual(attempt.binding.round, round)) {
     throw conflict('occupancy.attempt');
   }
@@ -158,7 +159,7 @@ export function finishAttempt(tx: Reader, round: RoundRef, terminalSourceId: str
 
 export function releaseUnsentAttempt(tx: Reader, round: RoundRef) {
   const row = tx.readRow({ domain: 'occupancy.attempt', id: round.attemptId });
-  const attempt = row?.value as RoundAttempt<'wire'> | undefined;
+  const attempt = row?.value as RoundAttempt | undefined;
   if (!row || !attempt || !isDeepStrictEqual(attempt.binding.round, round)) throw conflict('occupancy.attempt');
   if (attempt.state === 'released') return { rows: [] };
   if ((attempt.state !== 'starting' && attempt.state !== 'needsReconciliation') ||

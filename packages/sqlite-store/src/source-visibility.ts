@@ -21,7 +21,7 @@ export function stored<T>(db: DatabaseSync, domain: string, id: string): T | und
 /**
  * Looks up a role's current delivery receipt when it matches both the message ID and member version.
  */
-export function roleDelivery(db: DatabaseSync, role: RoleAddress, mail: Message<'wire'>) {
+export function roleDelivery(db: DatabaseSync, role: RoleAddress, mail: Message) {
   const delivery = stored<RecipientReceipt>(db, 'conversations.delivery', JSON.stringify([mail.messageId, role.roleId]));
   if (delivery?.messageId === mail.messageId && delivery.memberVersion === mail.memberVersion && isDeepStrictEqual(delivery.recipient, role))
     return delivery;
@@ -59,7 +59,7 @@ export function readBlindReply(db: DatabaseSync, viewer: ConversationViewer, con
   for (const reply of blindReplies(db, viewer, 0, conversationId, replyId)) return reply;
 }
 
-function canReadRevealedMail(db: DatabaseSync, viewer: ConversationViewer, mail: Message<'wire'>) {
+function canReadRevealedMail(db: DatabaseSync, viewer: ConversationViewer, mail: Message) {
   const published = db.prepare(`SELECT b.author_json, b.collector_json FROM current_rows r
     LEFT JOIN conversations_blind_reply b ON b.conversation_id=r.value_json ->> '$.conversationId'
       AND b.reply_id=r.value_json ->> '$.replyId'
@@ -84,7 +84,7 @@ function directMailSource(db: DatabaseSync, viewer: ConversationViewer, source: 
   for (const row of matching.iterate(source.holder.deviceId, source.holder.instanceId, source.sourceId, source.recordId ?? null)) {
     if (!canReadBlindReply(viewer, { author: JSON.parse(String(row.author_json)), collector: JSON.parse(String(row.collector_json)) })) return false;
   }
-  const mail = stored<Message<'wire'>>(db, 'conversations.message', source.sourceId);
+  const mail = stored<Message>(db, 'conversations.message', source.sourceId);
   if (mail && mail.sender.deviceId === source.holder.deviceId && mail.sender.instanceId === source.holder.instanceId)
     return canReadRevealedMail(db, viewer, mail);
   return true;
@@ -167,6 +167,6 @@ export function canReadMailSource(db: DatabaseSync, viewer: ConversationViewer, 
  * Reads a `memory.original` record if `viewer` belongs to the same world and passes mail source visibility.
  */
 export function readMailOriginal(db: DatabaseSync, viewer: ConversationViewer, recordId: string) {
-  const record = stored<OriginalRecord<'wire'>>(db, 'memory.original', recordId);
+  const record = stored<OriginalRecord>(db, 'memory.original', recordId);
   if (record && record.role && sameWorld(viewer.author, record.role) && canReadMailSource(db, viewer, record)) return record;
 }

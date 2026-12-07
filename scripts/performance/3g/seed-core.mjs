@@ -131,10 +131,8 @@ export async function buildWorld({
                 : localRecipient;
               if (role) {
                 const ownerScope = mail.scope
-                  ? { scope: mail.scope, worldId: mail.worldId ?? world.worldId, ...(mail.businessId && { businessId: mail.businessId }) }
-                  : mail.businessId
-                    ? { businessId: mail.businessId }
-                    : mods.assignmentCommands.workScope(tx, {}, localRecipient ?? role);
+                  ? { scope: mail.scope, worldId: mail.worldId ?? world.worldId, ...(mail.scope === 'node' && mail.scopeId && { scopeId: mail.scopeId }) }
+                  : mods.assignmentCommands.workScope(tx, {}, localRecipient ?? role);
                 const ctxRef = { domain: 'execution.mailContext', id: ref.id };
                 if (!tx.readRow(ctxRef)) {
                   mods.wakeMod.put(tx, ctxRef, { occurredAtMs: now(), ...ownerScope, role });
@@ -242,12 +240,12 @@ export async function buildWorld({
   const pmId = roleIdByName('PM');
   const workerId = roleIdByName('Worker');
   const bizRow = db.prepare("SELECT id FROM current_rows WHERE domain='organization.business' ORDER BY id LIMIT 1").get();
-  if (!bizRow) throw new Error('Missing created business node');
-  const businessId = String(bizRow.id);
+  if (!bizRow) throw new Error('Missing created node');
+  const scopeId = String(bizRow.id);
 
-  const bizObj = writeTx('readBiz', tx => tx.readRow({ domain: 'organization.business', id: businessId }));
+  const bizObj = writeTx('readBiz', tx => tx.readRow({ domain: 'organization.business', id: scopeId }));
   runCmd('organization.update', world, {
-    subject: { kind: 'node', id: businessId },
+    subject: { kind: 'node', id: scopeId },
     changes: {
       roots: {
         preferredRoot: office,
@@ -258,7 +256,7 @@ export async function buildWorld({
 
   // 2. Add roles up to rolesCount
   const roleIds = [rawId, leaderId, pmId, workerId];
-  const bizScope = { scope: 'business', worldId: world.worldId, businessId };
+  const bizScope = { scope: 'node', worldId: world.worldId, scopeId };
   const worldScope = { scope: 'world', worldId: world.worldId };
   for (let i = 4; i < rolesCount; i += 1) {
     const id = `role-${String(i).padStart(3, '0')}`;
@@ -393,7 +391,7 @@ export async function buildWorld({
       const { execution } = binding;
       const currentRef = { domain: 'occupancy.current', id: rid };
       const current = tx.readRow(currentRef);
-      const { scope: _ok, worldId: _w, businessId: _b, ...holder } = current.value;
+      const { scope: _ok, worldId: _w, scopeId: _b, ...holder } = current.value;
       const value = {
         ...holder, ...scope, grantVersion: 0,
         ...(request.roleInput && { relationVersion: request.roleInput.relationVersion, settingsVersion: request.roleInput.settingsVersion }),
@@ -504,8 +502,8 @@ export async function buildWorld({
       tx.apply(mods.admitRound.settleRound(tx, budget, dispatch.frame.permit.consumptionId, report));
       const { header: _h, ...wireFact } = report;
       const sourceIdRes = JSON.stringify([round.attemptId, 'result', sourceRef, null]);
-      const scopeOwner = scope.scope === 'business'
-        ? { scope: 'business', worldId: world.worldId, businessId: scope.businessId }
+      const scopeOwner = scope.scope === 'node'
+        ? { scope: 'node', worldId: world.worldId, scopeId: scope.scopeId }
         : { scope: 'world', worldId: world.worldId };
       const sourceRes = {
         ...scopeOwner, sourceId: sourceIdRes, originalRef: sourceRef, commandId: intent.commandId, causeId: intent.causeId,
@@ -513,7 +511,7 @@ export async function buildWorld({
       };
       mods.wakeMod.put(tx, { domain: 'execution.finalEvidence', id: sourceIdRes }, {
         ...sourceRes, kind: 'result', body: JSON.stringify(wireFact),
-        ...(scope.scope === 'business' ? { businessId: scope.businessId } : { scope: 'world', worldId: world.worldId }),
+        ...scopeOwner,
         conversationId: intent.conversationId, occurredAtMs: now(),
       });
       mods.wakeMod.put(tx, { domain: 'memory.roundSource', id: sourceIdRes }, sourceRes);
@@ -524,7 +522,7 @@ export async function buildWorld({
       };
       mods.wakeMod.put(tx, { domain: 'execution.finalEvidence', id: sourceIdReply }, {
         ...sourceReply, kind: 'reply', body: report.finalText,
-        ...(scope.scope === 'business' ? { businessId: scope.businessId } : { scope: 'world', worldId: world.worldId }),
+        ...scopeOwner,
         replyTo: { holder: instance, sourceId: intent.causeId },
         conversationId: `owner/${rid}`, occurredAtMs: now(),
       });
@@ -564,7 +562,7 @@ export async function buildWorld({
 
   const pendingByRoleAndWs = new Map();
   const scopeOfMsg = msg => (msg.scope === 'world' ? { scope: 'world', worldId: world.worldId } : bizScope);
-  const scopeKeyOf = s => (s.scope === 'world' ? 'world' : `biz:${s.businessId}`);
+  const scopeKeyOf = s => (s.scope === 'world' ? 'world' : `node:${s.scopeId}`);
   const trackDelivery = (rid, msg, wsObj) => {
     const scope = scopeOfMsg(msg);
     const key = `${rid}|${wsObj.rootId}|${scopeKeyOf(scope)}`;
@@ -860,7 +858,7 @@ export async function buildWorld({
         ...(r.approvalAction && { approvalAction: r.approvalAction }),
         context: {
           body: r.body,
-          ...(r.businessId && { businessId: r.businessId }),
+          ...(r.scopeId && { scopeId: r.scopeId }),
           ...(r.scope && { scope: r.scope }),
           ...(r.worldId && { worldId: r.worldId }),
           occurredAtMs: r.occurredAtMs,

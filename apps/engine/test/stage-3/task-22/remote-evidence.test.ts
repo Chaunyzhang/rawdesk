@@ -94,7 +94,7 @@ it('follows the original round, settlement and delivery without substituting the
     } } });
     const view = dispatch.data.remoteExecution as { billing: { postings: { scope: { kind: string }; amount: number }[] } };
     expect(view.billing.postings.filter(post => post.amount === 6).map(post => post.scope.kind).sort())
-      .toEqual(['business', 'world']);
+      .toEqual(['node', 'world']);
     expect(view.billing.postings).toContainEqual(expect.objectContaining({ scope: expect.objectContaining({ kind: 'accountWindow', windowId: 'w' }) }));
     const roleEvidence = activity(f.db, { roleId: editor.roleId }, ordinary).events.find(event => event.kind === 'round.dispatch')?.data.remoteExecution;
     expect(roleEvidence).toMatchObject({ audits: [{ result: 'notGranted' }] });
@@ -206,8 +206,8 @@ function hideSources(f: Fixture, sourceRefs: { holder: { deviceId: string; insta
   });
 }
 
-function receive(f: Fixture, id: string, recipients: PeerMailContent<'wire'>['message']['recipients']) {
-  const content: PeerMailContent<'wire'> = { kind: 'message', attachments: [], message: { scope: 'world',
+function receive(f: Fixture, id: string, recipients: PeerMailContent['message']['recipients']) {
+  const content: PeerMailContent = { kind: 'message', attachments: [], message: { scope: 'world',
     worldId: other.worldId, conversationId: 'inbox', messageId: id, commandId: id, commitSequence: 3,
     memberVersion: 1, recipients, body: 'peer message', sender: { ...other, kind: 'owner', subjectId: 'owner' } } };
   const link = { source: other, target: world, sourceGeneration: id === 'boss-only' ? 2 : 1, connectionGeneration: 1 };
@@ -269,7 +269,7 @@ it('uses the original cause and hides linked approvals and file proofs at their 
     const bytes = Buffer.from('file');
     const digest = createHash('sha256').update(bytes).digest('hex');
     const executionFile = { location: { holder: execution, rootId: 'repo', relativePath: 'result.bin' }, digest };
-    const scope = { worldId: world.worldId, scope: 'business' as const, businessId: 'a' };
+    const scope = { worldId: world.worldId, scope: 'node' as const, scopeId: 'a' };
     const artifactId = createHash('sha256').update(canonicalJson([scope, assignmentId, execution, executionFile])).digest('hex');
     const asset = { scope, version: { holder: host, artifactId, version: 1, digest } };
     const contentRef = 'chunks/upload-' + 'f'.repeat(64) + '/' + digest;
@@ -293,13 +293,13 @@ it('uses the original cause and hides linked approvals and file proofs at their 
       for (const [id, originalRound, vendorRequestId] of [
         [actionId, round, 'approval-request'], ['different-round', { ...round, roundId: 'other' }, 'different'],
       ] as const) {
-        put(tx, { domain: 'approvals.action', id }, { binding: { actionId: id, businessId: 'a', execution, mailbox,
+        put(tx, { domain: 'approvals.action', id }, { binding: { actionId: id, scope: 'node', worldId: world.worldId, scopeId: 'a', execution, mailbox,
           originalAction: { round: originalRound, holder: host, sourceId: actionSource }, ruleVersion: 3, expiresAtMs: 100,
           request: { kind: 'vendor', vendorRequestId,
             target: { round: originalRound, vendorSessionId: 'vendor', vendorConnectionGeneration: 1 } } } });
       }
       put(tx, { domain: 'owner-inbox.item', id: itemId }, { itemId, kind: 'approval', sourceId: actionId,
-        businessId: 'a', sourceRole: editor, conversationId: mailbox.conversationId });
+        scope: 'node', worldId: world.worldId, scopeId: 'a', sourceRole: editor, conversationId: mailbox.conversationId });
       const approval = { approvalId, actionId, itemId };
       put(tx, { domain: 'approvals.approval', id: approvalId }, { ...approval, state: 'pending' });
       const request = { operation: 'approvals.approve', targetId: approvalId, targetVersion: 1, operationDigest: digest };
@@ -356,13 +356,13 @@ it('distinguishes current capacity, missing or changed browser grants and an aba
     const resourceKind = 'browserIdentity';
     const observe = { domain: 'devices.observation', id: peerId(execution) };
     const trust = trustRef(execution);
-    const browser = grantRef({ resourceKind, credentialRef: 'browser-ref', execution, businessId: 'a' });
+    const browser = grantRef({ resourceKind, credentialRef: 'browser-ref', execution, scope: 'node', worldId: world.worldId, scopeId: 'a' });
     expect(dispatchEvidence(f)).toMatchObject({ connection: { state: 'unknown', reason: 'connectionNotObserved' },
       billing: { state: 'reserved', reservedMicros: 20 } });
     f.write(tx => {
       put(tx, observe, { peer, trustVersion: tx.readRow(trust)!.version, connectionGeneration: 1, state: 'online',
         observedAtMs: 10, activeSessions: 2, queuedLaunchIds: ['queued'], availableMemoryBytes: 31, reservedBytes: 18 });
-      put(tx, { domain: 'execution.peerGrantSelection', id }, { world, execution, round, businessId: 'a', resources: [
+      put(tx, { domain: 'execution.peerGrantSelection', id }, { world, execution, round, scope: 'node', worldId: world.worldId, scopeId: 'a', resources: [
         { resourceKind, credentialRef: 'missing', version: 0 }, { resourceKind, credentialRef: 'browser-ref', version: 1 },
         { resourceKind, credentialRef: 'changed', version: 1 },
       ] });

@@ -27,18 +27,17 @@ pub struct ScopedArtifactRef {
     pub version: ArtifactVersionRef,
 }
 
-/// A workspace is selected separately. World work omits businessId, business work identifies
-/// both owners.
+/// A workspace is selected separately. World work omits scopeId; node work identifies the
+/// world and node.
 ///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionScope {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
     pub scope: ScopeKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
 
     pub world_id: String,
 }
@@ -46,7 +45,7 @@ pub struct ExecutionScope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeKind {
-    Business,
+    Node,
 
     World,
 }
@@ -82,14 +81,10 @@ pub struct WorldAddress {
     pub world_id: String,
 }
 
-/// Some Stage-1 messages and original source references had no ownership fields at all.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SendMessageParams {
     pub body: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_id: Option<String>,
@@ -115,6 +110,9 @@ pub struct SendMessageParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workspace: Option<WorkspaceRef>,
@@ -922,8 +920,8 @@ pub enum UpdateSourceParamsKind {
     Source,
 }
 
-/// The target role owns this local command in the named world and workspace. Only business
-/// grants can be requested. Credentials are references.
+/// The target role owns this local command in the named scope and workspace. Only grants
+/// valid for that scope can be requested. Credentials are references.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceDefinition {
@@ -1234,20 +1232,15 @@ pub struct NotificationIntent {
 /// The role chat and the unified inbox display this same item ID. Owner-private items
 /// require the trusted control connection.
 ///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InboxItem {
     pub body: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
     pub conversation_id: String,
 
-    /// Unix time in milliseconds at the engine write. Zero means the legacy item has no recorded
-    /// creation time.
+    /// Unix time in milliseconds at the engine write.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at_ms: Option<i64>,
 
@@ -1281,8 +1274,10 @@ pub struct InboxItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub responses: Option<Vec<ItemResponse>>,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     /// For organization.changed this is the activity event ID. Its data.revisions lists the
     /// changed subjects, their new and previous versions and the author. Use revisions.read for
@@ -1302,8 +1297,7 @@ pub struct InboxItem {
 
     pub visibility: Visibility,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1370,7 +1364,7 @@ pub enum InboxItemStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Visibility {
-    Business,
+    Node,
 
     Owner,
 
@@ -1400,14 +1394,10 @@ pub struct TodoDependency {
     pub prerequisite_id: String,
 }
 
-/// Some Stage-1 messages and original source references had no ownership fields at all.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DispatchParams {
     pub body: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_id: Option<String>,
@@ -1427,6 +1417,9 @@ pub struct DispatchParams {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<ScopeKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
 
     pub workspace: WorkspaceRef,
 

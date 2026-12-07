@@ -34,8 +34,9 @@ const roleAuthor: Message['sender'] = { ...world, kind: 'role', subjectId: roleC
 const ownerAuthor: Message['sender'] = { ...world, kind: 'owner', subjectId: ownerCaller.subjectId };
 const workspace = { ownerDeviceId: execution.deviceId, rootId: 'repo', relativePath: '.' };
 
+const nodeScope = { scope: 'node', worldId: world.worldId, scopeId: 'engineering' } as const;
 const assignment: WorkRows['assignments.assignment'] = {
-  assignmentId: 'work-7', businessId: 'engineering', dispatchCommandId: 'dispatch-1', workspace,
+  assignmentId: 'work-7', ...nodeScope, dispatchCommandId: 'dispatch-1', workspace,
   origin: { role: parent, conversationId: 'owner/leader', messageId: 'dispatch-letter' },
 };
 const claim: WorkRows['assignments.claim'] = {
@@ -59,7 +60,7 @@ const callback: ApprovalPending = {
 };
 const actionSource: OriginalSource = {
   sourceId: 'action-source', commandId: 'tool-command', holder, round, settingsVersion: 'worker-settings-4',
-  causeId: assignment.assignmentId, originalRef: callback.sourceRef,
+  ...nodeScope, causeId: assignment.assignmentId, originalRef: callback.sourceRef,
 };
 const deliver: WorkRequest<'assignments.deliver'> = {
   method: 'assignments.deliver', protocolMajor: 1, commandId: 'deliver-4', target: worker,
@@ -71,10 +72,10 @@ const mail: CommandEnvelope<'conversation.send'> = {
   params: { conversationId: 'owner/worker-2', messageId: 'correction-letter', body: '保留现有入口。',
     recipients: [parent, worker], causeId: actionSource.sourceId, workspace },
 };
-const request: WorkRequest<'approvals.request'> = {
+const request = {
   method: 'approvals.request', protocolMajor: 1, commandId: 'ask-6', target: world,
   params: { actionId: 'action-8', operation: 'git.merge', parameters, target: mergeTarget },
-};
+} satisfies WorkRequest<'approvals.request'>;
 
 type FixtureRows = WorkRows & Pick<RoundRows, 'budget.limit' | 'owner-inbox.item' | 'owner.challenge' | 'owner.decision'> & {
   'conversations.message': Message;
@@ -116,7 +117,7 @@ function canonicalDigest(value: unknown) {
 }
 
 function mailboxSample(tx: TransactionReader, command: typeof mail, sender: Message['sender']) {
-  const message: Message = { ...command.params, commandId: command.commandId, sender, commitSequence: tx.commitSequence, memberVersion: 1 };
+  const message: Message = { ...command.params, ...nodeScope, commandId: command.commandId, sender, commitSequence: tx.commitSequence, memberVersion: 1 };
   const deliveries: RecipientReceipt[] = message.recipients.map(recipient => ({
     recipient, messageId: message.messageId, commitSequence: message.commitSequence, memberVersion: message.memberVersion, status: 'pending',
   }));
@@ -163,16 +164,16 @@ it('carries the original assignment, action and live request into all three hand
     const binding: ManagedAction['binding'] = {
       actionId: request.params.actionId, operation: request.params.operation, originalAction: actionSource, execution,
       mailbox: { role: worker, conversationId: mail.params.conversationId, messageId: 'approval-letter' },
-      businessId: assignment.businessId, parameterDigest: callback.parameterDigest, grantVersion: 3, ruleVersion: 1,
+      ...nodeScope, parameterDigest: callback.parameterDigest, grantVersion: 3, ruleVersion: 1,
       expiresAtMs: 2000, target: mergeTarget,
       request: { kind: 'vendor', target: callback.target, toolCallId: callback.toolCallId, vendorRequestId: callback.vendorRequestId },
     };
     const action = { binding, bindingDigest: canonicalDigest(binding), coverage: [] };
     const record: WorkRows['memory.original'] = { ...actionSource, kind: 'action', recordId: 'record-8',
-      businessId: binding.businessId, role: worker, author: roleAuthor,
+      ...nodeScope, role: worker, author: roleAuthor,
       occurredAtMs: 900, body: JSON.stringify(parameters) };
     const item: ApprovalInboxItem = {
-      itemId: 'inbox-10', kind: 'approval', visibility: 'business', businessId: binding.businessId, status: 'open',
+      itemId: 'inbox-10', kind: 'approval', visibility: 'node', ...nodeScope, status: 'open',
       sourceId: binding.actionId, sourceRole: binding.mailbox.role, conversationId: binding.mailbox.conversationId, body: '申请合并',
     };
     commit(request, roleCaller, tx => {
@@ -251,11 +252,11 @@ it('carries the original assignment, action and live request into all three hand
 
     // A budget decision can be valid owner evidence in the same database.
     // Its target, operation and version authorize only the limit change.
-    const limit: RoundRows['budget.limit'] = { scope: { kind: 'business', scopeId: binding.businessId, currency: 'USD' }, limit: 2500 };
+    const limit: RoundRows['budget.limit'] = { scope: { kind: 'node', scopeId: nodeScope.scopeId, currency: 'USD' }, limit: 2500 };
     const limitKey = JSON.stringify([limit.scope.kind, limit.scope.scopeId, null]);
     const setLimit = { method: 'budget.setLimit', target: world, expectedVersion: 0, params: { limit } };
     const limitChallenge = { ...challenge, challengeId: 'limit-challenge', request: { operation: setLimit.method,
-      targetId: 'budget.limit:business:' + binding.businessId, targetVersion: setLimit.expectedVersion, operationDigest: canonicalDigest(setLimit) } };
+      targetId: 'budget.limit:node:' + nodeScope.scopeId, targetVersion: setLimit.expectedVersion, operationDigest: canonicalDigest(setLimit) } };
     const limitDecision = { ...owner, ...limitChallenge.request, commandId: 'set-limit', challengeId: limitChallenge.challengeId,
       decisionId: 'limit-decision' };
     commit({ ...setLimit, protocolMajor: 1, commandId: limitDecision.commandId, params: {
@@ -354,7 +355,7 @@ it('preserves the classified terminal evidence for the original interrupted roun
 });
 
 it('exposes the generation needed to close a worker before its first round', () => {
-  const view = { worker: { role: worker, version: 1, parent, businessId: assignment.businessId, presetRoleKey: 'worker', archived: false },
+  const view = { worker: { role: worker, version: 1, ...nodeScope, commandId: 'spawn', initiatorRole: parent, presetRoleKey: 'worker', archived: false },
     displayName: '工程岗', conversationId: mail.params.conversationId, occupancy: { role: worker, paused: false, commitSequence: 4 },
     occupancyGeneration: 1 } satisfies WorkerView;
   const validate = validateWork('#/definitions/WorkerView');

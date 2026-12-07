@@ -49,7 +49,7 @@ function attemptsFor(db: DatabaseSync, role: RoleAddress, generation: number) {
 
 // takeOpen can hand the frame to the host before the host redeems its permit. In
 // that window the writer can still withdraw the original reservation before any SDK write.
-function withdrawUnused(tx: TransactionReader, attempt: RoundAttempt<'wire'>, commandId: string) {
+function withdrawUnused(tx: TransactionReader, attempt: RoundAttempt, commandId: string) {
   if ((attempt.state !== 'starting' && attempt.state !== 'needsReconciliation') || attempt.terminalSourceId ||
       attempt.inputState === 'consumed' || attempt.inputState === 'vendorAccepted') return;
   const { round } = attempt.binding;
@@ -58,7 +58,7 @@ function withdrawUnused(tx: TransactionReader, attempt: RoundAttempt<'wire'>, co
   const intentId = tx.readRow({ domain: 'budget.consumption', id: 'round/' + round.attemptId })?.value.intentId;
   if (typeof intentId !== 'string') return;
   const reservation = tx.readRow({ domain: 'budget.reservation', id: intentId })?.value;
-  const permit = reservation?.permit as RoundPermit<'wire'> | undefined;
+  const permit = reservation?.permit as RoundPermit | undefined;
   if (!permit || reservation?.state !== 'reserved' || tx.readRow({ domain: 'budget.permitUse', id: permit.permitId })) return;
   const budget = releaseUnsentPermit(tx, permit, { interruptCommandId: commandId });
   return { rows: [...budget.rows, ...releaseUnsentAttempt(tx, round).rows], events: budget.events };
@@ -130,7 +130,7 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
           if (tree) trees.set(JSON.stringify([tree.treeId, tree.launchId, tree.treeGeneration]), tree);
         }
       }
-      const attempt = attemptId ? tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined : undefined;
+      const attempt = attemptId ? tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined : undefined;
       const unsent = attempt && withdrawUnused(tx, attempt, commandId);
       return { trees: [...trees.values()], changes: { ...unsent,
         rows: [...unsent?.rows ?? [], ...revokeAuthority(db, tx, role, occupancyGeneration, !retiringWorker)] } };
@@ -138,7 +138,7 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
   });
 }
 
-function retireInputs(db: DatabaseSync, tx: WriteTransaction, attempt: RoundAttempt<'wire'>, intent: MailIntent) {
+function retireInputs(db: DatabaseSync, tx: WriteTransaction, attempt: RoundAttempt, intent: MailIntent) {
   const { round } = attempt.binding;
   const released = attempt.state === 'released';
   if (released) {
@@ -159,7 +159,7 @@ function retireInputs(db: DatabaseSync, tx: WriteTransaction, attempt: RoundAtte
       const returned = returnUnsentDelivery(tx, id, round);
       if (returned) tx.apply(returned);
     } else {
-      const mail = tx.readRow({ domain: 'conversations.message', id })!.value as Message<'wire'>;
+      const mail = tx.readRow({ domain: 'conversations.message', id })!.value as Message;
       tx.apply(recordDelivery(tx, { ...prior ?? queuedDelivery(mail, round.role),
         ...(released ? { state: 'nextRound' as const } : { state: 'needsReconciliation' as const, round }) }));
     }
@@ -218,11 +218,11 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
       const published = publishHandoff(tx, id);
       for (const attemptId of attemptsFor(db, role, generation)) {
         const ref = attemptRef(attemptId);
-        let attempt = tx.readRow(ref)!.value as RoundAttempt<'wire'>;
+        let attempt = tx.readRow(ref)!.value as RoundAttempt;
         const withdrawn = withdrawUnused(tx, attempt, latest.commandId);
         if (withdrawn) {
           tx.apply(withdrawn);
-          attempt = tx.readRow(ref)!.value as RoundAttempt<'wire'>;
+          attempt = tx.readRow(ref)!.value as RoundAttempt;
         } else if (!attempt.terminalSourceId && attempt.state !== 'released' && attempt.state !== 'terminated' && attempt.state !== 'needsReconciliation') {
           put(tx, ref, { ...attempt, state: 'needsReconciliation' });
         }

@@ -644,7 +644,7 @@ function resolveExecutionScope(
 ): ExecutionScope {
   return target.kind === 'world'
     ? { scope: 'world', worldId }
-    : { scope: 'business', worldId, businessId: nodeIdsByKey.get(target.nodeKey)! };
+    : { scope: 'node', worldId, scopeId: nodeIdsByKey.get(target.nodeKey)! };
 }
 
 function resolveEndpointSubject(
@@ -777,9 +777,10 @@ function buildRoleRow(
     archived: false,
     displayName,
     scope: executionScope.scope,
+    worldId: executionScope.worldId,
     ...(fields.responsibility !== undefined && { responsibility: fields.responsibility }),
     ...(permissionTags !== undefined && { permissionTags }),
-    ...(executionScope.businessId !== undefined && { businessId: executionScope.businessId }),
+    ...(executionScope.scope === 'node' && { scopeId: executionScope.scopeId }),
     organization: orgSnapshot(organization),
   });
   return { subject, address, organization, row };
@@ -1081,7 +1082,7 @@ export function assertBuiltinRawIntact(state: OrganizationObject, worldId: strin
     throw presetError('INVALID_ARGUMENT', 'params.changes.displayName', 'Built-in RAW displayName cannot be changed');
   }
   const scope = state.values.executionScope;
-  if (!scope || scope.scope !== 'world' || scope.worldId !== worldId || scope.businessId !== undefined) {
+  if (!scope || scope.scope !== 'world' || scope.worldId !== worldId || 'scopeId' in scope && scope.scopeId !== undefined) {
     throw presetError('INVALID_ARGUMENT', 'params.changes.executionScope', 'Built-in RAW executionScope must remain world');
   }
   if (state.values.permissionTags?.some(tag => /private/i.test(tag))) {
@@ -1154,30 +1155,30 @@ function validateMemberScope(
   const { executionScope } = input;
   const selfScopedNode =
     input.kind === 'node' &&
-    executionScope.scope === 'business' &&
-    executionScope.businessId === input.id;
+    executionScope.scope === 'node' &&
+    executionScope.scopeId === input.id;
   if (executionScope.worldId !== tx.world.worldId) {
     throw presetError('INVALID_ARGUMENT', 'params.executionScope.worldId', 'Execution scope worldId mismatch');
   }
   if (executionScope.scope === 'world') {
-    if (executionScope.businessId !== undefined) {
-      throw presetError('INVALID_ARGUMENT', 'params.executionScope', 'World scope must omit businessId');
+    if (executionScope.scopeId !== undefined) {
+      throw presetError('INVALID_ARGUMENT', 'params.executionScope', 'World scope must omit scopeId');
     }
     return { selfScopedNode: false };
   }
-  if (executionScope.scope !== 'business') {
-    throw presetError('INVALID_ARGUMENT', 'params.executionScope.scope', 'Execution scope must be world or business');
+  if (executionScope.scope !== 'node') {
+    throw presetError('INVALID_ARGUMENT', 'params.executionScope.scope', 'Execution scope must be world or node');
   }
   if (selfScopedNode) return { selfScopedNode: true };
-  if (typeof executionScope.businessId !== 'string' || executionScope.businessId.trim().length === 0) {
-    throw presetError('INVALID_ARGUMENT', 'params.executionScope.businessId', 'Node scope requires businessId');
+  if (typeof executionScope.scopeId !== 'string' || executionScope.scopeId.trim().length === 0) {
+    throw presetError('INVALID_ARGUMENT', 'params.executionScope.scopeId', 'Node scope requires scopeId');
   }
-  const scopeNode = tx.readRow(organizationRef({ kind: 'node', id: executionScope.businessId }));
+  const scopeNode = tx.readRow(organizationRef({ kind: 'node', id: executionScope.scopeId }));
   if (!scopeNode) {
-    throw presetError('INVALID_ARGUMENT', 'params.executionScope.businessId', 'Unknown execution scope node');
+    throw presetError('INVALID_ARGUMENT', 'params.executionScope.scopeId', 'Unknown execution scope node');
   }
   if (isRowArchived(scopeNode.value)) {
-    throw presetError('INVALID_ARGUMENT', 'params.executionScope.businessId', 'Archived node cannot carry execution scope');
+    throw presetError('INVALID_ARGUMENT', 'params.executionScope.scopeId', 'Archived node cannot carry execution scope');
   }
   const nodePresetId = scopeNode.value.presetId;
   const nodeKind = scopeNode.value.nodeKind;
@@ -1189,12 +1190,12 @@ function validateMemberScope(
   ) {
     throw presetError(
       'INVALID_ARGUMENT',
-      'params.executionScope.businessId',
+      'params.executionScope.scopeId',
       'Execution scope node is missing presetId or nodeKind',
     );
   }
   if (!canNodeCarryExecutionScope(installed, nodePresetId, nodeKind)) {
-    throw presetError('INVALID_ARGUMENT', 'params.executionScope.businessId', 'Node kind cannot carry execution scope');
+    throw presetError('INVALID_ARGUMENT', 'params.executionScope.scopeId', 'Node kind cannot carry execution scope');
   }
   return { selfScopedNode: false, scopePresetId: nodePresetId };
 }
@@ -1300,7 +1301,7 @@ export function stampCreatedMember(tx: OrganizationReader, input: CreateMemberIn
       throw presetError('INVALID_ARGUMENT', 'params.nodeKind', 'Undeclared node kind for installed presets');
     }
     if (selfScopedNode && !canNodeCarryExecutionScope(installed, sourcePreset.presetId, nodeKind)) {
-      throw presetError('INVALID_ARGUMENT', 'params.executionScope.businessId', 'Node kind cannot carry execution scope');
+      throw presetError('INVALID_ARGUMENT', 'params.executionScope.scopeId', 'Node kind cannot carry execution scope');
     }
     const provenance: Extract<NodeProvenance, { origin: 'custom' }> = {
       kind: 'node',

@@ -89,7 +89,7 @@ export function worldPlacement({ db, writer, commit, options, peer, closeWorker,
         ...carrySettings(profile, driverId, capacity) };
     },
     canReadArtifact: (tx, target, assignment) => target.role.worldId === tx.world.worldId &&
-      target.scope.businessId === assignment.businessId,
+      (target.scope.scope === 'world' || (assignment.scope === 'node' && target.scope.scopeId === assignment.scopeId)),
   };
   const placement = placementExecution(db, writer, commit, services, async seat => {
     await release(seat);

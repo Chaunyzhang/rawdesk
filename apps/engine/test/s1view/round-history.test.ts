@@ -154,7 +154,7 @@ it('uses a permanent seat’s registered worktree or business root even after it
     const put = db.prepare('INSERT INTO current_rows VALUES(?,?,1,?,1)');
     const workspace = (relativePath: string) => ({ ownerDeviceId: 'mac', rootId: 'root', relativePath });
     put.run('assignments.assignment', 'dispatch', JSON.stringify({ assignmentId: 'dispatch', offeredTo: role,
-      businessId: 'business', dispatchCommandId: 'dispatch-mail', origin: { role, conversationId: 'leader', messageId: 'mail' }, workspace: workspace('dispatched') }));
+      scope: 'node', worldId: world.worldId, scopeId: 'business', dispatchCommandId: 'dispatch-mail', origin: { role, conversationId: 'leader', messageId: 'mail' }, workspace: workspace('dispatched') }));
     put.run('execution.mailInput', JSON.stringify(['mail', role.roleId]), JSON.stringify({ attemptId: 'taken' }));
     put.run('organization.business', 'business', JSON.stringify({
       roots: { preferredRoot: workspace('business'), roots: [{ kind: 'folder', workspace: workspace('business') }] },
@@ -164,11 +164,11 @@ it('uses a permanent seat’s registered worktree or business root even after it
       const row = get.get(ref.domain, ref.id);
       return row && { version: 1, value: JSON.parse(String(row.value_json)) };
     } };
-    expect(roleWorkspace(db, tx, role, 'business')).toEqual(workspace('business'));
+    expect(roleWorkspace(db, tx, role, { scope: 'node', worldId: world.worldId, scopeId: 'business' })).toEqual(workspace('business'));
     const resolved = (path: string) => ({ workspace: workspace(path), fileId: path, volumeId: 'disk' });
     put.run('workspaces.worktree', 'registered', JSON.stringify({ worktreeId: 'registered', version: 1, worker: role,
       holder, state: 'active', baseCommit: 'a'.repeat(40), repository: resolved('business'), checkout: resolved('own-tree') }));
-    expect(roleWorkspace(db, tx, role, 'business')).toEqual(workspace('own-tree'));
+    expect(roleWorkspace(db, tx, role, { scope: 'node', worldId: world.worldId, scopeId: 'business' })).toEqual(workspace('own-tree'));
   } finally { db.close(); }
 });
 

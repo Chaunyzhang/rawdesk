@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { type WorldAddress, type InstanceAddress, type RoleAddress, type WorkspaceRef, readExecutionScope } from '@rawdesk/contracts/base';
 import type { LoopRegistration, ScheduleRegistration, SourceRegistration, WaitRegistration, WakeOccurrence, WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { RoundRef } from '@rawdesk/contracts/round';
-import { workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
+import { assertSelectableExecutionScope, workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
 import { commitSourcePage, type CollaborationRequest } from '@rawdesk/command-runtime/collaboration-ports';
 import { RowVersionConflict, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
@@ -70,14 +70,14 @@ export function triggerHandlers(now: () => number, expand?: ExpandRecurrence) {
       const meta = { role, version: version + 1 };
       try {
         if (data && 'rule' in data && data.rule) {
-          workDirectory(tx, workScope(tx, data.rule.scope), role);
+          workDirectory(tx, assertSelectableExecutionScope(tx, workScope(tx, data.rule.scope)), role);
           const next = scheduleTimes(data.rule, prior ? now() : 0, expand).next().value;
           result = { ...meta, ...data, ...(data.active && next && { nextDueAtMs: next.dueAtMs }) };
         } else if (data && 'source' in data && data.source) {
-          workDirectory(tx, workScope(tx, data.source.scope), role, data.source.workspace);
+          workDirectory(tx, assertSelectableExecutionScope(tx, workScope(tx, data.source.scope)), role, data.source.workspace);
           result = { ...meta, ...data, cursor: prior && 'cursor' in prior ? prior.cursor : null };
         } else if (data && 'loop' in data && data.loop) {
-          workDirectory(tx, workScope(tx, data.loop.scope), role);
+          workDirectory(tx, assertSelectableExecutionScope(tx, workScope(tx, data.loop.scope)), role);
           result = { ...meta, loop: data.loop };
         } else if (prior && 'loop' in prior) {
           result = { ...meta, loop: { ...prior.loop, active: false } };
@@ -213,7 +213,7 @@ const currentOccurrence = `CASE o.value_json ->> '$.kind'
       AND l.value_json ->> '$.loop.active'=1
       AND l.value_json ->> '$.loop.scope.scope'=o.value_json ->> '$.scope.scope'
       AND l.value_json ->> '$.loop.scope.worldId'=o.value_json ->> '$.scope.worldId'
-      AND l.value_json ->> '$.loop.scope.businessId' IS o.value_json ->> '$.scope.businessId'
+      AND l.value_json ->> '$.loop.scope.scopeId' IS o.value_json ->> '$.scope.scopeId'
       AND l.commit_sequence < o.value_json ->> '$.receipt.commitSequence')
     AND NOT EXISTS (
       SELECT 1 FROM current_rows newer WHERE newer.domain='wakeups.occurrence'

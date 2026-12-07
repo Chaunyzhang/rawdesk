@@ -12,7 +12,7 @@ import { A, editor, execution, host, pairPorts, proofWorld, tree } from '../task
 it('enforces the same paired workspace authority on the local CLI and MCP', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fxa-session-')), f = proofWorld(root, A);
   try {
-    const session = { role: editor(A), execution: host, tree, businessId: 'editorial',
+    const session = { role: editor(A), execution: host, tree, scope: 'node' as const, worldId: A.worldId, scopeId: 'editorial',
       occupancyGeneration: 1, sessionId: 'active', tokenDigest: sessionDigest('fixture'), revoked: false };
     const identity = createSessionIdentity(d => d === session.tokenDigest ? session : undefined, () => []);
     const read = vi.fn(async () => ({ entries: [] }));

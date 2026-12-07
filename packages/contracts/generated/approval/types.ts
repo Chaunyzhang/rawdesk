@@ -160,10 +160,12 @@ export type ChallengeRequest = {
      * For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
      * accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
      * operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-     * credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
-     * For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
-     * array of the same four strings. Pairing and revocation use devices.trust: followed by the
-     * compact JSON array [peerDeviceId,peerInstanceId].
+     * credential grant use
+     * privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
+     * privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
+     * browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
+     * [scope,worldId,scopeIdOrNull,deviceId,instanceId,credentialRef]. Pairing and revocation
+     * use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].
      */
     targetId: string;
     /**
@@ -244,8 +246,8 @@ export type ApprovalTarget = {
  * Projection at the approval row version. Both UI entry points read the same action,
  * conditions, decision and measured coverage.
  */
-export type ApprovalCard<View extends "legacy" | "wire" = "legacy"> = {
-    action:       ManagedAction<View>;
+export type ApprovalCard = {
+    action:       ManagedAction;
     approval:     Approval;
     consumption?: ApprovalConsumption;
     decision?:    ApprovalDecision;
@@ -268,8 +270,8 @@ export type ApprovalCard<View extends "legacy" | "wire" = "legacy"> = {
  * bindingDigest is lowercase SHA-256 of the binding encoded with the canonical JSON
  * ordering used by the owner challenge.
  */
-export type ManagedAction<View extends "legacy" | "wire" = "legacy"> = {
-    binding:       ActionBinding<View>;
+export type ManagedAction = {
+    binding:       ActionBinding;
     bindingDigest: string;
     coverage:      CoverageObservation[];
 }
@@ -279,12 +281,10 @@ export type ManagedAction<View extends "legacy" | "wire" = "legacy"> = {
  * session, attempt and settings. A vendor invocation must belong to that same round. All
  * managed entry points resolve the same action.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
-export type ActionBinding<View extends "legacy" | "wire" = "legacy"> = {
+export type ActionBinding = {
     actionId:     string;
-    businessId?:  string;
     execution:    InstanceAddress;
     expiresAtMs:  number;
     grantVersion: number;
@@ -294,14 +294,15 @@ export type ActionBinding<View extends "legacy" | "wire" = "legacy"> = {
      */
     mailbox:         MailboxRef;
     operation:       string;
-    originalAction:  OriginalSource<View>;
+    originalAction:  OriginalSource;
     parameterDigest: string;
     request:         LiveInvocation;
     ruleVersion:     number;
-    scope?:          ScopeKind;
+    scope:           ScopeKind;
+    scopeId?:        string;
     target:          ApprovalTarget;
-    worldId?:        string;
-} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+    worldId:         string;
+}
 
 export type InstanceAddress = {
     deviceId:   string;
@@ -325,22 +326,22 @@ export type MailboxRef = {
  * The immutable original or its durable content reference, the holder and the settings
  * actually in force.
  *
- * Some Stage-1 messages and original source references had no ownership fields at all.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
-export type OriginalSource<View extends "legacy" | "wire" = "legacy"> = {
-    businessId?:     string;
+export type OriginalSource = {
     causeId:         string;
     commandId:       string;
     holder:          InstanceAddress;
     originalRef:     string;
     round:           RoundRef;
-    scope?:          ScopeKind;
+    scope:           ScopeKind;
+    scopeId?:        string;
     settingsVersion: string;
     sourceId:        string;
-    worldId?:        string;
-} & (View extends "legacy" ? { scope?: "business" } : {})
+    worldId:         string;
+}
 
-export type ScopeKind = "world" | "business";
+export type ScopeKind = "world" | "node";
 
 /**
  * The original driver.approvalPending target, vendor request and tool call. The frame

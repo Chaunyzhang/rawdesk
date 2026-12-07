@@ -124,7 +124,7 @@
   ],
   "definitions": {
     "Kind": {"$ref": "#/definitions/MessageAuthor/properties/kind"},
-    "ScopeKind": {"type": "string", "enum": ["world", "business"]},
+    "ScopeKind": {"type": "string", "enum": ["world", "node"]},
     "HarnessSelection": {
       "description": "An omitted model preserves the previous selection, null selects the official default, and a string explicitly selects a model.",
       "type": "object",
@@ -137,29 +137,38 @@
       "required": ["accountRef"]
     },
     "ExecutionScope": {
-      "description": "A workspace is selected separately. World work omits businessId, business work identifies both owners.",
+      "description": "A workspace is selected separately. World work omits scopeId; node work identifies the world and node.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "scope": {"$ref": "#/definitions/ScopeKind"},
         "worldId": {"type": "string", "minLength": 1},
-        "businessId": {"type": "string", "minLength": 1}
+        "scopeId": {"type": "string", "minLength": 1}
       },
       "required": ["scope", "worldId"],
       "allOf": [{"$ref": "#/definitions/ScopeOwnership"}]
     },
     "ScopeOwnership": {
-      "description": "Existing business records may omit scope and worldId together. An explicit scope always identifies its world.",
+      "description": "Every scoped record carries an explicit world or node scope in this world.",
       "type": "object",
-      "dependencies": {"scope": ["worldId"], "worldId": ["scope"]},
-      "if": {"required": ["scope"], "properties": {"scope": {"const": "world"}}},
-      "then": {"not": {"required": ["businessId"]}},
-      "else": {"required": ["businessId"]}
-    },
-    "OptionalScopeOwnership": {
-      "description": "Some Stage-1 messages and original source references had no ownership fields at all.",
-      "if": {"anyOf": [{"required": ["scope"]}, {"required": ["worldId"]}, {"required": ["businessId"]}]},
-      "then": {"$ref": "#/definitions/ScopeOwnership"}
+      "oneOf": [
+        {
+          "properties": {
+            "scope": {"const": "world"},
+            "worldId": {"type": "string", "minLength": 1}
+          },
+          "required": ["scope", "worldId"],
+          "not": {"required": ["scopeId"]}
+        },
+        {
+          "properties": {
+            "scope": {"const": "node"},
+            "worldId": {"type": "string", "minLength": 1},
+            "scopeId": {"type": "string", "minLength": 1}
+          },
+          "required": ["scope", "worldId", "scopeId"]
+        }
+      ]
     },
     "OrganizationCreateTarget": {"oneOf": [{"$ref": "#/definitions/WorldAddress"}, {"$ref": "#/definitions/InstanceAddress"}]},
     "OrganizationCreateParams": {
@@ -373,7 +382,7 @@
         "relationId": {"type": "string", "minLength": 1},
         "scope": {"$ref": "#/definitions/ScopeKind"},
         "worldId": {"type": "string", "minLength": 1},
-        "businessId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "messageId": {"type": "string", "minLength": 1},
         "conversationId": {"type": "string", "minLength": 1},
         "body": {"type": "string"},
@@ -391,7 +400,10 @@
       "dependencies": {"causeKind": ["causeId"]},
       "required": ["messageId", "conversationId", "body", "recipients"],
       "allOf": [
-        {"$ref": "#/definitions/OptionalScopeOwnership"},
+        {
+          "if": {"anyOf": [{"required": ["scope"]}, {"required": ["worldId"]}, {"required": ["scopeId"]}]},
+          "then": {"$ref": "#/definitions/ScopeOwnership"}
+        },
         {"if": {"not": {"required": ["scope"]}}, "then": {"required": ["workspace"]}}
       ]
     },
@@ -405,7 +417,7 @@
         "recordId": {"type": "string", "minLength": 1, "description": "This letter’s original record once collected."},
         "scope": {"$ref": "#/definitions/ScopeKind"},
         "worldId": {"type": "string", "minLength": 1},
-        "businessId": {"type": "string", "minLength": 1},
+        "scopeId": {"type": "string", "minLength": 1},
         "messageId": {"type": "string", "minLength": 1},
         "conversationId": {"type": "string", "minLength": 1},
         "body": {"type": "string"},
@@ -436,8 +448,7 @@
         "commitSequence"
       ],
       "allOf": [
-        {"$ref": "#/definitions/OptionalScopeOwnership"},
-        {"if": {"not": {"required": ["scope"]}}, "then": {"required": ["workspace"]}}
+        {"$ref": "#/definitions/ScopeOwnership"}
       ]
     },
     "RecipientReceipt": {

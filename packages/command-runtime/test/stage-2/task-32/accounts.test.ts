@@ -34,8 +34,8 @@ it('enforces the account money limit across business and office while another bo
     expect([business, global, money, other].map(s => f.balance(s).used)).toEqual([80, 100, 100, 0]);
     expect(f.admit(writer('held'), { estimatedMicros: 1 }).admitted).toBe(false);
     const switched = { ...active, roundId: 'after-switch', attemptId: 'after-switch', sessionId: 'after-switch', occupancyGeneration: 2 };
-    const roleScope = { scope: 'business' as const, worldId: world.worldId, businessId: business.scopeId };
-    f.write(tx => tx.apply({ rows: [rowChange('organization.role', active.role.roleId, 0, { businessId: business.scopeId }),
+    const roleScope = { scope: 'node' as const, worldId: world.worldId, scopeId: business.scopeId };
+    f.write(tx => tx.apply({ rows: [rowChange('organization.role', active.role.roleId, 0, roleScope),
       rowChange('organization.business', business.scopeId, 0, {}),
       ...accountBindingChange({ role: active.role, scope: roleScope, selection: { accountRef: a }, version: 1, occupancyGeneration: 0 }).rows] }));
     const handler = accountHandlers({

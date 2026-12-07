@@ -52,7 +52,7 @@ export function worldPeerMail(db: DatabaseSync, world: WorldAddress, writer: Tra
     halt: (mail: PeerMailRecord, code: Parameters<typeof haltPeerSend>[2]) => commit('devices.haltPeerSend', tx => haltPeerSend(tx, mail, code)),
     lookup: (link: AuthenticatedMailLink, mail: PeerMailRecord) =>
       commit('devices.lookupMail', tx => lookupPeerAcknowledgement(tx, index, link, mail)),
-    async receive(link: AuthenticatedMailLink, envelope: PeerMailEnvelope<'wire'>) {
+    async receive(link: AuthenticatedMailLink, envelope: PeerMailEnvelope) {
       return receivePeerMail(writer, world, index, (tx, role, original) => {
         const owner = workScope(tx, original ?? {}, role);
         return { owner, ...workDirectory(tx, owner, role) };

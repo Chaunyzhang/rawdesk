@@ -44,7 +44,7 @@ function setup() {
     const receipt = command('assignments.dispatch', 'offer', ceo, { ...scope, body: 'Write a story',
       conversationId: 'stories', messageId: 'offer', workspace: checkout, ...(offeredTo && { offeredTo }) });
     if ('error' in receipt) throw receipt.error;
-    return (receipt.result as AssignmentView<'wire'>).assignment;
+    return (receipt.result as AssignmentView).assignment;
   }
   function view(assignmentId: string) {
     const rows = f.db.prepare('SELECT domain, id, version, value_json FROM current_rows ORDER BY commit_sequence,id').all().map(row => ({

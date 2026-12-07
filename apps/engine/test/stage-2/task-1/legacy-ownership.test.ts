@@ -20,7 +20,7 @@ import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { expect, it } from 'vitest';
 import { mailHandlers } from '../../../src/server.js';
 
-it('rejects foreign ownership without writes and accepts world and legacy business requests', async () => {
+it('rejects foreign and retired ownership without writes and accepts world, node and default seat requests', async () => {
   const root = mkdtempSync(join(tmpdir(), 'legacy-ownership-'));
   const instance = { deviceId: 'test', instanceId: basename(root) };
   const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
@@ -65,7 +65,7 @@ it('rejects foreign ownership without writes and accepts world and legacy busine
       const request = (method: string, params: Record<string, unknown>): WireCommandEnvelope => ({ method, protocolMajor: 1,
         commandId: randomUUID(), target: method === 'assignments.dispatch' ? role : world, params });
 
-      const foreign = { scope: 'business', worldId: 'other-world', businessId: 'other-business' };
+      const foreign = { scope: 'node', worldId: 'other-world', scopeId: 'other-business' };
       for (const [cmd, handler, validate] of [
         [request('conversation.send', { ...letter, workspace, ...foreign }), mail('conversation.send'), base()],
         [request('assignments.dispatch', { ...offer, ...foreign }), dispatch['assignments.dispatch'], work()],
@@ -80,6 +80,21 @@ it('rejects foreign ownership without writes and accepts world and legacy busine
         expect(validate(cmd)).toBe(true);
         await expect(client.query(cmd)).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', correlationId: cmd.commandId } });
       }
+      for (const retired of [{ businessId: defaultBusinessId }, { scope: 'business', worldId: world.worldId, businessId: defaultBusinessId }]) {
+        for (const [cmd, handler, validate] of [
+          [request('conversation.send', { ...letter, workspace, ...retired }), mail('conversation.send'), base()],
+          [request('assignments.dispatch', { ...offer, ...retired }), dispatch['assignments.dispatch'], work()],
+        ] as const) {
+          expect(validate(cmd)).toBe(false);
+          expect(execute(writer, cmd, caller, handler)).toMatchObject({ status: 'failed', error: { code: 'INVALID_ARGUMENT', correlationId: cmd.commandId } });
+          await expect(client.command(cmd)).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', correlationId: cmd.commandId } });
+        }
+        for (const [method, validate] of [['budget.read', round()], ['inbox.list', owner()]] as const) {
+          const cmd = request(method, retired);
+          expect(validate(cmd)).toBe(false);
+          await expect(client.query(cmd)).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', correlationId: cmd.commandId } });
+        }
+      }
       expect(state.get()).toEqual(before);
       const worldScope = { scope: 'world', worldId: world.worldId };
       for (const cmd of [request('conversation.send', { ...letter, ...worldScope }),
@@ -88,7 +103,7 @@ it('rejects foreign ownership without writes and accepts world and legacy busine
           error: { code: 'WRITE_CONFLICT', correlationId: cmd.commandId, location: 'expectedVersion' },
         });
       }
-      for (const fields of [{ scope: 'world', worldId: world.worldId }, { businessId: defaultBusinessId }] as const) {
+      for (const fields of [{ scope: 'world', worldId: world.worldId }, { scope: 'node', worldId: world.worldId, scopeId: defaultBusinessId }] as const) {
         const send = request('conversation.send', { ...letter, messageId: randomUUID(), workspace, ...fields });
         const assign = request('assignments.dispatch', { ...offer, messageId: randomUUID(), ...fields });
         expect(base()(send)).toBe(true);
@@ -96,8 +111,8 @@ it('rejects foreign ownership without writes and accepts world and legacy busine
         await expect(client.command(send)).resolves.toMatchObject({ status: 'received' });
         await expect(client.command(assign)).resolves.toMatchObject({ status: 'applied', result: { assignment: fields } });
         const budget = await client.query(request('budget.read', fields));
-        if ('scope' in fields) expect(budget).not.toHaveProperty('business');
-        else expect(budget).toHaveProperty('business');
+        if (fields.scope === 'world') expect(budget).not.toHaveProperty('node');
+        else expect(budget).toHaveProperty('node');
         await expect(client.query(request('inbox.list', fields))).resolves.toMatchObject({ items: expect.any(Array) });
       }
       expect(execute(writer, request('conversation.send', { ...letter, workspace }), caller, mail('conversation.send')).status).toBe('received');

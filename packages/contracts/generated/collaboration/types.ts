@@ -7,10 +7,10 @@ type SourceCursor = unknown;
  * including when there are no named recipients. The scoped immutable references travel
  * independently of the letter.
  */
-export type PeerSendParams<View extends "legacy" | "wire" = "legacy"> = {
+export type PeerSendParams = {
     attachments?: ScopedArtifactRef[];
     destination:  WorldAddress;
-    message:      SendMessageParams<View>;
+    message:      SendMessageParams;
 }
 
 /**
@@ -23,19 +23,18 @@ export type ScopedArtifactRef = {
 }
 
 /**
- * A workspace is selected separately. World work omits businessId, business work identifies
- * both owners.
+ * A workspace is selected separately. World work omits scopeId; node work identifies the
+ * world and node.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
 export type ExecutionScope = {
-    businessId?: string;
-    scope:       ScopeKind;
-    worldId:     string;
+    scope:    ScopeKind;
+    scopeId?: string;
+    worldId:  string;
 }
 
-export type ScopeKind = "world" | "business";
+export type ScopeKind = "world" | "node";
 
 /**
  * One immutable version. digest is SHA-256 of the artifact bytes.
@@ -58,12 +57,8 @@ export type WorldAddress = {
     worldId:    string;
 }
 
-/**
- * Some Stage-1 messages and original source references had no ownership fields at all.
- */
-export type SendMessageParams<View extends "legacy" | "wire" = "legacy"> = {
+export type SendMessageParams = {
     body:           string;
-    businessId?:    string;
     causeId?:       string;
     causeKind?:     MessageCauseKind;
     conversationId: string;
@@ -76,9 +71,10 @@ export type SendMessageParams<View extends "legacy" | "wire" = "legacy"> = {
     recipients:  RoleAddress[];
     relationId?: string;
     scope?:      ScopeKind;
+    scopeId?:    string;
     workspace?:  WorkspaceRef;
     worldId?:    string;
-} & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
+}
 
 /**
  * Meaning of causeId: a replied-to message, a related assignment, the original source being
@@ -562,8 +558,8 @@ export type UpdateSourceParams = {
 export type UpdateSourceParamsKind = "source";
 
 /**
- * The target role owns this local command in the named world and workspace. Only business
- * grants can be requested. Credentials are references.
+ * The target role owns this local command in the named scope and workspace. Only grants
+ * valid for that scope can be requested. Credentials are references.
  */
 export type SourceDefinition = {
     argv:           string[];
@@ -731,16 +727,13 @@ export type NotificationIntent = {
  * The role chat and the unified inbox display this same item ID. Owner-private items
  * require the trusted control connection.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
-export type InboxItem<View extends "legacy" | "wire" = "legacy"> = {
+export type InboxItem = {
     body:           string;
-    businessId?:    string;
     conversationId: string;
     /**
-     * Unix time in milliseconds at the engine write. Zero means the legacy item has no recorded
-     * creation time.
+     * Unix time in milliseconds at the engine write.
      */
     createdAtMs?: number;
     itemId:       string;
@@ -757,7 +750,8 @@ export type InboxItem<View extends "legacy" | "wire" = "legacy"> = {
     recordId?:   string;
     resolution?: Resolution;
     responses?:  ItemResponse[];
-    scope?:      ScopeKind;
+    scope:       ScopeKind;
+    scopeId?:    string;
     /**
      * For organization.changed this is the activity event ID. Its data.revisions lists the
      * changed subjects, their new and previous versions and the author. Use revisions.read for
@@ -772,8 +766,8 @@ export type InboxItem<View extends "legacy" | "wire" = "legacy"> = {
     updatedAtMs?: number;
     version?:     number;
     visibility:   Visibility;
-    worldId?:     string;
-} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+    worldId:      string;
+}
 
 export type Resolution = "answered" | "withdrawn";
 
@@ -798,29 +792,25 @@ export type ItemResponseKind = "forward" | "opinion" | "answer" | "decision" | "
 
 export type InboxItemStatus = "open" | "resolved";
 
-export type Visibility = "business" | "world" | "owner";
+export type Visibility = "node" | "world" | "owner";
 
-export type TodoGraph<View extends "legacy" | "wire" = "legacy"> = {
+export type TodoGraph = {
     assignmentId: string;
-    edges:        TodoDependency<View>[];
+    edges:        TodoDependency[];
 }
 
 /**
  * An optional caller-selected status and dispatch describe the requested follow-up.
  */
-export type TodoDependency<View extends "legacy" | "wire" = "legacy"> = {
+export type TodoDependency = {
     dependentId:    string;
-    dispatch?:      DispatchParams<View>;
+    dispatch?:      DispatchParams;
     onStatus?:      string;
     prerequisiteId: string;
 }
 
-/**
- * Some Stage-1 messages and original source references had no ownership fields at all.
- */
-export type DispatchParams<View extends "legacy" | "wire" = "legacy"> = {
+export type DispatchParams = {
     body:           string;
-    businessId?:    string;
     causeId?:       string;
     conversationId: string;
     groupId?:       string;
@@ -828,9 +818,10 @@ export type DispatchParams<View extends "legacy" | "wire" = "legacy"> = {
     offeredTo?:     RoleAddress;
     relationId?:    string;
     scope?:         ScopeKind;
+    scopeId?:       string;
     workspace:      WorkspaceRef;
     worldId?:       string;
-} & (View extends "legacy" ? { scope?: "business" } : {})
+}
 
 /**
  * Committed with the verified delivery on the owning world. The original delivery carries

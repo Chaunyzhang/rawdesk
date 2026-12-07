@@ -11,6 +11,7 @@ import {
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { organizationObject } from '@rawdesk/organization/relations';
 import { canAppointRole } from '@rawdesk/organization/workers';
+import { readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import type { CommandHandler } from './execute.js';
 import { checkHarnessCaller, type HarnessRequest } from './harness-ports.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionReader } from './ports.js';
@@ -48,7 +49,7 @@ function matches<Method extends AccountMethod>(request: WireCommandEnvelope, met
   return request.method === method && validate(request);
 }
 
-function checkCaller(request: HarnessRequest<AccountMethod>, caller: AuthenticatedCaller & { session?: SessionToken<'wire'> }) {
+function checkCaller(request: HarnessRequest<AccountMethod>, caller: AuthenticatedCaller & { session?: SessionToken }) {
   const code = checkHarnessCaller(request, caller);
   if (code) return failure(request.commandId, code, 'target');
 }
@@ -97,9 +98,13 @@ export function accountHandlers(ports: AccountCommandPorts) {
       const { target, commandId, expectedVersion, params: { selection, occupancyGeneration, mode } } = request;
       const scope = readExecutionScope(tx.world.worldId, request.params.scope);
       if (!canAppointRole(tx, target)) return failure(commandId, 'NOT_FOUND', 'target.roleId');
-      if (scope.businessId !== undefined) {
-        const business = organizationObject(tx, { kind: 'node', id: scope.businessId });
-        if (!business || business.archived) return failure(commandId, 'NOT_FOUND', 'params.scope.businessId');
+      if (scope.scope === 'node') {
+        const business = organizationObject(tx, { kind: 'node', id: scope.scopeId });
+        if (!business || business.archived) return failure(commandId, 'NOT_FOUND', 'params.scope.scopeId');
+        const installed = readInstalledPresets(tx);
+        if (installed.length > 0 && !readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryExecutionScope) {
+          return failure(commandId, 'INVALID_ARGUMENT', 'params.scope.scopeId');
+        }
       }
       const { current } = occupancyOf(tx, target, false);
       const occupied = typeof current?.sessionId === 'string';
@@ -116,9 +121,7 @@ export function accountHandlers(ports: AccountCommandPorts) {
       const binding = decision.result;
       if (!mode) return failure(commandId, 'INVALID_ARGUMENT', 'params.mode');
       if (!ports.handoff) return failure(commandId, 'PROTOCOL_UNSUPPORTED', 'occupancy.handoff');
-      const originalScope: ExecutionScope = typeof current.businessId === 'string'
-        ? { scope: 'business', worldId: target.worldId, businessId: current.businessId }
-        : { scope: 'world', worldId: target.worldId };
+      const originalScope = readExecutionScope(target.worldId, current);
       const previousSelection = readAccountBinding(tx, target, originalScope)?.selection;
       const handoff = ports.handoff(tx, { request, caller, binding, mode, originalOccupant: current,
         ...(previousSelection && { previousSelection }) });

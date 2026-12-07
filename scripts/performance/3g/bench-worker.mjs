@@ -79,7 +79,7 @@ export async function runBenchWorker(options) {
   function resolveOrgIds(db) {
     const bizRow = db.prepare("SELECT id FROM current_rows WHERE domain='organization.business' ORDER BY id LIMIT 1").get();
     if (!bizRow) throw new Error('Missing organization.business row');
-    const businessId = String(bizRow.id);
+    const scopeId = String(bizRow.id);
     const roles = db.prepare("SELECT id, value_json FROM current_rows WHERE domain='organization.role'").all();
     const roleByKey = key => {
       for (const r of roles) {
@@ -90,8 +90,8 @@ export async function runBenchWorker(options) {
       throw new Error(`Missing role for preset key ${key}`);
     };
     return {
-      businessId,
-      bizScope: { scope: 'business', worldId: world.worldId, businessId },
+      scopeId,
+      bizScope: { scope: 'node', worldId: world.worldId, scopeId },
       rawId: roleByKey('raw'),
       leaderId: roleByKey('leader'),
     };
@@ -161,10 +161,8 @@ export async function runBenchWorker(options) {
                   : localRecipient;
                 if (role) {
                   const ownerScope = mail.scope
-                    ? { scope: mail.scope, worldId: mail.worldId ?? world.worldId, ...(mail.businessId && { businessId: mail.businessId }) }
-                    : mail.businessId
-                      ? { businessId: mail.businessId }
-                      : mods.assignmentCommands.workScope(tx, {}, localRecipient ?? role);
+                    ? { scope: mail.scope, worldId: mail.worldId ?? world.worldId, ...(mail.scope === 'node' && mail.scopeId && { scopeId: mail.scopeId }) }
+                    : mods.assignmentCommands.workScope(tx, {}, localRecipient ?? role);
                   const ctxRef = { domain: 'execution.mailContext', id: ref.id };
                   if (!tx.readRow(ctxRef)) {
                     mods.wakeMod.put(tx, ctxRef, { occurredAtMs: Date.now(), ...ownerScope, role });

@@ -27,9 +27,9 @@ it('keeps the local open readable and binds the remote open to the issued permit
   expect(checkRemoteOpenRound(reconnected, undefined, remoteOpen)).toBe('WRITE_CONFLICT');
   expect(checkRemoteOpenRound({ ...link, execution: otherInstance }, undefined, remoteOpen)).toBe('PEER_IDENTITY_MISMATCH');
   expect(checkRemoteOpenRound(link, undefined, withLaunch({ parameterDigest: 'a'.repeat(64) }))).toBe('ACCESS_DENIED');
-  const otherScope = { kind: 'occurrence', occurrenceId: 'due-17', scope: { scope: 'business', worldId: 'press', businessId: 'other' },
+  const otherScope = { kind: 'occurrence', occurrenceId: 'due-17', scope: { scope: 'node', worldId: 'press', scopeId: 'other' },
     prompt: 'Check the latest delivery' } as const;
-  const parameterDigest = '54efa3244a294949fdeb582a2bb9279f34665d7aa8ab6422e55a0be37b3f3723';
+  const parameterDigest = '32ab555160f525b8a5222f7221869af073455e801d69f2b8c0719624d89a1af7';
   expect(openRoundDigest({ ...launch, inputs: [otherScope] })).toBe(parameterDigest);
   expect(checkRemoteOpenRound(link, undefined, { ...remoteOpen, inputs: [otherScope],
     launch: { ...launch, parameterDigest } })).toBe('ACCESS_DENIED');
@@ -73,7 +73,7 @@ it('authenticates the presented CLI digest against the current host session for 
   const { origin, tokenDigest, ...withoutIdentity } = cliRpc;
   const { round, tree } = origin;
   const session = { tokenDigest: tokenDigest!, role: round.role, execution, occupancyGeneration: round.occupancyGeneration,
-    sessionId: round.sessionId, tree, revoked: false, businessId: 'books' };
+    sessionId: round.sessionId, tree, revoked: false, scope: 'node' as const, worldId: 'press', scopeId: 'books' };
   // The issuer may have multiple credentials for the same session.
   const revoked = { ...session, tokenDigest: 'd'.repeat(64), revoked: true };
   const rows = new Map([session, revoked].map(row => [row.tokenDigest, row]));

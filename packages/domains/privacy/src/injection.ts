@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import type { InstanceAddress } from '@rawdesk/contracts/base';
+import type { ExecutionScope, InstanceAddress } from '@rawdesk/contracts/base';
 import type { RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
 import { grantRef, isCredentialKind, type CredentialScope, type PrivacyReader } from './grant.js';
 
 // The host builds this port from the authenticated, live session. Its sink belongs
-// to that process, including when several businesses share a device and driver-host.
+// to that process, including when several scopes share a device and driver-host.
 export interface AuthenticatedExecution {
   peer: InstanceAddress;
-  businessId: string;
+  scope: ExecutionScope;
   round: RoundRef;
   // Synchronous handoff to this session's process environment.
   inject(credentialRef: string, secret: string): void;
@@ -40,7 +40,7 @@ type AuditChanges = {
 // For this business and execution the holder freezes requested refs with their
 // grants[].version at bind time (0 for an absent row). Keep this selection on reconnect.
 export function injectCredentials(
-  tx: PrivacyReader, attempt: Pick<RoundAttempt<'wire'>, 'state' | 'binding'> | undefined, connection: AuthenticatedExecution, requested: ReadonlyMap<string, number>,
+  tx: PrivacyReader, attempt: Pick<RoundAttempt, 'state' | 'binding'> | undefined, connection: AuthenticatedExecution, requested: ReadonlyMap<string, number>,
   resolve: (scope: CredentialScope) => string | undefined,
 ) {
   return authorizeInjection(tx, attempt, connection, requested, resolve);
@@ -48,7 +48,7 @@ export function injectCredentials(
 
 // A resource-aware caller must validate its kind before projecting to the
 // credential-only map; browser consent never authorizes an environment handoff.
-export function injectNamedCredential(tx: PrivacyReader, attempt: RoundAttempt<'wire'>, connection: AuthenticatedExecution,
+export function injectNamedCredential(tx: PrivacyReader, attempt: RoundAttempt, connection: AuthenticatedExecution,
   resource: Pick<CredentialScope, 'credentialRef' | 'resourceKind'>, version: number,
   resolve: (scope: CredentialScope) => string | undefined) {
   if (!isCredentialKind(resource.resourceKind)) {
@@ -59,26 +59,29 @@ export function injectNamedCredential(tx: PrivacyReader, attempt: RoundAttempt<'
 
 // A sealed, terminal attempt can authorize a native resume only for its original
 // holder and frozen grants. Attribute this decision to the new launch as well.
-export function injectForRestore(tx: PrivacyReader, attempt: RoundAttempt<'wire'>, connection: AuthenticatedExecution,
+export function injectForRestore(tx: PrivacyReader, attempt: RoundAttempt, connection: AuthenticatedExecution,
   requested: ReadonlyMap<string, number>, resolve: (scope: CredentialScope) => string | undefined, boundaryLaunchId: string) {
   if (!attempt.terminalSourceId || !boundaryLaunchId) throw Error('Missing terminal boundary');
   return authorizeInjection(tx, attempt, connection, requested, resolve, boundaryLaunchId);
 }
 
-function authorizeInjection(tx: PrivacyReader, attempt: Pick<RoundAttempt<'wire'>, 'state' | 'binding'> | undefined,
+function authorizeInjection(tx: PrivacyReader, attempt: Pick<RoundAttempt, 'state' | 'binding'> | undefined,
   connection: AuthenticatedExecution, requested: ReadonlyMap<string, number>, resolve: (scope: CredentialScope) => string | undefined,
   boundaryLaunchId?: string) {
-  const { peer, businessId, round } = connection;
+  const { peer, scope: targetScope, round } = connection;
   const role = round.role;
   const bound = attempt !== undefined &&
     (boundaryLaunchId !== undefined || attempt.state === 'starting' || attempt.state === 'inRound' || attempt.state === 'waitingOwner') &&
     isDeepStrictEqual(attempt.binding.round, round) && isDeepStrictEqual(attempt.binding.execution, peer) &&
-    attempt.binding.businessId === businessId && role.worldId === tx.world.worldId &&
+    targetScope.worldId === tx.world.worldId && attempt.binding.scope === targetScope.scope &&
+    attempt.binding.worldId === targetScope.worldId &&
+    (targetScope.scope === 'world' ? attempt.binding.scopeId === undefined : attempt.binding.scopeId === targetScope.scopeId) &&
+    role.worldId === tx.world.worldId &&
     role.deviceId === tx.world.deviceId && role.instanceId === tx.world.instanceId;
   const outcomes: { credentialRef: string; result: InjectionResult }[] = [];
   const changes: AuditChanges = { rows: [] };
   for (const [credentialRef, frozenVersion] of requested) {
-    const scope: CredentialScope = { businessId, execution: { deviceId: peer.deviceId, instanceId: peer.instanceId }, credentialRef };
+    const scope: CredentialScope = { ...targetScope, execution: { deviceId: peer.deviceId, instanceId: peer.instanceId }, credentialRef };
     const grant = bound ? tx.readRow(grantRef(scope)) : undefined;
     const value = grant?.value;
     let result: InjectionResult = bound ? 'notGranted' : 'executionMismatch';

@@ -27,7 +27,7 @@ const owner: AuthenticatedCaller = { source: world, principal: 'owner', subjectI
 const worker: AuthenticatedCaller = { source: execution, principal: 'role', subjectId: role.roleId, sourceGeneration: 3 };
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const control = { address: world, controlId: 'desktop', publicKey };
-const scope = { businessId: 'business', execution, credentialRef: 'repo-grant' };
+const scope = { scope: 'node' as const, worldId: world.worldId, scopeId: 'business', execution, credentialRef: 'repo-grant' };
 const workspace = { ownerDeviceId: 'mac', rootId: 'repo', relativePath: '.' };
 const validateOwnerAudit = getValidator('#/definitions/OwnerAudit');
 const headSha = 'a'.repeat(40);
@@ -35,13 +35,13 @@ const merge = { kind: 'pullRequestMerge', pullRequest: { repository: 'repo', num
   targetBranch: 'main', headSha, baseSha: 'b'.repeat(40), strategy: 'squash' } as const;
 const rule: IrreversibleRule = { ruleId: 'merge', operation: 'git.merge', repository: 'repo',
   targetBranch: 'main', parameters: { strategy: 'squash' } };
-const roundBinding: RoundBinding = { round, execution, businessId: scope.businessId, accountRef: 'account',
+const roundBinding: RoundBinding = { round, execution, scope: 'node', worldId: world.worldId, scopeId: scope.scopeId, accountRef: 'account',
   accountConfigVersion: '1', accountWindowIds: [], driverVersion: '1', grantVersion: 4, model: 'model',
   relationVersion: 1, ruleVersion: 0, settingsVersion: 'settings-3' };
 const original: LiveManagedAction = {
-  binding: { actionId: 'action', businessId: scope.businessId, operation: rule.operation, target: merge, execution,
+  binding: { actionId: 'action', scope: 'node', worldId: world.worldId, scopeId: scope.scopeId, operation: rule.operation, target: merge, execution,
     originalAction: { sourceId: 'tool-source', commandId: 'tool-command', causeId: 'job', originalRef: 'archive/tool-source',
-      round, holder: execution, settingsVersion: roundBinding.settingsVersion },
+      scope: 'node', worldId: world.worldId, scopeId: scope.scopeId, round, holder: execution, settingsVersion: roundBinding.settingsVersion },
     mailbox: { role, conversationId: 'owner/worker', messageId: 'tool-message' }, parameterDigest: 'original-tool-digest',
     request: { kind: 'vendor', target: { round, vendorConnectionGeneration: 7, vendorSessionId: 'vendor-session' },
       vendorRequestId: 'callback', toolCallId: 'tool' }, expiresAtMs: 15_000 },
@@ -81,8 +81,8 @@ beforeEach(() => {
   live = structuredClone(original);
   transaction(tx => {
     put(tx, 'organization.world', world.worldId, { office: workspace });
-    put(tx, 'organization.role', role.roleId, { businessId: scope.businessId });
-    put(tx, 'organization.business', scope.businessId, {
+    put(tx, 'organization.role', role.roleId, { scope: 'node', worldId: world.worldId, scopeId: scope.scopeId });
+    put(tx, 'organization.business', scope.scopeId, {
       roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] },
     });
     put(tx, 'occupancy.current', role.roleId, { role, sessionId: round.sessionId, occupancyGeneration: 3, attemptId: round.attemptId });
@@ -199,7 +199,7 @@ it('reads cards and rules from the declared snapshot domains and distinguishes a
   setRules([rule], 0);
   const approval = requestApproval();
   transaction(tx => {
-    put(tx, 'organization.role', role.roleId, { address: role, businessId: scope.businessId }, 2);
+    put(tx, 'organization.role', role.roleId, { address: role, scope: 'node', worldId: world.worldId, scopeId: scope.scopeId }, 2);
     put(tx, 'organization.world', world.worldId, { office: workspace });
   });
   expect(readCard({ itemId: approval.itemId }, worker)).toEqual(readCard({ approvalId: approval.approvalId }));

@@ -13,10 +13,11 @@ import { followUpDispatches, graphOriginRef, graphRef, todoDispatchRef, todoRef,
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
 import { membershipRef, sendMessage, withinWorkspace, type ConversationMembership } from '@rawdesk/conversations/mailbox';
 import { assignOccupant, type OccupantSettings } from '@rawdesk/occupancy/attempt';
-import { closeOccupant, dispatchRef, dispatchStatus, executionBusiness, occupancyOf, setDispatch } from '@rawdesk/occupancy/close-worker';
-import { archiveWorker, canReceiveOffer, hasRole, roleBusiness, spawnWorker } from '@rawdesk/organization/workers';
+import { closeOccupant, dispatchRef, dispatchStatus, executionScope, occupancyOf, setDispatch } from '@rawdesk/occupancy/close-worker';
+import { archiveWorker, canReceiveOffer, hasRole, roleScope, spawnWorker } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
 import { groupFields, organizationObject, roleAssignmentRelations, validateGroupSelection } from '@rawdesk/organization/relations';
+import { readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { appointCreatedRole, organizationReadPort } from './organization-commands.js';
 import { admitRound } from './admit-round.js';
 import { recordedAssignmentAction, type CollaborationRequest } from './collaboration-ports.js';
@@ -34,7 +35,7 @@ export { receivePeerMail, lookupPeerAcknowledgement, readPeerAssignment } from '
 interface AssignmentServices {
   // Resolve the installed settings for the selected preset and execution device inside the writer.
   settingsFor(tx: TransactionReader, worker: Worker, deviceId: string, request?: WorkRequest<'organization.spawnWorker'>,
-    creator?: SessionToken<'wire'>): FailedReceipt | Omit<OccupantSettings, 'sessionId' | 'businessId'> & { selection?: HarnessSelection; changes?: DomainChanges };
+    creator?: SessionToken): FailedReceipt | Omit<OccupantSettings, 'sessionId' | 'scope' | 'worldId' | 'scopeId'> & { selection?: HarnessSelection; changes?: DomainChanges };
   sessions: Pick<SessionCallPort, 'revoke'>;
   artifacts: Pick<ArtifactPort, 'registered'>;
   peerMail?: PeerMailServices;
@@ -45,18 +46,20 @@ function invalid(location: string, message = location) {
   return Object.assign(new Error(message), { code: 'INVALID_ARGUMENT', retry: 'correctInput', location });
 }
 
-type OwnerFields = Pick<Message<'wire'>, 'scope' | 'worldId' | 'businessId'>;
+type OwnerFields = { scope?: 'world' | 'node'; worldId?: string; scopeId?: string };
 
-export function workScope(tx: TransactionReader, fields: OwnerFields, role?: RoleAddress): ExecutionScope {
+export function workScope(tx: TransactionReader, fields: OwnerFields & { businessId?: unknown }, role?: RoleAddress): ExecutionScope {
   const worldId = tx.world.worldId;
-  if (fields.scope === undefined && fields.worldId === undefined && fields.businessId === undefined) {
+  if (fields.scope === undefined && fields.worldId === undefined && fields.scopeId === undefined && fields.businessId === undefined) {
     if (role) {
+      const current = executionScope(tx, role);
+      if (current) return current;
       const seat = tx.readRow({ domain: 'organization.role', id: role.roleId });
       if (seat?.value.scope || seat?.value.organization) {
         const state = organizationObject(tx, { kind: 'role', id: role.roleId });
         if (state?.values.executionScope) return readExecutionScope(worldId, state.values.executionScope);
       }
-      return readExecutionScope(worldId, { businessId: roleBusiness(tx, role, executionBusiness(tx, role)) });
+      return roleScope(tx, role);
     }
     return { scope: 'world', worldId };
   }
@@ -64,16 +67,26 @@ export function workScope(tx: TransactionReader, fields: OwnerFields, role?: Rol
   catch { throw invalid('params.scope'); }
 }
 
+export function assertSelectableExecutionScope(tx: TransactionReader, owner: ExecutionScope, location = 'params.scope.scopeId') {
+  if (owner.scope !== 'node') return owner;
+  const installed = readInstalledPresets(tx);
+  if (installed.length > 0 && !readNodeScopeCapabilities(tx, owner.scopeId)?.canCarryExecutionScope) {
+    throw invalid(location);
+  }
+  return owner;
+}
+
 export function workDirectory(tx: TransactionReader, owner: ExecutionScope, role?: RoleAddress, selected?: WorkspaceRef) {
   const office = organizationReadPort.office(tx)?.value;
-  const business = owner.scope === 'business' ? organizationReadPort.roots(tx, owner)?.value : undefined;
-  if (owner.scope === 'business' && !business?.preferredRoot &&
-      !tx.readRow({ domain: 'organization.business', id: owner.businessId })) throw invalid('params.businessId');
+  const business = owner.scope === 'node' ? organizationReadPort.roots(tx, owner)?.value : undefined;
+  if (owner.scope === 'node' && !business?.preferredRoot &&
+      !tx.readRow({ domain: 'organization.business', id: owner.scopeId })) throw invalid('params.scopeId');
   const roots = [...(business?.roots.map(entry => entry.workspace) ?? []), ...(office ? [office] : [])];
   const registered = (ref: WorkspaceRef) => roots.some(root => withinWorkspace(root, ref));
   const seat = role && organizationObject(tx, { kind: 'role', id: role.roleId });
-  const preferred = seat?.values.executionScope?.scope === owner.scope &&
-    seat.values.executionScope.businessId === owner.businessId ? seat.values.defaultRoot : undefined;
+  const preferred = seat?.values.executionScope &&
+    isDeepStrictEqual(readExecutionScope(tx.world.worldId, seat.values.executionScope), owner)
+    ? seat.values.defaultRoot : undefined;
   const workspace = selected ?? (preferred && registered(preferred) ? preferred : business?.preferredRoot ?? office);
   if (!workspace || !registered(workspace)) throw invalid('params.workspace');
   return { workspace, roots };
@@ -123,21 +136,26 @@ export function admitWorkRound(...args: Parameters<typeof admitRound>) {
 
 function workerPort(services: AssignmentServices) {
   return {
-    spawn(tx, request, caller?: AuthenticatedCaller & { session?: SessionToken<'wire'> }) {
-      const parent = request.target;
-      const businessId = roleBusiness(tx, parent, executionBusiness(tx, parent));
-      const worker = spawnWorker(tx, parent, request.params, businessId);
+    spawn(tx, request, caller?: AuthenticatedCaller & { session?: SessionToken }) {
+      const initiatorRole = request.target;
+      const sessionScope = caller?.session && isDeepStrictEqual(caller.session.role, initiatorRole)
+        ? readExecutionScope(tx.world.worldId, caller.session) : undefined;
+      const scope = roleScope(tx, initiatorRole, sessionScope);
+      const spawnAuthor = caller ? author(tx, caller) : undefined;
+      const worker = spawnWorker(tx, initiatorRole, request.params, scope, {
+        commandId: request.commandId,
+        ...(spawnAuthor && { author: spawnAuthor }),
+      });
       const deviceId = request.params.deviceId ?? tx.world.deviceId;
       const profile = services.settingsFor(tx, worker.result, deviceId, request, caller?.session);
       if ('error' in profile) return profile;
       const { selection, changes, ...settings } = profile;
       if ('instanceId' in request.params && settings.execution.instanceId !== request.params.instanceId) throw peerFailure('PEER_IDENTITY_MISMATCH', 'params.instanceId');
       if (settings.execution.deviceId !== deviceId) throw invalid('params.deviceId');
-      const placement = assignOccupant(tx, worker.result.role, { ...settings,
-        sessionId: randomUUID(), businessId: worker.result.businessId }, 0);
-      const scope = { scope: 'business' as const, worldId: tx.world.worldId, businessId };
+      const workerScope = readExecutionScope(tx.world.worldId, worker.result);
+      const placement = assignOccupant(tx, worker.result.role, { ...settings, sessionId: randomUUID(), ...workerScope }, 0);
       // settingsFor has already resolved the worker's launch selection against the creator or the requested placement.
-      const appointment = selection ? appointCreatedRole(tx, request.commandId, worker.result.role, scope, selection, 1, selection) : { rows: [] };
+      const appointment = selection ? appointCreatedRole(tx, request.commandId, worker.result.role, workerScope, selection, 1, selection) : { rows: [] };
       if ('error' in appointment) return appointment;
       return { result: worker.result, changes: combine(worker.changes, placement, changes ?? {}, appointment) };
     },
@@ -156,7 +174,7 @@ function workerPort(services: AssignmentServices) {
   } satisfies WorkerPort;
 }
 
-function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: MessageAuthor, assignment: Assignment<'wire'>,
+function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: MessageAuthor, assignment: Assignment,
   message: { messageId: string; conversationId: string; body: string }, recipients: RoleAddress[], mentions: RoleAddress[]) {
   const membership = tx.readRow(membershipRef(message.conversationId));
   const owner = readExecutionScope(tx.world.worldId, assignment);
@@ -180,17 +198,16 @@ function mail(tx: TransactionReader, request: WireCommandEnvelope, sender: Messa
 type DispatchOrigin = { target: RoleAddress; sender: MessageAuthor; ownerFields: OwnerFields };
 
 function sessionOwnerFields(caller: AuthenticatedCaller): OwnerFields {
-  return (caller as AuthenticatedCaller & { session?: SessionToken<'wire'> }).session ?? {};
+  return (caller as AuthenticatedCaller & { session?: SessionToken }).session ?? {};
 }
 
-function hasOwnership(fields: OwnerFields) {
-  return fields.scope !== undefined || fields.businessId !== undefined || fields.worldId !== undefined;
+function hasOwnership(fields: OwnerFields & { businessId?: unknown }) {
+  return fields.scope !== undefined || fields.scopeId !== undefined || fields.worldId !== undefined || fields.businessId !== undefined;
 }
 
 function dispatchOwnership(tx: TransactionReader, target: RoleAddress, fields: OwnerFields) {
-  const owner = workScope(tx, fields, target);
-  const ownership = fields.scope === undefined && owner.scope === 'business' ? { businessId: owner.businessId } : owner;
-  return { owner, ownership };
+  const owner = assertSelectableExecutionScope(tx, workScope(tx, fields, target));
+  return { owner, ownership: owner };
 }
 
 // An author already has the sent copy. Only the other addressed roles need a mailbox delivery.
@@ -199,7 +216,7 @@ function addressedParticipants(roles: RoleAddress[], sender: MessageAuthor) {
 }
 
 type LocalDispatch = RequestEnvelope<'assignments.dispatch', RoleAddress,
-  WorkRequest<'assignments.dispatch', 'wire'>['params'] | (DirectDispatchParams<'wire'> & { conversationId?: never })>;
+  WorkRequest<'assignments.dispatch'>['params'] | (DirectDispatchParams & { conversationId?: never })>;
 
 function dispatchAssignment(tx: TransactionReader, request: Omit<LocalDispatch, 'target'>,
   source: DispatchOrigin, peer?: { route: PeerRoute; services: PeerMailServices; attachments: ReturnType<typeof peerManifests> }) {
@@ -264,7 +281,7 @@ function assignmentAction(tx: TransactionReader, request: CollaborationRequest<'
 }
 
 export function needsExecutionDelivery(tx: Pick<TransactionReader, 'world'>, wire: WireCommandEnvelope,
-  caller: AuthenticatedCaller, assignment: Assignment<'wire'>) {
+  caller: AuthenticatedCaller, assignment: Assignment) {
   if (wire.method !== 'assignments.deliver' || 'original' in wire.params) return false;
   const p = wire.params as import('@rawdesk/contracts/work').DeliverParams;
   return !!p.attachments?.length || !!(p.reported?.commit || p.reported?.pullRequest || p.artifacts?.length) &&
@@ -322,7 +339,7 @@ function putTodo(tx: TransactionReader, request: CollaborationRequest<'assignmen
   const saved = updateTodo(ref, todo, request.expectedVersion);
   const previous = tx.readRow(ref)?.value as Todo | undefined;
   const graph = tx.readRow(graphRef(assignmentId));
-  const dispatches = followUpDispatches(todo, previous, graph?.value as TodoGraph<'wire'> | undefined);
+  const dispatches = followUpDispatches(todo, previous, graph?.value as TodoGraph | undefined);
   if (!dispatches.length) return saved;
   const origin = tx.readRow(graphOriginRef(assignmentId));
   if (!origin || origin.version !== graph?.version)
@@ -380,11 +397,11 @@ type Mutation = LegacyMutation | CollaborationMutation;
 type LocalMutationRequest<M extends Mutation> = ({
   [K in CollaborationMutation]: CollaborationRequest<K>;
 } & {
-  [K in LegacyMutation]: WorkRequest<K, 'wire'>;
+  [K in LegacyMutation]: WorkRequest<K>;
 })[M];
-type PeerDispatch = RequestEnvelope<'assignments.dispatch', RoleAddress, PeerDispatchParams<'wire'>>;
+type PeerDispatch = RequestEnvelope<'assignments.dispatch', RoleAddress, PeerDispatchParams>;
 type PeerDeliver = RequestEnvelope<'assignments.deliver', RoleAddress, PeerDeliverParams>;
-type PeerSend = RequestEnvelope<'conversation.send', WorldAddress, PeerSendParams<'wire'>>;
+type PeerSend = RequestEnvelope<'conversation.send', WorldAddress, PeerSendParams>;
 type MutationRequest<M extends Mutation | 'conversation.send'> = M extends Mutation ? LocalMutationRequest<M> |
   (M extends 'assignments.dispatch' ? LocalDispatch | PeerDispatch : M extends 'assignments.deliver' ? PeerDeliver : never) : PeerSend;
 
@@ -418,7 +435,7 @@ export function peerSendHandler(services: PeerMailServices): CommandHandler {
     const { route } = pairedRoute(tx, services, destination);
     const role = caller.principal === 'role' ? { ...tx.world, roleId: caller.subjectId } : undefined;
     if (role) requireRole(tx, caller, role);
-    const owner = workScope(tx, hasOwnership(message) ? message : sessionOwnerFields(caller), role);
+    const owner = assertSelectableExecutionScope(tx, workScope(tx, hasOwnership(message) ? message : sessionOwnerFields(caller), role));
     const directory = workDirectory(tx, owner, role, message.workspace);
     validateGroupSelection(tx, owner, message, (message.mentions ?? []).filter(r => sameWorld(tx.world, r)));
     const letter = peerLetter(tx, wire.commandId, author(tx, caller), { ...message, ...owner }, directory, { address: route.target });
@@ -438,7 +455,7 @@ export function assignmentHandlers(services: AssignmentServices) {
     'occupancy.close': handler('occupancy.close', workers.close, r => ({ domain: 'organization.worker', id: r.target.roleId })),
     'occupancy.pause': handler('occupancy.pause', workers.setDispatch, r => dispatchRef(r.target)),
     'occupancy.resume': handler('occupancy.resume', workers.setDispatch, r => dispatchRef(r.target)),
-    'assignments.dispatch': handler<'assignments.dispatch', AssignmentView<'wire'>>('assignments.dispatch', (tx, request, caller) => {
+    'assignments.dispatch': handler<'assignments.dispatch', AssignmentView>('assignments.dispatch', (tx, request, caller) => {
       ownRole(caller, request.target);
       const source = { target: request.target, sender: author(tx, caller), ownerFields: sessionOwnerFields(caller) };
       if ('dispatch' in request.params) {
@@ -514,7 +531,7 @@ type Snapshot = { watermark: number; rows: readonly { ref: RowRef; row: Versione
 
 // All joins use one committed world snapshot. The reader supplies Task-19's
 // visibility-checked original-record lookup from the same snapshot.
-export function workViews(snapshot: Snapshot, recordId: (source: Assignment<'wire'> | Delivery) => string | undefined) {
+export function workViews(snapshot: Snapshot, recordId: (source: Assignment | Delivery) => string | undefined) {
   const domains = new Map<string, Map<string, VersionedRow>>();
   for (const { ref, row } of snapshot.rows) {
     const rows = domains.get(ref.domain) ?? new Map<string, VersionedRow>();
@@ -548,7 +565,7 @@ export function workViews(snapshot: Snapshot, recordId: (source: Assignment<'wir
       if (!reader.readRow({ domain: 'organization.role', id: request.target.roleId })) throw invalid('target.roleId');
       return dispatchStatus(reader, request.target);
     },
-    'assignments.read'(request: WorkRequest<'assignments.read'>): AssignmentView<'wire'> {
+    'assignments.read'(request: WorkRequest<'assignments.read'>): AssignmentView {
       const id = request.params.assignmentId;
       const { assignment, version } = work.readAssignment(reader, id);
       const claim = work.readClaim(reader, id);
@@ -556,7 +573,7 @@ export function workViews(snapshot: Snapshot, recordId: (source: Assignment<'wir
       const actions = values<AssignmentAction>('assignments.action').filter(action => action.assignmentId === id)
         .sort((a, b) => a.stateVersion - b.stateVersion);
       const todos = values<Todo>('assignments.todo').filter(todo => todo.assignmentId === id);
-      const graph = reader.readRow(graphRef(id))?.value as TodoGraph<'wire'> | undefined;
+      const graph = reader.readRow(graphRef(id))?.value as TodoGraph | undefined;
       const deliveries = values<Delivery>('assignments.delivery').filter(d => d.assignmentId === id).map(delivery => {
         const artifacts = delivery.artifacts.map(ref => {
           const key = JSON.stringify([ref.holder.deviceId, ref.holder.instanceId, ref.artifactId, ref.version]);

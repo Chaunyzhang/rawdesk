@@ -197,10 +197,10 @@ export type Source = {
     sourceId: string;
 }
 
-export type GraphResult<View extends "legacy" | "wire" = "legacy"> = {
+export type GraphResult = {
     edges:         OriginalRelation[];
     error?:        CommandError;
-    items:         OriginalRecord<View>[];
+    items:         OriginalRecord[];
     position:      SnapshotPosition;
     retrievalType: RetrievalType;
     status:        Status;
@@ -233,13 +233,11 @@ export type Retry = "sameCommand" | "reconcileFirst" | "loginAgain" | "correctIn
  * verbatim final body and the context known at commit, including messages written before a
  * round.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
-export type OriginalRecord<View extends "legacy" | "wire" = "legacy"> = {
+export type OriginalRecord = {
     author:           MessageAuthor;
     body:             string;
-    businessId?:      string;
     causeId?:         string;
     commandId:        string;
     conversationId?:  string;
@@ -250,11 +248,12 @@ export type OriginalRecord<View extends "legacy" | "wire" = "legacy"> = {
     recordId:         string;
     role:             RoleAddress;
     round?:           RoundRef;
-    scope?:           ScopeKind;
+    scope:            ScopeKind;
+    scopeId?:         string;
     settingsVersion?: string;
     sourceId:         string;
-    worldId?:         string;
-} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+    worldId:          string;
+}
 
 /**
  * The owner, role or system that sent the message. For a role, subjectId is its stable
@@ -272,7 +271,7 @@ export type AuthorKind = "owner" | "role" | "system";
 
 export type OriginalRecordKind = "message" | "reply" | "assignment" | "delivery" | "action" | "result" | "correction" | "approval" | "rejection";
 
-export type ScopeKind = "world" | "business";
+export type ScopeKind = "world" | "node";
 
 export type RetrievalType = "graph";
 
@@ -281,22 +280,21 @@ export type Status = "ok" | "empty" | "error";
 /**
  * execution.mailContext is keyed by messageId. Capture the first authoritative commit time,
  * source role and ownership. Include the original round, effective settings and replied-to
- * source only when evidenced. Existing business-only rows use businessId.
+ * source only when evidenced.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
-export type MailContext<View extends "legacy" | "wire" = "legacy"> = {
-    businessId?:      string;
+export type MailContext = {
     occurredAtMs:     number;
     replyTo?:         RecordSourceRef;
     role:             RoleAddress;
     round?:           RoundRef;
-    scope?:           ScopeKind;
+    scope:            ScopeKind;
+    scopeId?:         string;
     settingsVersion?: string;
     workspace?:       WorkspaceRef;
-    worldId?:         string;
-} & (View extends "legacy" ? { scope?: "business" } : {})
+    worldId:          string;
+}
 
 /**
  * Use holder and sourceId before the original collector has assigned a recordId.

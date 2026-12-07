@@ -28,7 +28,7 @@ it('#18 keeps the Leader and temporary Worker reports with their owners and wake
   const scope = business('a');
   const worker = f.write(tx => {
     f.configure(tx, leader, scope, 'Leader', 1);
-    const worker = spawnWorker(tx, leader, { displayName: '临时 Worker', presetRoleKey: 'editor' }, 'a');
+    const worker = spawnWorker(tx, leader, { displayName: '临时 Worker', presetRoleKey: 'editor' }, scope);
     tx.apply(worker.changes);
     return worker.result.role;
   });
@@ -188,7 +188,7 @@ it('#18 distinguishes explicit letters with reply edges from the final report in
     const token = issueSessionToken({ role: editor, execution: host, ...scope, tree: frame.tree,
       sessionId: round.sessionId, occupancyGeneration: round.occupancyGeneration });
     tx.apply(token.changes);
-    return sessionCaller(tx.readRow(tokenRef(sessionDigest(token.secret)))!.value as SessionToken<'wire'>);
+    return sessionCaller(tx.readRow(tokenRef(sessionDigest(token.secret)))!.value as SessionToken);
   });
   const body = '已完成核对';
   const cause = { causeKind: 'message', causeId: 'question', body };

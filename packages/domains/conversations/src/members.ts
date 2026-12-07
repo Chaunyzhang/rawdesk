@@ -58,7 +58,7 @@ export function addressedMembers(membership: ConversationMembership, sender: Mes
 
 // A receipt proves delivery even when an older implicit membership cannot be reconstructed.
 // In that case only a recorded mention proves that the recipient should wake.
-export function requestsWake(mail: Message<'wire'>, recipient: RoleAddress, membership?: ConversationMembership) {
+export function requestsWake(mail: Message, recipient: RoleAddress, membership?: ConversationMembership) {
   const addressed = (role: RoleAddress) => role.roleId === recipient.roleId && sameWorld(role, recipient);
   const mentioned = mail.mentions?.some(addressed);
   if (membership && !membership.kind && mail.conversationId.startsWith('direct/[') && mail.sender.kind === 'role' &&

@@ -13,23 +13,23 @@ export type CloseOccupancyParams = {
 }
 
 /**
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
-export type CloseOccupancyResult<View extends "legacy" | "wire" = "legacy"> = {
+export type CloseOccupancyResult = {
     archived?:            boolean;
-    businessId?:          string;
-    parent?:              RoleAddress;
+    commandId?:           string;
+    initiatorRole?:       RoleAddress;
     presetRoleKey?:       string;
     role:                 RoleAddress;
     scope?:               ScopeKind;
+    scopeId?:             string;
     version?:             number;
     worldId?:             string;
     handoffId?:           string;
     occupancyGeneration?: number;
     sessionId?:           string;
     state?:               CloseOccupancyResultState;
-} & (View extends "legacy" ? { scope?: "business" } : {})
+}
 
 export type RoleAddress = {
     deviceId:   string;
@@ -38,7 +38,7 @@ export type RoleAddress = {
     worldId:    string;
 }
 
-export type ScopeKind = "world" | "business";
+export type ScopeKind = "world" | "node";
 
 export type CloseOccupancyResultState = "starting" | "active" | "closed" | "pendingHandoff";
 
@@ -90,16 +90,15 @@ export type BindAccountParams = {
 }
 
 /**
- * A workspace is selected separately. World work omits businessId, business work identifies
- * both owners.
+ * A workspace is selected separately. World work omits scopeId; node work identifies the
+ * world and node.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
 export type ExecutionScope = {
-    businessId?: string;
-    scope:       ScopeKind;
-    worldId:     string;
+    scope:    ScopeKind;
+    scopeId?: string;
+    worldId:  string;
 }
 
 export type AccountBinding = {
@@ -501,7 +500,7 @@ export type CloseIntentKind = "close";
  * The original request digest and permit are matched against the receiver’s live binding. A
  * translator supplies intent only. Only the trusted host encodes and sends it.
  */
-export type ExecutionFrame<View extends "legacy" | "wire" = "legacy"> = {
+export type ExecutionFrame = {
     header:            FrameHeader;
     intent:            ExecutionIntent;
     kind:              ExecutionFrameKind;
@@ -513,7 +512,7 @@ export type ExecutionFrame<View extends "legacy" | "wire" = "legacy"> = {
      * intent}.
      */
     parameterDigest: string;
-    permit:          RoundPermit<View>;
+    permit:          RoundPermit;
     session:         HostSession;
     target:          VendorRoundRef;
 }
@@ -542,8 +541,8 @@ export type ExecutionFrameKind = "harness.execute";
  * Single-use credential issued with the reservation. Reattach reports the original attempt
  * and consumption without presenting a new permit.
  */
-export type RoundPermit<View extends "legacy" | "wire" = "legacy"> = {
-    binding:       RoundBinding<View>;
+export type RoundPermit = {
+    binding:       RoundBinding;
     consumptionId: string;
     intentId:      string;
     permitId:      string;
@@ -554,14 +553,12 @@ export type RoundPermit<View extends "legacy" | "wire" = "legacy"> = {
  * The writer fixes these facts for this attempt. An empty window list means the optional
  * account brake does not apply.
  *
- * Existing business records may omit scope and worldId together. An explicit scope always
- * identifies its world.
+ * Every scoped record carries an explicit world or node scope in this world.
  */
-export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
+export type RoundBinding = {
     accountConfigVersion: string;
     accountRef:           string;
     accountWindowIds:     string[];
-    businessId?:          string;
     driverVersion:        string;
     execution:            InstanceAddress;
     grantVersion:         number;
@@ -569,10 +566,11 @@ export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
     relationVersion:      number;
     round:                RoundRef;
     ruleVersion:          number;
-    scope?:               ScopeKind;
+    scope:                ScopeKind;
+    scopeId?:             string;
     settingsVersion:      string;
-    worldId?:             string;
-} & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
+    worldId:              string;
+}
 
 /**
  * The hosting process launch and original vendor process instance are independent of the
@@ -614,10 +612,10 @@ export type PlacedReplaceOccupancyParams = {
  * Negotiate execution.openRound on the authenticated control channel. An unconfirmed open
  * is looked up by the original request and launch.
  */
-export type RemoteOpenRound<View extends "legacy" | "wire" = "legacy"> = {
+export type RemoteOpenRound = {
     inputs: [Input, ...Input[]];
     kind:   RemoteOpenRoundKind;
-    launch: RemoteLaunchPermit<View>;
+    launch: RemoteLaunchPermit;
 }
 
 export type RemoteOpenRoundKind = "execution.openRound";
@@ -627,10 +625,10 @@ export type RemoteOpenRoundKind = "execution.openRound";
  * launch, directed endpoints, connection generation and original request ID.
  * parameterDigest is the existing openRoundDigest of permit, tree, workspace and inputs.
  */
-export type RemoteLaunchPermit<View extends "legacy" | "wire" = "legacy"> = {
+export type RemoteLaunchPermit = {
     header:          FrameHeader;
     parameterDigest: string;
-    permit:          RoundPermit<View>;
+    permit:          RoundPermit;
     tree:            TreeRef;
     workspace:       WorkspaceRef;
 }

@@ -69,14 +69,14 @@ it('RAW builds Skill实验室 and its reporting lines, appoints an Agent and del
     }
     const { tools: advertised } = await rpc('tools/list', {});
     const create = advertised.find((tool: { name: string }) => tool.name === 'organization_create');
-    expect(create.description).toContain('新建业务时 id 与 executionScope.businessId 填同一值');
+    expect(create.description).toContain('新建节点时 id 与 executionScope.scopeId 填同一值');
     expect(create.inputSchema).toMatchObject({ required: expect.arrayContaining(['expectedVersion']),
       properties: { expectedVersion: { const: 0 }, params: { properties: { kind: { enum: ['node', 'role'] } } } } });
     expect(create.inputSchema.properties.params.required).not.toContain('presetId');
     expect(create.inputSchema.properties.params.properties).not.toHaveProperty('workspace');
     expect(JSON.stringify(create)).not.toMatch(/CreateOrganizationParams/);
 
-    const scope = { scope: 'business', worldId: world.worldId, businessId: 'lab' };
+    const scope = { scope: 'node', worldId: world.worldId, scopeId: 'lab' };
     const node = { kind: 'node', id: 'lab' };
     const member = { ...node, displayName: 'Skill实验室', executionScope: scope };
     const args = { target: world, expectedVersion: 0, params: member };

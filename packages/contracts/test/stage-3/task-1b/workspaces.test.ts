@@ -36,7 +36,7 @@ it('keeps original placement commands usable and routes qualified device, accoun
   expect(checkExecutionPlacement(execution, { ...account, registration: { ...account.registration, execution: otherInstance } }, params))
     .toBe('PEER_IDENTITY_MISMATCH');
   expect(checkExecutionPlacement(execution, account, { ...params, selection: { accountRef: 'different' } })).toBe('INVALID_ARGUMENT');
-  expectTypeOf<OperationTypes['conversation.deliveryStatus']['result']>().toEqualTypeOf<DeliveryStatus<'wire'>>();
+  expectTypeOf<OperationTypes['conversation.deliveryStatus']['result']>().toEqualTypeOf<DeliveryStatus>();
 });
 
 it('qualifies the write baseline and opened parent and returns two independently readable versions on conflict', () => {

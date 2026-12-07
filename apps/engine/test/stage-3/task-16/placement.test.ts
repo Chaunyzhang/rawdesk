@@ -70,7 +70,7 @@ it('commits a worker reservation before send and reconciles a lost reply by the 
   expect(inputs[0]).toMatchObject({ messageId: 'local-letter', workspace: studio });
   expect(launch.workspace).toEqual(workspace);
   expect(f.row('execution.send', launch.permit.binding.round.attemptId).buildId).toBe('engine-build');
-  expect(launch.permit.binding).toMatchObject({ execution, businessId: 'a', model: 'remote-model', accountRef: f.selection.accountRef });
+  expect(launch.permit.binding).toMatchObject({ execution, ...business('a'), model: 'remote-model', accountRef: f.selection.accountRef });
   const { round } = launch.permit.binding;
   expect(f.row('occupancy.attempt', round.attemptId)).toMatchObject({ state: 'needsReconciliation', inputState: 'possiblySent' });
   expect(f.row('budget.permitUse', launch.permit.permitId)).toBeUndefined();
@@ -101,9 +101,9 @@ it('rejects missing workspace, mismatched instance and revoked world grants befo
   expect(f.row('occupancy.current', editor.roleId)).toBeUndefined();
 });
 
-it.each(['world', 'business', 'accountMoney'] as const)('applies %s-only EUR 80/100 thresholds and keeps the original worker costs', async kind => {
+it.each(['world', 'node', 'accountMoney'] as const)('applies %s-only EUR 80/100 thresholds and keeps the original worker costs', async kind => {
   const f = setup();
-  const scope = { kind, scopeId: kind === 'world' ? world.worldId : kind === 'business' ? 'a' : f.selection.accountRef, currency: 'EUR' };
+  const scope = { kind, scopeId: kind === 'world' ? world.worldId : kind === 'node' ? 'a' : f.selection.accountRef, currency: 'EUR' };
   f.commit('limit', tx => tx.apply(setLimit(tx, { scope, limit: 100 }, { operation: 'budget.setLimit',
     targetId: limitTargetId(scope), targetVersion: 0, controlId: 'owner', decidedAtMs: 1, commandId: 'limit',
     decisionId: 'decision', challengeId: 'challenge', operationDigest: 'a'.repeat(64) })));
@@ -114,7 +114,7 @@ it.each(['world', 'business', 'accountMoney'] as const)('applies %s-only EUR 80/
     const ref = { domain: 'organization.role', id: editor.roleId };
     const role = tx.readRow(ref)!.value;
     const organization = role.organization as { values: Record<string, unknown> };
-    put(tx, ref, { ...role, businessId: 'b', organization: { ...organization, values: {
+    put(tx, ref, { ...role, ...business('b'), organization: { ...organization, values: {
       ...organization.values, executionScope: business('b') } } });
   });
   expect(f.post(first, 'first').status).toBe('received');
@@ -137,7 +137,7 @@ it.each(['world', 'business', 'accountMoney'] as const)('applies %s-only EUR 80/
   await drivePeerRound(f.deps, second, undefined, { id: timer, nowMs: at });
   expect(f.frames[1]?.inputs[0]).toMatchObject({ kind: 'occurrence', occurrenceId: timer });
   expect(f.row('budget.ledger', ledgerId(scope))).toMatchObject({ reserved: 100, notified: 100 });
-  expect(f.row('budget.ledger', ledgerId({ kind: 'business', scopeId: 'a' }))).toMatchObject({ reserved: 100 });
+  expect(f.row('budget.ledger', ledgerId({ kind: 'node', scopeId: 'a' }))).toMatchObject({ reserved: 100 });
   const blocked = schedule(third);
   await drivePeerRound(f.deps, third, undefined, { id: blocked, nowMs: at });
   expect(f.row('wakeups.occurrence', blocked)).toMatchObject({ status: 'pending' });
@@ -153,13 +153,13 @@ it.each(['world', 'business', 'accountMoney'] as const)('applies %s-only EUR 80/
     target: { round: permit.binding.round, vendorSessionId: 'session', vendorConnectionGeneration: 1 },
     state: 'completed', sourceRef: 'terminal-1',
   })));
-  expect(f.row('budget.ledger', ledgerId({ kind: 'business', scopeId: 'a' }))).toMatchObject({ used: 80, reserved: 20 });
-  expect(f.row('budget.ledger', ledgerId({ kind: 'business', scopeId: 'b' }))).toBeUndefined();
+  expect(f.row('budget.ledger', ledgerId({ kind: 'node', scopeId: 'a' }))).toMatchObject({ used: 80, reserved: 20 });
+  expect(f.row('budget.ledger', ledgerId({ kind: 'node', scopeId: 'b' }))).toBeUndefined();
 });
 
 it('attributes an initial zero limit to the first letter and skips later connections at that limit', async () => {
   const f = setup();
-  const scope = { kind: 'business' as const, scopeId: 'a', currency: 'EUR' };
+  const scope = { kind: 'node' as const, scopeId: 'a', currency: 'EUR' };
   f.commit('limit', tx => tx.apply(setLimit(tx, { scope, limit: 0 }, { operation: 'budget.setLimit', targetId: limitTargetId(scope),
     targetVersion: 0, controlId: 'owner', decidedAtMs: 1, commandId: 'limit', decisionId: 'limit', challengeId: 'c', operationDigest: 'a'.repeat(64) })));
   applied(await f.run('occupancy.start', editor, { ...f.params, occupancyGeneration: 0 }));
@@ -227,7 +227,7 @@ it('routes each legacy and qualified placement through the public session tool e
   const tools = createSessionTools(publicGroups, new Map(methods.map(([method]) => [method, async command => {
     seen.push(command.commandId); return {};
   }])));
-  const session = { role: editor, execution: host, businessId: 'a', occupancyGeneration: 1, sessionId: 'session',
+  const session = { role: editor, execution: host, ...business('a'), occupancyGeneration: 1, sessionId: 'session',
     tokenDigest: 'a'.repeat(64), tree: { launchId: 'l', treeId: 't', treeGeneration: 1 }, revoked: false };
   const sent = [];
   for (const [method, legacy] of methods) {
@@ -288,7 +288,7 @@ it('does not undo an already used permit or consume it twice on a late lookup', 
     target: { round: permit.binding.round, vendorSessionId: 'session', vendorConnectionGeneration: 1 },
     state: 'completed', sourceRef: 'terminal-before-ack',
   })));
-  const ledger = ledgerId({ kind: 'business', scopeId: 'a' });
+  const ledger = ledgerId({ kind: 'node', scopeId: 'a' });
   expect(f.row('budget.reservation', permit.intentId).state).toBe('settled');
   expect(f.row('budget.ledger', ledger)).toMatchObject({ used: 80, reserved: 0 });
   f.behavior.reject = false;

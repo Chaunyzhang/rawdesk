@@ -22,10 +22,10 @@ interface Stored<T> {
   commitSequence: number;
 }
 
-type Occupant = Omit<RoundBinding<'wire'>, 'round'> & {
+type Occupant = Omit<RoundBinding, 'round'> & {
   role: RoleAddress; occupancyGeneration: number; sessionId?: string; attemptId?: string;
 };
-type RoleDefinition = { displayName?: string; archived?: boolean; businessId?: string;
+type RoleDefinition = { displayName?: string; archived?: boolean;
   organization?: { archived: boolean; values: { displayName?: string; executionScope?: ExecutionScope } } };
 type Resource = { resource: LiveResource; end?: { kind: 'terminal' | 'verifiedExit'; sourceRef: string; outcome?: SubagentReport['terminal'] } };
 type ToolSource = RecordSourceRef & { round: RoundRef; sourceSequence?: number; activity: ActivityDetail };
@@ -40,7 +40,7 @@ type ChildStop = { childId: string; requestId: string; send?: SendEvidence;
 
 export type ActivityScope = { world: WorldAddress; roleId?: string; assignmentId?: string };
 export type ActivityDeliveryReader = (db: DatabaseSync, viewer: ConversationViewer, role: RoleAddress,
-  lookup: DeliveryLookup) => DeliveryStatus<'wire'>;
+  lookup: DeliveryLookup) => DeliveryStatus;
 
 function stored<T>(row: ReturnType<StatementSync['get']>): Stored<T> | undefined {
   if (!row) return;
@@ -73,7 +73,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     if (canRead(source)) return source;
   }
   function canReadId(id: string) {
-    const correction = row<Correction<'wire'>>('conversations.correction', id)?.value;
+    const correction = row<Correction>('conversations.correction', id)?.value;
     if (correction && !canRead(correction.originalAction)) return false;
     const source = row<RecordSourceRef>('memory.original', id)?.value ?? row<RecordSourceRef>('memory.roundSource', id)?.value ??
       row<RecordSourceRef>('execution.finalEvidence', id)?.value ?? row<RecordSourceRef>('execution.mailSource', id)?.value;
@@ -88,15 +88,15 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     }
     return true;
   }
-  const mailSource = (mail: Message<'wire'>): RecordSourceRef => ({
+  const mailSource = (mail: Message): RecordSourceRef => ({
     holder: { deviceId: mail.sender.deviceId, instanceId: mail.sender.instanceId },
     sourceId: mail.messageId,
   });
   const mailIsVisible = (id: string) => {
-    const mail = row<Message<'wire'>>('conversations.message', id)?.value;
+    const mail = row<Message>('conversations.message', id)?.value;
     return mail !== undefined && !!messageLink(mail);
   };
-  const actionBinding = (id: string) => row<ManagedAction<'wire'>>('approvals.action', id)?.value.binding;
+  const actionBinding = (id: string) => row<ManagedAction>('approvals.action', id)?.value.binding;
   const canReadAction = (id: string) => {
     const binding = actionBinding(id);
     return binding ? canRead(binding.originalAction) && mailIsVisible(binding.mailbox.messageId) : canReadId(id);
@@ -110,10 +110,10 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     return !request || canReadProviderRequest(request);
   }
   const canReadCause = (id: string) => {
-    const mail = row<Message<'wire'>>('conversations.message', id)?.value;
+    const mail = row<Message>('conversations.message', id)?.value;
     return mail ? !!messageLink(mail) : canReadAction(id);
   };
-  const workIsVisible = (source: Assignment<'wire'> | Delivery) => {
+  const workIsVisible = (source: Assignment | Delivery) => {
     const delivery = 'deliveryId' in source;
     const mail = delivery ? source.mail : source.origin;
     const key = { holder: world, sourceId: delivery ? source.deliveryId : source.assignmentId };
@@ -121,7 +121,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
   };
 
   function loadWork(id: string) {
-    const assignment = row<Assignment<'wire'>>('assignments.assignment', id);
+    const assignment = row<Assignment>('assignments.assignment', id);
     if (!assignment || !workIsVisible(assignment.value)) return;
     const linked = db.prepare(`SELECT domain,version,value_json,commit_sequence FROM current_rows
       WHERE domain IN ('assignments.delivery','assignments.action','assignments.todo','assignments.graph')
@@ -131,7 +131,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     const actions: Stored<AssignmentAction>[] = [];
     const todos: Todo[] = [];
     const hiddenTodos = new Set<string>();
-    let graph: TodoGraph<'wire'> | undefined;
+    let graph: TodoGraph | undefined;
     for (const item of linked.iterate(id)) {
       switch (item.domain) {
         case 'assignments.delivery': {
@@ -142,12 +142,12 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
         case 'assignments.action': actions.push(stored<AssignmentAction>(item)!); break;
         case 'assignments.todo': {
           const todo = stored<Todo>(item)!.value;
-          const mail = todo.source && row<Message<'wire'>>('conversations.message', todo.source.messageId)?.value;
+          const mail = todo.source && row<Message>('conversations.message', todo.source.messageId)?.value;
           if (!todo.source || (mail && messageLink(mail))) todos.push(todo);
           else hiddenTodos.add(todo.todoId);
           break;
         }
-        case 'assignments.graph': graph = stored<TodoGraph<'wire'>>(item)!.value; break;
+        case 'assignments.graph': graph = stored<TodoGraph>(item)!.value; break;
       }
     }
     if (graph && hiddenTodos.size) graph = { ...graph, edges: graph.edges.filter(edge =>
@@ -225,13 +225,15 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     const definition = row<RoleDefinition>('organization.role', id);
     const worker = row<Worker>('organization.worker', id);
     const occupant = row<Occupant>('occupancy.current', id)?.value;
-    const current = occupant?.attemptId ? row<RoundAttempt<'wire'>>('occupancy.attempt', occupant.attemptId)?.value : undefined;
+    const current = occupant?.attemptId ? row<RoundAttempt>('occupancy.attempt', occupant.attemptId)?.value : undefined;
     const attempt = current && equal(current.binding.round.role, role) ? current : undefined;
     const vendor = attempt && row<VendorRoundRef>('execution.vendorRound', attempt.binding.round.attemptId)?.value;
-    const executionScope = definition?.value.organization?.values.executionScope;
-    const businessId = executionScope ? executionScope.businessId : definition?.value.businessId ?? worker?.value.businessId;
+    const executionScope = definition?.value.organization?.values.executionScope ??
+      (worker?.value ? { scope: worker.value.scope, worldId: worker.value.worldId, scopeId: worker.value.scopeId } : undefined);
+    const scopeKind = executionScope?.scope === 'node' ? 'node' : 'world';
+    const scopeId = executionScope?.scope === 'node' ? executionScope.scopeId : undefined;
     const accountBinding = occupant?.accountRef === undefined && row<AccountBinding>('occupancy.accountBinding',
-      JSON.stringify([id, businessId === undefined ? 'world' : 'business', businessId ?? null]))?.value;
+      JSON.stringify([id, scopeKind, scopeId ?? null]))?.value;
     const accountRef = occupant?.accountRef ?? (accountBinding && equal(accountBinding.role, role) ? accountBinding.selection.accountRef : undefined);
     const account = accountRef && row<{ state: string }>('occupancy.accountStatus', accountRef)?.value;
     const waits = db.prepare(`SELECT value_json FROM current_rows WHERE domain='wakeups.wait'
@@ -279,7 +281,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     for (const work of currentWork) for (const delivery of work.deliveries) {
       const { mail, assignmentId, deliveryId } = delivery.value;
       if (!equal(mail.role, role)) continue;
-      const source = row<Message<'wire'>>('conversations.message', mail.messageId);
+      const source = row<Message>('conversations.message', mail.messageId);
       if (!source || source.value.conversationId !== mail.conversationId) continue;
       const receipt: RecipientReceipt | undefined = roleDelivery(db, role, source.value);
       if (receipt && receipt.status !== 'consumed') deliveries.push({
@@ -293,7 +295,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
   }
 
   function originalAttempt(round: RoundRef) {
-    const attempt = row<RoundAttempt<'wire'>>('occupancy.attempt', round.attemptId)?.value;
+    const attempt = row<RoundAttempt>('occupancy.attempt', round.attemptId)?.value;
     return attempt && equal(round, attempt.binding.round) && sameWorld(round.role, world) &&
       (scope.roleId === undefined || round.role.roleId === scope.roleId) &&
       (scope.assignmentId === undefined || roleIds().includes(round.role.roleId));
@@ -312,7 +314,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     if (!originalAttempt(round)) return [];
     const session = row<HostSession>('execution.hostSession', round.attemptId)?.value;
     const vendor = row<VendorRoundRef>('execution.vendorRound', round.attemptId)?.value;
-    const tree = row<RoundAttempt<'wire'>>('occupancy.attempt', round.attemptId)?.value.tree;
+    const tree = row<RoundAttempt>('occupancy.attempt', round.attemptId)?.value.tree;
     // The attempt is the original round identity even before a native round ID
     // exists. Legacy reports bind it to a tree without recording a host session.
     const treeKey = tree && [tree.treeId, String(tree.treeGeneration), tree.launchId];
@@ -332,9 +334,9 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     });
   }
 
-  function messageLink(mail: Message<'wire'>): RecordSourceRef | undefined {
+  function messageLink(mail: Message): RecordSourceRef | undefined {
     if (!canRead(mailSource(mail))) return;
-    const correction = row<Correction<'wire'>>('conversations.correction', mail.messageId)?.value;
+    const correction = row<Correction>('conversations.correction', mail.messageId)?.value;
     if (correction && !canRead(correction.originalAction)) return;
     if ((mail.causeKind === 'correction' || mail.causeKind === 'action') && mail.causeId) {
       const action = actionBinding(mail.causeId)?.originalAction;
@@ -355,7 +357,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
       const source = messageLink(mail);
       if (!source) return [];
       const { recordId: _storedId, ...fields } = mail;
-      const message: Message<'wire'> = { ...fields, ...(source.recordId && { recordId: source.recordId }) };
+      const message: Message = { ...fields, ...(source.recordId && { recordId: source.recordId }) };
       return [{ mail: message, source }];
     });
     const visible = new Set(messages.map(({ mail }) => mail.messageId));
@@ -443,7 +445,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
       const id = eventMessageId(event);
       if (!visibleEvent(event, id)) continue;
       if (id !== undefined) {
-        const mail = row<Message<'wire'>>('conversations.message', id)?.value;
+        const mail = row<Message>('conversations.message', id)?.value;
         const source = mail && messageLink(mail);
         if (!source) continue;
         event.data = { ...event.data, source };

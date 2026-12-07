@@ -3,7 +3,7 @@ import type { WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base'
 import type { InboxItem, SystemMessage } from '@rawdesk/contracts/owner';
 import { watermark } from '@rawdesk/sqlite-store/world-db';
 
-type Item = InboxItem<'wire'>;
+type Item = InboxItem;
 type Views = {
   agent(item: Item): Item | undefined;
   system(item: Item, details?: Record<string, unknown>): SystemMessage | undefined;
@@ -14,7 +14,7 @@ export function inboxPage(db: DatabaseSync, world: WorldAddress, request: WireCo
   const system = request.method.startsWith('system.');
   const subscription = request.method.endsWith('.subscribe');
   const current = watermark(db);
-  const key = JSON.stringify([request.method, world.deviceId, world.instanceId, world.worldId, filter.scope, filter.businessId]);
+  const key = JSON.stringify([request.method, world.deviceId, world.instanceId, world.worldId, filter.scope, filter.scopeId]);
   let through = current, lastSequence = after, lastId = '';
   if (cursor !== undefined) {
     try {
@@ -33,8 +33,8 @@ export function inboxPage(db: DatabaseSync, world: WorldAddress, request: WireCo
   let nextCursor: string | undefined;
   for (const row of rows.iterate(after, through, lastSequence, lastId)) {
     const item = JSON.parse(String(row.value_json)) as Item;
-    if ((filter.businessId !== undefined && item.businessId !== filter.businessId) ||
-      (filter.scope !== undefined && filter.scope !== (item.scope ?? (item.businessId === undefined ? 'world' : 'business')))) continue;
+    if ((filter.scope !== undefined && item.scope !== filter.scope) ||
+      (filter.scopeId !== undefined && item.scopeId !== filter.scopeId)) continue;
     let projected: SystemMessage | Item | undefined;
     if (system) {
       const fact = (item.kind === 'budget.alert' || item.kind === 'organization.changed') && event.get(item.sourceId);

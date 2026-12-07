@@ -4,8 +4,9 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { approvalIdFor } from '@rawdesk/approvals/decision';
 import type { StoredReservation } from '@rawdesk/budget/reserve';
 import type { ActionResult, Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
-import type { ActivityEvent, WorldAddress, InstanceAddress, Message, RoleAddress } from '@rawdesk/contracts/base';
+import { readExecutionScope, type ActivityEvent, type ExecutionScope, type WorldAddress, type InstanceAddress, type Message, type RoleAddress, type ScopeKind } from '@rawdesk/contracts/base';
 import { checkPeerIdentity, peerCommandKey, peerOutboxKey, sameWorld, type DeviceObservation, type PeerAttachmentEvidence, type PeerMailContent, type PeerMailRecord } from '@rawdesk/contracts/devices';
+import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import type { PeerSendEvidence } from '@rawdesk/command-runtime/peer-outbox';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import type { Reconciliation } from '@rawdesk/contracts/harness';
@@ -29,7 +30,7 @@ type DeliveryLink = { deliveryId: string; assignmentId: string; remoteSource: {
 type DeliveryReceipt = { attachments: ScopedArtifactRef[]; received?: { asset: ScopedArtifactRef; byteLength: number } |
   { commit: string; ref: string } };
 type StoredApproval = Approval & { decisionId?: string; consumptionId?: string };
-type GrantSelection = { world: WorldAddress; round: RoundRef; execution: InstanceAddress; businessId?: string;
+type GrantSelection = { world: WorldAddress; round: RoundRef; execution: InstanceAddress; scope: ScopeKind; worldId: string; scopeId?: string;
   resources: { credentialRef: string; resourceKind: 'credential' | 'browserIdentity'; version: number }[] };
 type FiledLetter = { messageId: string; sourceMessageId: string; attachments: PeerAttachmentEvidence[] };
 
@@ -53,11 +54,12 @@ export function remoteActivity(db: DatabaseSync, world: WorldAddress, viewer: Co
     const id = round.attemptId;
     const launch = read<Launch>('execution.remoteLaunch', id);
     if (!launch || !equal(role, round.role) || !equal(round, launch.permit.binding.round)) return;
-    const attempt = read<RoundAttempt<'wire'>>('occupancy.attempt', id);
+    const attempt = read<RoundAttempt>('occupancy.attempt', id);
     const intent = read<MailIntent>('execution.mailIntent', id);
     if (!attempt || !intent || !equal(round, attempt.binding.round) || !equal(round, intent.round) ||
         !canReadCause(intent.causeId, reader) || intent.messageIds.some(messageId => !reader.mailIsVisible(messageId))) return;
-    const { execution, businessId, accountRef } = launch.permit.binding;
+    const { execution, accountRef } = launch.permit.binding;
+    const bindingScope = readExecutionScope(world.worldId, launch.permit.binding);
     const { consumptionId } = launch.permit;
     const trust = readWorldTrust(tx, execution);
     const current = trust?.peer.mode === 'executor' ? peerObservation(execution, world, trust) : undefined;
@@ -120,10 +122,10 @@ export function remoteActivity(db: DatabaseSync, world: WorldAddress, viewer: Co
       connection: connected ?? { state: 'unknown', reason: trust?.paired === false ? 'trustRevoked' : 'connectionNotObserved' },
       roundState: attempt.state, inputState: attempt.inputState, mailIds: intent.messageIds,
       ...(reconciliation && equal(reconciliation.decision.round, round) && reconciliation.decision.originalRequestId === intent.intentId && { reconciliation: { state: reconciliation.decision.state, effect: reconciliation.externalEffect.state } }),
-      billing: { consumptionId, businessId, accountRef, state: reservation?.state,
+      billing: { consumptionId, ...bindingScope, accountRef, state: reservation?.state,
         currency: reservation?.currency, netMicros: reservation?.netMicros, reservedMicros: reservation?.reservedMicros,
         estimateBasis: reservation?.basis, pricingVersion: reservation?.pricingVersion, postings }, archives,
-      segmentRelease: 'unknown', audits: [...audits, ...browserAudits(round, execution, businessId)], approvals, deliveries };
+      segmentRelease: 'unknown', audits: [...audits, ...browserAudits(round, execution, bindingScope)], approvals, deliveries };
   }
 
   function canReadCause(id: string, reader: Reader) {
@@ -138,12 +140,17 @@ export function remoteActivity(db: DatabaseSync, world: WorldAddress, viewer: Co
       observed.connectionGeneration === trust.connectionGeneration &&
       !checkPeerIdentity(trust.peer, observed.peer, scope) ? observed : undefined;
   }
-  function browserAudits(round: RoundRef, execution: InstanceAddress, businessId?: string) {
+  function browserAudits(round: RoundRef, execution: InstanceAddress, scope: ExecutionScope) {
     const selection = read<GrantSelection>('execution.peerGrantSelection', round.attemptId);
-    if (businessId === undefined || !selection || selection.businessId !== businessId ||
+    if (!selection || !equal(readExecutionScope(world.worldId, selection), scope) ||
         !sameWorld(selection.world, world) || !equal(selection.execution, execution) || !equal(selection.round, round)) return [];
+    const installed = readInstalledPresets(tx);
+    const allowed = installed.length > 0
+      ? (scope.scope === 'world' ? canCarryCredentialGrant(installed, { kind: 'world' }) : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false)
+      : scope.scope === 'node';
+    if (!allowed) return [];
     return selection.resources.filter(resource => resource.resourceKind === 'browserIdentity').map(({ credentialRef, version }) => {
-      const grant = tx.readRow(grantRef({ execution, businessId, credentialRef, resourceKind: 'browserIdentity' }));
+      const grant = tx.readRow(grantRef({ ...scope, execution, credentialRef, resourceKind: 'browserIdentity' }));
       const result = (grant?.version ?? 0) !== version ? 'grantChanged'
         : grant?.value.granted === true ? browserRuntimeReason : 'notGranted';
       return { resourceKind: 'browserIdentity', result, ...(trusted && { credentialRef, authorizationVersion: grant?.version ?? 0 }) };
@@ -157,7 +164,7 @@ export function remoteActivity(db: DatabaseSync, world: WorldAddress, viewer: Co
     if (!sent && !sameWorld(mail.target, world)) return;
     const id = sent ? peerOutboxKey(mail) : peerCommandKey(mail);
     const outbox = sent ? db.prepare("SELECT payload_json FROM outbox WHERE kind='devices.peerMail' AND action_id=?").get(id) : undefined;
-    const content = outbox && (JSON.parse(String(outbox.payload_json)) as { content: PeerMailContent<'wire'> }).content;
+    const content = outbox && (JSON.parse(String(outbox.payload_json)) as { content: PeerMailContent }).content;
     const letter = sent ? undefined : read<FiledLetter>('devices.peerLetter', id);
     const messageId = content?.message.messageId ?? letter?.messageId;
     if (!messageId || !reader.mailIsVisible(messageId)) return;
@@ -177,7 +184,7 @@ export function remoteActivity(db: DatabaseSync, world: WorldAddress, viewer: Co
     const state = sent ? read<PeerSendEvidence>('devices.peerSendState', id) : undefined;
     const waitingForPeer = sent && storedMail.targetCommitSequence === undefined && !state?.permanentError && state?.status !== 'cancelled' && state?.status !== 'confirmed';
     const waitingReason = waitingForPeer && state ? sendWaitingReason(tx, mail, state.status) : undefined;
-    const message = read<Message<'wire'>>('conversations.message', messageId);
+    const message = read<Message>('conversations.message', messageId);
     const roles = sent ? state?.roles : message?.recipients.flatMap(recipient => {
       if (!sameWorld(recipient, world)) return [];
       const receipt = roleDelivery(db, recipient, message);

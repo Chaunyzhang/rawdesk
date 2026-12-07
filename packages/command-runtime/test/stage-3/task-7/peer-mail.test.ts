@@ -19,8 +19,8 @@ const { openWorldDatabase } = engine('@rawdesk/sqlite-store/world-db') as {
 };
 const { worldTransactions } = engine('@rawdesk/sqlite-store/writer') as { worldTransactions(db: DatabaseSync, world: WorldAddress): TransactionPort };
 const { readGroupMailbox, mailWakesRole } = engine('@rawdesk/sqlite-store/group-read') as {
-  readGroupMailbox(db: DatabaseSync, viewer: { author: MessageAuthor }, query: { role: RoleAddress; afterSequence: number }): ConversationSnapshot<'wire'>;
-  mailWakesRole(db: DatabaseSync, role: RoleAddress, mail: Message<'wire'>): boolean;
+  readGroupMailbox(db: DatabaseSync, viewer: { author: MessageAuthor }, query: { role: RoleAddress; afterSequence: number }): ConversationSnapshot;
+  mailWakesRole(db: DatabaseSync, role: RoleAddress, mail: Message): boolean;
 };
 const { execute } = engine('@rawdesk/command-runtime/execute') as typeof import('../../../src/execute.js');
 const { assignmentHandlers, peerSendHandler } = engine('@rawdesk/command-runtime/assignment-commands') as typeof import('../../../src/assignment-commands.js');
@@ -31,10 +31,10 @@ const { worldCommit } = engine('./target/src/runtime/writer-commands.js') as {
 const { worldPeerMail } = engine('./target/src/execution/peer-receive.js') as {
   worldPeerMail(db: DatabaseSync, world: WorldAddress, writer: TransactionPort, commit: Commit): {
     index: PeerMailServices['index'];
-    prepare(link: AuthenticatedMailLink, id: string): PeerMailEnvelope<'wire'> | undefined;
+    prepare(link: AuthenticatedMailLink, id: string): PeerMailEnvelope | undefined;
     cancel(id: string): string;
     lookup(link: AuthenticatedMailLink, mail: PeerMailRecord): PeerMailAcknowledgement | undefined;
-    receive(link: AuthenticatedMailLink, envelope: PeerMailEnvelope<'wire'>): Promise<PeerMailAcknowledgement>;
+    receive(link: AuthenticatedMailLink, envelope: PeerMailEnvelope): Promise<PeerMailAcknowledgement>;
     acknowledge(link: AuthenticatedMailLink, ack: PeerMailAcknowledgement): Promise<void>;
   };
 };
@@ -85,7 +85,7 @@ function open(root: string, link: AuthenticatedMailLink, options: FixtureOptions
     commit('fixture.organization', tx => tx.apply({ rows: [
       put('organization.world', world.worldId, { office }),
       put('organization.business', 'work', { roots: { preferredRoot: workspace, roots: [{ kind: 'folder', workspace }] } }),
-      ...['editor', 'reader'].flatMap(id => [put('organization.role', id, { displayName: id, businessId: 'work', scope: 'business' }),
+      ...['editor', 'reader'].flatMap(id => [put('organization.role', id, { displayName: id, scope: 'node', worldId: world.worldId, scopeId: 'work' }),
         put('occupancy.current', id, { occupancyGeneration: 1, sessionId: 'session-' + id })]),
     ] }));
   }
@@ -211,7 +211,7 @@ it('keeps holes, member copies and wakeups independent for 1/3/3/2 and two sourc
     const foreignAck = await receiver.mailbox.receive(otherLink, independent);
     expect(foreignAck.confirmedThrough).toBe(1);
     expect(await receiver.mailbox.receive(otherLink, independent)).toEqual(foreignAck);
-    const visible = rows<Message<'wire'>>(receiver.db, 'conversations.message');
+    const visible = rows<Message>(receiver.db, 'conversations.message');
     expect(visible.map(m => m.body)).toEqual(['稿件 1', '稿件 3', '稿件 2', '独立来稿']);
     expect(new Set(visible.map(m => m.messageId)).size).toBe(4);
     expect(rows(receiver.db, 'conversations.delivery')).toHaveLength(8);
@@ -262,7 +262,7 @@ function deliver(second: World, original: RemoteAssignmentRef, caller?: Actor) {
   } }, b, caller);
 }
 
-function withContent(envelope: PeerMailEnvelope<'wire'>, content: PeerMailEnvelope<'wire'>['content']) {
+function withContent(envelope: PeerMailEnvelope, content: PeerMailEnvelope['content']) {
   return { ...envelope, content, mail: { ...envelope.mail, paramsDigest: peerParamsDigest(content) } };
 }
 
@@ -294,13 +294,13 @@ it('files the owner return for both frozen roles and wakes only the origin', () 
   await first.mailbox.receive(ba, returned);
   expect(rows(first.db, 'assignments.delivery')).toMatchObject([{ sender: { role: b }, initiator: { kind: 'owner' } }]);
   expect(rows(first.db, 'wakeups.mail')).toMatchObject([{ recipient: a, messageId: 'done' }]);
-  const copy = rows<Message<'wire'>>(second.db, 'conversations.message').find(message => message.messageId === 'done')!;
+  const copy = rows<Message>(second.db, 'conversations.message').find(message => message.messageId === 'done')!;
   expect(mailWakesRole(second.db, b, copy)).toBe(false);
 }));
 
 it.each(['dispatch', 'message'] as const)('keeps the source execution workspace for %s without binding a local round to it', kind =>
   withWorlds(async (first, second) => {
-    let envelope: PeerMailEnvelope<'wire'>;
+    let envelope: PeerMailEnvelope;
     if (kind === 'dispatch') {
       envelope = dispatchLetter(first).envelope;
     } else {
@@ -311,8 +311,8 @@ it.each(['dispatch', 'message'] as const)('keeps the source execution workspace 
     expect(envelope.content.message.workspace).toEqual({ ownerDeviceId: 'win-exec', rootId: 'execution', relativePath: '.' });
     await second.mailbox.receive(ab, envelope);
     expect(rows(second.db, 'devices.peerLetter')).toMatchObject([{ workspace: first.workspace }]);
-    const [local] = rows<Message<'wire'>>(second.db, 'conversations.message');
-    expect(local).toMatchObject({ scope: 'business', worldId: B.worldId });
+    const [local] = rows<Message>(second.db, 'conversations.message');
+    expect(local).toMatchObject({ scope: 'node', worldId: B.worldId });
     expect(local).not.toHaveProperty('workspace');
     if (kind === 'dispatch')
       expect(rows(second.db, 'assignments.peerOriginal')).toMatchObject([{ assignment: { workspace: first.workspace } }]);
@@ -321,7 +321,7 @@ it.each(['dispatch', 'message'] as const)('keeps the source execution workspace 
 it('preserves a world-host workspace as source evidence without substituting the receiving office', () => withWorlds(async (first, second) => {
   const { envelope } = dispatchLetter(first);
   await second.mailbox.receive(ab, envelope);
-  expect(rows<Message<'wire'>>(second.db, 'conversations.message')[0]).not.toHaveProperty('workspace');
+  expect(rows<Message>(second.db, 'conversations.message')[0]).not.toHaveProperty('workspace');
   expect(rows(second.db, 'devices.peerLetter')).toMatchObject([{ workspace: first.workspace }]);
 }));
 

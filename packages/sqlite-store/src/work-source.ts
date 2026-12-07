@@ -38,7 +38,7 @@ export function readArtifactSnapshot(
   rows.push(item);
   if (!tokenDigest) return rows;
   const reader = openRoleActivityRead(db, { world, assignmentId }, viewer);
-  const assignment = item.row.value as Assignment<'wire'>;
+  const assignment = item.row.value as Assignment;
   const deliveries = db.prepare(`SELECT value_json FROM current_rows WHERE domain='assignments.delivery'
     AND value_json->>'$.assignmentId'=? AND EXISTS (SELECT 1 FROM json_each(value_json,'$.artifacts')
     WHERE value->>'$.artifactId'=? AND value->>'$.version'=?)`).all(assignmentId, ref.artifactId, ref.version);

@@ -14,11 +14,11 @@ it('keeps scope grants distinct and confirms only continuous receipts in each di
     db.exec(readFileSync(schema, 'utf8'));
     db.exec("INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES(1,'A','a','studio')");
     const put = db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,1,?,?)');
-    const grant = '{"businessId":"office","execution":{"deviceId":"A","instanceId":"a"},"credentialRef":"same","granted":true}';
-    const legacyId = '["office","A","a","same"]';
-    put.run('privacy.grant', legacyId, grant, 1);
+    const grant = '{"scope":"node","worldId":"studio","scopeId":"office","execution":{"deviceId":"A","instanceId":"a"},"credentialRef":"same","granted":true}';
+    const keyId = '["node","studio","office","A","a","same"]';
+    put.run('privacy.grant', keyId, grant, 1);
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(18);
-    const scope = { businessId: 'office', execution: { deviceId: 'A', instanceId: 'a' }, credentialRef: 'same' };
+    const scope = { scope: 'node' as const, worldId: 'studio', scopeId: 'office', execution: { deviceId: 'A', instanceId: 'a' }, credentialRef: 'same' };
     const credential = scopeGrantKeys(scope).row;
     const browser = scopeGrantKeys({ ...scope, resourceKind: 'browserIdentity' }).row;
     const read = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?');
@@ -26,7 +26,7 @@ it('keeps scope grants distinct and confirms only continuous receipts in each di
     expect(read.get(browser.domain, browser.id)).toBeUndefined();
     put.run(browser.domain, browser.id, JSON.stringify({ ...scope, resourceKind: 'browserIdentity', granted: true }), 2);
     db.prepare("UPDATE current_rows SET version=2,value_json=json_set(value_json,'$.granted',json('false')),commit_sequence=3 WHERE domain=? AND id=?")
-      .run('privacy.grant', legacyId);
+      .run('privacy.grant', keyId);
     expect(JSON.parse(String(read.get(credential.domain, credential.id)?.value_json)).granted).toBe(false);
     expect(JSON.parse(String(read.get(browser.domain, browser.id)?.value_json)).granted).toBe(true);
 

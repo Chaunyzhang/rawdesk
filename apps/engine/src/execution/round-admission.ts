@@ -7,12 +7,13 @@ import { rejectRound } from '@rawdesk/command-runtime/admit-round';
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader } from '@rawdesk/command-runtime/round-ports';
-import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
+import type { ExecutionScope, WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
 import { sameInstance } from '@rawdesk/contracts/devices';
 import { checkRemoteOpenRound, type RemoteOpenRound } from '@rawdesk/contracts/devices/execution';
 import { getValidator as driverValidator } from '@rawdesk/contracts/driver/validate';
 import { openRoundDigest } from '@rawdesk/contracts/harness';
 import type { LedgerScope, RoundAttempt } from '@rawdesk/contracts/round';
+import { canCarryCredentialGrant, readInstalledPresets, readNodeScopeCapabilities } from '@rawdesk/organization/world-preset';
 import { roundDeliveryRef, returnUnsentDelivery } from '@rawdesk/conversations/delivery';
 import { readRegisteredAccount } from '@rawdesk/occupancy/accounts';
 import type { Occupant } from '@rawdesk/occupancy/attempt';
@@ -47,11 +48,11 @@ export function selectLocalMail(db: DatabaseSync, tx: WriteTransaction, role: Ro
   const currentId = tx.readRow({ domain: 'occupancy.current', id: role.roleId })?.value.attemptId;
   const wait = typeof currentId === 'string' ? tx.readRow({ domain: 'wakeups.finishRound', id: currentId })?.value : undefined;
   if (typeof currentId === 'string' && wait && !wait.disposition) {
-    const attempt = tx.readRow(attemptRef(currentId))?.value as RoundAttempt<'wire'> | undefined;
+    const attempt = tx.readRow(attemptRef(currentId))?.value as RoundAttempt | undefined;
     if (attempt && attempt.state !== 'released' && attempt.state !== 'terminated' && safeWakeBoundary(db, tx, attempt.binding.round)) return;
   }
   const trigger = occurrence && { ...occurrence, boundary: (round: RoundAttempt['binding']['round']) => safeWakeBoundary(db, tx, round) };
-  const prior = unsent && tx.readRow(attemptRef(unsent.round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
+  const prior = unsent && tx.readRow(attemptRef(unsent.round.attemptId))?.value as RoundAttempt | undefined;
   const selected = unsent ? { scope: unsent.scope ?? workScope(tx, prior?.binding ?? {}, role), workspace: unsent.workspace }
     : trigger ? occurrenceSelection(db, tx, role, trigger) : nextMailSelection(db, tx, role);
   if (!selected) return;
@@ -71,7 +72,7 @@ export function reconcileInterruptedOpens(db: DatabaseSync, commit: Commit, writ
   for (const { id } of pending) {
     commit('execution.recheckLocalOpen', tx => {
       const attemptId = String(id);
-      const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt<'wire'> | undefined;
+      const attempt = tx.readRow(attemptRef(attemptId))?.value as RoundAttempt | undefined;
       if (!attempt || attempt.terminalSourceId || !sameInstance(attempt.binding.execution, tx.world)) return;
       const original = readOriginalAccountSnapshot(tx, attempt.binding.round);
       if (!original) return;
@@ -130,13 +131,28 @@ type PeerWake = {
 const receiptRef = (id: string) => ({ domain: 'execution.peerReceipt', id });
 const activeWriter = (deps: PeerWake) => deps.state.active && !deps.state.closing && !deps.state.relinquished;
 
-function moneyLedgers(tx: TransactionReader, businessId: string | undefined, accountRef: string, apiKey: boolean) {
+function canCarryNodeBudget(tx: TransactionReader, scope: ExecutionScope | undefined) {
+  if (scope?.scope !== 'node') return false;
+  const installed = readInstalledPresets(tx);
+  if (installed.length === 0) return true;
+  return readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryBudget ?? false;
+}
+
+function canCarryScopeCredentials(tx: TransactionReader, scope: ExecutionScope) {
+  const installed = readInstalledPresets(tx);
+  if (installed.length === 0) return scope.scope === 'node';
+  return scope.scope === 'world'
+    ? canCarryCredentialGrant(installed, { kind: 'world' })
+    : readNodeScopeCapabilities(tx, scope.scopeId)?.canCarryCredential ?? false;
+}
+
+function moneyLedgers(tx: TransactionReader, scope: ExecutionScope | undefined, accountRef: string, apiKey: boolean) {
   const scopes: LedgerScope[] = [{ kind: 'world', scopeId: tx.world.worldId }];
-  if (businessId) scopes.push({ kind: 'business', scopeId: businessId });
+  if (scope?.scope === 'node' && canCarryNodeBudget(tx, scope)) scopes.push({ kind: 'node', scopeId: scope.scopeId });
   if (apiKey) scopes.push({ kind: 'accountMoney', scopeId: accountRef });
   let currency = 'USD';
-  for (const scope of scopes) {
-    const id = ledgerId(scope);
+  for (const ledgerScope of scopes) {
+    const id = ledgerId(ledgerScope);
     const row = tx.readRow({ domain: 'budget.ledger', id }) ?? tx.readRow({ domain: 'budget.limit', id });
     const stored = row?.value.scope as LedgerScope | undefined;
     if (stored?.currency) { currency = stored.currency; break; }
@@ -145,7 +161,7 @@ function moneyLedgers(tx: TransactionReader, businessId: string | undefined, acc
 }
 
 // Let the budget writer publish a first threshold and apply any newer official reading.
-function knownPeerBrake(tx: TransactionReader, seat: Occupant, businessId?: string) {
+function knownPeerBrake(tx: TransactionReader, seat: Occupant, scope?: ExecutionScope) {
   const registered = readRegisteredAccount(tx, seat.accountRef);
   if (!registered || registered.suspectedIdentitySourceRef) return true;
   const apiKey = registered.account.registration.authMode === 'apiKey';
@@ -154,7 +170,7 @@ function knownPeerBrake(tx: TransactionReader, seat: Occupant, businessId?: stri
   if (status?.state === 'loginRequired' || (status?.state === 'exhausted' && !credits) ||
       (status?.state === 'cooldown' && (status.retryAtMs === undefined || status.retryAtMs > Date.now()))) return true;
 
-  const { scopes, currency } = moneyLedgers(tx, businessId, seat.accountRef, apiKey);
+  const { scopes, currency } = moneyLedgers(tx, scope, seat.accountRef, apiKey);
   const stopped = (scope: LedgerScope, observedAt?: number) => {
     const balance = readLedger(tx, scope).value;
     const recordedAt = scope.kind === 'accountWindow' ? balance.windowObservedAtMs : balance.creditsBalance?.observedAtMs;
@@ -194,9 +210,9 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   const prepared = preparePeerInput(db, tx, role, link, seat, { ...selected, scope: selected.scope }, unsent);
   if (!prepared) return;
   const { account, profile, estimate, windows, input, round, tree } = prepared;
-  const { currency } = moneyLedgers(tx, selected.scope.businessId, seat.accountRef, account.registration.authMode === 'apiKey');
-  const business = selected.scope.businessId;
-  const requested = (business ? link.credentialRefs?.[business] ?? [] : []).map(item =>
+  const { currency } = moneyLedgers(tx, selected.scope, seat.accountRef, account.registration.authMode === 'apiKey');
+  const scopeKey = selected.scope.scope === 'world' ? 'world' : selected.scope.scopeId;
+  const requested = (canCarryScopeCredentials(tx, selected.scope) ? link.credentialRefs?.[scopeKey] ?? [] : []).map(item =>
     typeof item === 'string' ? { credentialRef: item, resourceKind: 'credential' as const } : item);
   const intent = deps.prepareWake(db, tx, budgetFor(), { round, tree, workspace: profile.workspace,
     credentialRefs: requested.filter(item => item.resourceKind !== 'browserIdentity').map(item => item.credentialRef), roleInput: input, ...(trigger && { occurrence: trigger }), estimate: {
@@ -221,7 +237,7 @@ function prepareRemote(deps: PeerWake, tx: WriteTransaction, role: RoleAddress, 
   const challenge = tx.readRow({ domain: 'execution.send', id: round.attemptId })!.value.challenge;
   put(tx, { domain: 'execution.peerOpenContext', id: round.attemptId }, { account, challenge,
     systemPrompt: first ? handoffPrompt(first) : input.prompt, settingsVersion: input.settingsVersion,
-    credentialNames: business ? link.credentialNames?.[business] ?? {} : {}, open });
+    credentialNames: canCarryScopeCredentials(tx, selected.scope) ? link.credentialNames?.[scopeKey] ?? {} : {}, open });
   put(tx, launchRef(round.attemptId), launch);
   return frame;
 }
@@ -264,7 +280,7 @@ function peerOpenRecovery(deps: PeerWake, link: PeerRoute): PendingRecovery<Peer
     settle(tx, decision) {
       if (!this.register(tx, decision.original)) return 'stale';
       const { originalId: id, identity: { launch: original } } = decision.original;
-      const attempt = tx.readRow(attemptRef(id))!.value as RoundAttempt<'wire'>;
+      const attempt = tx.readRow(attemptRef(id))!.value as RoundAttempt;
       const reservation = tx.readRow({ domain: 'budget.reservation', id: original.permit.intentId })!.value;
       const admission = { domain: 'execution.peerAdmission', id };
       const outcome = decision.observation.evidence;
@@ -386,7 +402,7 @@ export async function drivePeerRound(deps: PeerWake, role: RoleAddress, unsent?:
         if (!activeWriter(deps)) return 'handled';
       }
     }
-    if (!unsent && knownPeerBrake(tx, seat, selected.scope.businessId)) return 'handled';
+    if (!unsent && knownPeerBrake(tx, seat, selected.scope)) return 'handled';
   }
   if (placementTrustError(tx, seat.execution)) {
     if (original && attempt?.state === 'starting') publish(deps, 'execution.unconfirmedPeer', writer =>

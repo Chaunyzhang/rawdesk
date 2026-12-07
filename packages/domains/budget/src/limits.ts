@@ -21,7 +21,7 @@ export function rowChange(domain: string, id: string, version: number, value: Re
 export type BudgetEvent = Omit<ActivityEvent, 'commitSequence'>;
 export type BudgetChanges = { rows: ReturnType<typeof rowChange>[]; events: BudgetEvent[] };
 export type BudgetSource = {
-  role: RoleAddress; businessId?: string; worldId?: string; scope?: 'world' | 'business'; intentId: string; consumptionId: string; sourceId: string;
+  role: RoleAddress; scopeId?: string; worldId?: string; scope?: 'world' | 'node'; intentId: string; consumptionId: string; sourceId: string;
 };
 
 export function quantity(n: number): number {
@@ -131,14 +131,14 @@ function readConsumption(consumptionId: string, { rows }: BudgetRows): Consumpti
       ...(pricingVersion && { pricingVersion }) } };
 }
 
-export function readBudget(world: WorldAddress, currency: string, params: ReadAccountingParams, snapshot: BudgetRows,
-  creditsCurrency?: string): BudgetSnapshot & AccountingSnapshot;
-export function readBudget(world: WorldAddress, currency: string, params: ReadAccountingParams<'wire'>, snapshot: BudgetRows,
-  creditsCurrency?: string): BudgetSnapshot<'wire'> & AccountingSnapshot;
 export function readBudget(
-  world: WorldAddress, currency: string, params: ReadAccountingParams<'wire'>, snapshot: BudgetRows, creditsCurrency?: string,
+  world: WorldAddress, currency: string, params: ReadAccountingParams, snapshot: BudgetRows, creditsCurrency?: string,
+  carryNodeBudget = true,
 ): AccountingSnapshot {
-  const owner = readExecutionScope(world.worldId, params);
+  const owner = params.scope === undefined && params.worldId === undefined && params.scopeId === undefined &&
+      (!('businessId' in params) || (params as { businessId?: unknown }).businessId === undefined)
+    ? { scope: 'world' as const, worldId: world.worldId }
+    : readExecutionScope(world.worldId, params);
   const usages = new Map<string, Row>();
   const limits = new Map<string, Row>();
   const windows = new Map<string, LedgerScope>();
@@ -165,7 +165,7 @@ export function readBudget(
       ...(unit && { accountCredits: balance({ kind: 'accountCredits', scopeId, currency: unit }) }) };
   }
   const consumption = params.consumptionId && readConsumption(params.consumptionId, snapshot);
-  return { ...(owner.scope === 'business' && { business: balance({ kind: 'business', scopeId: owner.businessId, currency }) }),
+  return { ...(owner.scope === 'node' && carryNodeBudget && { node: balance({ kind: 'node', scopeId: owner.scopeId, currency }) }),
     world: balance({ kind: 'world', scopeId: world.worldId, currency }),
     accountWindows: [...windows.values()].map(balance), ...accounts, ...(consumption && { consumption }), commitSequence: snapshot.watermark };
 }
@@ -205,7 +205,7 @@ export function saveLedger(changes: BudgetChanges, ledger: Ledger, source = ledg
           eventId: JSON.stringify(['budget.threshold', ledger.id, balance.limitVersion, ...cycle, threshold]),
           kind: 'budget.threshold', target: source.role, commandId: source.intentId, causeId: source.sourceId,
           data: { scope: balance.scope, threshold, limit: balance.limit, used: balance.used, reserved: balance.reserved,
-            ...(source.businessId && { businessId: source.businessId }),
+            ...(source.scopeId !== undefined && { scopeId: source.scopeId }),
             ...(source.scope && { sourceScope: source.scope, worldId: source.worldId }), consumptionId: source.consumptionId, ...(basis && { basis }) },
         });
       }

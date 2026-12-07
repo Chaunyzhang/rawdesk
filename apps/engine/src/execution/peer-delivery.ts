@@ -23,12 +23,12 @@ import { launchRef, placementTrustError } from './peer-placement.js';
 import { abandonedRequest } from './provider-requests.js';
 import { put } from './wake.js';
 
-type Launch = RemoteLaunchPermit<'wire'>;
+type Launch = RemoteLaunchPermit;
 export type ExecutionFile = { asset: ScopedArtifactRef; contentRef: string; byteLength: number; assignmentId: string };
 type Verified = Pick<ExecutionFile, 'asset' | 'contentRef' | 'byteLength'>;
 type GitReceipt = { ref: string; commit: string };
 type Args = RegisterExecutionFileParams | DeliverParams;
-type Caller = AuthenticatedCaller & { session?: SessionToken<'wire'> };
+type Caller = AuthenticatedCaller & { session?: SessionToken };
 const validate: (wire: unknown) => boolean = deviceValidator();
 export const executionFileRef = (asset: ScopedArtifactRef) => ({ domain: 'artifacts.executionFile', id: canonicalJson(asset) });
 const digest = (value: unknown) => createHash('sha256').update(canonicalJson(value)).digest('hex');
@@ -42,7 +42,7 @@ export function executionDeliveries(options: Start, world: WorldAddress, db: Dat
   const host = { deviceId: world.deviceId, instanceId: world.instanceId };
   function plan(tx: TransactionReader, wire: WireCommandEnvelope, caller: Caller) {
     const p = wire.params as Args, role = wire.target as RoleAddress;
-    const assignment = tx.readRow({ domain: 'assignments.assignment', id: p.assignmentId })?.value as Assignment<'wire'> | undefined;
+    const assignment = tx.readRow({ domain: 'assignments.assignment', id: p.assignmentId })?.value as Assignment | undefined;
     if (!sameWorld(role, world)) return denied();
     if (!assignment) {
       if ('executionFile' in p || !sameInstance(caller.source, host) || p.attachments?.length) return denied();
@@ -57,7 +57,7 @@ export function executionDeliveries(options: Start, world: WorldAddress, db: Dat
     const { permit, tree } = launch, { round, execution } = permit.binding;
     const permitScope = readExecutionScope(world.worldId, permit.binding);
     if (!equal(round.role, role) || scope.worldId !== world.worldId ||
-        (permitScope.scope === 'business' && !equal(permitScope, scope)) ||
+        (permitScope.scope === 'node' && !equal(permitScope, scope)) ||
         !equal(seat?.sessionId, round.sessionId) || seat?.occupancyGeneration !== round.occupancyGeneration ||
         !hasOriginalPermitUse(tx, launch) || sameInstance(execution, host) ||
         placementTrustError(tx, execution) || abandonedRequest(tx, round, permit.intentId)) return denied();

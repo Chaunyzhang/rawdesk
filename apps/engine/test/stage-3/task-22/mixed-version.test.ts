@@ -114,7 +114,7 @@ it('accepts same-version paired worlds, delivers mail cleanly and rejects mismat
     async *deliver(_kind, wire, hello) {
       const link = { source: { ...hello.source.address, worldId: hello.source.worldId! },
         target: B, connectionGeneration: hello.connectionGeneration, sourceGeneration: hello.sourceGeneration };
-      try { yield await mailbox.receive(link, wire.params.payload as PeerMailEnvelope<'wire'>); }
+      try { yield await mailbox.receive(link, wire.params.payload as PeerMailEnvelope); }
       catch (error) { throw failure(error, wire.commandId); }
     },
   };

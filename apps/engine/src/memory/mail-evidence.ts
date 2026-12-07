@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { Message } from '@rawdesk/contracts/base';
+import type { Message, WorldAddress } from '@rawdesk/contracts/base';
 import type { Correction } from '@rawdesk/contracts/intervention';
 import type { MailContext } from '@rawdesk/contracts/original';
 import type { OriginalSource } from '@rawdesk/contracts/round';
@@ -17,11 +17,11 @@ export function mailEvidence(db: DatabaseSync, worldId: string): FinalEvidence['
     AND json_extract(value_json,'$.mail.messageId')=?`);
 
   return (id, sequence) => {
-    const mail = row<Message<'wire'>>('conversations.message', id);
+    const mail = row<Message>('conversations.message', id);
     if (!mail || mail.commitSequence !== sequence) throw new Error('Missing committed mail: ' + id);
-    const reply = row<OriginalSource<'wire'> & MailContext<'wire'>>('execution.mailSource', id);
-    const correction = row<Correction<'wire'>>('conversations.correction', id)?.originalAction;
-    const mailContext = row<MailContext<'wire'>>('execution.mailContext', id);
+    const reply = row<OriginalSource & MailContext>('execution.mailSource', id);
+    const correction = row<Correction>('conversations.correction', id)?.originalAction;
+    const mailContext = row<MailContext>('execution.mailContext', id);
     const context = reply ?? mailContext;
     if (!context) throw new Error('Missing original mail time: ' + id);
     const source = correction ?? reply;
@@ -30,10 +30,10 @@ export function mailEvidence(db: DatabaseSync, worldId: string): FinalEvidence['
 
     let replyTo = context.replyTo ?? mailContext?.replyTo;
     if (mail.causeKind === 'message' && mail.causeId) {
-      const original = row<Message<'wire'>>('conversations.message', mail.causeId);
+      const original = row<Message>('conversations.message', mail.causeId);
       if (original) {
         const assignment = original.causeKind === 'assignment' && original.causeId
-          ? row<Assignment<'wire'>>('assignments.assignment', original.causeId) : undefined;
+          ? row<Assignment>('assignments.assignment', original.causeId) : undefined;
         const delivery = original.causeKind === 'assignment' && deliveryOf.get(original.messageId);
         const sourceId = assignment?.origin.messageId === original.messageId ? assignment.assignmentId :
           delivery ? String(delivery.id) : original.messageId;
@@ -41,7 +41,7 @@ export function mailEvidence(db: DatabaseSync, worldId: string): FinalEvidence['
         replyTo = { ...target, ...(replyTo?.recordId === originalId(target) && { recordId: replyTo.recordId }) };
       }
     }
-    return { ...originalOwnership(worldId, mail.scope || mail.businessId ? mail : context), occurredAtMs: context.occurredAtMs, role,
+    return { ...originalOwnership(worldId, mail), occurredAtMs: context.occurredAtMs, role,
       ...(source ? { round: source.round, settingsVersion: source.settingsVersion } :
         context.round && { round: context.round, settingsVersion: context.settingsVersion }),
       ...(replyTo && { replyTo }) };

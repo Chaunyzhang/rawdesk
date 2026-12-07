@@ -65,10 +65,12 @@ pub struct DeviceChallengeRequest {
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
     /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
     /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-    /// credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
-    /// For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
-    /// array of the same four strings. Pairing and revocation use devices.trust: followed by the
-    /// compact JSON array [peerDeviceId,peerInstanceId].
+    /// credential grant use
+    /// privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
+    /// privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
+    /// browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
+    /// [scope,worldId,scopeIdOrNull,deviceId,instanceId,credentialRef]. Pairing and revocation
+    /// use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].
     pub target_id: String,
 
     /// Use the target's limitVersion from budget.read or its grant version from
@@ -112,15 +114,30 @@ pub struct OwnerDecision {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListGrantsParams {
-    pub business_id: String,
-
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ScopeKind>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
-/// Grants for one business, ordered by execution device, instance and credential reference.
-/// Include revoked grants with their current version. A target absent from the complete
-/// snapshot has granted=false and version zero.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    Node,
+
+    World,
+}
+
+/// Grants in this world (optionally filtered to one scope), ordered by scope, execution
+/// device, instance and credential reference. Include revoked grants with their current
+/// version. A target absent from the complete snapshot has granted=false and version zero.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GrantSnapshot {
     pub grants: Vec<VersionedGrant>,
@@ -138,20 +155,19 @@ pub struct VersionedGrant {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime_availability: Option<RuntimeAvailability>,
 
-    /// Committed privacy.grant row version for this exact business, device, instance and
-    /// credential reference. Each committed grant change increments it by one.
+    /// Committed grant row version for this exact scope, device, instance and credential
+    /// reference. Each committed grant change increments it by one.
     pub version: i64,
 }
 
-/// credentialRef names one resource in the selected kind on this business and execution
-/// instance. An absent kind means credential and retains the original row, target and signed
-/// bytes. A browser identity has its own row and challenge target. Only references travel in
-/// this command.
+/// credentialRef names one resource in the selected kind on this world or node and execution
+/// instance. An absent kind means credential. A browser identity has its own row and
+/// challenge target. Only references travel in this command.
+///
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopeGrant {
-    pub business_id: String,
-
     pub credential_ref: String,
 
     pub execution: InstanceAddress,
@@ -160,6 +176,13 @@ pub struct ScopeGrant {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource_kind: Option<ResourceKind>,
+
+    pub scope: ScopeKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,9 +269,9 @@ pub enum BudgetLimitValueEnum {
     Unlimited,
 }
 
-/// scopeId is the business, world or verified account reference. All money uses millionths
-/// of the world currency. Account credits use millionths of the official balance unit
-/// (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.
+/// scopeId is the node, world or verified account reference. All money uses millionths of
+/// the world currency. Account credits use millionths of the official balance unit (CREDIT
+/// for pure credits). Only subscription windows have a windowId and use basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LedgerScope {
@@ -275,7 +298,7 @@ pub enum Kind {
     #[serde(rename = "accountWindow")]
     AccountWindow,
 
-    Business,
+    Node,
 
     World,
 }
@@ -465,10 +488,12 @@ pub struct ChallengeRequest {
     /// For budget.setLimit use budget.limit:<kind>:<scopeId>, appending :<windowId> only for
     /// accountWindow. accountMoney and accountCredits each use the accountRef as scopeId. The
     /// operation digest binds the limit, unit, creditsEnabled and expectedVersion. For a
-    /// credential grant use privacy.grant:<businessId>:<deviceId>:<instanceId>:<credentialRef>.
-    /// For a browser identity use privacy.browserIdentityGrant: followed by the compact JSON
-    /// array of the same four strings. Pairing and revocation use devices.trust: followed by the
-    /// compact JSON array [peerDeviceId,peerInstanceId].
+    /// credential grant use
+    /// privacy.grant:world:<worldId>:<deviceId>:<instanceId>:<credentialRef> or
+    /// privacy.grant:node:<worldId>:<scopeId>:<deviceId>:<instanceId>:<credentialRef>. For a
+    /// browser identity use privacy.browserIdentityGrant: followed by the compact JSON array
+    /// [scope,worldId,scopeIdOrNull,deviceId,instanceId,credentialRef]. Pairing and revocation
+    /// use devices.trust: followed by the compact JSON array [peerDeviceId,peerInstanceId].
     pub target_id: String,
 
     /// Use the target's limitVersion from budget.read or its grant version from
@@ -497,8 +522,8 @@ pub struct SettingsReceipt {
     pub versions: Vec<i64>,
 }
 
-/// Original handler for business, world and subscription window rules. The accounting
-/// handler also checks the established unit of account money and credits.
+/// Original handler for node, world and subscription window rules. The accounting handler
+/// also checks the established unit of account money and credits.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SetLimitParams {
     pub limit: BudgetLimit,
@@ -590,13 +615,9 @@ pub enum ResultEnum {
     Denied,
 }
 
-/// Some Stage-1 messages and original source references had no ownership fields at all.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListInboxParams {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 
@@ -604,15 +625,10 @@ pub struct ListInboxParams {
     pub scope: Option<ScopeKind>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub world_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ScopeKind {
-    Business,
-
-    World,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -631,20 +647,15 @@ pub struct InboxSnapshot {
 /// The role chat and the unified inbox display this same item ID. Owner-private items
 /// require the trusted control connection.
 ///
-/// Existing business records may omit scope and worldId together. An explicit scope always
-/// identifies its world.
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InboxItem {
     pub body: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
-
     pub conversation_id: String,
 
-    /// Unix time in milliseconds at the engine write. Zero means the legacy item has no recorded
-    /// creation time.
+    /// Unix time in milliseconds at the engine write.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at_ms: Option<i64>,
 
@@ -678,8 +689,10 @@ pub struct InboxItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub responses: Option<Vec<ItemResponse>>,
 
+    pub scope: ScopeKind,
+
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     /// For organization.changed this is the activity event ID. Its data.revisions lists the
     /// changed subjects, their new and previous versions and the author. Use revisions.read for
@@ -699,8 +712,7 @@ pub struct InboxItem {
 
     pub visibility: Visibility,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub world_id: Option<String>,
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -847,7 +859,7 @@ pub enum Status {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Visibility {
-    Business,
+    Node,
 
     Owner,
 
@@ -861,13 +873,11 @@ pub struct SystemMessagePage {
     pub position: SnapshotPosition,
 }
 
+/// Every scoped record carries an explicit world or node scope in this world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemMessage {
     pub body: String,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
 
     pub category: Category,
 
@@ -879,6 +889,11 @@ pub struct SystemMessage {
 
     pub kind: SystemMessageKind,
 
+    pub scope: ScopeKind,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
+
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_role: Option<RoleAddress>,
 
@@ -886,6 +901,8 @@ pub struct SystemMessage {
     pub state: Option<State>,
 
     pub updated_at_ms: i64,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -936,17 +953,16 @@ pub enum State {
     Cleared,
 }
 
-/// Some Stage-1 messages and original source references had no ownership fields at all.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubscribeSystemParams {
     pub after_sequence: i64,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub business_id: Option<String>,
+    pub scope: Option<ScopeKind>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub scope_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_id: Option<String>,

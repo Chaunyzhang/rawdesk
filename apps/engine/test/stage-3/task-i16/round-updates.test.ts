@@ -74,7 +74,7 @@ it('reads all committed round changes on reconnect even if the new reader missed
       state: 'completed', finalText: 'visible' });
     const read = (cursor: number) => f.write(tx => readWorldView(f.db, tx, { caller: owner, trustedOwner: true,
       after: cursor, request: { protocolMajor: 1, commandId: 'page', method: 'conversation.subscribe', target: editor,
-        params: { includeRoundActivity: true, afterSequence: cursor } } }, live)) as ConversationSnapshot<'wire'> & Partial<ConversationUpdate<'wire'>>;
+        params: { includeRoundActivity: true, afterSequence: cursor } } }, live)) as ConversationSnapshot & Partial<ConversationUpdate>;
     const page = read(after);
     // #18 delivers a completed draft as a round reply in the owner conversation.
     expect(page.replies).toContainEqual(expect.objectContaining({ body: 'visible', commitSequence: page.position.watermark }));
