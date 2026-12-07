@@ -14,10 +14,10 @@ it('batches marks after the caller yields and turns tracing off for resident wri
     writeFileSync(file, '');
     const mark = deliveryTiming(root)!;
     const ids = ['first', 'second'];
-    const flushed = mark('company', ids, 'received', 1);
+    const flushed = mark('world', ids, 'received', 1);
     ids.length = 0;
-    expect(deliveryTiming(root)!('company', ['first'], 'hostReceived', 2, 'attempt')).toBe(flushed);
-    expect(mark('other-company', ['first'], 'received', 3)).toBe(flushed);
+    expect(deliveryTiming(root)!('world', ['first'], 'hostReceived', 2, 'attempt')).toBe(flushed);
+    expect(mark('other-world', ['first'], 'received', 3)).toBe(flushed);
     expect(readFileSync(file, 'utf8')).toBe('');
     await flushed;
     const [a, b, c, d] = readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -25,7 +25,7 @@ it('batches marks after the caller yields and turns tracing off for resident wri
     expect(c).toEqual({ ...a, stage: 'hostReceived', atMs: 2, attemptId: 'attempt' });
     expect(new Set([a.correlationId, b.correlationId, d.correlationId]).size).toBe(3);
     unlinkSync(file);
-    await mark('company', ['first'], 'stdinWritten', 4, 'attempt');
+    await mark('world', ['first'], 'stdinWritten', 4, 'attempt');
     expect(existsSync(file)).toBe(false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

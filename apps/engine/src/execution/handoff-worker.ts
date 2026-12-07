@@ -54,7 +54,7 @@ function withdrawUnused(tx: TransactionReader, attempt: RoundAttempt<'wire'>, co
       attempt.inputState === 'consumed' || attempt.inputState === 'vendorAccepted') return;
   const { round } = attempt.binding;
   if (tx.readRow(launchRef(round.attemptId)) ||
-      (!sameInstance(attempt.binding.execution, tx.company) && attempt.inputState === 'possiblySent')) return;
+      (!sameInstance(attempt.binding.execution, tx.world) && attempt.inputState === 'possiblySent')) return;
   const intentId = tx.readRow({ domain: 'budget.consumption', id: 'round/' + round.attemptId })?.value.intentId;
   if (typeof intentId !== 'string') return;
   const reservation = tx.readRow({ domain: 'budget.reservation', id: intentId })?.value;
@@ -66,7 +66,7 @@ function withdrawUnused(tx: TransactionReader, attempt: RoundAttempt<'wire'>, co
 
 function abandonedTree(tx: TransactionReader, id: string) {
   const intent = tx.readRow(intentRef(id))?.value as MailIntent | undefined;
-  if (intent && !sameInstance(intent.execution, tx.company) && abandonedRequest(tx, intent.round, intent.intentId)) return intent.tree;
+  if (intent && !sameInstance(intent.execution, tx.world) && abandonedRequest(tx, intent.round, intent.intentId)) return intent.tree;
 }
 
 function revokeAuthority(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, generation: number, tokens: boolean) {
@@ -121,7 +121,7 @@ export function placementCommands(db: DatabaseSync, services: PlacementServices)
       const { role, occupancyGeneration, attemptId } = current;
       const trees = new Map<string, TreeRef>();
       for (const id of attemptsFor(db, role, occupancyGeneration)) {
-        if (!sameInstance(current.execution, tx.company)) {
+        if (!sameInstance(current.execution, tx.world)) {
           const attempt = tx.readRow(attemptRef(id))?.value;
           if (abandonedTree(tx, id) || attempt?.state === 'released' || (!tx.readRow(launchRef(id)) && attempt?.inputState === 'intentRecorded')) continue;
         }
@@ -260,7 +260,7 @@ export function placementWorker(db: DatabaseSync, commit: Commit, release: (seat
   };
 }
 
-// Register these commands on the company writer and resume its pending IDs on startup.
+// Register these commands on the world writer and resume its pending IDs on startup.
 // Replaying a command with the same ID also drives the originally committed handoff.
 export function placementExecution(db: DatabaseSync, writer: TransactionPort, commit: Commit, services: PlacementServices,
   release: (seat: ReleaseSeat) => Promise<void>) {

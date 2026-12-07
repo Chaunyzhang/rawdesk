@@ -11,7 +11,7 @@
           "description": "Read temporary roles, their current occupancy and chat addresses.",
           "properties": {
             "method": {"const": "organization.listWorkers"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/WorkerListParams"}
           },
           "x-kind": "query",
@@ -147,7 +147,7 @@
           "description": "Read the assignment, winning claimant, worktrees, original records and registered deliveries.",
           "properties": {
             "method": {"const": "assignments.read"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/AssignmentKey"}
           },
           "x-kind": "query",
@@ -196,7 +196,7 @@
           "description": "Read an authorized byte range and provenance of one registered version.",
           "properties": {
             "method": {"const": "artifacts.read"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ReadArtifactParams"}
           },
           "x-kind": "query",
@@ -209,7 +209,7 @@
   ],
   "definitions": {
     "RemoteAssignmentRef": {
-      "description": "The origin mailbox identifies the issuing company, role and group conversation. Keep this ownership version and its participants when the origin is offline.",
+      "description": "The origin mailbox identifies the issuing world, role and group conversation. Keep this ownership version and its participants when the origin is offline.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "assignmentId": {"$ref": "#/definitions/Assignment/properties/assignmentId"},
@@ -250,7 +250,7 @@
       "else": {"properties": {"chunks": {"minItems": 1}}}
     },
     "PeerDispatchParams": {
-      "description": "Submit to the local role. dispatch.offeredTo is the full address of the other company's role.",
+      "description": "Submit to the local role. dispatch.offeredTo is the full address of the other world's role.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "dispatch": {"$ref": "#/definitions/DispatchParams"},
@@ -343,7 +343,7 @@
       "additionalProperties": false,
       "properties": {
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "role": {"$ref": "base.json#/definitions/RoleAddress"},
         "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
         "parent": {"$ref": "base.json#/definitions/RoleAddress"},
@@ -421,7 +421,7 @@
         "groupId": {"type": "string", "minLength": 1},
         "relationId": {"type": "string", "minLength": 1},
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "assignmentId": {"type": "string", "minLength": 1},
         "businessId": {"type": "string", "minLength": 1},
         "dispatchCommandId": {"type": "string", "minLength": 1},
@@ -609,7 +609,7 @@
         "groupId": {"type": "string", "minLength": 1},
         "relationId": {"type": "string", "minLength": 1},
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "businessId": {"type": "string", "minLength": 1},
         "conversationId": {"type": "string", "minLength": 1},
         "messageId": {"type": "string", "minLength": 1},
@@ -712,7 +712,7 @@
       "additionalProperties": false,
       "properties": {
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "tokenDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         "role": {"$ref": "base.json#/definitions/RoleAddress"},
         "execution": {"$ref": "base.json#/definitions/InstanceAddress"},

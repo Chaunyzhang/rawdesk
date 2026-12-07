@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { BroadcastChannel, MessageChannel } from 'node:worker_threads';
 import { expect, it } from 'vitest';
-import { serveWriterCommands, type CompanyCommand } from '../../../src/runtime/writer-commands.js';
+import { serveWriterCommands, type WorldCommand } from '../../../src/runtime/writer-commands.js';
 
 it.each(['peerManagedTool', 'managedTool'])('keeps disconnect available during a pending %s observation', async action => {
   const { port1, port2 } = new MessageChannel();
   const observed = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const closed = Promise.withResolvers<void>();
-  const handler: CompanyCommand = async command => {
+  const handler: WorldCommand = async command => {
     if (command.params.action === action) { observed.resolve(); await release.promise; }
     return command.params.action;
   };

@@ -73,8 +73,8 @@ function authorizeInjection(tx: PrivacyReader, attempt: Pick<RoundAttempt<'wire'
   const bound = attempt !== undefined &&
     (boundaryLaunchId !== undefined || attempt.state === 'starting' || attempt.state === 'inRound' || attempt.state === 'waitingOwner') &&
     isDeepStrictEqual(attempt.binding.round, round) && isDeepStrictEqual(attempt.binding.execution, peer) &&
-    attempt.binding.businessId === businessId && role.companyId === tx.company.companyId &&
-    role.deviceId === tx.company.deviceId && role.instanceId === tx.company.instanceId;
+    attempt.binding.businessId === businessId && role.worldId === tx.world.worldId &&
+    role.deviceId === tx.world.deviceId && role.instanceId === tx.world.instanceId;
   const outcomes: { credentialRef: string; result: InjectionResult }[] = [];
   const changes: AuditChanges = { rows: [] };
   for (const [credentialRef, frozenVersion] of requested) {

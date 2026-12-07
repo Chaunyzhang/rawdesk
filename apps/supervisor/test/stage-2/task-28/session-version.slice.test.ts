@@ -21,7 +21,7 @@ type Ports = Parameters<typeof sessionVersions>[3];
 type Running = Parameters<ReturnType<typeof sessionVersions>['probe']>[1];
 type Claim = Parameters<ReturnType<typeof sessionVersions>['restore']>[0]['claim'];
 const device = { deviceId: 'device', instanceId: 'test' };
-const role = { ...device, companyId: 'company', roleId: 'role' };
+const role = { ...device, worldId: 'world', roleId: 'role' };
 const tree = (id: string): TreeRef => ({ treeId: id, launchId: id, treeGeneration: 1 });
 const positions: StreamPosition[] = [{ stream: 'rawOutput', consumer: 'driverHost', contiguousThrough: 14, gaps: [] }];
 const target: VendorRoundRef = { round: { role, roundId: 'round', attemptId: 'attempt', sessionId: 'seat', occupancyGeneration: 1 },

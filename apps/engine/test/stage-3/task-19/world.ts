@@ -5,36 +5,36 @@ import { BroadcastChannel } from 'node:worker_threads';
 import { canonicalOwnerJSON, challengeRequest, issueOwnerChallenge } from '@rawdesk/command-runtime/owner-authorize';
 import { executeApprovalOwnerChange, readApprovalCard, requestApprovalHandler } from '@rawdesk/command-runtime/managed-action';
 import type { WireCommandEnvelope } from '@rawdesk/contracts/base';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { lookupTool, approvalDecisionCommands, managedToolActions, notifyDecisions, notifyRemoteDecision } from '../../../src/execution/approval-commands.js';
 import { closePeerApprovals, recordRemoteToolReport, reconcilePeerApproval } from '../../../src/execution/peer-approval.js';
 import { workCommands } from '../../../src/execution/work-commands.js';
 import { interruptHandler } from '../../../src/execution/intervene.js';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import { reconcileAction } from '../../../src/execution/provider-requests.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { put } from '../../../src/execution/wake.js';
 import { createFinalReaders } from '../../../src/runtime/final-reader.js';
-import { companyReaders, sessionReadContext } from '../../../src/runtime/readers.js';
+import { worldReaders, sessionReadContext } from '../../../src/runtime/readers.js';
 import { controls as ownerControls } from '../../../src/runtime/owner-control.js';
-import { companyFile, type Start } from '../../../src/runtime/writer-config.js';
-import { company, host, owner } from '../../stage-2/task-4/fixture.js';
+import { worldFile, type Start } from '../../../src/runtime/writer-config.js';
+import { world, host, owner } from '../../stage-2/task-4/fixture.js';
 
-export function approvalCompany(root: string, inProcess = false, controls = new Map()) {
-  const db = openCompanyDatabase({ company, path: join(root, 'company.sqlite') });
-  const writer = companyTransactions(db, company);
-  const commit = companyCommit(writer, company, owner);
+export function approvalWorld(root: string, inProcess = false, controls = new Map()) {
+  const db = openWorldDatabase({ world, path: join(root, 'world.sqlite') });
+  const writer = worldTransactions(db, world);
+  const commit = worldCommit(writer, world, owner);
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const control = { address: company, controlId: 'test-owner', publicKey };
+  const control = { address: world, controlId: 'test-owner', publicKey };
   const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'host-process' } as Start;
   const committed = new BroadcastChannel(randomUUID());
-  const deps = { options, company, db, writer, commit, committed };
-  const commands = approvalDecisionCommands({ ...deps, decisionsChanged: inProcess ? () => {} : notifyDecisions(options, company, controls, db), schedule() {} });
+  const deps = { options, world, db, writer, commit, committed };
+  const commands = approvalDecisionCommands({ ...deps, decisionsChanged: inProcess ? () => {} : notifyDecisions(options, world, controls, db), schedule() {} });
   const card = (actionId: string) => commit('test.card', tx => readApprovalCard(tx, { actionId }, owner));
   function signed(method: string, targetId: string, expectedVersion: number, params: Record<string, unknown>) {
-    const command = { protocolMajor: 1, commandId: randomUUID(), method, target: company, expectedVersion, params };
-    const challenge = issueOwnerChallenge(writer, { protocolMajor: 1, target: company, commandId: randomUUID(), method: 'owner.challenge', params: challengeRequest(command, targetId) }, owner, control);
+    const command = { protocolMajor: 1, commandId: randomUUID(), method, target: world, expectedVersion, params };
+    const challenge = issueOwnerChallenge(writer, { protocolMajor: 1, target: world, commandId: randomUUID(), method: 'owner.challenge', params: challengeRequest(command, targetId) }, owner, control);
     if ('error' in challenge) throw Error(JSON.stringify(challenge.error));
     const proof = { challenge: challenge.result, signature: sign('sha256', Buffer.from(canonicalOwnerJSON(challenge.result)), privateKey).toString('base64') };
     return { ...command, params: { ...params, proof } };
@@ -51,7 +51,7 @@ export function approvalCompany(root: string, inProcess = false, controls = new 
     },
     observedRequest(actionId: string, observed: Parameters<typeof lookupTool>[0]) {
       return commit('test.request', tx => requestApprovalHandler(lookupTool(observed)).decide(tx, {
-        protocolMajor: 1, commandId: randomUUID(), method: 'approvals.request', target: company, params: { actionId }
+        protocolMajor: 1, commandId: randomUUID(), method: 'approvals.request', target: world, params: { actionId }
       }, owner));
     },
     observedCard(actionId: string, observed: Parameters<typeof lookupTool>[0]) {
@@ -60,7 +60,7 @@ export function approvalCompany(root: string, inProcess = false, controls = new 
     interrupt(round: RoundRef) {
       const work = workCommands({ ...deps, mutations: new Map([['occupancy.interrupt', interruptHandler]]),
         artifactStore: {} as never, liveControls: controls, schedule() {},
-        decisionsChanged: (id, execution) => notifyRemoteDecision(options, company, execution, id) });
+        decisionsChanged: (id, execution) => notifyRemoteDecision(options, world, execution, id) });
       return work.handlers.get('occupancy.interrupt')!({ protocolMajor: 1, commandId: randomUUID(),
         method: 'occupancy.interrupt', target: round.role, params: { round } }, owner);
     },
@@ -70,13 +70,13 @@ export function approvalCompany(root: string, inProcess = false, controls = new 
     },
     async publicCard(actionId: string, entry: URL) {
       const readers = createFinalReaders(entry);
-      const directory = dirname(companyFile(options, company.companyId));
+      const directory = dirname(worldFile(options, world.worldId));
       mkdirSync(dirname(directory), { recursive: true });
       if (!existsSync(directory)) symlinkSync(root, directory, process.platform === 'win32' ? 'junction' : 'dir');
       try {
-        const read = companyReaders(options, ownerControls(options, new SharedArrayBuffer(197)), readers)['approvals.read']!;
-        const context = sessionReadContext(company, () => { throw Error('Unexpected snapshot'); });
-        const wire = { protocolMajor: 1, method: 'approvals.read', target: company, commandId: randomUUID(), params: { actionId } };
+        const read = worldReaders(options, ownerControls(options, new SharedArrayBuffer(197)), readers)['approvals.read']!;
+        const context = sessionReadContext(world, () => { throw Error('Unexpected snapshot'); });
+        const wire = { protocolMajor: 1, method: 'approvals.read', target: world, commandId: randomUUID(), params: { actionId } };
         for await (const response of read(wire, { ...context, caller: owner })) return response;
       } finally { await readers.closeFinalReaders(); }
     },
@@ -88,7 +88,7 @@ export function approvalCompany(root: string, inProcess = false, controls = new 
       return signed(reason ? 'approvals.reject' : 'approvals.approve', approvalId, version,
         { approvalId, actionId, bindingDigest, ...(reason && { reason }) });
     },
-    rules(operation: string) { return send(signed('approvals.setRules', 'approvals.rules:' + company.companyId, 0, { rules: [{ operation, ruleId: 'count' }] })); },
+    rules(operation: string) { return send(signed('approvals.setRules', 'approvals.rules:' + world.worldId, 0, { rules: [{ operation, ruleId: 'count' }] })); },
     lost(execution: typeof host, generation: number) { commit('test.lost', tx => closePeerApprovals(db, tx, execution, generation)); },
     reconnect(execution: typeof host, generation: number) { commit('test.reconnect', tx => put(tx, {
       domain: 'devices.connection', id: JSON.stringify([execution.deviceId, execution.instanceId]) }, { connectionGeneration: generation, trustVersion: 1 })); },

@@ -121,7 +121,7 @@ pub struct VendorRoundRef {
     pub vendor_session_id: String,
 }
 
-/// Original RawDesk round attempt. The role address names the holding company. The execution
+/// Original RawDesk round attempt. The role address names the holding world. The execution
 /// endpoint is bound independently.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -140,13 +140,13 @@ pub struct RoundRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleAddress {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     pub role_id: String,
+
+    pub world_id: String,
 }
 
 /// Only a durable contiguous prefix may be acknowledged. The enclosing frame fixes the tree
@@ -250,8 +250,6 @@ pub enum MessageCauseKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageAuthor {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
@@ -259,6 +257,8 @@ pub struct MessageAuthor {
     pub kind: SenderKind,
 
     pub subject_id: String,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -307,8 +307,8 @@ pub struct RoundPermit {
 /// The writer fixes these facts for this attempt. An empty window list means the optional
 /// account brake does not apply.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoundBinding {
@@ -320,9 +320,6 @@ pub struct RoundBinding {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
 
     pub driver_version: String,
 
@@ -342,6 +339,9 @@ pub struct RoundBinding {
     pub scope: Option<ScopeKind>,
 
     pub settings_version: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -349,7 +349,7 @@ pub struct RoundBinding {
 pub enum ScopeKind {
     Business,
 
-    Company,
+    World,
 }
 
 /// The driver-host verified that the original open input was never sent to the vendor. Echo
@@ -643,8 +643,8 @@ pub enum InterruptRoundKind {
     DriverInterrupt,
 }
 
-/// A CLI stdout control response has a request ID but no round ID. The company writer
-/// resolves the original send on the authenticated tree.
+/// A CLI stdout control response has a request ID but no round ID. The world writer resolves
+/// the original send on the authenticated tree.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlResponse {
@@ -1082,7 +1082,7 @@ pub enum State {
 }
 
 /// The engine sends this after durably committing the driver report. Echo the report's
-/// header.requestId on the return connection and give the company commit sequence for that
+/// header.requestId on the return connection and give the world commit sequence for that
 /// report.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1124,20 +1124,20 @@ pub enum OccurrenceInputKind {
     Occurrence,
 }
 
-/// A workspace is selected separately. Company work omits businessId, business work
-/// identifies both owners.
+/// A workspace is selected separately. World work omits businessId, business work identifies
+/// both owners.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
 
-    pub company_id: String,
-
     pub scope: ScopeKind,
+
+    pub world_id: String,
 }
 
 /// Negotiated open for a batch that can include an occurrence. A peer with no occurrence

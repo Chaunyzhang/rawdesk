@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "devices.json",
-  "title": "RawDesk paired devices, cross-company mail and attachment transfer",
+  "title": "RawDesk paired devices, cross-world mail and attachment transfer",
   "x-error": {"$ref": "base.json#/definitions/CommandError"},
   "allOf": [
     {"$ref": "base.json#/definitions/CommandEnvelope"},
@@ -18,7 +18,7 @@
       },
       {
         "description": "Locate a self-managed VM as a pairing candidate.",
-        "properties": {"method": {"const": "devices.attachVm"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"}, "params": {"$ref": "#/definitions/VirtualMachineLocation"}},
+        "properties": {"method": {"const": "devices.attachVm"}, "target": {"$ref": "base.json#/definitions/WorldAddress"}, "params": {"$ref": "#/definitions/VirtualMachineLocation"}},
         "x-kind": "command", "x-owner": "devices", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/PeerIdentity"}
       },
       {
@@ -41,17 +41,17 @@
         "x-kind": "command", "x-owner": "privacy", "x-callers": ["trustedOwner"], "x-result": {"$ref": "owner.json#/definitions/OwnerChangeReceipt"}
       },
       {
-        "description": "Change an individual credential or browser identity grant on its owning company.",
-        "properties": {"method": {"const": "privacy.setGrant"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"}, "params": {"$ref": "owner.json#/definitions/SetResourceGrantParams"}},
+        "description": "Change an individual credential or browser identity grant on its owning world.",
+        "properties": {"method": {"const": "privacy.setGrant"}, "target": {"$ref": "base.json#/definitions/WorldAddress"}, "params": {"$ref": "owner.json#/definitions/SetResourceGrantParams"}},
         "required": ["expectedVersion"], "x-kind": "command", "x-owner": "privacy", "x-callers": ["trustedOwner"], "x-result": {"$ref": "owner.json#/definitions/OwnerChangeReceipt"}
       },
       {
-        "description": "给本公司岗位发信，recipients 填一个完整岗位地址，带上 messageId 和 body。省略 conversationId 使用双方的专属会话，岗位给老板发信时 recipients 填 []。群聊用 kind=post 和 mentions 点名。也支持跨公司信、盲评答复和揭示。",
-        "properties": {"method": {"const": "conversation.send"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"}, "params": {"$ref": "#/definitions/SendMailParams"}},
+        "description": "给本世界岗位发信，recipients 填一个完整岗位地址，带上 messageId 和 body。省略 conversationId 使用双方的专属会话，岗位给老板发信时 recipients 填 []。群聊用 kind=post 和 mentions 点名。也支持跨世界信、盲评答复和揭示。",
+        "properties": {"method": {"const": "conversation.send"}, "target": {"$ref": "base.json#/definitions/WorldAddress"}, "params": {"$ref": "#/definitions/SendMailParams"}},
         "x-kind": "command", "x-owner": "conversations", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/SendMailResult"}
       },
       {
-        "description": "Cancel an unsent cross-company letter or restrict a possibly sent letter to original receipt lookup.",
+        "description": "Cancel an unsent cross-world letter or restrict a possibly sent letter to original receipt lookup.",
         "properties": {"method": {"const": "devices.cancelMail"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/CancelPeerMailParams"}},
         "not": {"required": ["expectedVersion"]},
         "x-kind": "command", "x-owner": "devices", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/CancelPeerMailResult"}
@@ -62,7 +62,7 @@
         "x-kind": "query", "x-owner": "conversations", "x-callers": ["owner", "role"], "x-result": {"$ref": "intervention.json#/definitions/DeliveryStatus"}
       },
       {
-        "description": "从自己的岗位派活。给本公司岗位时，target 填自己，offeredTo 填接单岗位完整地址，带上 workspace、messageId 和正文 body，可省略 conversationId。引擎把正文送进对方信箱并唤醒它，交货回到原单。公开招领和跨公司派单仍需指定会话。",
+        "description": "从自己的岗位派活。给本世界岗位时，target 填自己，offeredTo 填接单岗位完整地址，带上 workspace、messageId 和正文 body，可省略 conversationId。引擎把正文送进对方信箱并唤醒它，交货回到原单。公开招领和跨世界派单仍需指定会话。",
         "properties": {"method": {"const": "assignments.dispatch"}, "target": {"$ref": "base.json#/definitions/RoleAddress"}, "params": {"$ref": "#/definitions/DispatchAssignmentParams"}},
         "x-kind": "command", "x-owner": "assignments", "x-callers": ["owner", "role"], "x-result": {"$ref": "work.json#/definitions/AssignmentView"}
       },
@@ -83,7 +83,7 @@
       },
       {
         "description": "Read a local artifact or an authorized range of a scoped peer version.",
-        "properties": {"method": {"const": "artifacts.read"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"}, "params": {"$ref": "#/definitions/ReadAssetParams"}},
+        "properties": {"method": {"const": "artifacts.read"}, "target": {"$ref": "base.json#/definitions/WorldAddress"}, "params": {"$ref": "#/definitions/ReadAssetParams"}},
         "x-kind": "query", "x-owner": "artifact-store", "x-callers": ["owner", "role"], "x-result": {"$ref": "#/definitions/ReadAssetResult"}
       },
       {
@@ -168,7 +168,7 @@
         "recipients": {"type": "array", "maxItems": 1, "items": {"$ref": "base.json#/definitions/RoleAddress"}},
         "messageId": {"$ref": "#/definitions/Id"}, "body": {"type": "string"},
         "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
-        "scope": {"$ref": "base.json#/definitions/ScopeKind"}, "companyId": {"$ref": "#/definitions/Id"}, "businessId": {"$ref": "#/definitions/Id"},
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"}, "worldId": {"$ref": "#/definitions/Id"}, "businessId": {"$ref": "#/definitions/Id"},
         "groupId": {"$ref": "#/definitions/Id"}, "relationId": {"$ref": "#/definitions/Id"},
         "mentions": {"$ref": "base.json#/definitions/SendMessageParams/properties/mentions"},
         "causeKind": {"$ref": "base.json#/definitions/MessageCauseKind"}, "causeId": {"$ref": "#/definitions/Id"}
@@ -191,7 +191,7 @@
       "description": "The original directed outbox identity, independent of the current connection and the cancellation command ID.",
       "type": "object", "additionalProperties": false,
       "properties": {
-        "source": {"$ref": "base.json#/definitions/CompanyAddress"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "source": {"$ref": "base.json#/definitions/WorldAddress"}, "target": {"$ref": "base.json#/definitions/WorldAddress"},
         "sourceGeneration": {"$ref": "#/definitions/PositiveSequence"}, "commandId": {"$ref": "#/definitions/Id"}
       },
       "required": ["source", "target", "sourceGeneration", "commandId"]
@@ -212,7 +212,7 @@
       "properties": {
         "offeredTo": {"$ref": "base.json#/definitions/RoleAddress"}, "workspace": {"$ref": "base.json#/definitions/WorkspaceRef"},
         "messageId": {"$ref": "#/definitions/Id"}, "body": {"$ref": "work.json#/definitions/DispatchParams/properties/body"},
-        "scope": {"$ref": "base.json#/definitions/ScopeKind"}, "companyId": {"$ref": "#/definitions/Id"}, "businessId": {"$ref": "#/definitions/Id"},
+        "scope": {"$ref": "base.json#/definitions/ScopeKind"}, "worldId": {"$ref": "#/definitions/Id"}, "businessId": {"$ref": "#/definitions/Id"},
         "groupId": {"$ref": "#/definitions/Id"}, "relationId": {"$ref": "#/definitions/Id"}, "causeId": {"$ref": "#/definitions/Id"}
       },
       "required": ["offeredTo", "workspace", "messageId", "body"],
@@ -229,7 +229,7 @@
     ]},
     "AssignmentReadTarget": {"oneOf": [
       {"$ref": "base.json#/definitions/RoleAddress"},
-      {"$ref": "base.json#/definitions/CompanyAddress"}
+      {"$ref": "base.json#/definitions/WorldAddress"}
     ]},
     "ReadAssignmentParams": {"oneOf": [
       {"$ref": "#/definitions/PeerAssignmentLookup"},
@@ -252,21 +252,21 @@
       {"$ref": "work.json#/definitions/PeerArtifactChunk"},
       {"$ref": "work.json#/definitions/ArtifactChunk"}
     ]},
-    "DeviceQueryTarget": {"oneOf": [{"$ref": "base.json#/definitions/CompanyAddress"}, {"$ref": "base.json#/definitions/InstanceAddress"}]},
+    "DeviceQueryTarget": {"oneOf": [{"$ref": "base.json#/definitions/WorldAddress"}, {"$ref": "base.json#/definitions/InstanceAddress"}]},
     "PeerIdentity": {
-      "description": "Fingerprint of the authenticated pairing public key (SHA-256 hex). A company holds its named company. An executor serves the explicitly granted company addresses.",
+      "description": "Fingerprint of the authenticated pairing public key (SHA-256 hex). A world holds its named world. An executor serves the explicitly granted world addresses.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "address": {"$ref": "base.json#/definitions/InstanceAddress"},
         "mode": {"$ref": "base.json#/definitions/InstanceMode"},
         "fingerprint": {"$ref": "#/definitions/Digest"},
-        "companyId": {"$ref": "#/definitions/Id"},
-        "allowedCompanies": {"type": "array", "uniqueItems": true, "items": {"$ref": "base.json#/definitions/CompanyAddress"}}
+        "worldId": {"$ref": "#/definitions/Id"},
+        "allowedWorlds": {"type": "array", "uniqueItems": true, "items": {"$ref": "base.json#/definitions/WorldAddress"}}
       },
       "required": ["address", "mode", "fingerprint"],
-      "if": {"properties": {"mode": {"const": "company"}}},
-      "then": {"required": ["companyId"], "not": {"required": ["allowedCompanies"]}},
-      "else": {"required": ["allowedCompanies"], "not": {"required": ["companyId"]}}
+      "if": {"properties": {"mode": {"const": "world"}}},
+      "then": {"required": ["worldId"], "not": {"required": ["allowedWorlds"]}},
+      "else": {"required": ["allowedWorlds"], "not": {"required": ["worldId"]}}
     },
     "TrustSubject": {
       "description": "Bind this peer and its observed connection generation in the signed operation digest. Offline revocation references the retained registration generation.",
@@ -287,9 +287,9 @@
       "required": ["source", "target", "sourceGeneration", "connectionGeneration", "protocolMajors", "channel"]
     },
     "PairParams": {
-      "oneOf": [{"$ref": "#/definitions/CompanyPairParams"}, {"$ref": "#/definitions/DevicePairParams"}]
+      "oneOf": [{"$ref": "#/definitions/WorldPairParams"}, {"$ref": "#/definitions/DevicePairParams"}]
     },
-    "CompanyPairParams": {
+    "WorldPairParams": {
       "description": "pairingId refers to the one-time code exchange. The code itself is not part of a durable command or audit record.",
       "type": "object", "additionalProperties": false,
       "properties": {"subject": {"$ref": "#/definitions/TrustSubject"}, "pairingId": {"$ref": "#/definitions/Id"}, "proof": {"$ref": "owner.json#/definitions/SignedProof"}},
@@ -301,9 +301,9 @@
       "required": ["subject", "pairingId", "proof"]
     },
     "UnpairParams": {
-      "oneOf": [{"$ref": "#/definitions/CompanyUnpairParams"}, {"$ref": "#/definitions/DeviceUnpairParams"}]
+      "oneOf": [{"$ref": "#/definitions/WorldUnpairParams"}, {"$ref": "#/definitions/DeviceUnpairParams"}]
     },
-    "CompanyUnpairParams": {
+    "WorldUnpairParams": {
       "type": "object", "additionalProperties": false,
       "properties": {"subject": {"$ref": "#/definitions/TrustSubject"}, "proof": {"$ref": "owner.json#/definitions/SignedProof"}},
       "required": ["subject", "proof"]
@@ -314,7 +314,7 @@
       "required": ["subject", "proof"]
     },
     "LocalProofBinding": {
-      "if": {"properties": {"target": {"required": ["companyId"]}}},
+      "if": {"properties": {"target": {"required": ["worldId"]}}},
       "then": {"properties": {"params": {"properties": {"proof": {"$ref": "owner.json#/definitions/SignedProof"}}}}},
       "else": {"properties": {"params": {"properties": {"proof": {"$ref": "owner.json#/definitions/DeviceSignedProof"}}}}}
     },
@@ -376,7 +376,7 @@
       "description": "Stable occurrence, reused across connections. A sequence starts at 1 for each directed source generation and target. Sender and receiver commits belong to separate databases. Absence of the target commit means unconfirmed.",
       "type": "object", "additionalProperties": false,
       "properties": {
-        "source": {"$ref": "base.json#/definitions/CompanyAddress"}, "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "source": {"$ref": "base.json#/definitions/WorldAddress"}, "target": {"$ref": "base.json#/definitions/WorldAddress"},
         "sourceGeneration": {"$ref": "#/definitions/PositiveSequence"}, "sourceSequence": {"$ref": "#/definitions/PositiveSequence"},
         "commandId": {"$ref": "#/definitions/Id"}, "paramsDigest": {"$ref": "#/definitions/Digest"},
         "sourceCommitSequence": {"$ref": "#/definitions/PositiveSequence"}, "targetCommitSequence": {"$ref": "#/definitions/PositiveSequence"}

@@ -22,20 +22,20 @@ CREATE INDEX collaboration_letter_version ON collaboration_letters(chat, ver);
 CREATE TEMP TABLE collaboration_first_member AS
 WITH observed AS (
   SELECT chat, ver, sender ->> '$.kind' AS kind, sender ->> '$.subjectId' AS subject,
-         sender ->> '$.companyId' AS company, sender ->> '$.instanceId' AS instance,
+         sender ->> '$.worldId' AS world, sender ->> '$.instanceId' AS instance,
          sender ->> '$.deviceId' AS device FROM collaboration_letters
   UNION ALL
-  SELECT l.chat, l.ver, 'role', r.value ->> '$.roleId', r.value ->> '$.companyId',
+  SELECT l.chat, l.ver, 'role', r.value ->> '$.roleId', r.value ->> '$.worldId',
          r.value ->> '$.instanceId', r.value ->> '$.deviceId'
   FROM collaboration_letters l, json_each(l.recipients) r
   JOIN current_rows d ON d.domain = 'conversations.delivery' AND d.id = json_array(l.id, r.value ->> '$.roleId')
     AND d.value_json ->> '$.messageId' = l.id AND d.value_json ->> '$.memberVersion' = l.ver
-    AND (d.value_json ->> '$.recipient.roleId', d.value_json ->> '$.recipient.companyId',
+    AND (d.value_json ->> '$.recipient.roleId', d.value_json ->> '$.recipient.worldId',
          d.value_json ->> '$.recipient.instanceId', d.value_json ->> '$.recipient.deviceId') =
-        (r.value ->> '$.roleId', r.value ->> '$.companyId', r.value ->> '$.instanceId', r.value ->> '$.deviceId')
+        (r.value ->> '$.roleId', r.value ->> '$.worldId', r.value ->> '$.instanceId', r.value ->> '$.deviceId')
 )
-SELECT chat, kind, subject, company, instance, device, min(ver) AS first_version
-FROM observed GROUP BY chat, kind, subject, company, instance, device;
+SELECT chat, kind, subject, world, instance, device, min(ver) AS first_version
+FROM observed GROUP BY chat, kind, subject, world, instance, device;
 CREATE INDEX collaboration_member_history ON collaboration_first_member(chat, first_version);
 
 -- An intact send log witnesses the membership-changing send for every version.
@@ -64,8 +64,8 @@ WITH send_history AS (
   FROM versions v JOIN current_rows p ON p.domain='conversations.membership' AND p.id=v.chat AND p.version>v.ver
   JOIN json_each(p.value_json, '$.members') member
   JOIN collaboration_first_member f ON f.chat=v.chat AND f.first_version<=v.ver
-    AND (f.kind, f.subject, f.company, f.instance, f.device) =
-        (member.value ->> '$.kind', member.value ->> '$.subjectId', member.value ->> '$.companyId',
+    AND (f.kind, f.subject, f.world, f.instance, f.device) =
+        (member.value ->> '$.kind', member.value ->> '$.subjectId', member.value ->> '$.worldId',
          member.value ->> '$.instanceId', member.value ->> '$.deviceId')
   GROUP BY v.chat, v.ver
 )
@@ -171,9 +171,9 @@ WHEN NEW.domain='assignments.action' AND (
       AND ((NEW.value_json ->> '$.kind'='withdraw' AND s.value_json ->> '$.status'='withdrawn')
         OR (NEW.value_json ->> '$.kind'='transfer' AND s.value_json ->> '$.status'='claimed'
           AND (s.value_json ->> '$.assignee.deviceId',s.value_json ->> '$.assignee.instanceId',
-               s.value_json ->> '$.assignee.companyId',s.value_json ->> '$.assignee.roleId') =
+               s.value_json ->> '$.assignee.worldId',s.value_json ->> '$.assignee.roleId') =
               (NEW.value_json ->> '$.toRole.deviceId',NEW.value_json ->> '$.toRole.instanceId',
-               NEW.value_json ->> '$.toRole.companyId',NEW.value_json ->> '$.toRole.roleId')))
+               NEW.value_json ->> '$.toRole.worldId',NEW.value_json ->> '$.toRole.roleId')))
   )
 )
 BEGIN
@@ -201,9 +201,9 @@ WHEN NEW.request_json ->> '$.method'='assignments.returnForRework' AND EXISTS (
   SELECT 1 FROM current_rows s WHERE s.domain='assignments.state' AND s.id=NEW.request_json ->> '$.params.assignmentId'
     AND (s.value_json ->> '$.status'<>'claimed' OR
       (s.value_json ->> '$.assignee.deviceId',s.value_json ->> '$.assignee.instanceId',
-       s.value_json ->> '$.assignee.companyId',s.value_json ->> '$.assignee.roleId') IS NOT
+       s.value_json ->> '$.assignee.worldId',s.value_json ->> '$.assignee.roleId') IS NOT
       (NEW.receipt_json ->> '$.result.role.deviceId',NEW.receipt_json ->> '$.result.role.instanceId',
-       NEW.receipt_json ->> '$.result.role.companyId',NEW.receipt_json ->> '$.result.role.roleId'))
+       NEW.receipt_json ->> '$.result.role.worldId',NEW.receipt_json ->> '$.result.role.roleId'))
 )
 BEGIN
   SELECT RAISE(ABORT,'rework does not address the current assignee');
@@ -226,14 +226,14 @@ WHEN NEW.domain='conversations.revealDelivery' AND (
       AND d.value_json ->> '$.messageId'=m.id
       AND d.value_json ->> '$.memberVersion'=m.value_json ->> '$.memberVersion'
       AND (d.value_json ->> '$.recipient.deviceId',d.value_json ->> '$.recipient.instanceId',
-           d.value_json ->> '$.recipient.companyId',d.value_json ->> '$.recipient.roleId') =
+           d.value_json ->> '$.recipient.worldId',d.value_json ->> '$.recipient.roleId') =
           (NEW.value_json ->> '$.mail.role.deviceId',NEW.value_json ->> '$.mail.role.instanceId',
-           NEW.value_json ->> '$.mail.role.companyId',NEW.value_json ->> '$.mail.role.roleId')
+           NEW.value_json ->> '$.mail.role.worldId',NEW.value_json ->> '$.mail.role.roleId')
     JOIN json_each(v.value_json, '$.members') r ON r.value ->> '$.kind'='role'
       AND r.value ->> '$.subjectId'=d.value_json ->> '$.recipient.roleId'
-      AND (r.value ->> '$.deviceId',r.value ->> '$.instanceId',r.value ->> '$.companyId',r.value ->> '$.subjectId') =
+      AND (r.value ->> '$.deviceId',r.value ->> '$.instanceId',r.value ->> '$.worldId',r.value ->> '$.subjectId') =
           (NEW.value_json ->> '$.mail.role.deviceId',NEW.value_json ->> '$.mail.role.instanceId',
-           NEW.value_json ->> '$.mail.role.companyId',NEW.value_json ->> '$.mail.role.roleId')
+           NEW.value_json ->> '$.mail.role.worldId',NEW.value_json ->> '$.mail.role.roleId')
     WHERE b.conversation_id=NEW.value_json ->> '$.conversationId' AND b.reply_id=NEW.value_json ->> '$.replyId'
       AND b.conversation_id=NEW.value_json ->> '$.mail.conversationId'
       AND m.value_json ->> '$.commandId'=NEW.value_json ->> '$.receipt.commandId'

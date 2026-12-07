@@ -97,7 +97,7 @@ export function accountHandlers(ports: AccountCommandPorts) {
       const rejected = checkCaller(request, caller);
       if (rejected) return rejected;
       const { target, commandId, expectedVersion, params: { selection, occupancyGeneration, mode } } = request;
-      const scope = readExecutionScope(tx.company.companyId, request.params.scope);
+      const scope = readExecutionScope(tx.world.worldId, request.params.scope);
       if (!canAppointRole(tx, target)) return failure(commandId, 'NOT_FOUND', 'target.roleId');
       if (scope.businessId !== undefined) {
         const business = organizationObject(tx, { kind: 'node', id: scope.businessId });
@@ -117,8 +117,8 @@ export function accountHandlers(ports: AccountCommandPorts) {
       if (!mode) return failure(commandId, 'INVALID_ARGUMENT', 'params.mode');
       if (!ports.handoff) return failure(commandId, 'PROTOCOL_UNSUPPORTED', 'occupancy.handoff');
       const originalScope: ExecutionScope = typeof current.businessId === 'string'
-        ? { scope: 'business', companyId: target.companyId, businessId: current.businessId }
-        : { scope: 'company', companyId: target.companyId };
+        ? { scope: 'business', worldId: target.worldId, businessId: current.businessId }
+        : { scope: 'world', worldId: target.worldId };
       const previousSelection = readAccountBinding(tx, target, originalScope)?.selection ??
         ports.legacySelection?.(tx, target, originalScope);
       const handoff = ports.handoff(tx, { request, caller, binding, mode, originalOccupant: current,
@@ -140,7 +140,7 @@ export function accountHandlers(ports: AccountCommandPorts) {
       const { commandId, target, params: { agent, scope, occupancyGeneration, mode, model } } = request;
       const denied = checkHarnessCaller(request, caller);
       if (denied) return failure(commandId, denied, 'target');
-      const prior = readAccountBinding(tx, target, scope)?.selection ?? ports.legacySelection?.(tx, target, readExecutionScope(tx.company.companyId, scope));
+      const prior = readAccountBinding(tx, target, scope)?.selection ?? ports.legacySelection?.(tx, target, readExecutionScope(tx.world.worldId, scope));
       const login = ports.agentLogin?.(tx, agent, prior);
       if (!login || !sameAgent(agent, login.registration)) return failure(commandId, 'NOT_FOUND', 'params.agent');
       const registered = registerAccount(tx, login.registration, undefined, login.legacyLoginRef);

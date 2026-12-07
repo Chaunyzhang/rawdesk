@@ -13,21 +13,21 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, it, vi } from 'vitest';
 import { createLanNode } from '@rawdesk/device-transport/lan';
 import { socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
-import { reconnectCompanyPeer } from '@rawdesk/privacy/device-trust';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { reconnectWorldPeer } from '@rawdesk/privacy/device-trust';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import type { Launch } from '../../../src/execution/peer-placement.js';
-import { companyForPeer } from '../task-17/company.js';
+import { worldForPeer } from '../task-17/world.js';
 import { closeOccupant } from '@rawdesk/occupancy/close-worker';
 import { interruptHandler } from '../../../src/execution/intervene.js';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { roundWriterActions } from '../../../src/execution/reconnect-actions.js';
 import { roundControls } from '../../../src/execution/round-control.js';
-import { companySessions, groups } from '../../../src/runtime/readers.js';
+import { worldSessions, groups } from '../../../src/runtime/readers.js';
 import { createSessionTools } from '../../../src/mcp/server.js';
 import type { Start } from '../../../src/runtime/writer-config.js';
-import { owner, company } from '../../stage-2/task-4/fixture.js';
+import { owner, world } from '../../stage-2/task-4/fixture.js';
 
 const hostProcesses = vi.hoisted(() => new Map<ChildProcess, Promise<unknown>>());
 
@@ -64,18 +64,18 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
   const load = (path: string) => import(pathToFileURL(join(checkout, 'apps/supervisor', path)).href);
   const [{ peerRoundRoute }, { identity, trust }, { readInventory }] = await Promise.all([
     'src/peer-round-route.ts', 'test/stage-3/task-17/lan-fixture.ts', 'src/inventory.ts'].map(load));
-  const root = mkdtempSync(join(tmpdir(), 'rd-replay20-')), hostRoot = join(root, 'company-device', 'instances', 'instance'), execRoot = join(root, 'executor-device', 'instances', 'blue');
+  const root = mkdtempSync(join(tmpdir(), 'rd-replay20-')), hostRoot = join(root, 'world-device', 'instances', 'instance'), execRoot = join(root, 'executor-device', 'instances', 'blue');
   const bin = join(execRoot, 'bin'), cwd = join(execRoot, 'workspace'), configDir = join(execRoot, 'profile');
-  const local = { deviceId: company.deviceId, instanceId: company.instanceId }, execution = { deviceId: 'worker', instanceId: 'blue' };
+  const local = { deviceId: world.deviceId, instanceId: world.instanceId }, execution = { deviceId: 'worker', instanceId: 'blue' };
   const hostEndpoint = { instanceRoot: hostRoot, instanceId: local.instanceId }, endpoint = { instanceRoot: execRoot, instanceId: execution.instanceId };
   mkdirSync(execRoot, { recursive: true }); mkdirSync(hostRoot, { recursive: true });
   const sockets = socketDirectory(endpoint), hostSockets = socketDirectory(hostEndpoint);
   for (const dir of [hostRoot, bin, cwd, configDir, sockets, hostSockets]) mkdirSync(dir, { recursive: true });
   const a = identity(), b = identity();
-  const hostId = { mode: 'company' as const, address: local, companyId: company.companyId, fingerprint: a.fingerprint };
-  const executor = { mode: 'executor' as const, address: execution, allowedCompanies: [company], fingerprint: b.fingerprint };
-  let left!: ReturnType<typeof createLanNode>, right!: typeof left, fixture: ReturnType<typeof companyForPeer> | undefined;
-  let db: ReturnType<typeof openCompanyDatabase> | undefined, launch: Launch | undefined;
+  const hostId = { mode: 'world' as const, address: local, worldId: world.worldId, fingerprint: a.fingerprint };
+  const executor = { mode: 'executor' as const, address: execution, allowedWorlds: [world], fingerprint: b.fingerprint };
+  let left!: ReturnType<typeof createLanNode>, right!: typeof left, fixture: ReturnType<typeof worldForPeer> | undefined;
+  let db: ReturnType<typeof openWorldDatabase> | undefined, launch: Launch | undefined;
   type Args = Parameters<typeof left.request>;
   const route = (node: typeof left) => ({ live: node.live,
     request: (p: Args[0], gen: number, k: Args[1], w: Args[2], s: AbortSignal) => node.request(p, k, w, undefined, s, gen),
@@ -84,13 +84,13 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
   const consumed = Promise.withResolvers<void>(), terminal = Promise.withResolvers<void>();
   const ready = Promise.withResolvers<void>();
   const reports: string[] = [];
-  let opened: Parameters<ReturnType<typeof companyForPeer>['callback']> | undefined;
+  let opened: Parameters<ReturnType<typeof worldForPeer>['callback']> | undefined;
   let engine: string | undefined = 'host-process';
   let replacement: ReturnType<typeof roundWriterActions> | undefined;
   const committed = new BroadcastChannel(root);
-  const dispatch = host.companyDispatch(async (_company: unknown, _engine: string, v: any) => {
+  const dispatch = host.worldDispatch(async (_world: unknown, _engine: string, v: any) => {
     reports.push(v.method + '/' + v.params?.kind);
-    // Advertise the legacy host's command subset, so the company must use the tree control socket.
+    // Advertise the legacy host's command subset, so the world must use the tree control socket.
     if (scenario === 'tree-interrupt' && v.method === 'report' && v.params.kind === 'driver.commandCapabilities')
       delete v.params.commandVersions['harness.interrupt'];
     const answer = replacement ? await replacement.peerRound!(v) : await fixture!.callback(v.peer, v.launch, v.method, v.params);
@@ -158,13 +158,13 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
       once(server.listen(localIpcPath(hostSockets, 'dispatch-host-process.sock')), 'listening')]);
     const holder = worker.options({ address: execution, mode: 'executor', kind: 'test' });
     right = createLanNode(executor, b, { ...trust(hostId, holder.remote), chunksReady: holder.chunksReady });
-    const opts = host.options({ address: local, mode: 'company', kind: 'test' });
+    const opts = host.options({ address: local, mode: 'world', kind: 'test' });
     left = createLanNode(hostId, a, { ...trust(executor, opts.remote), chunksReady: opts.chunksReady }, () => {
       const [client, server] = duplexPair(); right.acceptStream(server); return client;
     });
     await left.connect('wss://127.0.0.1', executor);
-    fixture = companyForPeer(hostRoot, executor, 2, {
-      connect: (company, execution, accountRef, model, account) => call('connect', { company, execution, accountRef, model, account }),
+    fixture = worldForPeer(hostRoot, executor, 2, {
+      connect: (world, execution, accountRef, model, account) => call('connect', { world, execution, accountRef, model, account }),
       open(link, frame, context) { launch = frame.launch; return call('open', { link, frame, context }); },
       lookup: (link, original) => call('lookup', { link, original }),
       release: (link, seat) => call('release', { link, seat }),
@@ -181,13 +181,13 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
     const proc = fixture.row('execution.send', round.attemptId).identity;
     if (scenario === 'tree-interrupt') {
       await until(ready.promise, 'original interrupt readiness');
-      db = openCompanyDatabase({ path: join(hostRoot, 'company.sqlite'), company });
-      expect(execute(companyTransactions(db, company), { protocolMajor: 1, method: 'occupancy.interrupt', target: round.role,
+      db = openWorldDatabase({ path: join(hostRoot, 'world.sqlite'), world });
+      expect(execute(worldTransactions(db, world), { protocolMajor: 1, method: 'occupancy.interrupt', target: round.role,
         commandId: 'tree-stop', params: { round } }, owner, interruptHandler)).toMatchObject({ result: { cancelState: 'awaitingReady' } });
       const control = fixture.liveControls.get(round.role.roleId);
       expect(await control.drive()).toMatchObject({ receipt: { persisted: true, tree: original.tree, round, outcome: 'osAcknowledged',
         header: { requestId: 'tree-stop' } } });
-      const commit = companyCommit(companyTransactions(db, company), company, owner);
+      const commit = worldCommit(worldTransactions(db, world), world, owner);
       commit('test.close', tx => tx.apply(closeOccupant(tx, round.role, round.occupancyGeneration)));
       await control.drive();
       expect(fixture.liveControls.has(round.role.roleId)).toBe(false);
@@ -211,23 +211,23 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
       await until(retained.promise, 'retained terminal and usage');
     }
     expect(fixture.row('occupancy.attempt', round.attemptId).terminalSourceId).toBeUndefined();
-    db = openCompanyDatabase({ path: join(hostRoot, 'company.sqlite'), company });
-    const commit = companyCommit(companyTransactions(db, company), company, owner);
+    db = openWorldDatabase({ path: join(hostRoot, 'world.sqlite'), world });
+    const commit = worldCommit(worldTransactions(db, world), world, owner);
     if (scenario === 'interrupt')
-      expect(execute(companyTransactions(db, company), { protocolMajor: 1, commandId: 'offline-interrupt', target: round.role,
+      expect(execute(worldTransactions(db, world), { protocolMajor: 1, commandId: 'offline-interrupt', target: round.role,
         method: 'occupancy.interrupt', params: { round } }, owner, interruptHandler)).toMatchObject({ result: { cancelState: 'awaitingReady' } });
     if (scenario !== 'writer') {
-      commit('test.reconnect', tx => tx.apply(reconnectCompanyPeer(tx, { peer: executor, connectionGeneration: 3 }, company)));
+      commit('test.reconnect', tx => tx.apply(reconnectWorldPeer(tx, { peer: executor, connectionGeneration: 3 }, world)));
       await left.connect('wss://127.0.0.1', executor, 3);
     } else {
       engine = 'replacement';
-      const identity = { company, engineLaunchId: engine, writerEpoch: 2, build: { buildId: 'engine-build', artifactDigest: 'a'.repeat(64) } };
+      const identity = { world, engineLaunchId: engine, writerEpoch: 2, build: { buildId: 'engine-build', artifactDigest: 'a'.repeat(64) } };
       const options = { instance: local, endpoint: hostEndpoint, launch: engine, buildId: 'engine-build' } as Start;
       const liveControls = new Map(), schedule = () => {};
       const controlForRound = roundControls({ options, db, commit, committed, liveControls, schedule,
         state: { active: true, closing: false, relinquished: false } });
       replacement = roundWriterActions({ db, root: hostRoot, commit, identity, liveControls, controlForRound,
-        sessions: companySessions(db), tools: createSessionTools(groups, new Map()), committed, schedule });
+        sessions: worldSessions(db), tools: createSessionTools(groups, new Map()), committed, schedule });
       await until(host.reconnect({ reattach: async () => {}, reconnectHosts: async () => {} }, new Map(), () => replacement!.reconnectRounds!({})).reattach(identity), 'writer reattachment');
     }
     await until(terminal.promise, 'replayed terminal');
@@ -251,7 +251,7 @@ it.each(['network', 'writer', 'interrupt', 'handshake-exit', 'tree-interrupt'])(
   } finally {
     for (const path of paths) unwatchFile(path);
     const inventory = await readInventory(execRoot);
-    if (launch) await call('release', { company, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
+    if (launch) await call('release', { world, execution, seat: { ...launch.permit.binding.round, execution, trees: [launch.tree] } }).catch(() => {});
     const remaining = await readProcessSnapshot(execRoot);
     for (const entry of inventory) for (const original of [entry.agent, entry.proxy]) {
       const current = original && remaining.get(original.pid);

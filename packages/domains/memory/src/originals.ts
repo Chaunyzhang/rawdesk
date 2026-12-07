@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { CollectionPosition, OriginalRecord, OriginalRelation } from '@rawdesk/contracts/original';
 import { relationId } from './relations.js';
 
@@ -13,13 +13,13 @@ export function originalRecord(source: Omit<OriginalRecord<'wire'>, 'recordId'>)
   return { ...source, recordId: originalId(source) };
 }
 
-// The memory domain needs only the current row in the company writer transaction.
+// The memory domain needs only the current row in the world writer transaction.
 type Ref = { domain: string; id: string };
 type Row = { version: number; value: Record<string, unknown> };
-type ReadRows = { company: CompanyAddress; readRow(ref: Ref): Row | undefined };
+type ReadRows = { world: WorldAddress; readRow(ref: Ref): Row | undefined };
 type Change = { ref: Ref; expectedVersion: number; next: Row };
 
-// Compare the same JSON representation that the company writer persists.
+// Compare the same JSON representation that the world writer persists.
 function storedValue(value: Record<string, unknown>): Record<string, unknown> {
   return JSON.parse(JSON.stringify(value));
 }
@@ -35,9 +35,9 @@ function insertOnce(tx: ReadRows, domain: string, id: string, value: OriginalRec
 
 export function appendOriginal(tx: ReadRows, record: OriginalRecord<'wire'>, relations: readonly OriginalRelation[]) {
   const { role } = record;
-  if (record.recordId !== originalId(record) || role.companyId !== tx.company.companyId ||
-      role.deviceId !== tx.company.deviceId || role.instanceId !== tx.company.instanceId) {
-    throw new Error('Original does not belong to this company or source');
+  if (record.recordId !== originalId(record) || role.worldId !== tx.world.worldId ||
+      role.deviceId !== tx.world.deviceId || role.instanceId !== tx.world.instanceId) {
+    throw new Error('Original does not belong to this world or source');
   }
   if (!Number.isSafeInteger(record.occurredAtMs) || record.occurredAtMs < 0 || typeof record.body !== 'string') {
     throw new Error('Missing final source text or occurrence time');

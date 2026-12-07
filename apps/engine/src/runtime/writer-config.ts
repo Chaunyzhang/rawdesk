@@ -3,9 +3,9 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalOwnerJSON } from '@rawdesk/command-runtime/owner-authorize';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
-import { platformLayout, type CompanyAddress } from '@rawdesk/contracts/base';
+import { platformLayout, type WorldAddress } from '@rawdesk/contracts/base';
 import type { BuildRef, ProxyWatermark, SignedBuild, VersionSelection, WriterIdentity } from '@rawdesk/contracts/update';
-import type { CompanyPreset } from '@rawdesk/organization/preset';
+import type { WorldPreset } from '@rawdesk/organization/preset';
 import type { ConfigurationVersion } from '@rawdesk/sqlite-store/backup/verify';
 import { executionConfig } from '../execution/round-config.js';
 import type { startEngine } from '../server.js';
@@ -14,7 +14,7 @@ import type { PreparationSpace } from './prepare.js';
 type Preparation = { previousWriter: WriterIdentity; updateId: string; nextBuild: BuildRef;
   nextEngineLaunchId: string; signed: SignedBuild; space: PreparationSpace };
 export type Start = Parameters<typeof startEngine>[0] & {
-  build: BuildRef; previous: WriterIdentity[]; initial?: CompanyAddress[]; candidate?: WriterIdentity; prepare?: Preparation;
+  build: BuildRef; previous: WriterIdentity[]; initial?: WorldAddress[]; candidate?: WriterIdentity; prepare?: Preparation;
 };
 export const runtimeKey = process.env.RAWDESK_EXECUTION_LINK;
 export const privateMethod = 'runtime.writerControl';
@@ -33,12 +33,12 @@ export function sources(options: Pick<Start, 'endpoint'>, cut: Cut) {
   };
 }
 
-export function companyFile(options: Pick<Start, 'endpoint'>, companyId: string) {
-  return platformLayout().companyDatabase(options.endpoint.instanceRoot, companyId);
+export function worldFile(options: Pick<Start, 'endpoint'>, worldId: string) {
+  return platformLayout().worldDatabase(options.endpoint.instanceRoot, worldId);
 }
 
 // Keep the managed bytes with the version that was actually used. In an older
-// company a missing version can be recovered only from an exactly matching source.
+// world a missing version can be recovered only from an exactly matching source.
 export function configurationBytes(tx: WriteTransaction, options: Start, version: ConfigurationVersion, db?: import('node:sqlite').DatabaseSync) {
   const { kind, ownerId, roleKey } = version;
   if (!isDeepStrictEqual(version.execution, options.instance)) throw new Error('Configuration belongs to another execution instance');
@@ -75,8 +75,8 @@ export function configurationBytes(tx: WriteTransaction, options: Start, version
     contents = canonicalOwnerJSON(role.value);
   } else {
     const directory = join(options.presets, 'default');
-    contents = readFileSync(join(directory, 'company.json'), 'utf8');
-    const preset: CompanyPreset = JSON.parse(contents);
+    contents = readFileSync(join(directory, 'world.json'), 'utf8');
+    const preset: WorldPreset = JSON.parse(contents);
     if (preset.id !== ownerId || String(preset.version) !== version.version ||
         (roleKey !== undefined && !preset.roles.includes(roleKey))) return;
     if (roleKey !== undefined) contents = readFileSync(join(directory, 'roles', roleKey + '.json'), 'utf8');

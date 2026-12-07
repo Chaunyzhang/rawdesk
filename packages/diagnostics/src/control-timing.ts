@@ -7,7 +7,7 @@ export function markCommand(request: { commandId: string; method: string; params
   samples.publish({ requestId: request.commandId, method: request.method, attemptId: round?.attemptId, stage, at: controlClockMs() });
 }
 // One host's monotonic clock, shared by its Node processes and worker threads.
-// These marks live in the experiment, never in a vendor frame or a company row.
+// These marks live in the experiment, never in a vendor frame or a world row.
 export const controlClockMs = () => Number(process.hrtime.bigint()) / 1e6;
 
 export interface ControlMarks {

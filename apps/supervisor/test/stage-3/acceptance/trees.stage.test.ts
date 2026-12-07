@@ -5,16 +5,16 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { registerSegment, segmentArchiver } from '@rawdesk/artifact-store/raw-segments';
 import { controlClockMs, latencySummary } from '@rawdesk/diagnostics/control-timing';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import type { TreeRef } from '@rawdesk/contracts/tree';
 import { holderCapacity } from '../../../src/host-capacity.js';
 import { saveEntry } from '../../../src/inventory.js';
 import { HostPool } from '../../../src/host-pool.js';
 import { completeMarker, nativeBuild, rowBytes, treeFixture, untilProgress } from './native-trees.js';
 
-const company = { deviceId: 'fixture-device', instanceId: 'fixture-instance', companyId: 'fixture-company' };
-const execution = { deviceId: company.deviceId, instanceId: company.instanceId };
+const world = { deviceId: 'fixture-device', instanceId: 'fixture-instance', worldId: 'fixture-world' };
+const execution = { deviceId: world.deviceId, instanceId: world.instanceId };
 const smoke = process.env.RAWDESK_S3_SAMPLE === 'small';
 const quota = smoke ? 256 * 1024 : 32 * 1024 * 1024;
 const size = (fallback: number) => {
@@ -36,19 +36,19 @@ it('pressure: keeps native control usable while the vendor pipe waits and drains
   const hot = Math.ceil(trees * hotPercent / 100);
   const signal = AbortSignal.timeout(smoke ? 12_000 : 9 * 60_000);
   const root = await mkdtemp(join(tmpdir(), 'rd-s3-22-pressure-'));
-  const group = await treeFixture(join(root, 'instances', company.instanceId), company, quota).catch(async error => {
+  const group = await treeFixture(join(root, 'instances', world.instanceId), world, quota).catch(async error => {
     await rm(root, { recursive: true, force: true });
     throw error;
   });
-  let db: ReturnType<typeof openCompanyDatabase> | undefined;
+  let db: ReturnType<typeof openWorldDatabase> | undefined;
   const actor = { principal: 'owner' as const, subjectId: 'fixture', source: execution, sourceGeneration: 1 };
   const archive = segmentArchiver(join(root, 'archive'));
   const windowStart = controlClockMs();
   const integrityFailures: IncorrectOutput[] = [];
   const controlMs: number[] = [], commitMs: number[] = [], failures: { tree: string; phase: string; reason: string }[] = [];
   try {
-    db = openCompanyDatabase({ path: join(root, 'company.sqlite'), company });
-    const writer = companyTransactions(db, company);
+    db = openWorldDatabase({ path: join(root, 'world.sqlite'), world });
+    const writer = worldTransactions(db, world);
     const opened: Awaited<ReturnType<typeof group.spawnTree>>[] = [];
     for (let i = 0; i < trees; i++) {
       const tree = group.treeRef(i);
@@ -82,10 +82,10 @@ it('pressure: keeps native control usable while the vendor pipe waits and drains
     // Seed archive ownership before exercising control. Even a failed interrupt
     // must leave the original attempt available to the independent archive reader.
     for (const tree of opened) {
-      const command = { protocolMajor: 1, commandId: tree.header().requestId, method: 'execution.stageMeasure', target: company, params: {} };
+      const command = { protocolMajor: 1, commandId: tree.header().requestId, method: 'execution.stageMeasure', target: world, params: {} };
       const result = writer.commit(command, actor, tx => {
         tx.apply({ rows: [{ ref: { domain: 'occupancy.attempt', id: tree.round.attemptId }, expectedVersion: 0,
-          next: { version: 1, value: { state: 'inRound', binding: { round: tree.round, scope: 'company', companyId: company.companyId }, tree: tree.tree } } }] });
+          next: { version: 1, value: { state: 'inRound', binding: { round: tree.round, scope: 'world', worldId: world.worldId }, tree: tree.tree } } }] });
         return { status: 'applied', commandId: command.commandId, commitSequence: tx.commitSequence, result: {} };
       });
       if ('error' in result) throw Error(result.error.code);
@@ -100,7 +100,7 @@ it('pressure: keeps native control usable while the vendor pipe waits and drains
     // All socket measurements have finished before the first synchronous fsync.
     const confirmed = controls.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
     await runPhase(confirmed, async receipt => {
-      const command = { protocolMajor: 1, commandId: receipt.header.requestId, method: 'execution.stageMeasure', target: company, params: {} };
+      const command = { protocolMajor: 1, commandId: receipt.header.requestId, method: 'execution.stageMeasure', target: world, params: {} };
       const started = controlClockMs();
       const result = writer.commit(command, actor, tx => {
         tx.apply({ rows: [{ ref: { domain: 'execution.stageControlReceipt', id: command.commandId }, expectedVersion: 0,
@@ -122,9 +122,9 @@ it('pressure: keeps native control usable while the vendor pipe waits and drains
         if (sample.gaps.length) throw new IncorrectOutput('Proxy reported a source hole during drainage');
         for (const range of sample.segments.filter(segment => segment.last > storedThrough)) {
           const file = range.first.toString(16).padStart(16, '0') + '.seg';
-          const saved = await archive.store({ scope: 'company', companyId: company.companyId, attemptId: tree.round.attemptId,
+          const saved = await archive.store({ scope: 'world', worldId: world.worldId, attemptId: tree.round.attemptId,
             tree: tree.tree, stream: 'rawOutput', first: range.first, last: range.last, sourceFile: join(tree.spool, file) });
-          const command = { protocolMajor: 1, commandId: tree.header().requestId, method: 'execution.archive', target: company, params: {} };
+          const command = { protocolMajor: 1, commandId: tree.header().requestId, method: 'execution.archive', target: world, params: {} };
           const result = writer.commit(command, actor, tx => ({ status: 'applied', commandId: command.commandId,
             commitSequence: tx.commitSequence, result: registerSegment(tx, saved) }));
           if ('error' in result) throw Error(result.error.code);
@@ -169,8 +169,8 @@ it('capacity: measures test trees and counts reservations, queued launch request
   const signal = AbortSignal.timeout(smoke ? 12_000 : 8 * 60_000);
   const build = nativeBuild();
   const root = await mkdtemp(join(tmpdir(), 'rd-s3-22-capacity-'));
-  const instanceRoot = join(root, 'instances', company.instanceId);
-  const group = await treeFixture(instanceRoot, company, quota).catch(async error => {
+  const instanceRoot = join(root, 'instances', world.instanceId);
+  const group = await treeFixture(instanceRoot, world, quota).catch(async error => {
     await rm(root, { recursive: true, force: true });
     throw error;
   });

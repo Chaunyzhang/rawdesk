@@ -1,4 +1,4 @@
--- One company writer owns these rows. Stable keys exclude the connection
+-- One world writer owns these rows. Stable keys exclude the connection
 -- generation so a reconnected reader can find the same attempt and receipts.
 -- execution.remoteLaunch stores a RemoteLaunchPermit, keyed by attemptId.
 -- One live tree may serve several rounds, each with its original consumption.

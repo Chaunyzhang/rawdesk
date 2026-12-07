@@ -23,7 +23,7 @@ it('imports the exact commit offline, preserves the checkout, and verifies local
     return { cwd, files, instanceRoot, copy: route.deliveryAdapter(holder), location: { holder, rootId: 'project', relativePath: 'repo' } };
   }
   try {
-    const source = office('executor'), host = office('company');
+    const source = office('executor'), host = office('world');
     const oid = git(source.cwd, 'rev-parse', 'HEAD'), base = git(host.cwd, 'rev-parse', 'HEAD');
     const signal = new AbortController().signal, ref = 'refs/heads/rawdesk-delivery/offline', bundle = join(root, 'delivery.bundle');
     await source.copy.exportDelivery(source.location, oid, bundle, signal);

@@ -41,7 +41,7 @@ it.each([true, false])('preserves the live child permission in either report ord
   const child = { kind: 'driver.subagent', event: 'approvalPending', target, requestId: 'q', child: { taskId: 'c', taskGeneration: 1 } };
   const controller = new AbortController();
   const query = { actionId: JSON.stringify([target.round.attemptId, 'action', 'raw', 't']) };
-  const observe = () => decisions.observe(link.company, link.connectionGeneration, link.engineLaunchId, query);
+  const observe = () => decisions.observe(link.world, link.connectionGeneration, link.engineLaunchId, query);
   try {
     await decisions.bind(host, dir, dir, launch, controller.signal, async () => ({}));
     for (const report of childFirst ? [child, ask] : [ask, child]) decisions.reported(host, report);

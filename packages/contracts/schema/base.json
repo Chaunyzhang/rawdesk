@@ -8,7 +8,7 @@
     {
       "oneOf": [
         {
-          "description": "Create a company from a preset on the local owner connection, or a node or role in the authenticated company.",
+          "description": "Create a world from a preset on the local owner connection, or a node or role in the authenticated world.",
           "properties": {
             "method": {"const": "organization.create"},
             "target": {"$ref": "#/definitions/OrganizationCreateTarget"},
@@ -27,7 +27,7 @@
             },
             {
               "properties": {
-                "target": {"$ref": "#/definitions/CompanyAddress"},
+                "target": {"$ref": "#/definitions/WorldAddress"},
                 "params": {"$ref": "organization.json#/definitions/CreateMemberParams"},
                 "expectedVersion": {"const": 0}
               },
@@ -36,7 +36,7 @@
           ]
         },
         {
-          "description": "List the companies on this instance with their current organization version, workspace and role roster.",
+          "description": "List the worlds on this instance with their current organization version, workspace and role roster.",
           "properties": {
             "method": {"const": "organization.read"},
             "target": {"$ref": "#/definitions/InstanceAddress"},
@@ -48,10 +48,10 @@
           "x-result": {"$ref": "#/definitions/OrganizationSnapshot"}
         },
         {
-          "description": "Commit a message. An empty recipient list sends only to the company owner in this conversation and creates no role delivery.",
+          "description": "Commit a message. An empty recipient list sends only to the world owner in this conversation and creates no role delivery.",
           "properties": {
             "method": {"const": "conversation.send"},
-            "target": {"$ref": "#/definitions/CompanyAddress"},
+            "target": {"$ref": "#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/SendMessageParams"}
           },
           "x-kind": "command",
@@ -87,7 +87,7 @@
           "description": "Read committed activity in stable order.",
           "properties": {
             "method": {"const": "activity.query"},
-            "target": {"$ref": "#/definitions/CompanyAddress"},
+            "target": {"$ref": "#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/QueryActivityParams"}
           },
           "x-kind": "query",
@@ -99,7 +99,7 @@
           "description": "Follow committed activity after the snapshot watermark.",
           "properties": {
             "method": {"const": "activity.subscribe"},
-            "target": {"$ref": "#/definitions/CompanyAddress"},
+            "target": {"$ref": "#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/SubscribeActivityParams"}
           },
           "x-kind": "subscription",
@@ -108,7 +108,7 @@
           "x-result": {"$ref": "#/definitions/ActivityEvent"}
         },
         {
-          "description": "Read the running build and the committed sequence for each company on the instance.",
+          "description": "Read the running build and the committed sequence for each world on the instance.",
           "properties": {
             "method": {"const": "runtime.status"},
             "target": {"$ref": "#/definitions/InstanceAddress"},
@@ -124,7 +124,7 @@
   ],
   "definitions": {
     "Kind": {"$ref": "#/definitions/MessageAuthor/properties/kind"},
-    "ScopeKind": {"type": "string", "enum": ["company", "business"]},
+    "ScopeKind": {"type": "string", "enum": ["world", "business"]},
     "HarnessSelection": {
       "description": "An omitted model preserves the previous selection, null selects the official default, and a string explicitly selects a model.",
       "type": "object",
@@ -137,31 +137,31 @@
       "required": ["accountRef"]
     },
     "ExecutionScope": {
-      "description": "A workspace is selected separately. Company work omits businessId, business work identifies both owners.",
+      "description": "A workspace is selected separately. World work omits businessId, business work identifies both owners.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "scope": {"$ref": "#/definitions/ScopeKind"},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "businessId": {"type": "string", "minLength": 1}
       },
-      "required": ["scope", "companyId"],
+      "required": ["scope", "worldId"],
       "allOf": [{"$ref": "#/definitions/ScopeOwnership"}]
     },
     "ScopeOwnership": {
-      "description": "Existing business records may omit scope and companyId together. An explicit scope always identifies its company.",
+      "description": "Existing business records may omit scope and worldId together. An explicit scope always identifies its world.",
       "type": "object",
-      "dependencies": {"scope": ["companyId"], "companyId": ["scope"]},
-      "if": {"required": ["scope"], "properties": {"scope": {"const": "company"}}},
+      "dependencies": {"scope": ["worldId"], "worldId": ["scope"]},
+      "if": {"required": ["scope"], "properties": {"scope": {"const": "world"}}},
       "then": {"not": {"required": ["businessId"]}},
       "else": {"required": ["businessId"]}
     },
     "OptionalScopeOwnership": {
       "description": "Some Stage-1 messages and original source references had no ownership fields at all.",
-      "if": {"anyOf": [{"required": ["scope"]}, {"required": ["companyId"]}, {"required": ["businessId"]}]},
+      "if": {"anyOf": [{"required": ["scope"]}, {"required": ["worldId"]}, {"required": ["businessId"]}]},
       "then": {"$ref": "#/definitions/ScopeOwnership"}
     },
-    "OrganizationCreateTarget": {"oneOf": [{"$ref": "#/definitions/CompanyAddress"}, {"$ref": "#/definitions/InstanceAddress"}]},
+    "OrganizationCreateTarget": {"oneOf": [{"$ref": "#/definitions/WorldAddress"}, {"$ref": "#/definitions/InstanceAddress"}]},
     "OrganizationCreateParams": {
       "oneOf": [
         {"$ref": "#/definitions/CreateOrganizationParams"},
@@ -180,10 +180,10 @@
       "properties": {"deviceId": {"type": "string", "minLength": 1}},
       "required": ["deviceId"]
     },
-    "InstanceMode": {"type": "string", "enum": ["company", "executor"]},
+    "InstanceMode": {"type": "string", "enum": ["world", "executor"]},
     "InstanceKind": {"type": "string", "enum": ["production", "test"]},
     "InstanceConfiguration": {
-      "description": "Explicit startup selection. Existing installations without a mode are company hosts. An executor has an instance root and no company database. Test instances use their own identity and opt in to loopback pairing.",
+      "description": "Explicit startup selection. Existing installations without a mode are world hosts. An executor has an instance root and no world database. Test instances use their own identity and opt in to loopback pairing.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "address": {"$ref": "#/definitions/InstanceAddress"},
@@ -204,15 +204,15 @@
       },
       "required": ["deviceId", "instanceId"]
     },
-    "CompanyAddress": {
+    "WorldAddress": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "deviceId": {"type": "string", "minLength": 1},
         "instanceId": {"type": "string", "minLength": 1},
-        "companyId": {"type": "string", "minLength": 1}
+        "worldId": {"type": "string", "minLength": 1}
       },
-      "required": ["deviceId", "instanceId", "companyId"]
+      "required": ["deviceId", "instanceId", "worldId"]
     },
     "RoleAddress": {
       "type": "object",
@@ -220,10 +220,10 @@
       "properties": {
         "deviceId": {"type": "string", "minLength": 1},
         "instanceId": {"type": "string", "minLength": 1},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "roleId": {"type": "string", "minLength": 1}
       },
-      "required": ["deviceId", "instanceId", "companyId", "roleId"]
+      "required": ["deviceId", "instanceId", "worldId", "roleId"]
     },
     "MessageAuthor": {
       "description": "The owner, role or system that sent the message. For a role, subjectId is its stable roleId.",
@@ -232,11 +232,11 @@
       "properties": {
         "deviceId": {"type": "string", "minLength": 1},
         "instanceId": {"type": "string", "minLength": 1},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "kind": {"type": "string", "enum": ["owner", "role", "system"]},
         "subjectId": {"type": "string", "minLength": 1}
       },
-      "required": ["deviceId", "instanceId", "companyId", "kind", "subjectId"]
+      "required": ["deviceId", "instanceId", "worldId", "kind", "subjectId"]
     },
     "TargetAddress": {
       "description": "Each operation specifies the address at which its owner accepts the request.",
@@ -245,7 +245,7 @@
       "properties": {
         "deviceId": {"type": "string", "minLength": 1},
         "instanceId": {"type": "string", "minLength": 1},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "roleId": {"type": "string", "minLength": 1}
       },
       "required": ["deviceId", "instanceId"]
@@ -298,7 +298,7 @@
       "required": ["code", "location", "correlationId", "retry"]
     },
     "CommittedReceipt": {
-      "description": "The sequence identifies the durable company commit. Result is the registered operation’s response data.",
+      "description": "The sequence identifies the durable world commit. Result is the registered operation’s response data.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -344,21 +344,21 @@
       "additionalProperties": false,
       "properties": {
         "structure": {"$ref": "organization.json#/definitions/OrganizationStructure"},
-        "company": {"$ref": "#/definitions/CompanyAddress"},
+        "world": {"$ref": "#/definitions/WorldAddress"},
         "roles": {"type": "array", "items": {"$ref": "#/definitions/RoleSummary"}},
         "workspace": {"$ref": "#/definitions/WorkspaceRef"},
         "version": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
-      "required": ["company", "roles", "workspace", "version"]
+      "required": ["world", "roles", "workspace", "version"]
     },
     "ReadOrganizationParams": {"type": "object", "additionalProperties": false, "properties": {}},
     "OrganizationSnapshot": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "companies": {"type": "array", "items": {"$ref": "#/definitions/CreatedOrganization"}}
+        "worlds": {"type": "array", "items": {"$ref": "#/definitions/CreatedOrganization"}}
       },
-      "required": ["companies"]
+      "required": ["worlds"]
     },
     "MessageCauseKind": {
       "description": "Meaning of causeId: a replied-to message, a related assignment, the original source being corrected, or an action referenced by approval mail.",
@@ -372,7 +372,7 @@
         "groupId": {"type": "string", "minLength": 1},
         "relationId": {"type": "string", "minLength": 1},
         "scope": {"$ref": "#/definitions/ScopeKind"},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "businessId": {"type": "string", "minLength": 1},
         "messageId": {"type": "string", "minLength": 1},
         "conversationId": {"type": "string", "minLength": 1},
@@ -380,7 +380,7 @@
         "workspace": {"$ref": "#/definitions/WorkspaceRef"},
         "recipients": {
           "type": "array",
-          "description": "Recipient roles. An empty list sends only to the company owner in this conversation.",
+          "description": "Recipient roles. An empty list sends only to the world owner in this conversation.",
           "uniqueItems": true,
           "items": {"$ref": "#/definitions/RoleAddress"}
         },
@@ -404,7 +404,7 @@
         "relationId": {"type": "string", "minLength": 1},
         "recordId": {"type": "string", "minLength": 1, "description": "This letter’s original record once collected."},
         "scope": {"$ref": "#/definitions/ScopeKind"},
-        "companyId": {"type": "string", "minLength": 1},
+        "worldId": {"type": "string", "minLength": 1},
         "businessId": {"type": "string", "minLength": 1},
         "messageId": {"type": "string", "minLength": 1},
         "conversationId": {"type": "string", "minLength": 1},
@@ -412,7 +412,7 @@
         "workspace": {"$ref": "#/definitions/WorkspaceRef"},
         "recipients": {
           "type": "array",
-          "description": "An empty list records a message for the company owner with no per-role delivery.",
+          "description": "An empty list records a message for the world owner with no per-role delivery.",
           "uniqueItems": true,
           "items": {"$ref": "#/definitions/RoleAddress"}
         },
@@ -603,14 +603,14 @@
       "required": ["position", "events"]
     },
     "RuntimeStatusParams": {"type": "object", "additionalProperties": false, "properties": {}},
-    "CompanyRuntimeStatus": {
+    "WorldRuntimeStatus": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "company": {"$ref": "#/definitions/CompanyAddress"},
+        "world": {"$ref": "#/definitions/WorldAddress"},
         "commitSequence": {"type": "integer", "minimum": 0, "maximum": 9007199254740991}
       },
-      "required": ["company", "commitSequence"]
+      "required": ["world", "commitSequence"]
     },
     "RuntimeStatus": {
       "type": "object",
@@ -619,12 +619,12 @@
         "instance": {"$ref": "#/definitions/InstanceAddress"},
         "engineLaunchId": {"type": "string", "minLength": 1},
         "buildId": {"type": "string", "minLength": 1},
-        "companies": {"type": "array", "items": {"$ref": "#/definitions/CompanyRuntimeStatus"}}
+        "worlds": {"type": "array", "items": {"$ref": "#/definitions/WorldRuntimeStatus"}}
       },
-      "required": ["instance", "engineLaunchId", "buildId", "companies"]
+      "required": ["instance", "engineLaunchId", "buildId", "worlds"]
     },
     "ReceiptRef": {
-      "description": "The original command receipt on this company writer.",
+      "description": "The original command receipt on this world writer.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

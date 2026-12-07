@@ -46,7 +46,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/VirtualMachineLocation",
     "result": "#/definitions/PeerIdentity",
     "error": "base.json#/definitions/CommandError",
@@ -99,13 +99,13 @@ export const operations = {
     "mcp": null
   },
   "privacy.setGrant": {
-    "description": "Change an individual credential or browser identity grant on its owning company.",
+    "description": "Change an individual credential or browser identity grant on its owning world.",
     "kind": "command",
     "owner": "privacy",
     "callers": [
       "trustedOwner"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "owner.json#/definitions/SetResourceGrantParams",
     "result": "owner.json#/definitions/OwnerChangeReceipt",
     "error": "base.json#/definitions/CommandError",
@@ -113,14 +113,14 @@ export const operations = {
     "mcp": null
   },
   "conversation.send": {
-    "description": "给本公司岗位发信，recipients 填一个完整岗位地址，带上 messageId 和 body。省略 conversationId 使用双方的专属会话，岗位给老板发信时 recipients 填 []。群聊用 kind=post 和 mentions 点名。也支持跨公司信、盲评答复和揭示。",
+    "description": "给本世界岗位发信，recipients 填一个完整岗位地址，带上 messageId 和 body。省略 conversationId 使用双方的专属会话，岗位给老板发信时 recipients 填 []。群聊用 kind=post 和 mentions 点名。也支持跨世界信、盲评答复和揭示。",
     "kind": "command",
     "owner": "conversations",
     "callers": [
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/SendMailParams",
     "result": "#/definitions/SendMailResult",
     "error": "base.json#/definitions/CommandError",
@@ -131,7 +131,7 @@ export const operations = {
     "mcp": "conversation_send"
   },
   "devices.cancelMail": {
-    "description": "Cancel an unsent cross-company letter or restrict a possibly sent letter to original receipt lookup.",
+    "description": "Cancel an unsent cross-world letter or restrict a possibly sent letter to original receipt lookup.",
     "kind": "command",
     "owner": "devices",
     "callers": [
@@ -167,7 +167,7 @@ export const operations = {
     "mcp": "conversation_delivery_status"
   },
   "assignments.dispatch": {
-    "description": "从自己的岗位派活。给本公司岗位时，target 填自己，offeredTo 填接单岗位完整地址，带上 workspace、messageId 和正文 body，可省略 conversationId。引擎把正文送进对方信箱并唤醒它，交货回到原单。公开招领和跨公司派单仍需指定会话。",
+    "description": "从自己的岗位派活。给本世界岗位时，target 填自己，offeredTo 填接单岗位完整地址，带上 workspace、messageId 和正文 body，可省略 conversationId。引擎把正文送进对方信箱并唤醒它，交货回到原单。公开招领和跨世界派单仍需指定会话。",
     "kind": "command",
     "owner": "assignments",
     "callers": [
@@ -246,7 +246,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ReadAssetParams",
     "result": "#/definitions/ReadAssetResult",
     "error": "base.json#/definitions/CommandError",
@@ -474,7 +474,7 @@ export interface OperationTypes {
     result: import("./types.js").DeviceCapabilities;
   };
   "devices.attachVm": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").VirtualMachineLocation;
     result: import("./types.js").PeerIdentity;
   };
@@ -494,12 +494,12 @@ export interface OperationTypes {
     result: import("../owner/types.js").OwnerChangeReceipt;
   };
   "privacy.setGrant": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("../owner/types.js").SetResourceGrantParams;
     result: import("../owner/types.js").OwnerChangeReceipt;
   };
   "conversation.send": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").SendMailParams;
     result: import("./types.js").SendMailResult;
   };
@@ -534,7 +534,7 @@ export interface OperationTypes {
     result: import("./types.js").RegisterAssetResult;
   };
   "artifacts.read": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ReadAssetParams;
     result: import("./types.js").ReadAssetResult;
   };

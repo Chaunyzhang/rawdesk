@@ -11,12 +11,12 @@ export function identity() {
 export function trust(peer: PeerIdentity, handlers: Pick<LanPorts, 'operations'|'deliver'>): LanPorts {
   let generation = 1;
   return { ...handlers, read: () => ({ peer, paired: true, version: 1, connectionGeneration: generation }),
-    reconnect(subject, company) {
-      if (checkPeerIdentity(peer, subject.peer, company) || subject.connectionGeneration <= generation) throw Error('Wrong peer');
+    reconnect(subject, world) {
+      if (checkPeerIdentity(peer, subject.peer, world) || subject.connectionGeneration <= generation) throw Error('Wrong peer');
       generation = subject.connectionGeneration; return { trustVersion: 1, connectionGeneration: generation };
     },
-    require(subject, company, binding) {
-      if (checkPeerIdentity(peer, subject.peer, company) || subject.connectionGeneration !== generation ||
+    require(subject, world, binding) {
+      if (checkPeerIdentity(peer, subject.peer, world) || subject.connectionGeneration !== generation ||
           binding.trustVersion !== 1 || binding.connectionGeneration !== generation) throw Error('Stale link');
     }, changed() {}, exchange() { throw Error('Unpaired'); }, observe() {}, disconnect() {} };
 }

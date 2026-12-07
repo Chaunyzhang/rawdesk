@@ -147,7 +147,7 @@ if (wrapper) {
   const instanceRoot = process.env.RAWDESK_INSTANCE_ROOT ?? localInstanceRoot(homedir(), values.instance);
   const deviceRead = ['devices.status', 'devices.capabilities'].includes(method);
   const local = deviceRead && cliInstanceAddress({ instanceId: values.instance, instanceRoot }, commandId);
-  const instanceRead = local && (target.companyId === undefined || target.instanceId !== local.instanceId || target.deviceId !== local.deviceId);
+  const instanceRead = local && (target.worldId === undefined || target.instanceId !== local.instanceId || target.deviceId !== local.deviceId);
   const client = instanceRead ? await connectSupervisor({ instanceId: values.instance, instanceRoot })
     : await openInstance(values.instance, instanceRoot);
   const send = client[op.kind] as (wire: Wire) => Promise<unknown>;
@@ -157,7 +157,7 @@ if (wrapper) {
 } else {
   const { values, positionals } = parseArgs({
     allowPositionals: true, options: {
-      instance: { type: 'string' }, company: { type: 'string' }, role: { type: 'string' }, conversation: { type: 'string' },
+      instance: { type: 'string' }, world: { type: 'string' }, role: { type: 'string' }, conversation: { type: 'string' },
       business: { type: 'string' }, account: { type: 'string' }, item: { type: 'string' },
     }
   });
@@ -169,13 +169,13 @@ if (wrapper) {
     if (!id || !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) throw localFailure('INSTANCE_MISMATCH');
     const client = await connectLocal({ instanceId: id, instanceRoot: localInstanceRoot(homedir(), id) });
     const base = { protocolMajor: 1, commandId: randomUUID() };
-    let companyId = values.company;
-    if (!companyId) {
-      const { companies } = await client.query({ ...base, target: client.instance, method: 'organization.read', params: {} });
-      if (companies.length !== 1) throw localFailure('INVALID_ARGUMENT');
-      companyId = companies[0]!.company.companyId;
+    let worldId = values.world;
+    if (!worldId) {
+      const { worlds } = await client.query({ ...base, target: client.instance, method: 'organization.read', params: {} });
+      if (worlds.length !== 1) throw localFailure('INVALID_ARGUMENT');
+      worldId = worlds[0]!.world.worldId;
     }
-    const target = { ...client.instance, companyId, ...(method === 'occupancy.status' && { roleId: values.role }) };
+    const target = { ...client.instance, worldId, ...(method === 'occupancy.status' && { roleId: values.role }) };
     const params = {
       ...(values.business && { businessId: values.business }), ...(values.account && { accountRef: values.account }),
       ...(values.item && { itemId: values.item })

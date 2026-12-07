@@ -34,7 +34,7 @@ vi.mock('node:child_process', async importOriginal => {
 });
 
 const execute = promisify(execFile);
-const controller = { deviceId: 'company', instanceId: 'owner' };
+const controller = { deviceId: 'world', instanceId: 'owner' };
 function startRequest(local: LocalInventory, ref: TreeRef, requestId = ref.launchId): TreeChallenge {
   return { kind: 'tree.challenge', tree: ref, challenge: 'request-' + requestId, header: {
     protocolMajor: 1, sender: controller, receiver: local.execution, engineLaunchId: 'engine', connectionGeneration: 1, requestId,
@@ -77,7 +77,7 @@ function nativeLaunches(root: string, identityTool: string, bootId: string,
     launch(local: LocalInventory, ref: TreeRef, earlyExit = false) {
       const request = startRequest(local, ref);
       const round: RoundRef = { attemptId: ref.launchId + '-attempt', roundId: ref.launchId + '-round',
-        sessionId: ref.launchId + '-chat', occupancyGeneration: 1, role: { ...controller, companyId: 'office', roleId: 'worker' } };
+        sessionId: ref.launchId + '-chat', occupancyGeneration: 1, role: { ...controller, worldId: 'office', roleId: 'worker' } };
       const controlSocket = join(root, ref.launchId + '.sock');
       const readyFile = join(root, ref.launchId + '.ready');
       const readySnapshot = async () => JSON.parse(await readFile(readyFile, 'utf8')) as Pick<TreeIdentityReport, 'agent' | 'proxy'>;
@@ -158,7 +158,7 @@ macTest('recovers an initializing holder across supervisor processes and only un
     await symlink(official, alias, process.platform === 'win32' ? 'junction' : 'dir');
     const first = tree('first');
     const second = tree('second');
-    const controller = { deviceId: 'company', instanceId: 'owner' };
+    const controller = { deviceId: 'world', instanceId: 'owner' };
     const proxy = ownProcess(201);
     const agent = { ...ownProcess(202), processGroupId: proxy.pid, parentPid: proxy.pid };
     processes.set(proxy.pid, proxy);
@@ -179,7 +179,7 @@ macTest('recovers an initializing holder across supervisor processes and only un
     try {
       server.listen(controlSocket);
       await once(server, 'listening');
-      const request = { kind: 'tree.challenge', tree: first, challenge: 'company', header: { protocolMajor: 1,
+      const request = { kind: 'tree.challenge', tree: first, challenge: 'world', header: { protocolMajor: 1,
         sender: controller, receiver: a.execution, engineLaunchId: 'engine', connectionGeneration: 1, requestId: 'req' } } as const;
       const proof = { binding: { request, proxyHeader: request.header } };
       const input = JSON.stringify({ ...a, official, first, proof, proxy, agent, controlSocket, controller, bootId });

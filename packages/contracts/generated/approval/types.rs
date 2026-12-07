@@ -98,7 +98,7 @@ pub struct VendorRoundRef {
     pub vendor_session_id: String,
 }
 
-/// Original RawDesk round attempt. The role address names the holding company. The execution
+/// Original RawDesk round attempt. The role address names the holding world. The execution
 /// endpoint is bound independently.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -117,13 +117,13 @@ pub struct RoundRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleAddress {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     pub role_id: String,
+
+    pub world_id: String,
 }
 
 /// Original authenticated session tool request. connectionId identifies the live session
@@ -174,8 +174,8 @@ pub struct IrreversibleRule {
 pub struct RuleListParams {
 }
 
-/// The owner challenge names approvals.rules:<companyId> and the rule-list version read by
-/// the control. An unconfigured list has version zero.
+/// The owner challenge names approvals.rules:<worldId> and the rule-list version read by the
+/// control. An unconfigured list has version zero.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SetRulesParams {
     pub proof: SignedProof,
@@ -200,8 +200,6 @@ pub struct SignedProof {
 pub struct OwnerChallenge {
     pub challenge_id: String,
 
-    pub company: CompanyAddress,
-
     pub control_id: String,
 
     pub expires_at_ms: i64,
@@ -210,16 +208,8 @@ pub struct OwnerChallenge {
     pub kind: Option<ChallengeKind>,
 
     pub request: ChallengeRequest,
-}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompanyAddress {
-    pub company_id: String,
-
-    pub device_id: String,
-
-    pub instance_id: String,
+    pub world: WorldAddress,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -257,6 +247,16 @@ pub struct ChallengeRequest {
     /// privacy.listGrants, zero before the first change. The signed command carries the same
     /// expectedVersion.
     pub target_version: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -423,8 +423,8 @@ pub struct ManagedAction {
 /// session, attempt and settings. A vendor invocation must belong to that same round. All
 /// managed entry points resolve the same action.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionBinding {
@@ -432,9 +432,6 @@ pub struct ActionBinding {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
 
     pub execution: InstanceAddress,
 
@@ -460,6 +457,9 @@ pub struct ActionBinding {
     pub scope: Option<ScopeKind>,
 
     pub target: ApprovalTarget,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -499,9 +499,6 @@ pub struct OriginalSource {
 
     pub command_id: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
     pub holder: InstanceAddress,
 
     pub original_ref: String,
@@ -514,6 +511,9 @@ pub struct OriginalSource {
     pub settings_version: String,
 
     pub source_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -521,7 +521,7 @@ pub struct OriginalSource {
 pub enum ScopeKind {
     Business,
 
-    Company,
+    World,
 }
 
 /// The original driver.approvalPending target, vendor request and tool call. The frame

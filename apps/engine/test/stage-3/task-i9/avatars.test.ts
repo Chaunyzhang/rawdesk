@@ -7,9 +7,9 @@ import { sessionCaller, tokenRef } from '@rawdesk/command-runtime/session-caller
 import type { RoleAvatarRef } from '@rawdesk/contracts/organization';
 import { operations } from '@rawdesk/contracts/organization/operations';
 import { getValidator } from '@rawdesk/contracts/organization/validate';
-import type { CompanyPreset } from '@rawdesk/organization/preset';
+import type { WorldPreset } from '@rawdesk/organization/preset';
 import { roleAvatarRef } from '@rawdesk/organization/settings';
-import { companyProof } from './company.js';
+import { worldProof } from './world.js';
 
 const png = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAABAAAAAQBPJcTWAAAAF0lEQVR4nGP4w8BAEiJN9aiGUQ1DSgMA9a78AVcOhtgAAAAASUVORK5CYII=';
 const jpg = '/9j/4AAQSkZJRgABAgAAAQABAAD//gARTGF2YzU4LjEzNC4xMDAA/9sAQwAIBAQEBAQFBQUFBQUGBgYGBgYGBgYGBgYGBwcHCAgIBwcHBgYHBwgICAgJCQkICAgICQkKCgoMDAsLDg4OEREU/8QATAABAQAAAAAAAAAAAAAAAAAAAAYBAQEAAAAAAAAAAAAAAAAAAAYHEAEAAAAAAAAAAAAAAAAAAAAAEQEAAAAAAAAAAAAAAAAAAAAA/8AAEQgAEAAQAwEiAAIRAAMRAP/aAAwDAQACEQMRAD8AiwBRf3//2Q==';
@@ -17,13 +17,13 @@ const webp = 'UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
 const role = (id: string) => ({ kind: 'role', id });
 
 it('copies the avatar, preserves it across old settings saves, and supports clearing and revision reads', async () => {
-  const f = companyProof();
+  const f = worldProof();
   const leader = f.caller('leader');
   const pm = f.caller('pm');
   const subject = role('second-leader');
   const state = async () => (await f.roster())!.structure!.objects.find(object => object.subject.id === subject.id)!;
   const create = f.request('organization.create', { ...subject, displayName: '新岗位',
-    executionScope: { scope: 'company', companyId: f.company.companyId } }, 0);
+    executionScope: { scope: 'world', worldId: f.world.worldId } }, 0);
   expect(f.write(create, leader)).toMatchObject({ status: 'applied', result: { version: 1 } });
   const secondLeader = f.caller(subject.id);
   const ceo = f.caller('ceo');
@@ -62,15 +62,15 @@ it('copies the avatar, preserves it across old settings saves, and supports clea
 });
 
 it('applies existing organization access rules to any role and rejects non-role subjects', async () => {
-  const f = companyProof();
+  const f = worldProof();
   const pm = f.caller('pm');
   const upload = (subject: { kind: string; id: string }) => f.request('organization.update', { subject, avatar: { bytesBase64: png } }, 1);
 
-  for (const subject of [{ kind: 'company', id: f.company.companyId }, { kind: 'node', id: 'business' }]) {
+  for (const subject of [{ kind: 'world', id: f.world.worldId }, { kind: 'node', id: 'business' }]) {
     expect(f.write(upload(subject))).toMatchObject({ error: { code: 'INVALID_ARGUMENT', location: 'params.avatar.role' } });
   }
-  const otherCompany = sessionCaller({ ...pm.session, role: { ...pm.session.role, companyId: 'another-company' } });
-  expect(f.write(upload(role('leader')), otherCompany)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+  const otherWorld = sessionCaller({ ...pm.session, role: { ...pm.session.role, worldId: 'another-world' } });
+  expect(f.write(upload(role('leader')), otherWorld)).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
   for (const id of ['leader', 'worker', 'pm']) {
     expect(f.write(upload(role(id)), pm)).toMatchObject({ status: 'applied', result: { version: 2, changedFields: ['avatar'] } });
   }
@@ -80,9 +80,9 @@ it('applies existing organization access rules to any role and rejects non-role 
 });
 
 it('returns image validation failures directly from the organization handler', async () => {
-  const f = companyProof();
+  const f = worldProof();
   const subject = role('leader');
-  const preset: CompanyPreset = JSON.parse(readFileSync(new URL('../../../../../presets/default/company.json', import.meta.url), 'utf8'));
+  const preset: WorldPreset = JSON.parse(readFileSync(new URL('../../../../../presets/default/world.json', import.meta.url), 'utf8'));
   const handler = organizationHandlers(preset, [], roleAvatars(f.directory).prepare)['organization.update'];
   const update = (bytesBase64: string, expectedVersion = 1) =>
     f.request('organization.update', { subject, avatar: { bytesBase64 } }, expectedVersion);
@@ -112,7 +112,7 @@ it('returns image validation failures directly from the organization handler', a
 });
 
 it('rejects restoring a revision whose avatar registration is missing or mismatched', async () => {
-  const f = companyProof();
+  const f = worldProof();
   const subject = role('leader');
   expect(f.write(f.request('organization.update', { subject, avatar: { bytesBase64: png } }, 1)).status).toBe('applied');
   const avatar = (await f.roster())!.structure!.objects.find(object => object.subject.id === subject.id)!.avatar!;
@@ -128,7 +128,7 @@ it('rejects restoring a revision whose avatar registration is missing or mismatc
 });
 
 it('excludes a restore from any simultaneous changes or avatar edit', () => {
-  const f = companyProof();
+  const f = worldProof();
   const subject = role('leader');
   const changes = { displayName: '新名字' };
   const avatar = { clear: true };

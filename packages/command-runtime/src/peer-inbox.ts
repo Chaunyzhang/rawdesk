@@ -1,11 +1,11 @@
 import { getValidator } from '@rawdesk/contracts/devices/validate';
 import { isDeepStrictEqual } from 'node:util';
-import type { CompanyAddress, ExecutionScope, Message, RecipientReceipt, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { WorldAddress, ExecutionScope, Message, RecipientReceipt, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import { checkInboundPeerMail, peerCommandKey, type AuthenticatedMailLink, type PeerAttachmentEvidence,
   type PeerMailAcknowledgement, type PeerMailContent, type PeerMailEnvelope, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { Assignment, Delivery, RemoteAssignmentRef } from '@rawdesk/contracts/work';
 import * as work from '@rawdesk/assignments/work';
-import { sameCompany } from '@rawdesk/conversations/members';
+import { sameWorld } from '@rawdesk/conversations/members';
 import { groupFields } from '@rawdesk/organization/relations';
 import { canReceiveOffer } from '@rawdesk/organization/workers';
 import { execute } from './execute.js';
@@ -17,7 +17,7 @@ type InboxDirectory = (tx: TransactionReader, recipient: RoleAddress | undefined
   { owner: ExecutionScope; workspace: WorkspaceRef; roots: WorkspaceRef[] };
 
 export function remoteAssignmentKey({ origin: { role }, assignmentId }: RemoteAssignmentRef) {
-  return JSON.stringify([role.deviceId, role.instanceId, role.companyId, assignmentId]);
+  return JSON.stringify([role.deviceId, role.instanceId, role.worldId, assignmentId]);
 }
 
 export type PeerAssignment = { original: RemoteAssignmentRef; assignment: Assignment<'wire'>; conversationId: string; memberVersion: number };
@@ -59,7 +59,7 @@ function incomingDispatch(tx: TransactionReader, mail: PeerMailRecord, content: 
   const original = checkOriginal(content);
   const { origin, assignee, participants } = original;
   const { message } = content;
-  if (!sameCompany(origin.role, mail.source) || !sameCompany(assignee, tx.company) ||
+  if (!sameWorld(origin.role, mail.source) || !sameWorld(assignee, tx.world) ||
       !canReceiveOffer(tx, assignee) || message.sender.kind === 'system' ||
       (message.sender.kind === 'role' && message.sender.subjectId !== origin.role.roleId) ||
       message.messageId !== origin.messageId || !includesRole(message.recipients, assignee) ||
@@ -67,11 +67,11 @@ function incomingDispatch(tx: TransactionReader, mail: PeerMailRecord, content: 
       !addressesParticipants(message, participants, origin.role)) {
     throw peerFailure('INVALID_ARGUMENT', 'peer.dispatch');
   }
-  const { deviceId, instanceId, companyId } = origin.role;
-  const conversationId = JSON.stringify([deviceId, instanceId, companyId, origin.conversationId]);
+  const { deviceId, instanceId, worldId } = origin.role;
+  const conversationId = JSON.stringify([deviceId, instanceId, worldId, origin.conversationId]);
   const { scope, businessId, groupId, relationId } = message;
   const assignment: Assignment<'wire'> = { assignmentId: original.assignmentId, origin, offeredTo: assignee,
-    dispatchCommandId: mail.commandId, workspace: message.workspace, ...(scope && { scope, companyId }), ...(businessId && { businessId }),
+    dispatchCommandId: mail.commandId, workspace: message.workspace, ...(scope && { scope, worldId }), ...(businessId && { businessId }),
     ...(groupId && { groupId }), ...(relationId && { relationId }) };
   return { assignment, original, conversationId };
 }
@@ -81,7 +81,7 @@ function incomingDelivery(tx: TransactionReader, mail: PeerMailRecord, content: 
   const { message, delivery } = content;
   const { origin, assignmentId } = original;
   const round = delivery?.sender.round;
-  if (!delivery || !sameCompany(origin.role, tx.company) || !sameCompany(original.assignee, mail.source) ||
+  if (!delivery || !sameWorld(origin.role, tx.world) || !sameWorld(original.assignee, mail.source) ||
       !isDeepStrictEqual(delivery.sender.role, original.assignee) || !isDeepStrictEqual(delivery.initiator, message.sender) ||
       message.sender.kind === 'system' || (message.sender.kind === 'role' && message.sender.subjectId !== original.assignee.roleId) ||
       (round && (message.sender.kind !== 'role' || !isDeepStrictEqual(round.role, delivery.sender.role) ||
@@ -104,7 +104,7 @@ function incomingDelivery(tx: TransactionReader, mail: PeerMailRecord, content: 
     throw peerFailure('WRITE_CONFLICT', 'peer.ownershipVersion');
   }
   // Keep the announced versions with the letter. The work ledger only accepts
-  // versions already registered on this company; attachment receipt has its own lifecycle.
+  // versions already registered on this world; attachment receipt has its own lifecycle.
   const artifacts = delivery.artifacts.filter(ref => {
     if (!content.attachments.some(m => isDeepStrictEqual(m.asset.version, ref))) throw peerFailure('INVALID_ARGUMENT', 'peer.artifacts');
     const id = JSON.stringify([ref.holder.deviceId, ref.holder.instanceId, ref.artifactId, ref.version]);
@@ -124,13 +124,13 @@ function fileIncoming(tx: TransactionReader, index: PeerMailIndex, envelope: Pee
   const { mail, content } = envelope;
   const { message } = content;
   if (index.receivedCommand(mail) !== undefined || tx.readRow(cancelledSequence(mail))) throw peerFailure('WRITE_CONFLICT', 'peer.sourceSequence');
-  if (message.scope !== undefined && message.companyId !== mail.source.companyId)
-    throw peerFailure('INVALID_ARGUMENT', 'peer.message.companyId');
-  checkPeerAudience(content, tx.company);
+  if (message.scope !== undefined && message.worldId !== mail.source.worldId)
+    throw peerFailure('INVALID_ARGUMENT', 'peer.message.worldId');
+  checkPeerAudience(content, tx.world);
   const id = peerCommandKey(mail);
   // Keep the public ID when free. Independent issuers may legitimately choose the same ID.
   const used = tx.readRow({ domain: 'conversations.message', id: message.messageId })?.value as Message<'wire'> | undefined;
-  if (used && sameCompany(used.sender, mail.source)) {
+  if (used && sameWorld(used.sender, mail.source)) {
     const previous = peerCommandKey({ ...mail, commandId: used.commandId });
     if (tx.readRow({ domain: 'devices.peerLetter', id: previous })?.value.messageId === message.messageId)
       throw peerFailure('WRITE_CONFLICT', 'peer.messageId');
@@ -140,11 +140,11 @@ function fileIncoming(tx: TransactionReader, index: PeerMailIndex, envelope: Pee
   const delivery = content.kind === 'delivery' ? incomingDelivery(tx, mail, content, localId) : undefined;
   const localRole = content.original
     ? (delivery ? content.original.origin.role : content.original.assignee)
-    : message.recipients.find(role => sameCompany(role, tx.company));
+    : message.recipients.find(role => sameWorld(role, tx.world));
   const home = directory(tx, localRole, delivery?.assignment);
   const { workspace, causeId, causeKind, mentions, recipients, body } = message;
   // The original letter retains the issuer's group. Only a group owned by this
-  // company can select a local round; a return gets it from the actual assignment.
+  // world can select a local round; a return gets it from the actual assignment.
   const letter = peerLetter(tx, mail.commandId, message.sender, {
     ...home.owner, conversationId: dispatch?.conversationId ?? message.conversationId, messageId: localId, body, recipients,
     ...(workspace && { workspace }), ...(delivery && groupFields(delivery.assignment)),
@@ -159,7 +159,7 @@ function fileIncoming(tx: TransactionReader, index: PeerMailIndex, envelope: Pee
     peerChange('devices.peerLetter', id, { messageId: localId, sourceMessageId: message.messageId,
       ...(workspace && { workspace }), attachments, manifests: content.attachments }),
   ], events: [{ kind: 'devices.deliveryChanged', eventId: JSON.stringify(['devices.peerInbox', id]),
-    commandId: mail.commandId, target: tx.company, data: { mail: received, attachments } }] });
+    commandId: mail.commandId, target: tx.world, data: { mail: received, attachments } }] });
   return { status: 'received' as const, result: { localId }, changes };
 }
 
@@ -169,7 +169,7 @@ type Filed = { localId: string; acknowledgement?: PeerMailAcknowledgement };
 // A missing receipt is an observation on this connection, not proof that a prior send was cancelled.
 export function lookupPeerAcknowledgement(tx: TransactionReader, index: PeerMailIndex,
   link: AuthenticatedMailLink, mail: PeerMailRecord): PeerMailAcknowledgement | undefined {
-  if (!sameCompany(tx.company, link.target) || !sameCompany(mail.target, link.target) || !sameCompany(mail.source, link.source))
+  if (!sameWorld(tx.world, link.target) || !sameWorld(mail.target, link.target) || !sameWorld(mail.source, link.source))
     throw peerFailure('PEER_IDENTITY_MISMATCH', 'peer.target');
   if (mail.sourceGeneration !== link.sourceGeneration) throw peerFailure('WRITE_CONFLICT', 'peer.sourceGeneration');
   const id = peerCommandKey(mail);
@@ -181,7 +181,7 @@ export function lookupPeerAcknowledgement(tx: TransactionReader, index: PeerMail
   const file = tx.readRow({ domain: 'devices.peerLetter', id })!.value as
     { messageId: string; sourceMessageId: string; attachments: PeerAttachmentEvidence[] };
   const message = tx.readRow({ domain: 'conversations.message', id: file.messageId })!.value as Message<'wire'>;
-  const roles = message.recipients.filter(role => sameCompany(role, tx.company)).map(role => {
+  const roles = message.recipients.filter(role => sameWorld(role, tx.world)).map(role => {
     const key = JSON.stringify([file.messageId, role.roleId]);
     const receipt = tx.readRow({ domain: 'conversations.delivery', id: key })?.value as RecipientReceipt | undefined;
     if (!receipt || !isDeepStrictEqual(receipt.recipient, role)) throw peerFailure('WRITE_CONFLICT', 'peer.recipient');
@@ -192,9 +192,9 @@ export function lookupPeerAcknowledgement(tx: TransactionReader, index: PeerMail
 }
 
 function inboxCaller(link: AuthenticatedMailLink) {
-  const { deviceId, instanceId, companyId } = link.source;
+  const { deviceId, instanceId, worldId } = link.source;
   return { source: { deviceId, instanceId }, principal: 'role' as const,
-    subjectId: JSON.stringify(['devices.peerInbox', deviceId, instanceId, companyId]), sourceGeneration: link.sourceGeneration };
+    subjectId: JSON.stringify(['devices.peerInbox', deviceId, instanceId, worldId]), sourceGeneration: link.sourceGeneration };
 }
 
 function cancelledSequence(mail: PeerMailRecord) {
@@ -203,11 +203,11 @@ function cancelledSequence(mail: PeerMailRecord) {
 
 const validRecord = getValidator('#/definitions/PeerMailRecord');
 
-export function reconcilePeerMail(writer: TransactionPort, company: CompanyAddress, index: PeerMailIndex,
+export function reconcilePeerMail(writer: TransactionPort, world: WorldAddress, index: PeerMailIndex,
   link: AuthenticatedMailLink, mail: PeerMailRecord) {
   if (!validRecord(mail) || mail.targetCommitSequence !== undefined) throw peerFailure('INVALID_ARGUMENT', 'peer.occurrence');
-  if (!sameCompany(company, link.target) || sameCompany(company, link.source)) throw peerFailure('PEER_IDENTITY_MISMATCH', 'peer.target');
-  const wire = { protocolMajor: 1 as const, method: 'devices.reconcileMail', commandId: mail.commandId, target: company, params: { mail } };
+  if (!sameWorld(world, link.target) || sameWorld(world, link.source)) throw peerFailure('PEER_IDENTITY_MISMATCH', 'peer.target');
+  const wire = { protocolMajor: 1 as const, method: 'devices.reconcileMail', commandId: mail.commandId, target: world, params: { mail } };
   const caller = inboxCaller(link);
   type Result = PeerMailAcknowledgement | { cancelled: PeerMailRecord; connectionGeneration: number };
   const result = writer.commit<Result>(wire, caller, tx => {
@@ -231,15 +231,15 @@ export function reconcilePeerMail(writer: TransactionPort, company: CompanyAddre
   return result.result;
 }
 
-export function receivePeerMail(writer: TransactionPort, company: CompanyAddress, index: PeerMailIndex,
+export function receivePeerMail(writer: TransactionPort, world: WorldAddress, index: PeerMailIndex,
   directory: InboxDirectory, link: AuthenticatedMailLink, envelope: PeerMailEnvelope<'wire'>): PeerMailAcknowledgement {
   const error = checkInboundPeerMail(link, envelope);
   if (error) throw peerFailure(error, 'peer.envelope');
-  if (!sameCompany(company, link.target) || sameCompany(company, link.source)) throw peerFailure('PEER_IDENTITY_MISMATCH', 'peer.target');
+  if (!sameWorld(world, link.target) || sameWorld(world, link.source)) throw peerFailure('PEER_IDENTITY_MISMATCH', 'peer.target');
   const { mail, content } = envelope;
   // The connection generation was authenticated above. Only stable fields enter the receipt digest.
   const caller = inboxCaller(link);
-  const receipt = execute<Filed>(writer, { protocolMajor: 1, method: 'devices.receiveMail', target: company,
+  const receipt = execute<Filed>(writer, { protocolMajor: 1, method: 'devices.receiveMail', target: world,
     commandId: mail.commandId, params: { mail, content } }, caller, {
     decide: tx => fileIncoming(tx, index, envelope, directory),
     projectResult(tx, { localId }) {

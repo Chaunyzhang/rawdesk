@@ -23,7 +23,7 @@ import { baselinePaths, buildPublicKeyFile, engineVersion, runtimeBuildId, type 
 import { connectLocal, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { applyBaselineMutation, prepareBaseline } from '@rawdesk/sqlite-store/backup/snapshot';
-import { watermark, type CompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { watermark, type WorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { openRuntimeDatabase } from '@rawdesk/sqlite-store/writer-epoch';
 import { ingestReport } from '../../src/execution/ingest.js';
 import { put } from '../../src/execution/wake.js';
@@ -33,15 +33,15 @@ import { prepareCandidate, type CandidatePreparation } from '../../src/runtime/p
 import { mailHandlers } from '../../src/server.js';
 
 const instance = { deviceId: 'mac', instanceId: 'test-29' };
-const company = { ...instance, companyId: 'studio' };
+const world = { ...instance, worldId: 'studio' };
 const owner = { source: instance, principal: 'owner' as const, sourceGeneration: 1, subjectId: 'owner' };
-const role = { ...company, roleId: 'worker' };
-const otherRole = { ...company, roleId: 'leader' };
+const role = { ...world, roleId: 'worker' };
+const otherRole = { ...world, roleId: 'leader' };
 const tree = { launchId: 'original-launch', treeId: 'original-tree', treeGeneration: 1 };
 const round = { role, occupancyGeneration: 1, sessionId: 'session', attemptId: 'original-attempt', roundId: 'original-round' };
 const vendor = { round, vendorConnectionGeneration: 7, vendorSessionId: 'original-vendor' };
 const workspace = { ownerDeviceId: instance.deviceId, rootId: 'workspace', relativePath: '.' };
-const old: WriterIdentity = { company, build: { buildId: 'old', artifactDigest: 'a'.repeat(64) },
+const old: WriterIdentity = { world, build: { buildId: 'old', artifactDigest: 'a'.repeat(64) },
   engineLaunchId: 'old-launch', writerEpoch: 1 };
 const next = { ...old, build: { buildId: 'new', artifactDigest: 'b'.repeat(64) }, engineLaunchId: 'new-launch', writerEpoch: 2 };
 const updateId = 'update-29';
@@ -53,7 +53,7 @@ const positions: ProxyWatermark['positions'] = [
 const budget = createBudgetPort(() => undefined);
 const estimate = { currency: 'USD', estimatedMicros: 1, windows: [],
   basis: { kind: 'estimated' as const, observedAtMs: 1, sourceRef: 'estimate' } };
-const header = { protocolMajor: 1, target: company };
+const header = { protocolMajor: 1, target: world };
 const unused = (): never => { throw new Error('Unexpected port call'); };
 const digest = (b: Buffer) => createHash('sha256').update(b).digest('hex');
 
@@ -83,12 +83,12 @@ function versionFour(path: string) {
     for (const file of migrationFiles.filter(name => /^00[1-4]-/.test(name)).sort()) {
       db.exec(readFileSync(join(migrations, file), 'utf8'));
     }
-    db.prepare('INSERT INTO company_state(singleton,device_id,instance_id,company_id) VALUES(1,?,?,?)')
-      .run(company.deviceId, company.instanceId, company.companyId);
+    db.prepare('INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES(1,?,?,?)')
+      .run(world.deviceId, world.instanceId, world.worldId);
   } finally { db.close(); }
 }
 
-async function publishUpdate(instanceRoot: string, database: CompanyDatabase, writer: TransactionPort) {
+async function publishUpdate(instanceRoot: string, database: WorldDatabase, writer: TransactionPort) {
   const keys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const jwk = keys.publicKey.export({ format: 'jwk' });
   const point = Buffer.concat([Buffer.from([4]), Buffer.from(jwk.x!, 'base64url'), Buffer.from(jwk.y!, 'base64url')]);
@@ -98,7 +98,7 @@ async function publishUpdate(instanceRoot: string, database: CompanyDatabase, wr
     return { manifest, proof: { manifestDigest: digest(message), publicKeyRef: 'sha256:' + digest(point),
       signature: sign('sha256', message, keys.privateKey).toString('base64') } };
   }
-  const ticket: UpdateTicket = { updateId, company, bindingDigest: '1'.repeat(64),
+  const ticket: UpdateTicket = { updateId, world, bindingDigest: '1'.repeat(64),
     consumption: { actionId: 'merge', approvalId: 'approval/merge', commandId: 'consume', consumedAtMs: 1,
       consumptionId: 'consumed', decisionId: 'decision', dispatchState: 'possiblySent' },
     mergeReceipt: { actionId: 'merge', consumptionId: 'consumed', state: 'confirmed', evidenceRef: 'merged', resultCommit: '2'.repeat(40) },
@@ -137,7 +137,7 @@ function originalWork(writer: TransactionPort) {
     tree, execution: instance, occupancyGeneration: 1 });
   const actor = sessionCaller(issued.changes.rows![0]!.next.value as Parameters<typeof sessionCaller>[0]);
   const permit = transaction(writer, 'fixture.original', tx => {
-    put(tx, { domain: 'organization.company', id: company.companyId }, { businessId: 'business' });
+    put(tx, { domain: 'organization.world', id: world.worldId }, { businessId: 'business' });
     put(tx, { domain: 'organization.business', id: 'business' }, { workspace });
     for (const seat of [role, otherRole]) {
       put(tx, { domain: 'organization.role', id: seat.roleId }, { businessId: 'business', address: seat });
@@ -196,7 +196,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
   const dataHome = join(temp, 'data');
   const instanceRoot = platformLayout().instanceRoot(temp, instance.instanceId, dataHome);
   mkdirSync(instanceRoot, { recursive: true });
-  const database = { path: join(instanceRoot, 'company.sqlite'), company };
+  const database = { path: join(instanceRoot, 'world.sqlite'), world };
   versionFour(database.path);
   const connections: DatabaseSync[] = [];
   const listeners: Awaited<ReturnType<typeof listenLocal>>[] = [];
@@ -240,7 +240,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
       return true;
     });
     writeFileSync(join(instanceRoot, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
-    const mail = mailHandlers(join(dirname(findPackageJSON('./', import.meta.url)!), '../../presets'), company)('conversation.send');
+    const mail = mailHandlers(join(dirname(findPackageJSON('./', import.meta.url)!), '../../presets'), world)('conversation.send');
     let published = old.engineLaunchId;
     let transfer: { ready: ReturnType<typeof Promise.withResolvers<void>>; waiting: ReturnType<typeof Promise.withResolvers<void>>;
       staleOnce: boolean } | undefined;
@@ -252,11 +252,11 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
       }));
     }
     await serveMail(published, incumbent.transactions);
-    // Candidate probes use the private launch. Public mail uses the company registration.
+    // Candidate probes use the private launch. Public mail uses the world registration.
     let probing = next.engineLaunchId;
     listeners.push(await listenLocal(local, 'supervisor', async function* (frame) {
       if (!frame.mailWriter) { yield { ...instance, engineLaunchId: probing }; return; }
-      assert.equal(frame.companyId, company.companyId);
+      assert.equal(frame.worldId, world.worldId);
       if (transfer?.staleOnce) transfer.staleOnce = false;
       else if (transfer) {
         transfer.waiting.resolve();
@@ -271,7 +271,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
         params: { workspace, recipients: [otherRole], messageId: id, conversationId: 'owner/leader', body: id } };
       const cli = fileURLToPath(new URL('../../../cli/target/src/main.js', import.meta.url));
       const pending = promisify(execFile)(process.execPath, [cli, '--instance', instance.instanceId, 'conversation', 'send',
-        '--target', JSON.stringify(company), '--params', JSON.stringify(letter.params), '--command-id', id],
+        '--target', JSON.stringify(world), '--params', JSON.stringify(letter.params), '--command-id', id],
       { env: { HOME: temp, USERPROFILE: temp, LOCALAPPDATA: dataHome, XDG_DATA_HOME: dataHome,
         SystemRoot: process.env.SystemRoot, PATH: process.env.PATH } }).then(({ stdout }) => JSON.parse(stdout));
       await Promise.race([transfer.waiting.promise, pending.then(() => assert.fail('Mail returned before acquisition'))]);
@@ -325,7 +325,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     assert.deepEqual(acquired.writer, next);
     assert.deepEqual(await port.acquire(ticket), acquired);
     assert.equal(candidate.db.prepare('PRAGMA user_version').get()?.user_version, candidateSchemaVersion);
-    assert.deepEqual(await port.readExecution(company, updateId), { updateId, writer: next });
+    assert.deepEqual(await port.readExecution(world, updateId), { updateId, writer: next });
     for (const method of ['execution.prepare', 'execution.dispatch', 'execution.consume', 'outbox.claim', 'approvals.setRules']) {
       blocked(() => transaction(candidate.transactions, method, unused), 'runtime.activation');
     }
@@ -396,7 +396,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     assert.throws(() => wrongEpoch.start(next), /Installed writer differs/);
     const replacement = launch(restarted);
     replacement.start(next);
-    assert.deepEqual(await port.readExecution(company, updateId), { updateId, writer: restarted, activation: activated });
+    assert.deepEqual(await port.readExecution(world, updateId), { updateId, writer: restarted, activation: activated });
     blocked(() => execute(candidate.transactions, letter, owner, mail), 'runtime.writer');
     assert.deepEqual(execute(replacement.transactions, letter, owner, mail), received);
     assert.deepEqual(openNext(replacement.transactions), newPermit);
@@ -409,7 +409,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     closeWriters();
     endpoints.clear();
     sources.clear();
-    assert.deepEqual(await port.readExecution(company, updateId), { updateId, writer: restarted, activation: activated });
+    assert.deepEqual(await port.readExecution(world, updateId), { updateId, writer: restarted, activation: activated });
 
     // The retained version prepares on the current DB even when the disaster backup is offline.
     renameSync(archive, archive + '.offline');
@@ -451,7 +451,7 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     closeWriters();
     endpoints.clear();
     sources.clear();
-    assert.deepEqual(await port.readExecution(company, updateId), { updateId, writer: previous, activation: activated });
+    assert.deepEqual(await port.readExecution(world, updateId), { updateId, writer: previous, activation: activated });
     const { writer: rollback, engine: returning, ticket: returnTicket } = await prepareReturn(previous, 'rollback-2');
     // A delayed request addressed to the superseded launch still sees the new cut.
     endpoints.set(first.writer.engineLaunchId, launch(first.writer).control);
@@ -461,12 +461,12 @@ it.each(rollbackCuts)('keeps original requests across same-build restart and ret
     assert.deepEqual((await port.acquire(returnTicket)).writer, rollback);
     await finishRollbackMail(rollback, returning.db, returning.transactions);
     assert.equal(rollback.writerEpoch, cut === 'after acquire' ? 4 : 3);
-    assert.deepEqual(await port.readExecution(company, updateId), { updateId, writer: rollback, activation: activated });
+    assert.deepEqual(await port.readExecution(world, updateId), { updateId, writer: rollback, activation: activated });
     const returnSelection = { ...selected, writer: rollback };
     select(returnSelection);
     clock.mockReturnValue(returnTicket.expiresAtMs + 1);
     const rolledBack = await port.activate(returnSelection);
-    assert.deepEqual(await port.readExecution(company, updateId), { updateId, writer: rollback, activation: rolledBack });
+    assert.deepEqual(await port.readExecution(world, updateId), { updateId, writer: rollback, activation: rolledBack });
     assert.deepEqual(execute(returning.transactions, letter, owner, mail), received);
     const rollbackEvents = returning.db.prepare("SELECT event_json FROM events WHERE event_json->>'$.commandId'='rollback-command'").all();
     assert.equal(rollbackEvents.length, 1);

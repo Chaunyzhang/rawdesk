@@ -5,15 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { openCompanyDatabase, watermark } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
-import { caller, company, letter } from './task-2/letter.js';
+import { openWorldDatabase, watermark } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { caller, world, letter } from './task-2/letter.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'rawdesk-snapshot-'));
-const source = join(dir, 'company.sqlite');
+const source = join(dir, 'world.sqlite');
 const dest = join(dir, 'copy.sqlite');
-const writerDb = openCompanyDatabase({ path: source, company });
-const writer = companyTransactions(writerDb, company);
+const writerDb = openWorldDatabase({ path: source, world });
+const writer = worldTransactions(writerDb, world);
 const reader = new DatabaseSync(source, { readOnly: true });
 const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 

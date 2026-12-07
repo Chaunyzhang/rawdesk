@@ -1,4 +1,4 @@
-import { readExecutionScope, type ActivityEvent, type CompanyAddress, type RoleAddress } from '@rawdesk/contracts/base';
+import { readExecutionScope, type ActivityEvent, type WorldAddress, type RoleAddress } from '@rawdesk/contracts/base';
 import type { AccountingSnapshot, ConsumptionDetail, PublishedPriceTable, ReadAccountingParams, UsageEvidence } from '@rawdesk/contracts/accounting';
 import type { BudgetLimitEdit, SettingDecision } from '@rawdesk/contracts/owner';
 import type { BudgetLimit, BudgetPosting, BudgetSnapshot, LedgerBalance, LedgerScope, UsageBasis, WindowReading } from '@rawdesk/contracts/round';
@@ -7,9 +7,9 @@ import type { AccountBudgetState, StoredReservation } from './reserve.js';
 type Ref = { domain: string; id: string };
 type Row = { version: number; value: Record<string, unknown> };
 
-// The company writer supplies its current read view. The budget domain has no DB handle.
+// The world writer supplies its current read view. The budget domain has no DB handle.
 export interface BudgetReader {
-  company: CompanyAddress;
+  world: WorldAddress;
   commitSequence: number;
   readRow(ref: Ref): Row | undefined;
   openWindowIntents?(scope: LedgerScope): Iterable<string>;
@@ -22,7 +22,7 @@ export function rowChange(domain: string, id: string, version: number, value: Re
 export type BudgetEvent = Omit<ActivityEvent, 'commitSequence'>;
 export type BudgetChanges = { rows: ReturnType<typeof rowChange>[]; events: BudgetEvent[] };
 export type BudgetSource = {
-  role: RoleAddress; businessId?: string; companyId?: string; scope?: 'company' | 'business'; intentId: string; consumptionId: string; sourceId: string;
+  role: RoleAddress; businessId?: string; worldId?: string; scope?: 'world' | 'business'; intentId: string; consumptionId: string; sourceId: string;
 };
 
 export function quantity(n: number): number {
@@ -199,14 +199,14 @@ function readConsumption(consumptionId: string, { rows }: BudgetRows): Consumpti
       ...(pricingVersion && { pricingVersion }) } };
 }
 
-export function readBudget(company: CompanyAddress, currency: string, params: ReadAccountingParams, snapshot: BudgetRows,
+export function readBudget(world: WorldAddress, currency: string, params: ReadAccountingParams, snapshot: BudgetRows,
   creditsCurrency?: string): BudgetSnapshot & AccountingSnapshot;
-export function readBudget(company: CompanyAddress, currency: string, params: ReadAccountingParams<'wire'>, snapshot: BudgetRows,
+export function readBudget(world: WorldAddress, currency: string, params: ReadAccountingParams<'wire'>, snapshot: BudgetRows,
   creditsCurrency?: string): BudgetSnapshot<'wire'> & AccountingSnapshot;
 export function readBudget(
-  company: CompanyAddress, currency: string, params: ReadAccountingParams<'wire'>, snapshot: BudgetRows, creditsCurrency?: string,
+  world: WorldAddress, currency: string, params: ReadAccountingParams<'wire'>, snapshot: BudgetRows, creditsCurrency?: string,
 ): AccountingSnapshot {
-  const owner = readExecutionScope(company.companyId, params);
+  const owner = readExecutionScope(world.worldId, params);
   const usages = new Map<string, Row>();
   const limits = new Map<string, Row>();
   const windows = new Map<string, LedgerScope>();
@@ -236,7 +236,7 @@ export function readBudget(
   }
   const consumption = params.consumptionId && readConsumption(params.consumptionId, snapshot);
   return { ...(owner.scope === 'business' && { business: balance({ kind: 'business', scopeId: owner.businessId, currency }) }),
-    company: balance({ kind: 'company', scopeId: company.companyId, currency }),
+    world: balance({ kind: 'world', scopeId: world.worldId, currency }),
     accountWindows: [...windows.values()].map(balance), ...accounts, ...(consumption && { consumption }), commitSequence: snapshot.watermark };
 }
 
@@ -276,7 +276,7 @@ export function saveLedger(changes: BudgetChanges, ledger: Ledger, source = ledg
           kind: 'budget.threshold', target: source.role, commandId: source.intentId, causeId: source.sourceId,
           data: { scope: balance.scope, threshold, limit: balance.limit, used: balance.used, reserved: balance.reserved,
             ...(source.businessId && { businessId: source.businessId }),
-            ...(source.scope && { sourceScope: source.scope, companyId: source.companyId }), consumptionId: source.consumptionId, ...(basis && { basis }) },
+            ...(source.scope && { sourceScope: source.scope, worldId: source.worldId }), consumptionId: source.consumptionId, ...(basis && { basis }) },
         });
       }
     }
@@ -298,7 +298,7 @@ export function setLimit(tx: BudgetReader, request: BudgetLimitEdit, decision: S
   if (limit !== null) quantity(limit);
   if ((limit === null && (scope.kind === 'accountCredits' || scope.kind === 'accountMoney')) ||
       (scope.kind === 'accountWindow' && limit !== null && limit > 10000) ||
-      (scope.kind === 'company' && scope.scopeId !== tx.company.companyId)) {
+      (scope.kind === 'world' && scope.scopeId !== tx.world.worldId)) {
     throw new RangeError('Invalid limit for this budget scope');
   }
   const ledger = readLedger(tx, scope);
@@ -315,7 +315,7 @@ export function setLimit(tx: BudgetReader, request: BudgetLimitEdit, decision: S
   else if (ledger.value.notified && ledger.value.notified > level) ledger.value.notified = level;
   const changes: BudgetChanges = { rows: [rowChange('budget.limit', ledger.id, version, limit === null ? { scope } : request)], events: [{
     eventId: JSON.stringify(['budget.limitChanged', decision.decisionId, ledger.id, version + 1]), kind: 'budget.limitChanged',
-    target: tx.company, commandId: decision.commandId, causeId: decision.decisionId,
+    target: tx.world, commandId: decision.commandId, causeId: decision.decisionId,
     data: { scope, previousLimit, limit, version: version + 1, ...(scope.kind === 'accountCredits' && { creditsEnabled: request.creditsEnabled ?? false }) },
   }] };
   saveLedger(changes, ledger);

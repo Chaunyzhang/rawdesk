@@ -10,7 +10,7 @@
         "description": "Publish an immutable price version for a source the authenticated caller may maintain.",
         "properties": {
           "method": {"const": "pricing.publish"},
-          "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+          "target": {"$ref": "base.json#/definitions/WorldAddress"},
           "params": {"$ref": "#/definitions/PublishPricesParams"}
         },
         "x-kind": "command", "x-owner": "budget", "x-callers": ["owner", "role"],
@@ -20,7 +20,7 @@
         "description": "Read the original budget snapshot, optionally requesting account limits or one consumption with its applicable prices.",
         "properties": {
           "method": {"const": "budget.read"},
-          "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+          "target": {"$ref": "base.json#/definitions/WorldAddress"},
           "params": {"$ref": "#/definitions/ReadAccountingParams"}
         },
         "x-result": {"$ref": "#/definitions/AccountingSnapshot"}
@@ -29,7 +29,7 @@
         "description": "Set a budget rule through the registered owner control, including the account unit and independent credits limit.",
         "properties": {
           "method": {"const": "budget.setLimit"},
-          "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+          "target": {"$ref": "base.json#/definitions/WorldAddress"},
           "params": {"$ref": "#/definitions/SaveAccountingLimitParams"}
         },
         "required": ["expectedVersion"],
@@ -92,7 +92,7 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "scope": {"$ref": "base.json#/definitions/ScopeKind"},
-        "companyId": {"$ref": "round.json#/definitions/ReadBudgetParams/properties/companyId"},
+        "worldId": {"$ref": "round.json#/definitions/ReadBudgetParams/properties/worldId"},
         "businessId": {"$ref": "round.json#/definitions/ReadBudgetParams/properties/businessId"},
         "accountRef": {"$ref": "round.json#/definitions/ReadBudgetParams/properties/accountRef"},
         "includeAccountLimits": {"type": "boolean"},
@@ -123,17 +123,17 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "business": {"$ref": "round.json#/definitions/LedgerBalance"},
-        "company": {"$ref": "round.json#/definitions/LedgerBalance"},
+        "world": {"$ref": "round.json#/definitions/LedgerBalance"},
         "accountWindows": {"$ref": "round.json#/definitions/BudgetSnapshot/properties/accountWindows"},
         "commitSequence": {"$ref": "round.json#/definitions/BudgetSnapshot/properties/commitSequence"},
         "accountMoney": {"$ref": "round.json#/definitions/LedgerBalance"},
         "accountCredits": {"$ref": "round.json#/definitions/LedgerBalance"},
         "consumption": {"$ref": "#/definitions/ConsumptionDetail"}
       },
-      "required": ["company", "accountWindows", "commitSequence"],
+      "required": ["world", "accountWindows", "commitSequence"],
       "dependencies": {
         "business": {"properties": {"business": {"properties": {"scope": {"properties": {"kind": {"const": "business"}}}}}}},
-        "company": {"properties": {"company": {"properties": {"scope": {"properties": {"kind": {"const": "company"}}}}}}},
+        "world": {"properties": {"world": {"properties": {"scope": {"properties": {"kind": {"const": "world"}}}}}}},
         "accountWindows": {"properties": {"accountWindows": {"items": {"properties": {"scope": {"properties": {"kind": {"const": "accountWindow"}}}}}}}},
         "accountMoney": {"properties": {"accountMoney": {"properties": {"scope": {"properties": {"kind": {"const": "accountMoney"}}}}}}},
         "accountCredits": {"properties": {"accountCredits": {"properties": {"scope": {"properties": {"kind": {"const": "accountCredits"}}}}}}}

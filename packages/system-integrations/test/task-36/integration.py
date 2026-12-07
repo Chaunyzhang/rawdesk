@@ -64,7 +64,7 @@ def install_clients(f):
 
 def challenge(f, control, *, target='proof-target', lifetime=60, **patch):
     shown = hashlib.sha256(f'budget.setLimit/{target}/7'.encode()).hexdigest()
-    doc = {'company': {'instanceId': f.id, 'companyId': 'proof', 'deviceId': 'local'}, 'controlId': control['controlId'],
+    doc = {'world': {'instanceId': f.id, 'worldId': 'proof', 'deviceId': 'local'}, 'controlId': control['controlId'],
            'request': {'operation': 'budget.setLimit', 'targetId': target, 'targetVersion': 7, 'operationDigest': shown},
            'expiresAtMs': int((time.time() + lifetime) * 1000), 'challengeId': secrets.token_hex(16), 'extra': ['future', 1]}
     doc.update(patch)
@@ -724,9 +724,9 @@ def cli_owner(f):
         prompt.unlink()
         point = base64.b64decode(control['publicKey'], validate=True)
         assert control['controlId'] == 'control-' + hashlib.sha256(point).hexdigest()
-        doc, _ = challenge(f, control, target='budget.limit:company:proof')
-        scope = {'kind': 'company', 'scopeId': 'proof', 'currency': 'USD'}
-        details = message({'method': 'budget.setLimit', 'target': doc['company'], 'expectedVersion': 7,
+        doc, _ = challenge(f, control, target='budget.limit:world:proof')
+        scope = {'kind': 'world', 'scopeId': 'proof', 'currency': 'USD'}
+        details = message({'method': 'budget.setLimit', 'target': doc['world'], 'expectedVersion': 7,
                            'params': {'limit': {'scope': scope, 'limit': 1250000}}})
         doc['request']['operationDigest'] = hashlib.sha256(details).hexdigest()
         challenge_bytes = message(doc)
@@ -734,7 +734,7 @@ def cli_owner(f):
         sig = base64.b64decode(call('confirm', packet=packet)['signature'], validate=True)
         verify(f.root, point, challenge_bytes, sig)
         text = prompt.read_text()
-        assert all(field in text for field in [f.id, '公司「proof」', '公司预算上限改为1.25 USD', '版本 7'])
+        assert all(field in text for field in [f.id, '世界「proof」', '世界预算上限改为1.25 USD', '版本 7'])
         prompt.unlink()
         changed = details.replace(b'1250000', b'1250001')
         assert changed != details
@@ -761,7 +761,7 @@ def exercise(k, f, password):
     doc, args = sign_challenge(f, control)
     deny(*args, data=message(dict(doc, expiresAtMs=1)), reason='OWNER_CHALLENGE_EXPIRED')
     deny(*args, data=message(dict(doc, controlId='wrong')), reason='OWNER_KEY_UNAVAILABLE')
-    deny(*args, data=message(dict(doc, company={**doc['company'], 'instanceId': 'another-instance'})), reason='INSTANCE_MISMATCH')
+    deny(*args, data=message(dict(doc, world={**doc['world'], 'instanceId': 'another-instance'})), reason='INSTANCE_MISMATCH')
     deny(*args[:-1], '0' * 64, data=message(doc), reason='OWNER_DIGEST_MISMATCH')
     for p in [f.desktop, other]:
         run(*f.client_args(p, 'owner', 'version', version=2))

@@ -82,19 +82,19 @@ export function checkPricePublication(tx: TransactionReader, command: Accounting
   if (new Set(table.models.map(entry => entry.model)).size !== table.models.length) return invalid('pricing.models');
 }
 
-// These units come from the holding company and the official balance for this
+// These units come from the holding world and the official balance for this
 // account. Pure credits are CREDIT. An absent unit is an unknown observation.
-export type AccountUnits = (tx: TransactionReader, accountRef: string) => { companyCurrency: string; creditsCurrency?: string };
+export type AccountUnits = (tx: TransactionReader, accountRef: string) => { worldCurrency: string; creditsCurrency?: string };
 
 export function accountingLimitChanges(tx: TransactionReader, limit: SaveAccountingLimitParams['limit'],
   decision: SettingDecision, budget: Pick<BudgetPort, 'setLimit'>, accountUnits: AccountUnits) {
   const { scope } = limit;
   const target = limitTarget(scope);
-  if (scope.kind === 'company' && scope.scopeId !== tx.company.companyId)
-    throw new OwnerDenial('INSTANCE_MISMATCH', 'budget.limit.company');
+  if (scope.kind === 'world' && scope.scopeId !== tx.world.worldId)
+    throw new OwnerDenial('INSTANCE_MISMATCH', 'budget.limit.world');
   if (scope.kind === 'accountMoney' || scope.kind === 'accountCredits') {
     const units = accountUnits(tx, scope.scopeId);
-    const currency = scope.kind === 'accountMoney' ? units.companyCurrency : units.creditsCurrency
+    const currency = scope.kind === 'accountMoney' ? units.worldCurrency : units.creditsCurrency
       ?? (tx.readRow(target.row)?.value as BudgetLimit | undefined)?.scope.currency
       ?? (tx.readRow({ domain: 'budget.ledger', id: target.row.id })?.value as LedgerBalance | undefined)?.scope.currency;
     if (!currency || currency !== scope.currency) throw budgetConflict('budget.limit.currency');

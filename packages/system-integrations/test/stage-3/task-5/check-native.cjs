@@ -21,7 +21,7 @@ try {
   const point = os.enroll(a, config, true);
   const controlId = 'control-' + createHash('sha256').update(point).digest('hex');
   const other = os.enroll(b, config, true);
-  const subject = { peer: { address: { deviceId: 'B', instanceId: 'peer' }, mode: 'company', companyId: 'studio',
+  const subject = { peer: { address: { deviceId: 'B', instanceId: 'peer' }, mode: 'world', worldId: 'studio',
     fingerprint: 'ab'.repeat(32) }, connectionGeneration: 2 };
   const change = { method: 'devices.unpair', target: device, expectedVersion: 1, params: { subject } };
   const challenge = { kind: 'device', device, controlId, challengeId: 'original', expiresAtMs: Number.MAX_SAFE_INTEGER,
@@ -42,13 +42,13 @@ try {
   // Direct native callers may serialize the same address fields in a different order.
   const reordered = JSON.stringify({ ...challenge, device: { instanceId: device.instanceId, deviceId: device.deviceId } });
   assert(verify('sha256', Buffer.from(reordered), publicKey(point), confirm(a, details, reordered)));
-  const extra = { ...change, target: { ...device, companyId: 'unexpected' } };
+  const extra = { ...change, target: { ...device, worldId: 'unexpected' } };
   assert.throws(() => confirm(a, canonicalJson(extra), canonicalJson({ ...challenge, request: trustChallengeRequest(extra) })),
     /OWNER_DIGEST_MISMATCH/);
-  const { companyId, ...peer } = subject.peer;
-  const allowedCompanies = [{ ...device, companyId }];
-  for (const invalidPeer of [{ ...peer }, { ...subject.peer, allowedCompanies }, { ...peer, mode: 'executor' },
-    { ...subject.peer, mode: 'executor', allowedCompanies }]) {
+  const { worldId, ...peer } = subject.peer;
+  const allowedWorlds = [{ ...device, worldId }];
+  for (const invalidPeer of [{ ...peer }, { ...subject.peer, allowedWorlds }, { ...peer, mode: 'executor' },
+    { ...subject.peer, mode: 'executor', allowedWorlds }]) {
     const bad = { ...change, params: { subject: { ...subject, peer: invalidPeer } } };
     assert.throws(() => confirm(a, canonicalJson(bad), canonicalJson({ ...challenge, request: trustChallengeRequest(bad) })),
       /OWNER_DIGEST_MISMATCH/);

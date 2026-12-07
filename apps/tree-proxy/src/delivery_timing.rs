@@ -73,7 +73,7 @@ fn append_records(mut log: impl Write, round: &RoundRef, at: f64, bytes: &[u8]) 
             continue;
         };
         for id in inputs.iter().filter_map(|i| i["messageId"].as_str()) {
-            let key = json!([round.role.company_id, id]).to_string();
+            let key = json!([round.role.world_id, id]).to_string();
             let Ok(correlation) = file_digest(key.as_bytes()) else {
                 continue;
             };
@@ -89,7 +89,7 @@ mod tests {
 
     #[test]
     fn correlates_opening_messages_for_all_three_protocols_and_ignores_other_stdin() {
-        let role = json!({"deviceId":"d","instanceId":"i","companyId":"c","roleId":"ceo"});
+        let role = json!({"deviceId":"d","instanceId":"i","worldId":"c","roleId":"ceo"});
         let round = serde_json::from_value(json!({"role":role,"sessionId":"s","roundId":"r","attemptId":"a","occupancyGeneration":1})).unwrap();
         let text = json!({"self":role,"inputs":[{"messageId":"one","body":"private"},{"messageId":"two"}]}).to_string();
         let mut output = Vec::new();

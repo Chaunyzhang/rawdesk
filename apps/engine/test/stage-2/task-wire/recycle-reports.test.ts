@@ -9,8 +9,8 @@ import { reportWithApprovals } from '../../../src/execution/approval-commands.js
 import { currentProviderSession, replaceProviderHost } from '../../../src/execution/provider-requests.js';
 import { roundReportMessages, type RoundMessageContext } from '../../../src/execution/round-messages.js';
 import { sessionResources } from '../../../src/execution/subagent-reports.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
-import { company, editor, owner, repo } from '../task-4/fixture.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
+import { world, editor, owner, repo } from '../task-4/fixture.js';
 import { header, link, running, scope } from '../task-11/fixture.js';
 
 function activeRound() {
@@ -19,7 +19,7 @@ function activeRound() {
   f.accept(f.frame);
   const challenge = { kind: 'tree.challenge', header: f.frame.header, tree, challenge: 'nonce' };
   const context = { state: { relinquished: false }, db: f.db, frame: f.frame, intent: f.intent, challenge, link,
-    commit: companyCommit(f.writer, company, owner), handshaken: false } as RoundMessageContext;
+    commit: worldCommit(f.writer, world, owner), handshaken: false } as RoundMessageContext;
   async function handshake(driverLaunchId: string, commandVersions: Record<string, number> = { 'driver.openRoundV2': 1 }) {
     const send = (params: object) => roundReportMessages.report!(context, { id: 'rpc', method: 'report', params });
     await send({ kind: 'driver.checkpoint', tree, header: challenge.header, challenge: challenge.challenge, driverLaunchId, positions: [] });
@@ -104,15 +104,15 @@ it('sends occupancy.stopSubagent for the original child to the replacement after
     launch: link.engineLaunchId, previous: [], presets: '', buildId: 'b', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) } };
   const dispatch = vi.spyOn(broker, 'broker')
     .mockImplementationOnce(async (_options, payload) => {
-      expect(payload).toEqual({ wakeHost: { company, childStopMeasurement: { session: f.replacement, runtime } } });
+      expect(payload).toEqual({ wakeHost: { world, childStopMeasurement: { session: f.replacement, runtime } } });
       return { feature: 'subagent.independentStop', state: 'supported', runtime, sourceRef: 'measured-stop' };
     })
     .mockRejectedValueOnce(new broker.BrokerNotConnected('No CLI in the engine fixture'));
   const committed = new BroadcastChannel(f.round.attemptId);
   try {
-    const { handlers } = workCommands({ options, company, db: f.db, writer: f.writer, committed,
-      commit: companyCommit(f.writer, company, owner), mutations: new Map(), liveControls: new Map(),
-      artifactStore: broker.deliveryStore(options, company.companyId, vi.fn()), decisionsChanged() {}, schedule() {} });
+    const { handlers } = workCommands({ options, world, db: f.db, writer: f.writer, committed,
+      commit: worldCommit(f.writer, world, owner), mutations: new Map(), liveControls: new Map(),
+      artifactStore: broker.deliveryStore(options, world.worldId, vi.fn()), decisionsChanged() {}, schedule() {} });
     const method = 'occupancy.stopSubagent';
     const receipt = await handlers.get(method)!({ method, protocolMajor: 1, commandId: 'stop-child', target: editor,
       params: { parent: f.target, subagentId } }, owner);

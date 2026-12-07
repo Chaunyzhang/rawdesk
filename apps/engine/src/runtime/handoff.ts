@@ -11,7 +11,7 @@ import { reattachRound } from '@rawdesk/command-runtime/admit-round';
 import type { TransactionReader } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
 import type { ActivationPort } from '@rawdesk/command-runtime/update-ports';
-import { companyEpochWriter } from '@rawdesk/sqlite-store/writer-epoch';
+import { worldEpochWriter } from '@rawdesk/sqlite-store/writer-epoch';
 import { intentRef, type MailIntent } from '../execution/wake.js';
 
 // The retiring writer can record the originating command even when the healthy
@@ -35,7 +35,7 @@ export interface HandoffSources {
 }
 
 type CutSources = Pick<HandoffSources, 'proxyWatermarks' | 'ticketLifetimeMs'>;
-function handoffSource(writer: ReturnType<typeof companyEpochWriter>, sources: CutSources) {
+function handoffSource(writer: ReturnType<typeof worldEpochWriter>, sources: CutSources) {
   return {
     prepared: writer.prepared,
     async handoff(request: Parameters<ActivationPort['handoff']>[0]) {
@@ -48,13 +48,13 @@ function handoffSource(writer: ReturnType<typeof companyEpochWriter>, sources: C
 // to issue its cut. The replacement may record preparation and fence that exact
 // incumbent using the same live DB and proxy inventory, without a business writer.
 export function stoppedHandoffSource(db: DatabaseSync, stopped: WriterIdentity, sources: CutSources) {
-  return handoffSource(companyEpochWriter(db, stopped), sources);
+  return handoffSource(worldEpochWriter(db, stopped), sources);
 }
 
-// One per company on the private writer worker. Only the three control methods
+// One per world on the private writer worker. Only the three control methods
 // cross the authenticated supervisor channel. User/driver writes use transactions.
 export function bindRuntimeWriter(db: DatabaseSync, identity: WriterIdentity, sources: HandoffSources) {
-  const writer = companyEpochWriter(db, identity);
+  const writer = worldEpochWriter(db, identity);
   const source = handoffSource(writer, sources);
   const control: Omit<ActivationPort, 'readExecution'> = {
     handoff: source.handoff,
@@ -99,7 +99,7 @@ export function resumeCheckpoint(tx: TransactionReader, writer: WriterIdentity, 
   const ticket = currentHandoff(tx);
   const cut = ticket?.proxyWatermarks.find(entry => same(entry.tree, checkpoint.tree));
   if ((phase !== 'acquired' && phase !== 'active') || !cut || link.engineLaunchId !== writer.engineLaunchId ||
-      link.local.deviceId !== tx.company.deviceId || link.local.instanceId !== tx.company.instanceId ||
+      link.local.deviceId !== tx.world.deviceId || link.local.instanceId !== tx.world.instanceId ||
       checkInboundHeader(link, checkpoint.header) ||
       !same(challenge.header, { ...checkpoint.header, sender: link.local, receiver: link.peer }) ||
       checkpoint.challenge !== challenge.challenge || !same(checkpoint.tree, challenge.tree) || !same(proxy.tree, cut.tree)) {

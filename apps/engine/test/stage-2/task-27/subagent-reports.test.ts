@@ -261,7 +261,7 @@ it('takes the signed permission for its nested child and original action when th
   f.ingest('conflicting-permission', { event: 'approvalPending', child: sibling, requestId: f.permission.vendorRequestId });
   const reply = (id: string, native: D.SubagentRef) => f.write(tx =>
     takeChildPermissionReply(tx, id, link, f.session, f.permission, f.action, native, 'answer', 1000));
-  f.write(tx => put(tx, { domain: 'approvals.rules', id: 'company' }, { version: 1,
+  f.write(tx => put(tx, { domain: 'approvals.rules', id: 'world' }, { version: 1,
     rules: [{ ruleId: 'publish', operation: f.action.binding.operation }] }));
   expect(reply(original, child)).toBeUndefined();
   const { decision, approvalId } = decide(f, 'approve');

@@ -40,7 +40,7 @@ it('reports a writer-owned round missing from the local inventory for reconcilia
   const writer = {}, round = { attemptId: 'attempt', role: { roleId: 'role' } };
   const writerCall = vi.fn(async (_writer: object, action: string, _value?: unknown) =>
     action === 'reconnectRounds' ? { rounds: [{ id: round.attemptId, tree }] } : { expectedRound: round });
-  const service = hostReconnect({ instanceRoot: '/nonexistent-rawdesk-ov1', writers: new Map([['company', writer]]),
+  const service = hostReconnect({ instanceRoot: '/nonexistent-rawdesk-ov1', writers: new Map([['world', writer]]),
     hosts: new Map(), writerCall } as never);
   await service.reconnectHosts();
   expect(writerCall).toHaveBeenCalledWith(writer, 'markUnconfirmed', { round, reason: expect.any(String) });
@@ -49,7 +49,7 @@ it('reports a writer-owned round missing from the local inventory for reconcilia
 it('treeControl returns the command error on the wire when writer identity differs', async () => {
   const service = hostTrees({ supervisor: { endpointFor: () => undefined } } as never);
   const end = vi.fn();
-  await service.treeControl({ round: { role: { companyId: 'c' } }, tree: {}, action: 'read' }, { end } as never, 'old');
+  await service.treeControl({ round: { role: { worldId: 'c' } }, tree: {}, action: 'read' }, { end } as never, 'old');
   expect(JSON.parse(end.mock.calls[0]![0])).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
 });
 
@@ -81,7 +81,7 @@ it('finishes reconciliation of the other round before returning when one lost it
     if (action === 'markUnconfirmed') { started.resolve(); await finish.promise; }
     return { expectedRound: round };
   });
-  const service = hostReconnect({ instanceRoot: '/nonexistent-rawdesk-ov1', writers: new Map([['company', writer]]),
+  const service = hostReconnect({ instanceRoot: '/nonexistent-rawdesk-ov1', writers: new Map([['world', writer]]),
     hosts: new Map(), writerCall } as never);
   const run = service.reconnectHosts().then(() => 'done', () => 'failed');
   try {

@@ -5,25 +5,25 @@ import { peerOutboxKey, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import { scopeGrantKeys } from '@rawdesk/contracts/owner';
 
 const migrations = new URL('../../../../sqlite-store/migrations/', import.meta.url);
-const source = { deviceId: 'A', instanceId: 'a', companyId: 'studio' };
-const target = { deviceId: 'B', instanceId: 'b', companyId: 'studio' };
+const source = { deviceId: 'A', instanceId: 'a', worldId: 'studio' };
+const target = { deviceId: 'B', instanceId: 'b', worldId: 'studio' };
 
-it('upgrades an occupied v12 company and confirms only continuous receipts in each directed stream', () => {
+it('upgrades an occupied v12 world and confirms only continuous receipts in each directed stream', () => {
   const db = new DatabaseSync(':memory:');
   try {
     for (const name of readdirSync(migrations).sort().filter(name => /^\d+-/.test(name) && Number(name.slice(0, 3)) <= 12)) {
       db.exec(readFileSync(new URL(name, migrations), 'utf8'));
     }
-    db.exec("INSERT INTO company_state(singleton,device_id,instance_id,company_id) VALUES(1,'A','a','studio')");
+    db.exec("INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES(1,'A','a','studio')");
     const put = db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,1,?,?)');
     const grant = '{"businessId":"office","execution":{"deviceId":"A","instanceId":"a"},"credentialRef":"same","granted":true}';
     const legacyId = '["office","A","a","same"]';
     put.run('privacy.grant', legacyId, grant, 1);
-    const oldMinimum = db.prepare('SELECT minimum_engine_version FROM company_state').get();
+    const oldMinimum = db.prepare('SELECT minimum_engine_version FROM world_state').get();
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(12);
     db.exec(readFileSync(new URL('013-peer-mail.sql', migrations), 'utf8'));
     expect(db.prepare('PRAGMA user_version').get()?.user_version).toBe(13);
-    expect(db.prepare('SELECT minimum_engine_version FROM company_state').get()).toEqual(oldMinimum);
+    expect(db.prepare('SELECT minimum_engine_version FROM world_state').get()).toEqual(oldMinimum);
     const scope = { businessId: 'office', execution: { deviceId: 'A', instanceId: 'a' }, credentialRef: 'same' };
     const credential = scopeGrantKeys(scope).row;
     const browser = scopeGrantKeys({ ...scope, resourceKind: 'browserIdentity' }).row;
@@ -54,7 +54,7 @@ it('upgrades an occupied v12 company and confirms only continuous receipts in ea
     expect(db.prepare('SELECT first_missing FROM peer_mail_gaps').all()).toEqual([]);
     status({ ...record(1), source: { ...source, instanceId: 'other' } });
     expect(progress.all()).toHaveLength(2);
-    status({ ...record(1), target: { ...target, companyId: 'second-company' } });
+    status({ ...record(1), target: { ...target, worldId: 'second-world' } });
     expect(progress.all()).toHaveLength(3);
     expect(db.prepare('SELECT confirmed_through FROM peer_mail_watermarks WHERE last_observed=1').all())
       .toEqual([{ confirmed_through: 0 }, { confirmed_through: 0 }]);

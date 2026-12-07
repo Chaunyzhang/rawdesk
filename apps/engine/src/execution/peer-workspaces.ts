@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execute } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller, TransactionPort } from '@rawdesk/command-runtime/ports';
-import { canonicalJson, type CompanyAddress, type Receipt, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { canonicalJson, type WorldAddress, type Receipt, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { checkWorkspaceTransferReceipt, sameInstance } from '@rawdesk/contracts/devices';
 import { operations } from '@rawdesk/contracts/devices/operations';
 import { getValidator } from '@rawdesk/contracts/devices/validate';
@@ -15,8 +15,8 @@ import { broker, BrokerNotConnected } from './broker.js';
 type Reader = NonNullable<EngineAssembly['readers']>[string];
 type Effect = 'workspaces.write' | 'workspaces.transfer';
 
-async function dispatch(options: Start, companyId: string, wire: WireCommandEnvelope, signal?: AbortSignal, occurrence?: string) {
-  const value = await broker<Record<string, unknown>>(options, { workspaces: { companyId, wire, occurrence } }, signal)
+async function dispatch(options: Start, worldId: string, wire: WireCommandEnvelope, signal?: AbortSignal, occurrence?: string) {
+  const value = await broker<Record<string, unknown>>(options, { workspaces: { worldId, wire, occurrence } }, signal)
     .catch(error => {
       if (error instanceof BrokerNotConnected) throw localFailure('HOST_OFFLINE', wire.commandId);
       throw error;
@@ -39,14 +39,14 @@ async function dispatch(options: Start, companyId: string, wire: WireCommandEnve
 export function workspaceReaders(options: Start): Record<string, Reader> {
   const read: Reader = async function* (wire, ctx) {
     const session = (ctx.caller as AuthenticatedCaller & { session?: SessionToken }).session;
-    const companyId = session?.role.companyId ?? (ctx.companyIds?.length === 1 ? ctx.companyIds[0] : undefined);
-    if (!companyId) {
+    const worldId = session?.role.worldId ?? (ctx.worldIds?.length === 1 ? ctx.worldIds[0] : undefined);
+    if (!worldId) {
       const failure = localFailure('INVALID_ARGUMENT', wire.commandId);
-      failure.error.location = 'workspace.company';
+      failure.error.location = 'workspace.world';
       throw failure;
     }
-    ctx.company(companyId);
-    yield await dispatch(options, companyId, wire, ctx.signal);
+    ctx.world(worldId);
+    yield await dispatch(options, worldId, wire, ctx.signal);
   };
   return {
     'workspaces.list': read, 'workspaces.find': read, 'workspaces.read': read,
@@ -54,7 +54,7 @@ export function workspaceReaders(options: Start): Record<string, Reader> {
   };
 }
 
-export function workspaceCommands(options: Start, company: CompanyAddress, writer: TransactionPort,
+export function workspaceCommands(options: Start, world: WorldAddress, writer: TransactionPort,
   pending: Map<string, Promise<Receipt>>) {
   async function perform(wire: WireCommandEnvelope, caller: AuthenticatedCaller, occurrence: string): Promise<Receipt> {
     const ref = { domain: 'workspaces.action', id: occurrence };
@@ -69,7 +69,7 @@ export function workspaceCommands(options: Start, company: CompanyAddress, write
       },
     });
     if ('error' in admitted || (saved && saved.status !== 'received')) return saved ?? admitted;
-    const result = await dispatch(options, company.companyId, wire, undefined, occurrence);
+    const result = await dispatch(options, world.worldId, wire, undefined, occurrence);
     if (wire.method === 'workspaces.transfer') {
       const error = checkWorkspaceTransferReceipt({ commandId: wire.commandId, params: wire.params as TransferWorkspaceParams }, result);
       if (error) throw localFailure(error, wire.commandId);
@@ -82,7 +82,7 @@ export function workspaceCommands(options: Start, company: CompanyAddress, write
       if (wire.method === 'workspaces.write') {
         if (result.commandId !== wire.commandId) throw localFailure('WRITE_CONFLICT', wire.commandId);
         try {
-          tx.apply(recordFileReceipt(tx, { source: company, sourceGeneration: caller.sourceGeneration }, occurrence,
+          tx.apply(recordFileReceipt(tx, { source: world, sourceGeneration: caller.sourceGeneration }, occurrence,
             wire.params.location as WorkspaceLocation, { ...result, commandId: occurrence } as WorkspaceWriteReceipt));
         } catch (error) {
           const code = (error as { code?: string }).code;
@@ -95,7 +95,7 @@ export function workspaceCommands(options: Start, company: CompanyAddress, write
     });
   }
   async function command(wire: WireCommandEnvelope, caller: AuthenticatedCaller) {
-    const occurrence = createHash('sha256').update(canonicalJson([company, caller.source.deviceId, caller.principal,
+    const occurrence = createHash('sha256').update(canonicalJson([world, caller.source.deviceId, caller.principal,
       caller.subjectId, caller.sourceGeneration, wire.commandId])).digest('hex');
     const key = 'workspace:' + occurrence;
     const run = () => perform(wire, caller, occurrence);

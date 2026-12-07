@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { CompanyAddress, RequestEnvelope } from '@rawdesk/contracts/base';
+import type { WorldAddress, RequestEnvelope } from '@rawdesk/contracts/base';
 import type { ApplySettingsParams, SettingsChange, SettingsReceipt } from '@rawdesk/contracts/owner';
 import { sameSettingsTarget } from '@rawdesk/contracts/owner';
 import { getValidator } from '@rawdesk/contracts/owner/validate';
@@ -13,7 +13,7 @@ import { accountingLimitChanges, type AccountUnits } from './pricing-ports.js';
 import type { BudgetPort } from './round-ports.js';
 import type { AuthenticatedCaller, DomainChanges, TransactionPort, TransactionReader, VersionedRow } from './ports.js';
 
-type Save = RequestEnvelope<'owner.applySettings', CompanyAddress, ApplySettingsParams>;
+type Save = RequestEnvelope<'owner.applySettings', WorldAddress, ApplySettingsParams>;
 type Budget = Pick<BudgetPort, 'setLimit'>;
 
 function checkPrevious(item: SettingsChange, version: number, before: unknown) {
@@ -41,7 +41,7 @@ function applyItem(tx: TransactionReader, command: Save, item: SettingsChange, d
       const previous = rules(tx);
       checkPrevious(item, previous.version, { rules: previous.rules });
       const change = setRules(tx, { ...command, method, expectedVersion, params: { rules: params.rules! } },
-        decision(rulesTargetId(tx.company)));
+        decision(rulesTargetId(tx.world)));
       return { version: change.result.version, changes: change.changes };
     }
     case 'privacy.setGrant': {
@@ -66,7 +66,7 @@ export function executeSettings(writer: TransactionPort, command: Save, caller: 
   const needsPresence = changes.findIndex(item => item.method === 'approvals.setRules' || item.method === 'privacy.setGrant' ||
     (item.method === 'budget.setLimit' && !desktop));
   const authority = needsPresence >= 0 || proof ? 'presence' : desktop ? 'desktop' : 'local';
-  const target = { targetId: 'owner.settings:' + command.target.companyId };
+  const target = { targetId: 'owner.settings:' + command.target.worldId };
   return settingsWrite<SettingsReceipt>(writer, command, caller, control, target, authority, (tx, decisionId) => {
     const rows: NonNullable<DomainChanges['rows']>[number][] = [];
     const events: NonNullable<DomainChanges['events']>[number][] = [];
@@ -76,7 +76,7 @@ export function executeSettings(writer: TransactionPort, command: Save, caller: 
     const view: TransactionReader = { ...tx, readRow: ref => staged.get(JSON.stringify([ref.domain, ref.id])) ?? tx.readRow(ref) };
     for (const [index, item] of changes.entries()) {
       const location = 'params.changes[' + index + ']';
-      if (!getValidator('#/definitions/SettingsChange')(item) || !sameSettingsTarget(item, tx.company.companyId)) throw new OwnerDenial('INVALID_ARGUMENT', location);
+      if (!getValidator('#/definitions/SettingsChange')(item) || !sameSettingsTarget(item, tx.world.worldId)) throw new OwnerDenial('INVALID_ARGUMENT', location);
       try {
         const result = applyItem(view, command, item, decisionId, budget, units);
         const edit: DomainChanges = result.changes;

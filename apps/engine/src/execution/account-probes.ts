@@ -1,7 +1,7 @@
 import type { BroadcastChannel } from 'node:worker_threads';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import type { DatabaseSync } from 'node:sqlite';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { VendorRoundRef } from '@rawdesk/contracts/driver';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
@@ -10,7 +10,7 @@ import { captureAccountSample, samplingAccount, recheckAccountWake, type PeerAcc
 import { budgetFor } from './round-config.js';
 import { intentRef, type MailIntent, type WakeRequest } from './wake.js';
 
-export function companyAccountProbes(options: Start, company: CompanyAddress, db: DatabaseSync, commit: Commit, state: WriterState, committed: Pick<BroadcastChannel, 'postMessage'>) {
+export function worldAccountProbes(options: Start, world: WorldAddress, db: DatabaseSync, commit: Commit, state: WriterState, committed: Pick<BroadcastChannel, 'postMessage'>) {
   const pending = new Map<string, Promise<OfficialObservation | undefined>>();
   const roles = new Map<string, Promise<void>>();
   const active = () => state.active && !state.relinquished && !state.closing;
@@ -37,9 +37,9 @@ export function companyAccountProbes(options: Start, company: CompanyAddress, db
     });
     if (!probe) return Promise.resolve(undefined);
     const execution = probe.account.registration.execution;
-    const remote = execution.deviceId !== company.deviceId || execution.instanceId !== company.instanceId;
+    const remote = execution.deviceId !== world.deviceId || execution.instanceId !== world.instanceId;
     const result = broker<OfficialObservation | undefined>(options, remote ?
-      { peerExecution: { company, execution, method: 'accountProbe', probe } } : { wakeHost: { company, accountProbe: probe } },
+      { peerExecution: { world, execution, method: 'accountProbe', probe } } : { wakeHost: { world, accountProbe: probe } },
       AbortSignal.timeout(8000)).catch(() => undefined).finally(() => pending.delete(key));
     pending.set(key, result);
     return result;

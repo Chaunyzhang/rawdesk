@@ -20,7 +20,7 @@ const usage = [
   'node scripts/test-stage-3.mjs --attachment [--small]',
   'node scripts/test-stage-3.mjs --capacity --native-build <version-directory> [--trees n]',
   'node scripts/test-stage-3.mjs --compat',
-  'node scripts/test-stage-3.mjs --site native|companies|executor|rollback [--native-build <version-directory>]',
+  'node scripts/test-stage-3.mjs --site native|worlds|executor|rollback [--native-build <version-directory>]',
   '  --site also accepts --command-id <marker> --log <local-jsonl> (repeatable), --auth-mode apiKey|subscription and --program-version <observed-version>',
   '  Windows capacity accepts system Node 24 or the candidate runtime/node.exe with --native-build.',
   '  Use --small for a local fixture. Set --peak-basis to observed or stage-limit and use --trees to record a revised formal size.',
@@ -30,13 +30,13 @@ const site = {
     '从可信 Mac 取得构建公钥指纹，与 Windows 锚定指纹核对。记验签与载荷摘要、启动版本。',
     '通过当前系统服务管理器重启隔离实例。核原代理及官方进程的启动身份、原输出和接回回执，单记注销再登录结果。',
   ] },
-  companies: { minutes: 6, receipts: [
-    'Mac 与 Windows 分别开公司根。记同一个命令号下的两端公司与设备、本人配对和撤配对回执。',
+  worlds: { minutes: 6, receipts: [
+    'Mac 与 Windows 分别开世界根。记同一个命令号下的两端世界与设备、本人配对和撤配对回执。',
     'A 下线前交单，B 离线期间交货，A 恢复后读原岗收件、两端提交位置、连续水位和空洞。核同基准两稿、移交和同端口不同标记。',
     '引用独立附件续传读数。撤权后用旧连接提交新操作，记实际拒绝回执。',
   ] },
   executor: { minutes: 13, receipts: [
-    'Windows 改用独立执行机根，核无公司库。选原岗、设备、工作目录和实际登录账号，开轮并回传真实工具成果。',
+    'Windows 改用独立执行机根，核无世界库。选原岗、设备、工作目录和实际登录账号，开轮并回传真实工具成果。',
     '逐项记录三家已测程序版本、认证、权限模式、原轮插话与打断。核缺两类授权仍开轮、逐项授权与主机审批结果。',
     '断连时记原轮输出、新 CLI 与 MCP 的 HOST_OFFLINE。恢复后录两端水位、执行机缓冲与实际释放、原消费及主机可打开的成果。',
   ] },
@@ -112,7 +112,7 @@ switch (selected[0]) {
     console.log(usage.join('\n'));
     break;
   case 'site': {
-    if (!Object.hasOwn(site, values.site)) throw Error('Choose native, companies, executor or rollback');
+    if (!Object.hasOwn(site, values.site)) throw Error('Choose native, worlds, executor or rollback');
     if (values['auth-mode'] && !['apiKey', 'subscription'].includes(values['auth-mode'])) throw Error('Invalid authentication mode');
     console.log(JSON.stringify({ host, phase: values.site, candidate: await candidate(values['native-build']),
       authentication: values['auth-mode'] ?? 'unknown', programVersion: values['program-version'] ?? 'unknown',

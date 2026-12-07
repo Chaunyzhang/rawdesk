@@ -1,9 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { BlindReplyView, CompanyAddress } from '@rawdesk/contracts/base';
+import type { BlindReplyView, WorldAddress } from '@rawdesk/contracts/base';
 import type {
   ConversationList, ConversationSummary, ListConversationsParams, MembershipSnapshot,
 } from '@rawdesk/contracts/collaboration';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 
 const pageSize = 50;
 
@@ -13,7 +13,7 @@ type Visibility = {
   blindReply(reply: Pick<BlindReplyView, 'author' | 'collector'>): boolean;
 };
 
-export function conversationGroups(db: DatabaseSync, company: CompanyAddress, visibility: Visibility) {
+export function conversationGroups(db: DatabaseSync, world: WorldAddress, visibility: Visibility) {
   const memberships = db.prepare(`SELECT m.id, m.version, m.value_json, opened.value_json ->> '$.createdAtMs' AS created
     FROM current_rows m LEFT JOIN current_rows opened ON opened.domain='conversations.groupCreation' AND opened.id=m.id
     WHERE m.domain='conversations.membership' AND m.value_json ->> '$.kind' IN ('group','blind')
@@ -70,7 +70,7 @@ export function conversationGroups(db: DatabaseSync, company: CompanyAddress, vi
         items.push({ ...group, ...(typeof row.created === 'number' && { createdAtMs: row.created }),
           ...(lastMessageAtMs !== undefined && { lastMessageAtMs }) });
       }
-      return { items, position: { target: company, filter: params, watermark: watermark(db), connectionGeneration: 1,
+      return { items, position: { target: world, filter: params, watermark: watermark(db), connectionGeneration: 1,
         snapshotId, complete: nextCursor === undefined, ...(nextCursor !== undefined && { nextCursor }) } };
     },
   };

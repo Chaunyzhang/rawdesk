@@ -11,11 +11,11 @@ function canonicalJson(value) {
     }
     return JSON.stringify(value);
 }
-function sameSettingsTarget(item, companyId) {
+function sameSettingsTarget(item, worldId) {
     if (item.method === 'budget.setLimit') {
         const scope = item.params.limit.scope;
         return canonicalJson(item.before.limit.scope) === canonicalJson(scope) &&
-            (scope.kind !== 'company' || scope.scopeId === companyId);
+            (scope.kind !== 'world' || scope.scopeId === worldId);
     }
     if (item.method === 'privacy.setGrant') {
         const from = item.before.grant, to = item.params.grant;
@@ -93,9 +93,9 @@ function settingsReview(raw, details, detailsHash) {
         const id = name(scope.scopeId), unit = window ? '%' : ' ' + name(scope.currency);
         let subject;
         switch (scope.kind) {
-            case 'company':
-                check(scope.scopeId === issuer.companyId);
-                subject = '公司预算';
+            case 'world':
+                check(scope.scopeId === issuer.worldId);
+                subject = '世界预算';
                 break;
             case 'business':
                 subject = '业务「' + id + '」预算';
@@ -116,7 +116,7 @@ function settingsReview(raw, details, detailsHash) {
             on(edit.creditsEnabled);
         }
         if (limit === null || limit === 'unlimited') {
-            check(previous || scope.kind === 'company' || scope.kind === 'business' || window);
+            check(previous || scope.kind === 'world' || scope.kind === 'business' || window);
             return { subject, amount: '不限' };
         }
         version(limit);
@@ -134,7 +134,7 @@ function settingsReview(raw, details, detailsHash) {
                 fields(before, ['limit']);
                 fields(params, ['limit']);
                 const from = budget(before.limit, true), to = budget(params.limit, false);
-                check(sameSettingsTarget(item, issuer.companyId));
+                check(sameSettingsTarget(item, issuer.worldId));
                 return to.subject + '上限从' + from.amount + '改为' + to.amount + (params.limit.scope.kind === 'accountCredits' ?
                     '，允许使用点数从' + on(before.limit.creditsEnabled ?? false) + '改为' + on(params.limit.creditsEnabled ?? false) : '');
             }
@@ -146,7 +146,7 @@ function settingsReview(raw, details, detailsHash) {
                 fields(before, ['grant']);
                 fields(params, ['grant']);
                 const grant = params.grant, from = grantState(before.grant), to = grantState(grant);
-                check(sameSettingsTarget(item, issuer.companyId));
+                check(sameSettingsTarget(item, issuer.worldId));
                 return '业务「' + name(grant.businessId) + '」在设备「' + name(grant.execution.deviceId) + '」的实例「' +
                     name(grant.execution.instanceId) + '」使用' + (grant.resourceKind === 'browserIdentity' ? '浏览身份' : '凭据') +
                     '「' + name(grant.credentialRef) + '」从' + from + '改为' + to;
@@ -160,16 +160,16 @@ function settingsReview(raw, details, detailsHash) {
     }
     const challenge = JSON.parse(raw), change = JSON.parse(details);
     check(challenge && typeof challenge === 'object' && !Array.isArray(challenge));
-    check(['challengeId', 'controlId', 'company', 'request', 'expiresAtMs'].every(key => Object.hasOwn(challenge, key)));
-    const { request, company: issuer } = challenge;
+    check(['challengeId', 'controlId', 'world', 'request', 'expiresAtMs'].every(key => Object.hasOwn(challenge, key)));
+    const { request, world: issuer } = challenge;
     const batch = request?.operation === 'owner.applySettings';
     check(!('device' in challenge) && (batch ? challenge.kind === 'settings' : !('kind' in challenge)));
     fields(request, ['operation', 'operationDigest', 'targetId', 'targetVersion', ...(batch ? ['settingsBytes'] : [])]);
-    fields(issuer, ['deviceId', 'instanceId', 'companyId']);
+    fields(issuer, ['deviceId', 'instanceId', 'worldId']);
     name(challenge.challengeId);
     name(challenge.controlId);
     name(issuer.deviceId);
-    const company = name(issuer.companyId), instance = name(issuer.instanceId);
+    const world = name(issuer.worldId), instance = name(issuer.instanceId);
     version(challenge.expiresAtMs);
     version(request.targetVersion);
     fields(change, ['method', 'target', 'params', ...(batch ? [] : ['expectedVersion'])]);
@@ -178,10 +178,10 @@ function settingsReview(raw, details, detailsHash) {
         canonicalJson(change.target) === canonicalJson(issuer), 'OWNER_DIGEST_MISMATCH');
     if (batch) {
         check(request.settingsBytes === details && request.targetVersion === 0 &&
-            request.targetId === 'owner.settings:' + issuer.companyId, 'OWNER_DIGEST_MISMATCH');
+            request.targetId === 'owner.settings:' + issuer.worldId, 'OWNER_DIGEST_MISMATCH');
         fields(change.params, ['changes']);
         check(Array.isArray(change.params.changes) && change.params.changes.length);
-        const title = company === '所选项目' ? '保存所选公司的设置' : '保存公司「' + company + '」的设置';
+        const title = world === '所选项目' ? '保存所选世界的设置' : '保存世界「' + world + '」的设置';
         return [title, ...change.params.changes.map(line)].join('\n');
     }
     check(request.operation === 'budget.setLimit');
@@ -191,7 +191,7 @@ function settingsReview(raw, details, detailsHash) {
     const { subject, amount } = budget(edit, false);
     const { kind, scopeId, windowId } = edit.scope;
     check(request.targetId === ['budget.limit', kind, scopeId, ...(windowId ? [windowId] : [])].join(':'), 'OWNER_DIGEST_MISMATCH');
-    const title = (company === '所选项目' ? '所选公司的预算设置' : '公司「' + company + '」的预算设置') + '（实例「' + instance + '」，版本 ' + request.targetVersion + '）';
+    const title = (world === '所选项目' ? '所选世界的预算设置' : '世界「' + world + '」的预算设置') + '（实例「' + instance + '」，版本 ' + request.targetVersion + '）';
     return title + '\n' + subject + '上限改为' + amount +
         (kind === 'accountCredits' ? '\n允许动用 credits：' + (edit.creditsEnabled ? '开启' : '关闭') : '');
 }

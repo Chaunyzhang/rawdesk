@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { desktopEnrollmentBytes } from '@rawdesk/contracts/owner';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { testEnvironment } from '../../../../../packages/system-integrations/test/test-environment.mjs';
 
 function point(key: KeyObject) {
@@ -16,14 +16,14 @@ function point(key: KeyObject) {
   return Buffer.concat([Buffer.from([4]), Buffer.from(x!, 'base64url'), Buffer.from(y!, 'base64url')]);
 }
 
-it('saves through the public engine and company writer and reads back the removal at its new version', async () => {
+it('saves through the public engine and world writer and reads back the removal at its new version', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rd-i13-engine-'));
   const instance = { deviceId: 'test-device', instanceId: basename(root) };
   const endpoint = { instanceRoot: root, instanceId: instance.instanceId };
-  const launch = 'i13-settings', target = { ...instance, companyId: 'studio' };
-  const directory = join(root, 'companies/company-studio');
+  const launch = 'i13-settings', target = { ...instance, worldId: 'studio' };
+  const directory = join(root, 'worlds/world-studio');
   mkdirSync(directory, { recursive: true });
-  openCompanyDatabase({ company: target, path: join(directory, 'company.sqlite') }).close();
+  openWorldDatabase({ world: target, path: join(directory, 'world.sqlite') }).close();
   writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
   const child = fork(new URL('../../../target/src/main.js', import.meta.url), ['--instance=' + instance.instanceId],
     { cwd: root, execArgv: [], env: testEnvironment(), stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
@@ -48,15 +48,15 @@ it('saves through the public engine and company writer and reads back the remova
     const digest = createHash('sha256').update(credential).digest('hex');
     const endorsement = sign('sha256', Buffer.from(desktopEnrollmentBytes(controlId, digest)), owner.privateKey).toString('base64');
     const desktop = { credential: credential.toString('hex'), endorsement };
-    const scope = { kind: 'company', scopeId: 'studio', currency: 'USD' };
+    const scope = { kind: 'world', scopeId: 'studio', currency: 'USD' };
     const set = { ...command('budget.setLimit', { limit: { scope, limit: 1000000 } }), expectedVersion: 0 };
     expect(await client.command({ ...set, params: { ...set.params, desktop } })).toMatchObject({ result: { version: 1 } });
     const clear = command('owner.applySettings', { changes: [{ method: 'budget.setLimit', expectedVersion: 1,
       before: { limit: { scope, limit: 1000000 } }, params: { limit: { scope, limit: null } } }] });
     expect(await client.command({ ...clear, params: { ...clear.params, desktop } })).toMatchObject({ result: { versions: [2] } });
-    const snapshot = await client.query(command('budget.read', { scope: 'company', companyId: 'studio' }));
-    expect(snapshot.company).toMatchObject({ limitVersion: 2 });
-    expect(snapshot.company).not.toHaveProperty('limit');
+    const snapshot = await client.query(command('budget.read', { scope: 'world', worldId: 'studio' }));
+    expect(snapshot.world).toMatchObject({ limitVersion: 2 });
+    expect(snapshot.world).not.toHaveProperty('limit');
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill();
     await closed;

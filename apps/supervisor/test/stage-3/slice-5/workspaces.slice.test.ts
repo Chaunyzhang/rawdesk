@@ -38,7 +38,7 @@ it('compares and hands off selected drafts and commits on the named holder', () 
   expect(Buffer.from(retained.bytesBase64, 'base64').toString()).toBe('new text\n');
   expect(readFileSync(draft, 'utf8')).toBe('source text\n');
   expect(existsSync(join(a.workspace, 'unselected.txt'))).toBe(false);
-  expect(existsSync(join(b.endpoint.instanceRoot, 'companies'))).toBe(false);
+  expect(existsSync(join(b.endpoint.instanceRoot, 'worlds'))).toBe(false);
   await expect(query(wire(b.address, 'organization.read'))).rejects.toMatchObject({ error: { code: 'INSTANCE_MISMATCH' } });
   const client2 = await connectLocal(a.endpoint);
   const secondRead = await (client2.query as typeof query)(wire(b.address, 'workspaces.read', { location }));

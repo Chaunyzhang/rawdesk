@@ -18,7 +18,7 @@ import { selectedDirectory, versionDirectory } from './launcher.js';
 import { RuntimeSupervisor } from './rollback.js';
 import { HandoffTimeout, isActivated, matchesAttempt, readJournal, type RuntimePorts } from './select.js';
 
-export function companyEngines(deps: {
+export function worldEngines(deps: {
   endpoint: LocalEndpoint; versionRoot: string; sockets: string; local: InstanceAddress; supervisor: Awaited<ReturnType<typeof startSupervisor>>;
   development: ReturnType<typeof openDevInstance> | undefined; control: ReturnType<typeof startEngineControl>;
   writers: Map<string, WriterIdentity>; transfers: Map<string, PromiseWithResolvers<WriterIdentity>>; released: Set<string>;
@@ -35,9 +35,9 @@ export function companyEngines(deps: {
   function runTransition<T>(run: () => Promise<T>) {
     const owned: typeof transfers = new Map();
     return transition.run(owned, run).catch(error => {
-      for (const [companyId, pending] of owned) {
-        if (transfers.get(companyId) !== pending) continue;
-        transfers.delete(companyId);
+      for (const [worldId, pending] of owned) {
+        if (transfers.get(worldId) !== pending) continue;
+        transfers.delete(worldId);
         pending.reject(error);
       }
       throw error;
@@ -99,9 +99,9 @@ export function companyEngines(deps: {
           } else if (message.published) void scanPublications().catch(onError);
           else if (message.writer?.engineLaunchId === launchId) {
             const writer: WriterIdentity = message.writer;
-            if (!writers.has(writer.company.companyId)) {
-              supervisor.registerCompany(writer.company.companyId, launchId);
-              writers.set(writer.company.companyId, writer);
+            if (!writers.has(writer.world.worldId)) {
+              supervisor.registerWorld(writer.world.worldId, launchId);
+              writers.set(writer.world.worldId, writer);
               void scanPublications().catch(onError);
             }
           }
@@ -117,10 +117,10 @@ export function companyEngines(deps: {
     const directory = join(instanceRoot, versionDirectory(nextBuild));
     const signed = await verifyBuild(nextBuild);
     const request = { updateId, previousWriter, nextBuild, nextEngineLaunchId };
-    const candidate = { company: previousWriter.company, build: nextBuild, engineLaunchId: nextEngineLaunchId,
+    const candidate = { world: previousWriter.world, build: nextBuild, engineLaunchId: nextEngineLaunchId,
       writerEpoch: previousWriter.writerEpoch + 1 };
     await launch(directory, nextEngineLaunchId, { build: nextBuild, previous: [], candidate,
-      prepare: { ...request, signed, space: await spaceFor(previousWriter.company) } });
+      prepare: { ...request, signed, space: await spaceFor(previousWriter.world) } });
     return request;
   }
   async function withEngine<T>(launch: string, operation: () => Promise<T>): Promise<T> {
@@ -143,22 +143,22 @@ export function companyEngines(deps: {
     async recordRollback(writer, updateId, source) { await call('recordRollback', { writer, updateId, source }); },
     readBuildStatus: updateId => call('buildStatus', { updateId }),
     activation: {
-      readExecution: (company, updateId) => call('readExecution', { company, updateId }),
+      readExecution: (world, updateId) => call('readExecution', { world, updateId }),
       async handoff(request) {
-        const { company } = request.previousWriter;
-        let transfer = transfers.get(company.companyId);
+        const { world } = request.previousWriter;
+        let transfer = transfers.get(world.worldId);
         if (!transfer) {
           transfer = Promise.withResolvers<WriterIdentity>();
           void transfer.promise.catch(() => {});
-          transfers.set(company.companyId, transfer);
-          transition.getStore()?.set(company.companyId, transfer);
+          transfers.set(world.worldId, transfer);
+          transition.getStore()?.set(world.worldId, transfer);
         }
         try {
           return await call('handoff', request, { stopped: !supervisor.children.has(request.previousWriter.engineLaunchId),
-            positions: await treePositions(company) });
+            positions: await treePositions(world) });
         } catch (error) {
           transfer.reject(error);
-          if (transfers.get(company.companyId) === transfer) transfers.delete(company.companyId);
+          if (transfers.get(world.worldId) === transfer) transfers.delete(world.worldId);
           throw error;
         }
       },
@@ -167,13 +167,13 @@ export function companyEngines(deps: {
     },
     verify: verifyBuild,
     async registerWriter(writer) {
-      const previous = writers.get(writer.company.companyId);
+      const previous = writers.get(writer.world.worldId);
       await withEngine(writer.engineLaunchId, async () => {
         supervisor.register(writer.engineLaunchId);
-        supervisor.registerCompany(writer.company.companyId, writer.engineLaunchId);
-        writers.set(writer.company.companyId, writer);
-        transfers.get(writer.company.companyId)?.resolve(writer);
-        transfers.delete(writer.company.companyId);
+        supervisor.registerWorld(writer.world.worldId, writer.engineLaunchId);
+        writers.set(writer.world.worldId, writer);
+        transfers.get(writer.world.worldId)?.resolve(writer);
+        transfers.delete(writer.world.worldId);
         if (previous && previous.engineLaunchId !== writer.engineLaunchId) {
           released.add(previous.engineLaunchId);
           retire(previous.engineLaunchId);
@@ -200,7 +200,7 @@ export function companyEngines(deps: {
     async notifyFailure(observation, initiatingRoleId) {
       const { rejected } = await readJournal(instanceRoot);
       const beforeHandoff = rejected?.some(entry => entry.observation.updateId === observation.updateId) ?? false;
-      const { writer } = await ports.activation.readExecution(observation.writer.company, observation.updateId);
+      const { writer } = await ports.activation.readExecution(observation.writer.world, observation.updateId);
       await writerCall(writer, 'notifyFailure', { observation, initiatingRoleId, beforeHandoff });
     },
     async cut(boundary) {
@@ -231,29 +231,29 @@ export function companyEngines(deps: {
         requestedScan = false;
         const choice = development && requestedDevCandidate(instanceRoot, local.instanceId);
         if (development && !choice) continue;
-        const selected = (companyId: string, actionId: string, updateId?: string) =>
-          !development || (choice?.companyId === companyId && (choice.reference === actionId || choice.reference === updateId));
+        const selected = (worldId: string, actionId: string, updateId?: string) =>
+          !development || (choice?.worldId === worldId && (choice.reference === actionId || choice.reference === updateId));
         const { merges, publications } = await inspect();
-        for (const { company, actionId, repository, updateId, retentionOwner } of merges) {
-          if (!selected(company.companyId, actionId, updateId)) continue;
-          const writer = writers.get(company.companyId);
+        for (const { world, actionId, repository, updateId, retentionOwner } of merges) {
+          if (!selected(world.worldId, actionId, updateId)) continue;
+          const writer = writers.get(world.worldId);
           if (!writer) continue;
           try {
             await call('prepareMerge', { writer, actionId, repository, updateId,
               ...(retentionOwner && !supervisor.children.has(retentionOwner) && { stoppedLaunchId: retentionOwner }) });
-          } catch (error) { console.error('Prepare merged update', company.companyId, actionId, error); }
+          } catch (error) { console.error('Prepare merged update', world.worldId, actionId, error); }
         }
         for (const pub of publications) {
           try {
-            const { updateId, company } = pub.ticket;
-            if (!selected(company.companyId, pub.ticket.consumption.actionId, updateId)) continue;
+            const { updateId, world } = pub.ticket;
+            if (!selected(world.worldId, pub.ticket.consumption.actionId, updateId)) continue;
             const journal = await readJournal(instanceRoot);
             if (journal.updates.some(row => row.updateId === updateId) ||
                 journal.rejected?.some(row => row.observation.updateId === updateId)) continue;
             const last = journal.updates.at(-1);
             if (last && (last.rollbackReason ? last.observation?.outcome !== 'rolledBack' : last.observation?.outcome !== 'healthy')) return;
-            const { writer } = await ports.activation.readExecution(company, updateId);
-            // An unavailable incumbent or a company on another build will be
+            const { writer } = await ports.activation.readExecution(world, updateId);
+            // An unavailable incumbent or a world on another build will be
             // reconsidered on registration or when the current selection settles.
             if (!supervisor.children.get(writer.engineLaunchId)?.connected ||
                 await selectedDirectory(instanceRoot) !== versionDirectory(writer.build)) continue;
@@ -264,7 +264,7 @@ export function companyEngines(deps: {
               const status = await runTransition(() => development ? development.selectCandidate(runtime, attempt) : runtime.select(attempt));
               if (status.stage === 'healthy') supervisor.publish(status);
             } catch (error) {
-              const state = await ports.activation.readExecution(company, updateId);
+              const state = await ports.activation.readExecution(world, updateId);
               if (state.writer.engineLaunchId !== nextEngineLaunchId) supervisor.children.get(nextEngineLaunchId)?.kill();
               const failure = isDeepStrictEqual(state.writer, writer) && supervisor.children.get(writer.engineLaunchId)?.connected
                 ? await publicationFailure(pub.ticket, pub.candidate, error) : undefined;
@@ -290,15 +290,15 @@ export function companyEngines(deps: {
       : versionRoot === directory;
     const snapshot = await inspect();
     const record = (await readJournal(instanceRoot)).updates.at(-1);
-    const state = record && await ports.activation.readExecution(record.attempt.previousWriter.company, record.updateId);
+    const state = record && await ports.activation.readExecution(record.attempt.previousWriter.world, record.updateId);
     const resumeSelected = !record || !state || record.observation?.outcome === 'healthy' ||
       record.observation?.outcome === 'rolledBack' || isActivated(record.selection, state);
     // Each database retains its own acquired build and epoch, including when only
-    // one of several companies has taken the instance's latest version.
+    // one of several worlds has taken the instance's latest version.
     const groups = new Map<string, WriterIdentity[]>();
     if (resumeSelected || snapshot.initial.length) groups.set(directory, []);
     for (const writer of snapshot.writers) {
-      if (!resumeSelected && writer.company.companyId === state?.writer.company.companyId) continue;
+      if (!resumeSelected && writer.world.worldId === state?.writer.world.worldId) continue;
       const path = join(root, versionDirectory(writer.build));
       const group = groups.get(path) ?? [];
       group.push(writer);
@@ -320,10 +320,10 @@ export function companyEngines(deps: {
         continue; // observe() checks the offline candidate and rolls back using the healthy guardian.
       }
       if (path === directory && resumeSelected) supervisor.register(id);
-      for (const company of [...previous, ...initial.map(company => ({ company, writerEpoch: 1 }))]) {
-        const writer = { ...company, build, engineLaunchId: id };
-        supervisor.registerCompany(writer.company.companyId, id);
-        writers.set(writer.company.companyId, writer);
+      for (const world of [...previous, ...initial.map(world => ({ world, writerEpoch: 1 }))]) {
+        const writer = { ...world, build, engineLaunchId: id };
+        supervisor.registerWorld(writer.world.worldId, id);
+        writers.set(writer.world.worldId, writer);
         recovering.push(writer);
       }
     }
@@ -331,7 +331,7 @@ export function companyEngines(deps: {
       const { previousWriter, nextBuild: build, nextEngineLaunchId: id, ticket } = record.attempt;
       // A rollback whose new preparation was never recorded goes through prepareHealthy itself.
       if (!record.rollbackReason || ticket || matchesAttempt(state.writer, record.attempt)) {
-        const candidate = { company: previousWriter.company, build, engineLaunchId: id, writerEpoch: previousWriter.writerEpoch + 1 };
+        const candidate = { world: previousWriter.world, build, engineLaunchId: id, writerEpoch: previousWriter.writerEpoch + 1 };
         try {
           await verifyBuild(build);
           await launch(join(root, versionDirectory(build)), id, { build, previous: [], candidate });
@@ -340,7 +340,7 @@ export function companyEngines(deps: {
     }
     const resumed = await runTransition(() => runtime.resume());
     await reconnectHosts().catch(onError);
-    for (const writer of recovering) if (writers.get(writer.company.companyId) === writer) await writerCall(writer, 'run');
+    for (const writer of recovering) if (writers.get(writer.world.worldId) === writer) await writerCall(writer, 'run');
     if (resumed.stage === 'healthy') supervisor.publish(await runtime.status());
     await scanPublications();
   }

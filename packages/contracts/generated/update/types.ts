@@ -16,17 +16,11 @@ type Generation = number;
  */
 export type UpdateTicket = {
     bindingDigest: string;
-    company:       CompanyAddress;
     consumption:   ApprovalConsumption;
     mergeReceipt:  ConfirmedMergeReceipt;
     target:        MergeTarget;
     updateId:      string;
-}
-
-export type CompanyAddress = {
-    companyId:  string;
-    deviceId:   string;
-    instanceId: string;
+    world:         WorldAddress;
 }
 
 /**
@@ -87,6 +81,12 @@ export type PullRequestRef = {
 
 export type Strategy = "merge" | "squash" | "rebase";
 
+export type WorldAddress = {
+    deviceId:   string;
+    instanceId: string;
+    worldId:    string;
+}
+
 export type SignedBaseline = {
     manifest: BaselineManifest;
     proof:    ManifestSignature;
@@ -94,7 +94,7 @@ export type SignedBaseline = {
 
 /**
  * The updater resolves the consumed ticket by updateId. At the instance root the baseline
- * directory is baselines/<lowercase hex SHA-256 of the UTF-8 updateId>/. Its company.sqlite
+ * directory is baselines/<lowercase hex SHA-256 of the UTF-8 updateId>/. Its world.sqlite
  * supplies commitSequence S and databaseDigest. Each references[].ref resolves relative to
  * that same directory.
  */
@@ -209,7 +209,7 @@ export type SignedPlatformBuild = {
 
 /**
  * schemaVersion is PRAGMA user_version. minimumEngineVersion is
- * company_state.minimum_engine_version. Additive migrations leave the minimum in place.
+ * world_state.minimum_engine_version. Additive migrations leave the minimum in place.
  */
 export type DatabaseCompatibility = {
     minimumEngineVersion: number;
@@ -232,12 +232,12 @@ export type HandoffTicket = {
 }
 
 /**
- * Engine endpoint and epoch of the single writer of the named company database.
+ * Engine endpoint and epoch of the single writer of the named world database.
  */
 export type WriterIdentity = {
     build:          BuildRef;
-    company:        CompanyAddress;
     engineLaunchId: string;
+    world:          WorldAddress;
     writerEpoch:    number;
 }
 
@@ -276,7 +276,7 @@ export type TreeRef = {
 }
 
 /**
- * Company writer's durable receipt for taking the lock under a new epoch. Existing requests
+ * World writer's durable receipt for taking the lock under a new epoch. Existing requests
  * can complete before activation.
  */
 export type WriterAcquired = {
@@ -287,7 +287,7 @@ export type WriterAcquired = {
 
 /**
  * Read the current writer and the latest committed activation for the requested update in
- * one company snapshot.
+ * one world snapshot.
  */
 export type ExecutionState = {
     activation?: Activation;
@@ -296,8 +296,8 @@ export type ExecutionState = {
 }
 
 /**
- * Committed in the current company database after matching the supervisor selection.
- * Rollback creates another epoch for the same update.
+ * Committed in the current world database after matching the supervisor selection. Rollback
+ * creates another epoch for the same update.
  */
 export type Activation = {
     commitSequence: number;
@@ -351,14 +351,14 @@ export type Outcome = "observing" | "healthy" | "failed" | "rolledBack";
 
 export type RuntimeStatus = {
     buildId:        string;
-    companies:      CompanyRuntimeStatus[];
     engineLaunchId: string;
     instance:       InstanceAddress;
+    worlds:         WorldRuntimeStatus[];
 }
 
-export type CompanyRuntimeStatus = {
+export type WorldRuntimeStatus = {
     commitSequence: number;
-    company:        CompanyAddress;
+    world:          WorldAddress;
 }
 
 /**

@@ -1,8 +1,8 @@
-import { serveCompanyWriter } from '@rawdesk/sqlite-store/writer';
+import { serveWorldWriter } from '@rawdesk/sqlite-store/writer';
 
 export type FixtureRow = [domain: string, id: string, value: Record<string, unknown>];
 
-serveCompanyWriter(() => ({
+serveWorldWriter(() => ({
   decide(tx, command) {
     const rows = (command.params.rows as FixtureRow[]).map(([domain, id, value]) => {
       const ref = { domain, id };

@@ -4,7 +4,7 @@ import { revokeSessionTokens, sameInstance } from '@rawdesk/command-runtime/sess
 import { closeOccupant } from '@rawdesk/occupancy/close-worker';
 import { placementRef } from '@rawdesk/occupancy/attempt';
 import { peerId } from '@rawdesk/devices/routes';
-import { readCompanyTrust } from '@rawdesk/privacy/device-trust';
+import { readWorldTrust } from '@rawdesk/privacy/device-trust';
 import { scopedCredentialValue } from './boundary-credentials.js';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
@@ -196,7 +196,7 @@ export function observeProviderRequest(tx: WriteTransaction, intent: MailIntent,
       if (!previous?.form && !entry.closed && !attempt.terminalSourceId && attempt.state !== 'terminated') {
         const body = form.fields.map(field => field.kind === 'secret' ? field.fieldId + '（待处理）' :
           field.label + ' [' + field.fieldId + ']' + (field.options ? '（' + field.options.map(o => o.label + ' [' + o.optionId + ']').join('、') + '）' : '')).join('\n');
-        tx.apply(record(tx, { ...readExecutionScope(tx.company.companyId, attempt.binding), itemId: formItemId(ref.id),
+        tx.apply(record(tx, { ...readExecutionScope(tx.world.worldId, attempt.binding), itemId: formItemId(ref.id),
           kind: 'execution.formPending', sourceId: report.sourceRef, sourceRole: intent.round.role,
           conversationId: intent.conversationId, status: 'open', visibility: 'owner', body }));
       }
@@ -240,7 +240,7 @@ function originalRequest(tx: TransactionReader, link: AuthenticatedRoundLink, se
       (attempt.terminalSourceId || !['inRound', 'waitingOwner'].includes(attempt.state) || holder?.attemptId !== round.attemptId)) ||
       holder?.sessionId !== round.sessionId || holder.occupancyGeneration !== round.occupancyGeneration ||
       (!childHolder && tx.readRow(interruptRef(round.attemptId))) ||
-      link.local.instanceId !== tx.company.instanceId || link.local.deviceId !== tx.company.deviceId ||
+      link.local.instanceId !== tx.world.instanceId || link.local.deviceId !== tx.world.deviceId ||
       !currentRoundLink(tx, childHolder ?? round.attemptId, link) ||
       !equal(link.peer, intent.execution) || !equal(session, currentProviderSession(tx, round.attemptId)) ||
       !equal(target, tx.readRow({ domain: 'execution.vendorRound', id: round.attemptId })?.value))
@@ -338,7 +338,7 @@ export function recordProviderReply(tx: WriteTransaction, frame: ExecutionFrame,
   if (row.form && receipt.state === 'vendorAccepted') tx.apply({ rows: resolvedForm(tx, ref.id) });
 }
 
-// Called in the company writer with the holder's fresh observation of the operation and its exact target.
+// Called in the world writer with the holder's fresh observation of the operation and its exact target.
 // Commit the returned authority before handing the frame to the trusted session.
 export function takePermissionReply(tx: WriteTransaction, link: AuthenticatedRoundLink, session: D.HostSession,
   request: D.ApprovalPending, liveAction: LiveManagedAction, child: D.SubagentRef | undefined, requestId: string, nowMs: number) {
@@ -351,7 +351,7 @@ export function takePermissionReply(tx: WriteTransaction, link: AuthenticatedRou
       originalAction.commandId !== intent.commandId || originalAction.causeId !== intent.causeId ||
       originalAction.settingsVersion !== permit.binding.settingsVersion || !equal(originalAction.holder, link.peer) ||
       !equal(binding.mailbox.role, request.target.round.role) || binding.mailbox.conversationId !== intent.conversationId ||
-      !equal(readExecutionScope(tx.company.companyId, binding), readExecutionScope(tx.company.companyId, permit.binding)) ||
+      !equal(readExecutionScope(tx.world.worldId, binding), readExecutionScope(tx.world.worldId, permit.binding)) ||
       !equal(binding.execution, link.peer) || !equal(binding.request, { kind: 'vendor', target: request.target,
         vendorRequestId: request.vendorRequestId, toolCallId: request.toolCallId })) throw new Error('Permission differs from original action');
   if (tx.readRow(reconciliationRef(request.target.round.attemptId, request.vendorRequestId)) ||
@@ -398,7 +398,7 @@ export function takePermissionReply(tx: WriteTransaction, link: AuthenticatedRou
 }
 
 // A negotiated native callback identifies the exact invocation and immutable parameters.
-export function nativePermission(tx: Pick<TransactionReader, 'company' | 'readRow'>, actionId: string) {
+export function nativePermission(tx: Pick<TransactionReader, 'world' | 'readRow'>, actionId: string) {
   const source = tx.readRow({ domain: 'execution.finalEvidence', id: actionId })?.value;
   if (source?.kind !== 'action' || typeof source.body !== 'string') return;
   let fact: Omit<D.ApprovalPending, 'header' | 'kind'> & { kind: string };
@@ -417,13 +417,13 @@ export function nativePermission(tx: Pick<TransactionReader, 'company' | 'readRo
   const request: D.ApprovalPending = { ...fact, header: entry.permissionHeader, kind: 'driver.approvalPending' };
   const parameters = request.input ?? {};
   const path = parameters.file_path ?? parameters.path ?? parameters.cwd;
-  const action: LiveManagedAction = { binding: { ...readExecutionScope(tx.company.companyId, attempt.binding), actionId,
+  const action: LiveManagedAction = { binding: { ...readExecutionScope(tx.world.worldId, attempt.binding), actionId,
     operation: fact.toolName, target: { kind: 'object', objectId: typeof path === 'string' && path ? path : fact.toolCallId,
       version: fact.parameterDigest }, originalAction: original, execution: original.holder,
     request: { kind: 'vendor', vendorRequestId: fact.vendorRequestId, toolCallId: fact.toolCallId, target: fact.target },
     parameterDigest: fact.parameterDigest, expiresAtMs: Number(source.occurredAtMs) + 10_800_000,
     mailbox: { role: round.role, conversationId: String(source.conversationId), messageId: 'approval.mail/' + actionId } },
-    parameters, coverage: [], ...(entry.child && { childAttempt(reader: Pick<TransactionReader, 'company' | 'readRow'>) {
+    parameters, coverage: [], ...(entry.child && { childAttempt(reader: Pick<TransactionReader, 'world' | 'readRow'>) {
       const current = reader.readRow(requestRef(round.attemptId, fact.vendorRequestId))?.value as RequestRow | undefined;
       if (current?.actionId === actionId && !current.closed && childCallback(reader, fact.target, fact.vendorRequestId, current))
         return reader.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
@@ -483,7 +483,7 @@ export function resolveIssuedForm(tx: TransactionReader, id: string, round: D.Ro
   const credentials: [string, string][] = [];
   if (businessId) for (const ref of new Set(authority.intent.answers.map(answer => answer.credentialRef))) {
     if (!ref || (credentialRef !== undefined && ref !== credentialRef)) continue;
-    const value = scopedCredentialValue(tx.company.companyId, { businessId, execution, credentialRef: ref });
+    const value = scopedCredentialValue(tx.world.worldId, { businessId, execution, credentialRef: ref });
     if (value !== undefined) credentials.push([ref, value]);
   }
   return { authority, credentials };
@@ -528,9 +528,9 @@ function requestFinding(db: DatabaseSync, tx: TransactionReader, params: Harness
       return { state: 'notApplied', sourceRef };
     }
     if (attempt.state === 'needsReconciliation' || attempt.state === 'terminated') return { state: 'unknown', ...(notice && { sourceRef: noticeId }) };
-    if (!sameInstance(attempt.binding.execution, tx.company)) {
+    if (!sameInstance(attempt.binding.execution, tx.world)) {
       const execution = attempt.binding.execution;
-      const trust = readCompanyTrust(tx, execution);
+      const trust = readWorldTrust(tx, execution);
       const observation = tx.readRow({ domain: 'devices.observation', id: peerId(execution) })?.value;
       if (!trust?.paired || (observation?.state === 'offline' && observation.connectionGeneration === trust.connectionGeneration &&
           observation.trustVersion === trust.version)) return { state: 'unknown' };
@@ -617,7 +617,7 @@ export const reconcileAction = (db: DatabaseSync, settle = reconcileReservation)
   const events: NonNullable<DomainChanges['events']>[number][] = [];
   const rows: Change[] = [{ ref: key, expectedVersion: 0, next: { version: 1, value: { decision, externalEffect: finding } as Record<string, unknown> } }];
   if (!actionId && originalRequestId === intent.intentId) {
-    if (!sameInstance(attempt.binding.execution, tx.company)) {
+    if (!sameInstance(attempt.binding.execution, tx.world)) {
       const current = tx.readRow({ domain: 'occupancy.current', id: round.role.roleId })?.value;
       if (current?.attemptId === round.attemptId && current.sessionId === round.sessionId &&
           current.occupancyGeneration === round.occupancyGeneration && tx.readRow(placementRef(round.role))?.value.state !== 'pendingHandoff') {

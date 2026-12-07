@@ -21,7 +21,7 @@ type Ports = {
   acknowledge(ack: StreamACK): Promise<void>;
 };
 
-// Both lists are ordered, inclusive sequence ranges from the spool and company writer.
+// Both lists are ordered, inclusive sequence ranges from the spool and world writer.
 function unarchivedGaps(source: SequenceGap[], through: number, pending: SequenceGap[]) {
   const gaps: SequenceGap[] = [];
   let index = 0;
@@ -58,7 +58,7 @@ function recordLoss(tx: WriteTransaction, binding: ArchiveBinding, loss: { domai
 }
 
 // Called serially for a round, including once with the terminal, sealed snapshot.
-// The company position is authoritative after a restart or a lost ACK.
+// The world position is authoritative after a restart or a lost ACK.
 export async function archiveRawOutput(root: string, spool: string, binding: ArchiveBinding,
   header: FrameHeader, snapshot: ArchiveSnapshot, ports: Ports) {
   const { tree } = binding;

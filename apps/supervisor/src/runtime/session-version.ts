@@ -117,7 +117,7 @@ function matchesCut(actual: StreamPosition[], reserved: StreamPosition[]) {
   });
 }
 
-// Company SQLite owns the selection. The execution device serializes only
+// World SQLite owns the selection. The execution device serializes only
 // physical effects for that native handle, retaining their receipts across a
 // supervisor restart or a lost RPC reply.
 export function sessionVersions(instanceRoot: string, versionRoot: string, pool: Pick<HostPool, 'read' | 'release'>,

@@ -37,7 +37,7 @@ vi.mock('node:child_process', async original => {
 
 it('keeps a real remote tree, loses one reply, rejects two offline calls and recovers the original receipt', async () => {
   const repo = fileURLToPath(new URL('../../../../../', import.meta.url));
-  const { A, B, editor, execution, host, hostSession, launchFor, pairPorts, proofCompany, secret, sha } = await import(
+  const { A, B, editor, execution, host, hostSession, launchFor, pairPorts, proofWorld, secret, sha } = await import(
     pathToFileURL(join(repo, 'apps/engine/test/stage-3/task-18/fixture.ts')).href);
   const { letters } = await import(pathToFileURL(join(repo, 'apps/engine/test/stage-3/task-18/letters.ts')).href);
   const root = mkdtempSync(join(tmpdir(), 'rd-q-'));
@@ -45,11 +45,11 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
   const bin = join(executorRoot, 'bin');
   mkdirSync(bin, { recursive: true });
   const endpoint = { instanceId: execution.instanceId, instanceRoot: executorRoot };
-  const company = proofCompany(root, A), counterpart = proofCompany(root, B);
+  const world = proofWorld(root, A), counterpart = proofWorld(root, B);
   const ak = identity(), bk = identity(), ek = identity();
-  const heldBy: PeerIdentity = { mode: 'company', address: host, companyId: A.companyId, fingerprint: ak.fingerprint };
-  const other: PeerIdentity = { mode: 'company', address: { deviceId: B.deviceId, instanceId: B.instanceId }, companyId: B.companyId, fingerprint: bk.fingerprint };
-  const executor: PeerIdentity = { mode: 'executor', address: execution, allowedCompanies: [A], fingerprint: ek.fingerprint };
+  const heldBy: PeerIdentity = { mode: 'world', address: host, worldId: A.worldId, fingerprint: ak.fingerprint };
+  const other: PeerIdentity = { mode: 'world', address: { deviceId: B.deviceId, instanceId: B.instanceId }, worldId: B.worldId, fingerprint: bk.fingerprint };
+  const executor: PeerIdentity = { mode: 'executor', address: execution, allowedWorlds: [A], fingerprint: ek.fingerprint };
   let left!: ReturnType<typeof createLanNode>, right!: typeof left, peer!: typeof left;
   let supervisor: Awaited<ReturnType<typeof startSupervisor>> | undefined;
   let worker: ChildProcess | undefined;
@@ -57,7 +57,7 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
   let entry: InventoryEntry | undefined;
   let registeredSockets: string | undefined;
   let guardian: ReturnType<typeof executorSessionRpc> | undefined;
-  const aMail = letters(company, other, () => left), bMail = letters(counterpart, heldBy, () => peer);
+  const aMail = letters(world, other, () => left), bMail = letters(counterpart, heldBy, () => peer);
   type Observer = (sender: PeerIdentity, generation: number, online: boolean) => void;
   const route = (node: () => typeof left) => ({
     live: (address: typeof host) => node().live(address),
@@ -65,8 +65,8 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
       wire: Parameters<typeof left.requestOnControl>[3], signal?: AbortSignal, onSending?: () => void) =>
       node().request(sender, kind, wire, undefined, signal, generation, onSending),
   });
-  const writerRoute = peerRoundRoute(company.options.endpoint, root, () => route(() => left));
-  const writerOptions = writerRoute.options({ address: host, kind: 'test', mode: 'company' });
+  const writerRoute = peerRoundRoute(world.options.endpoint, root, () => route(() => left));
+  const writerOptions = writerRoute.options({ address: host, kind: 'test', mode: 'world' });
   let launchId = 'writer-before-disconnect';
   const lookedUp = Promise.withResolvers<unknown>();
   const operations: string[] = [];
@@ -102,7 +102,7 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
         for (const notify of observers) notify(subject.peer, binding.connectionGeneration, online);
       },
     };
-    left = createLanNode(heldBy, ak, { ...pairPorts(company, [other, executor]),
+    left = createLanNode(heldBy, ak, { ...pairPorts(world, [other, executor]),
       operations: { ...writerOptions.remote!.operations, ...aMail.operations },
       deliver: (kind, wire, hello, signal, bytes) => hello.source.mode === 'executor'
         ? writerOptions.remote!.deliver(kind, wire, hello, signal, bytes) : aMail.deliver(kind, wire, hello),
@@ -119,7 +119,7 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
     const first = await serveGuardian();
     supervisor = first.guardian; guardian = first.installed;
     await right.connect('wss://host.invalid', heldBy, 2);
-    await peer.connect('wss://company.invalid', heldBy, 2);
+    await peer.connect('wss://world.invalid', heldBy, 2);
     const original = await bMail.assignTo(A);
     await bMail.settle();
     expect(aMail.bodies()).toContainEqual({ body: '原单' });
@@ -133,7 +133,7 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
       ...(process.platform === 'darwin' && { DYLD_INSERT_LIBRARIES: join(bin, 'boot-probe.dylib') }), RAWDESK_TREE_LAUNCH: JSON.stringify({
       local: execution, tree: launch.tree, round: launch.permit.binding.round, header: launch.header,
       supervisorPid: process.pid, hostPid: process.pid, sharedHost: true, sockets: dir,
-      ownership: { route: 'remote', tree: launch.tree, company: A, execution },
+      ownership: { route: 'remote', tree: launch.tree, world: A, execution },
       spool: join(executorRoot, 'spool'), configFile: join(executorRoot, 'execution.json'),
       identityProgram: join(bin, 'process-identity'), cwd: executorRoot,
       command: process.execPath, args: ['-e', 'process.stdin.resume()'], env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot },
@@ -165,10 +165,10 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
     }
     const url = await readUrl();
     const handlers = new Map(aMail.handlers);
-    handlers.set('organization.read', async () => ({ companies: [A.companyId] }));
-    const engine = hostSession(company, handlers, launch, url.pathname.slice(1));
-    writerRoute.rpcWriter({ current: () => launchId, async call(company, current, method, value) {
-      expect(company).toEqual(A);
+    handlers.set('organization.read', async () => ({ worlds: [A.worldId] }));
+    const engine = hostSession(world, handlers, launch, url.pathname.slice(1));
+    writerRoute.rpcWriter({ current: () => launchId, async call(world, current, method, value) {
+      expect(world).toEqual(A);
       expect(current).toBe(launchId);
       if (method === 'peerRpcLink') return engine.peerRpcLink();
       const frame = (value as { frame: { originalRequestId: string; parameterDigest: string; bytesBase64?: string } }).frame;
@@ -190,7 +190,7 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
       .toMatchObject({ status: 200, payload: { result: { isError: false } } });
     await aMail.settle();
     const note = { destination: B, message: { conversationId: 'peer-note', messageId: 'peer-note', body: '发给对端',
-      recipients: [editor(B)], workspace: company.workspace } };
+      recipients: [editor(B)], workspace: world.workspace } };
     await expect(command(['conversation', 'send'], 'lost-note', A, note)).rejects.toMatchObject({ stderr: expect.stringContaining('EFFECT_UNKNOWN') });
     await expect(command(['conversation', 'send'], 'offline-cli', A, note)).rejects.toMatchObject({ stderr: expect.stringContaining('HOST_OFFLINE') });
     expect(await mcp('assignments_deliver', {}, 'offline-mcp', 'offline-mcp')).toMatchObject({
@@ -220,7 +220,7 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
     // the same local listener. RPC recovery must reuse that exact writer and generation.
     const existingHost = officialPeerHost(executorRoot, execution, executorRoot, socketDirectory(endpoint));
     try {
-      expect(await existingHost.inspect(launch, { company: A, execution, engineLaunchId: launchId, connectionGeneration: 3 })).toBe(true);
+      expect(await existingHost.inspect(launch, { world: A, execution, engineLaunchId: launchId, connectionGeneration: 3 })).toBe(true);
     } finally { existingHost.detach(); }
     await supervisor.close();
     const second = await serveGuardian();
@@ -230,7 +230,7 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
       throw Error('Reconnection did not query the original request: ' + operations.join(', '));
     })]);
     expect(lookupReceipt).toMatchObject({ outcome: { state: 'replied', originalRequestId: 'lost-note' } });
-    expect(await command(['organization', 'read'], 'new-cli', host, {})).toEqual({ companies: [A.companyId] });
+    expect(await command(['organization', 'read'], 'new-cli', host, {})).toEqual({ worlds: [A.worldId] });
     const resumed = await mcp('organization_read', {}, 'new-mcp', 'resumed-mcp', host);
     expect(resumed).toMatchObject({ status: 200, payload: { result: { isError: false } } });
     await expect(command(['owner', 'challenge'], 'owner-cmd', A, {})).rejects.toMatchObject({ stderr: expect.stringContaining('ACCESS_DENIED') });
@@ -257,7 +257,7 @@ it('keeps a real remote tree, loses one reply, rejects two offline calls and rec
         }
       }
       await writerRoute.close(); aMail.close(); bMail.close();
-      await Promise.all([supervisor?.close(), left?.close(), right?.close(), peer?.close(), company.close(), counterpart.close()]);
+      await Promise.all([supervisor?.close(), left?.close(), right?.close(), peer?.close(), world.close(), counterpart.close()]);
       if (registeredSockets) rmSync(registeredSockets, { recursive: true, force: true });
       rmSync(root, { recursive: true, force: true });
     }

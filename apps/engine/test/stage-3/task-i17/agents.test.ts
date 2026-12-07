@@ -18,32 +18,32 @@ import { accountBindingChange, registerAccount, readRegisteredAccount, readAgent
 import { rehearseMigration } from '@rawdesk/sqlite-store/writer-epoch';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
 import { observeDiscoveredLogin } from '../../../src/execution/account-recovery.js';
-import { agentReaders, companyAgentProfiles, rescanAgents } from '../../../src/execution/agent-commands.js';
+import { agentReaders, worldAgentProfiles, rescanAgents } from '../../../src/execution/agent-commands.js';
 import { refreshExecutionConfig, explicitProfile, legacyAccountSelection, readLegacyExecutionConfig, selectLocalLogin } from '../../../src/execution/account-config.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { prepareRound } from '../../../src/execution/prepare-round.js';
 import { nextMailSelection, prepareMailWake, put } from '../../../src/execution/wake.js';
 import { consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
 import { placementExecution } from '../../../src/execution/handoff-worker.js';
-import { account, business, ceo, company, editor, fixture, global, host, owner, repo } from '../../stage-2/task-4/fixture.js';
+import { account, business, ceo, world, editor, fixture, global, host, owner, repo } from '../../stage-2/task-4/fixture.js';
 
 const migrations = fileURLToPath(new URL('../../../../../packages/sqlite-store/migrations/', import.meta.url));
 
 it('upgrades a version 14 database with an outstanding subscription hold, settles it and opens again', () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-upgrade-'));
-  const db = new DatabaseSync(join(root, 'company.sqlite'));
+  const db = new DatabaseSync(join(root, 'world.sqlite'));
   try {
     for (const file of readdirSync(migrations).sort().filter(f => Number(f.slice(0, 3)) <= 14)) {
       db.exec(readFileSync(join(migrations, file), 'utf8'));
-      if (file.startsWith('001-')) db.prepare('INSERT INTO company_state(singleton,device_id,instance_id,company_id) VALUES(1,?,?,?)')
-        .run(company.deviceId, company.instanceId, company.companyId);
+      if (file.startsWith('001-')) db.prepare('INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES(1,?,?,?)')
+        .run(world.deviceId, world.instanceId, world.worldId);
     }
     expect(db.prepare('PRAGMA user_version').get()!.user_version).toBe(14);
     const f = fixture(db);
-    const commit = companyCommit(f.writer, company, owner);
+    const commit = worldCommit(f.writer, world, owner);
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'e', buildId: 'b',
       presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
-    const run = () => prepareRound({ options, company, db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo)!;
+    const run = () => prepareRound({ options, world, db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo)!;
     const open = (wake: ReturnType<typeof run>) => f.write(tx => {
       const { round, tree } = wake.intent;
       const header = { sender: host, receiver: host, requestId: wake.intent.intentId, protocolMajor: 1, engineLaunchId: 'e', connectionGeneration: 1 };
@@ -56,14 +56,14 @@ it('upgrades a version 14 database with an outstanding subscription hold, settle
       estimatedMicros: 1, estimateSource: 'old-estimate', currency: 'USD', windows: [{ windowId: 'week', reservedBps: 7 }] } } }));
     const commands = accountHandlers({});
     const registration = { driverId: 'codex', execution: host, authMode: 'subscription', configRef: 'manual' };
-    const registered = execute(f.writer, { protocolMajor: 1, target: company, commandId: 'reg', method: 'occupancy.registerAccount',
+    const registered = execute(f.writer, { protocolMajor: 1, target: world, commandId: 'reg', method: 'occupancy.registerAccount',
       params: registration }, owner, commands['occupancy.registerAccount']);
     if ('error' in registered) throw registered.error;
     const { accountRef } = registered.result;
     const oldBind = { protocolMajor: 1, target: ceo, commandId: 'bind', expectedVersion: 0, method: 'occupancy.bindAccount',
       params: { scope: global, selection: { accountRef, model: 'old-model' }, occupancyGeneration: 0 } };
     expect(execute(f.writer, oldBind, owner, commands['occupancy.bindAccount']).status).toBe('applied');
-    const secondLogin = execute(f.writer, { protocolMajor: 1, target: company, commandId: 'reg-alt', method: 'occupancy.registerAccount',
+    const secondLogin = execute(f.writer, { protocolMajor: 1, target: world, commandId: 'reg-alt', method: 'occupancy.registerAccount',
       params: { ...registration, configRef: 'second-login' } }, owner, commands['occupancy.registerAccount']);
     if ('error' in secondLogin) throw secondLogin.error;
     const alternate = secondLogin.result.accountRef;
@@ -137,7 +137,7 @@ it.each(['win32', 'darwin', 'linux'] as const)('selects the native work customiz
 it.each(['clear', 'carry'] as const)('publishes an occupied Agent change using the existing %s handoff', async mode => {
   const f = fixture();
   try {
-    const commit = companyCommit(f.writer, company, owner);
+    const commit = worldCommit(f.writer, world, owner);
     const generations: number[] = [];
     const services = {
       closeWorker: f.assignments['occupancy.close'],
@@ -180,7 +180,7 @@ it('keeps the ledger ID and configuration revision of a handwritten single-login
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ ...legacy, localAgents: [{ name: 'Claude Code', ...legacy, state: 'available',
       registration: { ...agent, configRef: 'discovery-key', authMode: 'subscription' } }] }));
     f.write(tx => {
-      for (const ref of [{ domain: 'organization.company', id: company.companyId }, { domain: 'organization.role', id: ceo.roleId }])
+      for (const ref of [{ domain: 'organization.world', id: world.worldId }, { domain: 'organization.role', id: ceo.roleId }])
         put(tx, ref, { ...tx.readRow(ref)!.value, presetId: 'default' });
       expect(legacyAccountSelection(tx, ceo, global, readLegacyExecutionConfig(root))).toMatchObject({ accountRef: 'original-ledger' });
     });
@@ -189,11 +189,11 @@ it('keeps the ledger ID and configuration revision of a handwritten single-login
     const receipt = execute(f.writer, { method: 'occupancy.selectAgent', target: ceo, commandId: 'select', protocolMajor: 1, expectedVersion: 0,
       params: { agent, scope: global, occupancyGeneration: 0 } }, owner, h['occupancy.selectAgent']);
     expect(receipt.status).toBe('applied');
-    const commit = companyCommit(f.writer, company, owner);
+    const commit = worldCommit(f.writer, world, owner);
     const options = { instance: host, endpoint: { instanceRoot: root, instanceId: host.instanceId }, launch: 'l', buildId: 'b',
       presets: '', build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, previous: [] };
     f.post(global, 'original-mail');
-    const wake = prepareRound({ options, company, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo);
+    const wake = prepareRound({ options, world, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo);
     expect(wake?.config).toMatchObject(legacy);
     expect(explicitProfile(root, wake!.config.account!, { accountRef: 'original-ledger' }, legacy)?.configDir).toBe(legacy.configDir);
   } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
@@ -207,9 +207,9 @@ function publicReaders(root: string, f: ReturnType<typeof fixture>) {
     presets: '', previous: [], build: { buildId: 'b', artifactDigest: 'a'.repeat(64) }, buildId: 'b' };
   const readers = agentReaders(options), reader = snapshotReader(f.db);
   const signal = new AbortController().signal;
-  const ctx = { signal, caller: owner, company: () => ({ changed: signal, read: async (q = {}) => reader(q) }) };
+  const ctx = { signal, caller: owner, world: () => ({ changed: signal, read: async (q = {}) => reader(q) }) };
   return { options, async read(method: 'agents.list' | 'agents.login', params: Record<string, unknown>) {
-    const request = { protocolMajor: 1, method, target: company, commandId: method, params };
+    const request = { protocolMajor: 1, method, target: world, commandId: method, params };
     for await (const value of readers[method]!(request, ctx)) return value;
   } };
 }
@@ -276,8 +276,8 @@ it('projects a verified Claude login before writer refresh and blocks a changed 
     sample('other', 3);
     expect(await status()).toMatchObject({ state: 'unknown' });
     f.post(global, 'pending');
-    const commit = companyCommit(f.writer, company, owner);
-    expect(prepareRound({ options, company, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo)).toBeUndefined();
+    const commit = worldCommit(f.writer, world, owner);
+    expect(prepareRound({ options, world, db: f.db, commit, idle: new Map(), prepareWake: prepareMailWake }, ceo)).toBeUndefined();
     expect(f.write(tx => readRegisteredAccount(tx, account.accountRef)?.suspectedIdentitySourceRef)).toBe('scan/3');
     expect(f.db.prepare("SELECT COUNT(*) AS n FROM current_rows WHERE domain='budget.reservation'").get()!.n).toBe(0);
   } finally { f.db.close(); rmSync(root, { recursive: true, force: true }); }
@@ -345,7 +345,7 @@ it.each(['codex', 'agy'])('prepares work directories before first use and retain
 it('keeps the writer alive when a login refresh races its handoff', () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-i17-handoff-')), f = fixture();
   const { options } = publicReaders(root, f), changed = vi.fn();
-  const profiles = companyAgentProfiles(options, f.db, () => { throw { code: 'WRITE_CONFLICT' }; }, () => true, changed);
+  const profiles = worldAgentProfiles(options, f.db, () => { throw { code: 'WRITE_CONFLICT' }; }, () => true, changed);
   try {
     expect(() => profiles.publish()).not.toThrow();
     expect(changed).not.toHaveBeenCalled();
@@ -364,7 +364,7 @@ it.each([
     launch: root, buildId: 'b', presets: '', build: { buildId: 'b', artifactDigest: 'b'.repeat(64) }, previous: [] };
   const changed = vi.fn();
   const broker = scan.mockResolvedValue({ scannedAtMs: 2000 });
-  const profiles = companyAgentProfiles(options, f.db, companyCommit(f.writer, company, owner), () => true, changed);
+  const profiles = worldAgentProfiles(options, f.db, worldCommit(f.writer, world, owner), () => true, changed);
   try {
     const a = seat(f, editor, scope, repo);
     a.terminal(code);
@@ -390,16 +390,16 @@ it.each([
       authenticated: true, state: expectedState, observation: { ...state, state: expectedState } }];
     writeFileSync(join(root, 'execution.json'), JSON.stringify({ localAgents, agentSubjects: { [identity.registration.configRef]: identity } }));
     broker.mockResolvedValue({ scannedAtMs: 2000, agents: localAgents });
-    const rescan = rescanAgents(options, f.writer, companyCommit(f.writer, company, owner), profiles.publish);
-    const receipt = await rescan({ protocolMajor: 1, target: company, commandId: 'rescan', method: 'agents.rescan', params: {} }, owner);
+    const rescan = rescanAgents(options, f.writer, worldCommit(f.writer, world, owner), profiles.publish);
+    const receipt = await rescan({ protocolMajor: 1, target: world, commandId: 'rescan', method: 'agents.rescan', params: {} }, owner);
     expect(receipt.status).toBe('applied');
     expect(a.state().state).toBe(expectedState);
     if (!lostLogin) expect(quotaItem()?.status).toBe('resolved');
     expect(openLoginItems(f)).toHaveLength(0);
     const signal = new AbortController().signal;
     const reader = snapshotReader(f.db);
-    const ctx = { signal, caller: owner, company: () => ({ changed: signal, read: async (q = {}) => reader(q) }) };
-    const list = agentReaders(options)['agents.list']!({ protocolMajor: 1, target: company, commandId: 'list',
+    const ctx = { signal, caller: owner, world: () => ({ changed: signal, read: async (q = {}) => reader(q) }) };
+    const list = agentReaders(options)['agents.list']!({ protocolMajor: 1, target: world, commandId: 'list',
       method: 'agents.list', params: { view: 'agents' } }, ctx);
     const { value } = await list[Symbol.asyncIterator]().next();
     const agent = (value as LocalAgentList).catalog!.find(entry => entry.agent.driverId === 'codex');

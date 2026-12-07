@@ -74,7 +74,7 @@ export type VendorRoundRef = {
 }
 
 /**
- * Original RawDesk round attempt. The role address names the holding company. The execution
+ * Original RawDesk round attempt. The role address names the holding world. The execution
  * endpoint is bound independently.
  */
 export type RoundRef = {
@@ -86,10 +86,10 @@ export type RoundRef = {
 }
 
 export type RoleAddress = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     roleId:     string;
+    worldId:    string;
 }
 
 /**
@@ -150,11 +150,11 @@ export type MessageCauseKind = "message" | "assignment" | "correction" | "action
  * roleId.
  */
 export type MessageAuthor = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     kind:       SenderKind;
     subjectId:  string;
+    worldId:    string;
 }
 
 export type SenderKind = "owner" | "role" | "system";
@@ -186,15 +186,14 @@ export type RoundPermit<View extends "legacy" | "wire" = "legacy"> = {
  * The writer fixes these facts for this attempt. An empty window list means the optional
  * account brake does not apply.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
     accountConfigVersion: string;
     accountRef:           string;
     accountWindowIds:     string[];
     businessId?:          string;
-    companyId?:           string;
     driverVersion:        string;
     execution:            InstanceAddress;
     grantVersion:         number;
@@ -204,9 +203,10 @@ export type RoundBinding<View extends "legacy" | "wire" = "legacy"> = {
     ruleVersion:          number;
     scope?:               ScopeKind;
     settingsVersion:      string;
+    worldId?:             string;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
 
-export type ScopeKind = "company" | "business";
+export type ScopeKind = "world" | "business";
 
 /**
  * The driver-host verified that the original open input was never sent to the vendor. Echo
@@ -346,8 +346,8 @@ export type InterruptRound = {
 export type InterruptRoundKind = "driver.interrupt";
 
 /**
- * A CLI stdout control response has a request ID but no round ID. The company writer
- * resolves the original send on the authenticated tree.
+ * A CLI stdout control response has a request ID but no round ID. The world writer resolves
+ * the original send on the authenticated tree.
  */
 export type ControlResponse = {
     header:                     FrameHeader;
@@ -555,7 +555,7 @@ export type State = "completed" | "interrupted" | "failed";
 
 /**
  * The engine sends this after durably committing the driver report. Echo the report's
- * header.requestId on the return connection and give the company commit sequence for that
+ * header.requestId on the return connection and give the world commit sequence for that
  * report.
  */
 export type ReportACK = {
@@ -581,16 +581,16 @@ export type OccurrenceInput = {
 export type OccurrenceInputKind = "occurrence";
 
 /**
- * A workspace is selected separately. Company work omits businessId, business work
- * identifies both owners.
+ * A workspace is selected separately. World work omits businessId, business work identifies
+ * both owners.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type ExecutionScope = {
     businessId?: string;
-    companyId:   string;
     scope:       ScopeKind;
+    worldId:     string;
 }
 
 /**

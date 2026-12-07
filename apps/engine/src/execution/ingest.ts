@@ -83,7 +83,7 @@ function notifyFailure(tx: WriteTransaction, intent: MailIntent, permit: D.Round
   const driverId = intent.launchProfile?.account?.registration.driverId;
   const body = failureBody(kind, organizationName(tx, 'role', role.roleId) ?? '这个岗位', agentName(tx, binding.accountRef, driverId));
   const item = { itemId, kind, sourceId: sourceRef, body, sourceRole: role, conversationId: intent.conversationId,
-    ...readExecutionScope(role.companyId, binding), status: 'open' as const, visibility: 'owner' as const };
+    ...readExecutionScope(role.worldId, binding), status: 'open' as const, visibility: 'owner' as const };
   const details = { ...failure, attemptId, accountRef: binding.accountRef };
   tx.apply(failure.code === 'VENDOR_ERROR' ? record(tx, { ...item, details }) : openReminder(tx, item, details));
 }
@@ -146,7 +146,7 @@ function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttemp
     if (report.requestId) identity.push(report.requestId);
   }
   const sourceId = JSON.stringify(identity);
-  const owner = readExecutionScope(intent.round.role.companyId, attempt.binding);
+  const owner = readExecutionScope(intent.round.role.worldId, attempt.binding);
   const source: OriginalSource<'wire'> = { ...(attempt.binding.scope && owner), sourceId, originalRef: sourceRef, commandId: intent.commandId, causeId: intent.causeId,
     holder: attempt.binding.execution, round: intent.round, settingsVersion: attempt.binding.settingsVersion };
   // Replies are already collected from their committed mailbox row. Its immutable
@@ -165,17 +165,17 @@ function original(tx: WriteTransaction, intent: MailIntent, attempt: RoundAttemp
   return sourceId;
 }
 
-// Run on Task-5's company writer. The authenticated driver supplies its tree
+// Run on Task-5's world writer. The authenticated driver supplies its tree
 // separately from the report. EngineLink.deliver completes only after COMMIT.
 export function ingestReport(db: DatabaseSync, tx: WriteTransaction, budget: BudgetPort & Partial<Pick<import('@rawdesk/command-runtime/pricing-ports').PricingPort, 'recordMeter'>>,
   link: AuthenticatedRoundLink, tree: D.TreeRef, report: Report, occurredAtMs = Date.now()): D.ReportACK {
   if (!report || typeof report !== 'object') throw new InvalidDriverReport('Invalid driver report');
   const { header, ...wireFact } = report;
-  if (link.local.deviceId !== tx.company.deviceId || link.local.instanceId !== tx.company.instanceId)
+  if (link.local.deviceId !== tx.world.deviceId || link.local.instanceId !== tx.world.instanceId)
     throw new Error('Invalid driver connection');
   if (checkInboundHeader(link, header) || !Object.hasOwn(reportSchemas, report.kind) ||
       !getValidator('#/definitions/' + reportSchemas[report.kind])(report)) throw new InvalidDriverReport('Invalid driver report');
-  // A vendor is asking about a tool. Only the company ledger decides whether an approval is pending.
+  // A vendor is asking about a tool. Only the world ledger decides whether an approval is pending.
   const fact = wireFact.kind === 'driver.approvalPending' ? { ...wireFact, kind: 'driver.toolRequest' } :
     wireFact.kind === 'driver.formPending' ? publicForm(wireFact) : wireFact;
   const id = 'target' in report ? report.target.round.attemptId : report.attemptId;

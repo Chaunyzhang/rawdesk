@@ -43,10 +43,10 @@ export type SnapshotPosition = {
  * Each operation specifies the address at which its owner accepts the request.
  */
 export type TargetAddress = {
-    companyId?: string;
     deviceId:   string;
     instanceId: string;
     roleId?:    string;
+    worldId?:   string;
 }
 
 export type RoundActivityView = {
@@ -106,7 +106,7 @@ export type InstanceAddress = {
 }
 
 /**
- * Original RawDesk round attempt. The role address names the holding company. The execution
+ * Original RawDesk round attempt. The role address names the holding world. The execution
  * endpoint is bound independently.
  */
 export type RoundRef = {
@@ -118,10 +118,10 @@ export type RoundRef = {
 }
 
 export type RoleAddress = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     roleId:     string;
+    worldId:    string;
 }
 
 /**
@@ -201,7 +201,7 @@ export type GraphResult<View extends "legacy" | "wire" = "legacy"> = {
 
 /**
  * Directed from the reply, delivery, approval or correction to the original record. Both
- * IDs name records in this company.
+ * IDs name records in this world.
  */
 export type OriginalRelation = {
     edgeId:       string;
@@ -226,8 +226,8 @@ export type Retry = "sameCommand" | "reconcileFirst" | "loginAgain" | "correctIn
  * verbatim final body and the context known at commit, including messages written before a
  * round.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type OriginalRecord<View extends "legacy" | "wire" = "legacy"> = {
     author:           MessageAuthor;
@@ -235,7 +235,6 @@ export type OriginalRecord<View extends "legacy" | "wire" = "legacy"> = {
     businessId?:      string;
     causeId?:         string;
     commandId:        string;
-    companyId?:       string;
     conversationId?:  string;
     holder:           InstanceAddress;
     kind:             OriginalRecordKind;
@@ -247,6 +246,7 @@ export type OriginalRecord<View extends "legacy" | "wire" = "legacy"> = {
     scope?:           ScopeKind;
     settingsVersion?: string;
     sourceId:         string;
+    worldId?:         string;
 } & (View extends "legacy" ? { businessId: string; scope?: "business" } : {})
 
 /**
@@ -254,18 +254,18 @@ export type OriginalRecord<View extends "legacy" | "wire" = "legacy"> = {
  * roleId.
  */
 export type MessageAuthor = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     kind:       AuthorKind;
     subjectId:  string;
+    worldId:    string;
 }
 
 export type AuthorKind = "owner" | "role" | "system";
 
 export type OriginalRecordKind = "message" | "reply" | "assignment" | "delivery" | "action" | "result" | "correction" | "approval" | "rejection";
 
-export type ScopeKind = "company" | "business";
+export type ScopeKind = "world" | "business";
 
 export type RetrievalType = "graph";
 
@@ -276,12 +276,11 @@ export type Status = "ok" | "empty" | "error";
  * source role and ownership. Include the original round, effective settings and replied-to
  * source only when evidenced. Existing business-only rows use businessId.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type MailContext<View extends "legacy" | "wire" = "legacy"> = {
     businessId?:      string;
-    companyId?:       string;
     occurredAtMs:     number;
     replyTo?:         RecordSourceRef;
     role:             RoleAddress;
@@ -289,6 +288,7 @@ export type MailContext<View extends "legacy" | "wire" = "legacy"> = {
     scope?:           ScopeKind;
     settingsVersion?: string;
     workspace?:       WorkspaceRef;
+    worldId?:         string;
 } & (View extends "legacy" ? { scope?: "business" } : {})
 
 /**

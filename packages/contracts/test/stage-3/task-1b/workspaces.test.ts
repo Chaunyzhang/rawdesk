@@ -6,14 +6,14 @@ import { getValidator as devices } from '@rawdesk/contracts/devices/validate';
 import { getValidator as harness } from '@rawdesk/contracts/harness/validate';
 import { getValidator as work } from '@rawdesk/contracts/work/validate';
 import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
-import { company, execution, otherInstance, samples } from './samples.js';
+import { world, execution, otherInstance, samples } from './samples.js';
 
 const { write, chunkProgress } = samples;
 const { location, base, ...content } = write.params;
 const command = (method: string, target: object, params: object) => ({ protocolMajor: 1, method, target, params, commandId: 'cmd' });
 
 it('keeps original placement commands usable and routes qualified device, account and workspace fields only to the new reader', () => {
-  const role = { ...company, roleId: 'editor' };
+  const role = { ...world, roleId: 'editor' };
   const placement = { ...execution, workspace: { ownerDeviceId: execution.deviceId, rootId: 'drafts', relativePath: '.' } };
   const selection = { accountRef: 'account-7' };
   const spawn = { presetRoleKey: 'editor', displayName: 'Editor' };

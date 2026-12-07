@@ -42,13 +42,13 @@ final class ArtifactDigestTests: XCTestCase {
     func testFirstTargetUsesRegisteredSourceOnInstalledMac() throws {
         let root = URL(fileURLWithPath: "/instance")
         let target = try PackageTarget(["linux", "arm64", "/offline/node.tar.xz"])
-        XCTAssertNil(target.company)
+        XCTAssertNil(target.world)
         XCTAssertEqual(target.arch, "arm64")
         XCTAssertEqual(try firstInstallCompatibility(target: target, instanceRoot: root, hasVersions: true),
                        ["test:compat", "--fixtures"])
         XCTAssertThrowsError(try firstInstallCompatibility(target: nil, instanceRoot: root, hasVersions: true))
-        let merged = try PackageTarget(["company", "win32", "x64", "/offline/node.exe"])
-        XCTAssertEqual(merged.company, "company")
+        let merged = try PackageTarget(["world", "win32", "x64", "/offline/node.exe"])
+        XCTAssertEqual(merged.world, "world")
         XCTAssertThrowsError(try firstInstallCompatibility(target: merged, instanceRoot: root, hasVersions: true))
         XCTAssertThrowsError(try PackageTarget(["linux", "x64", "relative"]))
         let commit = String(repeating: "a", count: 40), tree = String(repeating: "b", count: 40)

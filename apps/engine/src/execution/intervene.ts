@@ -43,7 +43,7 @@ export function interventionMailHandler(send: CommandHandler): CommandHandler {
     const mail = decision.changes.rows?.find(r => r.ref.domain === 'conversations.message' && r.ref.id === messageId)?.next.value as Message;
     const rows = [...decision.changes.rows ?? []];
     const events = [...decision.changes.events ?? []];
-    const recordId = mail.causeId && originalId({ holder: tx.company, sourceId: mail.causeId });
+    const recordId = mail.causeId && originalId({ holder: tx.world, sourceId: mail.causeId });
     const source = mail.sender.kind === 'owner' && mail.causeId && (mail.causeKind === 'correction' ||
       (mail.causeKind === undefined && tx.readRow({ domain: 'execution.finalEvidence', id: mail.causeId })?.value.kind === 'action'))
       ? correctionSource(tx, mail.causeId, recordId) : undefined;
@@ -66,7 +66,7 @@ export function interventionMailHandler(send: CommandHandler): CommandHandler {
   } };
 }
 
-// Here the company writer itself proves that takeOpen has never registered a send.
+// Here the world writer itself proves that takeOpen has never registered a send.
 // Release precisely the original holds without fabricating a driver.openRejected report.
 function withdrawReservation(tx: TransactionReader, receipt: InterruptReceipt): BudgetChanges {
   const intent = tx.readRow(intentRef(receipt.round.attemptId))?.value as MailIntent;
@@ -125,7 +125,7 @@ function currentAttempt(tx: TransactionReader, round: RoundRef) {
     ? attempt : undefined;
 }
 
-// Called in the company writer. Hand the returned batch to the original live handle only after commit.
+// Called in the world writer. Hand the returned batch to the original live handle only after commit.
 export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, round: RoundRef, mode: 'inRound' | 'nextRound') {
   if (tx.readRow({ domain: 'occupancy.placement', id: round.role.roleId })?.value.sessionBoundaryId) return;
   const attempt = currentAttempt(tx, round);
@@ -142,7 +142,7 @@ export function takeInterventionMail(db: DatabaseSync, tx: WriteTransaction, rou
   const inputs: Pick<Message, 'messageId' | 'body' | 'sender' | 'conversationId'>[] = [];
   const promptId = randomUUID();
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
-  const owner = intent?.scope ?? readExecutionScope(tx.company.companyId, attempt.binding);
+  const owner = intent?.scope ?? readExecutionScope(tx.world.worldId, attempt.binding);
   for (const row of rows) {
     const mail = JSON.parse(String(row.mail)) as Message<'wire'>;
     const queued = queuedDelivery(mail, round.role);
@@ -243,7 +243,7 @@ export function takeHarnessMail(db: DatabaseSync, tx: WriteTransaction, round: R
   const session = currentProviderSession(tx, round.attemptId);
   if (!intent || !session || !currentRoundLink(tx, round.attemptId, link) ||
       !isDeepStrictEqual(session.tree, intent.tree) || !isDeepStrictEqual(link.peer, intent.execution) ||
-      link.local.deviceId !== tx.company.deviceId || link.local.instanceId !== tx.company.instanceId) return;
+      link.local.deviceId !== tx.world.deviceId || link.local.instanceId !== tx.world.instanceId) return;
   const batch = takeInterventionMail(db, tx, round, mode);
   if (!batch) return;
   const command = interventionInput(tx, intent, session, batch);
@@ -331,8 +331,8 @@ export function takeInterrupt(tx: WriteTransaction, round: RoundRef, link: Authe
   const ready = tx.readRow(readyRef(round.attemptId))?.value.target as D.VendorRoundRef | undefined;
   const target = tx.readRow(vendorRef(round.attemptId))?.value as D.VendorRoundRef | undefined;
   if (!attempt || receipt?.cancelState !== 'awaitingReady' || receipt.terminal || !ready || !target || !sameVendorRound(ready, target)) return;
-  if (!isDeepStrictEqual(attempt.binding.execution, link.peer) || link.local.deviceId !== tx.company.deviceId ||
-      link.local.instanceId !== tx.company.instanceId) throw new Error('Wrong interrupt connection');
+  if (!isDeepStrictEqual(attempt.binding.execution, link.peer) || link.local.deviceId !== tx.world.deviceId ||
+      link.local.instanceId !== tx.world.instanceId) throw new Error('Wrong interrupt connection');
   const command: D.InterruptRound = { kind: 'driver.interrupt', target, header: { protocolMajor: 1, sender: link.local,
     receiver: link.peer, engineLaunchId: link.engineLaunchId, connectionGeneration: link.connectionGeneration, requestId: receipt.commandId } };
   put(tx, cancelSendRef(round.attemptId), command);
@@ -410,7 +410,7 @@ export async function dispatchIntervention<T extends D.InterruptRound | Executio
 
 const validDriver = driverValidator();
 
-// The CLI echoes its request ID without a round. Resolve the one-use company send,
+// The CLI echoes its request ID without a round. Resolve the one-use world send,
 // even when the host is already reading output for a later round on this tree.
 export function ingestControlResponse(db: DatabaseSync, tx: WriteTransaction, budget: Parameters<typeof ingestReport>[2],
   link: AuthenticatedRoundLink, tree: D.TreeRef, dispatchId: string, response: D.ControlResponse): D.ReportACK {
@@ -433,7 +433,7 @@ export function ingestControlResponse(db: DatabaseSync, tx: WriteTransaction, bu
   return { kind: 'driver.reportAck', header: { ...header, sender: link.local, receiver: link.peer }, commitSequence: tx.commitSequence };
 }
 
-// Extends Task-12's ingest on the same company transaction. Its open inputs keep their
+// Extends Task-12's ingest on the same world transaction. Its open inputs keep their
 // original intent; later inputs have a separately committed prompt UUID and message set.
 export function ingestInterventionReport(...args: Parameters<typeof ingestReport>): D.ReportACK {
   const [db, tx, , , , report] = args;
@@ -491,7 +491,7 @@ export const interventionAssembly: EngineAssembly = {
   readers: {
     async *'conversation.deliveryStatus'(wire, context) {
       const request = wire as WorkRequest<'conversation.deliveryStatus'>;
-      const snapshot = await context.company(request.target.companyId).read({
+      const snapshot = await context.world(request.target.worldId).read({
         deliveryStatus: { role: request.target, lookup: request.params },
       });
       const messages: MessageDelivery[] = [];
@@ -508,7 +508,7 @@ export const interventionAssembly: EngineAssembly = {
       const request = wire as WorkRequest<'occupancy.interruptStatus'>;
       const lookup = request.params as InterruptStatusLookup;
       const key = lookup.commandId !== undefined && interruptCommandRef(request.target, lookup.commandId);
-      const snapshot = await context.company(request.target.companyId).read({ domains: key ? [key.domain, 'occupancy.interrupt'] : ['occupancy.interrupt'] });
+      const snapshot = await context.world(request.target.worldId).read({ domains: key ? [key.domain, 'occupancy.interrupt'] : ['occupancy.interrupt'] });
       const id = key ? snapshot.rows.find(r => r.ref.domain === key.domain && r.ref.id === key.id)?.row.value.attemptId : lookup.attemptId;
       const receipt = snapshot.rows.find(r => r.ref.domain === 'occupancy.interrupt' && r.ref.id === id)?.row.value as InterruptReceipt | undefined;
       if (!receipt || !isDeepStrictEqual(receipt.round.role, request.target)) throw localFailure('INVALID_ARGUMENT', wire.commandId);

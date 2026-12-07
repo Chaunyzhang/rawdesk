@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import type { TreeControlReceipt, TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { commitControlReceipt, type PressureBoundary } from '../../../src/control.js';
 import { caughtUp, checkStopped } from '../pressure-matrix.js';
 
@@ -16,7 +16,7 @@ const proof = 'control::tests::interrupt_while_pipe_is_waiting_and_replay_from_o
 const binary = process.platform === 'win32' ? 'pressure-proof.exe' : 'pressure-proof';
 const executable = fileURLToPath(new URL('../../../../tree-proxy/target/' + binary, import.meta.url));
 
-it('correlates a control received during the native pipe wait with replay and a durable company commit', async () => {
+it('correlates a control received during the native pipe wait with replay and a durable world commit', async () => {
   const { stdout } = await promisify(execFile)(executable, ['--exact', proof, '--nocapture'], {
     env: { ...process.env, RAWDESK_TEST_NODE: process.execPath },
   });
@@ -36,18 +36,18 @@ it('correlates a control received during the native pipe wait with replay and a 
   expect(caughtUp(before, { identity, boundary: { ...evidence.after, positions: evidence.before.positions } })).toBe(false);
 
   const directory = await mkdtemp(join(tmpdir(), 'control-commit-'));
-  const company = receipt.round.role;
-  const database = { company, path: join(directory, 'company.sqlite') };
+  const world = receipt.round.role;
+  const database = { world, path: join(directory, 'world.sqlite') };
   const id = receipt.header.requestId;
   const marks: number[] = [];
   try {
-    const db = openCompanyDatabase(database);
+    const db = openWorldDatabase(database);
     try {
       expect(db.prepare('PRAGMA fullfsync').get()?.fullfsync).toBe(1);
-      const writer = companyTransactions(db, company);
+      const writer = worldTransactions(db, world);
       await commitControlReceipt(receipt, async original => {
-        writer.commit({ method: 'occupancy.interrupt', target: company, params: { round: receipt.round },
-          protocolMajor: 1, commandId: id }, { source: company, sourceGeneration: 1, subjectId: 'owner', principal: 'owner' }, tx => {
+        writer.commit({ method: 'occupancy.interrupt', target: world, params: { round: receipt.round },
+          protocolMajor: 1, commandId: id }, { source: world, sourceGeneration: 1, subjectId: 'owner', principal: 'owner' }, tx => {
           tx.apply({ rows: [{ ref: { domain: 'pressure.receipt', id }, next: { version: 1, value: original } }] });
           return { commandId: id, status: 'applied', result: {}, commitSequence: tx.commitSequence };
         });
@@ -57,7 +57,7 @@ it('correlates a control received during the native pipe wait with replay and a 
         marks.push(at);
       });
     } finally { db.close(); }
-    const reopened = openCompanyDatabase(database);
+    const reopened = openWorldDatabase(database);
     try {
       const stored = reopened.prepare("SELECT value_json FROM current_rows WHERE domain='pressure.receipt' AND id=?").get(id);
       expect(JSON.parse(String(stored?.value_json))).toEqual(receipt);

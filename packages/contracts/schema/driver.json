@@ -256,7 +256,7 @@
       "required": ["kind", "header", "target"]
     },
     "ControlResponse": {
-      "description": "A CLI stdout control response has a request ID but no round ID. The company writer resolves the original send on the authenticated tree.",
+      "description": "A CLI stdout control response has a request ID but no round ID. The world writer resolves the original send on the authenticated tree.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -375,7 +375,7 @@
       "else": {"not": {"required": ["error"]}}
     },
     "ReportAck": {
-      "description": "The engine sends this after durably committing the driver report. Echo the report's header.requestId on the return connection and give the company commit sequence for that report.",
+      "description": "The engine sends this after durably committing the driver report. Echo the report's header.requestId on the return connection and give the world commit sequence for that report.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

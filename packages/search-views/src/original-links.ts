@@ -1,10 +1,10 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { CompanyAddress, RequestEnvelope, RoleAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, RequestEnvelope, RoleAddress } from '@rawdesk/contracts/base';
 import type { CollectionPosition, GraphParams, GraphResult, OriginalRecord, OriginalRelation } from '@rawdesk/contracts/original';
 import type { Assignment, Delivery, MailboxRef } from '@rawdesk/contracts/work';
 import { originalId } from '@rawdesk/memory/originals';
 
-type GraphRequest = RequestEnvelope<'memory.graph', CompanyAddress, GraphParams>;
+type GraphRequest = RequestEnvelope<'memory.graph', WorldAddress, GraphParams>;
 
 // Bound by the receiver to the authenticated reader and its current grants.
 // For the direct-supervisor entry, resolve the organization's tags and relation at
@@ -23,7 +23,7 @@ function readable(record: OriginalRecord<'wire'>, access: GraphAccess): boolean 
   if (typeof grant === 'boolean') return grant;
   const { reader, permissionTags, supervisorAtSource } = grant;
   return permissionTags.includes('read-direct-report-chat') && supervisorAtSource !== undefined &&
-    supervisorAtSource.companyId === record.role.companyId && supervisorAtSource.companyId === reader.companyId &&
+    supervisorAtSource.worldId === record.role.worldId && supervisorAtSource.worldId === reader.worldId &&
     supervisorAtSource.deviceId === record.role.deviceId && supervisorAtSource.instanceId === record.role.instanceId &&
     supervisorAtSource.deviceId === reader.deviceId && supervisorAtSource.instanceId === reader.instanceId &&
     supervisorAtSource.roleId === reader.roleId;
@@ -50,11 +50,11 @@ export function mailboxDeliveryRecordId(db: DatabaseSync, message: MailboxRef, a
   const delivery: Delivery = JSON.parse(String(row.value_json));
   const role = delivery.mail.role;
   if (delivery.mail.conversationId === message.conversationId && role.roleId === message.role.roleId &&
-      role.companyId === message.role.companyId && role.deviceId === message.role.deviceId &&
+      role.worldId === message.role.worldId && role.deviceId === message.role.deviceId &&
       role.instanceId === message.role.instanceId) return workRecordId(db, delivery, access);
 }
 
-// Run on the company's read worker. Read the watermark, edges and original bodies in
+// Run on the world's read worker. Read the watermark, edges and original bodies in
 // one SQLite snapshot. The adjacency indexes contain IDs, never a second copy of text.
 export function readOriginalGraph(db: DatabaseSync, request: GraphRequest, access: GraphAccess,
   connectionGeneration: number): GraphResult<'wire'> {
@@ -63,9 +63,9 @@ export function readOriginalGraph(db: DatabaseSync, request: GraphRequest, acces
     position: { snapshotId: request.commandId, target, filter: params, connectionGeneration, watermark: 0, complete: true } };
   db.exec('BEGIN');
   try {
-    const company = db.prepare('SELECT device_id, instance_id, company_id FROM company_state').get();
-    const mismatch = company?.company_id !== target.companyId || company.device_id !== target.deviceId ||
-      company.instance_id !== target.instanceId;
+    const world = db.prepare('SELECT device_id, instance_id, world_id FROM world_state').get();
+    const mismatch = world?.world_id !== target.worldId || world.device_id !== target.deviceId ||
+      world.instance_id !== target.instanceId;
     if (mismatch || params.cursor !== undefined) {
       result.status = 'error';
       result.error = { code: mismatch ? 'INSTANCE_MISMATCH' : 'INVALID_ARGUMENT', correlationId: request.commandId,

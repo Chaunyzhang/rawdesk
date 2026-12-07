@@ -9,7 +9,7 @@ import type { NativeInstallPort } from '@rawdesk/contracts/update';
 it('resolves the original Mac layout and instance-scoped Windows and Linux launchers and endpoints', () => {
   const mac = platformLayout('darwin');
   expect(mac.instanceRoot('/user', 'dev')).toBe(macOSLayout.instanceRoot('/user', 'dev'));
-  expect(mac.companyDatabase('name / one')).toBe(macOSLayout.companyDatabase('name / one'));
+  expect(mac.worldDatabase('name / one')).toBe(macOSLayout.worldDatabase('name / one'));
   expect(mac.localEndpoint('501', 'digest', 'launch-1')).toBe('/tmp/rd-501-digest/e-launch-1.sock');
   const linux = platformLayout('linux');
   expect(linux.instanceRoot('/user', 'dev', '')).toBe('/user/.local/share/rawdesk/instances/dev');
@@ -23,12 +23,12 @@ it('resolves the original Mac layout and instance-scoped Windows and Linux launc
   expectTypeOf<{ target: { platform: 'win32'; arch: 'x64' }; instanceRoot: string; versionDirectory: string }>().toExtend<SelectInput>();
   expectTypeOf<{ target: { platform: 'win32'; arch: 'x64' }; versionDirectory: string }>().not.toExtend<SelectInput>();
   expect(windows.instanceRoot('C:/Users/test', 'dev', 'D:/Local')).toBe('D:/Local\\RawDesk\\instances\\dev');
-  expect(windows.companyDatabase('C:\\instance', 'a/b')).toBe('C:\\instance\\companies\\company-a%2Fb\\company.sqlite');
+  expect(windows.worldDatabase('C:\\instance', 'a/b')).toBe('C:\\instance\\worlds\\world-a%2Fb\\world.sqlite');
   expect(windows.instanceFiles.launcher).toBe('bin\\rawdesk-launcher.exe');
   expect(windows.localEndpoint('S-1-5-21', 'one', 'supervisor')).toBe('\\\\.\\pipe\\rawdesk-S-1-5-21-one-s');
   expect(windows.localEndpoint('S-1-5-21', 'two', 'supervisor')).not.toBe(windows.localEndpoint('S-1-5-21', 'one', 'supervisor'));
   const config = base('#/definitions/InstanceConfiguration');
-  for (const mode of ['company', 'executor']) {
+  for (const mode of ['world', 'executor']) {
     expect(config({ address: { deviceId: 'host', instanceId: 'prod' }, kind: 'production', mode })).toBe(true);
     expect(config({ address: { deviceId: 'host', instanceId: 'local-test' }, kind: 'test', mode })).toBe(true);
     expect(config({ address: { deviceId: 'host', instanceId: 'prod' }, kind: 'test', mode })).toBe(false);

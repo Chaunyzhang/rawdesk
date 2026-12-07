@@ -10,13 +10,13 @@ import { selectDirectory, selectedDirectory, versionDirectory } from '../src/run
 import { readJournal, type Cut, type RuntimePorts } from '../src/runtime/select.js';
 
 const instance = { deviceId: 'mac', instanceId: 'sample' };
-const company = { ...instance, companyId: 'inc' };
+const world = { ...instance, worldId: 'inc' };
 const old = { buildId: 'first', artifactDigest: 'a'.repeat(64) };
 const candidate = { buildId: 'next', artifactDigest: 'c'.repeat(64) };
-const previousWriter: WriterIdentity = { company, build: old, engineLaunchId: 'launch-1', writerEpoch: 1 };
+const previousWriter: WriterIdentity = { world, build: old, engineLaunchId: 'launch-1', writerEpoch: 1 };
 const updateId = 'update-one';
 const ticket: UpdateTicket = {
-  updateId, company, target: { kind: 'pullRequestMerge', pullRequest: { repository: 'example/rawdesk', number: 3 },
+  updateId, world, target: { kind: 'pullRequestMerge', pullRequest: { repository: 'example/rawdesk', number: 3 },
     headSha: '1'.repeat(40), targetBranch: 'main', strategy: 'merge' }, bindingDigest: '2'.repeat(64),
   consumption: { actionId: 'merge', approvalId: 'approval', commandId: 'command', decisionId: 'decision',
     consumptionId: 'consumed', consumedAtMs: 1, dispatchState: 'possiblySent' },
@@ -31,7 +31,7 @@ afterEach(async () => { for (const dispose of cleanup.splice(0)) await dispose()
 async function setup(interrupt?: Cut, loseReply = false) {
   const temp = await mkdtemp(join(tmpdir(), 'handoff-'));
   const root = join(temp, instance.instanceId);
-  const database = join(root, 'companies/company-inc/company.sqlite');
+  const database = join(root, 'worlds/world-inc/world.sqlite');
   await mkdir(dirname(database), { recursive: true });
   const db = new DatabaseSync(database);
   cleanup.push(async () => {
@@ -76,7 +76,7 @@ async function setup(interrupt?: Cut, loseReply = false) {
           proxyWatermarks: [], expiresAtMs: Date.now() + 10000 };
       },
       async acquire(ticket) {
-        const writer = { company, build: ticket.nextBuild, engineLaunchId: ticket.nextEngineLaunchId,
+        const writer = { world, build: ticket.nextBuild, engineLaunchId: ticket.nextEngineLaunchId,
           writerEpoch: ticket.previousWriter.writerEpoch + 1 };
         save({ ...read(), writer });
         return { ticketId: ticket.ticketId, updateId, writer };
@@ -91,7 +91,7 @@ async function setup(interrupt?: Cut, loseReply = false) {
         return activation;
       },
       async readExecution(address, id) {
-        expect(address).toEqual(company);
+        expect(address).toEqual(world);
         expect(id).toBe(updateId);
         return read();
       },

@@ -2,7 +2,7 @@ import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { ManagedAction } from '@rawdesk/contracts/approval';
 import type {
-  ActivityEvent, CompanyAddress, ExecutionScope, Message, RecipientReceipt, RecordSourceRef, RoleAddress,
+  ActivityEvent, WorldAddress, ExecutionScope, Message, RecipientReceipt, RecordSourceRef, RoleAddress,
 } from '@rawdesk/contracts/base';
 import type { WaitRegistration, WakeOccurrence } from '@rawdesk/contracts/collaboration';
 import type { FormPending, HostSession, LiveResource, SubagentRef, SubagentReport, VendorReply, VendorRoundRef } from '@rawdesk/contracts/driver';
@@ -11,9 +11,9 @@ import type { Correction, DeliveryLookup, DeliveryStatus, InterruptReceipt, Inte
 import type { CollectionPosition } from '@rawdesk/contracts/original';
 import type { ActivityDetail, RoundAttempt, RoundBinding, RoundRef } from '@rawdesk/contracts/round';
 import type { Assignment, AssignmentAction, AssignmentClaim, AssignmentState, Delivery, Todo, TodoGraph, Worker } from '@rawdesk/contracts/work';
-import { sameCompany } from '@rawdesk/conversations/members';
+import { sameWorld } from '@rawdesk/conversations/members';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
-import { verifyCompany, watermark } from './company-db.js';
+import { verifyWorld, watermark } from './world-db.js';
 import { canReadMailSource, readGroupMailbox, roleDelivery } from './group-read.js';
 
 interface Stored<T> {
@@ -38,7 +38,7 @@ type Child = { subagentId: string; target: VendorRoundRef; child: SubagentRef; s
 type ChildStop = { childId: string; requestId: string; send?: SendEvidence;
   vendorReply?: { outcome: NonNullable<SubagentReport['stopOutcome']>; sourceRef: string } };
 
-export type ActivityScope = { company: CompanyAddress; roleId?: string; assignmentId?: string };
+export type ActivityScope = { world: WorldAddress; roleId?: string; assignmentId?: string };
 export type ActivityDeliveryReader = (db: DatabaseSync, viewer: ConversationViewer, role: RoleAddress,
   lookup: DeliveryLookup) => DeliveryStatus<'wire'>;
 
@@ -57,9 +57,9 @@ function providerRequestResolved(closed: ProviderRequest['closed'], answer: Send
 }
 
 export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, viewer: ConversationViewer) {
-  const { company } = scope;
-  verifyCompany(db, company);
-  if (!sameCompany(viewer.author, company)) throw Object.assign(new Error('activity.viewer'), { code: 'ACCESS_DENIED' });
+  const { world } = scope;
+  verifyWorld(db, world);
+  if (!sameWorld(viewer.author, world)) throw Object.assign(new Error('activity.viewer'), { code: 'ACCESS_DENIED' });
   const byKey = db.prepare('SELECT version,value_json,commit_sequence FROM current_rows WHERE domain=? AND id=?');
   const row = <T>(domain: string, id: string) => stored<T>(byKey.get(domain, id));
   const canRead = (source: RecordSourceRef) => canReadMailSource(db, viewer, source);
@@ -77,7 +77,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     if (correction && !canRead(correction.originalAction)) return false;
     const source = row<RecordSourceRef>('memory.original', id)?.value ?? row<RecordSourceRef>('memory.roundSource', id)?.value ??
       row<RecordSourceRef>('execution.finalEvidence', id)?.value ?? row<RecordSourceRef>('execution.mailSource', id)?.value;
-    return source ? canRead(source) : canRead({ holder: company, sourceId: id });
+    return source ? canRead(source) : canRead({ holder: world, sourceId: id });
   }
   const evidenceByOriginalRef = db.prepare(`SELECT value_json FROM current_rows WHERE domain='execution.finalEvidence'
     AND value_json ->> '$.round.attemptId'=? AND value_json ->> '$.originalRef'=?`);
@@ -116,7 +116,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
   const workIsVisible = (source: Assignment<'wire'> | Delivery) => {
     const delivery = 'deliveryId' in source;
     const mail = delivery ? source.mail : source.origin;
-    const key = { holder: company, sourceId: delivery ? source.deliveryId : source.assignmentId };
+    const key = { holder: world, sourceId: delivery ? source.deliveryId : source.assignmentId };
     return canRead(key) && mailIsVisible(mail.messageId);
   };
 
@@ -171,7 +171,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     const roles = [origin.role, offeredTo, work.claim?.value.claimant.role, work.state?.value.assignee,
       ...work.actions.flatMap(({ value }) => [value.fromRole, value.toRole]),
       ...work.deliveries.map(({ value }) => value.sender.role)];
-    return [...new Set(roles.flatMap(role => role && sameCompany(role, company) ? [role.roleId] : []))].sort();
+    return [...new Set(roles.flatMap(role => role && sameWorld(role, world) ? [role.roleId] : []))].sort();
   }
 
   const attemptRows = db.prepare(`SELECT id, value_json, version, commit_sequence FROM current_rows
@@ -221,7 +221,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
   }
 
   function readRole(id: string) {
-    const role = { ...company, roleId: id };
+    const role = { ...world, roleId: id };
     const definition = row<RoleDefinition>('organization.role', id);
     const worker = row<Worker>('organization.worker', id);
     const occupant = row<Occupant>('occupancy.current', id)?.value;
@@ -231,7 +231,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
     const executionScope = definition?.value.organization?.values.executionScope;
     const businessId = executionScope ? executionScope.businessId : definition?.value.businessId ?? worker?.value.businessId;
     const accountBinding = occupant?.accountRef === undefined && row<AccountBinding>('occupancy.accountBinding',
-      JSON.stringify([id, businessId === undefined ? 'company' : 'business', businessId ?? null]))?.value;
+      JSON.stringify([id, businessId === undefined ? 'world' : 'business', businessId ?? null]))?.value;
     const accountRef = occupant?.accountRef ?? (accountBinding && equal(accountBinding.role, role) ? accountBinding.selection.accountRef : undefined);
     const account = accountRef && row<{ state: string }>('occupancy.accountStatus', accountRef)?.value;
     const waits = db.prepare(`SELECT value_json FROM current_rows WHERE domain='wakeups.wait'
@@ -294,7 +294,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
 
   function originalAttempt(round: RoundRef) {
     const attempt = row<RoundAttempt<'wire'>>('occupancy.attempt', round.attemptId)?.value;
-    return attempt && equal(round, attempt.binding.round) && sameCompany(round.role, company) &&
+    return attempt && equal(round, attempt.binding.round) && sameWorld(round.role, world) &&
       (scope.roleId === undefined || round.role.roleId === scope.roleId) &&
       (scope.assignmentId === undefined || roleIds().includes(round.role.roleId));
   }
@@ -346,7 +346,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
           OR (domain='assignments.delivery' AND value_json ->> '$.assignmentId'=? AND value_json ->> '$.mail.messageId'=?)`)
           .get(mail.causeId, mail.messageId, mail.causeId, mail.messageId)?.id
       : undefined;
-    return originalLink(company, String(sourceId ?? mail.messageId));
+    return originalLink(world, String(sourceId ?? mail.messageId));
   }
 
   function mailbox(role: RoleAddress, conversationId: string, lookup: DeliveryLookup, readDelivery: ActivityDeliveryReader) {
@@ -417,16 +417,16 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
           SELECT 1 FROM current_rows m WHERE m.domain='conversations.message' AND m.id IN (
             SELECT l.value_json ->> '$.messageId' FROM current_rows l WHERE l.domain='devices.peerLetter'
               AND l.id=json_array(event_json ->> '$.data.mail.source.deviceId', event_json ->> '$.data.mail.source.instanceId',
-                event_json ->> '$.data.mail.source.companyId', event_json ->> '$.data.mail.sourceGeneration',
+                event_json ->> '$.data.mail.source.worldId', event_json ->> '$.data.mail.sourceGeneration',
                 event_json ->> '$.data.mail.commandId')
             UNION ALL
             SELECT o.payload_json ->> '$.content.message.messageId' FROM outbox o WHERE o.kind='devices.peerMail'
               AND o.action_id=json_array(event_json ->> '$.data.mail.source.deviceId', event_json ->> '$.data.mail.source.instanceId',
-                event_json ->> '$.data.mail.source.companyId', event_json ->> '$.data.mail.sourceGeneration',
+                event_json ->> '$.data.mail.source.worldId', event_json ->> '$.data.mail.sourceGeneration',
                 event_json ->> '$.data.mail.commandId', event_json ->> '$.data.mail.target.deviceId',
-                event_json ->> '$.data.mail.target.instanceId', event_json ->> '$.data.mail.target.companyId')
+                event_json ->> '$.data.mail.target.instanceId', event_json ->> '$.data.mail.target.worldId')
           ) AND ((m.value_json ->> '$.sender.kind'='role' AND m.value_json ->> '$.sender.subjectId'=?
-              AND m.value_json ->> '$.sender.companyId'=event_json ->> '$.target.companyId'
+              AND m.value_json ->> '$.sender.worldId'=event_json ->> '$.target.worldId'
               AND m.value_json ->> '$.sender.deviceId'=event_json ->> '$.target.deviceId'
               AND m.value_json ->> '$.sender.instanceId'=event_json ->> '$.target.instanceId')
             OR EXISTS (SELECT 1 FROM current_rows d WHERE d.domain='conversations.delivery' AND d.id=json_array(m.id,?)))
@@ -454,7 +454,7 @@ export function openRoleActivityRead(db: DatabaseSync, scope: ActivityScope, vie
 
   return {
     committedThrough: watermark(db), collection: row<CollectionPosition>('memory.collection', 'final')?.value,
-    organizationVersion: row('organization.company', company.companyId)?.version,
+    organizationVersion: row('organization.world', world.worldId)?.version,
     roleIds, readRole, toolSources, controls, mailbox, messageLink, mailIsVisible, canRead, canReadId, canReadAction, canReadSourceRef, canReadRequest, events,
   };
 }

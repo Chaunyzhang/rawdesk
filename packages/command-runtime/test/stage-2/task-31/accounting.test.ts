@@ -10,7 +10,7 @@ import { consumePermit, reserve } from '@rawdesk/budget/reserve';
 import { correct, priceUsage, reconcileReservation, type PriceTable } from '@rawdesk/budget/settle';
 import type { PublishedPriceTable, UsageEvidence } from '@rawdesk/contracts/accounting';
 import { getValidator } from '@rawdesk/contracts/accounting/validate';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { BudgetLimit, LedgerScope, UsageBasis } from '@rawdesk/contracts/round';
 import { createBudgetPort } from '../../../src/admit-round.js';
 import { canonicalOwnerJSON, challengeRequest, executeOwnerChange, issueOwnerChallenge } from '../../../src/owner-authorize.js';
@@ -18,26 +18,26 @@ import type { AuthenticatedCaller, TransactionPort, WriteTransaction } from '../
 import { accountingVariants, checkPricePublication, executeAccountingLimit, prepareRepricing, priceTableRef,
   type AccountingRequest, type AccountUnits } from '../../../src/pricing-ports.js';
 
-// Use the engine's installed company writer, as in the owner authorization tests.
+// Use the engine's installed world writer, as in the owner authorization tests.
 const engine = createRequire(new URL('../../../../../apps/engine/package.json', import.meta.url));
-const { openCompanyDatabase } = engine('@rawdesk/sqlite-store/company-db') as {
-  openCompanyDatabase(options: { path: string; company: CompanyAddress; testSkipFullfsync?: true }): DatabaseSync;
+const { openWorldDatabase } = engine('@rawdesk/sqlite-store/world-db') as {
+  openWorldDatabase(options: { path: string; world: WorldAddress; testSkipFullfsync?: true }): DatabaseSync;
 };
-const { companyTransactions } = engine('@rawdesk/sqlite-store/writer') as {
-  companyTransactions(db: DatabaseSync, company: CompanyAddress): TransactionPort;
+const { worldTransactions } = engine('@rawdesk/sqlite-store/writer') as {
+  worldTransactions(db: DatabaseSync, world: WorldAddress): TransactionPort;
 };
-const company = { deviceId: 'mac', instanceId: 'proof', companyId: 'studio' };
-const owner: AuthenticatedCaller = { source: company, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
+const world = { deviceId: 'mac', instanceId: 'proof', worldId: 'studio' };
+const owner: AuthenticatedCaller = { source: world, principal: 'owner', subjectId: 'owner', sourceGeneration: 1 };
 const publisher: AuthenticatedCaller = { ...owner, principal: 'role', subjectId: 'catalog-editor' };
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-const control = { address: company, controlId: 'desktop', publicKey };
+const control = { address: world, controlId: 'desktop', publicKey };
 const budget = createBudgetPort(() => undefined);
-const units: AccountUnits = () => ({ companyCurrency: 'USD', creditsCurrency: 'CREDIT' });
+const units: AccountUnits = () => ({ worldCurrency: 'USD', creditsCurrency: 'CREDIT' });
 const money: LedgerScope = { kind: 'accountMoney', scopeId: 'account', currency: 'USD' };
 const credits: LedgerScope = { kind: 'accountCredits', scopeId: 'account', currency: 'CREDIT' };
 const business: LedgerScope = { kind: 'business', scopeId: 'books', currency: 'USD' };
-const global: LedgerScope = { kind: 'company', scopeId: company.companyId, currency: 'USD' };
-const envelope = { protocolMajor: 1, target: company };
+const global: LedgerScope = { kind: 'world', scopeId: world.worldId, currency: 'USD' };
+const envelope = { protocolMajor: 1, target: world };
 
 function signedLimit(writer: TransactionPort, limit: BudgetLimit, expectedVersion: number, commandId: string) {
   const unsigned = { ...envelope, method: 'budget.setLimit' as const, params: { limit }, expectedVersion, commandId };
@@ -58,9 +58,9 @@ function transaction<T>(writer: TransactionPort, run: (tx: WriteTransaction) => 
   return result;
 }
 
-it('upgrades a 010 company and keeps its business and two window ledgers writable alongside both account limits', () => {
+it('upgrades a 010 world and keeps its business and two window ledgers writable alongside both account limits', () => {
   const directory = mkdtempSync(join(tmpdir(), 'rawdesk-accounting-'));
-  const path = join(directory, 'company.sqlite');
+  const path = join(directory, 'world.sqlite');
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(path);
@@ -70,10 +70,10 @@ it('upgrades a 010 company and keeps its business and two window ledgers writabl
       db.exec(readFileSync(new URL(file, migrations), 'utf8'));
     }
     expect(db.prepare('PRAGMA user_version').get()!.user_version).toBe(10);
-    db.prepare('INSERT INTO company_state(singleton,device_id,instance_id,company_id) VALUES(1,?,?,?)')
-      .run(company.deviceId, company.instanceId, company.companyId);
+    db.prepare('INSERT INTO world_state(singleton,device_id,instance_id,world_id) VALUES(1,?,?,?)')
+      .run(world.deviceId, world.instanceId, world.worldId);
     db.exec('COMMIT');
-    const minimum = () => db!.prepare('SELECT minimum_engine_version FROM company_state').get()!.minimum_engine_version;
+    const minimum = () => db!.prepare('SELECT minimum_engine_version FROM world_state').get()!.minimum_engine_version;
     const previousMinimum = minimum();
     const windows: LedgerScope[] = ['short', 'weekly'].map(windowId => ({ kind: 'accountWindow', scopeId: 'account', windowId }));
     const oldScopes = [business, global, ...windows];
@@ -82,14 +82,14 @@ it('upgrades a 010 company and keeps its business and two window ledgers writabl
       return executeOwnerChange(writer, command, owner, control, limitTarget(scope),
         (tx, decision) => budget.setLimit(tx, command.params.limit, decision));
     };
-    const oldWriter = companyTransactions(db, company);
+    const oldWriter = worldTransactions(db, world);
     for (const [i, scope] of oldScopes.entries()) expect(oldLimit(oldWriter, scope, 0, 100 + i)).toMatchObject({ status: 'applied' });
     db.close();
     db = undefined;
-    db = openCompanyDatabase({ path, company, testSkipFullfsync: true });
+    db = openWorldDatabase({ path, world, testSkipFullfsync: true });
     expect(Number(db.prepare('PRAGMA user_version').get()!.user_version)).toBeGreaterThanOrEqual(11);
     expect(minimum()).toBe(previousMinimum);
-    const writer = companyTransactions(db, company);
+    const writer = worldTransactions(db, world);
     for (const scope of [money, credits]) {
       const command = signedLimit(writer, { scope, limit: 2_000_000 }, 0, scope.kind);
       expect(executeAccountingLimit(writer, command, owner, control, budget, units)).toMatchObject({ status: 'applied' });
@@ -100,8 +100,8 @@ it('upgrades a 010 company and keeps its business and two window ledgers writabl
     }
     const rows = db.prepare("SELECT domain,id,version,value_json FROM current_rows WHERE domain IN ('budget.limit','budget.ledger')").all()
       .map(r => ({ ref: { domain: String(r.domain), id: String(r.id) }, row: { version: Number(r.version), value: JSON.parse(String(r.value_json)) } }));
-    const watermark = Number(db.prepare('SELECT commit_sequence FROM company_state').get()!.commit_sequence);
-    const snapshot = readBudget(company, 'USD', { businessId: 'books', accountRef: 'account' }, { rows, watermark });
+    const watermark = Number(db.prepare('SELECT commit_sequence FROM world_state').get()!.commit_sequence);
+    const snapshot = readBudget(world, 'USD', { businessId: 'books', accountRef: 'account' }, { rows, watermark });
     expect(snapshot.business.limit).toBe(200);
     expect(snapshot.accountWindows.map(w => w.limit).sort()).toEqual([202, 203]);
     expect(snapshot).not.toHaveProperty('accountCredits');
@@ -116,9 +116,9 @@ it('upgrades a 010 company and keeps its business and two window ledgers writabl
 });
 
 it('binds the credits flag, amount, unit, account and rule version to a single audited owner decision', () => {
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
-    const writer = companyTransactions(db, company);
+    const writer = worldTransactions(db, world);
     const rule = (creditsEnabled?: boolean): BudgetLimit => ({ scope: credits, limit: 500, ...(creditsEnabled !== undefined && { creditsEnabled }) });
     const submit = (cmd: AccountingRequest<'budget.setLimit'>, readUnits = units) => executeAccountingLimit(writer, cmd, owner, control, budget, readUnits);
     const first = signedLimit(writer, rule(), 0, 'default');
@@ -145,12 +145,12 @@ it('binds the credits flag, amount, unit, account and rule version to a single a
     expect(submit(stale)).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
     const unitConflict = signedLimit(writer, { ...rule(true), scope: { ...credits, currency: 'EUR' } }, 2, 'unit');
     expect(submit(unitConflict)).toMatchObject({ error: { code: 'WRITE_CONFLICT', retry: 'reconcileFirst' } });
-    expect(submit(unitConflict, () => ({ companyCurrency: 'USD', creditsCurrency: 'EUR' })))
+    expect(submit(unitConflict, () => ({ worldCurrency: 'USD', creditsCurrency: 'EUR' })))
       .toMatchObject({ error: { code: 'WRITE_CONFLICT', retry: 'reconcileFirst' } });
-    const wrongCompanyCurrency = signedLimit(writer, { scope: { ...money, currency: 'EUR' }, limit: 10 }, 0, 'wrong-money');
-    expect(submit(wrongCompanyCurrency)).toMatchObject({ error: { code: 'WRITE_CONFLICT', retry: 'reconcileFirst' } });
+    const wrongWorldCurrency = signedLimit(writer, { scope: { ...money, currency: 'EUR' }, limit: 10 }, 0, 'wrong-money');
+    expect(submit(wrongWorldCurrency)).toMatchObject({ error: { code: 'WRITE_CONFLICT', retry: 'reconcileFirst' } });
     const unknownUnit = signedLimit(writer, { ...rule(true), scope: { ...credits, scopeId: 'unobserved' } }, 0, 'unknown-unit');
-    expect(submit(unknownUnit, () => ({ companyCurrency: 'USD' }))).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
+    expect(submit(unknownUnit, () => ({ worldCurrency: 'USD' }))).toMatchObject({ error: { code: 'WRITE_CONFLICT' } });
 
     transaction(writer, tx => {
       const ledger = readLedger(tx, credits);
@@ -160,7 +160,7 @@ it('binds the credits flag, amount, unit, account and rule version to a single a
       saveLedger(changes, ledger);
       tx.apply(changes);
     });
-    expect(submit(signedLimit(writer, rule(false), 2, 'disable'), () => ({ companyCurrency: 'USD' }))).toMatchObject({ status: 'applied' });
+    expect(submit(signedLimit(writer, rule(false), 2, 'disable'), () => ({ worldCurrency: 'USD' }))).toMatchObject({ status: 'applied' });
     expect(stored()).toMatchObject({ version: 3, value: rule(false) });
     const on = submit(signedLimit(writer, rule(true), 3, 'again'));
     expect(on).toMatchObject({ status: 'applied', result: { version: 4 } });
@@ -173,15 +173,15 @@ it('binds the credits flag, amount, unit, account and rule version to a single a
     expect(db.prepare("SELECT COUNT(*) AS n FROM current_rows WHERE domain='owner.decision'").get()!.n).toBe(4);
     const euro = { ...credits, scopeId: 'euro-account', currency: 'EUR' };
     expect(submit(signedLimit(writer, { ...rule(true), scope: euro }, 0, 'official-eur'),
-      () => ({ companyCurrency: 'USD', creditsCurrency: 'EUR' }))).toMatchObject({ status: 'applied' });
+      () => ({ worldCurrency: 'USD', creditsCurrency: 'EUR' }))).toMatchObject({ status: 'applied' });
     expect(transaction(writer, tx => readLedger(tx, euro).value).scope.currency).toBe('EUR');
   } finally { db.close(); }
 });
 
 function charge(writer: TransactionPort, basis: UsageBasis, attemptId: string, estimatedMicros: number) {
-  const role = { ...company, roleId: 'writer' };
+  const role = { ...world, roleId: 'writer' };
   const binding = { accountConfigVersion: '1', accountRef: 'account', accountWindowIds: [], businessId: 'books',
-    driverVersion: '1', execution: { deviceId: company.deviceId, instanceId: company.instanceId },
+    driverVersion: '1', execution: { deviceId: world.deviceId, instanceId: world.instanceId },
     grantVersion: 0, model: 'new', relationVersion: 1, ruleVersion: 0, settingsVersion: '1',
     round: { role, occupancyGeneration: 1, sessionId: 'session', roundId: attemptId, attemptId } };
   transaction(writer, tx => {
@@ -205,13 +205,13 @@ const consumptionId = 'round/one', sourceId = 'meter/5';
 const reading = { consumptionId, model: 'new', sourceId, sourceSequence: 5, basis, tokens };
 
 it('records each normalized source and price adjustment once per scope, retaining the original quote and old meter corrections', () => {
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
-    const writer = companyTransactions(db, company);
+    const writer = worldTransactions(db, world);
     const publish = (table: PublishedPriceTable): AccountingRequest<'pricing.publish'> =>
       ({ ...envelope, commandId: 'publish', method: 'pricing.publish', params: { table } });
     const check = (value: PublishedPriceTable) => transaction(writer, tx => checkPricePublication(tx, publish(value), publisher,
-      (view, actor, sourceRef) => view.company.companyId === company.companyId && actor.subjectId === 'catalog-editor' && sourceRef === 'catalog'));
+      (view, actor, sourceRef) => view.world.worldId === world.worldId && actor.subjectId === 'catalog-editor' && sourceRef === 'catalog'));
     expect(check(table)).toBeUndefined();
     expect(check({ ...table, sourceRef: 'somebody-else' })).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
     expect(check({ ...table, effectiveUntilMs: 100 })).toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
@@ -288,9 +288,9 @@ it.each([
   { sourceId, output: 6, lateDelta: 1, net: 4 },
   { sourceId: 'meter/7', output: 2, lateDelta: 2, net: 5 },
 ])('settles a late reading from $sourceId against repriced usage (net $net)', scenario => {
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
-    const writer = companyTransactions(db, company);
+    const writer = worldTransactions(db, world);
     charge(writer, basis, 'one', 11);
     const used = () => transaction(writer, tx => [business, global].map(scope => readLedger(tx, scope).value.used));
     transaction(writer, tx => tx.apply(correct(tx, reading, () => comparable)));
@@ -312,9 +312,9 @@ it.each([
 });
 
 it('binds price rows to their vendor, currency and version', () => {
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
-    const writer = companyTransactions(db, company);
+    const writer = worldTransactions(db, world);
     const table = { vendor: 'vendor', currency: 'USD', version: 'v1', sourceRef: 'catalog', tokensPerUnit: 1_000_000,
       effectiveFromMs: 2, effectiveUntilMs: 3, models: [{ model: 'M', rates: { input: 1, output: 1, cacheRead: 0, cacheCreation: 0 } }] };
     const ref = priceTableRef(table);
@@ -330,9 +330,9 @@ it('checks the currency and effective period when preparing a price correction',
     tokensPerUnit: 1_000_000, effectiveFromMs: 20, effectiveUntilMs: 30 };
   const basis: UsageBasis = { kind: 'reported', sourceRef: 'source', observedAtMs: 22 };
   const quote = { consumptionId: 'c', scope: money, basis, repricing: { previousNetMicros: 8, recalculatedMicros: 5 } };
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
-    transaction(companyTransactions(db, company), tx => {
+    transaction(worldTransactions(db, world), tx => {
       const first = prepareRepricing(tx, table, 20, quote)!;
       expect(first.next.value.amount).toBe(-3);
       expect(() => prepareRepricing(tx, table, 19, quote)).toThrow('budget.pricing.period');
@@ -343,9 +343,9 @@ it('checks the currency and effective period when preparing a price correction',
 });
 
 it('carries each account ledger identity through an 80 percent budget alert', () => {
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
-    const writer = companyTransactions(db, company);
+    const writer = worldTransactions(db, world);
     for (const scope of [money, credits]) {
       const rule = signedLimit(writer, { scope, limit: 100 }, 0, 'limit/' + scope.kind);
       expect(executeAccountingLimit(writer, rule, owner, control, budget, units)).toMatchObject({ status: 'applied' });
@@ -353,7 +353,7 @@ it('carries each account ledger identity through an 80 percent budget alert', ()
         const ledger = readLedger(tx, scope);
         ledger.value.used = 90;
         const changes: BudgetChanges = { rows: [], events: [] };
-        saveLedger(changes, ledger, { role: { ...company, roleId: 'writer' }, businessId: 'books',
+        saveLedger(changes, ledger, { role: { ...world, roleId: 'writer' }, businessId: 'books',
           consumptionId: 'round/one', intentId: 'intent', sourceId: 'report' });
         expect(changes.events).toHaveLength(1);
         expect(changes.events[0]).toMatchObject({ kind: 'budget.threshold', data: { scope, threshold: 80, limit: 100, used: 90 } });

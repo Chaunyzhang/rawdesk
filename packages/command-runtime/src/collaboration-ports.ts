@@ -15,7 +15,7 @@ import type { DomainChanges, TransactionReader, WriteTransaction } from './ports
 // collaboration handlers are installed. The legacy entry points keep rejecting
 // new variants, particularly a blind reply sent to an ordinary mail writer.
 export const collaborationVariants = {
-  'conversation.send': { ...base['conversation.send'], target: 'base.json#/definitions/CompanyAddress',
+  'conversation.send': { ...base['conversation.send'], target: 'base.json#/definitions/WorldAddress',
     description: 'Send a letter, post to the group, file a blind reply, or publish its reveal.',
     params: '#/allOf/1/oneOf/2/properties/params', result: '#/allOf/1/oneOf/2/x-result',
     error: 'base.json#/definitions/CommandError' },

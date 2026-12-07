@@ -161,12 +161,12 @@ export function peerRoundAction(tx: WriteTransaction, db: DatabaseSync, peer: Pe
     const environment: Record<string, string> = Object.create(null);
     const audits: Record<string, string> = Object.create(null);
     const held: { credentialRef: string; version: number }[] = [];
-    const result = injectPeerGrants(tx, { company: tx.company, round, tree, execution, ...(businessId !== undefined && { businessId }),
+    const result = injectPeerGrants(tx, { world: tx.world, round, tree, execution, ...(businessId !== undefined && { businessId }),
       trustVersion: peer.trustVersion, subject: peer.subject, connectionGeneration: peer.connectionGeneration,
       signal: new AbortController().signal, processKind: 'root', encrypted: true, resident: params.resident,
       inject(name, value, version) { environment[credentialNames[name]!] = value; held.push({ credentialRef: name, version }); },
       pendingAudit(name, auditId) { audits[name] = auditId; },
-    }, scope => Object.hasOwn(credentialNames, scope.credentialRef) ? scopedCredentialValue(tx.company.companyId, scope) : undefined);
+    }, scope => Object.hasOwn(credentialNames, scope.credentialRef) ? scopedCredentialValue(tx.world.worldId, scope) : undefined);
     if (result.status === 'replaceProcess') return { ...result };
     if (params.resident !== 'unknown') held.push(...params.resident.credentials);
     put(tx, grantRef, { audits, held, confirmed: false, driverLaunchId: checkpoint.driverLaunchId });

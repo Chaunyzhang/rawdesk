@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { expect, it, onTestFinished } from 'vitest';
 import { testEnvironment } from '../../../../packages/system-integrations/test/test-environment.mjs';
 
@@ -17,10 +17,10 @@ function startWithControl(controlId: unknown) {
   const root = mkdtempSync(join(tmpdir(), 'owner-registration-'));
   const instance = { deviceId: 'test', instanceId: basename(root) };
   const endpoint = { instanceRoot: root, instanceId: instance.instanceId };
-  const company = { ...instance, companyId: 'sample' };
-  const directory = join(root, 'companies/company-sample');
+  const world = { ...instance, worldId: 'sample' };
+  const directory = join(root, 'worlds/world-sample');
   mkdirSync(directory, { recursive: true });
-  openCompanyDatabase({ company, path: join(directory, 'company.sqlite') }).close();
+  openWorldDatabase({ world, path: join(directory, 'world.sqlite') }).close();
   writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
   writeFileSync(join(root, 'owner-control.json'), JSON.stringify({ controlId, publicKey: point.toString('base64') }));
 
@@ -43,7 +43,7 @@ function startWithControl(controlId: unknown) {
   child.send({ instance, endpoint, launch, buildId: basename(root), previous: [],
     presets: fileURLToPath(new URL('../../../../presets', import.meta.url)),
     build: { buildId: 'test-build', artifactDigest: '1'.repeat(64) } });
-  return { company, endpoint, instance, registration };
+  return { world, endpoint, instance, registration };
 }
 
 it.each([
@@ -52,10 +52,10 @@ it.each([
   ['one NUL byte', '\0'],
   ['128 bytes spanning all ASCII values', String.fromCharCode(...Array.from({ length: 128 }, (_, i) => i))],
 ])('preserves the registered control ID in the writer challenge (%s)', async (_label, controlId) => {
-  const { company, endpoint, instance, registration } = startWithControl(controlId);
+  const { world, endpoint, instance, registration } = startWithControl(controlId);
   await expect(registration).resolves.toEqual({ ...instance, engineLaunchId: launch });
   const receipt = await engineAt(endpoint, launch).command({ method: 'owner.challenge', protocolMajor: 1,
-    commandId: randomUUID(), target: company, params: { operation: 'privacy.setGrant',
+    commandId: randomUUID(), target: world, params: { operation: 'privacy.setGrant',
       operationDigest: 'a'.repeat(64), targetId: 'sample/ref', targetVersion: 0 } });
   expect(receipt).toMatchObject({ status: 'applied', result: { controlId } });
 });

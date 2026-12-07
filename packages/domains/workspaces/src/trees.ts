@@ -1,9 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { Worktree } from '@rawdesk/contracts/work';
 
 type Reader = {
-  company: CompanyAddress;
+  world: WorldAddress;
   readRow(ref: { domain: string; id: string }): { version: number; value: Record<string, unknown> } | undefined;
 };
 
@@ -13,12 +13,12 @@ export function readWorktree(tx: Reader, id: string) {
   return tx.readRow(worktreeRef(id))?.value as Worktree | undefined;
 }
 
-// WorktreePort on the company writer. Local path evidence stays on the holder.
+// WorktreePort on the world writer. Local path evidence stays on the holder.
 export const worktrees = {
   record(tx: Reader, verified: Worktree, expectedVersion: number) {
-    const { roleId, ...company } = verified.worker;
-    if (!isDeepStrictEqual(company, tx.company)) {
-      throw Object.assign(new Error('Worktree belongs to a different company'), {
+    const { roleId, ...world } = verified.worker;
+    if (!isDeepStrictEqual(world, tx.world)) {
+      throw Object.assign(new Error('Worktree belongs to a different world'), {
         code: 'INVALID_ARGUMENT', location: 'workspaces.worktree', retry: 'correctInput',
       });
     }

@@ -10,7 +10,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/WorkerListParams",
     "result": "#/definitions/WorkerList",
     "error": "base.json#/definitions/CommandError",
@@ -208,7 +208,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/AssignmentKey",
     "result": "#/definitions/AssignmentView",
     "error": "base.json#/definitions/CommandError",
@@ -280,7 +280,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ReadArtifactParams",
     "result": "#/definitions/ArtifactChunk",
     "error": "base.json#/definitions/CommandError",
@@ -294,7 +294,7 @@ export const operations = {
 
 export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
   "organization.listWorkers": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").WorkerListParams;
     result: import("./types.js").WorkerList<View>;
   };
@@ -349,7 +349,7 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
     result: import("./types.js").AssignmentList<View>;
   };
   "assignments.read": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").AssignmentKey;
     result: import("./types.js").AssignmentView<View>;
   };
@@ -369,7 +369,7 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
     result: import("./types.js").ArtifactVersion;
   };
   "artifacts.read": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ReadArtifactParams;
     result: import("./types.js").ArtifactChunk;
   };

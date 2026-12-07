@@ -13,22 +13,22 @@ import { getValidator } from '@rawdesk/contracts/devices/validate';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { trustRef } from '@rawdesk/privacy/device-trust';
 import { browserRuntimeReason, grantRef } from '@rawdesk/privacy/grant';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import type { RemoteStreamSegment } from '@rawdesk/contracts/tree';
 import { peerId } from '@rawdesk/devices/routes';
 import { localLog } from '@rawdesk/diagnostics/local-log';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { roundWriterActions } from '../../../src/execution/reconnect-actions.js';
 import { reconcileAction } from '../../../src/execution/provider-requests.js';
-import { companyPeerMail } from '../../../src/execution/peer-receive.js';
+import { worldPeerMail } from '../../../src/execution/peer-receive.js';
 import { put } from '../../../src/execution/wake.js';
-import { readCompanyActivity, readCompanyView } from '../../../src/runtime/company-views.js';
-import { company, editor, execution, host, fixture, owner, opened, route, peer, deliveryCommands } from '../task-21/fixture.js';
+import { readWorldActivity, readWorldView } from '../../../src/runtime/world-views.js';
+import { world, editor, execution, host, fixture, owner, opened, route, peer, deliveryCommands } from '../task-21/fixture.js';
 
 const ordinary = { ...owner, principal: 'role' as const, subjectId: 'ceo' };
 function activity(db: ReturnType<typeof fixture>['db'], params: Record<string, unknown> = {}, caller = owner as typeof owner | typeof ordinary,
   trustedOwner = caller.principal === 'owner', after?: number) {
-  return readCompanyActivity(db, company, { request: { protocolMajor: 1, commandId: params.cursor ? 'next' : 'view', target: company,
+  return readWorldActivity(db, world, { request: { protocolMajor: 1, commandId: params.cursor ? 'next' : 'view', target: world,
     method: after === undefined ? 'activity.query' : 'activity.subscribe', params }, caller, trustedOwner, ...(after !== undefined && { after }) },
   { connectionGeneration: 1 }) as ActivitySnapshot;
 }
@@ -42,7 +42,7 @@ it('follows the original round, settlement and delivery without substituting the
     const content = 'the retained revision';
     const commit = createHash('sha256').update(content).digest('hex');
     const ref = 'refs/heads/rawdesk-delivery/' +
-      createHash('sha256').update(canonicalJson([company, assignmentId, round.attemptId, commandId])).digest('hex');
+      createHash('sha256').update(canonicalJson([world, assignmentId, round.attemptId, commandId])).digest('hex');
     const { run } = deliveryCommands(f, '', async () => ({ commit, ref }));
     expect(await run({ protocolMajor: 1, method: 'assignments.deliver', commandId, target: editor,
       params: { assignmentId, messageId: 'host-copy', body: '已交货', reported: { commit }, artifacts: [] } }, caller))
@@ -54,8 +54,8 @@ it('follows the original round, settlement and delivery without substituting the
       expect(sequence).toBe(watermark(f.db));
       expect(f.db.prepare("SELECT id FROM current_rows WHERE domain='artifacts.remoteArchive'").get()).toBeDefined();
     });
-    const commitFor = companyCommit(f.writer, company, owner);
-    const actions = roundWriterActions({ db: f.db, commit: commitFor, identity: { company, engineLaunchId: 'writer' },
+    const commitFor = worldCommit(f.writer, world, owner);
+    const actions = roundWriterActions({ db: f.db, commit: commitFor, identity: { world, engineLaunchId: 'writer' },
       committed: { postMessage }, liveControls: new Map() } as unknown as Parameters<typeof roundWriterActions>[0]);
     function archive(first: number) {
       return actions.peerRound!({ method: 'archiveSegment', peer: route(1, 'writer', permit.binding.accountRef), params: {
@@ -85,7 +85,7 @@ it('follows the original round, settlement and delivery without substituting the
     const dispatch = snapshot.events.find(event => event.kind === 'round.dispatch')!;
     expect(dispatch).toMatchObject({ data: { remoteExecution: {
       commandId: dispatch.commandId, lookup: { method: 'activity.query', params: { roleId: editor.roleId }, eventCommandId: dispatch.commandId },
-      round, tree, company, execution, connection: { state: 'offline' },
+      round, tree, world, execution, connection: { state: 'offline' },
       segmentRelease: 'unknown',
       archives: [{ stream: 'rawOutput', contiguousThrough: 0, gaps: [{ first: 1, last: 1 }] }],
       billing: { consumptionId: 'round/attempt', netMicros: 6 },
@@ -94,7 +94,7 @@ it('follows the original round, settlement and delivery without substituting the
     } } });
     const view = dispatch.data.remoteExecution as { billing: { postings: { scope: { kind: string }; amount: number }[] } };
     expect(view.billing.postings.filter(post => post.amount === 6).map(post => post.scope.kind).sort())
-      .toEqual(['business', 'company']);
+      .toEqual(['business', 'world']);
     expect(view.billing.postings).toContainEqual(expect.objectContaining({ scope: expect.objectContaining({ kind: 'accountWindow', windowId: 'w' }) }));
     const roleEvidence = activity(f.db, { roleId: editor.roleId }, ordinary).events.find(event => event.kind === 'round.dispatch')?.data.remoteExecution;
     expect(roleEvidence).toMatchObject({ audits: [{ result: 'notGranted' }] });
@@ -120,7 +120,7 @@ it('keeps a cursor on its original commit and reapplies blind-reply visibility o
     })) }));
     const page = activity(f.db, { roleId: editor.roleId }, ordinary);
     expect(page.position.nextCursor).toBeTruthy();
-    const author = { ...company, kind: 'role' as const, subjectId: 'reviewer' };
+    const author = { ...world, kind: 'role' as const, subjectId: 'reviewer' };
     f.write(tx => {
       put(tx, { domain: 'conversations.membership', id: 'blind' },
         { kind: 'blind', collector: { ...author, subjectId: 'collector' }, members: [author, { ...author, subjectId: 'collector' }] });
@@ -141,11 +141,11 @@ it('keeps a cursor on its original commit and reapplies blind-reply visibility o
 it('links a positioned peer-mail receipt and pending attachment to its original command', () => {
   const f = fixture();
   try {
-    const other = { deviceId: 'other-device', instanceId: 'other-instance', companyId: 'other-company' };
-    const mail = { source: other, target: company, sourceGeneration: 1, sourceSequence: 2, sourceCommitSequence: 8,
+    const other = { deviceId: 'other-device', instanceId: 'other-instance', worldId: 'other-world' };
+    const mail = { source: other, target: world, sourceGeneration: 1, sourceSequence: 2, sourceCommitSequence: 8,
       commandId: 'original-send', paramsDigest: 'a'.repeat(64) };
     const asset = { version: { holder: { deviceId: other.deviceId, instanceId: other.instanceId }, artifactId: 'brief', version: 1, digest: 'b'.repeat(64) },
-      scope: { companyId: other.companyId, scope: 'company' } };
+      scope: { worldId: other.worldId, scope: 'world' } };
     // The receipt marker is for a real locally filed message.
     expect(f.post(undefined, 'local-copy', { ownerDeviceId: host.deviceId, rootId: 'office', relativePath: '.' }, editor))
       .toMatchObject({ status: 'received' });
@@ -155,12 +155,12 @@ it('links a positioned peer-mail receipt and pending attachment to its original 
       put(tx, { domain: 'devices.peerInbox', id }, confirmed);
       put(tx, { domain: 'devices.peerLetter', id },
         { messageId: 'local-copy', sourceMessageId: 'remote-original', attachments: [{ asset, state: 'pending' }] });
-      tx.apply({ events: [{ eventId: 'peer-mail-marker', kind: 'devices.deliveryChanged', target: company,
+      tx.apply({ events: [{ eventId: 'peer-mail-marker', kind: 'devices.deliveryChanged', target: world,
         commandId: mail.commandId, data: { mail: confirmed } }] });
     });
     const snapshot = activity(f.db, { roleId: editor.roleId }, ordinary);
     const receipt = snapshot.events.find(event => event.eventId === 'peer-mail-marker');
-    const lookup = readCompanyView(f.db, { company, readRow: () => undefined }, { caller: ordinary, trustedOwner: false,
+    const lookup = readWorldView(f.db, { world, readRow: () => undefined }, { caller: ordinary, trustedOwner: false,
       request: { method: 'conversation.deliveryStatus', commandId: 'lookup', protocolMajor: 1, target: editor,
         params: { commandId: mail.commandId, source: mail.source, sourceGeneration: 1 } } });
     const evidence = { mail: { ...mail, targetCommitSequence: expect.any(Number) }, confirmedThrough: 0,
@@ -191,10 +191,10 @@ it('writes only diagnostic identifiers and each host’s own elapsed time', () =
 type Fixture = ReturnType<typeof fixture>;
 const dispatchEvidence = (f: Fixture, caller = owner as typeof owner | typeof ordinary) =>
   activity(f.db, { roleId: editor.roleId }, caller).events.find(event => event.kind === 'round.dispatch')?.data.remoteExecution;
-const other = { deviceId: 'peer-device', instanceId: 'peer-instance', companyId: 'peer-company' };
+const other = { deviceId: 'peer-device', instanceId: 'peer-instance', worldId: 'peer-world' };
 
 function hideSources(f: Fixture, sourceRefs: { holder: { deviceId: string; instanceId: string }; sourceId: string }[]) {
-  const author = { ...company, kind: 'role' as const, subjectId: 'reviewer' };
+  const author = { ...world, kind: 'role' as const, subjectId: 'reviewer' };
   const collector = { ...author, subjectId: 'collector' };
   const conversationId = randomUUID();
   f.write(tx => {
@@ -207,13 +207,13 @@ function hideSources(f: Fixture, sourceRefs: { holder: { deviceId: string; insta
 }
 
 function receive(f: Fixture, id: string, recipients: PeerMailContent<'wire'>['message']['recipients']) {
-  const content: PeerMailContent<'wire'> = { kind: 'message', attachments: [], message: { scope: 'company',
-    companyId: other.companyId, conversationId: 'inbox', messageId: id, commandId: id, commitSequence: 3,
+  const content: PeerMailContent<'wire'> = { kind: 'message', attachments: [], message: { scope: 'world',
+    worldId: other.worldId, conversationId: 'inbox', messageId: id, commandId: id, commitSequence: 3,
     memberVersion: 1, recipients, body: 'peer message', sender: { ...other, kind: 'owner', subjectId: 'owner' } } };
-  const link = { source: other, target: company, sourceGeneration: id === 'boss-only' ? 2 : 1, connectionGeneration: 1 };
-  const mail = { source: other, target: company, sourceGeneration: link.sourceGeneration, sourceSequence: 1, sourceCommitSequence: 3,
+  const link = { source: other, target: world, sourceGeneration: id === 'boss-only' ? 2 : 1, connectionGeneration: 1 };
+  const mail = { source: other, target: world, sourceGeneration: link.sourceGeneration, sourceSequence: 1, sourceCommitSequence: 3,
     commandId: id, paramsDigest: peerParamsDigest(content) };
-  return companyPeerMail(f.db, company, f.writer, companyCommit(f.writer, company, owner)).receive(link, {
+  return worldPeerMail(f.db, world, f.writer, worldCommit(f.writer, world, owner)).receive(link, {
     protocolMajor: 1, connectionGeneration: 1, mail, content,
   }).then(receipt => {
     const row = f.db.prepare("SELECT value_json FROM current_rows WHERE domain='devices.peerLetter' AND id=?").get(peerCommandKey(mail))!;
@@ -226,20 +226,20 @@ it('includes owner-to-owner and owner-to-role events and rechecks incoming mail 
   try {
     const boss = await receive(f, 'boss-only', []);
     const scoped = await receive(f, 'scoped', [editor]);
-    const { index } = companyPeerMail(f.db, company, f.writer, companyCommit(f.writer, company, owner));
-    const send = peerSendHandler({ index, route: () => ({ source: company, target: other, sourceGeneration: 1 }) });
+    const { index } = worldPeerMail(f.db, world, f.writer, worldCommit(f.writer, world, owner));
+    const send = peerSendHandler({ index, route: () => ({ source: world, target: other, sourceGeneration: 1 }) });
     for (const [commandId, caller] of [['owner-to-peer-role', owner], ['role-to-peer-role', ordinary]] as const) {
-      expect(execute(f.writer, { protocolMajor: 1, method: 'conversation.send', commandId, target: company,
-        params: { destination: other, message: { scope: 'company', companyId: company.companyId,
+      expect(execute(f.writer, { protocolMajor: 1, method: 'conversation.send', commandId, target: world,
+        params: { destination: other, message: { scope: 'world', worldId: world.worldId,
           conversationId: 'peer-desk', messageId: commandId, body: 'peer message', recipients: [{ ...other, roleId: 'peer-role' }] } } },
       caller, send)).toMatchObject({ status: 'received' });
     }
     const events = (snapshot: ActivitySnapshot) => snapshot.events.filter(event => event.kind === 'devices.deliveryChanged');
     const validate = getValidator('#/definitions/DeliveryChanged');
     expect(events(activity(f.db)).find(event => event.commandId === 'boss-only')?.data.mail).toEqual(boss.receipt.mail);
-    const companyEvents = events(activity(f.db, {}, ordinary));
-    expect(companyEvents.map(event => event.commandId)).toContain('owner-to-peer-role');
-    expect(companyEvents.every(event => validate(event))).toBe(true);
+    const worldEvents = events(activity(f.db, {}, ordinary));
+    expect(worldEvents.map(event => event.commandId)).toContain('owner-to-peer-role');
+    expect(worldEvents.every(event => validate(event))).toBe(true);
     const editorCommands = events(activity(f.db, { roleId: editor.roleId }, ordinary)).map(event => event.commandId);
     expect(editorCommands).toEqual(['scoped']);
     expect(events(activity(f.db, { roleId: ordinary.subjectId }, ordinary)).map(event => event.commandId)).toEqual(['role-to-peer-role']);
@@ -269,11 +269,11 @@ it('uses the original cause and hides linked approvals and file proofs at their 
     const bytes = Buffer.from('file');
     const digest = createHash('sha256').update(bytes).digest('hex');
     const executionFile = { location: { holder: execution, rootId: 'repo', relativePath: 'result.bin' }, digest };
-    const scope = { companyId: company.companyId, scope: 'business' as const, businessId: 'a' };
+    const scope = { worldId: world.worldId, scope: 'business' as const, businessId: 'a' };
     const artifactId = createHash('sha256').update(canonicalJson([scope, assignmentId, execution, executionFile])).digest('hex');
     const asset = { scope, version: { holder: host, artifactId, version: 1, digest } };
     const contentRef = 'chunks/upload-' + 'f'.repeat(64) + '/' + digest;
-    const path = join(root, 'companies', 'company-' + encodeURIComponent(company.companyId), 'artifacts', contentRef);
+    const path = join(root, 'worlds', 'world-' + encodeURIComponent(world.worldId), 'artifacts', contentRef);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, bytes);
     const proof = { asset, byteLength: bytes.length, contentRef };
@@ -362,7 +362,7 @@ it('distinguishes current capacity, missing or changed browser grants and an aba
     f.write(tx => {
       put(tx, observe, { peer, trustVersion: tx.readRow(trust)!.version, connectionGeneration: 1, state: 'online',
         observedAtMs: 10, activeSessions: 2, queuedLaunchIds: ['queued'], availableMemoryBytes: 31, reservedBytes: 18 });
-      put(tx, { domain: 'execution.peerGrantSelection', id }, { company, execution, round, businessId: 'a', resources: [
+      put(tx, { domain: 'execution.peerGrantSelection', id }, { world, execution, round, businessId: 'a', resources: [
         { resourceKind, credentialRef: 'missing', version: 0 }, { resourceKind, credentialRef: 'browser-ref', version: 1 },
         { resourceKind, credentialRef: 'changed', version: 1 },
       ] });
@@ -380,7 +380,7 @@ it('distinguishes current capacity, missing or changed browser grants and an aba
     expect(JSON.stringify(agent)).not.toMatch(/browser-ref|queuedLaunchIds/);
 
     f.write(tx => {
-      const wrongPeer = { address: execution, mode: 'company', fingerprint: peer.fingerprint, companyId: company.companyId };
+      const wrongPeer = { address: execution, mode: 'world', fingerprint: peer.fingerprint, worldId: world.worldId };
       put(tx, trust, { ...tx.readRow(trust)!.value, peer: wrongPeer });
       put(tx, observe, { ...tx.readRow(observe)!.value, peer: wrongPeer, trustVersion: tx.readRow(trust)!.version });
     });

@@ -10,39 +10,39 @@ import { isChallengeControl, ownerChallengeBytes, scopeGrantKeys, type InboxItem
 import { getValidator as devicesValidator } from '@rawdesk/contracts/devices/validate';
 import type { TrustSubject } from '@rawdesk/contracts/devices';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
-import { challengeRequest, executeCompanyTrustChange, executeSetGrant, issueOwnerChallenge, readOwnerGrants } from '@rawdesk/command-runtime/owner-authorize';
+import { challengeRequest, executeWorldTrustChange, executeSetGrant, issueOwnerChallenge, readOwnerGrants } from '@rawdesk/command-runtime/owner-authorize';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { inboxHandlers } from '@rawdesk/command-runtime/inbox-commands';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
-import { companyPairings, reconnectCompanyPeer, trustRef } from '@rawdesk/privacy/device-trust';
+import { worldPairings, reconnectWorldPeer, trustRef } from '@rawdesk/privacy/device-trust';
 import { injectNamedCredential } from '@rawdesk/privacy/injection';
 import { grantRef } from '@rawdesk/privacy/grant';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
-import { canReadEvidence, readCompanyView } from '../../../src/runtime/company-views.js';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
+import { canReadEvidence, readWorldView } from '../../../src/runtime/world-views.js';
 import { scopedCredentialValue } from '../../../src/execution/boundary-credentials.js';
 import { freezePeerGrants, injectPeerGrants, type PeerGrantPort } from '../../../src/execution/peer-grants.js';
 import { attemptRef, intentRef, put, type MailIntent } from '../../../src/execution/wake.js';
 
 const source = { deviceId: 'A', instanceId: 'host' };
-const company = { ...source, companyId: 'studio' };
+const world = { ...source, worldId: 'studio' };
 const caller = { source, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
-const owner = { ...company, kind: 'owner' as const, subjectId: 'owner' };
+const owner = { ...world, kind: 'owner' as const, subjectId: 'owner' };
 const keys = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const control = { address: source, controlId: 'test-control', publicKey: keys.publicKey };
 const first = { deviceId: 'B', instanceId: 'one' }, second = { deviceId: 'C', instanceId: 'two' };
 const name = 'account', credential = { credentialRef: name }, browser = { ...credential, resourceKind: 'browserIdentity' } as const;
 const now = () => 1000;
 let root: string;
-let db: ReturnType<typeof openCompanyDatabase>;
-let writer: ReturnType<typeof companyTransactions>;
+let db: ReturnType<typeof openWorldDatabase>;
+let writer: ReturnType<typeof worldTransactions>;
 const channels = new Set<MessageChannel>();
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'rawdesk-peer-grants-'));
   mkdirSync(join(root, 'host'));
-  db = openCompanyDatabase({ path: join(root, 'host', 'company.db'), company, testSkipFullfsync: true });
-  writer = companyTransactions(db, company);
+  db = openWorldDatabase({ path: join(root, 'host', 'world.db'), world, testSkipFullfsync: true });
+  writer = worldTransactions(db, world);
 });
 afterEach(() => {
   try {
@@ -53,7 +53,7 @@ afterEach(() => {
 });
 
 function command<M extends string, P extends Record<string, unknown>>(method: M, params: P, expectedVersion = 0) {
-  return { protocolMajor: 1, commandId: randomUUID(), method, params, target: company, expectedVersion };
+  return { protocolMajor: 1, commandId: randomUUID(), method, params, target: world, expectedVersion };
 }
 
 function transact<T>(work: (tx: WriteTransaction) => T): T {
@@ -65,7 +65,7 @@ function transact<T>(work: (tx: WriteTransaction) => T): T {
 }
 
 function proof(request: WireCommandEnvelope, target: string) {
-  const receipt = issueOwnerChallenge(writer, { protocolMajor: 1, commandId: randomUUID(), target: company,
+  const receipt = issueOwnerChallenge(writer, { protocolMajor: 1, commandId: randomUUID(), target: world,
     method: 'owner.challenge', params: challengeRequest(request, target) }, caller, control, now);
   if ('error' in receipt) throw Error(receipt.error.location);
   return { challenge: receipt.result, signature: sign('sha256', ownerChallengeBytes(receipt.result), keys.privateKey).toString('base64') };
@@ -82,16 +82,16 @@ function pair(address: InstanceAddress) {
   const deviceRoot = join(root, address.instanceId);
   mkdirSync(deviceRoot);
   const key = randomBytes(32);
-  const subject: TrustSubject = { peer: { address, mode: 'executor', allowedCompanies: [company],
+  const subject: TrustSubject = { peer: { address, mode: 'executor', allowedWorlds: [world],
     fingerprint: createHash('sha256').update(key).digest('hex') }, connectionGeneration: 1 };
   writeFileSync(join(deviceRoot, 'identity.json'), JSON.stringify(subject.peer));
-  const pairings = companyPairings(company, now);
+  const pairings = worldPairings(world, now);
   const pairingId = randomUUID();
   transact(tx => pairings.observe(tx, { pairingId, subject }));
   const request = command('devices.pair', { subject, pairingId });
   const ref = trustRef(address);
   const signed = { ...request, params: { ...request.params, proof: proof(request, ref.domain + ':' + ref.id) } };
-  expect(executeCompanyTrustChange(writer, signed, caller, control, pairings, now).status).toBe('applied');
+  expect(executeWorldTrustChange(writer, signed, caller, control, pairings, now).status).toBe('applied');
   return { subject, key };
 }
 
@@ -100,12 +100,12 @@ function pair(address: InstanceAddress) {
 function bind(device: ReturnType<typeof pair>, businessId: string | undefined, roleId: string,
   requests: Parameters<typeof freezePeerGrants>[2] = [credential], trigger: 'message' | 'timer' = 'message') {
   const execution = device.subject.peer.address;
-  const role = { ...company, roleId };
+  const role = { ...world, roleId };
   const round = { role, attemptId: randomUUID(), roundId: randomUUID(), sessionId: randomUUID(), occupancyGeneration: 1 };
   const tree = { treeId: randomUUID(), launchId: randomUUID(), treeGeneration: 1 };
-  const scope = businessId === undefined ? { scope: 'company' as const, companyId: company.companyId }
-    : { scope: 'business' as const, companyId: company.companyId, businessId };
-  const placement = { company, execution, ...(businessId !== undefined && { businessId }), round, tree };
+  const scope = businessId === undefined ? { scope: 'world' as const, worldId: world.worldId }
+    : { scope: 'business' as const, worldId: world.worldId, businessId };
+  const placement = { world, execution, ...(businessId !== undefined && { businessId }), round, tree };
   const conversationId = 'owner/' + roleId;
   const origin = command('conversation.send', {});
   const messageId = origin.commandId;
@@ -135,8 +135,8 @@ function bind(device: ReturnType<typeof pair>, businessId: string | undefined, r
       inject(credentialRef, value, version) {
         const iv = randomBytes(12);
         const cipher = createCipheriv('aes-256-gcm', device.key, iv);
-        const { company, execution, businessId, round, tree, connectionGeneration: generation } = this;
-        cipher.setAAD(Buffer.from(canonicalJson({ company, execution, businessId, round, tree, generation })));
+        const { world, execution, businessId, round, tree, connectionGeneration: generation } = this;
+        cipher.setAAD(Buffer.from(canonicalJson({ world, execution, businessId, round, tree, generation })));
         const payload = JSON.stringify({ credentialRef, value, version });
         channel.port1.postMessage({ iv, bytes: Buffer.concat([cipher.update(payload), cipher.final()]), tag: cipher.getAuthTag() });
         const packet = receiveMessageOnPort(channel.port2)!.message;
@@ -156,7 +156,7 @@ function deliver(port: PeerGrantPort) { return transact(tx => injectPeerGrants(t
 
 function marker(businessId: string, execution: InstanceAddress) {
   const value = 'SECRET-' + randomUUID();
-  const hash = createHash('sha256').update(JSON.stringify([company.companyId, businessId, execution.deviceId, execution.instanceId, name])).digest('hex');
+  const hash = createHash('sha256').update(JSON.stringify([world.worldId, businessId, execution.deviceId, execution.instanceId, name])).digest('hex');
   vi.stubEnv('RAWDESK_CREDENTIAL_' + hash, value);
   return value;
 }
@@ -179,8 +179,8 @@ it('delivers exactly one scoped value, keeps missing rounds ready, and closes th
     expect(deliver(target.port)).toEqual(result);
     expect(target.environment.size).toBe(0);
     transact(tx => {
-      const read = (method: string, params: Record<string, unknown>, target = company) =>
-        readCompanyView(db, tx, { request: { protocolMajor: 1, commandId: randomUUID(), method, target, params },
+      const read = (method: string, params: Record<string, unknown>, target = world) =>
+        readWorldView(db, tx, { request: { protocolMajor: 1, commandId: randomUUID(), method, target, params },
           caller, trustedOwner: true });
       const itemId = result.missing[0]!.itemId!;
       const item = read('inbox.read', { itemId });
@@ -218,12 +218,12 @@ async function cliGrant(params: Record<string, unknown>, version: number) {
     expect(devicesValidator()(request)).toBe(true);
     return executeSetGrant(writer, request as Parameters<typeof executeSetGrant>[1], caller, control, now);
   };
-  return cli.runOwnerCli(['owner', 'set-grant', '--instance', source.instanceId, '--company', company.companyId,
+  return cli.runOwnerCli(['owner', 'set-grant', '--instance', source.instanceId, '--world', world.worldId,
     '--expected-version', String(version), '--params', JSON.stringify(params)], (id: string) => expect(id).toBe(source.instanceId), {
     connectLocal: async () => ({ instance: source, command: dispatch }),
     ensureOwnerRegistration: async () => control.controlId,
     signOwnerChallenge: async (_endpoint: unknown, challenge: OwnerChallenge, details: string) => {
-      expect(isChallengeControl({ ...control, principal: 'owner' }, company, challenge)).toBe(true);
+      expect(isChallengeControl({ ...control, principal: 'owner' }, world, challenge)).toBe(true);
       expect(challenge.request.operationDigest).toBe(createHash('sha256').update(details).digest('hex'));
       return { challenge, signature: sign('sha256', ownerChallengeBytes(challenge), keys.privateKey).toString('base64') };
     },
@@ -257,9 +257,9 @@ it('keeps same-name browser consent separate and never resolves it as a credenti
     expect(sink).not.toHaveBeenCalled();
   });
   expect([...target.environment]).toEqual([[name, 'only-credential']]);
-  expect(scopedCredentialValue(company.companyId, { ...scope, ...browser })).toBeUndefined();
-  const read = () => readOwnerGrants(company, { protocolMajor: 1, commandId: randomUUID(),
-    method: 'privacy.listGrants', target: company, params: { businessId: 'edit' } }, caller, control, 1,
+  expect(scopedCredentialValue(world.worldId, { ...scope, ...browser })).toBeUndefined();
+  const read = () => readOwnerGrants(world, { protocolMajor: 1, commandId: randomUUID(),
+    method: 'privacy.listGrants', target: world, params: { businessId: 'edit' } }, caller, control, 1,
     async query => snapshotReader(db)(query));
   expect((await read()).grants).toEqual([{ grant: { ...scope, granted: true }, version: 1 },
     { grant: { ...scope, ...browser, granted: true }, version: 1, runtimeAvailability: { available: false, reason } }]);
@@ -275,7 +275,7 @@ it('rejects a different holder or stale link and retires a prewarmed process aft
   const target = bind(b, 'edit', 'editor');
   const { port } = target;
   for (const change of [{ encrypted: false }, { signal: AbortSignal.abort() }, { processKind: 'subsession' as const },
-    { execution: { ...first, instanceId: 'other' } }, { businessId: 'sales' }, { company: { ...company, companyId: 'other' } },
+    { execution: { ...first, instanceId: 'other' } }, { businessId: 'sales' }, { world: { ...world, worldId: 'other' } },
     { tree: { ...port.tree, launchId: 'other' } }, { round: { ...port.round, sessionId: 'other' } },
     { subject: { ...port.subject, peer: { ...port.subject.peer, fingerprint: 'f'.repeat(64) } } }]) {
     expect(() => deliver({ ...port, ...change })).toThrow();
@@ -285,7 +285,7 @@ it('rejects a different holder or stale link and retires a prewarmed process aft
   expect(target.environment.get(name)).toBe(secret);
   decide({ ...scope, granted: false }, 1);
   const subject = { ...b.subject, connectionGeneration: 2 };
-  transact(tx => tx.apply(reconnectCompanyPeer(tx, subject, company)));
+  transact(tx => tx.apply(reconnectWorldPeer(tx, subject, world)));
   expect(() => deliver(port)).toThrow('devices.connectionGeneration');
   const restored = target.connect(subject);
   const resolve = vi.fn(() => secret);
@@ -370,7 +370,7 @@ it('keeps retries idempotent but opens a replyable item for a new source after a
   expect(items().filter(i => i.itemId === timerId || i.itemId === newId).map(i => i.status)).toEqual(['resolved', 'resolved']);
 });
 
-it('checks the resident process even for a company round with no credential requests', () => {
+it('checks the resident process even for a world round with no credential requests', () => {
   const device = pair(first);
   expect(() => bind(device, undefined, 'ceo', [credential])).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
   const { port } = bind(device, undefined, 'ceo', []);

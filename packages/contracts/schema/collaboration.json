@@ -11,7 +11,7 @@
           "description": "Open a named group with an optional blind collector.",
           "properties": {
             "method": {"const": "conversation.open"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/OpenConversationParams"}
           },
           "x-kind": "command",
@@ -23,7 +23,7 @@
           "description": "Replace the current member snapshot.",
           "properties": {
             "method": {"const": "conversation.setMembers"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/SetMembersParams"}
           },
           "x-kind": "command",
@@ -36,7 +36,7 @@
           "description": "Commit ordinary or group mail, a private reply, or its reveal using the same method.",
           "properties": {
             "method": {"const": "conversation.send"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {
               "oneOf": [
                 {"$ref": "base.json#/definitions/SendMessageParams"},
@@ -147,7 +147,7 @@
           "description": "Forward the same item, give an invited opinion, answer a question, or make an authenticated owner decision.",
           "properties": {
             "method": {"const": "inbox.reply"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ReplyItemParams"}
           },
           "x-kind": "command",
@@ -160,7 +160,7 @@
           "description": "Withdraw the open question, keeping its original chat and history.",
           "properties": {
             "method": {"const": "inbox.withdraw"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/WithdrawItemParams"}
           },
           "x-kind": "command",
@@ -259,7 +259,7 @@
           "description": "Set local system notifications and sound.",
           "properties": {
             "method": {"const": "notifications.configure"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/NotificationSettings"}
           },
           "x-kind": "command",
@@ -271,7 +271,7 @@
           "description": "Read the configured notification and sound settings.",
           "properties": {
             "method": {"const": "notifications.status"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/NotificationStatusParams"}
           },
           "x-kind": "query",
@@ -283,7 +283,7 @@
           "description": "List the explicit group and blind conversations visible to the caller.",
           "properties": {
             "method": {"const": "conversation.list"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ListConversationsParams"}
           },
           "x-kind": "query",
@@ -295,7 +295,7 @@
           "description": "Read the current members and version of a visible group.",
           "properties": {
             "method": {"const": "conversation.members"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/ConversationMembersParams"}
           },
           "x-kind": "query",
@@ -308,10 +308,10 @@
   ],
   "definitions": {
     "PeerSendParams": {
-      "description": "Submit on the sender's company. destination is the holder of the addressed conversation, including when there are no named recipients. The scoped immutable references travel independently of the letter.",
+      "description": "Submit on the sender's world. destination is the holder of the addressed conversation, including when there are no named recipients. The scoped immutable references travel independently of the letter.",
       "type": "object", "additionalProperties": false,
       "properties": {
-        "destination": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "destination": {"$ref": "base.json#/definitions/WorldAddress"},
         "message": {"$ref": "base.json#/definitions/SendMessageParams"},
         "attachments": {"type": "array", "items": {"$ref": "work.json#/definitions/ScopedArtifactRef"}}
       },
@@ -815,7 +815,7 @@
       "required": ["rule", "role", "version", "active"]
     },
     "SourceDefinition": {
-      "description": "The target role owns this local command in the named company and workspace. Only business grants can be requested. Credentials are references.",
+      "description": "The target role owns this local command in the named world and workspace. Only business grants can be requested. Credentials are references.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -838,7 +838,7 @@
         "properties": {
           "scope": {
             "properties": {
-              "scope": {"type": "string", "enum": ["company"]}
+              "scope": {"type": "string", "enum": ["world"]}
             }
           }
         }
@@ -1103,7 +1103,7 @@
     "InboxItem": {"$ref": "owner.json#/definitions/InboxItem"},
     "TodoGraph": {"$ref": "work.json#/definitions/TodoGraph"},
     "RemoteDeliveryLink": {
-      "description": "Committed with the verified delivery on the owning company. The original delivery carries the mailbox and readable host artifacts.",
+      "description": "Committed with the verified delivery on the owning world. The original delivery carries the mailbox and readable host artifacts.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "remoteSource": {"$ref": "work.json#/definitions/RemoteDeliverySource"},

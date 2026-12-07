@@ -4,8 +4,8 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { approvalIdFor } from '@rawdesk/approvals/decision';
 import type { StoredReservation } from '@rawdesk/budget/reserve';
 import type { ActionResult, Approval, ApprovalDecision, ManagedAction } from '@rawdesk/contracts/approval';
-import type { ActivityEvent, CompanyAddress, InstanceAddress, Message, RoleAddress } from '@rawdesk/contracts/base';
-import { checkPeerIdentity, peerCommandKey, peerOutboxKey, sameCompany, type DeviceObservation, type PeerAttachmentEvidence, type PeerMailContent, type PeerMailRecord } from '@rawdesk/contracts/devices';
+import type { ActivityEvent, WorldAddress, InstanceAddress, Message, RoleAddress } from '@rawdesk/contracts/base';
+import { checkPeerIdentity, peerCommandKey, peerOutboxKey, sameWorld, type DeviceObservation, type PeerAttachmentEvidence, type PeerMailContent, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { PeerSendEvidence } from '@rawdesk/command-runtime/peer-outbox';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import type { Reconciliation } from '@rawdesk/contracts/harness';
@@ -14,7 +14,7 @@ import type { PeerDeliveryEvidence } from '@rawdesk/contracts/intervention';
 import type { RemoteArchiveACK } from '@rawdesk/contracts/tree';
 import type { Assignment, Delivery, ScopedArtifactRef } from '@rawdesk/contracts/work';
 import { peerId } from '@rawdesk/devices/routes';
-import { readCompanyTrust } from '@rawdesk/privacy/device-trust';
+import { readWorldTrust } from '@rawdesk/privacy/device-trust';
 import { browserRuntimeReason, grantRef } from '@rawdesk/privacy/grant';
 import { roleDelivery } from '@rawdesk/sqlite-store/group-read';
 import type { InjectionAudit } from '@rawdesk/privacy/injection';
@@ -29,12 +29,12 @@ type DeliveryLink = { deliveryId: string; assignmentId: string; remoteSource: {
 type DeliveryReceipt = { attachments: ScopedArtifactRef[]; received?: { asset: ScopedArtifactRef; byteLength: number } |
   { commit: string; ref: string } };
 type StoredApproval = Approval & { decisionId?: string; consumptionId?: string };
-type GrantSelection = { company: CompanyAddress; round: RoundRef; execution: InstanceAddress; businessId?: string;
+type GrantSelection = { world: WorldAddress; round: RoundRef; execution: InstanceAddress; businessId?: string;
   resources: { credentialRef: string; resourceKind: 'credential' | 'browserIdentity'; version: number }[] };
 type FiledLetter = { messageId: string; sourceMessageId: string; attachments: PeerAttachmentEvidence[] };
 
 // Called by the original activity reader in its read transaction.
-export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer: ConversationViewer) {
+export function remoteActivity(db: DatabaseSync, world: WorldAddress, viewer: ConversationViewer) {
   const trusted = viewer.author.kind === 'owner' && viewer.trustedOwner;
   const byKey = db.prepare('SELECT version, value_json FROM current_rows WHERE domain=? AND id=?');
   const byRound = (domain: string, path: string, id: string) => db.prepare(
@@ -44,7 +44,7 @@ export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer
     const row = byKey.get(domain, id);
     return row && JSON.parse(String(row.value_json)) as T;
   };
-  const tx = { company, readRow({ domain, id }: { domain: string; id: string }) {
+  const tx = { world, readRow({ domain, id }: { domain: string; id: string }) {
     const row = byKey.get(domain, id);
     return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
   } };
@@ -59,8 +59,8 @@ export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer
         !canReadCause(intent.causeId, reader) || intent.messageIds.some(messageId => !reader.mailIsVisible(messageId))) return;
     const { execution, businessId, accountRef } = launch.permit.binding;
     const { consumptionId } = launch.permit;
-    const trust = readCompanyTrust(tx, execution);
-    const current = trust?.peer.mode === 'executor' ? peerObservation(execution, company, trust) : undefined;
+    const trust = readWorldTrust(tx, execution);
+    const current = trust?.peer.mode === 'executor' ? peerObservation(execution, world, trust) : undefined;
     const connected = current && { state: current.state, reason: current.reason, connectionGeneration: current.connectionGeneration,
       observedAtMs: current.observedAtMs, ...(trusted && { queuedLaunchIds: current.queuedLaunchIds,
         activeSessions: current.activeSessions, availableMemoryBytes: current.availableMemoryBytes, reservedBytes: current.reservedBytes }) };
@@ -114,7 +114,7 @@ export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer
     const reconciliation = read<{ decision: Reconciliation; externalEffect: Pick<Reconciliation, 'state'> }>(
       'execution.reconciliation', JSON.stringify([id, intent.intentId, null]));
 
-    return { commandId: intent.commandId, round, company, execution, tree: launch.tree,
+    return { commandId: intent.commandId, round, world, execution, tree: launch.tree,
       lookup: { method: 'activity.query', params: { roleId: role.roleId }, eventCommandId: intent.commandId },
       launchRequestId: launch.header.requestId, launchConnectionGeneration: launch.header.connectionGeneration,
       connection: connected ?? { state: 'unknown', reason: trust?.paired === false ? 'trustRevoked' : 'connectionNotObserved' },
@@ -132,7 +132,7 @@ export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer
   function canReadAsset(reader: Reader, { version }: ScopedArtifactRef) {
     return reader.canReadId(version.artifactId) && reader.canRead({ holder: version.holder, sourceId: version.artifactId });
   }
-  function peerObservation(address: InstanceAddress, scope: CompanyAddress, trust: ReturnType<typeof readCompanyTrust>) {
+  function peerObservation(address: InstanceAddress, scope: WorldAddress, trust: ReturnType<typeof readWorldTrust>) {
     const observed = read<DeviceObservation>('devices.observation', peerId(address));
     return trust?.paired && observed && observed.trustVersion === trust.version &&
       observed.connectionGeneration === trust.connectionGeneration &&
@@ -141,7 +141,7 @@ export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer
   function browserAudits(round: RoundRef, execution: InstanceAddress, businessId?: string) {
     const selection = read<GrantSelection>('execution.peerGrantSelection', round.attemptId);
     if (businessId === undefined || !selection || selection.businessId !== businessId ||
-        !sameCompany(selection.company, company) || !equal(selection.execution, execution) || !equal(selection.round, round)) return [];
+        !sameWorld(selection.world, world) || !equal(selection.execution, execution) || !equal(selection.round, round)) return [];
     return selection.resources.filter(resource => resource.resourceKind === 'browserIdentity').map(({ credentialRef, version }) => {
       const grant = tx.readRow(grantRef({ execution, businessId, credentialRef, resourceKind: 'browserIdentity' }));
       const result = (grant?.version ?? 0) !== version ? 'grantChanged'
@@ -153,8 +153,8 @@ export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer
     const historical = event.data as unknown as PeerDeliveryEvidence;
     const mail = historical.mail;
     if (!mail?.source || !mail.target) return;
-    const sent = sameCompany(mail.source, company);
-    if (!sent && !sameCompany(mail.target, company)) return;
+    const sent = sameWorld(mail.source, world);
+    if (!sent && !sameWorld(mail.target, world)) return;
     const id = sent ? peerOutboxKey(mail) : peerCommandKey(mail);
     const outbox = sent ? db.prepare("SELECT payload_json FROM outbox WHERE kind='devices.peerMail' AND action_id=?").get(id) : undefined;
     const content = outbox && (JSON.parse(String(outbox.payload_json)) as { content: PeerMailContent<'wire'> }).content;
@@ -179,7 +179,7 @@ export function remoteActivity(db: DatabaseSync, company: CompanyAddress, viewer
     const waitingReason = waitingForPeer && state ? sendWaitingReason(tx, mail, state.status) : undefined;
     const message = read<Message<'wire'>>('conversations.message', messageId);
     const roles = sent ? state?.roles : message?.recipients.flatMap(recipient => {
-      if (!sameCompany(recipient, company)) return [];
+      if (!sameWorld(recipient, world)) return [];
       const receipt = roleDelivery(db, recipient, message);
       return receipt && letter ? [{ ...receipt, messageId: letter.sourceMessageId }] : [];
     });

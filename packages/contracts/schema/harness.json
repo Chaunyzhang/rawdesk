@@ -64,7 +64,7 @@
           "description": "Register an official account configuration reference on its execution instance.",
           "properties": {
             "method": {"const": "occupancy.registerAccount"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/AccountRegistration"}
           },
           "x-kind": "command",
@@ -146,10 +146,10 @@
           "x-result": {"$ref": "#/definitions/RecoveryStatus"}
         },
         {
-          "description": "List discovered local Agents and the company registrations.",
+          "description": "List discovered local Agents and the world registrations.",
           "properties": {
             "method": {"const": "agents.list"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/AgentListParams"}
           },
           "x-kind": "query",
@@ -162,7 +162,7 @@
           "not": {"required": ["expectedVersion"]},
           "properties": {
             "method": {"const": "agents.rescan"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/CapacityParams"}
           },
           "x-kind": "command",
@@ -185,7 +185,7 @@
           "description": "Get the official interactive login invocation for an installed local Agent.",
           "properties": {
             "method": {"const": "agents.login"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/AgentLoginParams"}
           },
           "x-kind": "query", "x-owner": "occupancy", "x-callers": ["owner"],
@@ -195,7 +195,7 @@
           "description": "Read effective Agent selections for each role.",
           "properties": {
             "method": {"const": "agents.bindings"},
-            "target": {"$ref": "base.json#/definitions/CompanyAddress"},
+            "target": {"$ref": "base.json#/definitions/WorldAddress"},
             "params": {"$ref": "#/definitions/AgentBindingsParams"}
           },
           "x-kind": "query",
@@ -340,7 +340,7 @@
       ]
     },
     "ReconcileParams": {
-      "description": "An authenticated owner or company role can recheck or explicitly abandon the original attempt. Abandonment leaves any unknown external effect in the record.",
+      "description": "An authenticated owner or world role can recheck or explicitly abandon the original attempt. Abandonment leaves any unknown external effect in the record.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

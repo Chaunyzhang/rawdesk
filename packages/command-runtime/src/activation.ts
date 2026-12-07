@@ -28,7 +28,7 @@ function put(tx: WriteTransaction, ref: typeof writerRef, value: Record<string, 
 }
 
 function event(tx: WriteTransaction, kind: string, updateId: string, data: Record<string, unknown>) {
-  tx.apply({ events: [{ kind, eventId: randomUUID(), target: tx.company, commandId: updateId, data }] });
+  tx.apply({ events: [{ kind, eventId: randomUUID(), target: tx.world, commandId: updateId, data }] });
 }
 
 export function currentWriter(tx: TransactionReader) {
@@ -56,11 +56,11 @@ function handoffOrigin(tx: TransactionReader, request: HandoffRequest): BuildRef
 }
 
 export function sameEpoch(a: WriterIdentity, b: WriterIdentity) {
-  return a.writerEpoch === b.writerEpoch && same(a.company, b.company) && same(a.build, b.build);
+  return a.writerEpoch === b.writerEpoch && same(a.world, b.world) && same(a.build, b.build);
 }
 
 export function acquiredWriter(t: HandoffTicket): WriterIdentity {
-  return { company: t.previousWriter.company, engineLaunchId: t.nextEngineLaunchId,
+  return { world: t.previousWriter.world, engineLaunchId: t.nextEngineLaunchId,
     build: t.nextBuild, writerEpoch: t.previousWriter.writerEpoch + 1 };
 }
 
@@ -81,7 +81,7 @@ export function writerPhase(tx: TransactionReader, writer: WriterIdentity) {
 export function startInstalledWriter(tx: WriteTransaction, writer: WriterIdentity, previous?: WriterIdentity) {
   const current = currentWriter(tx);
   if (same(current, writer)) return writer;
-  if (!same(tx.company, writer.company) || !same(current, previous) || (current
+  if (!same(tx.world, writer.world) || !same(current, previous) || (current
     ? !sameEpoch(current, writer) || writerPhase(tx, current) !== 'active'
     : writer.writerEpoch !== 1)) throw new Error('Installed writer differs from current execution');
   put(tx, writerRef, writer);
@@ -120,7 +120,7 @@ export function recordRollbackCommand(tx: WriteTransaction, updateId: string, so
     return;
   }
   put(tx, ref, { updateId, commandId: source.commandId });
-  tx.apply({ events: [{ kind: 'runtime.rollbackRequested', eventId: JSON.stringify([ref.domain, ref.id]), target: tx.company,
+  tx.apply({ events: [{ kind: 'runtime.rollbackRequested', eventId: JSON.stringify([ref.domain, ref.id]), target: tx.world,
     commandId: source.commandId, causeId: updateId, data: { updateId } }] });
 }
 

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { ValidateFunction } from 'ajv';
-import { canonicalJson, type CompanyAddress, type ErrorCode, type InstanceAddress } from './base.js';
+import { canonicalJson, type WorldAddress, type ErrorCode, type InstanceAddress } from './base.js';
 import type { DeviceChallengeRequest } from './owner.js';
 import type { OpenPortPreviewParams, PeerIdentity, PeerMailAcknowledgement, PeerMailContent, PeerMailEnvelope,
   PeerMailRecord, PortPreviewReceipt, TrustSubject, WorkspaceTransferReceipt } from '../generated/devices/types.js';
@@ -15,29 +15,29 @@ export function sameInstance(a: InstanceAddress, b: InstanceAddress) {
   return a.deviceId === b.deviceId && a.instanceId === b.instanceId;
 }
 
-export function sameCompany(a: CompanyAddress, b: CompanyAddress) {
-  return sameInstance(a, b) && a.companyId === b.companyId;
+export function sameWorld(a: WorldAddress, b: WorldAddress) {
+  return sameInstance(a, b) && a.worldId === b.worldId;
 }
 
 // registered comes from the current local trust record. presented.fingerprint
 // comes from the TLS peer key, independently of the discovery address and hello.
 const validIdentity = getValidator('#/definitions/PeerIdentity');
 
-export function checkPeerIdentity(registered: PeerIdentity, presented: PeerIdentity, company: CompanyAddress): ErrorCode | undefined {
+export function checkPeerIdentity(registered: PeerIdentity, presented: PeerIdentity, world: WorldAddress): ErrorCode | undefined {
   if (!validIdentity(presented)) return 'PEER_IDENTITY_MISMATCH';
   if (!sameInstance(registered.address, presented.address) || registered.fingerprint !== presented.fingerprint ||
       registered.mode !== presented.mode) return 'PEER_IDENTITY_MISMATCH';
-  if (registered.mode === 'company') {
-    if (!sameInstance(company, presented.address) || registered.companyId !== company.companyId ||
-        presented.companyId !== company.companyId) return 'PEER_IDENTITY_MISMATCH';
-  } else if (!registered.allowedCompanies?.some(address => sameCompany(address, company)) ||
-             !presented.allowedCompanies?.some(address => sameCompany(address, company))) return 'PEER_IDENTITY_MISMATCH';
+  if (registered.mode === 'world') {
+    if (!sameInstance(world, presented.address) || registered.worldId !== world.worldId ||
+        presented.worldId !== world.worldId) return 'PEER_IDENTITY_MISMATCH';
+  } else if (!registered.allowedWorlds?.some(address => sameWorld(address, world)) ||
+             !presented.allowedWorlds?.some(address => sameWorld(address, world))) return 'PEER_IDENTITY_MISMATCH';
 }
 
-// Both signers use the existing company operation digest encoding. Only the
+// Both signers use the existing world operation digest encoding. Only the
 // unsigned semantic params are hashed; the verifier selects the local issuer.
 type UnsignedTrustChange = {
-  target: CompanyAddress | InstanceAddress; expectedVersion: number;
+  target: WorldAddress | InstanceAddress; expectedVersion: number;
 } & ({ method: 'devices.pair'; params: { subject: TrustSubject; pairingId: string } }
   | { method: 'devices.unpair'; params: { subject: TrustSubject } });
 
@@ -54,8 +54,8 @@ export function trustChallengeRequest(command: UnsignedTrustChange): DeviceChall
 // Issued by the authenticated transport for one directed stream. It is never
 // reconstructed from the untrusted envelope or from the local SQLite row.
 export interface AuthenticatedMailLink {
-  source: CompanyAddress;
-  target: CompanyAddress;
+  source: WorldAddress;
+  target: WorldAddress;
   sourceGeneration: number;
   connectionGeneration: number;
 }
@@ -63,7 +63,7 @@ export interface AuthenticatedMailLink {
 type CommandOrigin = Pick<PeerMailRecord, 'source' | 'sourceGeneration' | 'commandId'>;
 
 function originParts({ source, sourceGeneration, commandId }: CommandOrigin) {
-  return [source.deviceId, source.instanceId, source.companyId, sourceGeneration, commandId];
+  return [source.deviceId, source.instanceId, source.worldId, sourceGeneration, commandId];
 }
 
 export function peerCommandKey(mail: CommandOrigin): string {
@@ -72,7 +72,7 @@ export function peerCommandKey(mail: CommandOrigin): string {
 
 export function peerOutboxKey(mail: CommandOrigin & Pick<PeerMailRecord, 'target'>): string {
   const { target } = mail;
-  return JSON.stringify([...originParts(mail), target.deviceId, target.instanceId, target.companyId]);
+  return JSON.stringify([...originParts(mail), target.deviceId, target.instanceId, target.worldId]);
 }
 
 export function peerParamsDigest(content: PeerMailContent<'wire'>): string {
@@ -85,8 +85,8 @@ export function checkInboundPeerMail(link: AuthenticatedMailLink, input: unknown
   if (unsupportedProtocol(input)) return 'PROTOCOL_UNSUPPORTED';
   if (!validMail(input)) return 'INVALID_ARGUMENT';
   const { connectionGeneration, mail, content } = input as PeerMailEnvelope<'wire'>;
-  if (!sameCompany(mail.source, link.source) || !sameCompany(mail.target, link.target) ||
-      !sameCompany(content.message.sender, link.source)) return 'PEER_IDENTITY_MISMATCH';
+  if (!sameWorld(mail.source, link.source) || !sameWorld(mail.target, link.target) ||
+      !sameWorld(content.message.sender, link.source)) return 'PEER_IDENTITY_MISMATCH';
   if (mail.sourceGeneration !== link.sourceGeneration || connectionGeneration !== link.connectionGeneration) return 'WRITE_CONFLICT';
   if (mail.commandId !== content.message.commandId || mail.sourceCommitSequence !== content.message.commitSequence ||
       peerParamsDigest(content) !== mail.paramsDigest) return 'INVALID_ARGUMENT';
@@ -104,8 +104,8 @@ export function checkPeerAcknowledgement(link: AuthenticatedMailLink, original: 
   if (unsupportedProtocol(input)) return 'PROTOCOL_UNSUPPORTED';
   if (!validAck(input)) return 'INVALID_ARGUMENT';
   const { mail, connectionGeneration, gaps, confirmedThrough } = input as PeerMailAcknowledgement;
-  if (!sameCompany(mail.source, link.source) || !sameCompany(mail.target, link.target) ||
-      !sameCompany(mail.source, original.source) || !sameCompany(mail.target, original.target)) return 'PEER_IDENTITY_MISMATCH';
+  if (!sameWorld(mail.source, link.source) || !sameWorld(mail.target, link.target) ||
+      !sameWorld(mail.source, original.source) || !sameWorld(mail.target, original.target)) return 'PEER_IDENTITY_MISMATCH';
   if (mail.sourceGeneration !== link.sourceGeneration || connectionGeneration !== link.connectionGeneration ||
       peerCommandKey(mail) !== peerCommandKey(original) || mail.sourceSequence !== original.sourceSequence ||
       mail.paramsDigest !== original.paramsDigest || mail.sourceCommitSequence !== original.sourceCommitSequence ||

@@ -50,7 +50,7 @@ export async function reconnectTree(entry: InventoryEntry, device: DeviceSnapsho
   const proxy = device.processes.get(inventory.proxy.pid);
   if (!proxy || proxy.startedAtUnixMicros !== inventory.proxy.startedAtUnixMicros ||
       proxy.processGroupId !== inventory.proxy.processGroupId) throw new Error('Original proxy is offline');
-  // Only a live inventory entry needs a new challenge from the company writer.
+  // Only a live inventory entry needs a new challenge from the world writer.
   const { request, expectedRound, proxyHeader } = typeof binding === 'function' ? await binding() : binding;
   if (!isDeepStrictEqual(request.tree, entry.tree) || !isDeepStrictEqual(request.header.sender, entry.controller) ||
       !isDeepStrictEqual(request.header.receiver, device.execution) ||
@@ -70,7 +70,7 @@ export async function reconnectTree(entry: InventoryEntry, device: DeviceSnapsho
     throw new Error('Original process tree or round could not be confirmed');
   }
 
-  // The proxy link may have a different generation. Echo the company's original request.
+  // The proxy link may have a different generation. Echo the world's original request.
   return { ...identity, challenge: request.challenge, header: replyHeader(request.header) };
 }
 

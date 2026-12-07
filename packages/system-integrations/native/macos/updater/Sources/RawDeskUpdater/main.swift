@@ -32,7 +32,7 @@ func same(_ left: Any?, _ right: Any?) throws -> Bool {
 
 // Read the writer's committed rows at one SQLite read cut. The caller supplies an ID,
 // never the live database path, a SQL statement or the bytes to sign.
-final class CompanyFacts {
+final class WorldFacts {
     private var db: OpaquePointer?
     init(_ url: URL, immutable: Bool = false) throws {
         let path = immutable ? url.absoluteString + "?immutable=1" : url.path
@@ -40,32 +40,32 @@ final class CompanyFacts {
         guard status == SQLITE_OK else {
             sqlite3_close(db)
             db = nil
-            throw Failure("Open company database read-only: \(status)")
+            throw Failure("Open world database read-only: \(status)")
         }
-        guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else { throw Failure("Start company read transaction") }
+        guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else { throw Failure("Start world read transaction") }
     }
     deinit { sqlite3_close(db) }
 
     private func read(_ sql: String, _ args: [String]) throws -> Object {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
-            throw Failure("Prepare company evidence: " + String(cString: sqlite3_errmsg(db)))
+            throw Failure("Prepare world evidence: " + String(cString: sqlite3_errmsg(db)))
         }
         defer { sqlite3_finalize(statement) }
         for (i, value) in args.enumerated() {
             guard sqlite3_bind_text(statement, Int32(i + 1), value, Int32(value.utf8.count), unsafeBitCast(-1, to: sqlite3_destructor_type.self)) == SQLITE_OK
-            else { throw Failure("Bind company evidence ID") }
+            else { throw Failure("Bind world evidence ID") }
         }
         guard sqlite3_step(statement) == SQLITE_ROW, let bytes = sqlite3_column_text(statement, 0) else {
-            throw Failure("Missing company evidence " + args.joined(separator: "/"))
+            throw Failure("Missing world evidence " + args.joined(separator: "/"))
         }
         let result = try parse(Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0))))
-        try require(sqlite3_step(statement) == SQLITE_DONE, "Ambiguous company evidence")
+        try require(sqlite3_step(statement) == SQLITE_DONE, "Ambiguous world evidence")
         return result
     }
 
     func state() throws -> Object {
-        try read("SELECT json_object('deviceId',device_id,'instanceId',instance_id,'companyId',company_id,'S',commit_sequence) FROM company_state", [])
+        try read("SELECT json_object('deviceId',device_id,'instanceId',instance_id,'worldId',world_id,'S',commit_sequence) FROM world_state", [])
     }
     func row(_ domain: String, _ id: String) throws -> Object {
         try read("SELECT value_json FROM current_rows WHERE domain=? AND id=?", [domain, id])
@@ -74,12 +74,12 @@ final class CompanyFacts {
         let result = try read("SELECT json_object('baseline',json((SELECT value_json FROM current_rows WHERE domain='runtime.baseline' AND id=?)))", [id])
         return result["baseline"] as? Object
     }
-    func ticket(_ id: String, company: String, instance: String, repository: String, state: Object) throws -> Object {
+    func ticket(_ id: String, world: String, instance: String, repository: String, state: Object) throws -> Object {
         let ticket = try read("SELECT value_json FROM current_rows WHERE domain='runtime.updateTicket' AND json_extract(value_json,'$.updateId')=?", [id])
-        let address = try object(ticket["company"])
-        try require(try string(address, "instanceId") == instance && string(address, "companyId") == company &&
+        let address = try object(ticket["world"])
+        try require(try string(address, "instanceId") == instance && string(address, "worldId") == world &&
                     address.allSatisfy { state[$0.key] as? String == $0.value as? String } &&
-                    string(address, "deviceId") == string(state, "deviceId"), "Company address mismatch")
+                    string(address, "deviceId") == string(state, "deviceId"), "World address mismatch")
         let use = try object(ticket["consumption"]), receipt = try object(ticket["mergeReceipt"])
         let actionID = try string(use, "actionId"), consumptionID = try string(use, "consumptionId")
         let approvalID = try string(use, "approvalId"), decisionID = try string(use, "decisionId")
@@ -126,7 +126,7 @@ func mergeSource(ticket: Object, remote: Object) throws -> String {
 }
 
 func checkedDatabaseDigest(_ directory: URL, manifest: Object) throws -> String {
-    let db = directory.appendingPathComponent("company.sqlite")
+    let db = directory.appendingPathComponent("world.sqlite")
     try require(try resolvedPath(directory) == directory.path, "Baseline directory is redirected")
     try require(try kind(db) == .typeRegular, "Snapshot database is not a regular file")
     let hash = try fileDigest(db)
@@ -136,15 +136,15 @@ func checkedDatabaseDigest(_ directory: URL, manifest: Object) throws -> String 
 
 func checkedBaseline(_ input: Object, directory: URL, live: Object, ticket: Object) throws -> Object {
     let dbHash = try checkedDatabaseDigest(directory, manifest: input)
-    let snapshot = try CompanyFacts(directory.appendingPathComponent("company.sqlite"), immutable: true)
-    let address = try object(ticket["company"]), state = try snapshot.state()
+    let snapshot = try WorldFacts(directory.appendingPathComponent("world.sqlite"), immutable: true)
+    let address = try object(ticket["world"]), state = try snapshot.state()
     let id = try string(ticket, "updateId"), cut = try integer(state, "S")
     let consumption = try object(ticket["consumption"])
     try require(try address.allSatisfy { state[$0.key] as? String == $0.value as? String } &&
                 cut <= integer(live, "S") && string(input, "updateId") == id &&
                 integer(input, "commitSequence") == cut &&
                 same(snapshot.row("runtime.updateTicket", string(consumption, "consumptionId")), ticket),
-                "Snapshot company or commit sequence mismatch")
+                "Snapshot world or commit sequence mismatch")
     guard let refs = input["references"] as? [Object] else { throw Failure("Missing snapshot reference list") }
     var checked = [Object](), seen = Set<Data>()
     let files = directory.appendingPathComponent("files")
@@ -275,10 +275,10 @@ struct Instance {
         return path
     }
 
-    func facts(_ company: String) throws -> CompanyFacts {
+    func facts(_ world: String) throws -> WorldFacts {
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
-        let name = company.addingPercentEncoding(withAllowedCharacters: allowed)!
-        return try CompanyFacts(file("companies/company-" + name + "/company.sqlite"))
+        let name = world.addingPercentEncoding(withAllowedCharacters: allowed)!
+        return try WorldFacts(file("worlds/world-" + name + "/world.sqlite"))
     }
 
     func builds(in directory: URL? = nil) throws -> [URL] {
@@ -358,11 +358,11 @@ func discardBuildDirectory(_ directory: URL) throws {
 // offline input checked against the digest pinned in that same checkout.
 struct PackageTarget {
     let platform, arch, nodeDistribution: String
-    let company: String?
+    let world: String?
 
     init(_ args: ArraySlice<String>) throws {
-        try require(args.count == 3 || args.count == 4, "Expected [COMPANY] PLATFORM ARCH NODE_DISTRIBUTION")
-        company = args.count == 4 ? args.first : nil
+        try require(args.count == 3 || args.count == 4, "Expected [WORLD] PLATFORM ARCH NODE_DISTRIBUTION")
+        world = args.count == 4 ? args.first : nil
         let values = Array(args.suffix(3))
         platform = values[0]
         arch = values[1]
@@ -374,7 +374,7 @@ struct PackageTarget {
 
 func firstInstallCompatibility(target: PackageTarget?, instanceRoot: URL, hasVersions: Bool) throws -> [String] {
     if let target {
-        try require(target.company == nil, "Company build requires its update ticket")
+        try require(target.world == nil, "World build requires its update ticket")
         return ["test:compat", "--fixtures"]
     }
     try require(!hasVersions, "First install already has a version")
@@ -446,7 +446,7 @@ func build(instance: Instance, program: ProgramIdentity, installation: Installat
         let result = try tools.run("gh", ["api", "--hostname", "github.com", "repos/\(repository)/pulls/\(number)"], at: checkout, capture: true)
         commit = try mergeSource(ticket: ticket, remote: parse(Data(result.utf8)))
         _ = try checkedDatabaseDigest(snapshot, manifest: confirmedBaseline)
-        compat += ["--database-copy", snapshot.appendingPathComponent("company.sqlite").path]
+        compat += ["--database-copy", snapshot.appendingPathComponent("world.sqlite").path]
     } else {
         commit = installation.commit
         compat = try firstInstallCompatibility(target: target, instanceRoot: instance.root, hasVersions: !history.isEmpty)
@@ -566,7 +566,7 @@ func firstInstall(instance: Instance, program: ProgramIdentity, installation: In
 
 func execute(_ args: [String]) throws -> Object {
     guard args.count >= 2 else {
-        throw Failure("RawDeskUpdater first-install INSTANCE owner/repo SHA | sign-baseline/build-candidate INSTANCE COMPANY | package-target INSTANCE [COMPANY] PLATFORM ARCH NODE_DISTRIBUTION | build-key-fingerprint INSTANCE")
+        throw Failure("RawDeskUpdater first-install INSTANCE owner/repo SHA | sign-baseline/build-candidate INSTANCE WORLD | package-target INSTANCE [WORLD] PLATFORM ARCH NODE_DISTRIBUTION | build-key-fingerprint INSTANCE")
     }
     let command = args[0], instance = try Instance(args[1])
     let first = command == "first-install" && args.count == 4
@@ -589,20 +589,20 @@ func execute(_ args: [String]) throws -> Object {
     defer { close(lock) }
     try require(flock(lock, LOCK_EX) == 0, "Acquire instance update lock")
     if first { return try firstInstall(instance: instance, program: program, installation: installation) }
-    if let target, target.company == nil {
+    if let target, target.world == nil {
         return try build(instance: instance, program: program, installation: installation, ticket: nil,
                          baseline: nil, snapshot: nil, target: target)
     }
     let input = try parse(FileHandle.standardInput.readDataToEndOfFile())
-    let company = args[2]
+    let world = args[2]
     let request = command == "sign-baseline" ? input : try object(input["ticket"])
     let id = try string(request, "updateId")
     let snapshot = baselineDirectory(instance.root, id)
     let ticket: Object, state: Object, published: Object?
     do {
-        let live = try instance.facts(company)
+        let live = try instance.facts(world)
         state = try live.state()
-        ticket = try live.ticket(id, company: company, instance: instance.id,
+        ticket = try live.ticket(id, world: world, instance: instance.id,
                                  repository: installation.repository, state: state)
         published = try live.publishedBaseline(id)
     }

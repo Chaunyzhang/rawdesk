@@ -12,11 +12,11 @@ import { beginRoundReconnect, confirmRoundReconnect, consumeOpenPermit, dispatch
 import { invalidReportItemId, InvalidDriverReport } from '../../../src/execution/ingest.js';
 import { ingestInterventionReport, interruptHandler, recordMailSend, recordRoundFailure, takeHarnessMail } from '../../../src/execution/intervene.js';
 import { roundReportMessages, type RoundMessageContext } from '../../../src/execution/round-messages.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { reconcileAction } from '../../../src/execution/provider-requests.js';
 import { prepareRoleSession, settingsFor } from '../../../src/execution/role-input.js';
 import { prepareMailWake, type WakeRequest } from '../../../src/execution/wake.js';
-import { account, ceo, company, editor, fixture, host, owner, repo, studio } from '../task-4/fixture.js';
+import { account, ceo, world, editor, fixture, host, owner, repo, studio } from '../task-4/fixture.js';
 import { header, link, running, scope } from './fixture.js';
 
 function issuing() {
@@ -73,7 +73,7 @@ it.each([
   expect(result).toMatchObject({ result: { round, state: consumed ? 'unknown' : 'notApplied' } });
 });
 
-it('releases an interrupt recorded before any host send in the same company transaction', () => {
+it('releases an interrupt recorded before any host send in the same world transaction', () => {
   const f = issuing();
   const { round } = f.request;
   f.write(tx => prepareMailWake(f.db, tx, f.budget, f.request));
@@ -150,12 +150,12 @@ it('preserves unknown external effects on explicit abandonment and attributes a 
 it('delivers a final reply to the originating membership snapshot without waking recipients', () => {
   const f = fixture();
   onTestFinished(() => f.db.close());
-  const reviewer = { ...company, roleId: 'reviewer' };
+  const reviewer = { ...world, roleId: 'reviewer' };
   f.write(tx => f.configure(tx, reviewer, scope, '审稿', 1));
   const handlers = groupHandlers({ readBlindReply: (...args) => readBlindReply(f.db, ...args), trustedOwner: who => who === owner });
-  const member = (role: typeof editor) => ({ ...company, kind: 'role', subjectId: role.roleId });
+  const member = (role: typeof editor) => ({ ...world, kind: 'role', subjectId: role.roleId });
   const members = [editor, ceo, reviewer].map(member);
-  const command = { target: company, protocolMajor: 1, params: {} };
+  const command = { target: world, protocolMajor: 1, params: {} };
   const conversationId = 'production';
   expect(execute(f.writer, { ...command, method: 'conversation.open', commandId: 'open',
     params: { conversationId, members } }, owner, handlers['conversation.open']).status).toBe('applied');
@@ -179,7 +179,7 @@ it('delivers a final reply to the originating membership snapshot without waking
   });
 });
 
-it('lets an authenticated company role abandon the failed attempt and wake the next unread workspace', () => {
+it('lets an authenticated world role abandon the failed attempt and wake the next unread workspace', () => {
   const f = fixture();
   onTestFinished(() => f.db.close());
   f.post(scope, 'repo-letter', repo, editor);
@@ -198,7 +198,7 @@ it('lets an authenticated company role abandon the failed attempt and wake the n
   const request = { protocolMajor: 1, target: editor, method: 'actions.reconcile', commandId: 'role-abandon',
     params: { round, disposition: 'abandon', originalRequestId: round.attemptId } };
   expect(execute(f.writer, { ...request, commandId: 'foreign' }, sessionCaller({ ...caller.session,
-    role: { ...caller.session.role, companyId: 'other' } }), reconcileAction(f.db))).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
+    role: { ...caller.session.role, worldId: 'other' } }), reconcileAction(f.db))).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
   expect(execute(f.writer, request, caller, reconcileAction(f.db))).toMatchObject({ result: { state: 'abandoned', round } });
   expect(status()).toBe('pending');
   expect(f.open(editor, scope, studio).intent.messageIds).toEqual(['studio-letter']);
@@ -241,7 +241,7 @@ it('finishes the original live control once and acknowledges its terminal replay
   const liveControls = new Map([[editor.roleId, controls]]);
   let sealed = 0, finished = 0;
   const context = { db: f.db, budget: f.budget, role: editor, link, intent: f.intent, handshaken: true, terminalHandled: false,
-    writer: { relinquished: false }, liveControls, controls, committed: { postMessage() {} }, commit: companyCommit(f.writer, company, owner),
+    writer: { relinquished: false }, liveControls, controls, committed: { postMessage() {} }, commit: worldCommit(f.writer, world, owner),
     async sealArchive() { sealed++; }, finishRound() { finished++; } } as unknown as RoundMessageContext;
   const message = { id: 'report', method: 'report', params: terminal };
   const first = await roundReportMessages.report!(context, message);

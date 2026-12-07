@@ -18,7 +18,7 @@ export function deviceDispatch(pairing: Awaited<ReturnType<typeof startPairing>>
     if (socket.destroyed) return;
     socket.once('close', closed);
     try {
-      const id = request.wire?.target?.companyId ?? request.companyId;
+      const id = request.wire?.target?.worldId ?? request.worldId;
       if (endpointFor(id)?.engineLaunchId !== launch) throw localFailure('ACCESS_DENIED');
       const value = request.revoke ? await pairing.revoke(request.revoke, id) : await pairing.engine(request.wire, id, caller.signal);
       if (!socket.destroyed) socket.end(JSON.stringify({ value }) + '\n');

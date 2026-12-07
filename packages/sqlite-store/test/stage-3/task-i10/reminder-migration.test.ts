@@ -14,15 +14,15 @@ it('upgrades existing full-budget notices and closes the outstanding one when a 
     migrateThrough14(db);
     const row = db.prepare('INSERT INTO current_rows(domain,id,version,value_json,commit_sequence) VALUES(?,?,1,?,?)');
     const event = db.prepare('INSERT INTO events(event_id,commit_sequence,event_json) VALUES(?,?,?)');
-    const scope = { kind: 'company' as const, scopeId: 'company', currency: 'USD' };
-    const ledger = JSON.stringify(['company','company',null]);
+    const scope = { kind: 'world' as const, scopeId: 'world', currency: 'USD' };
+    const ledger = JSON.stringify(['world','world',null]);
     const full = (version: number) => JSON.stringify(['budget.threshold', ledger, version, 100]);
-    const role = { companyId: 'company', deviceId: 'd', instanceId: 'i', roleId: 'pm' };
+    const role = { worldId: 'world', deviceId: 'd', instanceId: 'i', roleId: 'pm' };
     for (const version of [1, 2]) {
       const id = full(version);
       event.run(id, version, JSON.stringify({ eventId: id, kind: 'budget.threshold', target: role, data: { scope, threshold: 100 } }));
       row.run('owner-inbox.item', id, JSON.stringify({ itemId: id, kind: 'budget.alert', sourceRole: role, sourceId: id,
-        conversationId: 'owner/pm', visibility: 'business', businessId: 'business', body: '公司的预算已用满。', status: 'open' }), version);
+        conversationId: 'owner/pm', visibility: 'business', businessId: 'business', body: '世界的预算已用满。', status: 'open' }), version);
     }
     row.run('budget.ledger', ledger, JSON.stringify({ scope, used: 100, reserved: 0, limitVersion: 2 }), 2);
     row.run('budget.limit', ledger, JSON.stringify({ scope, limit: 100 }), 2);

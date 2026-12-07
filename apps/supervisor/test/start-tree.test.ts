@@ -19,7 +19,7 @@ vi.mock('node:child_process', async importOriginal => ({
 it('rejects a stale identity reply on the startup control connection before checking processes', async () => {
   const root = await mkdtemp(join(tmpdir(), 'tree-'));
   const controlSocket = join(root, 'proxy.sock');
-  const controller = { deviceId: 'company', instanceId: 'prod' };
+  const controller = { deviceId: 'world', instanceId: 'prod' };
   const execution = { deviceId: 'runner', instanceId: 'dev' };
   const header = { protocolMajor: 1, sender: controller, receiver: execution, engineLaunchId: 'engine',
     connectionGeneration: 1, requestId: 'start' };
@@ -37,7 +37,7 @@ it('rejects a stale identity reply on the startup control connection before chec
     await saveEntry(root, { controller, execution, tree, bootId: 'boot', controlSocket, proxy, executableDigest: 'digest' }, true);
     server.listen(controlSocket);
     await once(server, 'listening');
-    await expect(startTree({ kind: 'tree.challenge', tree, challenge: 'company-nonce', header }, header, {
+    await expect(startTree({ kind: 'tree.challenge', tree, challenge: 'world-nonce', header }, header, {
       instanceRoot: root, versionRoot: root, controlSocket, environment: {}, executable: '', args: [],
       ready: async () => {}, proxyHeader: requestId => ({ ...header, requestId }),
     })).rejects.toThrow('Identity response does not match the challenge');

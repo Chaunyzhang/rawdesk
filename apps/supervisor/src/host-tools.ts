@@ -5,8 +5,8 @@ import { join, posix, win32 } from 'node:path';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import type { ApprovalCard as WireApprovalCard, VendorInvocation } from '@rawdesk/contracts/approval';
-import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
-import { sameCompany } from '@rawdesk/contracts/devices';
+import type { WorldAddress, InstanceAddress } from '@rawdesk/contracts/base';
+import { sameWorld } from '@rawdesk/contracts/devices';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import { localFailure, localIpcPath } from '@rawdesk/device-transport/local';
 import {
@@ -69,17 +69,17 @@ export function hostTools(deps: {
 }) {
   const { sockets, hosts, gitTools, writers, transfers, writerCall, local, supervisor } = deps;
   const tools = toolSessions({ sockets, hosts, gitTools, async ledger(host, method, source, data) {
-    const companyId = host.open.permit.binding.round.role.companyId;
-    const writer = await (transfers.get(companyId)?.promise ?? writers.get(companyId));
+    const worldId = host.open.permit.binding.round.role.worldId;
+    const writer = await (transfers.get(worldId)?.promise ?? writers.get(worldId));
     if (!writer) throw localFailure('HOST_OFFLINE');
     return writerCall(writer, 'managedTool', { source, method, ...data });
   } });
   const approval: DispatchHandler = async (request, socket, engineLaunchId) => {
-    const { company } = request;
-    if (supervisor.endpointFor(company.companyId)?.engineLaunchId !== engineLaunchId ||
-        company.deviceId !== local.deviceId || company.instanceId !== local.instanceId) throw localFailure('ACCESS_DENIED');
+    const { world } = request;
+    if (supervisor.endpointFor(world.worldId)?.engineLaunchId !== engineLaunchId ||
+        world.deviceId !== local.deviceId || world.instanceId !== local.instanceId) throw localFailure('ACCESS_DENIED');
     try {
-      const value = await tools.observe(company, request);
+      const value = await tools.observe(world, request);
       socket.end(JSON.stringify({ value }) + '\n');
     } catch (error) {
       socket.end(JSON.stringify({ error: approvalCheckFailure(error, randomUUID()) }) + '\n');
@@ -261,9 +261,9 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
     if (call.direct) return call.permission.token = randomBytes(16).toString('hex');
   }
 
-  function approvalChange(company: CompanyAddress, actionId?: string, pinBase?: boolean) {
+  function approvalChange(world: WorldAddress, actionId?: string, pinBase?: boolean) {
     for (const call of toolCalls.values()) {
-      if (!sameCompany(call.source.round.role, company) || (actionId && actionId !== call.source.binding.actionId)) continue;
+      if (!sameWorld(call.source.round.role, world) || (actionId && actionId !== call.source.binding.actionId)) continue;
       if (pinBase && actionId) call.pinBase = true;
       wakeTool(call);
       const request = call.source.binding.request;
@@ -425,11 +425,11 @@ export function toolSessions({ sockets, hosts, gitTools, ledger, signalFor }: {
   const messages: Record<string, HostMessageHandler> = { permission: handle, bindDispatch: handle };
   return {
     messages, permission, closeToolReports, serveTool,
-    async observe(company: CompanyAddress, request: { actionId?: string; pinBase?: boolean; changed?: boolean; cached?: boolean; preview?: boolean }) {
+    async observe(world: WorldAddress, request: { actionId?: string; pinBase?: boolean; changed?: boolean; cached?: boolean; preview?: boolean }) {
       const { actionId, changed, pinBase, cached, preview } = request;
-      if (changed) { approvalChange(company, actionId, pinBase); return; }
+      if (changed) { approvalChange(world, actionId, pinBase); return; }
       const call = actionId && toolCalls.get(actionId);
-      if (!call || !sameCompany(call.source.round.role, company)) return null;
+      if (!call || !sameWorld(call.source.round.role, world)) return null;
       return currentSource(call, pinBase || call.pinBase, cached ? 'last' : preview ? 'read' : 'fresh');
     },
     adopt(previous: Host, current: Host) {

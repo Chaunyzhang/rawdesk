@@ -2,19 +2,19 @@ import { createHash } from 'node:crypto';
 import { interceptManagedAction } from '@rawdesk/command-runtime/managed-action';
 import { grantRef } from '@rawdesk/privacy/grant';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { readCompanyView } from '../../../src/runtime/company-views.js';
+import { readWorldView } from '../../../src/runtime/world-views.js';
 import { controls, maxControlIdBytes } from '../../../src/runtime/owner-control.js';
-import { companyReaders } from '../../../src/runtime/readers.js';
+import { worldReaders } from '../../../src/runtime/readers.js';
 import { workCommands } from '../../../src/execution/work-commands.js';
 import { approvalDecisionCommands } from '../../../src/execution/approval-commands.js';
 import { interruptHandler, issuedIntervention, lookupIssuedIntervention } from '../../../src/execution/intervene.js';
 import { roundPermitMessages, type RoundMessageContext } from '../../../src/execution/round-messages.js';
-import { companyMutations } from '../../../src/execution/company-commands.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { worldMutations } from '../../../src/execution/world-commands.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../../src/server.js';
 import { nativePermission, takeNativePermissions } from '../../../src/execution/provider-requests.js';
 import { put, reconnectRef } from '../../../src/execution/wake.js';
-import { company, editor, host, owner } from '../task-4/fixture.js';
+import { world, editor, host, owner } from '../task-4/fixture.js';
 import { header, link, requested, running, signedDecision } from '../task-11/fixture.js';
 import * as transport from '../../../src/execution/broker.js';
 
@@ -37,12 +37,12 @@ function formFixture() {
 it('F-04 shows the owner-only inbox item before hardware enrollment', async () => {
   const f = formFixture();
   const control = controls(options, new SharedArrayBuffer(4 + maxControlIdBytes + 65));
-  const readers = companyReaders(options, control, { finalReader: () => ({
-    request: (query: Parameters<typeof readCompanyView>[2]) => f.write(tx => readCompanyView(f.db, tx, query)),
+  const readers = worldReaders(options, control, { finalReader: () => ({
+    request: (query: Parameters<typeof readWorldView>[2]) => f.write(tx => readWorldView(f.db, tx, query)),
   }) } as never);
-  const wire = { protocolMajor: 1, commandId: 'list', method: 'inbox.list', target: company, params: {} };
+  const wire = { protocolMajor: 1, commandId: 'list', method: 'inbox.list', target: world, params: {} };
   for (const caller of [owner, { ...owner, principal: 'role' as const, subjectId: editor.roleId }]) {
-    const list = readers[wire.method]!(wire, { company() {}, caller } as never);
+    const list = readers[wire.method]!(wire, { world() {}, caller } as never);
     const { value: page } = await list[Symbol.asyncIterator]().next() as { value: { items: { itemId: string }[] } };
     expect(page.items.some(i => i.itemId === f.itemId)).toBe(caller.principal === 'owner');
   }
@@ -50,22 +50,22 @@ it('F-04 shows the owner-only inbox item before hardware enrollment', async () =
 
 function work(f: ReturnType<typeof running>, { liveControls = new Map(), broadcast = vi.fn(), postMessage = vi.fn() }:
   { liveControls?: Parameters<typeof workCommands>[0]['liveControls']; broadcast?: () => void; postMessage?: (value: number) => void } = {}) {
-  const mutations = companyMutations(f.db, mailHandlers(new URL('../../../../../presets/', import.meta.url).pathname, company), caller => caller.principal === 'owner');
-  return workCommands({ options, company, db: f.db, writer: f.writer, liveControls, decisionsChanged: broadcast,
-    artifactStore: {} as never, commit: companyCommit(f.writer, company, owner), committed: { postMessage } as never,
+  const mutations = worldMutations(f.db, mailHandlers(new URL('../../../../../presets/', import.meta.url).pathname, world), caller => caller.principal === 'owner');
+  return workCommands({ options, world, db: f.db, writer: f.writer, liveControls, decisionsChanged: broadcast,
+    artifactStore: {} as never, commit: worldCommit(f.writer, world, owner), committed: { postMessage } as never,
     schedule() {}, mutations: new Map(Object.entries({ ...mutations, 'occupancy.interrupt': interruptHandler })) });
 }
 
 const answers = [{ fieldId: 'pick', optionId: 'p' }, { fieldId: 'secret', credentialRef: 'ref' }];
 function formAnswer(f: ReturnType<typeof formFixture>) {
-  return { method: 'inbox.reply', protocolMajor: 1, target: company, commandId: 'answer', expectedVersion: 1,
+  return { method: 'inbox.reply', protocolMajor: 1, target: world, commandId: 'answer', expectedVersion: 1,
     params: { kind: 'answer', itemId: f.itemId, messageId: 'answer-mail', causeKind: 'action', causeId: f.form.sourceRef,
       body: JSON.stringify(answers) } };
 }
 
 it('F-05 returns a correlated error for an unknown issued command on the live round', () => {
   const f = formFixture();
-  const context = { handshaken: true, intent: f.intent, link, commit: companyCommit(f.writer, company, owner) } as RoundMessageContext;
+  const context = { handshaken: true, intent: f.intent, link, commit: worldCommit(f.writer, world, owner) } as RoundMessageContext;
   expect(roundPermitMessages.issuedIntervention!(context, { method: 'issuedIntervention', id: 'lookup', params: 'unknown' }))
     .toEqual({ id: 'lookup', error: 'Issued intervention lookup failed' });
 });
@@ -73,7 +73,7 @@ it('F-05 returns a correlated error for an unknown issued command on the live ro
 it.each([{ instanceId: 'other' }, { deviceId: 'other' }])('F-05 rejects a form reply addressed to %o', async other => {
   const f = formFixture();
   const send = vi.mocked(transport.broker).mockReset().mockResolvedValue({ state: 'vendorAccepted', sourceRef: 'unused' });
-  const command = { ...formAnswer(f), target: { ...company, ...other } };
+  const command = { ...formAnswer(f), target: { ...world, ...other } };
   const reply = work(f).handlers.get(command.method)!;
   const write = vi.spyOn(f.writer, 'commit');
   const receipt = await reply(command, owner);
@@ -85,7 +85,7 @@ it.each([{ instanceId: 'other' }, { deviceId: 'other' }])('F-05 rejects a form r
 
 it.each([false, true])('F-05 answers through the original host and verifies the live grant (revoked=%s)', async revoked => {
   const f = formFixture();
-  const key = createHash('sha256').update(JSON.stringify([company.companyId, 'a', host.deviceId, host.instanceId, 'ref'])).digest('hex');
+  const key = createHash('sha256').update(JSON.stringify([world.worldId, 'a', host.deviceId, host.instanceId, 'ref'])).digest('hex');
   vi.stubEnv('RAWDESK_CREDENTIAL_' + key, 'fixture-only-value');
   onTestFinished(() => { vi.unstubAllEnvs(); });
   const command = formAnswer(f);
@@ -129,7 +129,7 @@ it('F-10 wakes only the interrupted attempt', async () => {
   const command = { method: 'occupancy.interrupt', protocolMajor: 1, commandId: 'stop', target: editor, params: { round: f.round } };
   expect(await work(f, { liveControls: controls, broadcast }).handlers.get(command.method)!(command, owner)).toMatchObject({ status: 'applied' });
   expect(f.row('approvals.approval', 'approval/' + f.action.binding.actionId)?.state).toBe('requestClosed');
-  expect(send.mock.calls.map(([, payload]) => payload)).toEqual([{ approval: { company, actionId: f.action.binding.actionId, changed: true } }]);
+  expect(send.mock.calls.map(([, payload]) => payload)).toEqual([{ approval: { world, actionId: f.action.binding.actionId, changed: true } }]);
   expect(permissions).toHaveBeenCalledOnce();
   expect(other).not.toHaveBeenCalled();
   expect(broadcast).not.toHaveBeenCalled();
@@ -138,10 +138,10 @@ it('F-10 wakes only the interrupted attempt', async () => {
 it('F-10 rejects an unauthenticated decision before contacting the holder', async () => {
   const f = running();
   const send = vi.mocked(transport.broker).mockReset().mockRejectedValue(Error('unexpected observation'));
-  const commands = approvalDecisionCommands({ options, company, db: f.db, writer: f.writer, committed: {} as never,
+  const commands = approvalDecisionCommands({ options, world, db: f.db, writer: f.writer, committed: {} as never,
     decisionsChanged() {}, schedule() {} });
   const receipt = await commands['approvals.reject']!({ protocolMajor: 1, method: 'approvals.reject', commandId: 'reject',
-    target: company, expectedVersion: 1, params: { approvalId: 'approval/x', actionId: 'x', reason: 'stop' } }, owner);
+    target: world, expectedVersion: 1, params: { approvalId: 'approval/x', actionId: 'x', reason: 'stop' } }, owner);
   expect(receipt).toMatchObject({ error: { code: 'ACCESS_DENIED' } });
   expect(send).not.toHaveBeenCalled();
 });
@@ -154,7 +154,7 @@ it.each([
   const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
   onTestFinished(() => { clock.mockRestore(); });
   const rules = [{ ruleId: 'publish', operation: f.action.binding.operation }];
-  f.write(tx => put(tx, { domain: 'approvals.rules', id: 'company' }, { version: 1, rules }));
+  f.write(tx => put(tx, { domain: 'approvals.rules', id: 'world' }, { version: 1, rules }));
   if (source === 'native') {
     f.write(tx => put(tx, { domain: 'execution.hostCommands', id: f.session.tree.launchId },
       { tree: f.session.tree, link, commandVersions: { 'harness.permissionReply': 1 } }));
@@ -173,13 +173,13 @@ it.each([
     f.write(tx => {
       tx.apply(interceptManagedAction(tx, f.action, Date.now())!.changes);
       if (state === 'requestClosed') put(tx, reconnectRef(f.round.attemptId), { hostLost: true });
-      if (state === 'targetChanged') put(tx, { domain: 'approvals.rules', id: 'company' }, { version: 2, rules });
+      if (state === 'targetChanged') put(tx, { domain: 'approvals.rules', id: 'world' }, { version: 2, rules });
     });
     if (state === 'expired') clock.mockReturnValue(f.action.binding.expiresAtMs);
   }
   const { signed, control, approvalId } = signedDecision(f, 'reject', Date.now);
   const send = vi.mocked(transport.broker).mockReset();
-  const commands = approvalDecisionCommands({ options, company, db: f.db, writer: f.writer,
+  const commands = approvalDecisionCommands({ options, world, db: f.db, writer: f.writer,
     committed: { postMessage() {} } as never, decisionsChanged() {}, schedule() {} });
   const receipt = await commands['approvals.reject']!(signed, owner, control);
   expect(receipt).toMatchObject(state === 'rejected' ? { result: { outcome: 'rejected' } } :

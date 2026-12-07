@@ -21,7 +21,6 @@ export type DirectMessageParams<View extends "legacy" | "wire" = "legacy"> = {
     businessId?: string;
     causeId?:    string;
     causeKind?:  MessageCauseKind;
-    companyId?:  string;
     groupId?:    string;
     mentions?:   RoleAddress[];
     messageId:   string;
@@ -29,6 +28,7 @@ export type DirectMessageParams<View extends "legacy" | "wire" = "legacy"> = {
     relationId?: string;
     scope?:      ScopeKind;
     workspace?:  WorkspaceRef;
+    worldId?:    string;
 } & (View extends "legacy" ? { scope?: "business" } : {})
 
 /**
@@ -38,13 +38,13 @@ export type DirectMessageParams<View extends "legacy" | "wire" = "legacy"> = {
 export type MessageCauseKind = "message" | "assignment" | "correction" | "action";
 
 export type RoleAddress = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     roleId:     string;
+    worldId:    string;
 }
 
-export type ScopeKind = "company" | "business";
+export type ScopeKind = "world" | "business";
 
 export type WorkspaceRef = {
     ownerDeviceId: string;
@@ -61,15 +61,15 @@ export type WorkspaceRef = {
  */
 export type CancelPeerMailParams = {
     commandId:        string;
-    source:           CompanyAddress;
+    source:           WorldAddress;
     sourceGeneration: number;
-    target:           CompanyAddress;
+    target:           WorldAddress;
 }
 
-export type CompanyAddress = {
-    companyId:  string;
+export type WorldAddress = {
     deviceId:   string;
     instanceId: string;
+    worldId:    string;
 }
 
 export type CancelPeerMailResult = {
@@ -88,13 +88,13 @@ export type DirectDispatchParams<View extends "legacy" | "wire" = "legacy"> = {
     body:        string;
     businessId?: string;
     causeId?:    string;
-    companyId?:  string;
     groupId?:    string;
     messageId:   string;
     offeredTo:   RoleAddress;
     relationId?: string;
     scope?:      ScopeKind;
     workspace:   WorkspaceRef;
+    worldId?:    string;
 } & (View extends "legacy" ? { scope?: "business" } : {})
 
 /**
@@ -119,15 +119,15 @@ export type PeerHello = {
 export type Channel = "control" | "chunks";
 
 /**
- * Fingerprint of the authenticated pairing public key (SHA-256 hex). A company holds its
- * named company. An executor serves the explicitly granted company addresses.
+ * Fingerprint of the authenticated pairing public key (SHA-256 hex). A world holds its
+ * named world. An executor serves the explicitly granted world addresses.
  */
 export type PeerIdentity = {
-    address:           InstanceAddress;
-    allowedCompanies?: CompanyAddress[];
-    companyId?:        string;
-    fingerprint:       string;
-    mode:              InstanceMode;
+    address:        InstanceAddress;
+    allowedWorlds?: WorldAddress[];
+    fingerprint:    string;
+    mode:           InstanceMode;
+    worldId?:       string;
 }
 
 export type InstanceAddress = {
@@ -135,13 +135,13 @@ export type InstanceAddress = {
     instanceId: string;
 }
 
-export type InstanceMode = "company" | "executor";
+export type InstanceMode = "world" | "executor";
 
 /**
  * pairingId refers to the one-time code exchange. The code itself is not part of a durable
  * command or audit record.
  */
-export type CompanyPairParams = {
+export type WorldPairParams = {
     pairingId: string;
     proof:     SignedProof;
     subject:   TrustSubject;
@@ -163,11 +163,11 @@ export type SignedProof = {
  */
 export type OwnerChallenge = {
     challengeId: string;
-    company:     CompanyAddress;
     controlId:   string;
     expiresAtMs: number;
     kind?:       PurpleKind;
     request:     ChallengeRequest;
+    world:       WorldAddress;
 }
 
 export type PurpleKind = "settings";
@@ -225,7 +225,7 @@ export type DeviceSignedProof = {
 }
 
 /**
- * Issued and consumed on this instance without a company database. Sign the complete UTF-8
+ * Issued and consumed on this instance without a world database. Sign the complete UTF-8
  * canonical JSON including kind and device. The registered local control supplies the
  * verification key.
  */
@@ -241,7 +241,7 @@ export type DeviceOwnerChallenge = {
 export type FluffyKind = "device";
 
 /**
- * Digest the complete local instance command, excluding proof, exactly as for a company
+ * Digest the complete local instance command, excluding proof, exactly as for a world
  * challenge. The operation binds the peer identity, trust version and pairing session.
  *
  * Lowercase SHA-256 of the UTF-8 JSON object {method, target, params, expectedVersion} with
@@ -277,7 +277,7 @@ export type DeviceChallengeRequest = {
 
 export type OperationEnum = "devices.pair" | "devices.unpair";
 
-export type CompanyUnpairParams = {
+export type WorldUnpairParams = {
     proof:   SignedProof;
     subject: TrustSubject;
 }
@@ -340,10 +340,10 @@ export type SnapshotPosition = {
  * Each operation specifies the address at which its owner accepts the request.
  */
 export type TargetAddress = {
-    companyId?: string;
     deviceId:   string;
     instanceId: string;
     roleId?:    string;
+    worldId?:   string;
 }
 
 export type DeviceCapabilities = {
@@ -363,7 +363,7 @@ export type PeerAssignmentLookup = {
 }
 
 /**
- * The origin mailbox identifies the issuing company, role and group conversation. Keep this
+ * The origin mailbox identifies the issuing world, role and group conversation. Keep this
  * ownership version and its participants when the origin is offline.
  */
 export type RemoteAssignmentRef = {
@@ -430,16 +430,16 @@ export type ScopedArtifactRef = {
 }
 
 /**
- * A workspace is selected separately. Company work omits businessId, business work
- * identifies both owners.
+ * A workspace is selected separately. World work omits businessId, business work identifies
+ * both owners.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type ExecutionScope = {
     businessId?: string;
-    companyId:   string;
     scope:       ScopeKind;
+    worldId:     string;
 }
 
 /**
@@ -482,11 +482,11 @@ export type Delivery = {
  * roleId.
  */
 export type MessageAuthor = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     kind:       InitiatorKind;
     subjectId:  string;
+    worldId:    string;
 }
 
 export type InitiatorKind = "owner" | "role" | "system";
@@ -525,7 +525,7 @@ export type AssignmentParticipant = {
 }
 
 /**
- * Original RawDesk round attempt. The role address names the holding company. The execution
+ * Original RawDesk round attempt. The role address names the holding world. The execution
  * endpoint is bound independently.
  */
 export type RoundRef = {
@@ -551,14 +551,13 @@ export type Message<View extends "legacy" | "wire" = "legacy"> = {
     causeKind?:     MessageCauseKind;
     commandId:      string;
     commitSequence: number;
-    companyId?:     string;
     conversationId: string;
     groupId?:       string;
     memberVersion:  number;
     mentions?:      RoleAddress[];
     messageId:      string;
     /**
-     * An empty list records a message for the company owner with no per-role delivery.
+     * An empty list records a message for the world owner with no per-role delivery.
      */
     recipients: RoleAddress[];
     /**
@@ -569,6 +568,7 @@ export type Message<View extends "legacy" | "wire" = "legacy"> = {
     scope?:      ScopeKind;
     sender:      MessageAuthor;
     workspace?:  WorkspaceRef;
+    worldId?:    string;
 } & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
 
 /**
@@ -579,11 +579,11 @@ export type Message<View extends "legacy" | "wire" = "legacy"> = {
 export type PeerMailRecord = {
     commandId:             string;
     paramsDigest:          string;
-    source:                CompanyAddress;
+    source:                WorldAddress;
     sourceCommitSequence:  number;
     sourceGeneration:      number;
     sourceSequence:        number;
-    target:                CompanyAddress;
+    target:                WorldAddress;
     targetCommitSequence?: number;
 }
 
@@ -622,7 +622,7 @@ export type ProgressClass = {
 }
 
 /**
- * The original command receipt on this company writer.
+ * The original command receipt on this world writer.
  */
 export type ReceiptRef = {
     commandId:      string;
@@ -647,11 +647,11 @@ export type PeerSequenceGap = {
 export type PeerMailAcknowledgementMail = {
     commandId:            string;
     paramsDigest:         string;
-    source:               CompanyAddress;
+    source:               WorldAddress;
     sourceCommitSequence: number;
     sourceGeneration:     number;
     sourceSequence:       number;
-    target:               CompanyAddress;
+    target:               WorldAddress;
     targetCommitSequence: number;
 }
 
@@ -759,11 +759,11 @@ export type GapElement = {
 export type DataMail = {
     commandId:             string;
     paramsDigest:          string;
-    source:                CompanyAddress;
+    source:                WorldAddress;
     sourceCommitSequence:  number;
     sourceGeneration:      number;
     sourceSequence:        number;
-    target:                CompanyAddress;
+    target:                WorldAddress;
     targetCommitSequence?: number;
 }
 
@@ -884,11 +884,11 @@ export type Retry = "sameCommand" | "reconcileFirst" | "loginAgain" | "correctIn
 
 export type PortPreviewReceiptState = "open" | "closed" | "failed";
 
-export type DeviceQueryTarget = import("../base/types.js").CompanyAddress | import("../base/types.js").InstanceAddress;
+export type DeviceQueryTarget = import("../base/types.js").WorldAddress | import("../base/types.js").InstanceAddress;
 
-export type PairParams = CompanyPairParams | DevicePairParams;
+export type PairParams = WorldPairParams | DevicePairParams;
 
-export type UnpairParams = CompanyUnpairParams | DeviceUnpairParams;
+export type UnpairParams = WorldUnpairParams | DeviceUnpairParams;
 
 export type SendMailParams = import("../collaboration/types.js").PeerSendParams | import("../collaboration/types.js").GroupPostParams | import("../collaboration/types.js").BlindReplyParams | import("../collaboration/types.js").RevealParams | import("../base/types.js").SendMessageParams | DirectMessageParams;
 
@@ -902,7 +902,7 @@ export type DeliverAssignmentParams = import("../work/types.js").PeerDeliverPara
 
 export type DeliverAssignmentResult = PeerMailRecord | import("../work/types.js").Delivery;
 
-export type AssignmentReadTarget = import("../base/types.js").RoleAddress | import("../base/types.js").CompanyAddress;
+export type AssignmentReadTarget = import("../base/types.js").RoleAddress | import("../base/types.js").WorldAddress;
 
 export type ReadAssignmentParams = PeerAssignmentLookup | import("../work/types.js").AssignmentKey;
 

@@ -3,8 +3,8 @@ import { expect, it, vi } from 'vitest';
 import { hostTools } from '../../../src/host-tools.js';
 
 it('returns a retryable approval lookup when the carrier moves during the tool probe', async () => {
-  const local = { deviceId: 'd', instanceId: 'prod' }, company = { ...local, companyId: 'c' };
-  const round = { role: { ...company, roleId: 'r' } }, tree = { launchId: 'launch' };
+  const local = { deviceId: 'd', instanceId: 'prod' }, world = { ...local, worldId: 'c' };
+  const round = { role: { ...world, roleId: 'r' } }, tree = { launchId: 'launch' };
   const child = Object.assign(new EventEmitter(), { connected: true, send: vi.fn() });
   const current = { tree, child, generation: 1, verified: true, open: { permit: { binding: { round } } },
     registration: { engineLaunchId: 'engine' }, header: {} };
@@ -17,6 +17,6 @@ it('returns a retryable approval lookup when the carrier moves during the tool p
     generation: 1, binding: { actionId: 'action', request: { target: { round } } } } });
   child.send.mockImplementation(packet => { if (packet.method === 'probeTool') child.emit('carrierChanged'); });
   const end = vi.fn();
-  await service.approval({ company, actionId: 'action' }, { end } as never, 'engine');
+  await service.approval({ world, actionId: 'action' }, { end } as never, 'engine');
   expect(JSON.parse(end.mock.calls[0]![0])).toMatchObject({ error: { code: 'HOST_OFFLINE', retry: 'sameCommand' } });
 });

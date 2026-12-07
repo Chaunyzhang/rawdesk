@@ -24,7 +24,7 @@ function nativeClient(endpoint: LocalEndpoint) {
   } catch (error) {
     if (error instanceof SyntaxError) throw localFailure('INSTANCE_MISMATCH');
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    config = { address, kind: address.instanceId === 'prod' ? 'production' : 'test', mode: 'company' };
+    config = { address, kind: address.instanceId === 'prod' ? 'production' : 'test', mode: 'world' };
   }
   if (!getValidator('#/definitions/InstanceConfiguration')(config) || !isDeepStrictEqual(config.address, address) ||
       (process.env.RAWDESK_INSTANCE_MODE !== undefined && process.env.RAWDESK_INSTANCE_MODE !== config.mode)) {

@@ -13,16 +13,16 @@ import { createSystemKeys, type NativeKeys } from '../../../src/native-owner/key
 import { reviewOperation } from '../../../src/native-owner/review.js';
 import { bindDeviceIdentity, bindOwnerClient } from '../../../src/native-owner/service.js';
 
-const local: InstanceConfiguration = { address: { deviceId: 'second', instanceId: 'test' }, mode: 'company', kind: 'test' };
-const company = { ...local.address, companyId: 'studio' };
+const local: InstanceConfiguration = { address: { deviceId: 'second', instanceId: 'test' }, mode: 'world', kind: 'test' };
+const world = { ...local.address, worldId: 'studio' };
 const peer: TrustSubject = { peer: { address: { deviceId: 'remote', instanceId: 'alpha' }, mode: 'executor',
-  fingerprint: '67'.repeat(32), allowedCompanies: [company] }, connectionGeneration: 4 };
+  fingerprint: '67'.repeat(32), allowedWorlds: [world] }, connectionGeneration: 4 };
 const pairingId = 'private-test-pairing-reference';
-const change = { method: 'devices.pair', target: company, params: { subject: peer, pairingId }, expectedVersion: 0 } as const;
+const change = { method: 'devices.pair', target: world, params: { subject: peer, pairingId }, expectedVersion: 0 } as const;
 const details = canonicalJson(change);
 const now = () => 100;
 const clockExpiry = 160;
-const challengeFor = (controlId: string): OwnerChallenge => ({ controlId, company, challengeId: 'original-nonce',
+const challengeFor = (controlId: string): OwnerChallenge => ({ controlId, world, challengeId: 'original-nonce',
   expiresAtMs: clockExpiry, request: trustChallengeRequest(change) });
 
 const digest = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
@@ -133,9 +133,9 @@ it.each(['win32', 'linux'] as const)('%s signs only the confirmed original bytes
     expect(verify('sha256', original, publicKey, signature)).toBe(true);
     expect(verify('sha256', ownerChallengeBytes({ ...challenge, challengeId: 'another' }), publicKey, signature)).toBe(false);
 
-    // Use the actual company writer's verifier, with just its already-issued row.
+    // Use the actual world writer's verifier, with just its already-issued row.
     const control = { controlId: record.controlId, address: local.address, publicKey };
-    const tx: TransactionReader = { company, commitSequence: 1, findReceipt: () => undefined,
+    const tx: TransactionReader = { world, commitSequence: 1, findReceipt: () => undefined,
       readRow: ref => ref.domain === 'owner.challenge' && ref.id === challenge.challengeId ? { version: 1, value: challenge } : undefined };
     const auth = ownerAuthorization({ ...change, protocolMajor: 1, commandId: 'pair' },
       { source: local.address, sourceGeneration: 1, subjectId: 'owner', principal: 'owner' },
@@ -215,14 +215,14 @@ it('reports expiry when the helper timeout fires one millisecond early', async (
   } finally { f.close(); }
 });
 
-function companyRequest(controlId: string, operation: OwnerChallenge['request']['operation'], targetId: string, params: object) {
-  const details = canonicalJson({ method: operation, target: company, expectedVersion: 3, params });
-  const challenge: OwnerChallenge = { company, controlId, challengeId: 'company-decision', expiresAtMs: clockExpiry,
+function worldRequest(controlId: string, operation: OwnerChallenge['request']['operation'], targetId: string, params: object) {
+  const details = canonicalJson({ method: operation, target: world, expectedVersion: 3, params });
+  const challenge: OwnerChallenge = { world, controlId, challengeId: 'world-decision', expiresAtMs: clockExpiry,
     request: { operation, targetId, targetVersion: 3, operationDigest: digest(details) } };
   return { challenge, details };
 }
 
-const role = { ...company, roleId: 'editor' };
+const role = { ...world, roleId: 'editor' };
 const round = { role, occupancyGeneration: 2, sessionId: 'session', roundId: 'round', attemptId: 'attempt' };
 const legacy = {
   actionId: 'publish-action', businessId: 'news', execution: local.address,
@@ -233,29 +233,29 @@ const legacy = {
   target: { kind: 'object', objectId: 'article', version: '2' }, grantVersion: 1, ruleVersion: 2, expiresAtMs: clockExpiry,
 };
 
-it.each(['approvals.approve', 'approvals.reject'] as const)('%s signs legacy and explicit ownership only for the issuing company', async method => {
+it.each(['approvals.approve', 'approvals.reject'] as const)('%s signs legacy and explicit ownership only for the issuing world', async method => {
   const f = fixture('win32');
   try {
     const { client, record } = await f.enroll(local, f.root);
     function decide(action: object) {
       const binding = canonicalJson(action);
-      const { challenge, details } = companyRequest(record.controlId, method, 'card', { actionId: legacy.actionId,
+      const { challenge, details } = worldRequest(record.controlId, method, 'card', { actionId: legacy.actionId,
         approvalId: 'card', bindingDigest: digest(binding), ...(method === 'approvals.reject' && { reason: 'needs revision' }) });
       return client.confirm(challenge, details, binding);
     }
-    const scoped = { ...legacy, scope: 'business', companyId: company.companyId };
-    const { businessId, ...companyAction } = legacy;
-    for (const binding of [legacy, scoped, { ...companyAction, scope: 'company', companyId: company.companyId }]) {
+    const scoped = { ...legacy, scope: 'business', worldId: world.worldId };
+    const { businessId, ...worldAction } = legacy;
+    for (const binding of [legacy, scoped, { ...worldAction, scope: 'world', worldId: world.worldId }]) {
       expect((await decide(binding)).challenge.request.operation).toBe(method);
       const prompt = f.vault.prompts.at(-1)!;
       for (const shown of [method, 'publish', 'article', ...(method === 'approvals.reject' ? ['needs revision'] : [])])
         expect(prompt).toContain(shown);
     }
     const before = f.vault.prompts.length;
-    const foreign = { ...role, companyId: 'another-company' };
+    const foreign = { ...role, worldId: 'another-world' };
     for (const binding of [{ ...legacy, mailbox: { ...legacy.mailbox, role: foreign } },
       { ...legacy, originalAction: { ...legacy.originalAction, round: { ...round, role: foreign } } },
-      { ...scoped, companyId: foreign.companyId }]) {
+      { ...scoped, worldId: foreign.worldId }]) {
       await expect(decide(binding)).rejects.toThrow('OWNER_DIGEST_MISMATCH');
     }
     expect(f.vault.prompts).toHaveLength(before);
@@ -264,8 +264,8 @@ it.each(['approvals.approve', 'approvals.reject'] as const)('%s signs legacy and
 
 const grant = { businessId: 'news', execution: local.address, credentialRef: 'editor-ref', granted: true };
 const settings = [
-  { operation: 'budget.setLimit', target: 'budget.limit:company:studio',
-    params: { limit: { scope: { kind: 'company', scopeId: 'studio', currency: 'USD' }, limit: 1250000 } }, shown: ['1.25 USD'] },
+  { operation: 'budget.setLimit', target: 'budget.limit:world:studio',
+    params: { limit: { scope: { kind: 'world', scopeId: 'studio', currency: 'USD' }, limit: 1250000 } }, shown: ['1.25 USD'] },
   { operation: 'budget.setLimit', target: 'budget.limit:accountWindow:account:weekly',
     params: { limit: { scope: { kind: 'accountWindow', scopeId: 'account', windowId: 'weekly' }, limit: 125 } }, shown: ['1.25%', 'weekly'] },
   { operation: 'budget.setLimit', target: 'budget.limit:accountCredits:account',
@@ -283,8 +283,8 @@ it.each(settings)('signs $operation for $target and shows its effect', async ({ 
   const f = fixture('linux');
   try {
     const { client, record } = await f.enroll(local, f.root);
-    const request = companyRequest(record.controlId, operation, target, params);
+    const request = worldRequest(record.controlId, operation, target, params);
     expect((await client.confirm(request.challenge, request.details)).challenge).toEqual(request.challenge);
-    for (const part of [operation === 'budget.setLimit' ? '公司「studio」的预算设置' : operation, ...shown]) expect(f.vault.prompts.at(-1)).toContain(part);
+    for (const part of [operation === 'budget.setLimit' ? '世界「studio」的预算设置' : operation, ...shown]) expect(f.vault.prompts.at(-1)).toContain(part);
   } finally { f.close(); }
 });

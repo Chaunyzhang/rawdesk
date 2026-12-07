@@ -43,7 +43,7 @@ export function rootCredentialReader(driverLaunchId: string, call: <T>(method: s
     if (isDeepStrictEqual(header.sender, header.receiver))
       return { environment: await call<Record<string,string>>('credentials'), systemPrompt };
     const { round, execution, businessId } = binding;
-    const placement = { company: { ...header.sender, companyId: round.role.companyId }, tree, round, execution,
+    const placement = { world: { ...header.sender, worldId: round.role.worldId }, tree, round, execution,
       ...(businessId !== undefined && { businessId }) };
     const result = await call<{ environment: Record<string,string>; held: RootGrant[];
       missing: { credentialRef: string; resourceKind?: string; reason: string }[] }>('credentials', {
@@ -126,7 +126,7 @@ export interface SessionPorts<Frame extends SessionOpen = D.OpenRound> {
   // Atomically verify the entire issued binding and consume the original one-use permit.
   consumePermit(permit: Frame['permit']): Promise<'consumed' | 'alreadyUsed'>;
   // Supply Task-7's pure modelUsageDifferences. The host only emits usage frames;
-  // pricing and ledger writes stay on the company writer.
+  // pricing and ledger writes stay on the world writer.
   modelUsageDifferences: ModelUsageDifferences;
   // Owned by the trusted permission path. A new engine link does not replace this call.
   decide(target: D.VendorRoundRef, call: PermissionCall): Promise<PermissionDecision>;

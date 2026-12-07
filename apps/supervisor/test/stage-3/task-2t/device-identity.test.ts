@@ -29,7 +29,7 @@ it('registers the platform device key with the real pairing transport for two in
   vi.stubEnv('RAWDESK_NOFILE', '65536');
   vi.stubEnv('RAWDESK_HANDLE_CAPACITY', '65536');
   try {
-    for (const [platform, mode] of [['win32', 'company'], ['linux', 'executor']] as const) {
+    for (const [platform, mode] of [['win32', 'world'], ['linux', 'executor']] as const) {
       const endpoint = { instanceId: 'prod', instanceRoot: join(root, platform, 'instances', 'prod') };
       const address = installLocalIdentity(endpoint);
       const config = { kind: 'production', mode, address } as const;
@@ -44,7 +44,7 @@ it('registers the platform device key with the real pairing transport for two in
       });
       Object.defineProperty(process, 'platform', { value: platform });
       const guard = await startSupervisor(endpoint, root, runtime, 'fixture', undefined, {
-        settings: { host: '127.0.0.1', port: 0, companyId: 'studio' },
+        settings: { host: '127.0.0.1', port: 0, worldId: 'studio' },
         bindListener: async () => 49158,
       });
       guards.push(guard);

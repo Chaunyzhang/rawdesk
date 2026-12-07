@@ -6,7 +6,7 @@ import { getValidator as work } from '@rawdesk/contracts/work/validate';
 import { getValidator as collab } from '@rawdesk/contracts/collaboration/validate';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { business, editor, fixture, owner, host, shop } from '../../stage-2/task-4/fixture.js';
-import { company, opened, deliveryCommands, peer, setExecutionTrust } from './fixture.js';
+import { world, opened, deliveryCommands, peer, setExecutionTrust } from './fixture.js';
 
 it('keeps unreceived objects out of the mailbox and accepts text and reported test results', async () => {
   const f = fixture();
@@ -31,7 +31,7 @@ it('accepts previous request shapes and adds a disjoint versioned execution-file
   const envelope = { commandId: 'original', protocolMajor: 1, target: editor };
   const deliver = { assignmentId: 'a', messageId: 'm', body: '完成', artifacts: [] };
   const ref = { holder: host, artifactId: 'file', version: 1, digest: 'b'.repeat(64) };
-  const asset = { version: ref, scope: { companyId: 'studio', scope: 'company' } };
+  const asset = { version: ref, scope: { worldId: 'studio', scope: 'world' } };
   const executionFile = { version: 1, digest: ref.digest, identity: { volumeId: '1', fileId: '2' },
     location: { holder: host, rootId: 'root', relativePath: 'notes.txt' } };
   const register = (params: object) => ({ ...envelope, method: 'artifacts.register', params });
@@ -54,7 +54,7 @@ it('rechecks the pairing after the host effect and before writing the return let
     const commit = 'b'.repeat(40), commandId = 'return';
     const { run } = deliveryCommands(f, '', async () => {
       setExecutionTrust(f, peer, false);
-      const path = createHash('sha256').update(canonicalJson([company, assignmentId, round.attemptId, commandId])).digest('hex');
+      const path = createHash('sha256').update(canonicalJson([world, assignmentId, round.attemptId, commandId])).digest('hex');
       return { commit, ref: 'refs/heads/rawdesk-delivery/' + path };
     });
     const wire = { protocolMajor: 1, method: 'assignments.deliver', commandId, target: editor,

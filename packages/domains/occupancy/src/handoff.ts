@@ -40,7 +40,7 @@ export function placementReceipt(handoff: PlacementHandoff): PlacementReceipt {
     ...(state === 'active' && { sessionId: handoff.successor!.settings.sessionId }) };
 }
 
-// The account binding, session and generation become visible in the same company commit.
+// The account binding, session and generation become visible in the same world commit.
 function appoint(tx: Reader, record: PlacementHandoff) {
   const { role, generation, successor, handoffId, operation } = record;
   const { settings, binding } = successor!;

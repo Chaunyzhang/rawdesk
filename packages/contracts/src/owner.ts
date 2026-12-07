@@ -1,4 +1,4 @@
-import { canonicalJson, type CompanyAddress, type InstanceAddress, type WireCommandEnvelope } from './base.js';
+import { canonicalJson, type WorldAddress, type InstanceAddress, type WireCommandEnvelope } from './base.js';
 import type { DeviceOwnerChallenge, OwnerChallenge, OwnerDecision, ScopeGrant, SettingsChange } from '../generated/owner/types.js';
 
 export type * from '../generated/owner/types.js';
@@ -10,9 +10,9 @@ export function ownerChallengeBytes(challenge: OwnerChallenge | DeviceOwnerChall
 // An older signer validates the fields it understands, but hashes and returns
 // the original envelope, including future metadata from the issuing engine.
 export function ownerChallengeFields(challenge: OwnerChallenge | DeviceOwnerChallenge) {
-  if (!challenge || typeof challenge !== 'object' || !('company' in challenge) || 'device' in challenge) return challenge;
-  const { challengeId, controlId, company, request, expiresAtMs } = challenge;
-  return { challengeId, controlId, company, request, expiresAtMs, ...('kind' in challenge && { kind: challenge.kind }) };
+  if (!challenge || typeof challenge !== 'object' || !('world' in challenge) || 'device' in challenge) return challenge;
+  const { challengeId, controlId, world, request, expiresAtMs } = challenge;
+  return { challengeId, controlId, world, request, expiresAtMs, ...('kind' in challenge && { kind: challenge.kind }) };
 }
 
 // Supplied by the authenticated local connection after looking up its registered
@@ -25,16 +25,16 @@ export interface LocalOwnerControl {
 
 export function isChallengeControl(
   control: (Omit<LocalOwnerControl, 'principal'> & { principal: 'owner' | 'role' | 'device' }) | undefined,
-  target: CompanyAddress | InstanceAddress, challenge: OwnerChallenge | (DeviceOwnerChallenge & { company?: CompanyAddress }),
+  target: WorldAddress | InstanceAddress, challenge: OwnerChallenge | (DeviceOwnerChallenge & { world?: WorldAddress }),
 ): boolean {
   if (control?.principal !== 'owner') return false;
-  const companyTarget = 'companyId' in target && target.companyId !== undefined;
+  const worldTarget = 'worldId' in target && target.worldId !== undefined;
   if (!challenge || typeof challenge !== 'object') return false;
-  const companyChallenge = 'company' in challenge && !!challenge.company && !('device' in challenge) &&
+  const worldChallenge = 'world' in challenge && !!challenge.world && !('device' in challenge) &&
     (challenge.kind === undefined || challenge.kind === 'settings');
-  const deviceChallenge = challenge.kind === 'device' && !!challenge.device && !('company' in challenge);
-  if (companyTarget ? !companyChallenge || target.companyId !== challenge.company.companyId : !deviceChallenge) return false;
-  const issuer = companyChallenge ? challenge.company : deviceChallenge ? challenge.device : undefined;
+  const deviceChallenge = challenge.kind === 'device' && !!challenge.device && !('world' in challenge);
+  if (worldTarget ? !worldChallenge || target.worldId !== challenge.world.worldId : !deviceChallenge) return false;
+  const issuer = worldChallenge ? challenge.world : deviceChallenge ? challenge.device : undefined;
   if (!issuer) return false;
   return control.controlId === challenge.controlId &&
     control.address.deviceId === target.deviceId && control.address.instanceId === target.instanceId &&
@@ -54,11 +54,11 @@ export function scopeGrantKeys(grant: Omit<ScopeGrant, 'granted'>) {
 
 // Compare the identities inside an already structurally validated edit. An omitted
 // resource kind uses the same credential row as the explicit default.
-export function sameSettingsTarget(item: SettingsChange, companyId: string) {
+export function sameSettingsTarget(item: SettingsChange, worldId: string) {
   if (item.method === 'budget.setLimit') {
     const scope = item.params.limit!.scope;
     return canonicalJson(item.before.limit!.scope) === canonicalJson(scope) &&
-      (scope.kind !== 'company' || scope.scopeId === companyId);
+      (scope.kind !== 'world' || scope.scopeId === worldId);
   }
   if (item.method === 'privacy.setGrant') {
     const from = item.before.grant!, to = item.params.grant!;
@@ -69,14 +69,14 @@ export function sameSettingsTarget(item: SettingsChange, companyId: string) {
   return true;
 }
 
-// Public byte contracts used by desktop, CLI, company writer and the presence services.
+// Public byte contracts used by desktop, CLI, world writer and the presence services.
 export function ownerOperationBytes(command: Pick<WireCommandEnvelope, 'method' | 'target' | 'params' | 'expectedVersion'>): string {
   const { proof, desktop, ...params } = command.params;
   return canonicalJson({ method: command.method, target: command.target, expectedVersion: command.expectedVersion, params });
 }
 
-export function settingsChallengeRequest(target: CompanyAddress, settingsBytes: string, operationDigest: string) {
-  return { operation: 'owner.applySettings', operationDigest, targetId: 'owner.settings:' + target.companyId,
+export function settingsChallengeRequest(target: WorldAddress, settingsBytes: string, operationDigest: string) {
+  return { operation: 'owner.applySettings', operationDigest, targetId: 'owner.settings:' + target.worldId,
     targetVersion: 0, settingsBytes };
 }
 

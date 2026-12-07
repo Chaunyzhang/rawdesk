@@ -167,7 +167,7 @@ function verify(actual: unknown, expected: string) {
       !timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'))) throw localFailure('ACCESS_DENIED');
 }
 
-type Handle = (frame: { kind: string; companyId?: string; mailWriter?: boolean; request: WireCommandEnvelope }, source: InstanceAddress,
+type Handle = (frame: { kind: string; worldId?: string; mailWriter?: boolean; request: WireCommandEnvelope }, source: InstanceAddress,
   signal: AbortSignal) => AsyncIterable<unknown>;
 type HandlePreview = (request: WireCommandEnvelope, wire: PreviewChannel, signal: AbortSignal) => Promise<void>;
 
@@ -242,10 +242,10 @@ async function open(endpoint: LocalEndpoint, identity: LocalIdentity, service: s
   }
 }
 
-async function discover(endpoint: LocalEndpoint, identity: LocalIdentity, signal?: AbortSignal, companyId?: string, mailWriter = false) {
+async function discover(endpoint: LocalEndpoint, identity: LocalIdentity, signal?: AbortSignal, worldId?: string, mailWriter = false) {
   const { socket, wire } = await open(endpoint, identity, 'supervisor', signal);
   try {
-    await wire.send({ kind: 'discover', companyId, ...(mailWriter && { mailWriter }) });
+    await wire.send({ kind: 'discover', worldId, ...(mailWriter && { mailWriter }) });
     const writer: EngineEndpointRegistration = (await wire.read()).value;
     if (writer.deviceId !== identity.instance.deviceId || writer.instanceId !== identity.instance.instanceId) {
       throw localFailure('INSTANCE_MISMATCH');
@@ -259,7 +259,7 @@ function clientFor(endpoint: LocalEndpoint, identity: LocalIdentity, fixedServic
     let socket: Socket | undefined;
     let sent = false;
     try {
-      const service = selected ?? await discover(endpoint, identity, signal, request.target.companyId);
+      const service = selected ?? await discover(endpoint, identity, signal, request.target.worldId);
       const connection = await open(endpoint, identity, service, signal);
       socket = connection.socket;
       signal?.throwIfAborted();
@@ -293,7 +293,7 @@ function clientFor(endpoint: LocalEndpoint, identity: LocalIdentity, fixedServic
       try {
         const mail = !fixedService && (request.method === 'conversation.send' ||
           (request.method === 'session.command' && (request.params.command as WireCommandEnvelope)?.method === 'conversation.send'));
-        const discoverWriter = () => discover(endpoint, identity, signal, request.target.companyId, true);
+        const discoverWriter = () => discover(endpoint, identity, signal, request.target.worldId, true);
         let selected = mail ? await discoverWriter() : fixedService;
         for (;;) {
           try {

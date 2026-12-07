@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import { checkPeerIdentity, type TrustSubject } from '@rawdesk/contracts/devices';
 import { getValidator } from '@rawdesk/contracts/devices/validate';
 import type { OwnerDecision } from '@rawdesk/contracts/owner';
@@ -16,7 +16,7 @@ function connectionRef(peer: InstanceAddress) {
   return { ...trustRef(peer), domain: 'devices.connection' };
 }
 
-export function readCompanyTrust(tx: PrivacyReader, peer: InstanceAddress) {
+export function readWorldTrust(tx: PrivacyReader, peer: InstanceAddress) {
   const row = tx.readRow(trustRef(peer));
   if (!row) return;
   const record = row.value as TrustRecord;
@@ -29,24 +29,24 @@ function deny(code: 'ACCESS_DENIED' | 'PEER_IDENTITY_MISMATCH' | 'WRITE_CONFLICT
   throw Object.assign(new Error(location), { code, location });
 }
 
-function requireExecutorScope(subject: TrustSubject, company: CompanyAddress) {
+function requireExecutorScope(subject: TrustSubject, world: WorldAddress) {
   const { peer } = subject;
-  if (peer.mode === 'executor' && checkPeerIdentity(peer, peer, company))
+  if (peer.mode === 'executor' && checkPeerIdentity(peer, peer, world))
     deny('PEER_IDENTITY_MISMATCH', 'devices.pairing.subject');
 }
 
-// Scoped to one company's active writer. The authenticated channel installs
+// Scoped to one world's active writer. The authenticated channel installs
 // its observed exchange and releases it on disconnect. Restart drops pending
-// exchanges; committed trust and its revocation stay in the company database.
-export function companyPairings(company: CompanyAddress, now = Date.now) {
+// exchanges; committed trust and its revocation stay in the world database.
+export function worldPairings(world: WorldAddress, now = Date.now) {
   const exchanges = new Map<string, PairingExchange & { trustVersion: number; expiresAtMs: number }>();
   return {
     observe(tx: PrivacyReader, exchange: PairingExchange) {
-      if (!isDeepStrictEqual(tx.company, company) || !getValidator('#/definitions/TrustSubject')(exchange.subject))
+      if (!isDeepStrictEqual(tx.world, world) || !getValidator('#/definitions/TrustSubject')(exchange.subject))
         deny('PEER_IDENTITY_MISMATCH', 'devices.pairing.subject');
-      requireExecutorScope(exchange.subject, tx.company);
+      requireExecutorScope(exchange.subject, tx.world);
       const ref = trustRef(exchange.subject.peer.address);
-      const current = readCompanyTrust(tx, exchange.subject.peer.address);
+      const current = readWorldTrust(tx, exchange.subject.peer.address);
       const previous = exchanges.get(ref.id);
       const generation = exchange.subject.connectionGeneration;
       const at = now();
@@ -64,25 +64,25 @@ export function companyPairings(company: CompanyAddress, now = Date.now) {
       const { id } = trustRef(peer);
       if (exchanges.get(id)?.pairingId === pairingId) exchanges.delete(id);
     },
-    current(target: CompanyAddress, peer: InstanceAddress) {
-      if (isDeepStrictEqual(target, company)) return structuredClone(exchanges.get(trustRef(peer).id));
+    current(target: WorldAddress, peer: InstanceAddress) {
+      if (isDeepStrictEqual(target, world)) return structuredClone(exchanges.get(trustRef(peer).id));
     },
   };
 }
 
-export function changeCompanyTrust(tx: PrivacyReader, subject: TrustSubject, pairingId: string | undefined,
-  decision: OwnerDecision, pairings: ReturnType<typeof companyPairings>) {
+export function changeWorldTrust(tx: PrivacyReader, subject: TrustSubject, pairingId: string | undefined,
+  decision: OwnerDecision, pairings: ReturnType<typeof worldPairings>) {
   const ref = trustRef(subject.peer.address);
-  const current = readCompanyTrust(tx, subject.peer.address);
+  const current = readWorldTrust(tx, subject.peer.address);
   const version = current?.version ?? 0;
   const paired = decision.operation === 'devices.pair';
   if ((!paired && decision.operation !== 'devices.unpair') || decision.targetId !== ref.domain + ':' + ref.id)
     deny('ACCESS_DENIED', 'owner.proof.target');
   if (decision.targetVersion !== version) deny('WRITE_CONFLICT', 'expectedVersion');
   if (paired) {
-    requireExecutorScope(subject, tx.company);
+    requireExecutorScope(subject, tx.world);
     if (current && subject.connectionGeneration <= current.connectionGeneration) deny('WRITE_CONFLICT', 'devices.connectionGeneration');
-    const exchange = pairings.current(tx.company, subject.peer.address);
+    const exchange = pairings.current(tx.world, subject.peer.address);
     if (!pairingId || !exchange || exchange.pairingId !== pairingId || exchange.trustVersion !== version ||
         exchange.expiresAtMs <= decision.decidedAtMs) deny('ACCESS_DENIED', 'devices.pairing');
     if (!isDeepStrictEqual(exchange.subject, subject)) deny('PEER_IDENTITY_MISMATCH', 'devices.pairing.subject');
@@ -96,18 +96,18 @@ export function changeCompanyTrust(tx: PrivacyReader, subject: TrustSubject, pai
   } satisfies TrustRecord } }] };
 }
 
-function trustedPeer(tx: PrivacyReader, subject: TrustSubject, company: CompanyAddress) {
-  const record = readCompanyTrust(tx, subject.peer.address);
+function trustedPeer(tx: PrivacyReader, subject: TrustSubject, world: WorldAddress) {
+  const record = readWorldTrust(tx, subject.peer.address);
   if (!record?.paired) deny('ACCESS_DENIED', 'devices.trust');
-  if ((record.peer.mode === 'executor' && !isDeepStrictEqual(tx.company, company)) ||
-      checkPeerIdentity(record.peer, subject.peer, company)) deny('PEER_IDENTITY_MISMATCH', 'devices.trust.peer');
+  if ((record.peer.mode === 'executor' && !isDeepStrictEqual(tx.world, world)) ||
+      checkPeerIdentity(record.peer, subject.peer, world)) deny('PEER_IDENTITY_MISMATCH', 'devices.trust.peer');
   return record;
 }
 
-// The company writer applies this change after authenticating a new connection.
+// The world writer applies this change after authenticating a new connection.
 // Its generation survives disconnect without changing the owner's grant version.
-export function reconnectCompanyPeer(tx: PrivacyReader, subject: TrustSubject, company: CompanyAddress) {
-  const record = trustedPeer(tx, subject, company);
+export function reconnectWorldPeer(tx: PrivacyReader, subject: TrustSubject, world: WorldAddress) {
+  const record = trustedPeer(tx, subject, world);
   if (!Number.isSafeInteger(subject.connectionGeneration) || subject.connectionGeneration <= record.connectionGeneration)
     deny('WRITE_CONFLICT', 'devices.connectionGeneration');
   const ref = connectionRef(subject.peer.address);
@@ -117,9 +117,9 @@ export function reconnectCompanyPeer(tx: PrivacyReader, subject: TrustSubject, c
   } } }] };
 }
 
-export function requireCompanyPeer(tx: PrivacyReader, subject: TrustSubject, company: CompanyAddress,
+export function requireWorldPeer(tx: PrivacyReader, subject: TrustSubject, world: WorldAddress,
   link: { connectionGeneration: number; trustVersion: number }) {
-  const record = trustedPeer(tx, subject, company);
+  const record = trustedPeer(tx, subject, world);
   if (record.version !== link.trustVersion) deny('WRITE_CONFLICT', 'devices.trust.version');
   if (subject.connectionGeneration !== link.connectionGeneration || link.connectionGeneration !== record.connectionGeneration)
     deny('WRITE_CONFLICT', 'devices.connectionGeneration');

@@ -19,7 +19,7 @@ type RowRef = { domain: string; id: string };
 type Reader = { readRow(ref: RowRef): { version: number; value: Record<string, unknown> } | undefined };
 const valid = getValidator('#/definitions/WorkspaceWriteReceipt');
 
-// Record the verified evidence in the caller's company transaction. An
+// Record the verified evidence in the caller's world transaction. An
 // indeterminate action can acquire a receipt later under the original key.
 export function recordFileReceipt(tx: Reader, origin: FileOrigin, commandId: string,
   target: WorkspaceLocation, receipt: WorkspaceWriteReceipt) {

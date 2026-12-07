@@ -6,8 +6,8 @@ import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import type { AuthenticatedCaller, WriteTransaction, TransactionPort } from '@rawdesk/command-runtime/ports';
 import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { ManagedAction } from '@rawdesk/contracts/approval';
-import type { CompanyAddress, Message, RoleAddress } from '@rawdesk/contracts/base';
-import { sameCompany } from '@rawdesk/contracts/devices';
+import type { WorldAddress, Message, RoleAddress } from '@rawdesk/contracts/base';
+import { sameWorld } from '@rawdesk/contracts/devices';
 import type { CollectionPosition } from '@rawdesk/contracts/original';
 import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
@@ -25,10 +25,10 @@ function indexMail(tx: WriteTransaction, mail: Message<'wire'>) {
   put(tx, key, { messageIds: [...prior ?? [], mail.messageId] });
 }
 
-export function startCollection({ finalReader, closeFinalReaders }: FinalReaders, options: Start, company: CompanyAddress, db: DatabaseSync, transactions: TransactionPort) {
-  const reader = finalReader(options, company.companyId);
+export function startCollection({ finalReader, closeFinalReaders }: FinalReaders, options: Start, world: WorldAddress, db: DatabaseSync, transactions: TransactionPort) {
+  const reader = finalReader(options, world.worldId);
   const publications = new BroadcastChannel(options.launch + '/published');
-  const roundCommits = new BroadcastChannel(options.launch + '/' + company.companyId + '/roundCommits');
+  const roundCommits = new BroadcastChannel(options.launch + '/' + world.worldId + '/roundCommits');
   const stopped = new AbortController();
   const drafts: DraftSink = input => reader.request({ kind: 'speechDraft', input });
   let changed = new AbortController();
@@ -65,7 +65,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
         if (ref.domain === 'organization.role') {
           configurationBytes(tx, options, { execution: options.instance, kind: 'settings', ownerId: ref.id, version: String(next.version) });
         }
-        if ((ref.domain === 'organization.company' || ref.domain === 'organization.role') && typeof next.value.presetId === 'string') {
+        if ((ref.domain === 'organization.world' || ref.domain === 'organization.role') && typeof next.value.presetId === 'string') {
           configurationBytes(tx, options, { execution: options.instance, kind: 'preset', ownerId: next.value.presetId,
             version: String(next.value.presetVersion), ...(ref.domain === 'organization.role' && { roleKey: String(next.value.key) }) });
         }
@@ -74,9 +74,9 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
           const approval = mail.causeKind === 'action' && mail.causeId && !mail.recipients.length
             ? tx.readRow({ domain: 'approvals.action', id: mail.causeId })?.value as ManagedAction<'wire'> | undefined : undefined;
           const original = approval?.binding.mailbox.conversationId === mail.conversationId ? approval.binding.originalAction : undefined;
-          const localRecipient = mail.recipients.find(role => sameCompany(role, company));
-          const role = original?.round.role ?? (mail.sender.kind === 'role' && sameCompany(mail.sender, company)
-            ? { ...company, roleId: mail.sender.subjectId } : localRecipient);
+          const localRecipient = mail.recipients.find(role => sameWorld(role, world));
+          const role = original?.round.role ?? (mail.sender.kind === 'role' && sameWorld(mail.sender, world)
+            ? { ...world, roleId: mail.sender.subjectId } : localRecipient);
           if (role) {
             const session = (caller as ReturnType<typeof sessionCaller>).session;
             const scope = workScope(tx, mail.scope || mail.businessId ? mail : session ?? {}, localRecipient ?? role);
@@ -114,7 +114,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
     return result;
   } };
   const owner: AuthenticatedCaller = { principal: 'owner', subjectId: 'owner', sourceGeneration: 1, source: options.instance };
-  const internal = (method: string) => ({ protocolMajor: 1, commandId: randomUUID(), method, target: company, params: {} });
+  const internal = (method: string) => ({ protocolMajor: 1, commandId: randomUUID(), method, target: world, params: {} });
   let finished: Promise<void> | undefined;
   function start() {
     if (finished) return;
@@ -145,7 +145,7 @@ export function startCollection({ finalReader, closeFinalReaders }: FinalReaders
         return position;
       },
     }, stopped.signal);
-    void finished.catch(error => console.error('Final collection', company.companyId, error));
+    void finished.catch(error => console.error('Final collection', world.worldId, error));
   }
   return { writer, drafts, start, register: (writer: WriterIdentity) => publications.postMessage({ writer }), stop: () => stopped.abort(), async close() {
     stopped.abort();

@@ -3,12 +3,12 @@ import type { CommandEnvelope, MessageAuthor } from '@rawdesk/contracts/base';
 import { sendMessage } from '../../src/mailbox.js';
 
 it('keeps the complete first letter, sender and frozen delivery for its role', () => {
-  const company = { deviceId: 'installed-mac', instanceId: 'dev', companyId: 'company' };
-  const recipient = { ...company, roleId: 'ceo' };
-  const workspace = { ownerDeviceId: company.deviceId, rootId: 'selected-root', relativePath: '.' };
-  const sender: MessageAuthor = { ...company, kind: 'owner', subjectId: 'boss' };
+  const world = { deviceId: 'installed-mac', instanceId: 'dev', worldId: 'world' };
+  const recipient = { ...world, roleId: 'ceo' };
+  const workspace = { ownerDeviceId: world.deviceId, rootId: 'selected-root', relativePath: '.' };
+  const sender: MessageAuthor = { ...world, kind: 'owner', subjectId: 'boss' };
   const command: CommandEnvelope<'conversation.send'> = {
-    protocolMajor: 1, commandId: 'post', method: 'conversation.send', target: company,
+    protocolMajor: 1, commandId: 'post', method: 'conversation.send', target: world,
     params: {
       messageId: 'letter', conversationId: 'chat', body: '第一封信\n请读原文。', causeId: 'instruction',
       recipients: [recipient], workspace,
@@ -26,17 +26,17 @@ it('keeps the complete first letter, sender and frozen delivery for its role', (
 });
 
 it('adds a new recipient once and freezes the new version and workspace on that letter', () => {
-  const company = { deviceId: 'installed-mac', instanceId: 'dev', companyId: 'company' };
-  const ceo = { ...company, roleId: 'ceo' };
-  const leader = { ...company, roleId: 'leader' };
-  const sender: MessageAuthor = { ...company, kind: 'owner', subjectId: 'boss' };
-  const ceoMember: MessageAuthor = { ...company, kind: 'role', subjectId: ceo.roleId };
-  const leaderMember: MessageAuthor = { ...company, kind: 'role', subjectId: leader.roleId };
-  const workspace = { ownerDeviceId: company.deviceId, rootId: 'selected-root', relativePath: '.' };
+  const world = { deviceId: 'installed-mac', instanceId: 'dev', worldId: 'world' };
+  const ceo = { ...world, roleId: 'ceo' };
+  const leader = { ...world, roleId: 'leader' };
+  const sender: MessageAuthor = { ...world, kind: 'owner', subjectId: 'boss' };
+  const ceoMember: MessageAuthor = { ...world, kind: 'role', subjectId: ceo.roleId };
+  const leaderMember: MessageAuthor = { ...world, kind: 'role', subjectId: leader.roleId };
+  const workspace = { ownerDeviceId: world.deviceId, rootId: 'selected-root', relativePath: '.' };
   const membership = { version: 1, value: { members: [sender, ceoMember] } };
   const context = { sender, workspace, commitSequence: 3, membership, hasRole: () => true };
   const command: CommandEnvelope<'conversation.send'> = {
-    protocolMajor: 1, commandId: 'post-2', method: 'conversation.send', target: company,
+    protocolMajor: 1, commandId: 'post-2', method: 'conversation.send', target: world,
     params: {
       messageId: 'letter-2', conversationId: 'owner/ceo', body: '请一起读。', recipients: [ceo, leader],
       workspace: { ...workspace, relativePath: 'worktrees/w1' },

@@ -10,10 +10,10 @@ import { createBudgetPort } from '../../../src/admit-round.js';
 import { challengeRequest, issueOwnerChallenge } from '../../../src/owner-authorize.js';
 import { executeSettings } from '../../../src/owner-settings.js';
 import { executeAccountingLimit } from '../../../src/pricing-ports.js';
-import { companyTransactions, openCompanyDatabase } from '../../task-21/company-writer.js';
+import { worldTransactions, openWorldDatabase } from '../../task-21/world-writer.js';
 
 const source = { deviceId: 'mac', instanceId: 'test' };
-const target = { ...source, companyId: 'studio' };
+const target = { ...source, worldId: 'studio' };
 const caller = { source, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
 const ownerKey = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const control = { address: source, controlId: 'local-owner', publicKey: ownerKey.publicKey };
@@ -22,8 +22,8 @@ const credentialDigest = createHash('sha256').update(credential).digest('hex');
 const sig = (bytes: string | Uint8Array) => sign('sha256', Buffer.from(bytes), ownerKey.privateKey).toString('base64');
 const desktop = { credential: credential.toString('hex'), endorsement: sig(desktopEnrollmentBytes(control.controlId, credentialDigest)) };
 const budget = createBudgetPort(() => undefined);
-const units = () => ({ companyCurrency: 'USD' });
-const scope: BudgetLimitEdit['scope'] = { kind: 'company', scopeId: 'studio', currency: 'USD' };
+const units = () => ({ worldCurrency: 'USD' });
+const scope: BudgetLimitEdit['scope'] = { kind: 'world', scopeId: 'studio', currency: 'USD' };
 const grant = { businessId: '销售', execution: source, credentialRef: '报价', granted: true };
 const limitEdit: SettingsChange = { method: 'budget.setLimit', expectedVersion: 0,
   before: { limit: { scope, limit: null } }, params: { limit: { scope, limit: 1000000 } } };
@@ -34,9 +34,9 @@ const notice: SettingsChange = { method: 'notifications.configure', expectedVers
 const batch = (...changes: ApplySettingsParams['changes']) => ({
   protocolMajor: 1, commandId: 'save', method: 'owner.applySettings' as const, target, params: { changes },
 });
-let db: ReturnType<typeof openCompanyDatabase>;
-let writer: ReturnType<typeof companyTransactions>;
-beforeEach(() => { db = openCompanyDatabase({ path: ':memory:', company: target }); writer = companyTransactions(db, target); });
+let db: ReturnType<typeof openWorldDatabase>;
+let writer: ReturnType<typeof worldTransactions>;
+beforeEach(() => { db = openWorldDatabase({ path: ':memory:', world: target }); writer = worldTransactions(db, target); });
 afterEach(() => db.close());
 const rows = (domain: string) => db.prepare('SELECT value_json FROM current_rows WHERE domain=? ORDER BY id').all(domain)
   .map(row => JSON.parse(String(row.value_json)));
@@ -89,7 +89,7 @@ it('checks the before values shown to the owner and uses the domain rule writer'
   expect(rows('approvals.rules')).toEqual([{ version: 1, rules: edit.params.rules }]);
 });
 
-it('accepts only the enrolled desktop credential for budget and keeps it out of company records', () => {
+it('accepts only the enrolled desktop credential for budget and keeps it out of world records', () => {
   const save = batch(limitEdit, notice);
   const bound = { ...save, params: { ...save.params, desktop } };
   expect(submit(save)).toMatchObject({ error: { code: 'ACCESS_DENIED', location: 'params.changes[0].proof' } });
@@ -146,11 +146,11 @@ it('accepts a local notification-only save before owner key enrollment', () => {
 
 it('matches the fixed UTF-8 signing vector and rejects a one-byte setting change', () => {
   const command = batch(notice);
-  const bytes = '{"method":"owner.applySettings","params":{"changes":[{"before":{"enabled":false,"sound":false},"expectedVersion":0,"method":"notifications.configure","params":{"enabled":true,"sound":true}}]},"target":{"companyId":"studio","deviceId":"mac","instanceId":"test"}}';
+  const bytes = '{"method":"owner.applySettings","params":{"changes":[{"before":{"enabled":false,"sound":false},"expectedVersion":0,"method":"notifications.configure","params":{"enabled":true,"sound":true}}]},"target":{"worldId":"studio","deviceId":"mac","instanceId":"test"}}';
   expect(ownerOperationBytes(command)).toBe(bytes);
   const request = challengeRequest(command, 'owner.settings:studio');
   expect(request.operationDigest).toBe('6bb2608cd6d2bc4ee1a5e97b4dfaa82cdd575d54fe074ab3a163696bdf2b22ff');
-  const challenge: OwnerChallenge = { challengeId: 'n', company: target, controlId: 'o', expiresAtMs: 1700000000000, kind: 'settings', request };
+  const challenge: OwnerChallenge = { challengeId: 'n', world: target, controlId: 'o', expiresAtMs: 1700000000000, kind: 'settings', request };
   const signedBytes = ownerChallengeBytes(challenge);
   expect(createHash('sha256').update(signedBytes).digest('hex')).toBe('7927eee865021806fcedda71a4f7c208bf530fb968153b72fe8d3a47d671f1c0');
   const key = '-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsNTRSVyeugKX7w5kGmcIbv0jx6ua\nIgT9+pnScXdsyd39qAyTaymSecH2JpLrdixOzsilduHZUodv+8wtkTQ+rw==\n-----END PUBLIC KEY-----';

@@ -12,7 +12,7 @@ import type { FirstInput } from '@rawdesk/occupancy/handoff';
 import { handoffPrompt } from './handoff-material.js';
 import { revokeSessionTokens } from '@rawdesk/command-runtime/session-caller';
 
-// Run external probe, detach and native resume outside the company transaction.
+// Run external probe, detach and native resume outside the world transaction.
 // The persisted reservation, including its original candidate, survives a lost RPC.
 export function versionSchedule(db: DatabaseSync, commit: Commit, read: <T>(fields: object) => Promise<T>,
   forget: (role: string, launchId: string) => void, toolDescriptions: () => string, kick: () => void) {

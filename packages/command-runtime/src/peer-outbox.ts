@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { CompanyAddress, ErrorCode, FailedReceipt, MessageAuthor, RecipientReceipt, RequestEnvelope, RoleAddress, SendMessageParams, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { WorldAddress, ErrorCode, FailedReceipt, MessageAuthor, RecipientReceipt, RequestEnvelope, RoleAddress, SendMessageParams, WorkspaceRef } from '@rawdesk/contracts/base';
 import { checkPeerAcknowledgement, peerOutboxKey, peerParamsDigest, type AuthenticatedMailLink,
   type CancelPeerMailParams, type CancelPeerMailResult, type PeerAttachmentEvidence, type PeerMailAcknowledgement, type PeerMailContent, type PeerMailEnvelope, type PeerMailRecord,
   type PeerSequenceGap } from '@rawdesk/contracts/devices';
@@ -7,7 +7,7 @@ import { getValidator } from '@rawdesk/contracts/devices/validate';
 import type { PeerSendStatus } from '@rawdesk/contracts/intervention';
 import type { ChunkManifest, ScopedArtifactRef } from '@rawdesk/contracts/work';
 import { membershipRef, sendMessage, type ConversationMembership } from '@rawdesk/conversations/mailbox';
-import { sameCompany } from '@rawdesk/conversations/members';
+import { sameWorld } from '@rawdesk/conversations/members';
 import { queuedDelivery, recordDelivery } from '@rawdesk/conversations/delivery';
 import { hasRole } from '@rawdesk/organization/workers';
 import { mailWakeupRef, markMailPending } from '@rawdesk/wakeups/mail';
@@ -19,7 +19,7 @@ export type PeerRoute = Omit<AuthenticatedMailLink, 'connectionGeneration'>;
 type MailContent = PeerMailContent<'wire'>;
 export type PeerIntent = { mail: PeerMailRecord; content: MailContent };
 
-// Bound to the company writer's connection. The position and gap reads use migration 013.
+// Bound to the world writer's connection. The position and gap reads use migration 013.
 export interface PeerMailIndex {
   lastSent(stream: PeerRoute): number;
   receivedCommand(mail: PeerMailRecord): string | undefined;
@@ -30,7 +30,7 @@ export interface PeerMailIndex {
 export interface PeerMailServices {
   index: PeerMailIndex;
   // The retained pairing supplies a directed route even while the peer is offline.
-  route(tx: TransactionReader, destination: CompanyAddress): PeerRoute | undefined;
+  route(tx: TransactionReader, destination: WorldAddress): PeerRoute | undefined;
   // Resolve a locally authorized immutable reference to its already prepared manifest.
   manifest?(tx: TransactionReader, caller: AuthenticatedCaller, asset: ScopedArtifactRef): ChunkManifest | undefined;
 }
@@ -44,13 +44,13 @@ export function peerFailure(code: ErrorCode, location: string) {
   return Object.assign(new Error(location), peerError(code, location));
 }
 
-export function companyAddress({ deviceId, instanceId, companyId }: CompanyAddress): CompanyAddress {
-  return { deviceId, instanceId, companyId };
+export function worldAddress({ deviceId, instanceId, worldId }: WorldAddress): WorldAddress {
+  return { deviceId, instanceId, worldId };
 }
 
-export function pairedRoute(tx: TransactionReader, services: PeerMailServices | undefined, target: CompanyAddress) {
-  const route = services?.route(tx, companyAddress(target));
-  if (!services || !route || sameCompany(tx.company, target) || !sameCompany(tx.company, route.source) || !sameCompany(target, route.target))
+export function pairedRoute(tx: TransactionReader, services: PeerMailServices | undefined, target: WorldAddress) {
+  const route = services?.route(tx, worldAddress(target));
+  if (!services || !route || sameWorld(tx.world, target) || !sameWorld(tx.world, route.source) || !sameWorld(target, route.target))
     throw peerFailure('PEER_IDENTITY_MISMATCH', 'peer.route');
   return { route, services };
 }
@@ -65,12 +65,12 @@ export function peerManifests(tx: TransactionReader, caller: AuthenticatedCaller
 }
 
 export function peerLetter(tx: TransactionReader, commandId: string, sender: MessageAuthor, params: SendMessageParams<'wire'>,
-  directory: { workspace: WorkspaceRef; roots?: readonly WorkspaceRef[] }, peer: { address: CompanyAddress; workspace?: WorkspaceRef },
+  directory: { workspace: WorkspaceRef; roots?: readonly WorkspaceRef[] }, peer: { address: WorldAddress; workspace?: WorkspaceRef },
   frozenVersion?: number) {
   const ref = frozenVersion === undefined ? membershipRef(params.conversationId) : membershipVersionRef(params.conversationId, frozenVersion);
   const membership = tx.readRow(ref);
   if (frozenVersion !== undefined && !membership) throw peerFailure('WRITE_CONFLICT', 'peer.membership');
-  const sent = sendMessage({ method: 'conversation.send', protocolMajor: 1, commandId, target: tx.company, params }, {
+  const sent = sendMessage({ method: 'conversation.send', protocolMajor: 1, commandId, target: tx.world, params }, {
     ...directory, sender, peer: { ...peer, frozenMembership: frozenVersion !== undefined },
     commitSequence: tx.commitSequence, hasRole: role => hasRole(tx, role),
     ...(membership && { membership: { value: membership.value as ConversationMembership, version: frozenVersion ?? membership.version } }),
@@ -98,9 +98,9 @@ export type PeerSendEvidence = {
   attachments?: PeerAttachmentEvidence[];
 };
 
-export function checkPeerAudience(content: MailContent, target: CompanyAddress) {
+export function checkPeerAudience(content: MailContent, target: WorldAddress) {
   const { recipients, mentions } = content.message;
-  if (recipients.length && !recipients.some(r => sameCompany(target, r)))
+  if (recipients.length && !recipients.some(r => sameWorld(target, r)))
     throw peerFailure('INVALID_ARGUMENT', 'peer.recipients');
   if (mentions?.some(role => !recipients.some(r => isDeepStrictEqual(r, role))))
     throw peerFailure('INVALID_ARGUMENT', 'peer.mentions');
@@ -122,7 +122,7 @@ export function enqueuePeerMail(tx: TransactionReader, index: PeerMailIndex, rou
 
 function deliveryChanged(tx: TransactionReader, id: string, mail: PeerMailRecord, evidence: Record<string, unknown>) {
   return { kind: 'devices.deliveryChanged', eventId: JSON.stringify(['devices.deliveryChanged', id, tx.commitSequence]),
-    target: tx.company, commandId: mail.commandId, data: { mail, ...evidence } };
+    target: tx.world, commandId: mail.commandId, data: { mail, ...evidence } };
 }
 
 function sendState(tx: TransactionReader, id: string) {
@@ -135,8 +135,8 @@ function sendState(tx: TransactionReader, id: string) {
 // precisely the original occurrence on the current connection.
 export function preparePeerSend(tx: WriteTransaction, index: PeerMailIndex, link: AuthenticatedMailLink, id: string): PeerMailEnvelope<'wire'> | undefined {
   const intent = index.intent(id);
-  if (!intent || !sameCompany(tx.company, link.source) || !sameCompany(intent.mail.source, link.source) ||
-      !sameCompany(intent.mail.target, link.target)) throw peerFailure('PEER_IDENTITY_MISMATCH', 'peer.route');
+  if (!intent || !sameWorld(tx.world, link.source) || !sameWorld(intent.mail.source, link.source) ||
+      !sameWorld(intent.mail.target, link.target)) throw peerFailure('PEER_IDENTITY_MISMATCH', 'peer.route');
   if (intent.mail.sourceGeneration !== link.sourceGeneration) throw peerFailure('WRITE_CONFLICT', 'peer.sourceGeneration');
   const { value, version } = sendState(tx, id);
   if (value.status !== 'queued' && value.status !== 'possiblySent') return;
@@ -186,7 +186,7 @@ export const cancelPeerMailHandler: CommandHandler<CancelPeerMailResult> = {
     const { target, params } = wire as RequestEnvelope<'devices.cancelMail', RoleAddress, CancelPeerMailParams>;
     if (caller.principal === 'role' && caller.subjectId !== target.roleId) return failed('ACCESS_DENIED', 'target.roleId');
     if (!hasRole(tx, target)) return failed('INVALID_ARGUMENT', 'target.roleId');
-    if (!sameCompany(tx.company, params.source)) return failed('PEER_IDENTITY_MISMATCH', 'params.source');
+    if (!sameWorld(tx.world, params.source)) return failed('PEER_IDENTITY_MISMATCH', 'params.source');
     const id = peerOutboxKey(params);
     const row = tx.readRow({ domain: 'devices.peerSendState', id });
     if (!row) return failed('INVALID_ARGUMENT', 'peer.outbox');
@@ -196,7 +196,7 @@ export const cancelPeerMailHandler: CommandHandler<CancelPeerMailResult> = {
 };
 
 function sameRole(left: RoleAddress, right: RoleAddress) {
-  return sameCompany(left, right) && left.roleId === right.roleId;
+  return sameWorld(left, right) && left.roleId === right.roleId;
 }
 
 // Role and attachment observations can arrive later than the mail receipt, or out of order.
@@ -204,7 +204,7 @@ function mergeEvidence(previous: PeerSendEvidence, ack: PeerMailAcknowledgement,
   const roles = [...previous.roles ?? []];
   const statuses = ['pending', 'received', 'consumed'];
   for (const role of ack.roles ?? []) {
-    if (role.messageId !== content.message.messageId || role.commitSequence < ack.mail.targetCommitSequence || !sameCompany(role.recipient, ack.mail.target) ||
+    if (role.messageId !== content.message.messageId || role.commitSequence < ack.mail.targetCommitSequence || !sameWorld(role.recipient, ack.mail.target) ||
         !content.message.recipients.some(r => sameRole(r, role.recipient))) throw peerFailure('INVALID_ARGUMENT', 'peer.roles');
     const i = roles.findIndex(r => sameRole(r.recipient, role.recipient));
     if (i < 0) roles.push(role);
@@ -241,7 +241,7 @@ export function acknowledgePeerMail(tx: WriteTransaction, index: PeerMailIndex, 
   if (!validAck(ack)) throw peerFailure('INVALID_ARGUMENT', 'peer.acknowledgement');
   const id = peerOutboxKey(ack.mail);
   const row = tx.readRow({ domain: 'devices.peerOutbox', id });
-  if (!row || !sameCompany(tx.company, link.source)) throw peerFailure('PEER_IDENTITY_MISMATCH', 'peer.outbox');
+  if (!row || !sameWorld(tx.world, link.source)) throw peerFailure('PEER_IDENTITY_MISMATCH', 'peer.outbox');
   const original = row.value as PeerMailRecord;
   const error = checkPeerAcknowledgement(link, original, ack);
   if (error) throw peerFailure(error, 'peer.acknowledgement');

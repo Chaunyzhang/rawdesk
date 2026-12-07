@@ -89,7 +89,7 @@ pub struct TreeIdentityReport {
     pub unconfirmed_bytes: i64,
 }
 
-/// Original RawDesk round attempt. The role address names the holding company. The execution
+/// Original RawDesk round attempt. The role address names the holding world. The execution
 /// endpoint is bound independently.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,13 +108,13 @@ pub struct RoundRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleAddress {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     pub role_id: String,
+
+    pub world_id: String,
 }
 
 /// Kernel process identity read on the running device. PID and start time together identify
@@ -421,26 +421,16 @@ pub struct EndpointRecord {
 
 /// Registered at tree launch. Legacy local launches have no ownership record. Local MCP
 /// keeps its spool across an engine restart. Remote MCP requires a live route to the owning
-/// company.
+/// world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TreeOwnership {
-    pub company: CompanyAddress,
-
     pub execution: InstanceAddress,
 
     pub route: Route,
 
     pub tree: TreeRef,
-}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompanyAddress {
-    pub company_id: String,
-
-    pub device_id: String,
-
-    pub instance_id: String,
+    pub world: WorldAddress,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -449,6 +439,16 @@ pub enum Route {
     Local,
 
     Remote,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorldAddress {
+    pub device_id: String,
+
+    pub instance_id: String,
+
+    pub world_id: String,
 }
 
 /// Header for a sealed inclusive sequence interval. The authenticated data channel carries
@@ -479,8 +479,8 @@ pub enum RemoteStreamSegmentKind {
     ExecutionSegment,
 }
 
-/// Stable across reconnects. The role identifies the owning company, execution identifies
-/// the running instance, and tree and round identify this occurrence.
+/// Stable across reconnects. The role identifies the owning world, execution identifies the
+/// running instance, and tree and round identify this occurrence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteRoundRef {
     pub execution: InstanceAddress,
@@ -504,7 +504,7 @@ pub enum RemoteStream {
     Usage,
 }
 
-/// Sent by the company after durable archive and domain commit. The same original tree and
+/// Sent by the world after durable archive and domain commit. The same original tree and
 /// round can be acknowledged on a new authenticated connection. Only whole segments ending
 /// at or below every required reader's contiguous position can be reclaimed.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,7 +1,7 @@
 import type { Message, RoleAddress } from '@rawdesk/contracts/base';
 
 export function mailWakeupRef(recipient: RoleAddress) {
-  // A company transaction addresses exactly one company DB.
+  // A world transaction addresses exactly one world DB.
   return { domain: 'wakeups.mail', id: recipient.roleId };
 }
 

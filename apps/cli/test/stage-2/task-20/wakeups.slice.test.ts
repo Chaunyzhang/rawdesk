@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { macOSLayout, type CompanyAddress, type RoleAddress, type TargetAddress } from '@rawdesk/contracts/base';
+import { macOSLayout, type WorldAddress, type RoleAddress, type TargetAddress } from '@rawdesk/contracts/base';
 import type { ScheduleRule, SourceDefinition, WaitParams, WakeOccurrence, WakeStatus, WakeStatusParams } from '@rawdesk/contracts/collaboration';
 import type { OccupancyStatus } from '@rawdesk/contracts/round';
 import { engineAt, listenLocal, socketDirectory } from '@rawdesk/device-transport/local';
@@ -134,12 +134,12 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
       expect(receipt).toMatchObject({ status: expect.stringMatching(/^(applied|received)$/) });
       return { result: receipt.result as T, commitSequence: receipt.commitSequence };
     }
-    const { result: { company } } = await setup<{ company: CompanyAddress }>('organization.create', instance, { presetId: 'default', workspace });
-    const { result: { accountRef } } = await setup<{ accountRef: string }>('occupancy.registerAccount', company,
+    const { result: { world } } = await setup<{ world: WorldAddress }>('organization.create', instance, { presetId: 'default', workspace });
+    const { result: { accountRef } } = await setup<{ accountRef: string }>('occupancy.registerAccount', world,
       { execution: instance, driverId: 'codex', configRef: 'fixture', authMode: 'subscription' });
-    const scope = { scope: 'business', companyId: company.companyId, businessId: 'business' } as const;
-    const pm = { ...company, roleId: 'pm' };
-    const leader = { ...company, roleId: 'leader' };
+    const scope = { scope: 'business', worldId: world.worldId, businessId: 'business' } as const;
+    const pm = { ...world, roleId: 'pm' };
+    const leader = { ...world, roleId: 'leader' };
     for (const role of [pm, leader]) await setup('occupancy.bindAccount', role,
       { scope, occupancyGeneration: 0, selection: { accountRef, driverId: 'codex', model: 'fixture-model' } }, 0);
 
@@ -184,11 +184,11 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
       return occurrence;
     }
 
-    const openConversation = (conversationId: string) => setup('conversation.open', company, { conversationId, members: [
-      { ...company, kind: 'owner', subjectId: 'owner' }, { ...company, kind: 'role', subjectId: leader.roleId },
+    const openConversation = (conversationId: string) => setup('conversation.open', world, { conversationId, members: [
+      { ...world, kind: 'owner', subjectId: 'owner' }, { ...world, kind: 'role', subjectId: leader.roleId },
     ] });
     const post = (conversationId: string, messageId: string, causeId: string, mention: boolean) =>
-      setup('conversation.send', company, { kind: 'post', conversationId, messageId, body: messageId,
+      setup('conversation.send', world, { kind: 'post', conversationId, messageId, body: messageId,
         causeKind: 'message', causeId, ...(mention && { mentions: [leader] }) });
     async function begin(conversationId: string, causeId: string) {
       await openConversation(conversationId);
@@ -262,7 +262,7 @@ it.skipIf(process.platform !== 'darwin')('configures and reads wakeups through t
     expect(pending.waits[0]!.seenThrough).toBeGreaterThan(0);
     expect(pending.watermark).toBeGreaterThanOrEqual(pending.waits[0]!.seenThrough);
     // Exercise a reply arriving after the original round and its host release have settled.
-    const db = new DatabaseSync(macOSLayout.companyDatabase(root, company.companyId), { readOnly: true });
+    const db = new DatabaseSync(macOSLayout.worldDatabase(root, world.worldId), { readOnly: true });
     try {
       const end = db.prepare("SELECT value_json ->> '$.disposition' AS disposition FROM current_rows WHERE domain='wakeups.finishRound' AND id=?");
       await until(() => expect(end.get(pendingRound.round.attemptId)?.disposition).toBe('released'));

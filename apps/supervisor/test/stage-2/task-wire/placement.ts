@@ -3,29 +3,29 @@ import { existsSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { expect, vi } from 'vitest';
-import type { CompanyAddress, InstanceAddress, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { WorldAddress, InstanceAddress, RoleAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import type { Host } from '../../../src/host-session.js';
 
 interface Fixture {
-  company: CompanyAddress; local: InstanceAddress; root: string; db: DatabaseSync; scope: object; workspace: WorkspaceRef;
+  world: WorldAddress; local: InstanceAddress; root: string; db: DatabaseSync; scope: object; workspace: WorkspaceRef;
   accountRef: string; hosts: Map<string, Host>;
-  cmd(method: string, target: CompanyAddress, params: object, version?: number): Promise<any>;
-  query(method: string, target: CompanyAddress, params: object): Promise<any>;
-  roleCall(secret: string, method: string, target: CompanyAddress, params: object, version?: number): Promise<any>;
+  cmd(method: string, target: WorldAddress, params: object, version?: number): Promise<any>;
+  query(method: string, target: WorldAddress, params: object): Promise<any>;
+  roleCall(secret: string, method: string, target: WorldAddress, params: object, version?: number): Promise<any>;
   authorise(method: string, target: string, params: Record<string, unknown>, version: number): Promise<void>;
 }
 const until = (assertion: () => unknown) => vi.waitFor(assertion, { timeout: 12000 });
 function publicFixture(f: Fixture) {
-  const role = (roleId: string) => ({ ...f.company, roleId });
+  const role = (roleId: string) => ({ ...f.world, roleId });
   const lines = (file: string): any[] => existsSync(join(f.root, file))
     ? readFileSync(join(f.root, file), 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
   const row = (domain: string, id: string) => JSON.parse(String(f.db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(domain, id)?.value_json ?? 'null'));
-  const register = async (driverId: string) => (await f.cmd('occupancy.registerAccount', f.company, {
+  const register = async (driverId: string) => (await f.cmd('occupancy.registerAccount', f.world, {
     driverId, authMode: 'subscription', configRef: driverId, execution: f.local })).result.accountRef as string;
   const select = (accountRef: string) => ({ accountRef, model: 'fixture-model' });
   const bind = (target: RoleAddress, account: string) => f.cmd('occupancy.bindAccount', target,
     { scope: f.scope, occupancyGeneration: 0, selection: select(account) }, 0);
-  const mail = (target: RoleAddress, id: string) => f.cmd('conversation.send', f.company,
+  const mail = (target: RoleAddress, id: string) => f.cmd('conversation.send', f.world,
     { ...f.scope, workspace: f.workspace, recipients: [target], mentions: [target], conversationId: target.roleId, messageId: id, body: id });
   async function done(target: RoleAddress, mailId: string) {
     const attempt = () => row('execution.mailInput', JSON.stringify([mailId, target.roleId]))?.attemptId;
@@ -75,7 +75,7 @@ export async function provePlacement(f: Fixture) {
     const result = await f.roleCall(token(pm), 'assignments.deliver', pm, { assignmentId, messageId, claimVersion: 2,
       body: messageId, artifacts: [] });
     expect(result).toMatchObject({ result: { assignmentId, mail: { role: parent, messageId } } });
-    const view = await f.query('assignments.read', f.company, { assignmentId });
+    const view = await f.query('assignments.read', f.world, { assignmentId });
     expect(view.deliveries.some((d: any) => d.delivery.mail.messageId === messageId)).toBe(true);
     return view.version;
   }
@@ -83,7 +83,7 @@ export async function provePlacement(f: Fixture) {
   const second = await offer('assignment-clear');
   await done(pm, 'assignment-clear');
   await f.roleCall(token(pm), 'assignments.claim', pm, { assignmentId: second }, 1);
-  await f.authorise('approvals.setRules', 'approvals.rules:' + f.company.companyId,
+  await f.authorise('approvals.setRules', 'approvals.rules:' + f.world.worldId,
     { rules: [{ ruleId: 'publish', operation: 'item/commandExecution/requestApproval', parameters: { command: 'publish' } }] }, 0);
   await mail(pm, 'callbacks');
   const approval = () => f.db.prepare("SELECT value_json FROM current_rows WHERE domain='approvals.approval' AND value_json->>'$.state'='pending'").get();
@@ -91,7 +91,7 @@ export async function provePlacement(f: Fixture) {
   const oldCard = JSON.parse(String(approval()!.value_json));
   expect(await manage('occupancy.replace', { occupancyGeneration: 2, mode: 'clear', selection: select(accounts.agy) }))
     .toMatchObject({ status: 'applied', result: { occupancyGeneration: 3 } });
-  const card = await f.query('approvals.read', f.company, { approvalId: oldCard.approvalId });
+  const card = await f.query('approvals.read', f.world, { approvalId: oldCard.approvalId });
   expect(card.approval.state).toBe('requestClosed');
   await mail(pm, 'after-clear');
   await done(pm, 'after-clear');
@@ -119,7 +119,7 @@ export async function proveAccountAdmission(f: Fixture, release: (host: Host) =>
   const dir = join(f.root, 'account');
   const registration = { driverId: 'codex', authMode: 'subscription', execution: f.local, configRef: 'official' };
   const registerAgain = async () => {
-    expect((await f.cmd('occupancy.registerAccount', f.company, registration)).result)
+    expect((await f.cmd('occupancy.registerAccount', f.world, registration)).result)
       .toEqual({ accountRef: f.accountRef, version: 1, registration });
   };
   await expect(status({ ...a, instanceId: 'wrong-instance' })).rejects.toMatchObject({ error: { code: 'INSTANCE_MISMATCH' } });
@@ -135,7 +135,7 @@ export async function proveAccountAdmission(f: Fixture, release: (host: Host) =>
   await until(async () => expect((await status(a)).account).toMatchObject({ state: 'exhausted', sourceRef: failed.terminalSourceId }));
   expect(row('execution.accountAnchor', f.accountRef)).toBeNull();
   unlinkSync(join(dir, 'hold-identity'));
-  // A newer notification reaches the company while the original balance read is still in flight.
+  // A newer notification reaches the world while the original balance read is still in flight.
   await until(() => expect(f.db.prepare(`SELECT 1 FROM current_rows WHERE domain='execution.report'
     AND value_json->>'$.fact.kind'='driver.accountState' AND value_json->>'$.fact.target.round.attemptId'=?`)
     .get(failed.binding.round.attemptId)).toBeDefined());
@@ -156,7 +156,7 @@ export async function proveAccountAdmission(f: Fixture, release: (host: Host) =>
   const after = (await status(a)).session;
   expect(after.vendorSessionId).toBe(before.vendorSessionId);
   expect(credited.binding.accountConfigVersion).toBe('1');
-  const ledger = await f.query('budget.read', f.company, { ...f.scope, accountRef: f.accountRef, includeAccountLimits: true });
+  const ledger = await f.query('budget.read', f.world, { ...f.scope, accountRef: f.accountRef, includeAccountLimits: true });
   expect(ledger.accountCredits).toMatchObject({ creditsEnabled: true, limit: 1000000 });
   const reservation = row('budget.reservation', row('budget.consumption', 'round/' + credited.binding.round.attemptId).intentId);
   expect(reservation.creditsHold).toMatchObject({ scope: limit.scope, amount: 1000000 });
@@ -223,7 +223,7 @@ export async function proveAccountAdmission(f: Fixture, release: (host: Host) =>
   expect(switched).toMatchObject({ status: 'applied', result: { occupancyGeneration: 2 } });
   const id = randomUUID(); await mail(a, id);
   expect((await done(a, id)).binding.accountRef).toBe(other);
-  const api = (await f.cmd('occupancy.registerAccount', f.company, { driverId: 'codex', authMode: 'apiKey',
+  const api = (await f.cmd('occupancy.registerAccount', f.world, { driverId: 'codex', authMode: 'apiKey',
     execution: f.local, configRef: 'codex-api' })).result.accountRef;
   const switchedToKey = await f.cmd('occupancy.bindAccount', a, { scope: f.scope, mode: 'clear', occupancyGeneration: 2,
     selection: select(api) }, 2);

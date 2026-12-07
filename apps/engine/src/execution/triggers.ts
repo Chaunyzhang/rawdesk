@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { DatabaseSync } from 'node:sqlite';
-import { type CompanyAddress, type InstanceAddress, type RoleAddress, type WorkspaceRef, readExecutionScope } from '@rawdesk/contracts/base';
+import { type WorldAddress, type InstanceAddress, type RoleAddress, type WorkspaceRef, readExecutionScope } from '@rawdesk/contracts/base';
 import type { LoopRegistration, ScheduleRegistration, SourceRegistration, WaitRegistration, WakeOccurrence, WakeStatus } from '@rawdesk/contracts/collaboration';
 import type { RoundRef } from '@rawdesk/contracts/round';
 import { workDirectory, workScope } from '@rawdesk/command-runtime/assignment-commands';
@@ -8,12 +8,12 @@ import { commitSourcePage, type CollaborationRequest } from '@rawdesk/command-ru
 import { RowVersionConflict, type CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { readyWaitOccurrence } from '@rawdesk/command-runtime/wait-commands';
-import { sameCompany } from '@rawdesk/conversations/members';
+import { sameWorld } from '@rawdesk/conversations/members';
 import { dispatchStatus, occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { hasRole } from '@rawdesk/organization/workers';
 import type { CredentialScope } from '@rawdesk/privacy/grant';
 import { sourceCredentials } from '@rawdesk/privacy/source-credentials';
-import type { CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
+import type { WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import { readLocalSource } from '@rawdesk/system-integrations/sources/local-command';
 import { occurrenceRef } from '@rawdesk/wakeups/occurrences';
 import { advanceSchedule, scheduleRef, scheduleTimes, type ExpandRecurrence } from '@rawdesk/wakeups/schedules';
@@ -50,8 +50,8 @@ export function triggerHandlers(now: () => number, expand?: ExpandRecurrence) {
         commandId, status: 'failed' as const, error: { code, location, correlationId: commandId,
           retry: code === 'ACCESS_DENIED' ? 'none' as const : code === 'INVALID_ARGUMENT' ? 'correctInput' as const : 'reconcileFirst' as const },
       });
-      if (!sameCompany(tx.company, role) ||
-          (caller.principal === 'role' && !hasRole(tx, { ...tx.company, roleId: caller.subjectId })))
+      if (!sameWorld(tx.world, role) ||
+          (caller.principal === 'role' && !hasRole(tx, { ...tx.world, roleId: caller.subjectId })))
         return fail('ACCESS_DENIED', 'target.roleId');
       if (!hasRole(tx, role)) return fail('INVALID_ARGUMENT', 'target.roleId');
 
@@ -130,7 +130,7 @@ export function recordTerminalLoops(db: DatabaseSync, tx: WriteTransaction, role
   const terminal = tx.readRow({ domain: 'execution.finalEvidence', id: sourceId })?.value;
   const workspace = tx.readRow({ domain: 'execution.mailIntent', id: attemptId })?.value.workspace as WorkspaceRef | undefined;
   if (!workspace || typeof terminal?.occurredAtMs !== 'number' || typeof terminal.commandId !== 'string') return;
-  const scope = readExecutionScope(tx.company.companyId, attempt.binding);
+  const scope = readExecutionScope(tx.world.worldId, attempt.binding);
   const loops = db.prepare(`SELECT l.value_json FROM current_rows l JOIN current_rows e
     ON e.domain='execution.finalEvidence' AND e.id=? AND l.commit_sequence < e.commit_sequence
     WHERE l.domain='wakeups.loop' AND l.value_json ->> '$.loop.active'=1 AND l.value_json ->> '$.role.roleId'=?`).all(sourceId, role.roleId);
@@ -156,7 +156,7 @@ export function registeredSources(db: DatabaseSync): SourceRegistration[] {
     AND value_json ->> '$.active'=1 ORDER BY id`).all().map(row => JSON.parse(String(row.value_json)));
 }
 
-// Call from the source executor, outside the company writer thread.
+// Call from the source executor, outside the world writer thread.
 export async function pollSource(registration: SourceRegistration, commandId: string, ports: {
   readPage?: typeof readLocalSource;
   commit: Commit;
@@ -212,7 +212,7 @@ const currentOccurrence = `CASE o.value_json ->> '$.kind'
     SELECT 1 FROM current_rows l WHERE l.domain='wakeups.loop' AND l.id=o.value_json ->> '$.loopId'
       AND l.value_json ->> '$.loop.active'=1
       AND l.value_json ->> '$.loop.scope.scope'=o.value_json ->> '$.scope.scope'
-      AND l.value_json ->> '$.loop.scope.companyId'=o.value_json ->> '$.scope.companyId'
+      AND l.value_json ->> '$.loop.scope.worldId'=o.value_json ->> '$.scope.worldId'
       AND l.value_json ->> '$.loop.scope.businessId' IS o.value_json ->> '$.scope.businessId'
       AND l.commit_sequence < o.value_json ->> '$.receipt.commitSequence')
     AND NOT EXISTS (
@@ -336,10 +336,10 @@ export function startTriggerPolling(ports: {
 export const wakeReadDomains = ['wakeups.schedule', 'wakeups.source', 'wakeups.loop', 'wakeups.wait',
   'wakeups.occurrence', 'occupancy.dispatch'] as const;
 
-export function wakeStatus(snapshot: CompanySnapshot, company: CompanyAddress, role: RoleAddress,
+export function wakeStatus(snapshot: WorldSnapshot, world: WorldAddress, role: RoleAddress,
   params: CollaborationRequest<'wakeups.status'>['params']): WakeStatus {
   const { watermark } = snapshot;
-  if (!sameCompany(company, role)) return { watermark, schedules: [], sources: [], loops: [], waits: [], occurrences: [] };
+  if (!sameWorld(world, role)) return { watermark, schedules: [], sources: [], loops: [], waits: [], occurrences: [] };
   const rows = <T extends { role: RoleAddress }>(domain: string) => snapshot.rows
     .filter(({ ref, row }) => ref.domain === domain && isDeepStrictEqual(row.value.role, role))
     .map(({ row }) => row.value as T);

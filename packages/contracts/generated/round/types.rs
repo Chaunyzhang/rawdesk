@@ -97,10 +97,10 @@ pub enum SpeechSource {
     Reply,
 }
 
-/// The business and company share this monetary reservation. An applicable accountMoney
-/// ledger shares the same reservation. A company-only round has no business ledger. The
-/// reservation records the estimate made at admission. Its optional token vector, priced
-/// model and version identify the original quote. Subscription windows reserve basis points.
+/// The business and world share this monetary reservation. An applicable accountMoney ledger
+/// shares the same reservation. A world-only round has no business ledger. The reservation
+/// records the estimate made at admission. Its optional token vector, priced model and
+/// version identify the original quote. Subscription windows reserve basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetReservation {
@@ -181,8 +181,8 @@ pub struct RoundPermit {
 /// The writer fixes these facts for this attempt. An empty window list means the optional
 /// account brake does not apply.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoundBinding {
@@ -194,9 +194,6 @@ pub struct RoundBinding {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
-
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
 
     pub driver_version: String,
 
@@ -216,6 +213,9 @@ pub struct RoundBinding {
     pub scope: Option<ScopeKind>,
 
     pub settings_version: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -226,7 +226,7 @@ pub struct InstanceAddress {
     pub instance_id: String,
 }
 
-/// Original RawDesk round attempt. The role address names the holding company. The execution
+/// Original RawDesk round attempt. The role address names the holding world. The execution
 /// endpoint is bound independently.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -245,13 +245,13 @@ pub struct RoundRef {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleAddress {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     pub role_id: String,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -259,7 +259,7 @@ pub struct RoleAddress {
 pub enum ScopeKind {
     Business,
 
-    Company,
+    World,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -310,7 +310,7 @@ pub struct PermitUse {
 }
 
 /// One posting per consumption, ledger and source. A correction is a signed delta. All
-/// applicable token-priced ledgers (business, company and accountMoney) share the original
+/// applicable token-priced ledgers (business, world and accountMoney) share the original
 /// consumption ID.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -390,8 +390,8 @@ pub struct WindowReading {
 
 /// previousNetMicros is the sum of all signed posting amounts for this consumption ID in
 /// this ledger. The signed price correction equals recalculatedMicros minus
-/// previousNetMicros. Each price version applies once to each applicable business, company
-/// or accountMoney ledger. Account credits track official balance changes and subscription
+/// previousNetMicros. Each price version applies once to each applicable business, world or
+/// accountMoney ledger. Account credits track official balance changes and subscription
 /// windows track basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -401,8 +401,8 @@ pub struct Repricing {
     pub recalculated_micros: i64,
 }
 
-/// scopeId is the business, company or verified account reference. All money uses millionths
-/// of the company currency. Account credits use millionths of the official balance unit
+/// scopeId is the business, world or verified account reference. All money uses millionths
+/// of the world currency. Account credits use millionths of the official balance unit
 /// (CREDIT for pure credits). Only subscription windows have a windowId and use basis points.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -432,7 +432,7 @@ pub enum LedgerScopeKind {
 
     Business,
 
-    Company,
+    World,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -462,9 +462,6 @@ pub struct OriginalSource {
 
     pub command_id: String,
 
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
     pub holder: InstanceAddress,
 
     pub original_ref: String,
@@ -477,10 +474,13 @@ pub struct OriginalSource {
     pub settings_version: String,
 
     pub source_id: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadBudgetParams {
@@ -491,10 +491,10 @@ pub struct ReadBudgetParams {
     pub business_id: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
+    pub scope: Option<ScopeKind>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ScopeKind>,
+    pub world_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -507,7 +507,7 @@ pub struct BudgetSnapshot {
 
     pub commit_sequence: i64,
 
-    pub company: LedgerBalance,
+    pub world: LedgerBalance,
 }
 
 /// used includes the signed correction. reserved is still in flight. basis describes the
@@ -721,7 +721,7 @@ pub struct VendorRoundRef {
     pub vendor_session_id: String,
 }
 
-/// Original RawDesk round attempt. The role address names the holding company. The execution
+/// Original RawDesk round attempt. The role address names the holding world. The execution
 /// endpoint is bound independently.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -815,8 +815,8 @@ pub enum HandoffState {
     Released,
 }
 
-/// Stable across reconnects. The role identifies the owning company, execution identifies
-/// the running instance, and tree and round identify this occurrence.
+/// Stable across reconnects. The role identifies the owning world, execution identifies the
+/// running instance, and tree and round identify this occurrence.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteRoundRef {
     pub execution: InstanceAddress,

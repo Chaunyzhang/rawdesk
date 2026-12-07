@@ -264,7 +264,7 @@ export function roundBoundaries(db: DatabaseSync, commit: Commit, ports: Boundar
           const profile = ports.carry(r, tx);
           if (!profile) return update(r, { ...r, reason: 'contextCapacityUnknown' }, tx);
           const material = prepareHandoffMaterial(db, tx, { ...profile, role, mode: 'carry', handoffId: id,
-            selection: { scope: readExecutionScope(role.companyId, attempt.binding), workspace: r.cut!.workspace },
+            selection: { scope: readExecutionScope(role.worldId, attempt.binding), workspace: r.cut!.workspace },
             sourceWatermark: r.cut!.sourceWatermark });
           if (!material.ok) return update(r, { ...r, reason: material.code }, tx);
           put(tx, ref, { input: material });

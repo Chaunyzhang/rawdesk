@@ -1,6 +1,6 @@
 import { BroadcastChannel } from 'node:worker_threads';
 import type { DatabaseSync } from 'node:sqlite';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import { discoveryObservation, observeDiscoveredLogin } from './account-recovery.js';
 import { isDeepStrictEqual } from 'node:util';
 import { execute } from '@rawdesk/command-runtime/execute';
@@ -8,7 +8,7 @@ import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtim
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
 import type { AuthenticatedCaller, TransactionPort, TransactionReader } from '@rawdesk/command-runtime/ports';
 import { checkSessionWrite } from '@rawdesk/command-runtime/session-caller';
-import { readExecutionScope, type CompanyAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { readExecutionScope, type WorldAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { localAgentNames, officialLogin, type AccountBinding, type AgentBindings, type AgentRef, type AgentScanTime, type AgentStatus,
   type LocalAgent, type LocalAgentList, type RegisteredAccount } from '@rawdesk/contracts/harness';
 import { localFailure } from '@rawdesk/device-transport/local';
@@ -16,7 +16,7 @@ import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { readRegisteredAccount, readAgentBinding, registerAccount, sameAgent } from '@rawdesk/occupancy/accounts';
 import { observeAccountStatus, readAccountStatus } from '@rawdesk/occupancy/account-status';
 import { organizationObject } from '@rawdesk/organization/relations';
-import type { CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
+import type { WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { EngineAssembly } from '../server.js';
 import type { Start } from '../runtime/writer-config.js';
 import type { Commit } from '../runtime/writer-commands.js';
@@ -25,7 +25,7 @@ import { roleAgent } from './role-agent.js';
 import { nextMailSelection } from './wake.js';
 import { broker, BrokerNotConnected } from './broker.js';
 
-export function companyAgentProfiles(options: Start, db: DatabaseSync, commit: Commit,
+export function worldAgentProfiles(options: Start, db: DatabaseSync, commit: Commit,
   active: () => boolean, changed: () => void) {
   const root = options.endpoint.instanceRoot;
   const bindings = db.prepare("SELECT value_json FROM current_rows WHERE domain='occupancy.accountBinding'");
@@ -55,7 +55,7 @@ export function companyAgentProfiles(options: Start, db: DatabaseSync, commit: C
           if (!login || login.suspectedIdentitySourceRef) continue;
           const binding = placements.get(String(id));
           observeDiscoveredLogin(tx, root, login.account, binding?.role,
-            binding && readExecutionScope(tx.company.companyId, binding.scope));
+            binding && readExecutionScope(tx.world.worldId, binding.scope));
         }
       });
       return configChanged || watermark(db) !== before;
@@ -73,7 +73,7 @@ export function rescanAgents(options: Start, writer: TransactionPort, commit: Co
     if (error) throw localFailure(error, wire.commandId);
     const replay = commit('agents.checkRescan', tx => {
       checkSessionWrite(tx, wire, caller);
-      return tx.findReceipt({ companyId: tx.company.companyId, sourceDeviceId: caller.source.deviceId,
+      return tx.findReceipt({ worldId: tx.world.worldId, sourceDeviceId: caller.source.deviceId,
         principal: caller.principal, subjectId: caller.subjectId, sourceGeneration: caller.sourceGeneration, commandId: wire.commandId });
     }, caller);
     let result: AgentScanTime | undefined;
@@ -92,28 +92,28 @@ export function rescanAgents(options: Start, writer: TransactionPort, commit: Co
   };
 }
 
-const bindingDomains = ['organization.role', 'organization.worker', 'organization.company', 'occupancy.current',
+const bindingDomains = ['organization.role', 'organization.worker', 'organization.world', 'occupancy.current',
   'organization.inheritedLegacyAgent', 'occupancy.agentBinding', 'occupancy.agentLoginRoute', 'occupancy.accountBinding', 'occupancy.account', 'occupancy.accountConfig'];
 
-function snapshotTx(company: CompanyAddress, page: CompanySnapshot): TransactionReader {
+function snapshotTx(world: WorldAddress, page: WorldSnapshot): TransactionReader {
   const byKey = new Map(page.rows.map(({ ref, row }) => [JSON.stringify([ref.domain, ref.id]), row]));
-  return { company, commitSequence: page.watermark, findReceipt: () => undefined,
+  return { world, commitSequence: page.watermark, findReceipt: () => undefined,
     readRow: ref => byKey.get(JSON.stringify([ref.domain, ref.id])) };
 }
 
-export function roleAgentBindings(root: string, company: CompanyAddress, page: CompanySnapshot,
+export function roleAgentBindings(root: string, world: WorldAddress, page: WorldSnapshot,
   requestedScope?: HarnessRequest<'agents.bindings'>['params']['scope'], agentView = false): AgentBindings {
-  const tx = snapshotTx(company, page);
+  const tx = snapshotTx(world, page);
   const legacy = readLegacyExecutionConfig(root);
   const roles: AgentBindings['roles'] = [];
   for (const { ref } of page.rows) {
     if (ref.domain !== 'organization.role') continue;
-    const role = { ...company, roleId: ref.id };
+    const role = { ...world, roleId: ref.id };
     const info = organizationObject(tx, { kind: 'role', id: ref.id });
     if (!info || info.archived) continue;
     const { current } = occupancyOf(tx, role, false);
-    const scope = requestedScope ? readExecutionScope(company.companyId, requestedScope) :
-      current?.sessionId && (current.scope || current.businessId) ? readExecutionScope(company.companyId, current) : workScope(tx, {}, role);
+    const scope = requestedScope ? readExecutionScope(world.worldId, requestedScope) :
+      current?.sessionId && (current.scope || current.businessId) ? readExecutionScope(world.worldId, current) : workScope(tx, {}, role);
     let effective = roleAgent(tx, role, scope, legacy);
     if (!requestedScope && !('binding' in effective) && !('inherited' in effective)) {
       const home = workScope(tx, {}, role);
@@ -134,7 +134,7 @@ export function roleAgentBindings(root: string, company: CompanyAddress, page: C
 }
 
 function catalog(root: string, tx: TransactionReader, agents: LocalAgent[], registered: RegisteredAccount[], bindings: AccountBinding[]): AgentStatus[] {
-  const { deviceId, instanceId } = tx.company;
+  const { deviceId, instanceId } = tx.world;
   return Object.entries(localAgentNames).map(([driverId, name]) => {
     const agent: AgentRef = { driverId, execution: { deviceId, instanceId } };
     const installed = agents.find(a => sameAgent(a.registration, agent));
@@ -187,10 +187,10 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
       const request = wire as HarnessRequest<'agents.list'>;
       const error = checkHarnessCaller(request, ctx.caller);
       if (error) throw localFailure(error, wire.commandId);
-      const company = ctx.company(request.target.companyId);
+      const world = ctx.world(request.target.worldId);
       const [inventory, page] = await Promise.all([
         localInventory(options, ctx.signal, !!request.params.view),
-        company.read({ domains: request.params.view ? ['occupancy.account', 'occupancy.accountConfig', 'occupancy.accountStatus', 'occupancy.accountBinding', 'occupancy.accountIdentity', 'execution.accountAnchor'] : ['occupancy.account'] }),
+        world.read({ domains: request.params.view ? ['occupancy.account', 'occupancy.accountConfig', 'occupancy.accountStatus', 'occupancy.accountBinding', 'occupancy.accountIdentity', 'execution.accountAnchor'] : ['occupancy.account'] }),
       ]);
       if (request.params.view && inventory.agents.some(a => a.observation &&
           installedAgent(options.endpoint.instanceRoot, a.registration)?.observation?.sourceRef !== a.observation.sourceRef))
@@ -214,7 +214,7 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
       let profile = installed;
       if (loginRef !== undefined) {
         refreshExecutionConfig(root);
-        const page = await ctx.company(request.target.companyId).read({ domains: ['occupancy.account', 'occupancy.accountConfig'] });
+        const page = await ctx.world(request.target.worldId).read({ domains: ['occupancy.account', 'occupancy.accountConfig'] });
         const tx = snapshotTx(request.target, page);
         const selected = defaultLogin(root, installed);
         if (loginRef !== registerAccount(tx, selected.registration, undefined, selected.legacyLoginRef).result.accountRef) {
@@ -234,8 +234,8 @@ export function agentReaders(options: Start): NonNullable<EngineAssembly['reader
       const request = wire as HarnessRequest<'agents.bindings'>;
       const error = checkHarnessCaller(request, ctx.caller);
       if (error) throw localFailure(error, wire.commandId);
-      if (request.params.scope && request.params.scope.companyId !== request.target.companyId) throw localFailure('INVALID_ARGUMENT', wire.commandId);
-      const page = await ctx.company(request.target.companyId).read({ domains: bindingDomains });
+      if (request.params.scope && request.params.scope.worldId !== request.target.worldId) throw localFailure('INVALID_ARGUMENT', wire.commandId);
+      const page = await ctx.world(request.target.worldId).read({ domains: bindingDomains });
       yield roleAgentBindings(options.endpoint.instanceRoot, request.target, page, request.params.scope, !!request.params.view);
     },
   };

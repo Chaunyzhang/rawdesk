@@ -6,37 +6,37 @@ import { createDeliveryStore, registered } from '@rawdesk/artifact-store/deliver
 import { assignmentHandlers, peerSendHandler } from '@rawdesk/command-runtime/assignment-commands';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 import { registerSessionToken, revokeSessionTokens, sessionCaller } from '@rawdesk/command-runtime/session-caller';
-import type { CompanyAddress, Receipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { WorldAddress, Receipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { PeerIdentity } from '@rawdesk/contracts/devices';
 import type { ArtifactVersion, AssignmentView, ScopedArtifactRef, SessionToken } from '@rawdesk/contracts/work';
 import { localFailure } from '@rawdesk/device-transport/local';
-import { reconnectCompanyPeer, trustRef } from '@rawdesk/privacy/device-trust';
+import { reconnectWorldPeer, trustRef } from '@rawdesk/privacy/device-trust';
 import { snapshotReader } from '@rawdesk/sqlite-store/read-worker';
-import { artifactLeaseCommits, companyArtifacts, type ArtifactTransport } from '../../../src/execution/peer-artifacts.js';
+import { artifactLeaseCommits, worldArtifacts, type ArtifactTransport } from '../../../src/execution/peer-artifacts.js';
 import { peerMailCommits, peerMailWriter, type PeerMailTransport } from '../../../src/execution/peer-mail.js';
-import { companyPeerMail } from '../../../src/execution/peer-receive.js';
+import { worldPeerMail } from '../../../src/execution/peer-receive.js';
 import { workCommands } from '../../../src/execution/work-commands.js';
 import { createFinalReaders } from '../../../src/runtime/final-reader.js';
 import { publicGroups } from '../../../src/runtime/operation-groups.js';
 import { controls } from '../../../src/runtime/owner-control.js';
-import { companyReaders, sessionReadContext } from '../../../src/runtime/readers.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
-import { editor, proofCompany } from '../task-9/fixture.js';
+import { worldReaders, sessionReadContext } from '../../../src/runtime/readers.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
+import { editor, proofWorld } from '../task-9/fixture.js';
 
 export const hash = (s: string | Uint8Array) => createHash('sha256').update(s).digest('hex');
-export const peer = ({ companyId, ...address }: CompanyAddress): PeerIdentity =>
-  ({ mode: 'company', companyId, address, fingerprint: hash(companyId) });
+export const peer = ({ worldId, ...address }: WorldAddress): PeerIdentity =>
+  ({ mode: 'world', worldId, address, fingerprint: hash(worldId) });
 export const wire = (method: string, target: WireCommandEnvelope['target'], params: Record<string, unknown>, commandId: string = randomUUID()) =>
   ({ protocolMajor: 1, method, target, params, commandId });
 const unused = (): never => { throw new Error('Unexpected fixture service'); };
 
-export function office(root: string, company: CompanyAddress, other: PeerIdentity, transport: ArtifactTransport & PeerMailTransport) {
-  const store = proofCompany(root, company);
+export function office(root: string, world: WorldAddress, other: PeerIdentity, transport: ArtifactTransport & PeerMailTransport) {
+  const store = proofWorld(root, world);
   const { options, db, owner, workspace } = store;
   const state = { active: true, closing: false, relinquished: false };
-  const writer = peerMailCommits(artifactLeaseCommits(store.writer, options, company, (peer): void => artifacts.unpaired(peer)), () => mail.notify());
-  const commit = companyCommit(writer, company, owner);
-  const role = editor(company);
+  const writer = peerMailCommits(artifactLeaseCommits(store.writer, options, world, (peer): void => artifacts.unpaired(peer)), () => mail.notify());
+  const commit = worldCommit(writer, world, owner);
+  const role = editor(world);
   function trust(paired: boolean, generation: number) {
     commit('fixture.trust', tx => {
       const ref = trustRef(other.address), version = tx.readRow(ref)?.version ?? 0;
@@ -52,33 +52,33 @@ export function office(root: string, company: CompanyAddress, other: PeerIdentit
   });
   const before = new BroadcastChannel(randomUUID());
   const publish = (seq: number) => before.postMessage(seq);
-  const artifacts = companyArtifacts(options, company, db, writer, state, transport, publish);
-  const mail = peerMailWriter({ db, company, sourceGeneration: 1, state, commit, mailbox: companyPeerMail(db, company, writer, commit),
+  const artifacts = worldArtifacts(options, world, db, writer, state, transport, publish);
+  const mail = peerMailWriter({ db, world, sourceGeneration: 1, state, commit, mailbox: worldPeerMail(db, world, writer, commit),
     transport, artifacts, manifest: artifacts.manifest, publish, wake() {} });
-  const sourceRoot = join(root, company.instanceId + '-checkout');
+  const sourceRoot = join(root, world.instanceId + '-checkout');
   mkdirSync(sourceRoot, { recursive: true });
   const resolved = statSync(sourceRoot, { bigint: true });
   const identity = { workspace, volumeId: String(resolved.dev), fileId: String(resolved.ino) };
   const head = 'a'.repeat(40);
-  const artifactStore = createDeliveryStore({ holder: options.instance, root: join(options.endpoint.instanceRoot, 'companies',
-    'company-' + company.companyId, 'artifacts'), worktrees: {
+  const artifactStore = createDeliveryStore({ holder: options.instance, root: join(options.endpoint.instanceRoot, 'worlds',
+    'world-' + world.worldId, 'artifacts'), worktrees: {
     async identify(tree) {
       const st = statSync(sourceRoot, { bigint: true });
       if (tree.checkout.volumeId !== String(st.dev) || tree.checkout.fileId !== String(st.ino) || tree.baseCommit !== head) unused();
       return { top: realpathSync(sourceRoot), head };
     },
     async resolve(ref) {
-      if (ref.relativePath !== '.' || ref.rootId !== workspace.rootId || ref.ownerDeviceId !== company.deviceId) unused();
+      if (ref.relativePath !== '.' || ref.rootId !== workspace.rootId || ref.ownerDeviceId !== world.deviceId) unused();
       return { realPath: realpathSync(sourceRoot), selectedPath: sourceRoot, identity };
-    } }, async readCompany(_c, run) { return commit('fixture.snapshot', run); }, canRead: unused });
+    } }, async readWorld(_c, run) { return commit('fixture.snapshot', run); }, canRead: unused });
   const assignments = assignmentHandlers({ settingsFor: unused, sessions: { revoke: unused }, artifacts: { registered }, peerMail: mail.services });
-  const work = workCommands({ options, company, db, writer, commit, peerArtifacts: artifacts, artifactStore,
+  const work = workCommands({ options, world, db, writer, commit, peerArtifacts: artifacts, artifactStore,
     mutations: new Map(Object.entries({ ...assignments, 'conversation.send': peerSendHandler(mail.services) })),
     committed: before, schedule() {}, decisionsChanged() {}, liveControls: new Map() });
   const built = new URL('../../../target/src/main.js', import.meta.url);
   const readers = createFinalReaders(existsSync(built) ? built : new URL('../../../src/main.js', import.meta.url));
-  const queries = companyReaders(options, controls(options, new SharedArrayBuffer(256)), readers);
-  const context = sessionReadContext(company, async q => snapshotReader(db)(q));
+  const queries = worldReaders(options, controls(options, new SharedArrayBuffer(256)), readers);
+  const context = sessionReadContext(world, async q => snapshotReader(db)(q));
   async function call(w: WireCommandEnvelope, caller: AuthenticatedCaller = owner): Promise<any> {
     const group = publicGroups.find(g => Object.hasOwn(g.operations, w.method));
     if (!group?.getValidator()(w)) throw localFailure('INVALID_ARGUMENT', w.commandId);
@@ -100,17 +100,17 @@ export function office(root: string, company: CompanyAddress, other: PeerIdentit
     writeFileSync(join(sourceRoot, 'material.bin'), bytes);
     const material: ArtifactVersion = await call(wire('artifacts.register', role, { file: { ...workspace, relativePath: 'material.bin' },
       artifactId: 'brief', assignmentId, worktreeId, commit: head, tests: [] }));
-    return { version: material.ref, scope: { scope: 'company', companyId: company.companyId } };
+    return { version: material.ref, scope: { scope: 'world', worldId: world.worldId } };
   }
   function session(execution = options.instance) {
     const tokenDigest = hash(randomUUID());
     const token: SessionToken<'wire'> = { tokenDigest, sessionId, role, execution, occupancyGeneration: 1, revoked: false,
-      scope: 'company', companyId: company.companyId, tree: { launchId: 'proof', treeId: 'tree', treeGeneration: 1 } };
+      scope: 'world', worldId: world.worldId, tree: { launchId: 'proof', treeId: 'tree', treeGeneration: 1 } };
     commit('fixture.session', tx => tx.apply(registerSessionToken(token, tokenDigest)));
     return sessionCaller(token);
   }
   return { ...store, role, commit, trust, artifacts, mail, call, source, sourceRoot, session,
-    reconnect(connectionGeneration: number) { commit('fixture.reconnect', tx => tx.apply(reconnectCompanyPeer(tx, { peer: other, connectionGeneration }, { ...other.address, companyId: other.companyId! }))); },
+    reconnect(connectionGeneration: number) { commit('fixture.reconnect', tx => tx.apply(reconnectWorldPeer(tx, { peer: other, connectionGeneration }, { ...other.address, worldId: other.worldId! }))); },
     revoke(token: string) { commit('fixture.revoke', tx => tx.apply(revokeSessionTokens(tx, [token]))); },
     async close() { state.closing = true; mail.close(); await mail.kick(); before.close(); await readers.closeFinalReaders(); await store.close(); } };
 }

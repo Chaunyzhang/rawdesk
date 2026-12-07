@@ -2,7 +2,7 @@ import { createHash, createPublicKey, randomBytes, randomUUID, verify } from 'no
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { canonicalJson, type CompanyAddress, type ErrorCode, type InstanceAddress, type RequestEnvelope } from '@rawdesk/contracts/base';
+import { canonicalJson, type WorldAddress, type ErrorCode, type InstanceAddress, type RequestEnvelope } from '@rawdesk/contracts/base';
 import { checkPeerIdentity, trustChallengeRequest, type DevicePairParams, type DeviceUnpairParams,
   type TrustSubject } from '@rawdesk/contracts/devices';
 import { getValidator } from '@rawdesk/contracts/devices/validate';
@@ -12,7 +12,7 @@ import { readLocalIdentity, type LocalEndpoint } from '@rawdesk/device-transport
 import { deviceTrustLog, peerKey, type AppliedEntry } from './device-trust-log.js';
 import { pairingCodes } from './pairing-code.js';
 
-type Target = InstanceAddress & { companyId?: never };
+type Target = InstanceAddress & { worldId?: never };
 type Issue = RequestEnvelope<'owner.challenge', Target, DeviceChallengeRequest>;
 type Change = (RequestEnvelope<'devices.pair', Target, DevicePairParams> |
   RequestEnvelope<'devices.unpair', Target, DeviceUnpairParams>) & { expectedVersion: number };
@@ -47,7 +47,7 @@ function resultOf(entry: AppliedEntry) {
 }
 
 // Owned by the one local supervisor. The listener supplies the authenticated
-// caller separately from the wire request. No engine or company store is opened.
+// caller separately from the wire request. No engine or world store is opened.
 export function openDeviceTrust(endpoint: LocalEndpoint, now = Date.now) {
   const { instance } = readLocalIdentity(endpoint);
   const log = deviceTrustLog(endpoint.instanceRoot, instance);
@@ -151,11 +151,11 @@ export function openDeviceTrust(endpoint: LocalEndpoint, now = Date.now) {
     return { status: 'applied' as const, commandId, commitSequence, result: resultOf(entry) };
   }
 
-  function trustedPeer(subject: TrustSubject, company: CompanyAddress) {
+  function trustedPeer(subject: TrustSubject, world: WorldAddress) {
     log.requireOpen();
     const record = log.peers.get(peerKey(subject.peer.address));
     if (!record?.paired) throw failure('ACCESS_DENIED', 'devices.trust', randomUUID());
-    if (checkPeerIdentity(record.subject.peer, subject.peer, company)) throw failure('PEER_IDENTITY_MISMATCH', 'devices.trust.peer', randomUUID());
+    if (checkPeerIdentity(record.subject.peer, subject.peer, world)) throw failure('PEER_IDENTITY_MISMATCH', 'devices.trust.peer', randomUUID());
     return record;
   }
 
@@ -183,15 +183,15 @@ export function openDeviceTrust(endpoint: LocalEndpoint, now = Date.now) {
       return command({ principal: control.principal, source: control.address, subjectId: control.controlId }, wire, control).result as OwnerChangeReceipt;
     },
     read(peer: InstanceAddress) { log.requireOpen(); return structuredClone(log.peers.get(peerKey(peer))); },
-    reconnect(subject: TrustSubject, company: CompanyAddress) {
-      const record = trustedPeer(subject, company);
+    reconnect(subject: TrustSubject, world: WorldAddress) {
+      const record = trustedPeer(subject, world);
       if (!Number.isSafeInteger(subject.connectionGeneration) || subject.connectionGeneration <= record.subject.connectionGeneration)
         throw failure('WRITE_CONFLICT', 'devices.connectionGeneration', randomUUID());
       log.append({ kind: 'connection', peer: subject.peer.address, connectionGeneration: subject.connectionGeneration });
       return { trustVersion: record.version, connectionGeneration: subject.connectionGeneration };
     },
-    requirePeer(subject: TrustSubject, company: CompanyAddress, link: { connectionGeneration: number; trustVersion: number }) {
-      const record = trustedPeer(subject, company);
+    requirePeer(subject: TrustSubject, world: WorldAddress, link: { connectionGeneration: number; trustVersion: number }) {
+      const record = trustedPeer(subject, world);
       if (record.version !== link.trustVersion) throw failure('WRITE_CONFLICT', 'devices.trust.version', randomUUID());
       if (subject.connectionGeneration !== link.connectionGeneration || link.connectionGeneration !== record.subject.connectionGeneration)
         throw failure('WRITE_CONFLICT', 'devices.connectionGeneration', randomUUID());

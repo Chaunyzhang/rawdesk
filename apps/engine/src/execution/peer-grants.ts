@@ -1,10 +1,10 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
-import { readExecutionScope, type CompanyAddress, type InstanceAddress } from '@rawdesk/contracts/base';
+import { readExecutionScope, type WorldAddress, type InstanceAddress } from '@rawdesk/contracts/base';
 import type { TrustSubject } from '@rawdesk/contracts/devices';
 import type { RoundAttempt, RoundRef, TreeRef } from '@rawdesk/contracts/round';
 import { requestGrantItem } from '@rawdesk/owner-inbox/item';
-import { requireCompanyPeer } from '@rawdesk/privacy/device-trust';
+import { requireWorldPeer } from '@rawdesk/privacy/device-trust';
 import { browserRuntimeReason, grantRef, isCredentialKind, type CredentialScope } from '@rawdesk/privacy/grant';
 import { injectNamedCredential } from '@rawdesk/privacy/injection';
 import { scopedCredentialValue } from './boundary-credentials.js';
@@ -12,7 +12,7 @@ import { attemptRef, intentRef, put, type MailIntent } from './wake.js';
 
 type NamedResource = Pick<CredentialScope, 'credentialRef' | 'resourceKind'>;
 type FrozenResource = Required<NamedResource> & { version: number };
-type Placement = { company: CompanyAddress; businessId?: string; execution: InstanceAddress; round: RoundRef; tree: TreeRef };
+type Placement = { world: WorldAddress; businessId?: string; execution: InstanceAddress; round: RoundRef; tree: TreeRef };
 type Selection = Omit<Placement, 'tree'> & { resources: FrozenResource[] };
 const selectionRef = (id: string) => ({ domain: 'execution.peerGrantSelection', id });
 
@@ -23,13 +23,13 @@ function mismatch(): never {
 function roundPlacement(tx: WriteTransaction, round: RoundRef) {
   const attempt = tx.readRow(attemptRef(round.attemptId))?.value as RoundAttempt<'wire'> | undefined;
   const intent = tx.readRow(intentRef(round.attemptId))?.value as MailIntent | undefined;
-  const { roleId: _roleId, ...company } = round.role;
-  if (!attempt || !intent || !equal(tx.company, company) || !equal(round, attempt.binding.round) ||
+  const { roleId: _roleId, ...world } = round.role;
+  if (!attempt || !intent || !equal(tx.world, world) || !equal(round, attempt.binding.round) ||
       !equal(round, intent.round) || !equal(attempt.binding.execution, intent.execution) ||
       (attempt.tree && !equal(attempt.tree, intent.tree))) mismatch();
-  const scope = readExecutionScope(company.companyId, attempt.binding);
+  const scope = readExecutionScope(world.worldId, attempt.binding);
   if (!equal(scope, intent.scope)) mismatch();
-  return { attempt, intent, company, businessId: attempt.binding.businessId, execution: attempt.binding.execution };
+  return { attempt, intent, world, businessId: attempt.binding.businessId, execution: attempt.binding.execution };
 }
 
 // Called in the transaction that creates the attempt and its mail intent. Reuse
@@ -38,9 +38,9 @@ export function freezePeerGrants(tx: WriteTransaction, round: RoundRef, requeste
   const ref = selectionRef(round.attemptId);
   const previous = tx.readRow(ref)?.value as Selection | undefined;
   if (previous && !equal(previous.round, round)) mismatch();
-  const { company, businessId, execution } = previous ?? roundPlacement(tx, round);
+  const { world, businessId, execution } = previous ?? roundPlacement(tx, round);
   if (businessId === undefined && requested.length) {
-    throw Object.assign(new Error('execution.peerGrants.companyResources'), { code: 'INVALID_ARGUMENT' });
+    throw Object.assign(new Error('execution.peerGrants.worldResources'), { code: 'INVALID_ARGUMENT' });
   }
   if (previous) return previous;
   const resources = new Map<string, FrozenResource>();
@@ -48,7 +48,7 @@ export function freezePeerGrants(tx: WriteTransaction, round: RoundRef, requeste
     const row = grantRef({ businessId: businessId!, execution, credentialRef, resourceKind });
     resources.set(row.domain + row.id, { credentialRef, resourceKind, version: tx.readRow(row)?.version ?? 0 });
   }
-  const selection = { company, round, execution, ...(businessId !== undefined && { businessId }), resources: [...resources.values()] };
+  const selection = { world, round, execution, ...(businessId !== undefined && { businessId }), resources: [...resources.values()] };
   put(tx, ref, selection);
   return selection;
 }
@@ -74,17 +74,17 @@ type Missing = NamedResource & { reason: 'notGranted' | 'credentialUnavailable' 
 type Delivery = { status: 'ready' | 'replaceProcess'; missing: Missing[] };
 
 export function injectPeerGrants(tx: WriteTransaction, port: PeerGrantPort,
-  resolve: (scope: CredentialScope) => string | undefined = scope => scopedCredentialValue(tx.company.companyId, scope)): Delivery {
-  const { company, round, tree, businessId, execution } = port;
+  resolve: (scope: CredentialScope) => string | undefined = scope => scopedCredentialValue(tx.world.worldId, scope)): Delivery {
+  const { world, round, tree, businessId, execution } = port;
   const selection = tx.readRow(selectionRef(round.attemptId))?.value as Selection | undefined;
   const bound = roundPlacement(tx, round);
   const { attempt, intent } = bound;
-  if (!selection || !equal(selection.round, round) || !equal(company, selection.company) || !equal(company, bound.company) ||
+  if (!selection || !equal(selection.round, round) || !equal(world, selection.world) || !equal(world, bound.world) ||
       !equal(execution, selection.execution) || !equal(execution, bound.execution) || !equal(execution, port.subject.peer.address) ||
       businessId !== selection.businessId || businessId !== bound.businessId || !equal(tree, intent.tree) ||
       !['starting', 'inRound', 'waitingOwner'].includes(attempt.state) || port.processKind !== 'root' ||
       port.subject.peer.mode !== 'executor' || !port.encrypted || port.signal.aborted) mismatch();
-  requireCompanyPeer(tx, port.subject, company, port);
+  requireWorldPeer(tx, port.subject, world, port);
 
   const missing: Missing[] = [];
   const resident = port.resident;
@@ -93,7 +93,7 @@ export function injectPeerGrants(tx: WriteTransaction, port: PeerGrantPort,
   const held = new Set<string>();
   if (resident.credentials.length) {
     const origin = resident.placement;
-    if (!equal(origin.company, company) || !equal(origin.execution, execution) || !equal(origin.tree, tree) ||
+    if (!equal(origin.world, world) || !equal(origin.execution, execution) || !equal(origin.tree, tree) ||
         origin.businessId !== businessId || !equal(origin.round.role, round.role) || origin.round.sessionId !== round.sessionId ||
         origin.round.occupancyGeneration !== round.occupancyGeneration) return { status: 'replaceProcess', missing };
     for (const { credentialRef, version } of resident.credentials) {

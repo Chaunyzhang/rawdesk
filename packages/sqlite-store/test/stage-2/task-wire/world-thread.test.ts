@@ -1,14 +1,14 @@
 import { MessageChannel } from 'node:worker_threads';
 import { expect, it } from 'vitest';
-import { companyThreadClient, serveCompanyThread } from '../../../src/company-db.js';
+import { worldThreadClient, serveWorldThread } from '../../../src/world-db.js';
 
 it('drains requests in arrival order through a rejected command and an asynchronous close', async () => {
   const { port1, port2 } = new MessageChannel();
-  const client = companyThreadClient<string, string>(port1);
+  const client = worldThreadClient<string, string>(port1);
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const history: string[] = [];
-  serveCompanyThread<string, string>(async name => {
+  serveWorldThread<string, string>(async name => {
     history.push(name);
     if (name === 'first') { entered.resolve(); await release.promise; }
     if (name === 'fail') throw new Error('writer error');

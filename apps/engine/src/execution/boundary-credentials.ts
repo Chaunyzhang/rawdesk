@@ -9,11 +9,11 @@ import type { ResumeSession } from './round-boundary.js';
 import { intentRef, put, type MailIntent } from './wake.js';
 
 // Callers first validate the frozen grant on the authenticated execution.
-export function scopedCredentialValue(companyId: string, scope: CredentialScope) {
+export function scopedCredentialValue(worldId: string, scope: CredentialScope) {
   if (!isCredentialKind(scope.resourceKind)) return;
   const { businessId, execution, credentialRef } = scope;
   const key = createHash('sha256').update(JSON.stringify([
-    companyId, businessId, execution.deviceId, execution.instanceId, credentialRef,
+    worldId, businessId, execution.deviceId, execution.instanceId, credentialRef,
   ])).digest('hex');
   return process.env['RAWDESK_CREDENTIAL_' + key];
 }
@@ -32,7 +32,7 @@ export function prepareBoundaryCredentials(tx: WriteTransaction, request: Resume
     const frozen = new Map(intent.credentials);
     const result = injectForRestore(tx, attempt, { round, businessId, peer: intent.execution,
       inject(key, value) { environment[names[key]!] = value; held[key] = frozen.get(key)!; } }, frozen, scope =>
-      Object.hasOwn(names, scope.credentialRef) ? scopedCredentialValue(tx.company.companyId, scope) : undefined, tree);
+      Object.hasOwn(names, scope.credentialRef) ? scopedCredentialValue(tx.world.worldId, scope) : undefined, tree);
     if (!tx.readRow(ref)) {
       const auditIds: Record<string, string> = {};
       for (const { next } of result.changes.rows) {

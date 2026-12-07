@@ -7,7 +7,7 @@ import { getValidator } from '@rawdesk/contracts/harness/validate';
 import { getValidator as baseValidator } from '@rawdesk/contracts/base/validate';
 import { registerSessionToken, revokeSessionTokens } from '@rawdesk/command-runtime/session-caller';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
-import { readCompanyTrust } from '@rawdesk/privacy/device-trust';
+import { readWorldTrust } from '@rawdesk/privacy/device-trust';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { authenticated, launchRef, type Launch, type PeerLink } from '../execution/peer-placement.js';
 import { put } from '../execution/wake.js';
@@ -23,7 +23,7 @@ const validLookup = getValidator('#/definitions/RemoteSessionRpcLookup') as (val
 const validError = baseValidator('#/definitions/CommandError') as (value: unknown) => value is CommandError;
 
 export function registerPeerSession(tx: WriteTransaction, launch: Launch, cli: unknown, mcp: unknown) {
-  const { round, execution, businessId, scope, companyId } = launch.permit.binding;
+  const { round, execution, businessId, scope, worldId } = launch.permit.binding;
   const ref = bindingRef(round.attemptId), prior = tx.readRow(ref);
   if (cli === undefined && mcp === undefined && !prior) return; // A Task-17 executor can still open its round.
   if (typeof cli !== 'string' || typeof mcp !== 'string' || !digest.test(cli) || !digest.test(mcp) || cli === mcp)
@@ -35,7 +35,7 @@ export function registerPeerSession(tx: WriteTransaction, launch: Launch, cli: u
   }
   const binding = { role: round.role, execution, occupancyGeneration: round.occupancyGeneration, sessionId: round.sessionId,
     tree: launch.tree, ...(businessId !== undefined && { businessId }), ...(scope !== undefined && { scope }),
-    ...(companyId !== undefined && { companyId }) };
+    ...(worldId !== undefined && { worldId }) };
   tx.apply(registerSessionToken(binding, cli));
   tx.apply(registerSessionToken(binding, mcp));
   put(tx, ref, tokens);
@@ -46,15 +46,15 @@ export function revokePeerSession(tx: WriteTransaction, origin: RemoteRoundRef) 
   if (tokens) tx.apply(revokeSessionTokens(tx, [tokens.cli, tokens.mcp], origin.round.sessionId));
 }
 
-export function workspaceAuthority(tx: Pick<TransactionReader, 'company' | 'readRow'>, command: WireCommandEnvelope) {
+export function workspaceAuthority(tx: Pick<TransactionReader, 'world' | 'readRow'>, command: WireCommandEnvelope) {
   const check = checkWorkspaceCommand(command.target, command);
   if (check) throw localFailure(check, command.commandId);
   function verify(holder: InstanceAddress) {
-    if (sameInstance(holder, tx.company)) return;
-    const trust = readCompanyTrust(tx, holder);
+    if (sameInstance(holder, tx.world)) return;
+    const trust = readWorldTrust(tx, holder);
     if (!trust?.paired || !sameInstance(trust.peer.address, holder)) throw localFailure('ACCESS_DENIED', command.commandId);
-    const company = trust.peer.mode === 'company' ? { ...holder, companyId: trust.peer.companyId! } : tx.company;
-    const problem = checkPeerIdentity(trust.peer, trust.peer, company);
+    const world = trust.peer.mode === 'world' ? { ...holder, worldId: trust.peer.worldId! } : tx.world;
+    const problem = checkPeerIdentity(trust.peer, trust.peer, world);
     if (problem) throw localFailure(problem, command.commandId);
   }
   verify(command.target);
@@ -63,7 +63,7 @@ export function workspaceAuthority(tx: Pick<TransactionReader, 'company' | 'read
 
 export function sessionWorkspaceAuthority(commit: Commit): SessionTargetCheck {
   return (command, session) => commit('execution.sessionWorkspaceTarget', tx => {
-    if (session.role.companyId !== tx.company.companyId || !sameInstance(session.role, tx.company))
+    if (session.role.worldId !== tx.world.worldId || !sameInstance(session.role, tx.world))
       throw localFailure('ACCESS_DENIED', command.commandId);
     workspaceAuthority(tx, command);
   });

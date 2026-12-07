@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import type { DeviceObservation, DeviceSnapshot, PeerIdentity, StatusParams, TrustSubject } from '@rawdesk/contracts/devices';
 
 export type RegisteredPeer = TrustSubject & { paired: boolean; version: number };
@@ -11,7 +11,7 @@ export function unknownObservation(subject: TrustSubject, trustVersion: number, 
     ...(subject.connectionGeneration > 0 && { connectionGeneration: subject.connectionGeneration }) };
 }
 
-export function deviceSnapshot(target: InstanceAddress | CompanyAddress, params: StatusParams,
+export function deviceSnapshot(target: InstanceAddress | WorldAddress, params: StatusParams,
   peers: readonly RegisteredPeer[], watermark: number, observations: readonly DeviceObservation[]): DeviceSnapshot {
   const devices = peers.filter(row => row.paired && (!params.peer || peerId(row.peer.address) === peerId(params.peer))).map(row => {
     const measured = observations.find(obs => isDeepStrictEqual(obs.peer, row.peer)

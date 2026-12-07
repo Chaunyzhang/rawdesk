@@ -1,10 +1,10 @@
 import { expect, it } from 'vitest';
 import { openRoundDigest } from '@rawdesk/contracts/harness';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { roundReportMessages, type RoundMessageContext } from '../../../src/execution/round-messages.js';
-import { ceo, company, fixture, global, host, office, owner } from '../task-4/fixture.js';
+import { ceo, world, fixture, global, host, office, owner } from '../task-4/fixture.js';
 
-it('correlates the checkpoint, stored capabilities and negotiated V2 open with the issued company permit', async () => {
+it('correlates the checkpoint, stored capabilities and negotiated V2 open with the issued world permit', async () => {
   const f = fixture();
   try {
     expect(f.post(global, 'letter', office).status).toBe('received');
@@ -12,7 +12,7 @@ it('correlates the checkpoint, stored capabilities and negotiated V2 open with t
     const { tree, header } = frame;
     const challenge = { kind: 'tree.challenge', header, tree, challenge: 'nonce' };
     const link = { local: host, peer: host, engineLaunchId: header.engineLaunchId, connectionGeneration: header.connectionGeneration };
-    const context = { state: { relinquished: false }, db: f.db, commit: companyCommit(f.writer, company, owner),
+    const context = { state: { relinquished: false }, db: f.db, commit: worldCommit(f.writer, world, owner),
       frame, intent, challenge, link, handshaken: false } as RoundMessageContext;
     const report = (params: object) => roundReportMessages.report!(context, { method: 'report', id: 'rpc', params });
     expect(await report({ kind: 'driver.checkpoint', header, tree, challenge: challenge.challenge, driverLaunchId: 'host', positions: [] }))

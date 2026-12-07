@@ -7,41 +7,41 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute } from '@rawdesk/command-runtime/execute';
-import { platformLayout, type CreateCompanyRequest, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { platformLayout, type CreateWorldRequest, type WireCommandEnvelope } from '@rawdesk/contracts/base';
 import { getValidator as base } from '@rawdesk/contracts/base/validate';
 import { getValidator as owner } from '@rawdesk/contracts/owner/validate';
 import { getValidator as round } from '@rawdesk/contracts/round/validate';
 import { getValidator as work } from '@rawdesk/contracts/work/validate';
 import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
-import { companyAddressFor } from '@rawdesk/organization/preset';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { worldAddressFor } from '@rawdesk/organization/preset';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { expect, it } from 'vitest';
 import { mailHandlers } from '../../../src/server.js';
 
-it('rejects foreign ownership without writes and accepts company and legacy business requests', async () => {
+it('rejects foreign ownership without writes and accepts world and legacy business requests', async () => {
   const root = mkdtempSync(join(tmpdir(), 'legacy-ownership-'));
   const instance = { deviceId: 'test', instanceId: basename(root) };
   const endpoint = { instanceId: instance.instanceId, instanceRoot: root };
   const workspace = { ownerDeviceId: instance.deviceId, rootId: 'office', relativePath: '.' };
   const caller = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
-  const create: CreateCompanyRequest = { method: 'organization.create', protocolMajor: 1,
+  const create: CreateWorldRequest = { method: 'organization.create', protocolMajor: 1,
     commandId: 'create', target: instance, params: { presetId: 'default', workspace } };
-  const company = companyAddressFor(create, caller);
-  const role = { ...company, roleId: 'ceo' };
-  const path = platformLayout().companyDatabase(root, company.companyId);
+  const world = worldAddressFor(create, caller);
+  const role = { ...world, roleId: 'ceo' };
+  const path = platformLayout().worldDatabase(root, world.worldId);
   const presets = fileURLToPath(new URL('../../../../../presets/', import.meta.url));
   mkdirSync(dirname(path), { recursive: true });
-  const db = openCompanyDatabase({ path, company });
+  const db = openWorldDatabase({ path, world });
   try {
-    const writer = companyTransactions(db, company);
-    const mail = mailHandlers(presets, company);
+    const writer = worldTransactions(db, world);
+    const mail = mailHandlers(presets, world);
     expect(execute(writer, create, caller, mail(create.method)).status).toBe('applied');
     const unused = () => { throw new Error('Unexpected assignment service call'); };
     const dispatch = assignmentHandlers({ settingsFor: unused, sessions: { revoke: unused }, artifacts: { registered: unused } });
     const state = db.prepare(`SELECT commit_sequence, (SELECT count(*) FROM current_rows) AS rows,
       (SELECT count(*) FROM command_receipts) AS receipts, (SELECT count(*) FROM events) AS events,
-      (SELECT count(*) FROM outbox) AS outbox FROM company_state`);
+      (SELECT count(*) FROM outbox) AS outbox FROM world_state`);
     const before = state.get();
     writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: randomUUID() }));
     const launch = randomUUID();
@@ -61,9 +61,9 @@ it('rejects foreign ownership without writes and accepts company and legacy busi
       const letter = { messageId: 'letter', conversationId: 'desk', recipients: [role], body: 'hello' };
       const offer = { messageId: 'offer', conversationId: 'assignment', body: 'draft', workspace };
       const request = (method: string, params: Record<string, unknown>): WireCommandEnvelope => ({ method, protocolMajor: 1,
-        commandId: randomUUID(), target: method === 'assignments.dispatch' ? role : company, params });
+        commandId: randomUUID(), target: method === 'assignments.dispatch' ? role : world, params });
 
-      const foreign = { scope: 'business', companyId: 'other-company', businessId: 'other-business' };
+      const foreign = { scope: 'business', worldId: 'other-world', businessId: 'other-business' };
       for (const [cmd, handler, validate] of [
         [request('conversation.send', { ...letter, workspace, ...foreign }), mail('conversation.send'), base()],
         [request('assignments.dispatch', { ...offer, ...foreign }), dispatch['assignments.dispatch'], work()],
@@ -79,14 +79,14 @@ it('rejects foreign ownership without writes and accepts company and legacy busi
         await expect(client.query(cmd)).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT', correlationId: cmd.commandId } });
       }
       expect(state.get()).toEqual(before);
-      const companyScope = { scope: 'company', companyId: company.companyId };
-      for (const cmd of [request('conversation.send', { ...letter, ...companyScope }),
-        request('assignments.dispatch', { ...offer, ...companyScope })]) {
+      const worldScope = { scope: 'world', worldId: world.worldId };
+      for (const cmd of [request('conversation.send', { ...letter, ...worldScope }),
+        request('assignments.dispatch', { ...offer, ...worldScope })]) {
         await expect(client.command({ ...cmd, expectedVersion: 10 })).rejects.toMatchObject({
           error: { code: 'WRITE_CONFLICT', correlationId: cmd.commandId, location: 'expectedVersion' },
         });
       }
-      for (const fields of [{ scope: 'company', companyId: company.companyId }, { businessId: 'business' }] as const) {
+      for (const fields of [{ scope: 'world', worldId: world.worldId }, { businessId: 'business' }] as const) {
         const send = request('conversation.send', { ...letter, messageId: randomUUID(), workspace, ...fields });
         const assign = request('assignments.dispatch', { ...offer, messageId: randomUUID(), ...fields });
         expect(base()(send)).toBe(true);

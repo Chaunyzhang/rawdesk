@@ -1,19 +1,19 @@
--- The company writer commits these narrow position rows with its ordinary
+-- The world writer commits these narrow position rows with its ordinary
 -- outbox intent or command receipt. Content, wakeups and receipts retain their
 -- original owners. Existing local writers do not use either row domain.
 CREATE UNIQUE INDEX peer_mail_source_sequence ON current_rows (
   domain, json_extract(value_json, '$.source.deviceId'), json_extract(value_json, '$.source.instanceId'),
-  json_extract(value_json, '$.source.companyId'), json_extract(value_json, '$.sourceGeneration'),
+  json_extract(value_json, '$.source.worldId'), json_extract(value_json, '$.sourceGeneration'),
   json_extract(value_json, '$.target.deviceId'), json_extract(value_json, '$.target.instanceId'),
-  json_extract(value_json, '$.target.companyId'), json_extract(value_json, '$.sourceSequence')
+  json_extract(value_json, '$.target.worldId'), json_extract(value_json, '$.sourceSequence')
 ) WHERE domain IN ('devices.peerOutbox', 'devices.peerInbox');
 
 CREATE VIEW peer_mail_positions AS
 SELECT domain, id AS command_key,
        json_array(value_json ->> '$.source.deviceId', value_json ->> '$.source.instanceId',
-                  value_json ->> '$.source.companyId', value_json ->> '$.sourceGeneration',
+                  value_json ->> '$.source.worldId', value_json ->> '$.sourceGeneration',
                   value_json ->> '$.target.deviceId', value_json ->> '$.target.instanceId',
-                  value_json ->> '$.target.companyId') AS stream_id,
+                  value_json ->> '$.target.worldId') AS stream_id,
        value_json ->> '$.commandId' AS command_id, value_json ->> '$.paramsDigest' AS params_digest,
        value_json ->> '$.sourceSequence' AS source_sequence,
        value_json ->> '$.sourceCommitSequence' AS source_commit_sequence,

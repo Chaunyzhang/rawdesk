@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { platformLayout, type CompanyAddress, type InstanceAddress } from '@rawdesk/contracts/base';
+import { platformLayout, type WorldAddress, type InstanceAddress } from '@rawdesk/contracts/base';
 import type { LiveControlReadings, TreeControlEvidence } from '@rawdesk/contracts/intervention';
 import type { TreeIdentityReport, TreeRef } from '@rawdesk/contracts/tree';
 import type { ProxyWatermark, WriterIdentity } from '@rawdesk/contracts/update';
@@ -99,8 +99,8 @@ export function hostTrees(deps: {
   type TreeControl = { action: 'read' | 'interrupt' | 'stop' | 'pressure'; tree: TreeRef; round: OpenRound['permit']['binding']['round']; requestId: string };
   async function controlOriginalTree(request: TreeControl, engineLaunchId: string): Promise<LiveControlReadings | TreeControlEvidence | Awaited<ReturnType<typeof readPressureSample>> | null> {
     const { action, tree, round, requestId } = request;
-    const companyId = round.role.companyId;
-    if (supervisor.endpointFor(companyId)?.engineLaunchId !== engineLaunchId ||
+    const worldId = round.role.worldId;
+    if (supervisor.endpointFor(worldId)?.engineLaunchId !== engineLaunchId ||
         round.role.deviceId !== local.deviceId || round.role.instanceId !== local.instanceId) throw localFailure('ACCESS_DENIED');
     const host = hosts.get(tree.launchId);
     if (!host?.verified || !isDeepStrictEqual(host.tree, tree) || !isDeepStrictEqual(host.open.permit.binding.round, round)) {
@@ -128,31 +128,31 @@ export function hostTrees(deps: {
     const evidence = await interruptTree(socket, { kind: 'tree.interrupt', header, tree, round }, deps.markControl);
     try {
       const { commitMs } = await commitControlReceipt(evidence.receipt, async receipt => {
-        const writer = await (transfers.get(companyId)?.promise ?? writers.get(companyId));
+        const writer = await (transfers.get(worldId)?.promise ?? writers.get(worldId));
         if (!writer) throw localFailure('HOST_OFFLINE');
         await writerCall(writer, 'treeControlReceipt', { ...evidence, receipt });
       }, deps.markControl);
       return { ...evidence, receipt: { ...evidence.receipt, persisted: true }, commitMs };
     } catch {
-      // The original OS response can still be returned if its company commit was not confirmed.
+      // The original OS response can still be returned if its world commit was not confirmed.
       return evidence;
     }
   }
 
-  async function treePositions(company: CompanyAddress): Promise<ProxyWatermark[]> {
-    const readings = await Promise.all([...hosts.values()].filter(host => host.verified && host.seat.role.companyId === company.companyId).map(async host => {
+  async function treePositions(world: WorldAddress): Promise<ProxyWatermark[]> {
+    const readings = await Promise.all([...hosts.values()].filter(host => host.verified && host.seat.role.worldId === world.worldId).map(async host => {
       const reply = await currentTreeIdentity(host, randomUUID());
       if (!reply) return;
       return { tree: reply.tree, positions: consumerPositions(reply) };
     }));
     return readings.filter((reading): reading is ProxyWatermark => reading !== undefined);
   }
-  async function spaceFor(company: CompanyAddress) {
-    const database = platformLayout().companyDatabase(instanceRoot, company.companyId);
+  async function spaceFor(world: WorldAddress) {
+    const database = platformLayout().worldDatabase(instanceRoot, world.worldId);
     const size = statSync(database).size;
     const config = join(instanceRoot, 'execution.json');
     const capacity = existsSync(config) ? JSON.parse(readFileSync(config, 'utf8')).treeUnconfirmedBytes : undefined;
-    const entries = (await readInventory(instanceRoot)).filter(entry => hosts.get(entry.tree.launchId)?.seat.role.companyId === company.companyId);
+    const entries = (await readInventory(instanceRoot)).filter(entry => hosts.get(entry.tree.launchId)?.seat.role.worldId === world.worldId);
     let snapshot: ReturnType<typeof readProcessSamples> | undefined;
     const proxies = await Promise.all(entries.map(async entry => {
       const directory = join(instanceRoot, 'trees', entry.tree.launchId, 'spool');

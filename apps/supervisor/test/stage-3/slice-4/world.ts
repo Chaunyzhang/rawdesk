@@ -1,16 +1,16 @@
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { PeerIdentity } from '@rawdesk/contracts/devices';
 import { rpc } from './ipc.js';
 
 const fixture = await import(pathToFileURL(join(process.argv[2]!, 'apps/engine/target/test/stage-3/task-11/office.js')).href);
-let site: ReturnType<typeof fixture.office>, other: PeerIdentity, company: CompanyAddress;
+let site: ReturnType<typeof fixture.office>, other: PeerIdentity, world: WorldAddress;
 const host = rpc(packet => process.send!(packet), async (method, p) => {
   switch (method) {
     case 'init':
-      company = p.company; other = p.other;
-      site = fixture.office(p.root, company, other, {
+      world = p.world; other = p.other;
+      site = fixture.office(p.root, world, other, {
         control: (target: unknown) => host.request('control', { target }),
         send: (target: unknown, gen: number, wire: unknown) => host.request('send', { target, gen, wire }),
         chunk: (target: unknown, gen: number, wire: unknown, bytes?: Uint8Array) => host.request('chunk', { target, gen, wire, bytes }),

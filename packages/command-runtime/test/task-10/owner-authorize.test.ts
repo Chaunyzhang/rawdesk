@@ -2,7 +2,7 @@ import { generateKeyPairSync, sign } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import type { CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
 import type { ChallengeRequest, OwnerChallenge, ScopeGrant } from '@rawdesk/contracts/owner';
 import { grantRef, grantTargetId, setGrant } from '@rawdesk/privacy/grant';
 import type { AuthenticatedCaller, TransactionPort } from '../../src/ports.js';
@@ -13,28 +13,28 @@ import type { RegisteredOwnerControl } from '../../src/owner-authorize.js';
 const engine = createRequire(new URL('../../../../apps/engine/package.json', import.meta.url));
 const { challengeRequest, executeOwnerChange, executeSetGrant, issueOwnerChallenge, readOwnerGrants } =
   engine('@rawdesk/command-runtime/owner-authorize') as typeof import('../../src/owner-authorize.js');
-const { openCompanyDatabase } = engine('@rawdesk/sqlite-store/company-db') as {
-  openCompanyDatabase(options: { path: string; company: CompanyAddress }): DatabaseSync;
+const { openWorldDatabase } = engine('@rawdesk/sqlite-store/world-db') as {
+  openWorldDatabase(options: { path: string; world: WorldAddress }): DatabaseSync;
 };
-const { companyTransactions } = engine('@rawdesk/sqlite-store/writer') as {
-  companyTransactions(db: DatabaseSync, company: CompanyAddress): TransactionPort;
+const { worldTransactions } = engine('@rawdesk/sqlite-store/writer') as {
+  worldTransactions(db: DatabaseSync, world: WorldAddress): TransactionPort;
 };
 const source = { deviceId: 'mac-a', instanceId: 'test-10' };
-const company = { ...source, companyId: 'company-a' };
+const world = { ...source, worldId: 'world-a' };
 const caller: AuthenticatedCaller = { source, principal: 'owner', subjectId: 'boss', sourceGeneration: 1 };
 const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
 const control: RegisteredOwnerControl = { address: source, controlId: 'control-a', publicKey };
 const grant: ScopeGrant = { businessId: 'a', execution: source, credentialRef: 'sample/ref', granted: true };
 const change = {
-  protocolMajor: 1, commandId: 'grant', target: company, method: 'privacy.setGrant' as const,
+  protocolMajor: 1, commandId: 'grant', target: world, method: 'privacy.setGrant' as const,
   expectedVersion: 0, params: { grant },
 };
 const now = () => 10_000;
 let db: DatabaseSync;
 let writer: TransactionPort;
 beforeEach(() => {
-  db = openCompanyDatabase({ path: ':memory:', company });
-  writer = companyTransactions(db, company);
+  db = openWorldDatabase({ path: ':memory:', world });
+  writer = worldTransactions(db, world);
 });
 afterEach(() => db.close());
 
@@ -45,7 +45,7 @@ function rows(domain: string) {
 
 function issue(targetId = 'privacy.grant:a:mac-a:test-10:sample/ref') {
   const result = issueOwnerChallenge(writer, {
-    protocolMajor: 1, method: 'owner.challenge', commandId: 'challenge', target: company,
+    protocolMajor: 1, method: 'owner.challenge', commandId: 'challenge', target: world,
     params: challengeRequest(change, targetId),
   }, caller, control, now);
   if (!('result' in result)) throw new Error(result.error.location);
@@ -54,7 +54,7 @@ function issue(targetId = 'privacy.grant:a:mac-a:test-10:sample/ref') {
 
 function proofFor(challenge: OwnerChallenge, key = privateKey) {
   // Independent desktop encoding, including the slash in the credential reference.
-  const fields = ['challengeId', 'company', 'companyId', 'controlId', 'deviceId', 'expiresAtMs', 'instanceId',
+  const fields = ['challengeId', 'world', 'worldId', 'controlId', 'deviceId', 'expiresAtMs', 'instanceId',
     'operation', 'operationDigest', 'request', 'targetId', 'targetVersion'];
   return { challenge, signature: sign('sha256', Buffer.from(JSON.stringify(challenge, fields)), key).toString('base64') };
 }
@@ -92,7 +92,7 @@ it('returns audited INVALID_ARGUMENT receipts for malformed wire challenges', ()
   for (const [i, params] of inputs.entries()) {
     const commandId = 'malformed-' + i;
     expect(issueOwnerChallenge(writer, {
-      protocolMajor: 1, method: 'owner.challenge', target: company, commandId, params: params as ChallengeRequest,
+      protocolMajor: 1, method: 'owner.challenge', target: world, commandId, params: params as ChallengeRequest,
     }, caller, control, now)).toMatchObject({
       commandId, status: 'failed', error: { code: 'INVALID_ARGUMENT', location: 'owner.challenge.request' },
     });
@@ -129,21 +129,21 @@ it('commits only a denial audit on a returned or thrown business refusal and lea
 it('returns only the wire grant and its SQLite row version to the trusted reader', async () => {
   const command = { ...change, params: { grant, proof: proofFor(issue()) } };
   executeSetGrant(writer, command, caller, control, now);
-  const query = { protocolMajor: 1, commandId: 'read', method: 'privacy.listGrants' as const, target: company, params: { businessId: 'a' } };
+  const query = { protocolMajor: 1, commandId: 'read', method: 'privacy.listGrants' as const, target: world, params: { businessId: 'a' } };
   const read = async ({ domains }: { domains: string[] }) => {
     expect(domains).toEqual(['privacy.grant', 'privacy.browserIdentityGrant']);
     const rows = db.prepare('SELECT domain, version, value_json FROM current_rows WHERE domain IN (SELECT value FROM json_each(?))').all(JSON.stringify(domains));
-    const watermark = Number(db.prepare('SELECT commit_sequence FROM company_state WHERE singleton=1').get()?.commit_sequence);
+    const watermark = Number(db.prepare('SELECT commit_sequence FROM world_state WHERE singleton=1').get()?.commit_sequence);
     return { watermark, rows: rows.map(({ domain, version, value_json }) => ({
       ref: { domain: String(domain) }, row: { version: Number(version), value: JSON.parse(String(value_json)) },
     })) };
   };
-  const snapshot = await readOwnerGrants(company, query, caller, control, 3, read);
+  const snapshot = await readOwnerGrants(world, query, caller, control, 3, read);
   expect(snapshot.grants).toEqual([{ grant, version: 1 }]);
-  expect(snapshot.position).toMatchObject({ target: company, filter: { businessId: 'a' }, watermark: 2, connectionGeneration: 3, complete: true });
-  await expect(readOwnerGrants(company, query, { ...caller, principal: 'role' }, undefined, 3, () => { throw new Error('entered reader'); }))
+  expect(snapshot.position).toMatchObject({ target: world, filter: { businessId: 'a' }, watermark: 2, connectionGeneration: 3, complete: true });
+  await expect(readOwnerGrants(world, query, { ...caller, principal: 'role' }, undefined, 3, () => { throw new Error('entered reader'); }))
     .rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
-  await expect(readOwnerGrants(company, { ...query, params: { businessId: 'a', cursor: 'unknown' } }, caller, control, 3,
+  await expect(readOwnerGrants(world, { ...query, params: { businessId: 'a', cursor: 'unknown' } }, caller, control, 3,
     () => { throw new Error('entered reader'); })).rejects.toMatchObject({ error: { code: 'INVALID_ARGUMENT' } });
 });
 
@@ -156,7 +156,7 @@ it('leaves the grant and decision untouched for expired, wrong-target, changed-o
     [submit({ grant, proof }, () => challenge.expiresAtMs), 'owner.challenge.expired'],
     [submit({ grant: { ...grant, businessId: 'b' }, proof }), 'owner.challenge.operation'],
     [submit({ grant: { ...grant, granted: false }, proof }), 'owner.challenge.operation'],
-    [submit({ grant, proof: proofFor({ ...challenge, company: { ...company, instanceId: 'other' } }) }), 'owner.challenge.binding'],
+    [submit({ grant, proof: proofFor({ ...challenge, world: { ...world, instanceId: 'other' } }) }), 'owner.challenge.binding'],
     [submit({ grant, proof }, now, { ...control, controlId: 'control-b' }), 'owner.challenge.binding'],
     [submit({ grant, proof: proofFor(challenge, generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey) }),
       'owner.proof.signature'],
@@ -197,11 +197,11 @@ it('denies ordinary owner and role connections for all three brakes, including a
     }
   }
   const challengeAgain = issueOwnerChallenge(writer, {
-    protocolMajor: 1, method: 'owner.challenge', commandId: 'challenge', target: company, params: proof.challenge.request,
+    protocolMajor: 1, method: 'owner.challenge', commandId: 'challenge', target: world, params: proof.challenge.request,
   }, caller, undefined, now);
   expect(challengeAgain).toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED' } });
   const otherControl = issueOwnerChallenge(writer, {
-    protocolMajor: 1, method: 'owner.challenge', commandId: 'challenge', target: company, params: proof.challenge.request,
+    protocolMajor: 1, method: 'owner.challenge', commandId: 'challenge', target: world, params: proof.challenge.request,
   }, caller, { ...control, controlId: 'control-b' }, now);
   expect(otherControl).toMatchObject({ status: 'failed', error: { code: 'ACCESS_DENIED' } });
   expect(rows('owner.decision')).toEqual([]);

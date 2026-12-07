@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./company-db": {
-      "types": "./target/src/company-db.d.ts",
-      "default": "./target/src/company-db.js"
+    "./world-db": {
+      "types": "./target/src/world-db.d.ts",
+      "default": "./target/src/world-db.js"
     },
     "./writer": {
       "types": "./target/src/writer.d.ts",

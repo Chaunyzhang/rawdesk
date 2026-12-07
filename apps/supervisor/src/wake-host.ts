@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { promisify, isDeepStrictEqual as equal } from 'node:util';
-import type { CompanyAddress, InstanceAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress, InstanceAddress } from '@rawdesk/contracts/base';
 import type { SourceDefinition } from '@rawdesk/contracts/collaboration';
 import { readLocalSource } from '@rawdesk/system-integrations/sources/local-command';
 import { localIpcPath, localFailure } from '@rawdesk/device-transport/local';
@@ -33,11 +33,11 @@ export function wakeHost(instanceRoot: string, local: InstanceAddress, sockets: 
     const born = previous ? checked.get(previous) : currentGeneration();
     if (born) checked.set(host, born);
   }
-  async function observe(company: CompanyAddress, versionRoot: string) {
+  async function observe(world: WorldAddress, versionRoot: string) {
     const current = currentGeneration();
     for (const host of hosts.values()) {
-      if (!equal(company, { deviceId: host.seat.role.deviceId, instanceId: host.seat.role.instanceId,
-        companyId: host.seat.role.companyId }) || checked.get(host) === current) continue;
+      if (!equal(world, { deviceId: host.seat.role.deviceId, instanceId: host.seat.role.instanceId,
+        worldId: host.seat.role.worldId }) || checked.get(host) === current) continue;
       if (host.closing) continue;
       const retired = () => host.closing || hosts.get(host.tree.launchId) !== host;
       const entry = await readLaunch(instanceRoot, host.tree.launchId);

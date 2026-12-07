@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, watchFile, unwatchFile, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import type { CompanyAddress, RoleAddress } from '@rawdesk/contracts/base';
-import { proveCompanyChain } from '../stage-2/task-wire/mailbox-proof.js';
+import type { WorldAddress, RoleAddress } from '@rawdesk/contracts/base';
+import { proveWorldChain } from '../stage-2/task-wire/mailbox-proof.js';
 
 type Letter = { messageId: string; body: string };
 const letter = (body: string): Letter => ({ messageId: randomUUID(), body });
@@ -23,13 +23,13 @@ async function observe<T>(file: string, label: string, read: () => T | undefined
 }
 
 it.each(['legacy', 'explicit'] as const)('runs a new business from the owner through RAW, PM and a temporary worker and back with Agent source %s', async source => {
-  await proveCompanyChain(async ({ company, workspace, client, cfg }) => {
-    const role = (roleId: string): RoleAddress => ({ ...company, roleId });
+  await proveWorldChain(async ({ world, workspace, client, cfg }) => {
+    const role = (roleId: string): RoleAddress => ({ ...world, roleId });
     const raw = role('ceo'), pm = role('studio-pm'), leader = role('studio-leader');
-    const scope = { scope: 'business', companyId: company.companyId, businessId: 'studio' };
-    const wire = (method: string, target: CompanyAddress, params: object, commandId: string = randomUUID()) =>
+    const scope = { scope: 'business', worldId: world.worldId, businessId: 'studio' };
+    const wire = (method: string, target: WorldAddress, params: object, commandId: string = randomUUID()) =>
       ({ protocolMajor: 1, method, target, params, commandId });
-    const query = (name: string, target: CompanyAddress, params = {}): Promise<any> => client.query(wire(name, target, params) as any);
+    const query = (name: string, target: WorldAddress, params = {}): Promise<any> => client.query(wire(name, target, params) as any);
     async function open(who: RoleAddress, input: Letter) {
       const file = join(cfg, who.roleId + '.jsonl');
       const prompt = await observe(file, who.roleId + ' 未收到「' + input.body + '」', () => {
@@ -37,7 +37,7 @@ it.each(['legacy', 'explicit'] as const)('runs a new business from the owner thr
         const inputs: { id: string; body: string }[] = readFileSync(file, 'utf8').split('\n').slice(0, -1).map(line => JSON.parse(line));
         return inputs.find(item => item.body.includes(input.body) && item.body.includes(input.messageId))?.id;
       });
-      async function tool(name: string, target: CompanyAddress, params: object, expectedVersion?: number) {
+      async function tool(name: string, target: WorldAddress, params: object, expectedVersion?: number) {
         const id = randomUUID(), instruction = join(cfg, 'tool-' + prompt), reply = join(cfg, 'reply-' + id);
         writeFileSync(instruction + '.tmp', JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name,
           arguments: { commandId: randomUUID(), target, params, expectedVersion } } }));
@@ -58,7 +58,7 @@ it.each(['legacy', 'explicit'] as const)('runs a new business from the owner thr
         const history = await query('conversation.readRounds', who);
         const current = history.rounds.find((entry: any) => !entry.terminalSourceId);
         expect(current, who.roleId + ' live round').toBeDefined();
-        const stream = client.subscribe(wire('activity.subscribe', company,
+        const stream = client.subscribe(wire('activity.subscribe', world,
           { roleId: who.roleId, afterSequence: history.position.watermark }) as any)[Symbol.asyncIterator]();
         const deadline = AbortSignal.timeout(5000);
         const cancel = () => { void stream.return?.(); };
@@ -83,41 +83,41 @@ it.each(['legacy', 'explicit'] as const)('runs a new business from the owner thr
     const product = letter('样本甲核对通过。'), delivery = letter('PM 已验收样本甲。'), report = letter('工作室已交付验收记录。');
     let accountRef = 'legacy-agent';
     if (source === 'explicit') {
-      const { deviceId, instanceId } = company;
-      const registration = await client.command(wire('occupancy.registerAccount', company,
+      const { deviceId, instanceId } = world;
+      const registration = await client.command(wire('occupancy.registerAccount', world,
         { execution: { deviceId, instanceId }, driverId: 'claude', configRef: 'official', authMode: 'subscription' }) as any);
       expect(registration.status).toBe('applied');
       accountRef = (registration as { result: { accountRef: string } }).result.accountRef;
-      const home = (await query('agents.bindings', company)).roles.find((entry: any) => entry.role.roleId === raw.roleId);
+      const home = (await query('agents.bindings', world)).roles.find((entry: any) => entry.role.roleId === raw.roleId);
       const bound = await client.command({ ...wire('occupancy.bindAccount', raw,
         { scope: home.scope, selection: { accountRef }, occupancyGeneration: home.occupancyGeneration }), expectedVersion: home.bindingVersion } as any);
       expect(bound.status).toBe('applied');
     }
-    const first = await client.command(wire('conversation.send', company, { ...start, workspace, recipients: [raw],
+    const first = await client.command(wire('conversation.send', world, { ...start, workspace, recipients: [raw],
       conversationId: 'owner/ceo' }) as any);
     expect(first).toMatchObject({ result: { deliveries: [{ status: 'pending' }] } });
     const ceo = await open(raw, start);
     for (const [kind, id, displayName] of [['node', 'studio', '工作室'], ['role', leader.roleId, 'Leader'], ['role', pm.roleId, 'PM']]) {
-      await ceo.tool('organization_create', company, { kind, id, displayName, executionScope: scope }, 0);
+      await ceo.tool('organization_create', world, { kind, id, displayName, executionScope: scope }, 0);
     }
     const parent = (await ceo.tool('assignments_dispatch', raw, { ...offer, workspace, offeredTo: pm })).result.assignment;
     const offered = await query('conversation.read', pm);
     expect(offered.messages).toContainEqual(expect.objectContaining({ ...offer, conversationId: parent.origin.conversationId }));
     expect(offered.deliveries).toContainEqual(expect.objectContaining({ messageId: offer.messageId, status: 'pending' }));
-    await ceo.tool('conversation_send', company, { ...welcome, workspace, recipients: [leader], conversationId: 'owner/ceo' }, 0);
+    await ceo.tool('conversation_send', world, { ...welcome, workspace, recipients: [leader], conversationId: 'owner/ceo' }, 0);
     await ceo.finish();
     const lead = await open(leader, welcome);
-    expect(await lead.tool('conversation_send', company, { ...ready, recipients: [] })).toMatchObject({ result: { deliveries: [] } });
+    expect(await lead.tool('conversation_send', world, { ...ready, recipients: [] })).toMatchObject({ result: { deliveries: [] } });
     await lead.finish();
     const manager = await open(pm, offer);
     const claim = async (session: typeof manager, who: RoleAddress, assignmentId: string) => {
       const listed = await session.tool('assignments_list', who, {});
       expect(listed.assignments).toContainEqual(expect.objectContaining({ assignmentId }));
-      const original = await session.tool('assignments_read', company, { assignmentId });
+      const original = await session.tool('assignments_read', world, { assignmentId });
       return (await session.tool('assignments_claim', who, { assignmentId }, original.version)).result.claimVersion;
     };
     const mainClaim = await claim(manager, pm, parent.assignmentId);
-    await manager.tool('conversation_send', company, { ...accepted, recipients: [raw] }, manager.received.memberVersion);
+    await manager.tool('conversation_send', world, { ...accepted, recipients: [raw] }, manager.received.memberVersion);
     const spawned = (await manager.tool('organization_spawn_worker', pm, { presetRoleKey: 'worker', displayName: '验收员' })).result;
     expect(spawned).toMatchObject({ businessId: scope.businessId, parent: pm });
     const worker: RoleAddress = spawned.role;
@@ -140,10 +140,10 @@ it.each(['legacy', 'explicit'] as const)('runs a new business from the owner thr
     await returned.finish();
     const final = await open(raw, delivery);
     expect(final.received).toMatchObject({ causeId: parent.assignmentId, conversationId: parent.origin.conversationId });
-    expect(await final.tool('conversation_send', company, { ...report, recipients: [] })).toMatchObject({ result: { deliveries: [] } });
+    expect(await final.tool('conversation_send', world, { ...report, recipients: [] })).toMatchObject({ result: { deliveries: [] } });
     await final.finish();
     for (const params of [{}, { scope }]) {
-      const bindings = (await query('agents.bindings', company, params)).roles;
+      const bindings = (await query('agents.bindings', world, params)).roles;
       for (const who of [leader, pm, worker]) expect(bindings).toContainEqual(expect.objectContaining({
         role: who, scope, source, bindingVersion: source === 'explicit' ? 1 : 0,
         selection: expect.objectContaining({ accountRef, driverId: 'claude' }),
@@ -169,7 +169,7 @@ it.each(['legacy', 'explicit'] as const)('runs a new business from the owner thr
       expect(history.rounds.some((entry: any) => entry.terminalSourceId && entry.round.role.roleId === who.roleId)).toBe(true);
     }
     for (const [original, result] of [[parent, delivery], [sub, product]] as const) {
-      const work = await query('assignments.read', company, { assignmentId: original.assignmentId });
+      const work = await query('assignments.read', world, { assignmentId: original.assignmentId });
       expect(work.claim).toMatchObject({ claimant: { role: original.offeredTo } });
       expect(work.deliveries).toContainEqual(expect.objectContaining({
         delivery: expect.objectContaining({ assignmentId: original.assignmentId }),

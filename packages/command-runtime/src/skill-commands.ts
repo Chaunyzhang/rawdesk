@@ -41,7 +41,7 @@ function allowed(command: SkillRequest, caller: SkillCaller) {
   if (caller.principal === 'owner') return sameInstance(caller.source, command.target);
   const session = caller.session;
   return caller.principal === 'role' && session !== undefined &&
-    sameInstance(session.role, command.target) && session.role.companyId === command.target.companyId &&
+    sameInstance(session.role, command.target) && session.role.worldId === command.target.worldId &&
     session.role.roleId === caller.subjectId && session.occupancyGeneration === caller.sourceGeneration;
 }
 
@@ -76,7 +76,7 @@ export function skillCommands(writer: TransactionPort, packages: SkillPackagePor
           if (packageId !== undefined && !currentSkillVersion(tx, packageId)) {
             return failed(command, 'NOT_FOUND', 'params.packageId');
           }
-          if (roleIds?.some(roleId => !hasRole(tx, { ...tx.company, roleId }))) {
+          if (roleIds?.some(roleId => !hasRole(tx, { ...tx.world, roleId }))) {
             return failed(command, 'INVALID_ARGUMENT', 'params.roleIds');
           }
           prepare = async () => {
@@ -85,7 +85,7 @@ export function skillCommands(writer: TransactionPort, packages: SkillPackagePor
               const current = currentSkillVersion(currentTx, prepared.packageId);
               const roleIdsBefore = current && skillVersions.read(currentTx, current)?.roleIds;
               const version: InstalledSkillVersion = { ...prepared, source, roleIds: roleIds ?? roleIdsBefore ?? [] };
-              if (roleIds?.some(roleId => !hasRole(currentTx, { ...currentTx.company, roleId }))) {
+              if (roleIds?.some(roleId => !hasRole(currentTx, { ...currentTx.world, roleId }))) {
                 return failed(command, 'INVALID_ARGUMENT', 'params.roleIds');
               }
               const changes = publishSkillVersion(currentTx, skillVersionRef(version), version, updating);

@@ -1,7 +1,7 @@
 // Generated from packages/contracts/schema/organization.json by scripts/gen-contracts.mjs. Do not edit.
 
 /**
- * Create at version zero. The receiver checks the scope against the addressed company.
+ * Create at version zero. The receiver checks the scope against the addressed world.
  */
 export type CreateMemberParams = {
     displayName:     string;
@@ -13,19 +13,19 @@ export type CreateMemberParams = {
 }
 
 /**
- * A workspace is selected separately. Company work omits businessId, business work
- * identifies both owners.
+ * A workspace is selected separately. World work omits businessId, business work identifies
+ * both owners.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type ExecutionScope = {
     businessId?: string;
-    companyId:   string;
     scope:       ScopeKind;
+    worldId:     string;
 }
 
-export type ScopeKind = "company" | "business";
+export type ScopeKind = "world" | "business";
 
 export type CreateMemberParamsKind = "node" | "role";
 
@@ -73,7 +73,7 @@ export type WorkspaceRef = {
 }
 
 /**
- * The current objects of the company next to the Stage-1 role list and preferred workspace.
+ * The current objects of the world next to the Stage-1 role list and preferred workspace.
  */
 export type OrganizationStructure = {
     objects: OrganizationObject[];
@@ -94,7 +94,7 @@ export type OrganizationObject = {
 }
 
 /**
- * Immutable reference interpreted within the addressed company.
+ * Immutable reference interpreted within the addressed world.
  */
 export type RoleAvatarRef = {
     byteLength: number;
@@ -133,14 +133,14 @@ export type SkillRef = {
 }
 
 /**
- * Stable object inside the addressed company.
+ * Stable object inside the addressed world.
  */
 export type OrganizationSubject = {
     id:   string;
     kind: OrganizationSubjectKind;
 }
 
-export type OrganizationSubjectKind = "company" | "node" | "role";
+export type OrganizationSubjectKind = "world" | "node" | "role";
 
 /**
  * Editable fields. A supplied roots or relations collection replaces the collection for
@@ -255,10 +255,10 @@ export type SnapshotPosition = {
  * Each operation specifies the address at which its owner accepts the request.
  */
 export type TargetAddress = {
-    companyId?: string;
     deviceId:   string;
     instanceId: string;
     roleId?:    string;
+    worldId?:   string;
 }
 
 /**
@@ -283,11 +283,11 @@ export type RevisionSummary = {
  * roleId.
  */
 export type MessageAuthor = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     kind:       AuthorKind;
     subjectId:  string;
+    worldId:    string;
 }
 
 export type AuthorKind = "owner" | "role" | "system";

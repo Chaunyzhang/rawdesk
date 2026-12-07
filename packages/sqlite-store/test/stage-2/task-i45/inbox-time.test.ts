@@ -8,13 +8,13 @@ import type { InboxItem } from '@rawdesk/contracts/owner';
 import { getValidator } from '@rawdesk/contracts/owner/validate';
 import { openRuntimeDatabase, rehearseMigration } from '@rawdesk/sqlite-store/writer-epoch';
 
-const company = { companyId: 'publisher', deviceId: 'device', instanceId: 'instance' };
-const owner = { ...company, kind: 'owner' as const, subjectId: 'owner' };
-const sourceRole = { ...company, roleId: 'ceo' };
+const world = { worldId: 'publisher', deviceId: 'device', instanceId: 'instance' };
+const owner = { ...world, kind: 'owner' as const, subjectId: 'owner' };
+const sourceRole = { ...world, roleId: 'ceo' };
 
 it('reads legacy inbox rows and timestamps changes even when written in the old row format', () => {
   const directory = mkdtempSync(join(tmpdir(), 'rawdesk-inbox-time-'));
-  const path = join(directory, 'company.sqlite');
+  const path = join(directory, 'world.sqlite');
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(path);
@@ -23,8 +23,8 @@ it('reads legacy inbox rows and timestamps changes even when written in the old 
     for (const file of readdirSync(migrations).filter(file => file < '012-').sort()) {
       db.exec(readFileSync(new URL(file, migrations), 'utf8'));
     }
-    db.prepare('INSERT INTO company_state(singleton, company_id, device_id, instance_id) VALUES(1, ?, ?, ?)')
-      .run(company.companyId, company.deviceId, company.instanceId);
+    db.prepare('INSERT INTO world_state(singleton, world_id, device_id, instance_id) VALUES(1, ?, ?, ?)')
+      .run(world.worldId, world.deviceId, world.instanceId);
 
     const legacy: InboxItem<'wire'> = { itemId: 'legacy', kind: 'organization.changed', sourceId: 'legacy',
       body: '历史变更', businessId: 'print', visibility: 'business', status: 'open', sourceRole, conversationId: 'owner/ceo' };
@@ -44,7 +44,7 @@ it('reads legacy inbox rows and timestamps changes even when written in the old 
     }
     function read(itemId: string) {
       const item = readRow({ domain: 'owner-inbox.item', id: itemId })!.value;
-      return inboxViews({ company, readRow }, [item], { author: owner, trustedOwner: true }, () => true).read(itemId)!;
+      return inboxViews({ world, readRow }, [item], { author: owner, trustedOwner: true }, () => true).read(itemId)!;
     }
     const inboxRows = () => db!.prepare(`SELECT id, version, CAST(value_json AS BLOB) AS value_bytes, commit_sequence
       FROM current_rows WHERE domain='owner-inbox.item' ORDER BY id`).all();
@@ -53,7 +53,7 @@ it('reads legacy inbox rows and timestamps changes even when written in the old 
     put(roleItem, 2);
     put(unknownItem, 3);
     put(dated, 4);
-    for (const [sequence, author] of [owner, { ...company, kind: 'role', subjectId: 'ceo' }].entries()) {
+    for (const [sequence, author] of [owner, { ...world, kind: 'role', subjectId: 'ceo' }].entries()) {
       const id = sequence === 0 ? legacy.sourceId : roleItem.sourceId;
       db.prepare('INSERT INTO events VALUES (?, ?, ?)').run(id, sequence + 1,
         JSON.stringify({ kind: 'organization.changed', data: { revisions: [{ author }] } }));
@@ -61,7 +61,7 @@ it('reads legacy inbox rows and timestamps changes even when written in the old 
     db.exec('COMMIT');
     const rowsBefore = inboxRows();
     db.close();
-    db = openRuntimeDatabase({ path, company });
+    db = openRuntimeDatabase({ path, world });
     db.exec('PRAGMA fullfsync=OFF');
     const migration = rehearseMigration(db);
     expect(migration.before.schemaVersion).toBe(11);

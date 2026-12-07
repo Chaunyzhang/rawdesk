@@ -9,52 +9,52 @@ import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands
 import { execute } from '@rawdesk/command-runtime/execute';
 import { issueSessionToken, revokeSessionTokens, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
-import type { CompanyAddress, ConversationSnapshot, ErrorCode, Receipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
-import { sameCompany, type PeerIdentity, type PeerMailRecord } from '@rawdesk/contracts/devices';
+import type { WorldAddress, ConversationSnapshot, ErrorCode, Receipt, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { sameWorld, type PeerIdentity, type PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { AssignmentView, ChunkManifest, SessionToken } from '@rawdesk/contracts/work';
 import { createLanNode, type LanPorts } from '@rawdesk/device-transport/lan';
 import { localFailure } from '@rawdesk/device-transport/local';
 import { spkiFingerprint } from '@rawdesk/device-transport/pair-channel';
-import { readCompanyTrust, reconnectCompanyPeer, requireCompanyPeer, trustRef } from '@rawdesk/privacy/device-trust';
-import { companyMutations } from '../../../src/execution/company-commands.js';
-import { companyPeerMail } from '../../../src/execution/peer-receive.js';
+import { readWorldTrust, reconnectWorldPeer, requireWorldPeer, trustRef } from '@rawdesk/privacy/device-trust';
+import { worldMutations } from '../../../src/execution/world-commands.js';
+import { worldPeerMail } from '../../../src/execution/peer-receive.js';
 import { peerMailCommits, peerMailWriter, type PeerMailTransport } from '../../../src/execution/peer-mail.js';
 import type { AssignmentRead } from '../../../src/execution/peer-mail-read.js';
 import { callCli, createSessionTools } from '../../../src/mcp/server.js';
 import { createSessionIdentity } from '../../../src/mcp/identity.js';
-import { readCompanyView } from '../../../src/runtime/company-views.js';
+import { readWorldView } from '../../../src/runtime/world-views.js';
 import { createFinalReaders } from '../../../src/runtime/final-reader.js';
 import { groups } from '../../../src/runtime/readers.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
 import { mailHandlers } from '../../../src/server.js';
 import { applyFinalCollection, readFinalChanges, readFinalPosition, resolveFinalChange } from '../../../src/memory/consume-final.js';
 import { mailEvidence } from '../../../src/memory/mail-evidence.js';
-import { A, B, editor, proofCompany } from './fixture.js';
+import { A, B, editor, proofWorld } from './fixture.js';
 
-function identity({ companyId, ...address }: CompanyAddress) {
+function identity({ worldId, ...address }: WorldAddress) {
   const { privateKey: key, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
   const spki = publicKey.export({ type: 'spki', format: 'der' });
   const fingerprint = spkiFingerprint(spki);
-  const peer: PeerIdentity = { address, companyId, mode: 'company', fingerprint };
+  const peer: PeerIdentity = { address, worldId, mode: 'world', fingerprint };
   return { peer, identity: { key, publicKey: spki, fingerprint } };
 }
 
 const authorA = identity(A), authorB = identity(B);
 const digest = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
 const manifest: ChunkManifest = { uploadId: 'upload-brief', byteLength: 3, chunks: [{ offset: 0, length: 3, digest }],
-  asset: { scope: { scope: 'company', companyId: A.companyId }, version: { artifactId: 'brief', version: 1, holder: authorA.peer.address, digest } } };
+  asset: { scope: { scope: 'world', worldId: A.worldId }, version: { artifactId: 'brief', version: 1, holder: authorA.peer.address, digest } } };
 const presets = resolve(import.meta.dirname, '../../../../../presets');
 const operations = { 'devices.receiveMail': { kind: 'command', version: 1 }, 'devices.acknowledgeMail': { kind: 'command', version: 1 } } as const;
 
 function open(root: string, local: ReturnType<typeof identity>, remote: ReturnType<typeof identity>,
-  company: CompanyAddress, sourceGeneration: number, dial?: Parameters<typeof createLanNode>[3]) {
-  const store = proofCompany(root, company);
+  world: WorldAddress, sourceGeneration: number, dial?: Parameters<typeof createLanNode>[3]) {
+  const store = proofWorld(root, world);
   const { db, workspace, owner } = store;
   const readWorkers = createFinalReaders(new URL('../../../target/src/main.js', import.meta.url));
   let autoNotify = true;
   const writer = peerMailCommits(store.writer, () => { if (autoNotify) mailbox.notify(); });
-  const commit = companyCommit(writer, company, owner);
-  const role = editor(company);
+  const commit = worldCommit(writer, world, owner);
+  const role = editor(world);
   commit('fixture.trust', tx => tx.apply({ rows: [{ ref: trustRef(remote.peer.address), expectedVersion: 0, next: { version: 1,
     value: { peer: remote.peer, connectionGeneration: 1, paired: true, decisionId: 'fixture-pair' } } }] }));
   const tokens = db.prepare("SELECT value_json FROM current_rows WHERE domain='session.token' AND id=?");
@@ -71,14 +71,14 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
       tx.apply({ rows: [{ ref: seat, expectedVersion: current.version, next: { version: current.version + 1,
         value: { occupancyGeneration: generation, sessionId } } }] });
       const issued = issueSessionToken({ role, execution: local.peer.address, occupancyGeneration: generation, sessionId,
-        scope: 'company', companyId: company.companyId, tree: { launchId: sessionId, treeId: sessionId, treeGeneration: generation } });
+        scope: 'world', worldId: world.worldId, tree: { launchId: sessionId, treeId: sessionId, treeGeneration: generation } });
       tx.apply(issued.changes);
       return issued.secret;
     });
   }
   let secret = token(1);
   const readRow = db.prepare('SELECT version,value_json FROM current_rows WHERE domain=? AND id=?');
-  const tx = { company, readRow(ref: { domain: string; id: string }) {
+  const tx = { world, readRow(ref: { domain: string; id: string }) {
     const row = readRow.get(ref.domain, ref.id); return row && { version: Number(row.version), value: JSON.parse(String(row.value_json)) };
   } };
   let droppedReply: { commandId: string; connected: Promise<void> } | undefined;
@@ -97,30 +97,30 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
   const transport: PeerMailTransport = { async control(target, signal) {
     controls++;
     signal.throwIfAborted();
-    if (!sameCompany(target, { ...remote.peer.address, companyId: remote.peer.companyId! })) throw localFailure('PEER_IDENTITY_MISMATCH');
+    if (!sameWorld(target, { ...remote.peer.address, worldId: remote.peer.worldId! })) throw localFailure('PEER_IDENTITY_MISMATCH');
     const connection = node.control(remote.peer);
     if (!connection) throw localFailure('HOST_OFFLINE');
     return connection;
   }, send(target, generation, wire, signal) {
-    if (!sameCompany(target, wire.target as CompanyAddress)) throw localFailure('PEER_IDENTITY_MISMATCH');
+    if (!sameWorld(target, wire.target as WorldAddress)) throw localFailure('PEER_IDENTITY_MISMATCH');
     return node.requestOnControl(remote.peer, generation, 'command', wire, signal);
   } };
-  const createWriter = () => peerMailWriter({ db, company, state: { active: true, closing: false, relinquished: false },
-    mailbox: companyPeerMail(db, company, writer, commit), commit, sourceGeneration, transport, scheduleRetry,
+  const createWriter = () => peerMailWriter({ db, world, state: { active: true, closing: false, relinquished: false },
+    mailbox: worldPeerMail(db, world, writer, commit), commit, sourceGeneration, transport, scheduleRetry,
     publish: sequence => publications.push(sequence), wake: () => { wakes++; },
-    manifest: (_tx, _caller, asset) => sameCompany(company, A) && asset.version.digest === digest ? manifest : undefined,
+    manifest: (_tx, _caller, asset) => sameWorld(world, A) && asset.version.digest === digest ? manifest : undefined,
   });
   let mailbox = createWriter();
   const ports: LanPorts = {
-    read: peer => readCompanyTrust(tx, peer),
+    read: peer => readWorldTrust(tx, peer),
     reconnect(subject, addressed) {
       return commit('devices.connection', writerTx => {
-        writerTx.apply(reconnectCompanyPeer(writerTx, subject, addressed));
-        const record = readCompanyTrust(writerTx, subject.peer.address)!;
+        writerTx.apply(reconnectWorldPeer(writerTx, subject, addressed));
+        const record = readWorldTrust(writerTx, subject.peer.address)!;
         return { connectionGeneration: record.connectionGeneration, trustVersion: record.version };
       });
     },
-    require: (subject, addressed, binding) => requireCompanyPeer(tx, subject, addressed, binding),
+    require: (subject, addressed, binding) => requireWorldPeer(tx, subject, addressed, binding),
     exchange() { throw new Error('fixture starts paired'); }, observe() { throw new Error('fixture starts paired'); }, disconnect() {},
     changed(subject, binding, online) {
       lastOnline = mailbox.trust(async () => undefined)({ action: 'changed', observation: { ...binding, peer: subject.peer,
@@ -146,25 +146,25 @@ function open(root: string, local: ReturnType<typeof identity>, remote: ReturnTy
   };
   const node = createLanNode(local.peer, local.identity, ports, dial, sourceGeneration);
   function read(wire: WireCommandEnvelope, caller: AuthenticatedCaller) {
-    if (wire.method === 'assignments.read') return readWorkers.finalReader(store.options, company.companyId).request({
+    if (wire.method === 'assignments.read') return readWorkers.finalReader(store.options, world.worldId).request({
       kind: 'assignment', request: wire as AssignmentRead, caller, trustedOwner: caller.principal === 'owner',
     });
-    return readCompanyView(db, tx, { request: wire, caller, trustedOwner: caller.principal === 'owner' });
+    return readWorldView(db, tx, { request: wire, caller, trustedOwner: caller.principal === 'owner' });
   }
   function call(method: string, commandId: string, params: Record<string, unknown>, override?: string, expectedVersion?: number) {
     const assignments = assignmentHandlers({ peerMail: mailbox.services, sessions, artifacts: { registered: () => undefined },
       settingsFor() { throw new Error('Unexpected placement'); } });
-    const commands = { ...assignments, ...companyMutations(db, mailHandlers(presets, company), () => true, mailbox.services) };
+    const commands = { ...assignments, ...worldMutations(db, mailHandlers(presets, world), () => true, mailbox.services) };
     const handlers = new Map<string, (request: WireCommandEnvelope, caller: AuthenticatedCaller) => Promise<unknown>>(Object.entries(commands).map(([name, handler]) => [name, async (request: WireCommandEnvelope, caller: AuthenticatedCaller) =>
       execute(writer, request, caller, handler)]));
     for (const name of ['assignments.read', 'conversation.read', 'conversation.deliveryStatus']) handlers.set(name, async (wire, caller) => read(wire, caller));
     const cli = createSessionTools(groups, handlers);
     return callCli(cli, sessions, override ?? secret, local.peer.address, local.peer.address, { method, commandId,
-      params, target: method === 'conversation.send' ? company : role, protocolMajor: 1, ...(expectedVersion !== undefined && { expectedVersion }) });
+      params, target: method === 'conversation.send' ? world : role, protocolMajor: 1, ...(expectedVersion !== undefined && { expectedVersion }) });
   }
   return { ...store, commit, role, node, call, read, tx, routed, publications,
     get wakes() { return wakes; }, get token() { return secret; }, get controls() { return controls; },
-    mail: () => readCompanyView(db, tx, { request: { method: 'conversation.read', commandId: 'mail', params: {}, target: role,
+    mail: () => readWorldView(db, tx, { request: { method: 'conversation.read', commandId: 'mail', params: {}, target: role,
       protocolMajor: 1 }, caller: owner, trustedOwner: true }) as ConversationSnapshot<'wire'>,
     async settle() { await lastOnline; await mailbox.kick(); },
     restartWriter() { mailbox.close(); mailbox = createWriter(); },
@@ -199,7 +199,7 @@ function result<T>(reply: unknown) {
 
 function collect(holder: ReturnType<typeof open>) {
   const unexpected = () => { throw new Error('Unexpected collection source'); };
-  const evidence: Parameters<typeof resolveFinalChange>[2] = { mail: mailEvidence(holder.db, holder.company.companyId),
+  const evidence: Parameters<typeof resolveFinalChange>[2] = { mail: mailEvidence(holder.db, holder.world.worldId),
     event: () => [], round: unexpected, owner: unexpected, approval: unexpected };
   const changes = readFinalChanges(holder.db, 0);
   const sequences = [...new Set(changes.map(change => change.commitSequence))];
@@ -223,11 +223,11 @@ it('dispatches from a local role, returns while offline, and replays the origina
       receiver.acceptStream(remote);
       return local;
     });
-    const link = (generation: number) => a!.node.connect('wss://company-b.invalid', authorB.peer, generation).catch(cause => {
+    const link = (generation: number) => a!.node.connect('wss://world-b.invalid', authorB.peer, generation).catch(cause => {
       throw new Error('Connecting generation ' + generation, { cause });
     });
     a.commit('fixture.group', tx => tx.apply({ rows: [{ ref: { domain: 'organization.business', id: 'editorial' }, expectedVersion: 0,
-      next: { version: 1, value: { organization: { archived: false, values: { executionScope: { scope: 'company', companyId: A.companyId },
+      next: { version: 1, value: { organization: { archived: false, values: { executionScope: { scope: 'world', worldId: A.worldId },
         relations: [{ relationId: 'member', kind: 'member', from: { kind: 'role', id: a!.role.roleId }, to: { kind: 'node', id: 'editorial' } }] } } } } }] }));
     const view = result<AssignmentView<'wire'>>(await a.call('assignments.dispatch', 'dispatch', { dispatch: {
       conversationId: 'draft', messageId: 'brief', body: '修订原稿', groupId: 'editorial', offeredTo: b.role, workspace: a.workspace,
@@ -291,7 +291,7 @@ it('dispatches from a local role, returns while offline, and replays the origina
     a.replace();
     await expect(Promise.resolve().then(() => a!.call('conversation.read', 'retired', {}, old))).rejects.toMatchObject({ error: { code: 'ACCESS_DENIED' } });
     const returned = await a.call('conversation.read', 'replacement', { conversationId: 'draft' }) as ConversationSnapshot<'wire'>;
-    expect(returned.messages.filter(mail => mail.causeId === original.assignmentId && mail.sender.companyId === B.companyId)).toEqual([
+    expect(returned.messages.filter(mail => mail.causeId === original.assignmentId && mail.sender.worldId === B.worldId)).toEqual([
       expect.objectContaining({ messageId: 'revised', body: '修订完成', groupId: 'editorial', mentions: [a.role] }),
     ]);
     expect(await a.call('conversation.deliveryStatus', 'replacement-by-original', { source: B, sourceGeneration: 7, commandId: 'return' }))
@@ -361,7 +361,7 @@ it('resumes delivery and the role receipt after single RPC failures without chan
       receiver.acceptStream(remote);
       return local;
     });
-    await a.node.connect('wss://company-b.invalid', authorB.peer, 2);
+    await a.node.connect('wss://world-b.invalid', authorB.peer, 2);
     await Promise.all([a.settle(), b.settle()]);
     a.pauseCommitNotifications();
     b.pauseCommitNotifications();
@@ -418,21 +418,21 @@ it('resumes delivery and the role receipt after single RPC failures without chan
   }
 }, 4900);
 
-it('returns failed receipts for an executor destination and checks an offline company once per batch', async () => {
+it('returns failed receipts for an executor destination and checks an offline world once per batch', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rawdesk-s3-9-route-'));
   let a: ReturnType<typeof open> | undefined;
   try {
     a = open(root, authorA, authorB, A, 3);
     a.pauseCommitNotifications();
     const executorAddress = { deviceId: 'device-c', instanceId: 'exec-c' };
-    const executor: PeerIdentity = { ...identity({ ...executorAddress, companyId: 'c' }).peer, mode: 'executor', allowedCompanies: [A] };
-    delete executor.companyId;
+    const executor: PeerIdentity = { ...identity({ ...executorAddress, worldId: 'c' }).peer, mode: 'executor', allowedWorlds: [A] };
+    delete executor.worldId;
     a.commit('fixture.executor-trust', tx => tx.apply({ rows: [{ ref: trustRef(executorAddress), expectedVersion: 0,
       next: { version: 1, value: { peer: executor, connectionGeneration: 1, paired: true, decisionId: 'fixture-c' } } }] }));
-    const destination = { ...executorAddress, companyId: 'misaddressed-executor' };
-    const message = { conversationId: 'company-mail', messageId: 'executor', body: '正文', recipients: [], workspace: a.workspace };
+    const destination = { ...executorAddress, worldId: 'misaddressed-executor' };
+    const message = { conversationId: 'world-mail', messageId: 'executor', body: '正文', recipients: [], workspace: a.workspace };
     for (const [method, params] of [['conversation.send', { destination, message }], ['assignments.dispatch', { dispatch: {
-      conversationId: 'company-mail', messageId: 'offer', body: '正文', offeredTo: editor(destination), workspace: a.workspace,
+      conversationId: 'world-mail', messageId: 'offer', body: '正文', offeredTo: editor(destination), workspace: a.workspace,
     } }]] as const) {
       expect(await a.call(method, method, params)).toMatchObject({ status: 'failed', commandId: method,
         error: { code: 'PEER_IDENTITY_MISMATCH', location: 'peer.route', correlationId: method } });

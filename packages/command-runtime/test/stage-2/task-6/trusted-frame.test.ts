@@ -14,7 +14,7 @@ import { closeOccupant } from '@rawdesk/occupancy/close-worker';
 
 const peer = { deviceId: 'holder', instanceId: 'prod' };
 const local = { deviceId: 'executor', instanceId: 'dev' };
-const role = { ...peer, companyId: 'studio', roleId: 'editor' };
+const role = { ...peer, worldId: 'studio', roleId: 'editor' };
 const round = { role, occupancyGeneration: 2, sessionId: 'seat-session', roundId: 'round', attemptId: 'attempt' };
 const target = { round, vendorSessionId: 'vendor-session', vendorConnectionGeneration: 5 };
 const header = { protocolMajor: 1, engineLaunchId: 'engine', connectionGeneration: 3, requestId: 'request', sender: peer, receiver: local };
@@ -46,19 +46,19 @@ it('checks endpoints, generations, the entire issued permit, original request an
   }
   const openParams: Pick<OpenRoundV2, 'workspace' | 'tree' | 'permit' | 'inputs'> = { workspace, tree: session.tree, permit,
     inputs: [{ kind: 'occurrence', occurrenceId: 'tick', scope: {
-      scope: 'business', companyId: role.companyId, businessId: 'books' }, reason: 'due' }] };
+      scope: 'business', worldId: role.worldId, businessId: 'books' }, reason: 'due' }] };
   const open: OpenRoundV2 = { kind: 'driver.openRoundV2', header, ...openParams, parameterDigest: openRoundDigest(openParams) };
   const expected = { ...open, originalRequestId: header.requestId };
   expect(checkOpenRound(link, open, expected)).toBeUndefined();
   expect(checkOpenRound(link, { ...open, parameterDigest: 'wrong' }, expected)).toBe('ACCESS_DENIED');
   const wrongScope: OpenRoundV2 = { ...open, inputs: [{ kind: 'occurrence', occurrenceId: 'tick',
-    scope: { scope: 'company', companyId: 'studio' }, reason: 'due' }] };
+    scope: { scope: 'world', worldId: 'studio' }, reason: 'due' }] };
   wrongScope.parameterDigest = openRoundDigest(wrongScope);
   expect(checkOpenRound(link, wrongScope, { ...wrongScope, originalRequestId: header.requestId })).toBe('ACCESS_DENIED');
 });
 
 it('recomputes request digests from independent parameters and preserves ordered input', () => {
-  const scope = { scope: 'business', companyId: role.companyId, businessId: 'books' } as const;
+  const scope = { scope: 'business', worldId: role.worldId, businessId: 'books' } as const;
   const first = { kind: 'occurrence', occurrenceId: 'a', reason: '待发', scope } as const;
   const second = { kind: 'occurrence', occurrenceId: 'b', reason: '第二封', scope } as const;
   const inputs: OpenRoundV2['inputs'] = [first, second];
@@ -115,7 +115,7 @@ it('keeps ordinary form answers, original approvals, and a trusted unlisted call
   expect(checkExecutionFrame(link, allow, { ...allow, form })).toBe('ACCESS_DENIED');
 });
 
-it('allows both an owner and a company agent to check or abandon the same original attempt', () => {
+it('allows both an owner and a world agent to check or abandon the same original attempt', () => {
   const agent = sessionCaller({ tokenDigest: 'digest', role, sessionId: round.sessionId, execution: local,
     tree: session.tree, businessId: 'books', revoked: false, occupancyGeneration: round.occupancyGeneration });
   const owner = { principal: 'owner', source: peer, subjectId: 'owner', sourceGeneration: 1 } as const;
@@ -124,15 +124,15 @@ it('allows both an owner and a company agent to check or abandon the same origin
       target: role, params: { round, originalRequestId: frame.originalRequestId, disposition } };
     expect(checkHarnessCaller(request, agent)).toBeUndefined();
     expect(checkHarnessCaller(request, owner)).toBeUndefined();
-    expect(checkHarnessCaller({ ...request, target: { ...role, companyId: 'other' } }, agent)).toBe('ACCESS_DENIED');
+    expect(checkHarnessCaller({ ...request, target: { ...role, worldId: 'other' } }, agent)).toBe('ACCESS_DENIED');
   }
 });
 
 it('clears the visible placement generation after the real close while retaining the historical row', () => {
-  const { roleId, ...company } = role;
+  const { roleId, ...world } = role;
   const seat = { version: 1, value: { role, sessionId: round.sessionId, occupancyGeneration: 2, attemptId: 'last' } };
   const status = { role, paused: true, commitSequence: 8, occupancyGeneration: 2 };
-  const change = closeOccupant({ company, readRow: () => seat }, role, 2).rows[0]!;
+  const change = closeOccupant({ world, readRow: () => seat }, role, 2).rows[0]!;
   expect(change.next.value).toEqual({ role, occupancyGeneration: 2, attemptId: 'last' });
   const rows = [
     change,
@@ -141,7 +141,7 @@ it('clears the visible placement generation after the real close while retaining
       value: { role, version: 2, parent: { ...role, roleId: 'lead' }, businessId: 'books', presetRoleKey: 'worker', archived: true } } },
   ].map(({ ref, next }) => ({ ref, row: next }));
   const [worker] = workViews({ watermark: 8, rows }, () => undefined)['organization.listWorkers']({
-    protocolMajor: 1, commandId: 'list', method: 'organization.listWorkers', target: company, params: {} }, 1).workers;
+    protocolMajor: 1, commandId: 'list', method: 'organization.listWorkers', target: world, params: {} }, 1).workers;
   expect(worker!.occupancyGeneration).toBeUndefined();
   for (const historical of [change.next, undefined]) {
     expect(placementStatus({ readRow: () => historical }, status)).toEqual({ role, paused: true, commitSequence: 8 });
@@ -172,14 +172,14 @@ it('resolves actual versions and each capability against evidence of the tested 
   expect(driver('#/definitions/CapabilityEvidence')({ state: 'supported' })).toBe(false);
 });
 
-it('reads an unstarted worker’s placement from the current seat and takes a same-company caller from its session', () => {
-  const { roleId, ...company } = role;
+it('reads an unstarted worker’s placement from the current seat and takes a same-world caller from its session', () => {
+  const { roleId, ...world } = role;
   const worker = { role, version: 1, parent: { ...role, roleId: 'lead' }, businessId: 'books', presetRoleKey: 'worker', archived: false };
   const rows = Object.entries({ 'organization.role': { displayName: 'Editor' }, 'organization.worker': worker,
     'occupancy.current': { role, occupancyGeneration: 7, sessionId: 'never-opened' } }).map(([domain, value]) =>
     ({ ref: { domain, id: roleId }, row: { version: 1, value } }));
   const [view] = workViews({ watermark: 8, rows }, () => undefined)['organization.listWorkers']({
-    protocolMajor: 1, commandId: 'list', method: 'organization.listWorkers', target: company, params: {} }, 1).workers;
+    protocolMajor: 1, commandId: 'list', method: 'organization.listWorkers', target: world, params: {} }, 1).workers;
   expect(view?.occupancyGeneration).toBe(7);
   expect(work('#/definitions/WorkerView')(view)).toBe(true);
   const placed = placementStatus({ readRow: ref => rows.find(r => r.ref.domain === ref.domain && r.ref.id === ref.id)?.row }, view!.occupancy);
@@ -190,7 +190,7 @@ it('reads an unstarted worker’s placement from the current seat and takes a sa
   const request: HarnessRequest<'occupancy.start'> = { method: 'occupancy.start', protocolMajor: 1, commandId: 'start', target: role,
     params: { occupancyGeneration: 7 } };
   expect(checkHarnessCaller(request, caller)).toBeUndefined();
-  expect(checkHarnessCaller({ ...request, target: { ...role, companyId: 'other' } }, caller)).toBe('ACCESS_DENIED');
+  expect(checkHarnessCaller({ ...request, target: { ...role, worldId: 'other' } }, caller)).toBe('ACCESS_DENIED');
   const stop: HarnessRequest<'occupancy.stopSubagent'> = { ...request, method: 'occupancy.stopSubagent', params: { parent: target, subagentId: 'child' } };
   expect(checkHarnessCaller(stop, caller)).toBe('ACCESS_DENIED');
   expect(checkHarnessCaller(stop, caller, () => true)).toBeUndefined();

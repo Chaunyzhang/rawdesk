@@ -14,8 +14,8 @@ import { acquireWriter, activateWriter, currentWriter, recordPreparation, releas
 import type { AuthenticatedCaller, CheckWriteAuthority, TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkPlacementWrite } from '@rawdesk/command-runtime/occupancy-commands';
 import { engineVersion } from '@rawdesk/command-runtime/update-ports';
-import { emptyCompanySchema, openCompanyDatabase, verifyCompany, type CompanyDatabase } from './company-db.js';
-import { companyTransactions } from './writer.js';
+import { emptyWorldSchema, openWorldDatabase, verifyWorld, type WorldDatabase } from './world-db.js';
+import { worldTransactions } from './writer.js';
 
 function vendorApproval(tx: TransactionReader, approvalId: unknown) {
   if (typeof approvalId !== 'string') return;
@@ -42,7 +42,7 @@ const allowedDuringHandoff: CheckWriteAuthority = (tx, command, caller) => {
   // proxy segment, or reattach a consumed permit. None grants a new send.
   if (method === 'conversation.send' || method === 'execution.report' || method === 'execution.archive' ||
       method === 'execution.reattach') return;
-  if (method === 'assignments.dispatch' && tx.findReceipt({ companyId: tx.company.companyId,
+  if (method === 'assignments.dispatch' && tx.findReceipt({ worldId: tx.world.worldId,
     sourceDeviceId: caller.source.deviceId, principal: caller.principal, subjectId: caller.subjectId,
     sourceGeneration: caller.sourceGeneration, commandId })) return; // execute checks the original digest
   if (method === 'owner.challenge' && (params.operation === 'approvals.approve' || params.operation === 'approvals.reject') &&
@@ -83,19 +83,19 @@ export function checkWriterEpoch(identity: WriterIdentity): CheckWriteAuthority 
 }
 
 // Opening an existing live database must not run the candidate's pending DDL.
-// First installation uses openCompanyDatabase; takeover applies DDL inside acquire.
-export function openRuntimeDatabase(options: CompanyDatabase, { initializeEmpty = false } = {}) {
-  const { path, company } = options;
+// First installation uses openWorldDatabase; takeover applies DDL inside acquire.
+export function openRuntimeDatabase(options: WorldDatabase, { initializeEmpty = false } = {}) {
+  const { path, world } = options;
   const db = new DatabaseSync(pathToFileURL(path).href + '?mode=rw');
   try {
     db.exec('PRAGMA busy_timeout=500');
     // SQLite can leave an empty file if the process exits during first installation.
     // Never run the installer on a published schema; takeover owns its migrations.
-    if (initializeEmpty && emptyCompanySchema(db)) {
+    if (initializeEmpty && emptyWorldSchema(db)) {
       db.close();
-      return openCompanyDatabase(options);
+      return openWorldDatabase(options);
     }
-    verifyCompany(db, company);
+    verifyWorld(db, world);
     db.exec('PRAGMA synchronous=FULL; PRAGMA fullfsync=ON;' +
       'PRAGMA secure_delete=ON; PRAGMA wal_autocheckpoint=0');
     return db;
@@ -107,7 +107,7 @@ export function openRuntimeDatabase(options: CompanyDatabase, { initializeEmpty 
 
 function compatibility(db: DatabaseSync): DatabaseCompatibility {
   return { schemaVersion: Number(db.prepare('PRAGMA user_version').get()!.user_version),
-    minimumEngineVersion: Number(db.prepare('SELECT minimum_engine_version FROM company_state').get()!.minimum_engine_version) };
+    minimumEngineVersion: Number(db.prepare('SELECT minimum_engine_version FROM world_state').get()!.minimum_engine_version) };
 }
 
 function migrationsAfter(version: number) {
@@ -150,16 +150,16 @@ export function rehearseMigration(db: DatabaseSync) {
   }
 }
 
-// Construct in the engine's dedicated company writer. Control calls are private
+// Construct in the engine's dedicated world writer. Control calls are private
 // supervisor RPCs with transaction-specific authority, outside the public catalog.
-export function companyEpochWriter(db: DatabaseSync, identity: WriterIdentity) {
-  const { company } = identity;
-  verifyCompany(db, company);
-  const transactions = companyTransactions(db, company, checkWriterEpoch(identity));
+export function worldEpochWriter(db: DatabaseSync, identity: WriterIdentity) {
+  const { world } = identity;
+  verifyWorld(db, world);
+  const transactions = worldTransactions(db, world, checkWriterEpoch(identity));
   function change<T extends Record<string, unknown>>(method: string, commandId: string, expected: WriterIdentity | undefined,
     run: (tx: WriteTransaction) => T): T {
-    const command = { method, commandId, target: company, protocolMajor: 1, params: {}, [controlFrom]: expected };
-    const caller = { source: company, principal: 'role' as const, subjectId: identity.engineLaunchId, sourceGeneration: identity.writerEpoch };
+    const command = { method, commandId, target: world, protocolMajor: 1, params: {}, [controlFrom]: expected };
+    const caller = { source: world, principal: 'role' as const, subjectId: identity.engineLaunchId, sourceGeneration: identity.writerEpoch };
     const receipt = transactions.commit<T>(command, caller, tx => ({ status: 'applied', commandId,
       commitSequence: tx.commitSequence, result: run(tx) }));
     if ('error' in receipt) throw receipt.error;
@@ -187,15 +187,15 @@ export function companyEpochWriter(db: DatabaseSync, identity: WriterIdentity) {
 }
 
 // The supervisor can use this read-only snapshot even if both engines have exited.
-export function readExecution({ path, company }: CompanyDatabase, updateId: string): ExecutionState {
+export function readExecution({ path, world }: WorldDatabase, updateId: string): ExecutionState {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     db.exec('PRAGMA busy_timeout=500; BEGIN');
-    verifyCompany(db, company);
+    verifyWorld(db, world);
     const row = db.prepare("SELECT value_json FROM current_rows WHERE domain='runtime.writer' AND id='current'").get();
-    if (!row) throw new Error('Company has no installed writer');
+    if (!row) throw new Error('World has no installed writer');
     const writer = JSON.parse(String(row.value_json)) as WriterIdentity;
-    if (!same(writer.company, company)) throw new Error('Writer belongs to a different company');
+    if (!same(writer.world, world)) throw new Error('Writer belongs to a different world');
     const latest = db.prepare(`SELECT value_json FROM current_rows WHERE domain='runtime.activation'
       AND value_json ->> '$.updateId'=? ORDER BY commit_sequence DESC LIMIT 1`).get(updateId);
     const activation: Activation | undefined = latest && JSON.parse(String(latest.value_json));

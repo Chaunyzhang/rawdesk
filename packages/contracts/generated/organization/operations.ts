@@ -10,7 +10,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/UpdateOrganizationParams",
     "result": "#/definitions/RevisionSummary",
     "error": "base.json#/definitions/CommandError",
@@ -28,7 +28,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/SubjectParams",
     "result": "#/definitions/RevisionSummary",
     "error": "base.json#/definitions/CommandError",
@@ -46,7 +46,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ReviseSettingsParams",
     "result": "#/definitions/RevisionSummary",
     "error": "base.json#/definitions/CommandError",
@@ -64,7 +64,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/InstallSkillParams",
     "result": "#/definitions/InstalledSkillVersion",
     "error": "base.json#/definitions/CommandError",
@@ -82,7 +82,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/UpdateSkillParams",
     "result": "#/definitions/InstalledSkillVersion",
     "error": "base.json#/definitions/CommandError",
@@ -100,7 +100,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ShareSkillParams",
     "result": "#/definitions/SharedSkill",
     "error": "base.json#/definitions/CommandError",
@@ -118,7 +118,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ListRevisionsParams",
     "result": "#/definitions/RevisionList",
     "error": "base.json#/definitions/CommandError",
@@ -136,7 +136,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ReadRevisionParams",
     "result": "#/definitions/OrganizationRevision",
     "error": "base.json#/definitions/CommandError",
@@ -147,14 +147,14 @@ export const operations = {
     "mcp": "revisions_read"
   },
   "organization.readAvatar": {
-    "description": "Read the copied image bytes for a registered company role avatar.",
+    "description": "Read the copied image bytes for a registered world role avatar.",
     "kind": "query",
     "owner": "organization",
     "callers": [
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ReadRoleAvatarParams",
     "result": "#/definitions/RoleAvatarImage",
     "error": "base.json#/definitions/CommandError",
@@ -168,47 +168,47 @@ export const operations = {
 
 export interface OperationTypes {
   "organization.update": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").UpdateOrganizationParams;
     result: import("./types.js").RevisionSummary;
   };
   "organization.archive": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").SubjectParams;
     result: import("./types.js").RevisionSummary;
   };
   "organization.reviseSettings": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ReviseSettingsParams;
     result: import("./types.js").RevisionSummary;
   };
   "extensions.installSkill": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").InstallSkillParams;
     result: import("./types.js").InstalledSkillVersion;
   };
   "extensions.updateSkill": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").UpdateSkillParams;
     result: import("./types.js").InstalledSkillVersion;
   };
   "extensions.shareSkill": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ShareSkillParams;
     result: import("./types.js").SharedSkill;
   };
   "revisions.list": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ListRevisionsParams;
     result: import("./types.js").RevisionList;
   };
   "revisions.read": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ReadRevisionParams;
     result: import("./types.js").OrganizationRevision;
   };
   "organization.readAvatar": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ReadRoleAvatarParams;
     result: import("./types.js").RoleAvatarImage;
   };

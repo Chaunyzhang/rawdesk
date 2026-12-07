@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import type { CommandEnvelope, CompanyAddress, InstanceAddress, WorkspaceRef } from '@rawdesk/contracts/base';
+import type { CommandEnvelope, WorldAddress, InstanceAddress, WorkspaceRef } from '@rawdesk/contracts/base';
 import { controlClockMs } from '@rawdesk/diagnostics/control-timing';
 import type { engineAt } from '@rawdesk/device-transport/local';
 import { expect, vi } from 'vitest';
@@ -12,19 +12,19 @@ const query = (client: Client, method: string, target: InstanceAddress) =>
   client.query({ protocolMajor: 1, commandId: randomUUID(), method, target, params: {} } as Parameters<Client['query']>[0]);
 const lines = (file: string) => readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(s => JSON.parse(s));
 
-export async function firstCompanyPage(client: Client, company: CompanyAddress, root: string, started: number, written: number) {
-  const role = { ...company, roleId: 'ceo' };
+export async function firstWorldPage(client: Client, world: WorldAddress, root: string, started: number, written: number) {
+  const role = { ...world, roleId: 'ceo' };
   const [roster, workers, inbox, chat, occupancy] = await Promise.all([
-    query(client, 'organization.read', { deviceId: company.deviceId, instanceId: company.instanceId }), query(client, 'organization.listWorkers', company),
-    query(client, 'inbox.list', company), query(client, 'conversation.read', role), query(client, 'occupancy.status', role),
+    query(client, 'organization.read', { deviceId: world.deviceId, instanceId: world.instanceId }), query(client, 'organization.listWorkers', world),
+    query(client, 'inbox.list', world), query(client, 'conversation.read', role), query(client, 'occupancy.status', role),
   ]);
   const read = controlClockMs();
-  expect(roster.companies[0].company).toEqual(company);
+  expect(roster.worlds[0].world).toEqual(world);
   expect([workers.workers, chat.messages]).toEqual([[], []]);
   expect(inbox.items).toEqual([]);
   expect(occupancy.commitSequence).toBeGreaterThan(0);
   // i10 routes the creation notice to system messages. Verify it outside the five-read timing window.
-  const notices = await query(client, 'system.messages', company);
+  const notices = await query(client, 'system.messages', world);
   expect(notices.messages).toContainEqual(expect.objectContaining({ kind: 'organization.changed', category: 'notification' }));
   const profile = lines(join(root, 'profile.jsonl'));
   const stamp = (stage: string) => Number(profile.find(p => p.stage === stage)?.at);
@@ -32,13 +32,13 @@ export async function firstCompanyPage(client: Client, company: CompanyAddress, 
     const db = profile.find(p => p.stage === stage);
     return db.at - profile.find(p => p.stage === 'workerSpawn' && p.worker === db.thread).at;
   };
-  console.info('I14 company', JSON.stringify({ write: written - started, firstReads: read - written, total: read - started,
+  console.info('I14 world', JSON.stringify({ write: written - started, firstReads: read - written, total: read - started,
     writerLoadAndOpen: load('writerDb'), readerLoadAndOpen: load('readerDb'), migrations: stamp('lastMigration') - stamp('writerDb'),
     writerAssembly: stamp('writerReady') - stamp('lastMigration'), presetAndReceipt: written - stamp('writerReady') }));
 }
 
-export async function idleDeliveries(client: Client, company: CompanyAddress, workspace: WorkspaceRef, db: DatabaseSync, root: string) {
-  const role = { ...company, roleId: 'ceo' }, cfg = join(root, 'account');
+export async function idleDeliveries(client: Client, world: WorldAddress, workspace: WorkspaceRef, db: DatabaseSync, root: string) {
+  const role = { ...world, roleId: 'ceo' }, cfg = join(root, 'account');
   const completed = db.prepare("SELECT count(*) AS n FROM current_rows WHERE domain='occupancy.attempt' AND value_json->>'$.terminalSourceId' IS NOT NULL");
   const samples: Record<string, number>[] = [];
   const starts: number[] = [];
@@ -46,8 +46,8 @@ export async function idleDeliveries(client: Client, company: CompanyAddress, wo
   let pid: number | undefined, proxy: number | undefined;
   for (let i = 0; i <= 20; i++) {
     const messageId = randomUUID();
-    const command: CommandEnvelope<'conversation.send'> = { protocolMajor: 1, method: 'conversation.send', commandId: randomUUID(), target: company,
-      params: { scope: 'business', businessId: 'business', companyId: company.companyId, workspace, recipients: [role], mentions: [role],
+    const command: CommandEnvelope<'conversation.send'> = { protocolMajor: 1, method: 'conversation.send', commandId: randomUUID(), target: world,
+      params: { scope: 'business', businessId: 'business', worldId: world.worldId, workspace, recipients: [role], mentions: [role],
         messageId, conversationId: 'timing', body: '计时样本' } };
     const receipt = await client.command(command);
     expect(receipt.status).toBe('received');
@@ -66,7 +66,7 @@ export async function idleDeliveries(client: Client, company: CompanyAddress, wo
   // Read diagnostics after the 20 sends. A background log flush must not pace the workload.
   for (const [i, { command, receipt }] of sent.entries()) {
     const { messageId } = command.params;
-    const correlationId = createHash('sha256').update(JSON.stringify([company.companyId, messageId])).digest('hex');
+    const correlationId = createHash('sha256').update(JSON.stringify([world.worldId, messageId])).digest('hex');
     const stages = ['received', 'committed', 'openStarted', 'budgetReserved', 'dispatchCommitted', i ? 'sessionReused' : 'sessionIssued',
       'socketConnected', 'dispatched', 'hostReceived', 'driver.checkpoint', 'driver.commandCapabilities', 'credentials', 'consume', 'confirm', 'stdinWritten'];
     const rows = await vi.waitFor(() => {

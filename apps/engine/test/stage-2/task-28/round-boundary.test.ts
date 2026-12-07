@@ -12,16 +12,16 @@ import type { TreeIdentityReport } from '@rawdesk/contracts/tree';
 import { claimHandoffInput } from '@rawdesk/occupancy/handoff';
 import { dispatchStatus, setDispatch } from '@rawdesk/occupancy/close-worker';
 import { releasedSessionBoundary, sessionBoundaryStatus, type BoundaryIntent, type SessionConnection, type SessionVersion } from '@rawdesk/occupancy/session-handoff';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { boundaryRoundVersion, prepareBoundaryWake, roundBoundaries, sessionBoundaryBlockers, type BoundaryPorts, type ResumeSession } from '../../../src/execution/round-boundary.js';
 import { observeBackgroundTool } from '../../../src/execution/subagent-reports.js';
 import { confirmTree, consumeOpenPermit, takeOpen } from '../../../src/execution/dispatch.js';
 import { takePermissionReply } from '../../../src/execution/provider-requests.js';
 import { ingestInterventionReport, interruptHandler, recordRoundFailure, takeInterventionMail } from '../../../src/execution/intervene.js';
 import { recoverWakeWork, recordTerminalLoops, triggerHandlers } from '../../../src/execution/triggers.js';
-import { companyCommit } from '../../../src/runtime/writer-commands.js';
-import { ceo, company, editor, host, owner, repo } from '../task-4/fixture.js';
+import { worldCommit } from '../../../src/runtime/writer-commands.js';
+import { ceo, world, editor, host, owner, repo } from '../task-4/fixture.js';
 import { decide, header, link, requested, running, scope } from '../task-11/fixture.js';
 
 const positions: StreamPosition[] = [
@@ -165,7 +165,7 @@ it('keeps callbacks and incoming mail on the original role, then resumes across 
   expect(f.row('execution.sessionVersion', 'third-attempt')).toBeUndefined();
 });
 
-it('reopens the company database at every cut and admits a loop occurrence using its original release receipt', async () => {
+it('reopens the world database at every cut and admits a loop occurrence using its original release receipt', async () => {
   const f = fixture();
   const clock = 2000;
   const method = 'wakeups.setLoop';
@@ -176,14 +176,14 @@ it('reopens the company database at every cut and admits a loop occurrence using
   const [occurrence] = recoverWakeWork(f.db, clock).occurrences;
   expect(occurrence?.terminalAttemptId).toBe(f.round.attemptId);
   f.service().register(f.intent);
-  const directory = await mkdtemp(join(tmpdir(), 'rd28-company-'));
+  const directory = await mkdtemp(join(tmpdir(), 'rd28-world-'));
   try {
-    const path = join(directory, 'company.sqlite');
+    const path = join(directory, 'world.sqlite');
     await backup(f.db, path);
     for (const phase of ['oldHeld', 'releasing', 'released', 'restoring', 'committed', 'committed']) {
-      const db = openCompanyDatabase({ path, company });
+      const db = openWorldDatabase({ path, world });
       try {
-        const commit = companyCommit(companyTransactions(db, company), company, owner);
+        const commit = worldCommit(worldTransactions(db, world), world, owner);
         const service = roundBoundaries(db, commit, f.ports);
         const r = await service.step(f.id);
         expect(r.phase).toBe(phase);
@@ -372,12 +372,12 @@ it('leaves group mail in the mailbox and restores an idle process only for a men
   f.service().register(f.intent);
   expect((await f.service().advance(f.id)).phase).toBe('released');
   const handlers = groupHandlers({ readBlindReply: (...args) => readBlindReply(f.db, ...args), trustedOwner: c => c === owner, now: () => 1000 });
-  const author = (subjectId: string) => ({ ...company, kind: 'role', subjectId });
-  expect(execute(f.writer, { protocolMajor: 1, target: company, method: 'conversation.open', commandId: 'group',
+  const author = (subjectId: string) => ({ ...world, kind: 'role', subjectId });
+  expect(execute(f.writer, { protocolMajor: 1, target: world, method: 'conversation.open', commandId: 'group',
     params: { conversationId: 'team', members: [author(editor.roleId), author(ceo.roleId)] } }, owner, handlers['conversation.open']))
     .toMatchObject({ status: 'applied' });
   function send(id: string, mention: boolean) {
-    return execute(f.writer, { protocolMajor: 1, target: company, method: 'conversation.send', commandId: id,
+    return execute(f.writer, { protocolMajor: 1, target: world, method: 'conversation.send', commandId: id,
       params: { kind: 'post', conversationId: 'team', body: id, messageId: id, mentions: mention ? [editor] : [] } },
     { ...owner, principal: 'role', subjectId: ceo.roleId }, handlers['conversation.send']);
   }

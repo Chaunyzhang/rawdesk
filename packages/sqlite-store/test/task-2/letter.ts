@@ -2,16 +2,16 @@ import type { CommandEnvelope } from '@rawdesk/contracts/base';
 import type { CommandHandler } from '@rawdesk/command-runtime/execute';
 import type { AuthenticatedCaller } from '@rawdesk/command-runtime/ports';
 
-export const company = { deviceId: 'mac', instanceId: 'dev', companyId: 'company' };
+export const world = { deviceId: 'mac', instanceId: 'dev', worldId: 'world' };
 export const caller: AuthenticatedCaller = {
   source: { deviceId: 'sender', instanceId: 'dev' }, principal: 'owner', subjectId: 'owner', sourceGeneration: 1,
 };
 export const workspace = { ownerDeviceId: 'mac', rootId: 'root', relativePath: '.' };
-const recipient = { ...company, roleId: 'ceo' };
+const recipient = { ...world, roleId: 'ceo' };
 
 export function letter(i: number): CommandEnvelope<'conversation.send'> {
   return {
-    commandId: `send-${i}`, method: 'conversation.send', protocolMajor: 1, target: company,
+    commandId: `send-${i}`, method: 'conversation.send', protocolMajor: 1, target: world,
     params: {
       conversationId: 'chat', messageId: `letter-${i}`, body: `原文 ${i}`,
       recipients: [recipient], causeId: 'assignment', workspace,

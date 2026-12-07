@@ -4,13 +4,13 @@ import type { DatabaseSync } from 'node:sqlite';
 import { acknowledgePeerMail, cancelPeerSend, lookupPeerAcknowledgement, preparePeerSend, receivePeerMail, workDirectory, workScope,
   type PeerIntent, type PeerMailIndex, type PeerRoute } from '@rawdesk/command-runtime/assignment-commands';
 import type { TransactionPort } from '@rawdesk/command-runtime/ports';
-import type { CompanyAddress } from '@rawdesk/contracts/base';
+import type { WorldAddress } from '@rawdesk/contracts/base';
 import type { AuthenticatedMailLink, PeerMailAcknowledgement, PeerMailEnvelope, PeerMailRecord } from '@rawdesk/contracts/devices';
 import type { Commit } from '../runtime/writer-commands.js';
 
 function streamId({ source, sourceGeneration, target }: PeerRoute) {
-  return JSON.stringify([source.deviceId, source.instanceId, source.companyId, sourceGeneration,
-    target.deviceId, target.instanceId, target.companyId]);
+  return JSON.stringify([source.deviceId, source.instanceId, source.worldId, sourceGeneration,
+    target.deviceId, target.instanceId, target.worldId]);
 }
 
 // These views and the work rows use the same SQLite writer connection, including
@@ -41,19 +41,19 @@ function peerMailIndex(db: DatabaseSync): PeerMailIndex {
 
 // Called on the holder's writer. The transport supplies an authenticated link
 // for each call. prepare commits before returning anything to the socket.
-export function companyPeerMail(db: DatabaseSync, company: CompanyAddress, writer: TransactionPort, commit: Commit) {
+export function worldPeerMail(db: DatabaseSync, world: WorldAddress, writer: TransactionPort, commit: Commit) {
   const index = peerMailIndex(db);
   return {
     index,
     prepare: (link: AuthenticatedMailLink, id: string) => commit('devices.prepareMail', tx => preparePeerSend(tx, index, link, id)),
     cancel: (id: string) => commit('devices.cancelMail', tx => cancelPeerSend(tx, id)),
-    reconcile: (link: AuthenticatedMailLink, mail: PeerMailRecord) => reconcilePeerMail(writer, company, index, link, mail),
+    reconcile: (link: AuthenticatedMailLink, mail: PeerMailRecord) => reconcilePeerMail(writer, world, index, link, mail),
     confirmCancel: (mail: PeerMailRecord) => commit('devices.confirmCancel', tx => confirmPeerCancel(tx, mail)),
     halt: (mail: PeerMailRecord, code: Parameters<typeof haltPeerSend>[2]) => commit('devices.haltPeerSend', tx => haltPeerSend(tx, mail, code)),
     lookup: (link: AuthenticatedMailLink, mail: PeerMailRecord) =>
       commit('devices.lookupMail', tx => lookupPeerAcknowledgement(tx, index, link, mail)),
     async receive(link: AuthenticatedMailLink, envelope: PeerMailEnvelope<'wire'>) {
-      return receivePeerMail(writer, company, index, (tx, role, original) => {
+      return receivePeerMail(writer, world, index, (tx, role, original) => {
         const owner = workScope(tx, original ?? {}, role);
         return { owner, ...workDirectory(tx, owner, role) };
       }, link, envelope);

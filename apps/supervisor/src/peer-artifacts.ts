@@ -1,8 +1,8 @@
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createChunkReceiver, ChunkReceiveError } from '@rawdesk/artifact-store/chunks';
-import type { CompanyAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
-import { sameCompany, type ChunkProgress, type ChunkTransferRef, type ChunkWriteHeader, type PeerHello } from '@rawdesk/contracts/devices';
+import type { WorldAddress, WireCommandEnvelope } from '@rawdesk/contracts/base';
+import { sameWorld, type ChunkProgress, type ChunkTransferRef, type ChunkWriteHeader, type PeerHello } from '@rawdesk/contracts/devices';
 import { getValidator } from '@rawdesk/contracts/devices/validate';
 import type { WriterIdentity } from '@rawdesk/contracts/update';
 import type { ChunkManifest } from '@rawdesk/contracts/work';
@@ -28,26 +28,26 @@ export function withArtifactRoutes(mail: Remote, artifacts: Remote): Remote {
 }
 
 export function peerArtifactRoutes(instanceRoot: string) {
-  let call: ((company: CompanyAddress, hello: PeerHello, wire: WireCommandEnvelope, signal: AbortSignal,
+  let call: ((world: WorldAddress, hello: PeerHello, wire: WireCommandEnvelope, signal: AbortSignal,
     progress?: ChunkProgress) => Promise<unknown>) | undefined;
   const remote: Remote = {
     operations,
     async *deliver(kind, wire, hello, signal, bytes) {
       if (kind !== 'chunk' || hello.channel !== 'chunks' || !bytes || !Object.hasOwn(operations, wire.method))
         throw localFailure('PROTOCOL_UNSUPPORTED', wire.commandId);
-      if (hello.source.mode !== 'company' || !hello.source.companyId || hello.target.mode !== 'company' || !hello.target.companyId)
+      if (hello.source.mode !== 'world' || !hello.source.worldId || hello.target.mode !== 'world' || !hello.target.worldId)
         throw localFailure('PEER_IDENTITY_MISMATCH', wire.commandId);
-      const company = { ...hello.target.address, companyId: hello.target.companyId };
-      if (!sameCompany(company, wire.target as CompanyAddress)) throw localFailure('PEER_IDENTITY_MISMATCH', wire.commandId);
+      const world = { ...hello.target.address, worldId: hello.target.worldId };
+      if (!sameWorld(world, wire.target as WorldAddress)) throw localFailure('PEER_IDENTITY_MISMATCH', wire.commandId);
       const action = wire.method.slice('artifacts.chunk.'.length) as Method;
       const payload = wire.params.payload;
       const validate = action === 'write' ? writeValid : action === 'open' ? manifestValid : refValid;
       if (!validate(payload) || (action !== 'write' && bytes.length !== 0)) throw localFailure('INVALID_ARGUMENT', wire.commandId);
       if (!call) throw localFailure('HOST_OFFLINE', wire.commandId);
       try {
-        await call(company, hello, wire, signal);
+        await call(world, hello, wire, signal);
         signal.throwIfAborted();
-        const root = join(instanceRoot, 'companies', 'company-' + encodeURIComponent(company.companyId), 'artifacts', 'chunks');
+        const root = join(instanceRoot, 'worlds', 'world-' + encodeURIComponent(world.worldId), 'artifacts', 'chunks');
         await mkdir(root, { recursive: true, mode: 0o700 });
         const receiver = createChunkReceiver(root);
         let progress: ChunkProgress;
@@ -60,7 +60,7 @@ export function peerArtifactRoutes(instanceRoot: string) {
         // Even status/open may observe a publication left by an interrupted writer.
         signal.throwIfAborted();
         // The block channel acknowledges individual writes. The mail ledger records checkpoints and publication.
-        if (progress.ready || action !== 'write') await call(company, hello, wire, signal, progress);
+        if (progress.ready || action !== 'write') await call(world, hello, wire, signal, progress);
         yield progress;
       } catch (reason) {
         if (reason instanceof ChunkReceiveError) throw { error: { code: reason.code, location: reason.location,
@@ -74,10 +74,10 @@ export function peerArtifactRoutes(instanceRoot: string) {
   return { remote, bind(pairing: Awaited<ReturnType<typeof startPairing>>, writers: ReadonlyMap<string, WriterIdentity>,
     transfers: ReadonlyMap<string, PromiseWithResolvers<WriterIdentity>>, writerCall: WriterCall,
     endpointFor: (id: string) => { engineLaunchId: string } | undefined): DispatchHandler {
-    call = async (company, hello, wire, signal, progress) => {
+    call = async (world, hello, wire, signal, progress) => {
       signal.throwIfAborted();
-      const transfer = transfers.get(company.companyId);
-      let writer = writers.get(company.companyId);
+      const transfer = transfers.get(world.worldId);
+      let writer = writers.get(world.worldId);
       if (transfer) {
         const stop = Promise.withResolvers<never>();
         const abort = () => stop.reject(signal.reason);
@@ -85,7 +85,7 @@ export function peerArtifactRoutes(instanceRoot: string) {
         try { writer = await Promise.race([transfer.promise, stop.promise]); }
         finally { signal.removeEventListener('abort', abort); }
       }
-      if (!writer || !sameCompany(company, writer.company)) throw localFailure('HOST_OFFLINE', wire.commandId);
+      if (!writer || !sameWorld(world, writer.world)) throw localFailure('HOST_OFFLINE', wire.commandId);
       signal.throwIfAborted();
       return writerCall(writer, 'peerArtifact', { hello, wire, progress });
     };
@@ -96,10 +96,10 @@ export function peerArtifactRoutes(instanceRoot: string) {
       if (socket.destroyed) return;
       socket.once('close', closed);
       try {
-        if (!source?.companyId || endpointFor(source.companyId)?.engineLaunchId !== launch ||
-            !wire || !sameCompany(target, wire.target) || !Object.hasOwn(operations, wire.method))
+        if (!source?.worldId || endpointFor(source.worldId)?.engineLaunchId !== launch ||
+            !wire || !sameWorld(target, wire.target) || !Object.hasOwn(operations, wire.method))
           throw localFailure('ACCESS_DENIED', wire?.commandId);
-        const link = await pairing.companyControl(source, target);
+        const link = await pairing.worldControl(source, target);
         if (generation !== link.connectionGeneration) throw localFailure('WRITE_CONFLICT', wire.commandId);
         const bytes = bytesBase64 === undefined ? Buffer.alloc(0) : Buffer.from(bytesBase64, 'base64');
         const value = await pairing.requestOnChunks(link.peer, generation, wire, bytes, stop.signal);

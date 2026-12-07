@@ -5,36 +5,36 @@ import { expect, it } from 'vitest';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { organizationHandlers } from '@rawdesk/command-runtime/organization-commands';
 import { revisionRef } from '@rawdesk/command-runtime/organization-ports';
-import type { CreateCompanyRequest } from '@rawdesk/contracts/base';
-import { companyAddressFor } from '@rawdesk/organization/preset';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import type { CreateWorldRequest } from '@rawdesk/contracts/base';
+import { worldAddressFor } from '@rawdesk/organization/preset';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { localSkillPackages } from '@rawdesk/system-integrations/skills/local-package';
 
 const host = { deviceId: 'mac', instanceId: 'office' };
 const workspace = { ownerDeviceId: host.deviceId, rootId: 'desk', relativePath: '.' };
 
-it('summarizes a flat company in the owner inbox and retains its first empty relation set in the revision', () => {
+it('summarizes a flat world in the owner inbox and retains its first empty relation set in the revision', () => {
   const owner = { source: host, subjectId: 'owner', principal: 'owner' as const, sourceGeneration: 1 };
   const preset = { id: 'flat', businessKey: 'desk', roles: ['ceo'], version: 1, relations: [] };
-  const role = { key: 'ceo', displayName: '总办', scope: 'company', responsibility: '总办', contextHint: '',
+  const role = { key: 'ceo', displayName: '总办', scope: 'world', responsibility: '总办', contextHint: '',
     escalationHint: '', permissionTags: [], terminal: false };
-  const create: CreateCompanyRequest = { method: 'organization.create', protocolMajor: 1, commandId: 'flat',
+  const create: CreateWorldRequest = { method: 'organization.create', protocolMajor: 1, commandId: 'flat',
     target: host, params: { presetId: preset.id, workspace } };
-  const company = companyAddressFor(create, owner);
-  const db = openCompanyDatabase({ path: ':memory:', company });
+  const world = worldAddressFor(create, owner);
+  const db = openWorldDatabase({ path: ':memory:', world });
   try {
-    const receipt = execute(companyTransactions(db, company), create, owner, organizationHandlers(preset, [role])['organization.create']);
+    const receipt = execute(worldTransactions(db, world), create, owner, organizationHandlers(preset, [role])['organization.create']);
     expect(receipt.status).toBe('applied');
     const item = db.prepare("SELECT value_json FROM current_rows WHERE domain='owner-inbox.item'").get();
     const notice = JSON.parse(String(item?.value_json));
     expect(notice).toMatchObject({
-      body: '公司建好了，包含 1 个业务和 1 个岗位（总办）。无需你处理。',
+      body: '世界建好了，包含 1 个业务和 1 个岗位（总办）。无需你处理。',
       kind: 'organization.changed', status: 'resolved',
     });
     const event = db.prepare('SELECT event_json FROM events WHERE event_id=?').get(String(notice.sourceId));
     const { data } = JSON.parse(String(event?.event_json));
-    const subject = { kind: 'company' as const, id: company.companyId };
+    const subject = { kind: 'world' as const, id: world.worldId };
     const ref = revisionRef(subject, 1);
     const revision = db.prepare('SELECT value_json FROM current_rows WHERE domain=? AND id=?').get(ref.domain, ref.id);
     const { state, summary } = JSON.parse(String(revision?.value_json));

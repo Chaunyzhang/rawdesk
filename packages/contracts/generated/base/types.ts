@@ -13,27 +13,27 @@ export type HarnessSelection = {
 }
 
 /**
- * A workspace is selected separately. Company work omits businessId, business work
- * identifies both owners.
+ * A workspace is selected separately. World work omits businessId, business work identifies
+ * both owners.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type ExecutionScope = {
     businessId?: string;
-    companyId:   string;
     scope:       ScopeKind;
+    worldId:     string;
 }
 
-export type ScopeKind = "company" | "business";
+export type ScopeKind = "world" | "business";
 
 export type DeviceAddress = {
     deviceId: string;
 }
 
 /**
- * Explicit startup selection. Existing installations without a mode are company hosts. An
- * executor has an instance root and no company database. Test instances use their own
+ * Explicit startup selection. Existing installations without a mode are world hosts. An
+ * executor has an instance root and no world database. Test instances use their own
  * identity and opt in to loopback pairing.
  */
 export type InstanceConfiguration = {
@@ -49,7 +49,7 @@ export type InstanceAddress = {
 
 export type InstanceKind = "production" | "test";
 
-export type InstanceMode = "company" | "executor";
+export type InstanceMode = "world" | "executor";
 
 /**
  * The receiving connection supplies the authenticated caller independently of this request.
@@ -67,14 +67,14 @@ export type CommandEnvelope = {
  * Each operation specifies the address at which its owner accepts the request.
  */
 export type TargetAddress = {
-    companyId?: string;
     deviceId:   string;
     instanceId: string;
     roleId?:    string;
+    worldId?:   string;
 }
 
 /**
- * The sequence identifies the durable company commit. Result is the registered operation’s
+ * The sequence identifies the durable world commit. Result is the registered operation’s
  * response data.
  */
 export type CommittedReceipt = {
@@ -108,7 +108,7 @@ export type Retry = "sameCommand" | "reconcileFirst" | "loginAgain" | "correctIn
 export type FailedReceiptStatus = "failed" | "needsReconciliation";
 
 /**
- * The sequence identifies the durable company commit. Result is the registered operation’s
+ * The sequence identifies the durable world commit. Result is the registered operation’s
  * response data.
  */
 export type Receipt = {
@@ -140,21 +140,15 @@ export type ReadOrganizationParams = {
 }
 
 export type OrganizationSnapshot = {
-    companies: CreatedOrganization[];
+    worlds: CreatedOrganization[];
 }
 
 export type CreatedOrganization = {
-    company:    CompanyAddress;
     roles:      RoleSummary[];
     structure?: OrganizationStructure;
     version:    number;
     workspace:  WorkspaceRef;
-}
-
-export type CompanyAddress = {
-    companyId:  string;
-    deviceId:   string;
-    instanceId: string;
+    world:      WorldAddress;
 }
 
 export type RoleSummary = {
@@ -163,14 +157,14 @@ export type RoleSummary = {
 }
 
 export type RoleAddress = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     roleId:     string;
+    worldId:    string;
 }
 
 /**
- * The current objects of the company next to the Stage-1 role list and preferred workspace.
+ * The current objects of the world next to the Stage-1 role list and preferred workspace.
  */
 export type OrganizationStructure = {
     objects: OrganizationObject[];
@@ -191,7 +185,7 @@ export type OrganizationObject = {
 }
 
 /**
- * Immutable reference interpreted within the addressed company.
+ * Immutable reference interpreted within the addressed world.
  */
 export type RoleAvatarRef = {
     byteLength: number;
@@ -230,14 +224,14 @@ export type SkillRef = {
 }
 
 /**
- * Stable object inside the addressed company.
+ * Stable object inside the addressed world.
  */
 export type OrganizationSubject = {
     id:   string;
     kind: SubjectKind;
 }
 
-export type SubjectKind = "company" | "node" | "role";
+export type SubjectKind = "world" | "node" | "role";
 
 /**
  * Editable fields. A supplied roots or relations collection replaces the collection for
@@ -264,16 +258,16 @@ export type DefaultRootClass = {
 }
 
 /**
- * A workspace is selected separately. Company work omits businessId, business work
- * identifies both owners.
+ * A workspace is selected separately. World work omits businessId, business work identifies
+ * both owners.
  *
- * Existing business records may omit scope and companyId together. An explicit scope always
- * identifies its company.
+ * Existing business records may omit scope and worldId together. An explicit scope always
+ * identifies its world.
  */
 export type ExecutionScopeClass = {
     businessId?: string;
-    companyId:   string;
     scope:       ScopeKind;
+    worldId:     string;
 }
 
 /**
@@ -302,6 +296,12 @@ export type WorkspaceRoot = {
 
 export type RootKind = "folder" | "repository";
 
+export type WorldAddress = {
+    deviceId:   string;
+    instanceId: string;
+    worldId:    string;
+}
+
 /**
  * Some Stage-1 messages and original source references had no ownership fields at all.
  */
@@ -310,18 +310,18 @@ export type SendMessageParams<View extends "legacy" | "wire" = "legacy"> = {
     businessId?:    string;
     causeId?:       string;
     causeKind?:     MessageCauseKind;
-    companyId?:     string;
     conversationId: string;
     groupId?:       string;
     mentions?:      RoleAddress[];
     messageId:      string;
     /**
-     * Recipient roles. An empty list sends only to the company owner in this conversation.
+     * Recipient roles. An empty list sends only to the world owner in this conversation.
      */
     recipients:  RoleAddress[];
     relationId?: string;
     scope?:      ScopeKind;
     workspace?:  WorkspaceRef;
+    worldId?:    string;
 } & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
 
 /**
@@ -398,17 +398,17 @@ export type BlindReplyView = {
  * roleId.
  */
 export type MessageAuthor = {
-    companyId:  string;
     deviceId:   string;
     instanceId: string;
     kind:       Kind;
     subjectId:  string;
+    worldId:    string;
 }
 
 export type Kind = "owner" | "role" | "system";
 
 /**
- * The original command receipt on this company writer.
+ * The original command receipt on this world writer.
  */
 export type ReceiptRef = {
     commandId:      string;
@@ -437,14 +437,13 @@ export type Message<View extends "legacy" | "wire" = "legacy"> = {
     causeKind?:     MessageCauseKind;
     commandId:      string;
     commitSequence: number;
-    companyId?:     string;
     conversationId: string;
     groupId?:       string;
     memberVersion:  number;
     mentions?:      RoleAddress[];
     messageId:      string;
     /**
-     * An empty list records a message for the company owner with no per-role delivery.
+     * An empty list records a message for the world owner with no per-role delivery.
      */
     recipients: RoleAddress[];
     /**
@@ -455,6 +454,7 @@ export type Message<View extends "legacy" | "wire" = "legacy"> = {
     scope?:      ScopeKind;
     sender:      MessageAuthor;
     workspace?:  WorkspaceRef;
+    worldId?:    string;
 } & (View extends "legacy" ? { workspace: WorkspaceRef; scope?: "business" } : {})
 
 export type SnapshotPosition = {
@@ -535,17 +535,17 @@ export type RuntimeStatusParams = {
 
 export type RuntimeStatus = {
     buildId:        string;
-    companies:      CompanyRuntimeStatus[];
     engineLaunchId: string;
     instance:       InstanceAddress;
+    worlds:         WorldRuntimeStatus[];
 }
 
-export type CompanyRuntimeStatus = {
+export type WorldRuntimeStatus = {
     commitSequence: number;
-    company:        CompanyAddress;
+    world:          WorldAddress;
 }
 
-export type OrganizationCreateTarget = CompanyAddress | InstanceAddress;
+export type OrganizationCreateTarget = WorldAddress | InstanceAddress;
 
 export type OrganizationCreateParams = CreateOrganizationParams | import("../organization/types.js").CreateMemberParams;
 

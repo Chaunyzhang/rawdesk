@@ -11,17 +11,17 @@ import type { MessageAuthor, RoleAddress } from '@rawdesk/contracts/base';
 import type { WaitCondition } from '@rawdesk/contracts/collaboration';
 import { getValidator } from '@rawdesk/contracts/collaboration/validate';
 import type { AssignmentView } from '@rawdesk/contracts/work';
-import { openCompanyDatabase } from '@rawdesk/sqlite-store/company-db';
+import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { canReadMailSource, readBlindReply, readGroupMailbox } from '@rawdesk/sqlite-store/group-read';
-import { companyTransactions } from '@rawdesk/sqlite-store/writer';
+import { worldTransactions } from '@rawdesk/sqlite-store/writer';
 import { waitOccurrenceId } from '@rawdesk/wakeups/occurrences';
 import { attemptRef, put } from '../../../src/execution/wake.js';
-import { business, ceo, company, editor, fixture, global, host, office, owner, studio } from '../task-4/fixture.js';
+import { business, ceo, world, editor, fixture, global, host, office, owner, studio } from '../task-4/fixture.js';
 
 const panel = 'review';
-const reviewer = { ...company, roleId: 'reviewer' };
-const artist = { ...company, roleId: 'artist' };
-const roleAuthor = (role: RoleAddress): MessageAuthor => ({ ...company, kind: 'role', subjectId: role.roleId });
+const reviewer = { ...world, roleId: 'reviewer' };
+const artist = { ...world, roleId: 'artist' };
+const roleAuthor = (role: RoleAddress): MessageAuthor => ({ ...world, kind: 'role', subjectId: role.roleId });
 const roleCaller = (role: RoleAddress): AuthenticatedCaller => ({ ...owner, principal: 'role', subjectId: role.roleId });
 const deadline = (atMs: number): WaitCondition => ({ kind: 'deadline', atMs });
 const quorum = (sources: [string, ...string[]], count: number, dedupeKey = 'sourceId'): WaitCondition =>
@@ -60,9 +60,9 @@ function setup() {
   const groups = groupHandlers({ readBlindReply: (...args) => readBlindReply(f.db, ...args), trustedOwner: caller => caller === owner,
     now: () => now });
   const groupWire = (commandId: string, params: Record<string, unknown>) =>
-    ({ commandId, method: 'conversation.send', params, protocolMajor: 1, target: company });
+    ({ commandId, method: 'conversation.send', params, protocolMajor: 1, target: world });
   function openPanel(collector?: RoleAddress) {
-    expect(execute(f.writer, { commandId: 'open-panel', method: 'conversation.open', protocolMajor: 1, target: company,
+    expect(execute(f.writer, { commandId: 'open-panel', method: 'conversation.open', protocolMajor: 1, target: world,
       params: { conversationId: panel, members: [ceo, editor, reviewer, artist].map(roleAuthor),
         ...(collector && { collector: roleAuthor(collector) }) } }, owner, groups['conversation.open']).status).toBe('applied');
   }
@@ -206,7 +206,7 @@ it('uses the waiting role’s blind visibility and treats a revealed copy as the
   expect(occurrences(f.db)).toEqual([waitOccurrenceId('collector'), waitOccurrenceId('reader'), waitOccurrenceId('todo-visible')]);
 });
 
-it('combines company-wide delivery and todo facts without counting the original dispatch or duplicating delivery mail', () => {
+it('combines world-wide delivery and todo facts without counting the original dispatch or duplicating delivery mail', () => {
   const f = setup();
   f.start();
   f.start(editor);
@@ -255,15 +255,15 @@ it('keeps wakeup pending across database reopen and waits for terminal and safe-
   expect(f.register('stale-session', deadline(110), ceo, { ...roleCaller(ceo), sourceGeneration: 0 }))
     .toMatchObject({ error: { code: 'ACCESS_DENIED', location: 'session' } });
   const dir = mkdtempSync(join(tmpdir(), 'rawdesk-wait-'));
-  const path = join(dir, 'company.sqlite');
+  const path = join(dir, 'world.sqlite');
   const id = waitOccurrenceId('durable');
   try {
     f.db.prepare('VACUUM INTO ?').run(path);
-    const db = openCompanyDatabase({ path, company });
+    const db = openWorldDatabase({ path, world });
     try {
       const persisted = waitServices(db, () => 110);
-      const writer = companyTransactions(db, company);
-      writer.commit({ method: 'wakeups.testScan', commandId: 'restart-scan', target: company, protocolMajor: 1, params: {} }, owner, tx => {
+      const writer = worldTransactions(db, world);
+      writer.commit({ method: 'wakeups.testScan', commandId: 'restart-scan', target: world, protocolMajor: 1, params: {} }, owner, tx => {
         expect(readWait(tx, 'durable')).toEqual(f.read('durable'));
         expect(recheckWait(tx, persisted, 'durable', 'restart-scan')).toMatchObject({ status: 'expired', occurrenceId: id });
         expect(readyWaitOccurrence(tx, id, () => true)).toBeUndefined();
@@ -272,11 +272,11 @@ it('keeps wakeup pending across database reopen and waits for terminal and safe-
       });
     } finally { db.close(); }
 
-    const dbAgain = openCompanyDatabase({ path, company });
+    const dbAgain = openWorldDatabase({ path, world });
     try {
-      const writer = companyTransactions(dbAgain, company);
+      const writer = worldTransactions(dbAgain, world);
       const persisted = waitServices(dbAgain, () => 150);
-      writer.commit({ method: 'wakeups.testScan', commandId: 'second-scan', target: company, protocolMajor: 1, params: {} }, owner, tx => {
+      writer.commit({ method: 'wakeups.testScan', commandId: 'second-scan', target: world, protocolMajor: 1, params: {} }, owner, tx => {
         expect(recheckWait(tx, persisted, 'durable', 'second-scan')).toMatchObject({ status: 'expired', occurrenceId: id });
         expect(readWaitOccurrence(tx, id)).toMatchObject({ receipt: { commandId: 'restart-scan' }, status: 'pending' });
         return { commandId: 'second-scan', commitSequence: tx.commitSequence, status: 'applied', result: {} };

@@ -218,13 +218,13 @@
       "required": ["endpointId", "sequence", "sourceRef", "bytesBase64"]
     },
     "TreeOwnership": {
-      "description": "Registered at tree launch. Legacy local launches have no ownership record. Local MCP keeps its spool across an engine restart. Remote MCP requires a live route to the owning company.",
+      "description": "Registered at tree launch. Legacy local launches have no ownership record. Local MCP keeps its spool across an engine restart. Remote MCP requires a live route to the owning world.",
       "type": "object", "additionalProperties": false,
       "properties": {
-        "route": {"enum": ["local", "remote"]}, "company": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "route": {"enum": ["local", "remote"]}, "world": {"$ref": "base.json#/definitions/WorldAddress"},
         "execution": {"$ref": "base.json#/definitions/InstanceAddress"}, "tree": {"$ref": "round.json#/definitions/TreeRef"}
       },
-      "required": ["route", "company", "execution", "tree"]
+      "required": ["route", "world", "execution", "tree"]
     },
     "RemoteStream": {"type": "string", "enum": ["rawOutput", "mcpRequest", "protocol", "usage"]},
     "RemoteStreamSegment": {
@@ -239,7 +239,7 @@
       "required": ["kind", "header", "origin", "stream", "first", "last", "byteLength", "digest"]
     },
     "RemoteArchiveAck": {
-      "description": "Sent by the company after durable archive and domain commit. The same original tree and round can be acknowledged on a new authenticated connection. Only whole segments ending at or below every required reader's contiguous position can be reclaimed.",
+      "description": "Sent by the world after durable archive and domain commit. The same original tree and round can be acknowledged on a new authenticated connection. Only whole segments ending at or below every required reader's contiguous position can be reclaimed.",
       "type": "object", "additionalProperties": false,
       "properties": {
         "kind": {"enum": ["execution.archiveAck"]}, "header": {"$ref": "round.json#/definitions/FrameHeader"},

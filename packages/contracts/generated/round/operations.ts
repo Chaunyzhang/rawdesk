@@ -10,7 +10,7 @@ export const operations = {
       "owner",
       "role"
     ],
-    "target": "base.json#/definitions/CompanyAddress",
+    "target": "base.json#/definitions/WorldAddress",
     "params": "#/definitions/ReadBudgetParams",
     "result": "#/definitions/BudgetSnapshot",
     "error": "base.json#/definitions/CommandError",
@@ -42,7 +42,7 @@ export const operations = {
 
 export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
   "budget.read": {
-    target: import("../base/types.js").CompanyAddress;
+    target: import("../base/types.js").WorldAddress;
     params: import("./types.js").ReadBudgetParams<View>;
     result: import("./types.js").BudgetSnapshot<View>;
   };

@@ -20,7 +20,7 @@ import type { ApprovalCard } from '@rawdesk/contracts/approval';
 import { operations as approvalOps } from '@rawdesk/contracts/approval/operations';
 import { getValidator as approvalValidator } from '@rawdesk/contracts/approval/validate';
 import {
-  type ActivitySnapshot, type CommandEnvelope, type CompanyAddress, type ConversationSnapshot, type ConversationUpdate,
+  type ActivitySnapshot, type CommandEnvelope, type WorldAddress, type ConversationSnapshot, type ConversationUpdate,
   type WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import { getValidator as harnessValidator } from '@rawdesk/contracts/harness/validate';
@@ -40,10 +40,10 @@ import { operations as allRoundOps } from '@rawdesk/contracts/round/operations';
 import { getValidator as roundValidator } from '@rawdesk/contracts/round/validate';
 import type { SessionToken } from '@rawdesk/contracts/work';
 import { isWorkspaceTool, localFailure } from '@rawdesk/device-transport/local';
-import type { CompanyRead, CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
+import type { WorldRead, WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { observedCapabilities } from '../execution/capabilities.js';
 import { observeTool, observationError } from '../execution/approval-commands.js';
-import { type ReadCompany, failure, broker, BrokerNotConnected, deliveryStore } from '../execution/broker.js';
+import { type ReadWorld, failure, broker, BrokerNotConnected, deliveryStore } from '../execution/broker.js';
 import type { AssignmentRead } from '../execution/peer-mail-read.js';
 import { interventionAssembly } from '../execution/intervene.js';
 import { executionConfig } from '../execution/round-config.js';
@@ -77,22 +77,22 @@ function controlReaders(options: Start, control: ReturnType<typeof controls>, fi
   const byCommand: Reader = async function* (wire, ctx) {
     const request = wire as WorkRequest<'occupancy.interruptStatus'>;
     if (request.params.commandId === undefined) { yield* readers[wire.method]!(wire, ctx); return; }
-    ctx.company(request.target.companyId);
-    const page = await finalReader(options, request.target.companyId).request({ kind: 'status', request }) as CompanySnapshot;
-    yield* readers[wire.method]!(wire, { ...ctx, company: () => ({ changed: ctx.signal, read: async () => page }) });
+    ctx.world(request.target.worldId);
+    const page = await finalReader(options, request.target.worldId).request({ kind: 'status', request }) as WorldSnapshot;
+    yield* readers[wire.method]!(wire, { ...ctx, world: () => ({ changed: ctx.signal, read: async () => page }) });
   };
   const occupancyQuery: Reader = async function* (wire, ctx) {
     const request = wire as HarnessRequest<'occupancy.capacity' | 'occupancy.capabilities'>;
     const error = checkHarnessCaller(request, ctx.caller);
     if (error) throw localFailure(error, wire.commandId);
     if (request.method === 'occupancy.capabilities') {
-      ctx.company(request.target.companyId);
-      const { round, session, report, remote } = await finalReader(options, request.target.companyId).request({ kind: 'capabilities', request,
+      ctx.world(request.target.worldId);
+      const { round, session, report, remote } = await finalReader(options, request.target.worldId).request({ kind: 'capabilities', request,
         caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) }) as ReturnType<typeof observedCapabilities> & { remote?: PeerRoute };
       const { runtime } = report;
       if (runtime.actualHostBuild && runtime.actualDriverVersion && runtime.actualExecutableVersion) {
-        const { roleId, ...company } = request.target;
-        const measurement = await measureChildStop(options, company, session, runtime, round, remote);
+        const { roleId, ...world } = request.target;
+        const measurement = await measureChildStop(options, world, session, runtime, round, remote);
         if (measurement?.feature === 'subagent.independentStop' && isDeepStrictEqual(measurement.runtime, runtime) &&
             measurement.sourceRef && (measurement.state === 'supported' || measurement.state === 'unsupported')) {
           report.subagents.independentStop = { state: measurement.state, sourceRef: measurement.sourceRef };
@@ -107,17 +107,17 @@ function controlReaders(options: Start, control: ReturnType<typeof controls>, fi
     }
   };
   const deviceQuery: Reader = async function* (wire, ctx) {
-    const companyId = wire.target.companyId ?? (ctx.caller as ReturnType<typeof sessionCaller>).session?.role.companyId;
-    if (companyId) ctx.company(companyId);
-    yield await broker(options, { devices: { wire, companyId } }, ctx.signal);
+    const worldId = wire.target.worldId ?? (ctx.caller as ReturnType<typeof sessionCaller>).session?.role.worldId;
+    if (worldId) ctx.world(worldId);
+    yield await broker(options, { devices: { wire, worldId } }, ctx.signal);
   };
   return { 'devices.status': deviceQuery, 'devices.capabilities': deviceQuery, 'occupancy.interruptStatus': byCommand,
     'occupancy.capacity': occupancyQuery, 'occupancy.capabilities': occupancyQuery,
     async *'occupancy.controlReadings'(wire, ctx) {
       const request = wire as WorkRequest<'occupancy.controlReadings'>;
       const { round } = request.params;
-      ctx.company(request.target.companyId);
-      const { tree, lastControl } = await finalReader(options, request.target.companyId).request({ kind: 'controlReadings', request }) as RoundControlView;
+      ctx.world(request.target.worldId);
+      const { tree, lastControl } = await finalReader(options, request.target.worldId).request({ kind: 'controlReadings', request }) as RoundControlView;
       const live = tree && await broker<LiveControlReadings | null>(options, {
         treeControl: { action: 'read', tree, round, requestId: request.commandId },
       });
@@ -125,13 +125,13 @@ function controlReaders(options: Start, control: ReturnType<typeof controls>, fi
     },
     async *'conversation.readRounds'(wire, ctx) {
       const request = wire as WorkRequest<'conversation.readRounds'>;
-      ctx.company(request.target.companyId);
-      yield await finalReader(options, request.target.companyId).request({ kind: 'roundActivity', request, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
+      ctx.world(request.target.worldId);
+      yield await finalReader(options, request.target.worldId).request({ kind: 'roundActivity', request, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
     },
     async *'memory.graph'(wire, ctx) {
       const request = wire as WorkRequest<'memory.graph'>;
-      ctx.company(request.target.companyId);
-      yield await finalReader(options, request.target.companyId).request({ kind: 'graph', request, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
+      ctx.world(request.target.worldId);
+      yield await finalReader(options, request.target.worldId).request({ kind: 'graph', request, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
     },
   };
 }
@@ -139,14 +139,14 @@ function controlReaders(options: Start, control: ReturnType<typeof controls>, fi
 function workReaders(options: Start, control: ReturnType<typeof controls>, finalReader: FinalReaders['finalReader']): Record<string, Reader> {
   const views = Object.keys(workReadDomains) as ViewMethod[];
   const readView: Reader = async function* (wire, ctx) {
-    const company = wire.target as CompanyAddress;
+    const world = wire.target as WorldAddress;
     const method = wire.method as ViewMethod;
     if (method === 'assignments.read') {
-      ctx.company(company.companyId);
-      yield await finalReader(options, company.companyId).request({ kind: 'assignment', request: wire as AssignmentRead, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
+      ctx.world(world.worldId);
+      yield await finalReader(options, world.worldId).request({ kind: 'assignment', request: wire as AssignmentRead, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
       return;
     }
-    const snapshot = await ctx.company(company.companyId).read({ domains: workReadDomains[method] });
+    const snapshot = await ctx.world(world.worldId).read({ domains: workReadDomains[method] });
     const view = workViews(snapshot, () => undefined);
     try {
       switch (method) {
@@ -159,24 +159,24 @@ function workReaders(options: Start, control: ReturnType<typeof controls>, final
     ...Object.fromEntries(views.map(method => [method, readView])),
     async *'assignments.list'(wire, ctx) {
       const request = wire as WorkRequest<'assignments.list'>;
-      ctx.company(request.target.companyId);
-      yield await finalReader(options, request.target.companyId).request({ kind: 'assignments', request });
+      ctx.world(request.target.worldId);
+      yield await finalReader(options, request.target.worldId).request({ kind: 'assignments', request });
     },
     async *'artifacts.read'(wire, ctx) {
       const request = wire as WorkRequest<'artifacts.read'>;
       if ('asset' in wire.params) {
         if (!sameInstance(request.target, options.instance)) throw localFailure('INSTANCE_MISMATCH', wire.commandId);
-        ctx.company(request.target.companyId);
+        ctx.world(request.target.worldId);
         const { asset } = wire.params as ReadPeerArtifactParams;
-        const { deviceId, instanceId, companyId } = request.target;
-        const target = { deviceId, instanceId, companyId };
+        const { deviceId, instanceId, worldId } = request.target;
+        const target = { deviceId, instanceId, worldId };
         try { yield await readPeerArtifact(options, target, wire.params as ReadPeerArtifactParams, ctx.caller,
-          () => finalReader(options, companyId).request({ kind: 'peerArtifact', asset, caller: ctx.caller }) as Promise<ReturnType<typeof peerArtifactAccess>>); }
+          () => finalReader(options, worldId).request({ kind: 'peerArtifact', asset, caller: ctx.caller }) as Promise<ReturnType<typeof peerArtifactAccess>>); }
         catch (error) { throw failure(error, wire.commandId); }
         return;
       }
-      const company = ctx.company(request.target.companyId);
-      try { yield await deliveryStore(options, request.target.companyId, query => company.read(query)).read(request, ctx.caller); }
+      const world = ctx.world(request.target.worldId);
+      try { yield await deliveryStore(options, request.target.worldId, query => world.read(query)).read(request, ctx.caller); }
       catch (error) { throw failure(error, wire.commandId); }
     },
   };
@@ -186,9 +186,9 @@ type SessionHandler = (command: WireCommandEnvelope, caller: ReturnType<typeof s
 export function readTools(readers: Record<string, Reader>, context: Omit<ReadContext, 'caller'>) {
   const handlers = new Map<string, SessionHandler>();
   handlers.set('organization.read', async (_command, caller) => {
-    const { deviceId, instanceId, companyId } = caller.session.role;
-    const roster = await readRoster({ deviceId, instanceId, companyId }, context.company(companyId));
-    return { companies: roster ? [roster] : [] };
+    const { deviceId, instanceId, worldId } = caller.session.role;
+    const roster = await readRoster({ deviceId, instanceId, worldId }, context.world(worldId));
+    return { worlds: roster ? [roster] : [] };
   });
   for (const { operations } of groups) for (const [method, op] of Object.entries(operations)) {
     const reader = readers[method];
@@ -208,24 +208,24 @@ export function cliWire(wire: unknown): boolean {
   if (!baseValidator('#/definitions/CommandEnvelope')(wire)) return false;
   const { target, params, commandId } = wire as WireCommandEnvelope;
   const inner = params.command as WireCommandEnvelope;
-  if (typeof params.secret !== 'string' || !target.companyId || inner?.commandId !== commandId) return false;
+  if (typeof params.secret !== 'string' || !target.worldId || inner?.commandId !== commandId) return false;
   if (isWorkspaceTool(inner.method)) return baseValidator('#/definitions/InstanceAddress')(inner.target) &&
-    baseValidator('#/definitions/CompanyAddress')(target);
+    baseValidator('#/definitions/WorldAddress')(target);
   return isDeepStrictEqual(inner?.target, target) || (['organization.read', 'occupancy.capacity', 'devices.status', 'devices.capabilities'].includes(inner.method) &&
     isDeepStrictEqual(inner.target, { deviceId: target.deviceId, instanceId: target.instanceId }));
 }
 
-export function companyReaders(options: Start, control: ReturnType<typeof controls>, { finalReader }: FinalReaders): Record<string, Reader> {
+export function worldReaders(options: Start, control: ReturnType<typeof controls>, { finalReader }: FinalReaders): Record<string, Reader> {
   const projection = (request: WireCommandEnvelope, ctx: ReadContext, after?: number) => {
-    ctx.company(request.target.companyId!);
-    return finalReader(options, request.target.companyId!).request({ kind: 'public', request, ...(after !== undefined && { after }),
+    ctx.world(request.target.worldId!);
+    return finalReader(options, request.target.worldId!).request({ kind: 'public', request, ...(after !== undefined && { after }),
       caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) });
   };
   const view: Reader = async function* (wire, ctx) { yield await projection(wire, ctx); };
   const subscribe: Reader = async function* (wire, context) {
     const { target, params } = wire as CommandEnvelope<'conversation.subscribe' | 'activity.subscribe'>;
-    const company = context.company(target.companyId);
-    const channel = new BroadcastChannel(options.launch + '/' + target.companyId);
+    const world = context.world(target.worldId);
+    const channel = new BroadcastChannel(options.launch + '/' + target.worldId);
     let committed = new AbortController();
     const rounds = wire.method === 'conversation.subscribe' && wire.params.includeRoundActivity === true;
     let lastDraft: string | undefined;
@@ -236,7 +236,7 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
     let after = params.afterSequence;
     try {
       while (!context.signal.aborted) {
-        const wake = AbortSignal.any([context.signal, company.changed, committed.signal]);
+        const wake = AbortSignal.any([context.signal, world.changed, committed.signal]);
         const page = await projection(wire, context, after) as (ConversationSnapshot<'wire'> & Partial<ConversationUpdate<'wire'>>) | ActivitySnapshot | InboxSnapshot<'wire'> | SystemMessagePage;
         after = Math.max(after, page.position.watermark);
         if ('events' in page) yield* page.events;
@@ -267,8 +267,8 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
     ...workspaceReaders(options), ...agentReaders(options),
     async *'approvals.read'(wire, ctx) {
       const request = wire as WorkRequest<'approvals.read'>;
-      ctx.company(request.target.companyId);
-      const reader = finalReader(options, request.target.companyId);
+      ctx.world(request.target.worldId);
+      const reader = finalReader(options, request.target.worldId);
       const query = { kind: 'approval' as const, request, caller: ctx.caller, trustedOwner: control.localOwner(ctx.caller) };
       let view = await reader.request(query) as ApprovalView;
       if ('observe' in view) {
@@ -285,26 +285,26 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       yield view.card;
     },
     async *'approvals.readRules'(wire, ctx) {
-      const company = wire.target as CompanyAddress;
-      const { rows } = await ctx.company(company.companyId).read({ domains: approvalReadDomains['approvals.readRules'] });
+      const world = wire.target as WorldAddress;
+      const { rows } = await ctx.world(world.worldId).read({ domains: approvalReadDomains['approvals.readRules'] });
       try {
-        yield readApprovalRules({ company, readRow: ref => rows.find(r => r.ref.id === ref.id)?.row },
+        yield readApprovalRules({ world, readRow: ref => rows.find(r => r.ref.id === ref.id)?.row },
           ctx.caller);
       } catch (error) { throw failure(error, wire.commandId); }
     },
     async *'session.query'(wire, ctx) {
       const command = wire.params.command as WireCommandEnvelope;
-      const company = ctx.company(wire.target.companyId!);
+      const world = ctx.world(wire.target.worldId!);
       const secret = String(wire.params.secret);
-      const snapshot = await company.read({ domains: ['session.token'] });
+      const snapshot = await world.read({ domains: ['session.token'] });
       const identity = createSessionIdentity(d => snapshot.rows.find(r => r.ref.id === d)?.row.value as SessionToken | undefined, () => []);
       const tools = createSessionTools(groups, readTools(readers, ctx));
       yield await callCli(tools, identity, secret, ctx.caller.source, options.instance, command, async (command, session) => {
-        const { deviceId, instanceId, companyId } = session.role;
-        if (companyId !== wire.target.companyId) throw localFailure('ACCESS_DENIED', command.commandId);
-        const address = { deviceId, instanceId, companyId };
-        const { rows } = await company.read({ domains: ['devices.trust'] });
-        workspaceAuthority({ company: address, readRow: ref =>
+        const { deviceId, instanceId, worldId } = session.role;
+        if (worldId !== wire.target.worldId) throw localFailure('ACCESS_DENIED', command.commandId);
+        const address = { deviceId, instanceId, worldId };
+        const { rows } = await world.read({ domains: ['devices.trust'] });
+        workspaceAuthority({ world: address, readRow: ref =>
           rows.find(item => item.ref.domain === ref.domain && item.ref.id === ref.id)?.row }, command);
       });
     },
@@ -315,37 +315,37 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
     'conversation.list': view, 'conversation.members': view,
     async *'wakeups.status'(wire, ctx) {
       const { target, params } = wire as CollaborationRequest<'wakeups.status'>;
-      const page = await ctx.company(target.companyId).read({ domains: wakeReadDomains });
-      yield wakeStatus(page, { ...options.instance, companyId: target.companyId }, target, params);
+      const page = await ctx.world(target.worldId).read({ domains: wakeReadDomains });
+      yield wakeStatus(page, { ...options.instance, worldId: target.worldId }, target, params);
     },
     'conversation.subscribe': subscribe, 'activity.subscribe': subscribe,
     async *'occupancy.recoveryStatus'(wire, context) {
       const request = wire as HarnessRequest<'occupancy.recoveryStatus'>;
-      context.company(request.target.companyId);
-      yield await finalReader(options, request.target.companyId).request({ kind: 'recovery', request,
+      context.world(request.target.worldId);
+      yield await finalReader(options, request.target.worldId).request({ kind: 'recovery', request,
         caller: context.caller, trustedOwner: control.localOwner(context.caller) });
     },
     async *'budget.read'(wire, context) {
-      const company = wire.target as CompanyAddress;
+      const world = wire.target as WorldAddress;
       const params = wire.params as Parameters<typeof readBudget>[2];
-      const snapshot = await context.company(company.companyId).read({ domains: accountingReadDomains(params) });
+      const snapshot = await context.world(world.worldId).read({ domains: accountingReadDomains(params) });
       const config = executionConfig(options.endpoint.instanceRoot);
-      if (params.companyId !== undefined && params.companyId !== company.companyId) throw localFailure('INVALID_ARGUMENT', wire.commandId);
+      if (params.worldId !== undefined && params.worldId !== world.worldId) throw localFailure('INVALID_ARGUMENT', wire.commandId);
       const currency = config?.currency ?? snapshot.rows.filter(row => row.ref.domain === 'budget.ledger' || row.ref.domain === 'budget.limit').map(row => row.row.value.scope as LedgerScope)
-        .find(scope => (scope.kind === 'company' && scope.scopeId === company.companyId) ||
+        .find(scope => (scope.kind === 'world' && scope.scopeId === world.worldId) ||
           (scope.kind === 'business' && scope.scopeId === params.businessId))?.currency ?? 'USD';
-      yield readBudget(company, currency, params, snapshot);
+      yield readBudget(world, currency, params, snapshot);
     },
     async *'privacy.listGrants'(wire, context) {
       const request = wire as OwnerCommand<'privacy.listGrants'>;
       yield await readOwnerGrants(request.target, request, context.caller, undefined, 1,
-        query => context.company(request.target.companyId).read(query));
+        query => context.world(request.target.worldId).read(query));
     },
   };
   return readers;
 }
 
-export function companySessions(db: DatabaseSync) {
+export function worldSessions(db: DatabaseSync) {
   return createSessionIdentity(digest => {
     const row = db.prepare("SELECT value_json FROM current_rows WHERE domain='session.token' AND id=?").get(digest);
     return row && JSON.parse(String(row.value_json)) as SessionToken;
@@ -354,13 +354,13 @@ export function companySessions(db: DatabaseSync) {
     .all(role.roleId, generation).map(row => String(row.id)));
 }
 
-export function sessionReadContext(company: CompanyAddress, read: ReadCompany): Omit<ReadContext, 'caller'> {
+export function sessionReadContext(world: WorldAddress, read: ReadWorld): Omit<ReadContext, 'caller'> {
   return {
     signal: new AbortController().signal,
-    companyIds: [company.companyId],
-    company(id: string) {
-      if (id !== company.companyId) throw localFailure('ACCESS_DENIED');
-      return { changed: this.signal, read: (query: CompanyRead = {}) => read(query) };
+    worldIds: [world.worldId],
+    world(id: string) {
+      if (id !== world.worldId) throw localFailure('ACCESS_DENIED');
+      return { changed: this.signal, read: (query: WorldRead = {}) => read(query) };
     },
   };
 }

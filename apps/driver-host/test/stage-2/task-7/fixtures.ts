@@ -9,7 +9,7 @@ export function header(requestId: string, generation = 1): FrameHeader {
 
 export function setup(name: string, version: string, execution: InstanceAddress = device) {
   const tree: TreeRef = { launchId: 'launch-' + name, treeId: name, treeGeneration: 1 };
-  const role = { ...device, companyId: 'studio', roleId: name };
+  const role = { ...device, worldId: 'studio', roleId: name };
   const seat: SeatBinding = { role, execution, sessionId: 'seat-' + name, occupancyGeneration: 1,
     vendorInstanceId: 'cli-' + name, driverId: 'driver', driverVersion: version };
   const round = { role, sessionId: seat.sessionId, occupancyGeneration: 1, roundId: 'round-' + name, attemptId: 'attempt-' + name };
@@ -20,6 +20,6 @@ export function setup(name: string, version: string, execution: InstanceAddress 
     consumptionId: 'usage-' + name, binding };
   const open: OpenRound<'wire'> = { kind: 'driver.openRound', tree, header: header('open-' + name), permit, workspace,
     inputs: [{ messageId: 'mail-' + name, conversationId: name, recipients: [role], workspace, body: 'first-' + name,
-      sender: { ...device, companyId: role.companyId, subjectId: 'owner', kind: 'owner' } }] };
+      sender: { ...device, worldId: role.worldId, subjectId: 'owner', kind: 'owner' } }] };
   return { tree, seat, round, workspace, permit, open };
 }

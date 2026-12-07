@@ -101,7 +101,7 @@
       "additionalProperties": false,
       "properties": {
         "peerDeliveries": {
-          "description": "Visible cross-company deliveries at this snapshot; older readers and local-only snapshots can omit this projection.",
+          "description": "Visible cross-world deliveries at this snapshot; older readers and local-only snapshots can omit this projection.",
           "type": "array", "items": {"$ref": "#/definitions/PeerDeliveryEvidence"}
         },
         "messages": {"type": "array", "items": {"$ref": "#/definitions/MessageDelivery"}},
@@ -114,7 +114,7 @@
       "type": "object", "additionalProperties": false,
       "properties": {
         "commandId": {"$ref": "devices.json#/definitions/Id"},
-        "source": {"$ref": "base.json#/definitions/CompanyAddress"},
+        "source": {"$ref": "base.json#/definitions/WorldAddress"},
         "sourceGeneration": {"$ref": "devices.json#/definitions/PositiveSequence"}
       },
       "required": ["source", "sourceGeneration", "commandId"]
@@ -188,7 +188,7 @@
       "else": {"not": {"required": ["error"]}}
     },
     "TreeControlEvidence": {
-      "description": "controlMs runs from opening the independent control connection to the matching OS response. commitMs is measured through the company writer's commit acknowledgement.",
+      "description": "controlMs runs from opening the independent control connection to the matching OS response. commitMs is measured through the world writer's commit acknowledgement.",
       "type": "object",
       "additionalProperties": false,
       "properties": {

@@ -16,7 +16,7 @@
       "consumptionId": "usage-8",
       "binding": {
         "round": {
-          "role": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"},
+          "role": {"deviceId": "desk", "instanceId": "studio", "worldId": "press", "roleId": "editor"},
           "occupancyGeneration": 4,
           "sessionId": "session-2",
           "roundId": "round-8",
@@ -41,8 +41,8 @@
       {
         "messageId": "mail-1",
         "conversationId": "role-chat",
-        "sender": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "kind": "owner", "subjectId": "owner"},
-        "recipients": [{"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"}],
+        "sender": {"deviceId": "desk", "instanceId": "studio", "worldId": "press", "kind": "owner", "subjectId": "owner"},
+        "recipients": [{"deviceId": "desk", "instanceId": "studio", "worldId": "press", "roleId": "editor"}],
         "workspace": {"ownerDeviceId": "desk", "rootId": "drafts", "relativePath": "."},
         "body": "Read the draft."
       }
@@ -66,7 +66,7 @@
         "consumptionId": "usage-8",
         "binding": {
           "round": {
-            "role": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"},
+            "role": {"deviceId": "desk", "instanceId": "studio", "worldId": "press", "roleId": "editor"},
             "occupancyGeneration": 4,
             "sessionId": "session-2",
             "roundId": "round-8",
@@ -93,8 +93,8 @@
       {
         "messageId": "mail-1",
         "conversationId": "role-chat",
-        "sender": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "kind": "owner", "subjectId": "owner"},
-        "recipients": [{"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"}],
+        "sender": {"deviceId": "desk", "instanceId": "studio", "worldId": "press", "kind": "owner", "subjectId": "owner"},
+        "recipients": [{"deviceId": "desk", "instanceId": "studio", "worldId": "press", "roleId": "editor"}],
         "workspace": {"ownerDeviceId": "worker-box", "rootId": "drafts", "relativePath": "."},
         "body": "Read the draft."
       }
@@ -129,7 +129,7 @@
   "chunkProgress": {
     "uploadId": "upload-4",
     "asset": {
-      "scope": {"scope": "business", "companyId": "press", "businessId": "books"},
+      "scope": {"scope": "business", "worldId": "press", "businessId": "books"},
       "version": {
         "holder": {"deviceId": "desk", "instanceId": "studio"},
         "artifactId": "draft-4",
@@ -155,7 +155,7 @@
       "execution": {"deviceId": "worker-box", "instanceId": "exec-blue"},
       "tree": {"treeId": "tree-3", "launchId": "launch-3", "treeGeneration": 2},
       "round": {
-        "role": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"},
+        "role": {"deviceId": "desk", "instanceId": "studio", "worldId": "press", "roleId": "editor"},
         "occupancyGeneration": 4,
         "sessionId": "session-2",
         "roundId": "round-8",
@@ -182,7 +182,7 @@
       "execution": {"deviceId": "worker-box", "instanceId": "exec-blue"},
       "tree": {"treeId": "tree-3", "launchId": "launch-3", "treeGeneration": 2},
       "round": {
-        "role": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"},
+        "role": {"deviceId": "desk", "instanceId": "studio", "worldId": "press", "roleId": "editor"},
         "occupancyGeneration": 4,
         "sessionId": "session-2",
         "roundId": "round-8",
@@ -239,7 +239,7 @@
       "execution": {"deviceId": "worker-box", "instanceId": "exec-blue"},
       "tree": {"treeId": "tree-3", "launchId": "launch-3", "treeGeneration": 2},
       "round": {
-        "role": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"},
+        "role": {"deviceId": "desk", "instanceId": "studio", "worldId": "press", "roleId": "editor"},
         "occupancyGeneration": 4,
         "sessionId": "session-2",
         "roundId": "round-8",
@@ -252,7 +252,7 @@
     "command": {
       "protocolMajor": 1,
       "commandId": "cli-2",
-      "target": {"deviceId": "desk", "instanceId": "studio", "companyId": "press"},
+      "target": {"deviceId": "desk", "instanceId": "studio", "worldId": "press"},
       "method": "runtime.status",
       "params": {}
     }
@@ -271,7 +271,7 @@
       "execution": {"deviceId": "worker-box", "instanceId": "exec-blue"},
       "tree": {"treeId": "tree-3", "launchId": "launch-3", "treeGeneration": 2},
       "round": {
-        "role": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"},
+        "role": {"deviceId": "desk", "instanceId": "studio", "worldId": "press", "roleId": "editor"},
         "occupancyGeneration": 4,
         "sessionId": "session-2",
         "roundId": "round-8",
@@ -296,7 +296,7 @@
         "execution": {"deviceId": "worker-box", "instanceId": "exec-blue"},
         "tree": {"treeId": "tree-3", "launchId": "launch-3", "treeGeneration": 2},
         "round": {
-          "role": {"deviceId": "desk", "instanceId": "studio", "companyId": "press", "roleId": "editor"},
+          "role": {"deviceId": "desk", "instanceId": "studio", "worldId": "press", "roleId": "editor"},
           "occupancyGeneration": 4,
           "sessionId": "session-2",
           "roundId": "round-8",

@@ -3,7 +3,7 @@
 use serde::{Serialize, Deserialize};
 use std::collections::HashMap;
 
-/// Create at version zero. The receiver checks the scope against the addressed company.
+/// Create at version zero. The receiver checks the scope against the addressed world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateMemberParams {
@@ -22,20 +22,20 @@ pub struct CreateMemberParams {
     pub selection: Option<HarnessSelection>,
 }
 
-/// A workspace is selected separately. Company work omits businessId, business work
-/// identifies both owners.
+/// A workspace is selected separately. World work omits businessId, business work identifies
+/// both owners.
 ///
-/// Existing business records may omit scope and companyId together. An explicit scope always
-/// identifies its company.
+/// Existing business records may omit scope and worldId together. An explicit scope always
+/// identifies its world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutionScope {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub business_id: Option<String>,
 
-    pub company_id: String,
-
     pub scope: ScopeKind,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,7 +43,7 @@ pub struct ExecutionScope {
 pub enum ScopeKind {
     Business,
 
-    Company,
+    World,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,7 +111,7 @@ pub struct WorkspaceRef {
     pub root_id: String,
 }
 
-/// The current objects of the company next to the Stage-1 role list and preferred workspace.
+/// The current objects of the world next to the Stage-1 role list and preferred workspace.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrganizationStructure {
     pub objects: Vec<OrganizationObject>,
@@ -140,7 +140,7 @@ pub struct OrganizationObject {
     pub version: i64,
 }
 
-/// Immutable reference interpreted within the addressed company.
+/// Immutable reference interpreted within the addressed world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleAvatarRef {
@@ -211,7 +211,7 @@ pub struct SkillRef {
     pub version: String,
 }
 
-/// Stable object inside the addressed company.
+/// Stable object inside the addressed world.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OrganizationSubject {
     pub id: String,
@@ -222,11 +222,11 @@ pub struct OrganizationSubject {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OrganizationSubjectKind {
-    Company,
-
     Node,
 
     Role,
+
+    World,
 }
 
 /// Editable fields. A supplied roots or relations collection replaces the collection for
@@ -407,15 +407,15 @@ pub struct SnapshotPosition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetAddress {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub company_id: Option<String>,
-
     pub device_id: String,
 
     pub instance_id: String,
 
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_id: Option<String>,
 }
 
 /// Relationship and settings changes share one revision sequence per object and each advance
@@ -450,8 +450,6 @@ pub struct RevisionSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageAuthor {
-    pub company_id: String,
-
     pub device_id: String,
 
     pub instance_id: String,
@@ -459,6 +457,8 @@ pub struct MessageAuthor {
     pub kind: AuthorKind,
 
     pub subject_id: String,
+
+    pub world_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

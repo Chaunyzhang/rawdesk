@@ -9,12 +9,12 @@ import type { sessionCaller } from '@rawdesk/command-runtime/session-caller';
 import type { CommandError } from '@rawdesk/contracts/base';
 import type { OpenRound } from '@rawdesk/contracts/driver';
 import { localFailure, socketDirectory, localIpcPath } from '@rawdesk/device-transport/local';
-import type { CompanyRead, CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
+import type { WorldRead, WorldSnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { createWorktreeHolder } from '@rawdesk/system-integrations/git/worktree';
 import type { Start } from '../runtime/writer-config.js';
 import type { MailIntent } from './wake.js';
 
-export type ReadCompany = (query: CompanyRead) => Promise<CompanySnapshot>;
+export type ReadWorld = (query: WorldRead) => Promise<WorldSnapshot>;
 export function failure(reason: unknown, commandId: string) {
   const value = reason as Partial<CommandError> & { error?: CommandError };
   const error = value?.error ?? value;
@@ -48,29 +48,29 @@ export async function broker<T>(options: Start, payload: object, signal?: AbortS
   } finally { socket.destroy(); }
 }
 
-export function deliveryStore(options: Start, companyId: string, read: ReadCompany) {
-  const snapshot = (query: CompanyRead): DeliveryServices['readCompany'] => async (company, project) => {
+export function deliveryStore(options: Start, worldId: string, read: ReadWorld) {
+  const snapshot = (query: WorldRead): DeliveryServices['readWorld'] => async (world, project) => {
     const { rows } = await read(query);
-    return project({ company, readRow: ref => rows.find(r => r.ref.domain === ref.domain && r.ref.id === ref.id)?.row });
+    return project({ world, readRow: ref => rows.find(r => r.ref.domain === ref.domain && r.ref.id === ref.id)?.row });
   };
   const services: DeliveryServices = {
     holder: options.instance,
-    root: join(options.endpoint.instanceRoot, 'companies', 'company-' + encodeURIComponent(companyId), 'artifacts'),
+    root: join(options.endpoint.instanceRoot, 'worlds', 'world-' + encodeURIComponent(worldId), 'artifacts'),
     worktrees: { resolve: ref => holder(options, 'resolve', ref), identify: tree => holder(options, 'identify', tree) },
-    readCompany: snapshot({ domains: ['assignments.assignment', 'workspaces.worktree', 'artifacts.version'] }),
+    readWorld: snapshot({ domains: ['assignments.assignment', 'workspaces.worktree', 'artifacts.version'] }),
     canRead(tx, caller, assignment) {
-      if (caller.principal === 'owner') return isLocalOwner(caller, tx.company);
+      if (caller.principal === 'owner') return isLocalOwner(caller, tx.world);
       const session = (caller as ReturnType<typeof sessionCaller>).session;
-      return session?.role.companyId === tx.company.companyId && (session.businessId === undefined || session.businessId === assignment.businessId) &&
+      return session?.role.worldId === tx.world.worldId && (session.businessId === undefined || session.businessId === assignment.businessId) &&
         tx.readRow({ domain: 'session.token', id: session.tokenDigest })?.value.revoked === false;
     },
   };
   const store = createDeliveryStore(services);
   return { ...store, read(request, caller) {
     const session = (caller as ReturnType<typeof sessionCaller>).session;
-    const company = request.target;
-    const viewer = { author: { ...company, kind: caller.principal, subjectId: caller.subjectId }, trustedOwner: isLocalOwner(caller, company) };
-    const readCompany = snapshot({ artifact: { company, ref: request.params.ref, viewer, tokenDigest: session?.tokenDigest } });
-    return createDeliveryStore({ ...services, readCompany }).read(request, caller);
+    const world = request.target;
+    const viewer = { author: { ...world, kind: caller.principal, subjectId: caller.subjectId }, trustedOwner: isLocalOwner(caller, world) };
+    const readWorld = snapshot({ artifact: { world, ref: request.params.ref, viewer, tokenDigest: session?.tokenDigest } });
+    return createDeliveryStore({ ...services, readWorld }).read(request, caller);
   } } satisfies typeof store;
 }

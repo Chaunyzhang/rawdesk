@@ -24,7 +24,7 @@ export interface Intent {
 }
 
 // This is the holder's local action evidence and immutable file content.
-// It contains no company state. SQLite commits serialize command claims
+// It contains no world state. SQLite commits serialize command claims
 // across callers and publish both conflict references in a single receipt.
 export class FileJournal {
   private db: DatabaseSync;

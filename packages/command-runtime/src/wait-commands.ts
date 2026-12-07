@@ -4,7 +4,7 @@ import { readExecutionScope, type ConversationSnapshot, type FailedReceipt, type
 import type { RevealDelivery, WaitRegistration, WakeOccurrence } from '@rawdesk/contracts/collaboration';
 import type { RoundAttempt, RoundRef } from '@rawdesk/contracts/round';
 import type { Assignment, Delivery, SessionToken, Todo } from '@rawdesk/contracts/work';
-import { asMember, sameCompany } from '@rawdesk/conversations/members';
+import { asMember, sameWorld } from '@rawdesk/conversations/members';
 import type { ConversationViewer } from '@rawdesk/conversations/visibility';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { evaluateWait, type WaitFact } from '@rawdesk/wakeups/conditions';
@@ -17,7 +17,7 @@ import { sameInstance } from './session-caller.js';
 type FactRows = { 'conversations.revealDelivery': RevealDelivery; 'assignments.delivery': Delivery; 'assignments.todo': Todo };
 
 export interface WaitServices {
-  // Reads use the active company writer connection, including changes made in this transaction.
+  // Reads use the active world writer connection, including changes made in this transaction.
   readMailbox(viewer: ConversationViewer, lookup: { role: RoleAddress; conversationId?: string; afterSequence: number }):
     ConversationSnapshot<'wire'>;
   readRows<K extends keyof FactRows>(domain: K): Iterable<{ value: FactRows[K]; commitSequence: number }>;
@@ -80,7 +80,7 @@ function readFacts(tx: TransactionReader, services: WaitServices, role: RoleAddr
       const assignment = tx.readRow({ domain: 'assignments.assignment', id: assignmentId })?.value as Assignment<'wire'> | undefined;
       if ((todo.source?.conversationId ?? assignment?.origin.conversationId) !== conversationId) continue;
     }
-    if (todo.source && !services.canReadMailSource(viewer, { holder: tx.company, sourceId: todo.source.messageId })) continue;
+    if (todo.source && !services.canReadMailSource(viewer, { holder: tx.world, sourceId: todo.source.messageId })) continue;
     facts.push({ sequence, sources: [todoId, JSON.stringify([assignmentId, todoId, status])], keys: { assignmentId, todoId, status } });
   }
   return facts;
@@ -115,7 +115,7 @@ export function waitHandlers(services: WaitServices) {
   const register: CommandHandler<WaitRegistration> = {
     decide(tx, wire, caller: AuthenticatedCaller) {
       const { commandId, target: role, params } = wire as CollaborationRequest<'wakeups.wait'>;
-      if (!sameCompany(tx.company, role) || (caller.principal === 'role' && caller.subjectId !== role.roleId))
+      if (!sameWorld(tx.world, role) || (caller.principal === 'role' && caller.subjectId !== role.roleId))
         return failed(commandId, 'ACCESS_DENIED', 'target.roleId');
       if (tx.readRow(waitRef(params.waitId))) return failed(commandId, 'WRITE_CONFLICT', 'params.waitId');
 
@@ -131,7 +131,7 @@ export function waitHandlers(services: WaitServices) {
           !sameInstance(caller.source, attempt.binding.execution) ||
           (session && (session.sessionId !== round.sessionId || !isDeepStrictEqual(session.tree, attempt.tree)))))
         return failed(commandId, 'ACCESS_DENIED', 'session');
-      const scope = readExecutionScope(tx.company.companyId, attempt.binding);
+      const scope = readExecutionScope(tx.world.worldId, attempt.binding);
       if (!isDeepStrictEqual(params.scope, scope)) return failed(commandId, 'INVALID_ARGUMENT', 'params.scope');
 
       const workspace = tx.readRow({ domain: 'execution.mailIntent', id: round.attemptId })?.value.workspace as WorkspaceRef | undefined;
@@ -165,7 +165,7 @@ export function readWaitOccurrence(tx: RowReader, occurrenceId: string) {
   if (occurrence?.kind === 'wait') return occurrence;
 }
 
-// A reply writer or deadline scan calls this inside its company transaction. Re-reading the
+// A reply writer or deadline scan calls this inside its world transaction. Re-reading the
 // visible facts also catches previously hidden replies that were revealed since the last scan.
 export function recheckWait(tx: WriteTransaction, services: WaitServices, waitId: string, commandId: string) {
   const row = tx.readRow(waitRef(waitId));

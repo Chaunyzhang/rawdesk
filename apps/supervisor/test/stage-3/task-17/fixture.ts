@@ -9,8 +9,8 @@ export function originalRound() {
   const { header, permit, tree } = frame.launch;
   tree.launchId = randomUUID();
   const { binding } = permit;
-  const company = { ...header.sender, companyId: binding.round.role.companyId };
-  const link: AuthenticatedExecutionLink = { company, execution: header.receiver, engineLaunchId: header.engineLaunchId,
+  const world = { ...header.sender, worldId: binding.round.role.worldId };
+  const link: AuthenticatedExecutionLink = { world, execution: header.receiver, engineLaunchId: header.engineLaunchId,
     connectionGeneration: header.connectionGeneration, commandVersions: { 'execution.openRound': 1 } };
   const account: RegisteredAccount = { accountRef: binding.accountRef, version: 1,
     registration: { execution: binding.execution, configRef: 'official', driverId: 'codex', authMode: 'apiKey' } };

@@ -8,9 +8,9 @@ import { settingsReview } from './settings-review.js';
 export function reviewOperation(config: string, controlId: string, raw: string, details: string,
   detailsHash: string, binding: string, bindingHash: string) {
   const reject = (code: string): never => { throw new Error(code); };
-  const isAddress = (value: unknown, company: boolean) => {
+  const isAddress = (value: unknown, world: boolean) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-    const fields = company ? ['deviceId', 'instanceId', 'companyId'] : ['deviceId', 'instanceId'];
+    const fields = world ? ['deviceId', 'instanceId', 'worldId'] : ['deviceId', 'instanceId'];
     const address = value as Record<string, unknown>;
     return Object.keys(address).length === fields.length &&
       fields.every(key => typeof address[key] === 'string' && address[key].length > 0);
@@ -18,14 +18,14 @@ export function reviewOperation(config: string, controlId: string, raw: string, 
   const instance: InstanceConfiguration = JSON.parse(config);
   const challenge: OwnerChallenge | DeviceOwnerChallenge = JSON.parse(raw);
   const { operation, targetId, operationDigest, targetVersion } = challenge.request;
-  const company = 'company' in challenge;
-  const target = company ? challenge.company : challenge.device;
+  const world = 'world' in challenge;
+  const target = world ? challenge.world : challenge.device;
   const pair = operation === 'devices.pair' || operation === 'devices.unpair';
-  if (!isAddress(target, company) || (instance.mode === 'company') !== company || (company && 'device' in challenge) ||
-      (!company && (challenge.kind !== 'device' || !pair)) ||
+  if (!isAddress(target, world) || (instance.mode === 'world') !== world || (world && 'device' in challenge) ||
+      (!world && (challenge.kind !== 'device' || !pair)) ||
       challenge.controlId !== controlId || target.deviceId !== instance.address.deviceId ||
       target.instanceId !== instance.address.instanceId) reject('INSTANCE_MISMATCH');
-  if (company && operation !== 'owner.applySettings' && challenge.kind !== undefined) reject('INVALID_ARGUMENT');
+  if (world && operation !== 'owner.applySettings' && challenge.kind !== undefined) reject('INVALID_ARGUMENT');
   if (operation === 'owner.applySettings' || operation === 'budget.setLimit') {
     return { expiry: challenge.expiresAtMs, prompt: settingsReview(raw, details, detailsHash) };
   }
@@ -33,8 +33,8 @@ export function reviewOperation(config: string, controlId: string, raw: string, 
   const change = JSON.parse(details);
   if (operationDigest !== detailsHash || change.method !== operation ||
       change.expectedVersion !== targetVersion ||
-      !isAddress(change.target, company) || change.target.deviceId !== target.deviceId ||
-      change.target.instanceId !== target.instanceId || (company && change.target.companyId !== challenge.company.companyId))
+      !isAddress(change.target, world) || change.target.deviceId !== target.deviceId ||
+      change.target.instanceId !== target.instanceId || (world && change.target.worldId !== challenge.world.worldId))
     reject('OWNER_DIGEST_MISMATCH');
   const params = change.params;
   let effect: string;
@@ -42,23 +42,23 @@ export function reviewOperation(config: string, controlId: string, raw: string, 
     const { peer, connectionGeneration } = params.subject;
     if (targetId !== 'devices.trust:' + JSON.stringify([peer.address.deviceId, peer.address.instanceId]) ||
         !/^[0-9a-f]{64}$/.test(peer.fingerprint)) reject('OWNER_DIGEST_MISMATCH');
-    let companies;
-    if (peer.mode === 'company' && typeof peer.companyId === 'string' && peer.companyId.length && !('allowedCompanies' in peer)) {
-      companies = peer.companyId;
-    } else if (peer.mode === 'executor' && !('companyId' in peer) && Array.isArray(peer.allowedCompanies) &&
-               peer.allowedCompanies.every((address: unknown) => isAddress(address, true))) {
-      companies = peer.allowedCompanies;
+    let worlds;
+    if (peer.mode === 'world' && typeof peer.worldId === 'string' && peer.worldId.length && !('allowedWorlds' in peer)) {
+      worlds = peer.worldId;
+    } else if (peer.mode === 'executor' && !('worldId' in peer) && Array.isArray(peer.allowedWorlds) &&
+               peer.allowedWorlds.every((address: unknown) => isAddress(address, true))) {
+      worlds = peer.allowedWorlds;
     } else { return reject('OWNER_DIGEST_MISMATCH'); }
     effect = [operation === 'devices.pair' ? '允许配对' : '撤销配对', JSON.stringify(peer.address),
-      'SHA-256 ' + peer.fingerprint, peer.mode, '公司 ' + JSON.stringify(companies),
+      'SHA-256 ' + peer.fingerprint, peer.mode, '世界 ' + JSON.stringify(worlds),
       '连接代次 ' + connectionGeneration].join('\n');
   } else if (operation === 'approvals.approve' || operation === 'approvals.reject') {
     if (!binding || bindingHash !== params.bindingDigest || params.approvalId !== targetId) reject('OWNER_DIGEST_MISMATCH');
     const action = JSON.parse(binding);
-    if (action.actionId !== params.actionId || !company || action.mailbox?.role?.companyId !== challenge.company.companyId ||
-        action.originalAction?.round?.role?.companyId !== challenge.company.companyId ||
-        (action.scope === undefined) !== (action.companyId === undefined) ||
-        (action.companyId !== undefined && action.companyId !== challenge.company.companyId))
+    if (action.actionId !== params.actionId || !world || action.mailbox?.role?.worldId !== challenge.world.worldId ||
+        action.originalAction?.round?.role?.worldId !== challenge.world.worldId ||
+        (action.scope === undefined) !== (action.worldId === undefined) ||
+        (action.worldId !== undefined && action.worldId !== challenge.world.worldId))
       reject('OWNER_DIGEST_MISMATCH');
     effect = JSON.stringify(action.operation) + '\n' + JSON.stringify(action.target);
     if (operation === 'approvals.reject') effect += '\n驳回原因 ' + JSON.stringify(params.reason);

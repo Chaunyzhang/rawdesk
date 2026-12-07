@@ -23,8 +23,8 @@ export function settingsFor(tx: TransactionReader, role: RoleAddress, selection:
   const { scope } = selection;
   const subject = { kind: 'role' as const, id: role.roleId };
   const seat = organizationObject(tx, subject);
-  if (!seat || role.companyId !== tx.company.companyId || scope.companyId !== role.companyId ||
-      role.deviceId !== tx.company.deviceId || role.instanceId !== tx.company.instanceId) throw new Error('Unknown role or scope');
+  if (!seat || role.worldId !== tx.world.worldId || scope.worldId !== role.worldId ||
+      role.deviceId !== tx.world.deviceId || role.instanceId !== tx.world.instanceId) throw new Error('Unknown role or scope');
   const business = scope.scope === 'business' ? { kind: 'node' as const, id: scope.businessId } : undefined;
   const chosen = roleAssignmentRelations(tx, role, scope, selection, 'mail');
   const { groupId, relationId, relations } = chosen;
@@ -58,10 +58,10 @@ export function settingsFor(tx: TransactionReader, role: RoleAddress, selection:
 
 export type RoleInput = ReturnType<typeof settingsFor>;
 
-// Run at a round boundary on the company writer. The caller closes the retired
+// Run at a round boundary on the world writer. The caller closes the retired
 // connection after commit, before handing the new session its first input.
 export function prepareRoleSession(db: DatabaseSync, tx: WriteTransaction, role: RoleAddress, input: RoleInput,
-  account: Omit<OccupantSettings, 'sessionId' | 'scope' | 'companyId' | 'businessId' | 'relationVersion' | 'settingsVersion'>,
+  account: Omit<OccupantSettings, 'sessionId' | 'scope' | 'worldId' | 'businessId' | 'relationVersion' | 'settingsVersion'>,
   options: { hotReload: boolean; reopen?: boolean; selectedModel?: string }) {
   const seat = organizationObject(tx, { kind: 'role', id: role.roleId });
   if (!seat || seat.archived) return;

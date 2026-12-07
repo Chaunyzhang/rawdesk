@@ -13,7 +13,7 @@ import { installation, repo, start } from '../slice-5/instances.js';
 
 const { runOwnerCli } = createRequire(join(repo, 'apps/cli/package.json'))('./target/src/owner.js');
 
-it('pairs real company writers and an empty executor through owner CLI, reads, subscribes and revokes', async () => {
+it('pairs real world writers and an empty executor through owner CLI, reads, subscribes and revokes', async () => {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'rd-s3-')));
   const resources = new AsyncDisposableStack();
   resources.defer(() => rmSync(root, { recursive: true, force: true }));
@@ -22,7 +22,7 @@ it('pairs real company writers and an empty executor through owner CLI, reads, s
   void exits.promise.catch(() => {});
   const deadline = setTimeout(() => exits.reject(Error('No Slice-1 progress before deadline')), 16_000);
   await withCleanup(async () => {
-    const a = installation(root, 'host-a', 'company'), b = installation(root, 'host-b', 'company'), c = installation(root, 'exec-c', 'executor');
+    const a = installation(root, 'host-a', 'world'), b = installation(root, 'host-b', 'world'), c = installation(root, 'exec-c', 'executor');
     const setup = async (site: typeof a) => {
       const local = await start(site, a, resources, cleanup, exits.promise);
       const control = (method: string, params: Record<string, unknown> = {}) =>
@@ -36,7 +36,7 @@ it('pairs real company writers and an empty executor through owner CLI, reads, s
       throw error;
     });
     async function owner(local: typeof A, operation: string, params: unknown, expected: number) {
-      return runOwnerCli(['owner', operation, '--instance', local.id, ...(local.mode === 'company' ? ['--company', local.id] : []),
+      return runOwnerCli(['owner', operation, '--instance', local.id, ...(local.mode === 'world' ? ['--world', local.id] : []),
         '--params', JSON.stringify(params), '--expected-version', String(expected)], (id: string) => expect(id).toBe(local.id), {
         connectLocal: () => connectLocal(local.endpoint), connectSupervisor: () => connectSupervisor(local.endpoint),
         ensureOwnerRegistration: async () => { }, signOwnerChallenge: async (_ep: unknown, challenge: OwnerChallenge | DeviceOwnerChallenge) =>
@@ -49,7 +49,7 @@ it('pairs real company writers and an empty executor through owner CLI, reads, s
       expect(await A.control('discover', { addresses: [url] })).toEqual([{ address: url, peer }]);
       const engine = await connectLocal(A.endpoint);
       const command = engine.command as (wire: WireCommandEnvelope) => Promise<any>;
-      const located = await command({ method: 'devices.attachVm', target: A.company, params: { address: url }, protocolMajor: 1, commandId: randomUUID() });
+      const located = await command({ method: 'devices.attachVm', target: A.world, params: { address: url }, protocolMajor: 1, commandId: randomUUID() });
       expect(located.result).toEqual(peer);
       await expect(A.control('exchange', { address: url, peer: { ...peer, fingerprint: '0'.repeat(64) }, code, generation: 1 }))
         .rejects.toMatchObject({ error: { code: 'PEER_IDENTITY_MISMATCH' } });
@@ -59,12 +59,12 @@ it('pairs real company writers and an empty executor through owner CLI, reads, s
       expect((await owner(A, 'pair', exchange, 0)).result.version).toBe(1);
       expect((await owner(remote, 'pair', inbound, 0)).result.version).toBe(1);
       const query = engine.query as (wire: WireCommandEnvelope) => Promise<any>;
-      const queryStatus = () => query({ method: 'devices.status', target: A.company, params: { peer: remote.address }, commandId: randomUUID(), protocolMajor: 1 });
+      const queryStatus = () => query({ method: 'devices.status', target: A.world, params: { peer: remote.address }, commandId: randomUUID(), protocolMajor: 1 });
       const before = await queryStatus();
       expect(before.devices).toMatchObject([{ state: 'unknown', reason: 'connectionNotObserved' }]);
       await A.control('connect', { address: url, peer });
       const changes = engine.subscribe({
-        method: 'activity.subscribe', target: A.company, params: { afterSequence: before.position.watermark },
+        method: 'activity.subscribe', target: A.world, params: { afterSequence: before.position.watermark },
         protocolMajor: 1, commandId: randomUUID()
       })[Symbol.asyncIterator]();
       try {
@@ -86,7 +86,7 @@ it('pairs real company writers and an empty executor through owner CLI, reads, s
         const args = ['devices', 'capabilities', '--instance', A.id, '--target', JSON.stringify(remote.address)];
         const result = await A.cli(args);
         expect(result).toMatchObject({ address: remote.address, nativeVmEmbedding: false });
-        const wrong = { ...remote.address, companyId: remote.mode === 'executor' ? A.company.companyId : 'wrong' };
+        const wrong = { ...remote.address, worldId: remote.mode === 'executor' ? A.world.worldId : 'wrong' };
         const read = A.client.query as (wire: WireCommandEnvelope) => Promise<any>;
         await expect(read({ method: 'devices.status', target: wrong, params: {}, commandId: randomUUID(), protocolMajor: 1 })).rejects.toMatchObject({ error: { code: 'INSTANCE_MISMATCH' } });
         const observation = await A.control('probe', { peer });
@@ -104,8 +104,8 @@ it('pairs real company writers and an empty executor through owner CLI, reads, s
         const running = processes.filter(p => p.parentPid === host.pid);
         expect(running).toHaveLength(1);
       }
-      expect(readdirSync(C.endpoint.instanceRoot, { recursive: true }).some(file => String(file).endsWith('company.sqlite'))).toBe(false);
-      expect(existsSync(join(C.endpoint.instanceRoot, 'companies'))).toBe(false);
+      expect(readdirSync(C.endpoint.instanceRoot, { recursive: true }).some(file => String(file).endsWith('world.sqlite'))).toBe(false);
+      expect(existsSync(join(C.endpoint.instanceRoot, 'worlds'))).toBe(false);
     })(), exits.promise]);
   }, async () => {
     clearTimeout(deadline);

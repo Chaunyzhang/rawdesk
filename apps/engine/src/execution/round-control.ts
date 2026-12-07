@@ -1,6 +1,6 @@
 import { executeOnHost } from './host-control.js';
 import type { BroadcastChannel } from 'node:worker_threads';
-import { watermark } from '@rawdesk/sqlite-store/company-db';
+import { watermark } from '@rawdesk/sqlite-store/world-db';
 import type { DatabaseSync } from 'node:sqlite';
 import type { AuthenticatedRoundLink } from '@rawdesk/command-runtime/round-ports';
 import { isDeepStrictEqual } from 'node:util';

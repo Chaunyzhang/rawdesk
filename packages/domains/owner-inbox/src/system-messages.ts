@@ -28,7 +28,7 @@ export function agentName(tx: Reader, accountRef: string | undefined, driverId?:
 }
 
 export function budgetBody(scope: LedgerScope, threshold: number, name?: string) {
-  const label = scope.kind === 'company' ? '公司的预算' : scope.kind === 'business' ?
+  const label = scope.kind === 'world' ? '世界的预算' : scope.kind === 'business' ?
     (name ? '业务「' + name + '」的预算' : '这项业务的预算') : (name ?? '这个 Agent') + ' 的额度';
   return threshold === 80 ? label + '已用到 80%。' : label + '已用满，新的活已暂停。调高上限或等额度恢复后自动继续。';
 }

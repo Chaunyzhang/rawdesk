@@ -8,27 +8,27 @@ import { fileBlindReply } from '@rawdesk/command-runtime/collaboration-ports';
 import { remoteAssignmentKey } from '@rawdesk/command-runtime/peer-inbox';
 import { peerOutboxKey } from '@rawdesk/contracts/devices';
 import { put } from '../../../src/execution/wake.js';
-import { companyPeerMail } from '../../../src/execution/peer-receive.js';
+import { worldPeerMail } from '../../../src/execution/peer-receive.js';
 import { peerAssignment } from '../../../src/execution/peer-mail-read.js';
 import * as transport from '../../../src/execution/broker.js';
 import { workCommands } from '../../../src/execution/work-commands.js';
-import { conversationViewer } from '../../../src/runtime/company-views.js';
+import { conversationViewer } from '../../../src/runtime/world-views.js';
 import { letters } from '../task-18/letters.js';
-import { A, B, editor, pairPorts, proofCompany } from '../task-18/fixture.js';
+import { A, B, editor, pairPorts, proofWorld } from '../task-18/fixture.js';
 
 it('reads the local return and the tree filed under the qualified original without a same-name collision', async () => {
   const root = mkdtempSync(join(tmpdir(), 'fxa-assignment-'));
-  const a = proofCompany(root, A), b = proofCompany(root, B);
-  const peer = ({ companyId, ...address }: typeof A) => ({ mode: 'company' as const, address, companyId, fingerprint: 'a'.repeat(64) });
+  const a = proofWorld(root, A), b = proofWorld(root, B);
+  const peer = ({ worldId, ...address }: typeof A) => ({ mode: 'world' as const, address, worldId, fingerprint: 'a'.repeat(64) });
   const offline = () => { throw Error('No network used'); };
   const first = letters(a, peer(B), offline), second = letters(b, peer(A), offline);
-  const committed = new BroadcastChannel('fxa-worktree-' + B.companyId);
+  const committed = new BroadcastChannel('fxa-worktree-' + B.worldId);
   const holder = vi.spyOn(transport, 'holder');
   try {
     pairPorts(a, [peer(B)]); pairPorts(b, [peer(A)]);
     const original = await first.assignTo(B);
     const link = { source: A, target: B, sourceGeneration: 1, connectionGeneration: 1 };
-    const left = companyPeerMail(a.db, A, a.writer, a.commit), right = companyPeerMail(b.db, B, b.writer, b.commit);
+    const left = worldPeerMail(a.db, A, a.writer, a.commit), right = worldPeerMail(b.db, B, b.writer, b.commit);
     const envelope = left.prepare(link, peerOutboxKey({ ...link, commandId: 'peer-assignment' }))!;
     await right.receive(link, envelope);
     b.commit('test.occupant', tx => put(tx, { domain: 'occupancy.current', id: 'editor' }, { occupancyGeneration: 1, sessionId: 'editor-session' }));
@@ -42,7 +42,7 @@ it('reads the local return and the tree filed under the qualified original witho
       repository: { workspace: b.workspace, volumeId: 'db', fileId: 'repo' } };
     holder.mockResolvedValueOnce(tree);
     const work = workCommands({ ...b, mutations: new Map(), liveControls: new Map(), committed, schedule() {}, decisionsChanged() {},
-      artifactStore: transport.deliveryStore(b.options, B.companyId, offline) });
+      artifactStore: transport.deliveryStore(b.options, B.worldId, offline) });
     const create = { protocolMajor: 1, commandId: 'create-linked', method: 'workspaces.createWorktree', target: editor(B),
       params: { assignmentId: tree.assignmentId, baseRevision: tree.baseCommit, repository: tree.repository.workspace, checkout: tree.checkout.workspace } };
     expect(await work.handlers.get(create.method)!(create, b.owner)).toMatchObject({ status: 'applied', result: tree });

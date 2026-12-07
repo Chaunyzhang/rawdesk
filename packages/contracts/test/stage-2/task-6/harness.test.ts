@@ -15,10 +15,10 @@ const [old, ...current] = samples;
 const { target, tree, workspaceIdentity: { workspace } } = old;
 const { role } = target.round;
 const header = { ...old.header, sender: old.header.receiver, receiver: old.header.sender, requestId: 'open' };
-const occurrence = { kind: 'occurrence', occurrenceId: 'due-17', scope: { scope: 'business', companyId: role.companyId, businessId: 'books' },
+const occurrence = { kind: 'occurrence', occurrenceId: 'due-17', scope: { scope: 'business', worldId: role.worldId, businessId: 'books' },
   prompt: 'Check the latest delivery' } as const;
 const mail: D.RoundInput = { messageId: 'letter', conversationId: 'office', sender: {
-  deviceId: role.deviceId, instanceId: role.instanceId, companyId: role.companyId, kind: 'role', subjectId: role.roleId },
+  deviceId: role.deviceId, instanceId: role.instanceId, worldId: role.worldId, kind: 'role', subjectId: role.roleId },
   recipients: [role], workspace, body: 'Follow up' };
 const open: OpenRoundV2 = { kind: 'driver.openRoundV2', header, workspace, tree, parameterDigest: 'input-digest',
   permit: { permitId: 'permit', intentId: 'intent', reservationId: 'reservation', consumptionId: 'usage',
@@ -70,7 +70,7 @@ it('keeps a nonempty occurrence or mixed batch intact until the host declares it
     expect(commandForPeer(frame, { 'driver.openRoundV2': 1 })).toEqual({ state: 'ready', frame });
   }
   for (const inputs of [[], [{ ...occurrence, prompt: '' }], [{ ...occurrence, prompt: undefined }],
-    [{ ...occurrence, scope: { scope: 'company', companyId: role.companyId, businessId: 'books' } }]]) {
+    [{ ...occurrence, scope: { scope: 'world', worldId: role.worldId, businessId: 'books' } }]]) {
     expect(driver()({ ...open, inputs })).toBe(false);
   }
   const legacy = commandForPeer({ ...open, inputs: [mail] });
@@ -111,8 +111,8 @@ it('routes existing controls immediately on legacy hosts and retains occurrence 
 it('downgrades only an implicitly business-scoped mail open and preserves every explicit scope', () => {
   const { businessId, ...common } = open.permit.binding;
   const bindings = [
-    { ...common, scope: 'company', companyId: role.companyId },
-    { ...common, scope: 'business', companyId: role.companyId, businessId: businessId! },
+    { ...common, scope: 'world', worldId: role.worldId },
+    { ...common, scope: 'business', worldId: role.worldId, businessId: businessId! },
   ] as const;
   for (const binding of bindings) {
     const scoped: OpenRoundV2 = { ...open, permit: { ...open.permit, binding }, inputs: [mail] };
