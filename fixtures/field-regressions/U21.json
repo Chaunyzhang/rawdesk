@@ -12,9 +12,9 @@
   "assertion": "按信件号、发件岗位、收件人和正文核对两封显式传话。Worker 和 Leader 的轮末汇报各归自己的老板会话，双方没有因汇报而待唤醒。",
   "proof": {
     "red": "184d375：Leader 让临时 Worker 回「你好」。Worker 在自己的老板会话收到原信，轮末「你好」进入 Leader 待收件。Worker 显式传话后，Leader 的下一轮同时读到轮末回复与 notify，Leader 的汇报又进入 Worker 待收件。",
-    "green": "595a7a7：同一操作下，request 和 notify 是双方专属会话中仅有的两封信。Leader 下一轮只收到 notify，两人的轮末汇报分别可从各自的 owner 会话读取，结束后双方都没有待唤醒。"
+    "green": "i18 主线合入 08800c4（合并后验证至 4eecf60）：request 和 notify 是双方专属会话中仅有的两封信，Leader 下一轮只收 notify，两人轮末汇报分别落各自 owner 会话且无冗余唤醒；D 切片 chain.test.ts 核对轮视图传话/汇报分类。"
   },
-  "d": "Leader 给临时 Worker 传话，核显式回复、汇报各自送达和双方唤醒。",
+  "d": "派单与传话（apps/supervisor/test/slice-ichain/chain.test.ts），Leader 给临时 Worker 传话，核显式回复、汇报各自送达和双方唤醒。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,

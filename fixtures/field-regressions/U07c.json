@@ -8,14 +8,18 @@
   "b": {
     "path": "apps/engine/test/stage-3/task-i16/round-updates.test.ts",
     "name": "identifies a role-authored message as a distinct speech source",
-    "coverage": "开源读侧给岗位主动发信标出独立 speechSource。重连后的重复显示次数由 D 和桌面 F 核实。"
+    "coverage": "开源读侧 `round-updates.test.ts`（`identifies a role-authored message as a distinct speech source`）与 `task-3f-08/field.test.ts`（`4eecf60` 补全 `reply`/`message`/`action` 同文分源、`memory.original` 与 `execution.finalEvidence` 同 `sourceId` 按 `recordId` 去重及 `unavailable`）核定来源区分与引擎去重；D 切片 `views.slice.test.ts` 与 `slice-i16/{claude,codex,agy}.slice.test.ts` 验证三家厂商与停启读侧不重复，桌面界面实际呈现次数留待 F 核实。"
   },
   "assertion": "已有，同一来源的正式发言只显示一次，来源不同的同文保留。",
-  "d": "厂商，让轮末回复和活动同时抵达，重连后只出现一份。",
+  "d": "厂商与读侧（apps/engine/test/slice-3f-08/views.slice.test.ts、apps/supervisor/test/slice-i16/{claude,codex,agy}.slice.test.ts），让轮末回复和活动同时抵达，重连后只出现一份。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
     "required": "同源正式发言和不同来源同文各自的记录号、界面呈现次数。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "8f67b81~1（4cd2b1f）：轮活动投影缺少独立的 speechSource 来源归类；且 F08 4eecf60 前 6fd7476 在多段同文本及 memory.original 与 finalEvidence 重复时缺端到端去重断言（早期契约早于 184d375 world 改名）。",
+    "green": "原修 8f67b81（i16），08800c4（i18）分清 reply/message，4eecf60（F08）补强去重并在 task-i16/round-updates.test.ts、task-3f-08/field.test.ts 及 D 切片通过。"
+  }
 }

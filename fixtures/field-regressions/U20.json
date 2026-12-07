@@ -10,11 +10,15 @@
     "name": "copies the creator’s registered selection, accepts an explicit replacement and atomically rejects an unknown Agent"
   },
   "assertion": "已有，新岗位和临时 Worker 取得创建者的有效任命。",
-  "d": "派单，新建业务岗和 Worker，分别开轮并回交。",
+  "d": "派单（apps/supervisor/test/slice-ichain/chain.test.ts），新建业务岗和 Worker，分别开轮并回交。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
     "required": "新岗位与临时 Worker 的创建者、实际任命、开轮和回交记录。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "f9093e7~1（628763e）：新建业务岗位及临时 Worker 在创建/派单事务未继承创建者有效任命，导致新建岗位无法开工（注：早于 184d375 company→world 改名）。",
+    "green": "原修 f9093e7（ichain），43412ff（F04）与 9508d0d（del1）清理旧格式后由 task-ichain/appointments.test.ts 与 D 切片 chain.test.ts 在 4eecf60 验证通过。"
+  }
 }

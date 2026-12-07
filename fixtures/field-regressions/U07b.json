@@ -10,7 +10,7 @@
     "name": "U07b resolves the development owner module and its compiler architecture"
   },
   "assertion": "新增，开发安装布局解析出可加载的本人模块及对应架构。",
-  "d": "安装，跑已有 owner-proof-dev.slice.test.ts 加载实际模块，验证挑战。",
+  "d": "安装（packages/system-integrations/test/slice-2/owner-proof-dev.slice.test.ts），跑开发本人确认切片加载实际模块，验证挑战。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "bb605cb 的上一版未提供开发装配。故障注入使现行计划指向错误模块，固定装配断言失败，见 Task-F09 U07b-red.log。",
-    "green": "2fa6f7f 上的 F09 交付工作树。同一具名回归通过，见 Task-F09 field-green.log。"
+    "green": "F09 主线合入 4ad2bf5（原修复 bb605cb）：开发安装布局与不支持架构（ia32）断言在 B 与 D 切片在 4eecf60 通过。"
   }
 }

@@ -10,11 +10,15 @@
     "name": "clears 'business' without losing the rule version or used balance"
   },
   "assertion": "已有，用同一授权做单项清上限，读回不限。",
-  "d": "安装，正式本人确认端口接测试身份后提交清限，核预算生效。",
+  "d": "安装与设置（packages/system-integrations/test/stage-3/slice-i13/review.slice.test.ts、packages/system-integrations/test/slice-3f-09/budget.slice.test.ts），正式本人确认端口接测试身份后提交清限，核预算生效。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
     "required": "单项预算原授权、本人确认回执和重开的不限状态。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "0942b69~1（8f67b81）：单项 budget.setLimit 只能写入正数上限，无法清除回 unlimited/null 而不丢规则版本与已用余额（注：早于 184d375 world 改名）。",
+    "green": "原修 0942b69（i13），4ad2bf5（F09）D 切片验证三端确认、25000 limit 清理与重开保留；B 用例 task-i13/settings.test.ts（clears 'business'）在 4eecf60 通过。"
+  }
 }

@@ -1,6 +1,6 @@
 # Stage-3F 缺陷账本
 
-**施工起点为 `184d375`。** 诊断原表取 `f9093e7` 和协调 1～389 的 499 条记录。本次按 i17 合入号 `1eada77`、协调 391 和世界改名后的源码更新状态，增加两条审查意见。现有 **501 条记录**，真实使用 29 条、审查拦下 427 条、门槛发现 45 条。记录包括历史故障、验证缺口和一项明确标出的新增需求。
+**施工起点为 `184d375`，F12 首轮收口截面为 `4eecf60`（含 `i18`/`i19`、`F01`～`F11`、`del1`、`del2`），本轮复审按当前 `build/int2` 基线 `9fe2e9d` 同步更新（已合入 `F08b`，关闭 `R-3f-08-r2-01`、`R-3f-08-r2-02`、`G3f-alloc` 三项；并行 `del3` 仍正改写 `U17` 并清理 `del2` 两项遗留）。** 原诊断表取 `f9093e7` 和协调 1～389 的 499 条并按 `184d375` 更新至 501 条；本次随 `Stage-3F` 补入 #18（`U21`，`08800c4`）、#19（`U22`，`cbab3fa`）、12-06～12-07 全部 Stage-3F 审查记录（`R-i18-*`、`R-i19-*`、`R-3f-*`、`R-3f-del*`）及门槛记录（`G3f-*`），并重核原 12 条未修与 56 条不确定记录。现有 **575 条记录**，真实使用 31 条、审查拦下 491 条、门槛发现 53 条。
 
 原表代码位置保留诊断时的路径和行号。有提交前缀的位置按该提交读取。用 `git diff --name-status -M --diff-filter=R 1eada77 184d375` 查 16 个改名路径，用 `git show 184d375:<新路径>` 查施工源码。回归栏的 i17 新增用例按施工起点读取。
 
@@ -46,39 +46,41 @@
 
 ## 真实使用
 
-本表保留原现场和诊断行号，修复状态更新至施工起点。
+本表保留原现场和诊断行号，修复状态及 B/D 回归测试已随 Stage-3F 更新至 F12 收口截面 `4eecf60`（并标明并行 `del3` 改写中的 `U17` 及待闭源桌面/原现场验证的 `U07f`、`U07g`）。
 
 | 编号 | 发现日期 | 来源及出处 | 现象 | 类别 | 根因及主线位置 | 严重度 | 状态 | 回归测试 | 是否复发 |
 |---|---|---|---|---|---|---|---|---|---|
-| U01 | 2026-12-04 | 真实使用 · #1 | macOS 26.3 首装在发布目录时报没有权限，实例没有当前版本。 | 平台与安装 | 改名前先封顶层目录，发布与续装封存的顺序不适配该系统。 `packages/system-integrations/native/macos/updater/Sources/RawDeskUpdater/main.swift:328` | 高 | 已修并进主线 | `packages/system-integrations/native/macos/updater/Tests/RawDeskUpdaterTests/ArtifactDigestTests.swift`（Swift XCTest 已覆盖封存与续封，尚未接入 B） | 第1次（未见同根复现） |
-| U02 | 2026-12-04 | 真实使用 · #2 | 开源包首装、换版打包时找不到桌面组件。 | 平台与安装 | 打包与签名计划假定两个仓库在一起，缺桌面仍读 Electron 清单。 `scripts/package-macos.mjs:17` | 高 | 已修并进主线 | 无 | 第1次（未见同根复现） |
-| U03 | 2026-12-04 | 真实使用 · #3 | 新世界首写 1043 ms，首轮五读又等约 525 ms。 | 性能与资源 | 每个冷线程在模块装入时编译多组校验器，首写和首读承担启动成本。 `scripts/gen-contracts.mjs:62` | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts` | 第1次（未见同根复现） |
-| U04a | 2026-12-04 | 真实使用 · #4 | 一次组织变更给老板看三千字内部字段。 | 读写投影与控制入口 | 组织差异序列化给人读，摘要、明细和种类的出口未分清。 `packages/command-runtime/src/organization-commands.ts:118` | 一般 | 已修并进主线 | `apps/engine/test/stage-2/task-2/organization.test.ts` | 第1次（未见同根复现） |
-| U04b | 2026-12-04 | 真实使用 · #4 | 老板自己建世界后，RAW 却显示在等老板办事。 | 读写投影与控制入口 | 自产组织通知计作老板待办，来源与是否要人行动混在一起。 `packages/command-runtime/src/inbox-commands.ts:55` | 一般 | 已修并进主线 | `apps/engine/test/stage-2/task-2/organization.test.ts`、`apps/engine/test/stage-3/task-i10/system-messages.test.ts` | 第1次（未见同根复现） |
-| U05 | 2026-12-04 | 真实使用 · #5 | 老板收件箱算不出事情已等多久。 | 读写投影与控制入口 | 条目查询原先没有创建时间，把持久时间投影给读侧才可排序。 `packages/sqlite-store/migrations/012-inbox-time.sql:22` | 一般 | 已修并进主线 | `packages/sqlite-store/test/stage-2/task-i45/inbox-time.test.ts` | 第1次（未见同根复现） |
-| U06a | 2026-12-04 | 真实使用 · #6 | 慢机五次首装都被全套研发测试挡住。 | 平台与安装 | 更新器把整仓测试放在用户安装路径。现有 Swift 用例核兼容命令参数，缺覆盖整个安装调用序列的固定断言。 `packages/system-integrations/native/macos/updater/Sources/RawDeskUpdater/main.swift:378` | 高 | 已修并进主线 | 无 | 第1次（未见同根复现） |
-| U06b | 2026-12-04 | 真实使用 · #6 | 同一机器偶发回收或信箱用例墙钟超时。 | 测试与门槛 | 回收与收信共用重夹具，轮询和固定时限无法分辨慢机与真实卡死。 `apps/supervisor/test/stage-2/task-wire/recycle-proof.mjs:8` | 一般 | 已修并进主线 | `apps/supervisor/test/stage-2/task-wire/mailbox-recycle.slice.test.ts` | 第1次（未见同根复现） |
-| U06c | 2026-12-04 | 真实使用 · #6 | 首装中断后再用同一实例无法继续。 | 平台与安装 | 入口把有钥匙程序视作装完，恢复路径只补登记。 `packages/system-integrations/native/macos/key-agent/install.sh:6` | 高 | 已修并进主线 | `packages/system-integrations/test/task-36/integration.py` | 第1次（未见同根复现） |
-| U07a | 2026-12-05 | 真实使用 · #7 | 给 RAW 的第一封信一直排队，老板无从指定或查看本机 Agent。 | 岗位任命与登录 | 登记记录与实例启动档案分别持有启动材料，选择、发现与读口脱节。 `apps/engine/src/execution/account-config.ts:96` | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-i7/agents.test.ts` | 第1次（未见同根复现） |
-| U07b | 2026-12-05 | 真实使用 · #7 | 开发窗口无法做本人确认，审批和授权入口都不可用。 | 平台与安装 | 模块只随签名桌面包交付，开发 Electron 原生模块缺装配。 `scripts/build-owner-proof.mjs:39` | 中高 | 已修并进主线 | `packages/system-integrations/test/slice-2/owner-proof-dev.slice.test.ts` | 第1次（未见同根复现） |
-| U08 | 2026-12-05 | 真实使用 · #8 | 桌面无法保存或恢复岗位头像。 | 读写投影与控制入口 | 岗位设定缺持久化图片引用与版本读取，属新增产品能力。 `packages/artifact-store/src/role-avatars.ts:73` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i9/avatars.test.ts` | 第1次（未见同根复现） |
-| U09 | 2026-12-05 | 真实使用 · #9 | 窗口重开后列不出群或读取成员版本，老板无法改成员。 | 读写投影与控制入口 | 成员版本只随建群命令返回，缺可重开的查询投影。 `packages/search-views/src/conversation-groups.ts:16` | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-i9/groups.test.ts` | 第1次（未见同根复现） |
-| U07c | 2026-12-06 | 真实使用 · #7 跟进、协调346、i16 回复 | 岗位的同一句正式发言在界面出现两次。 | 读写投影与控制入口 | 回复、主动发信和活动都可含相同文本，投影原来缺来源。 `apps/engine/src/execution/round-activity.ts:427` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i16/round-updates.test.ts` | 第1次（未见同根复现） |
-| U07d | 2026-12-06 | 真实使用 · #7 评论3、i10 附注及回复 | 用刚读到的版本改通知仍报写冲突。 | 消息与事务 | 通知命令命中的版本行与读出的设置行不一致。 `packages/command-runtime/src/inbox-commands.ts:315` | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-i10/system-messages.test.ts` | 第1次（未见同根复现） |
-| U07f | 2026-12-06 | 真实使用 · 桌面 #7 跟进、协调353/379 | 开发桌面把对端身份不符显示成难懂的内部文案。 | 读写投影与控制入口 | 桌面错误翻译缺映射，本机补丁与开源引擎错误码的交界可查。闭源合入未核实。 开源错误契约 `packages/contracts/schema/base.json:284`，闭源文案未入本树 | 一般 | 不确定 | 无 | 第1次（未见同根复现） |
-| U07g | 2026-12-06 | 真实使用 · 桌面 #7 跟进、协调353/379 | 开发桌面打包前缺少生成的界面设计变量。 | 平台与安装 | 桌面打包没有先生成其样式输入，本机补丁已绕过。闭源正式合入未核实。 本仓组装边界 `scripts/package-macos.mjs:17`，变量生成在产品仓 | 中高 | 不确定 | 无 | 第1次（未见同根复现） |
-| U10 | 2026-12-06 | 真实使用 · #10、#7 评论1、协调346 | 系统提醒一直挂在老板待办，处理动作与提醒性质不匹配。 | 读写投影与控制入口 | 一次性通知、持续提醒和 Agent 的卡用同一个入口。按老板后定口径分流，条件恢复撤提醒。 `packages/domains/owner-inbox/src/system-messages.ts:72` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i10/system-messages.test.ts` | 第1次（未见同根复现） |
-| U11 | 2026-12-06 | 真实使用 · #11 | 岗位已经能开轮，旧的缺 Agent 提醒仍说无法开工。 | 岗位任命与登录 | 解析成功没有按同一岗位及范围撤销原项。 `apps/engine/src/execution/prepare-round.ts:108` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i10/system-messages.test.ts` | 第1次（未见同根复现） |
-| U12 | 2026-12-06 | 真实使用 · #12 | 输入已交厂商，界面仍显示排队直至模型动手。 | 厂商协议 | 原来用后续活动推断送达，驱动须按各协议对原输入认领回执。 `apps/driver-host/src/vendor-adapter.ts:119` | 一般 | 已修并进主线 | `apps/supervisor/test/slice-i16/claude.slice.test.ts`、`apps/supervisor/test/slice-i16/codex.slice.test.ts`、`apps/supervisor/test/slice-i16/agy.slice.test.ts` | 第1次（未见同根复现） |
-| U13 | 2026-12-06 | 真实使用 · #13 | 设了上限不能再清回不限。 | 读写投影与控制入口 | 单项预算操作原先只有设数值一条路径，缺同权限的清除动作。 `packages/domains/budget/src/limits.ts:299` | 中高 | 已修并进主线 | `packages/command-runtime/test/stage-3/task-i13/settings.test.ts` | 第1次（未见同根复现） |
-| U14 | 2026-12-06 | 真实使用 · #14 | 空闲常驻 Agent 接到老板的话需 0.21–0.42 秒。 | 性能与资源 | 交接各段原无同一消息的时间证据。提交、宿主检查点和树身份核对均有开销。 `apps/engine/src/execution/open-round.ts:83` | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts` | 第1次（未见同根复现） |
-| U15 | 2026-12-06 | 真实使用 · #15 | 模型动手或轮结束后，岗位页最多晚 1.5 秒才更新。 | 读写投影与控制入口 | 只订阅信箱行，活动与在岗提交未唤醒同一订阅。 `apps/engine/src/runtime/final-collection.ts:44` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i16/subscription.test.ts` | 第1次（未见同根复现） |
-| U16 | 2026-12-06 | 真实使用 · #16 | 长回答要等整段生成才出现。 | 厂商协议 | 驱动只上报正式段落，宿主和读侧缺按轮的临时草稿通道。 `packages/driver-claude/src/sdk.ts:151` | 一般 | 已修并进主线 | `apps/supervisor/test/slice-i16/claude.slice.test.ts`、`apps/supervisor/test/slice-i16/codex.slice.test.ts`、`apps/supervisor/test/slice-i16/agy.slice.test.ts` | 第1次（未见同根复现） |
-| U17 | 2026-12-06 | 真实使用 · #17 | 给岗位选 Agent 仍需先登记账号和配置目录。 | 岗位任命与登录 | 旧任命以账号引用为主体。1eada77 中 016 已从旧绑定投影岗位 Agent 及登录去向。 `packages/domains/occupancy/src/accounts.ts:91` 已核合入 1eada77。 | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-i17/agents.test.ts`、`apps/engine/test/slice-i17/agents.slice.test.ts` | 第1次（未见同根复现） |
-| U18 | 2026-12-06 | 真实使用 · iorg 现场、ichain 现场3、协调347 | RAW 建「Skill实验室」试三次都报目标字段错，误以为无权限。 | 读写投影与控制入口 | MCP 拿互斥分支第一条错误，岗位工具还展示只有老板可走的建世界分支。说明缺最小建业务参数。 `apps/engine/src/mcp/tool-schema.ts:157` | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-iorg/organization.test.ts`、`apps/engine/test/stage-3/task-iorg/validation.test.ts` | 第1次（未见同根复现） |
-| U19a | 2026-12-06 | 真实使用 · ichain 现场1、协调348 | PM 有黄点，打开岗位页却没有派单正文。 | 消息与事务 | 正文随原信存进 owner/ceo，只查 owner/pm 会漏读。派单原来强制挑会话。 `packages/command-runtime/src/assignment-commands.ts:214` | 一般 | 已修并进主线 | `apps/supervisor/test/slice-ichain/chain.test.ts` | 第1次（未见同根复现） |
-| U19b | 2026-12-06 | 真实使用 · ichain 现场1、作者回复 | 同一单已经入库并点名 PM，却长期 queued、没人领。 | 岗位任命与登录 | 原单以世界为工作范围，旧解析器在此查业务岗任命失败，缺开轮和消费回执。 `apps/engine/src/execution/role-agent.ts:24` | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-ichain/appointments.test.ts`、`apps/supervisor/test/slice-ichain/chain.test.ts` | 开轮类入口只在工作范围查任命 · 第1次 |
-| U20 | 2026-12-06 | 真实使用 · ichain 现场2、协调348 | 新业务的岗位、新建岗位和临时 Worker 都动不了。 | 岗位任命与登录 | 旧手写档案只命中预设岗位，创建事务未继承创建者任命。 `packages/command-runtime/src/organization-commands.ts:44` | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-ichain/appointments.test.ts`、`apps/supervisor/test/slice-ichain/chain.test.ts` | 建岗没有继承创建者任命 · 第2次 |
+| U01 | 2026-12-04 | 真实使用 · #1 | macOS 26.3 首装在发布目录时报没有权限，实例没有当前版本。 | 平台与安装 | 改名前先封顶层目录，发布与续装封存的顺序不适配该系统。 `packages/system-integrations/native/macos/updater/Sources/RawDeskUpdater/main.swift:328` | 高 | 已修并进主线 | `packages/system-integrations/test/stage-3/task-3f-09/field.test.ts`（`U01` B 已 `enforced`，F09 `4ad2bf5`）；D：`packages/system-integrations/test/slice-3f-09/install.slice.test.ts`（F 待原现场） | 第1次（未见同根复现） |
+| U02 | 2026-12-04 | 真实使用 · #2 | 开源包首装、换版打包时找不到桌面组件。 | 平台与安装 | 打包与签名计划假定两个仓库在一起，缺桌面仍读 Electron 清单。 `scripts/package-macos.mjs:17` | 高 | 已修并进主线 | `packages/system-integrations/test/stage-3/task-3f-09/field.test.ts`（`U02` B 已 `enforced`，F09 `4ad2bf5`）；D：`packages/system-integrations/test/slice-3f-09/install.slice.test.ts`（F 待原现场） | 第1次（未见同根复现） |
+| U03 | 2026-12-04 | 真实使用 · #3 | 新世界首写 1043 ms，首轮五读又等约 525 ms。 | 性能与资源 | 每个冷线程在模块装入时编译多组校验器，首写和首读承担启动成本。 `scripts/gen-contracts.mjs:62` | 一般 | 已修并进主线 | `scripts/test-3f-performance.mjs`（`U03` 快测 B 已 `enforced`，F11 `f280e38`）；D：`apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts`（F 待原机实测） | 第1次（未见同根复现） |
+| U04a | 2026-12-04 | 真实使用 · #4 | 一次组织变更给老板看三千字内部字段。 | 读写投影与控制入口 | 组织差异序列化给人读，摘要、明细和种类的出口未分清。 `packages/command-runtime/src/organization-commands.ts:118` | 一般 | 已修并进主线 | `apps/engine/test/stage-2/task-2/organization.test.ts` #4（B 已 `enforced`）；`cbab3fa` 统一通知摘要；D：`apps/engine/test/slice-3f-08/views.slice.test.ts`（F08 `4eecf60`） | 第1次（未见同根复现） |
+| U04b | 2026-12-04 | 真实使用 · #4 | 老板自己建世界后，RAW 却显示在等老板办事。 | 读写投影与控制入口 | 自产组织通知计作老板待办，来源与是否要人行动混在一起。 `packages/command-runtime/src/inbox-commands.ts:55` | 一般 | 已修并进主线 | `apps/engine/test/stage-2/task-2/organization.test.ts` #1（B 已 `enforced`）；`cbab3fa` 收敛组织为 `resolved`；D：`apps/engine/test/slice-3f-08/views.slice.test.ts`（F08 `4eecf60`） | 第1次（未见同根复现） |
+| U05 | 2026-12-04 | 真实使用 · #5 | 老板收件箱算不出事情已等多久。 | 读写投影与控制入口 | 条目查询原先没有创建时间，把持久时间投影给读侧才可排序。 `packages/sqlite-store/migrations/world.sql`（`573bb36` del2 由 `012-inbox-time.sql:22` 合并） | 一般 | 已修并进主线 | `packages/sqlite-store/test/stage-2/task-i45/inbox-time.test.ts`（B 已 `enforced`，`573bb36` 改当前格式后通过）；D：`apps/engine/test/slice-3f-08/views.slice.test.ts`（`4eecf60`） | 第1次（未见同根复现） |
+| U06a | 2026-12-04 | 真实使用 · #6 | 慢机五次首装都被全套研发测试挡住。 | 平台与安装 | 更新器把整仓测试放在用户安装路径。现有 Swift 用例核兼容命令参数，缺覆盖整个安装调用序列的固定断言。 `packages/system-integrations/native/macos/updater/Sources/RawDeskUpdater/main.swift:378` | 高 | 已修并进主线 | `packages/system-integrations/test/stage-3/task-3f-09/field.test.ts`（`U06a` B 已 `enforced`，F09 `4ad2bf5` 覆 `stagePackage` 全序列）；D：`packages/system-integrations/test/slice-3f-09/install.slice.test.ts` | 第1次（未见同根复现） |
+| U06b | 2026-12-04 | 真实使用 · #6 | 同一机器偶发回收或信箱用例墙钟超时。 | 测试与门槛 | 回收与收信共用重夹具，轮询和固定时限无法分辨慢机与真实卡死。 `apps/supervisor/test/stage-2/task-wire/recycle-proof.mjs:8` | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3f-10/field.test.ts`（`U06b` B 已 `enforced`，F10 `f3d75da`）；D：`apps/supervisor/test/stage-2/task-wire/mailbox-recycle.slice.test.ts`、`apps/supervisor/test/stage-3/slice-3f-10/delivery-timing.slice.test.ts` | 第1次（未见同根复现） |
+| U06c | 2026-12-04 | 真实使用 · #6 | 首装中断后再用同一实例无法继续。 | 平台与安装 | 入口把有钥匙程序视作装完，恢复路径只补登记。 `packages/system-integrations/native/macos/key-agent/install.sh:6` | 高 | 已修并进主线 | `packages/system-integrations/test/stage-3/task-3f-09/field.test.ts`（`U06c` B 已 `enforced`，F09 `4ad2bf5`）；D：`packages/system-integrations/test/slice-3f-09/install.slice.test.ts` | 第1次（未见同根复现） |
+| U07a | 2026-12-05 | 真实使用 · #7 | 给 RAW 的第一封信一直排队，老板无从指定或查看本机 Agent。 | 岗位任命与登录 | 登记记录与实例启动档案分别持有启动材料，选择、发现与读口脱节。 `apps/engine/src/execution/account-config.ts:96` | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-i7/agents.test.ts`（B 已 `enforced`，`43412ff` F04 / `9508d0d` del1 通过）；D：`apps/supervisor/test/slice-i7/discovery.slice.test.ts`、`apps/engine/test/slice-i17/agents.slice.test.ts` | 第1次（未见同根复现） |
+| U07b | 2026-12-05 | 真实使用 · #7 | 开发窗口无法做本人确认，审批和授权入口都不可用。 | 平台与安装 | 模块只随签名桌面包交付，开发 Electron 原生模块缺装配。 `scripts/build-owner-proof.mjs:39` | 中高 | 已修并进主线 | `packages/system-integrations/test/stage-3/task-3f-09/field.test.ts`（`U07b` B 已 `enforced`，F09 `4ad2bf5`）；D：`packages/system-integrations/test/slice-2/owner-proof-dev.slice.test.ts` | 第1次（未见同根复现） |
+| U08 | 2026-12-05 | 真实使用 · #8 | 桌面无法保存或恢复岗位头像。 | 读写投影与控制入口 | 岗位设定缺持久化图片引用与版本读取，属新增产品能力。 `packages/artifact-store/src/role-avatars.ts:73` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i9/avatars.test.ts`（B 已 `enforced`）；D：`apps/engine/test/slice-3f-08/views.slice.test.ts`（F08 `4eecf60` 停启原字节读回） | 第1次（未见同根复现） |
+| U09 | 2026-12-05 | 真实使用 · #9 | 窗口重开后列不出群或读取成员版本，老板无法改成员。 | 读写投影与控制入口 | 成员版本只随建群命令返回，缺可重开的查询投影。 `packages/search-views/src/conversation-groups.ts:16` | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-i9/groups.test.ts`（B 已 `enforced`）；D：`apps/engine/test/slice-3f-08/views.slice.test.ts`（F08 `4eecf60` 停启按公开版本改成员） | 第1次（未见同根复现） |
+| U07c | 2026-12-06 | 真实使用 · #7 跟进、协调346、i16 回复 | 岗位的同一句正式发言在界面出现两次。 | 读写投影与控制入口 | 回复、主动发信和活动都可含相同文本，投影原来缺来源。 `apps/engine/src/execution/round-activity.ts:427` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i16/round-updates.test.ts`（B 已 `enforced`）及 `apps/engine/test/stage-3/task-3f-08/field.test.ts`（F08 `4eecf60` 去重与 `unavailable`）；D：`apps/engine/test/slice-3f-08/views.slice.test.ts`、`apps/supervisor/test/slice-i16/{claude,codex,agy}.slice.test.ts` | 第1次（未见同根复现） |
+| U07d | 2026-12-06 | 真实使用 · #7 评论3、i10 附注及回复 | 用刚读到的版本改通知仍报写冲突。 | 消息与事务 | 通知命令命中的版本行与读出的设置行不一致。 `packages/command-runtime/src/inbox-commands.ts:315` | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-i10/system-messages.test.ts`（B 已 `enforced`）；D：`apps/engine/test/slice-3f-08/views.slice.test.ts`（F08 `4eecf60` 停启版本不变） | 第1次（未见同根复现） |
+| U07f | 2026-12-06 | 真实使用 · 桌面 #7 跟进、协调353/379 | 开发桌面把对端身份不符显示成难懂的内部文案。 | 读写投影与控制入口 | 桌面错误翻译缺映射，本机补丁与开源引擎错误码的交界可查。闭源合入未核实。 开源错误契约 `packages/contracts/schema/base.json:284`，闭源文案未入本树。F08（`4eecf60`）已接公开边界；只读核查 `~/rawdesk` `main a3e4b1d`（`apps/desktop` 末次提交 `6af0c97`）及 `~/rawdesk-oss` `origin/desktop-base-ui`（`d7c1922`）均无 `PEER_IDENTITY_MISMATCH` 文案映射与锁定回证（仅本机未推 `local/desktop-test` `3f4bd4c`） | 一般 | 不确定 | `apps/supervisor/test/stage-3/task-3f-08/field.test.ts`（开源公开边界 B 每次必跑，F08 `4eecf60`；闭源桌面 `externalProductPending` 待验） | 第1次（未见同根复现） |
+| U07g | 2026-12-06 | 真实使用 · 桌面 #7 跟进、协调353/379 | 开发桌面打包前缺少生成的界面设计变量。 | 平台与安装 | 桌面打包没有先生成其样式输入，本机补丁已绕过。闭源正式合入未核实。 本仓组装边界 `scripts/package-macos.mjs:17`，变量生成在产品仓。F09（`4ad2bf5`）已拆 `scripts/desktop-style-inputs.mjs` 并接公开边界；只读核查 `~/rawdesk` `main a3e4b1d`（`6af0c97`）无 `tokens` 脚本，`d7c1922` 含 `tokens` 但均缺锁定提交、用例及通过结果 | 中高 | 不确定 | `packages/system-integrations/test/stage-3/task-3f-09/field.test.ts`（开源公开边界 B 每次必跑，F09 `4ad2bf5`；闭源桌面 `externalProductPending` 待验） | 第1次（未见同根复现） |
+| U10 | 2026-12-06 | 真实使用 · #10、#7 评论1、协调346 | 系统提醒一直挂在老板待办，处理动作与提醒性质不匹配。 | 读写投影与控制入口 | 一次性通知、持续提醒和 Agent 的卡用同一个入口。按老板后定口径分流，条件恢复撤提醒。 `packages/domains/owner-inbox/src/system-messages.ts:72` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i10/system-messages.test.ts`（F03 r2 `595139e` 改指 `projects legacy rows...`，B 已 `enforced`；F08 `4eecf60` `Gi10` 校验）；D：`apps/engine/test/slice-3f-08/views.slice.test.ts` | 第1次（未见同根复现） |
+| U11 | 2026-12-06 | 真实使用 · #11 | 岗位已经能开轮，旧的缺 Agent 提醒仍说无法开工。 | 岗位任命与登录 | 解析成功没有按同一岗位及范围撤销原项。 `apps/engine/src/execution/prepare-round.ts:108` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-04/appointments.test.ts`（`U11` F04 `43412ff` 独立 B 断言，已 `enforced`）；D：`apps/engine/test/slice-i17/agents.slice.test.ts`、`apps/supervisor/test/stage-2/task-wire/mailbox-accounts.slice.test.ts` | 第1次（未见同根复现） |
+| U12 | 2026-12-06 | 真实使用 · #12 | 输入已交厂商，界面仍显示排队直至模型动手。 | 厂商协议 | 原来用后续活动推断送达，驱动须按各协议对原输入认领回执。 `apps/driver-host/src/vendor-adapter.ts:119` | 一般 | 已修并进主线 | `apps/driver-host/test/stage-3/task-3f-08/field.test.ts`（`U12` F08 `4eecf60` 三家回执 B 已 `enforced`）；D：`apps/supervisor/test/slice-i16/{claude,codex,agy}.slice.test.ts` | 第1次（未见同根复现） |
+| U13 | 2026-12-06 | 真实使用 · #13 | 设了上限不能再清回不限。 | 读写投影与控制入口 | 单项预算操作原先只有设数值一条路径，缺同权限的清除动作。 `packages/domains/budget/src/limits.ts:299` | 中高 | 已修并进主线 | `packages/command-runtime/test/stage-3/task-i13/settings.test.ts`（B 已 `enforced`）；D：`packages/system-integrations/test/stage-3/slice-i13/review.slice.test.ts`、`packages/system-integrations/test/slice-3f-09/budget.slice.test.ts` | 第1次（未见同根复现） |
+| U14 | 2026-12-06 | 真实使用 · #14 | 空闲常驻 Agent 接到老板的话需 0.21–0.42 秒。 | 性能与资源 | 交接各段原无同一消息的时间证据。提交、宿主检查点和树身份核对均有开销。 `apps/engine/src/execution/open-round.ts:83` | 一般 | 已修并进主线 | `scripts/test-3f-performance.mjs`（`U14` 快测 B 已 `enforced`，F11 `f280e38`）；D：`apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts`（厂商确收留 F 阶段） | 第1次（未见同根复现） |
+| U15 | 2026-12-06 | 真实使用 · #15 | 模型动手或轮结束后，岗位页最多晚 1.5 秒才更新。 | 读写投影与控制入口 | 只订阅信箱行，活动与在岗提交未唤醒同一订阅。 `apps/engine/src/runtime/final-collection.ts:44` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i16/subscription.test.ts`（B 已 `enforced`）及 `apps/engine/test/stage-3/task-3f-08/field.test.ts`（`4eecf60` `activity.subscribe` 唤醒）；D：`apps/engine/test/slice-3f-08/views.slice.test.ts` | 第1次（未见同根复现） |
+| U16 | 2026-12-06 | 真实使用 · #16 | 长回答要等整段生成才出现。 | 厂商协议 | 驱动只上报正式段落，宿主和读侧缺按轮的临时草稿通道。 `packages/driver-claude/src/sdk.ts:151` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-08/field.test.ts`（`U16` F08 `4eecf60` B 已 `enforced`）；D：`apps/engine/test/slice-3f-08/views.slice.test.ts`、`apps/supervisor/test/slice-i16/{claude,codex,agy}.slice.test.ts` | 第1次（未见同根复现） |
+| U17 | 2026-12-06 | 真实使用 · #17 | 给岗位选 Agent 仍需先登记账号和配置目录。 | 岗位任命与登录 | 旧任命以账号引用为主体。1eada77 中 016 已从旧绑定投影岗位 Agent 及登录去向。 `packages/domains/occupancy/src/accounts.ts:91` 已核合入 1eada77。**del3 改写中**（`9508d0d` del1 暂留 A1 回补以保 `U17`，正交 `del3` 按 `{accounts, localAgents}` 改写） | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-i17/agents.test.ts`（`U17` 现仍 `enforced` 钉旧格式，**del3 改写中**）、`apps/engine/test/slice-i17/agents.slice.test.ts` | 第1次（未见同根复现） |
+| U18 | 2026-12-06 | 真实使用 · iorg 现场、ichain 现场3、协调347 | RAW 建「Skill实验室」试三次都报目标字段错，误以为无权限。 | 读写投影与控制入口 | MCP 拿互斥分支第一条错误，岗位工具还展示只有老板可走的建世界分支。说明缺最小建业务参数。 `apps/engine/src/mcp/tool-schema.ts:157` | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-iorg/organization.test.ts`（B 已 `enforced`）及 `apps/engine/test/stage-3/task-3f-08/field.test.ts`（`4eecf60` `node+selection` 提示）；D：`apps/supervisor/test/slice-ichain/chain.test.ts`、`apps/engine/test/slice-3f-08/views.slice.test.ts` | 第1次（未见同根复现） |
+| U19a | 2026-12-06 | 真实使用 · ichain 现场1、协调348 | PM 有黄点，打开岗位页却没有派单正文。 | 消息与事务 | 正文随原信存进 owner/ceo，只查 owner/pm 会漏读。派单原来强制挑会话。 `packages/command-runtime/src/assignment-commands.ts:214` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-07/field.test.ts`（`U19a` F07 `6fd7476` B 已 `enforced`）；D：`apps/supervisor/test/slice-ichain/chain.test.ts`、`apps/supervisor/test/slice-3f-07/paired-chain.slice.test.ts` | 第1次（未见同根复现） |
+| U19b | 2026-12-06 | 真实使用 · ichain 现场1、作者回复 | 同一单已经入库并点名 PM，却长期 queued、没人领。 | 岗位任命与登录 | 原单以世界为工作范围，旧解析器在此查业务岗任命失败，缺开轮和消费回执。 `apps/engine/src/execution/role-agent.ts:24` | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-04/appointments.test.ts`（`U19b` F04 `43412ff` 独立 B 已 `enforced`）；D：`apps/supervisor/test/slice-ichain/chain.test.ts`、`apps/engine/test/slice-i17/agents.slice.test.ts` | 开轮类入口只在工作范围查任命 · 第1次 |
+| U20 | 2026-12-06 | 真实使用 · ichain 现场2、协调348 | 新业务的岗位、新建岗位和临时 Worker 都动不了。 | 岗位任命与登录 | 旧手写档案只命中预设岗位，创建事务未继承创建者任命。 `packages/command-runtime/src/organization-commands.ts:44` | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-ichain/appointments.test.ts`（B 已 `enforced`，`43412ff`/`9508d0d` 通过）；D：`apps/supervisor/test/slice-ichain/chain.test.ts` | 建岗没有继承创建者任命 · 第2次 |
+| U21 | 2026-12-06 | 真实使用 · 桌面 #18 | 轮末回复自动投给对方岗位并混入下一轮输入，给老板的汇报送错人，Leader 与临时 Worker 来回叫醒。 | 消息与事务 | 终态汇报未与显式传话分开；同世界多人直传未自动定专属会话及全唤。`i18`（`08800c4`，原动作与最后复现 `184d375`）将轮末回复改落 `owner/<岗位>` 汇报、传话由引擎按收件人定会话并仅显式传话按规则唤醒。 `apps/engine/src/execution/ingest.ts`、`apps/engine/src/execution/round-activity.ts`、`packages/domains/conversations/src/members.ts` | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-i18/relay.test.ts`（`#18 keeps the Leader...`，B 已 `enforced` 并入 `commonTests`）；D：`apps/supervisor/test/slice-ichain/chain.test.ts` | 第1次（未见同根复现） |
+| U22 | 2026-12-06 | 真实使用 · 桌面 #19 | CEO 修改 PM 提示词与模型配置后存为 open 并在岗位对话出卡要求查看；组织变更以卡片混入对话。 | 读写投影与控制入口 | `recordChange` 将非老板组织变更存为 open 且 `inConversation` 未按 `agentCard` 过滤。`i19`（`cbab3fa`，最后复现 `08800c4`）统一置 `resolved` 具名系统通知与可恢复修订，对话与 `inbox.read` 只显 Agent 卡。 `packages/command-runtime/src/organization-commands.ts`、`packages/command-runtime/src/inbox-commands.ts`、`apps/engine/src/runtime/world-views.ts` | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-i19/organization-notice.test.ts`（`#19 keeps CEO and owner edits...`，B 已 `enforced`）；D：`apps/engine/test/slice-3f-08/views.slice.test.ts`、`apps/supervisor/test/slice-ichain/chain.test.ts` | 第1次（未见同根复现） |
 
 ## 审查拦下
 
@@ -104,14 +106,14 @@
 | K040 | 未载 | 审查拦下 · 协调40 | 候选守护无法启动时冷启动无路回上一健康版。 | 等待与恢复 | 固定启动器曾只跟随 current 指针。 `apps/supervisor/native/launcher.c:220`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K042 | 未载 | 审查拦下 · 协调42 | 引擎和守护各自拼库路径。 | 模块耦合 | 两端均从平台布局取库路径。 `apps/engine/src/server.ts:251`、`apps/supervisor/src/runtime/select.ts:121` | 架构警报 | 已修并进主线 | 无 | 第1次（未见同根复现） |
 | K044 | 未载 | 审查拦下 · 协调44 | 同一原生模块在编译和打包两处安装。 | 模块耦合 | 签名材料和本人模块的组装步骤重复。 `scripts/package-macos.mjs:17`（原文缺失，定位到当前职责） | 中高 | 不确定 | 无 | 第1次（未见同根复现） |
-| K045 | 未载 | 审查拦下 · 协调45 | 自签程序换版本有取不到原本人控制密钥的风险。 | 授权与身份 | 当时正式行为仍待验证，只能定位到安装登记与签名身份的边界。 `packages/system-integrations/native/macos/key-agent/Sources/RawDeskKeyAgent/Services.swift:76`（历史疑点，原实验结论未随摘要保存）（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
-| K048a | 未载 | 审查拦下 · 协调48、70② | 重启后原来待送的信要等另一条新命令才动。 | 等待与恢复 | 懒启写者没有按持久唤醒意图恢复。 `apps/engine/src/server.ts:243`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
-| K048b | 未载 | 审查拦下 · 协调48、70②③ | 原树按旧进程 PID 认客户端，换代后接不回。 | 授权与身份 | 连接者身份未区分进程生存期和写者交接。 `apps/tree-proxy/src/control.rs:46`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
+| K045 | 未载 | 审查拦下 · 协调45 | 自签程序换版本有取不到原本人控制密钥的风险。 | 授权与身份 | 当时正式行为仍待验证，只能定位到安装登记与签名身份的边界。 `packages/system-integrations/native/macos/key-agent/Sources/RawDeskKeyAgent/Services.swift:76`（历史疑点，原实验结论未随摘要保存）（原文缺失，定位到当前职责）（F07 复核：历史原件与自签换版持钥实执回执缺失） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
+| K048a | 未载 | 审查拦下 · 协调48、70② | 重启后原来待送的信要等另一条新命令才动。 | 等待与恢复 | 懒启写者没有按持久唤醒意图恢复。 `apps/engine/src/server.ts:243`（早期原文缺失；F05 `ea29b4d` 已按持久唤醒与开轮行实现并证明重开恢复，`round-admission.ts`） | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-05/open-recovery.test.ts` | 第1次（未见同根复现） |
+| K048b | 未载 | 审查拦下 · 协调48、70②③ | 原树按旧进程 PID 认客户端，换代后接不回。 | 授权与身份 | 连接者身份未区分进程生存期和写者交接。 `apps/tree-proxy/src/control.rs:46`（原文缺失，定位到当前职责）（F07 复核：控制端代次字段可见，缺历史同 PID 切换原请求与实得） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K049 | 未载 | 审查拦下 · 协调49 | 只有尾段时归档方无法辨别是否已封段。 | 读写投影与控制入口 | 已封区间与缺口从同一个加锁快照取得。 `apps/tree-proxy/src/spool.rs:824` | 一般 | 已修并进主线 | `apps/tree-proxy/src/spool.rs` | 第1次（未见同根复现） |
-| K053 | 未载 | 审查拦下 · 协调53 | 守护已决定退版，迟到的旧激活仍能提交。 | 版本与契约兼容 | 持久选择与退回决定没有在写者排序点交接。 `apps/supervisor/src/runtime/rollback.ts:141`（原文缺失，定位到当前职责） | 很高 | 不确定 | 无 | 第1次（未见同根复现） |
+| K053 | 未载 | 审查拦下 · 协调53 | 守护已决定退版，迟到的旧激活仍能提交。 | 版本与契约兼容 | 持久选择与退回决定没有在写者排序点交接。 `apps/supervisor/src/runtime/rollback.ts:141`（原文缺失，定位到当前职责）。F06 已只读核对 `rollback.ts:141` 与 `handoff-cuts.test.ts`（早期触发原文仍缺，且跨版本交接层正交 `del3` 删除） | 很高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K055 | 未载 | 审查拦下 · 协调55 | 纠正、消息和派单来源号会混淆。 | 读写投影与控制入口 | 读侧仅按一个通用原因号猜对象。 `packages/contracts/schema/base.json:388`（原文缺失，定位到当前职责） | 一般 | 不确定 | 无 | 第1次（未见同根复现） |
-| K056 | 未载 | 审查拦下 · 协调56 | 许可已消费、报告待核对时老板和岗位都无法再前进。 | 等待与恢复 | 原轮没有按原号核对或显式放弃的入口。 `apps/engine/src/execution/reconnect-actions.ts:37`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
-| K057 | 未载 | 审查拦下 · 协调57 | 读信、写线程收发、暂停判定在入口各写一套。 | 模块耦合 | 入口编排重复已有模块逻辑。 `apps/engine/src/server.ts:83`（原文缺失，定位到当前职责） | 架构警报 | 不确定 | 无 | 第1次（未见同根复现） |
+| K056 | 未载 | 审查拦下 · 协调56 | 许可已消费、报告待核对时老板和岗位都无法再前进。 | 等待与恢复 | 原轮没有按原号核对或显式放弃的入口。 `apps/engine/src/execution/reconnect-actions.ts:37`（早期原文缺失；F05 `ea29b4d` 已在 `round-admission.ts`/`reconnect-actions.ts` 实现原号核对与显式放弃出口） | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-05/open-recovery.test.ts`、`apps/engine/test/stage-3/task-3f-05/peer-open.test.ts`、`apps/engine/test/stage-3/task-3f-05/host-exit.test.ts` | 第1次（未见同根复现） |
+| K057 | 未载 | 审查拦下 · 协调57 | 读信、写线程收发、暂停判定在入口各写一套。 | 模块耦合 | 入口编排重复已有模块逻辑。 `apps/engine/src/server.ts:83`（早期原文缺失；F01 `e8a1140` 已拆开 `server.ts`/`world-runtime.ts`/`mail-routes.ts`/`round-admission.ts`/`round-preparation.ts`） | 架构警报 | 已修并进主线 | `apps/engine/test/slice-3f-01/world-runtime.slice.test.ts`、`apps/engine/test/stage-3/task-3f-01/round-recovery.test.ts` | 第1次（未见同根复现） |
 | K062 | 未载 | 审查拦下 · 协调62 | 宿主退出导致原 CLI 一起被收，无法在原树接回。 | 厂商协议 | 当时树代理绑定宿主的生存期。 `apps/tree-proxy/src/main.rs:236`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K066 | 未载 | 审查拦下 · 协调66 | 轮末回复会反复唤醒双方。 | 消息与事务 | 最终答复错误地产生待唤醒。协调68定为仅补读，显式来信才唤醒。 `apps/engine/src/execution/ingest.ts:140` | 高 | 已修并进主线 | `apps/engine/test/s4fix/terminal-reply.test.ts` | 第1次（未见同根复现） |
 | K069 | 未载 | 审查拦下 · 协调69 | 单聊里待补读的轮末回复被显示为已排队。 | 读写投影与控制入口 | 成员数被用作正在投递的判断。 `packages/domains/conversations/src/delivery.ts:15` | 一般 | 已修并进主线 | `apps/engine/test/s4fix/terminal-reply.test.ts` | 第1次（未见同根复现） |
@@ -119,26 +121,26 @@
 | K072 | 未载 | 审查拦下 · 协调72 | 工具进行期间不能把老板插话交给原轮。 | 等待与恢复 | 任意挂起工具都使控制处理提前返回。 `apps/engine/src/execution/round-control.ts:139` | 高 | 已修并进主线 | `apps/engine/test/stage-2/task-wire/interrupt.test.ts` | 第1次（未见同根复现） |
 | K077 | 未载 | 审查拦下 · 协调77 | 符合契约的控制端号被引擎拒绝。 | 版本与契约兼容 | 共享区按 UUID 固定长度编排，持钥程序产生较长的号。 `apps/engine/src/runtime/owner-control.ts:37` | 中高 | 已修并进主线 | `apps/engine/test/task-10/owner-registration.test.ts` | 第1次（未见同根复现） |
 | K078 | 未载 | 审查拦下 · 协调78 | 开发桌面和原生模块有时选中不同实例。 | 平台与安装 | 两端各按 HOME 或显式实例根寻址，见90、91。 `packages/system-integrations/native/macos/owner/owner-proof.mm:27` | 中高 | 已修并进主线 | `packages/system-integrations/test/slice-2/owner-proof-dev.slice.test.ts` | 第1次（未见同根复现） |
-| K079 | 未载 | 审查拦下 · 协调79 | 兼容探针给写者发送旧形状的激活证据。 | 版本与契约兼容 | 激活门面变化没有更新混跑探针。 `fixtures/upgrades/probe-writer.mjs:1` | 中高 | 已修并进主线 | `scripts/test-compat.mjs` | 第1次（未见同根复现） |
-| K080 | 未载 | 审查拦下 · 协调62、73、80（其中厂商收束是实测能力边界） | 强杀宿主接回后不能续答原批准，清理旧树还可能漏子进程。 | 授权与身份 | 真实 CLI 在重新初始化时已关闭原调用，应按未确认收束。证实自己持有原树后回收。 `packages/driver-claude/src/reattach.ts:38`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
+| K079 | 未载 | 审查拦下 · 协调79 | 兼容探针给写者发送旧形状的激活证据。 | 版本与契约兼容 | 激活门面变化没有更新混跑探针。 `fixtures/upgrades/probe-writer.mjs:1` | 中高 | 已修并进主线 | 原 `scripts/test-compat.mjs` 已随 del2（`573bb36`「发布前不分新旧版本」）删除 | 第1次（未见同根复现） |
+| K080 | 未载 | 审查拦下 · 协调62、73、80（其中厂商收束是实测能力边界） | 强杀宿主接回后不能续答原批准，清理旧树还可能漏子进程。 | 授权与身份 | 真实 CLI 在重新初始化时已关闭原调用，应按未确认收束。证实自己持有原树后回收。 `packages/driver-claude/src/reattach.ts:38`（原文缺失，定位到当前职责）（F07 复核：缺当时强杀及原 CLI 批准独立记录） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K082a | 未载 | 审查拦下 · 协调82 | 受管合并卡缺实际覆盖证据。 | 读写投影与控制入口 | 原来只有推送被登记为受管路径。 `packages/system-integrations/src/git/managed-tools.ts:109`（原文缺失，定位到当前职责） | 一般 | 不确定 | 无 | 第1次（未见同根复现） |
 | K082b | 未载 | 审查拦下 · 协调82 | 实例套接字刚出现，首命令却报宿主离线。 | 等待与恢复 | 监听可用早于写者交接完成。 `apps/supervisor/src/start.ts:195`（原文缺失，定位到当前职责） | 中高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K082c | 未载 | 审查拦下 · 协调82 | 受管 gh 交给原调用的是回执对象，命令输出丢失。 | 厂商协议 | 包装器把 RawDesk 回执替换了原生输出。 `packages/system-integrations/src/git/managed-tools.ts:640`（原文缺失，定位到当前职责） | 中高 | 不确定 | 无 | 第1次（未见同根复现） |
-| K082d | 未载 | 审查拦下 · 协调82 | 读审批卡频繁启动外部查询。 | 性能与资源 | 查看一次就重新读取观察结果。 `apps/engine/src/execution/approval-commands.ts:76`（原文缺失，定位到当前职责） | 一般 | 不确定 | 无 | 第1次（未见同根复现） |
+| K082d | 未载 | 审查拦下 · 协调82 | 读审批卡频繁启动外部查询。 | 性能与资源 | 查看一次就重新读取观察结果。 `apps/engine/src/execution/approval-commands.ts:76`（原文缺失，定位到当前职责）。F11 核对 `observeInvocation` 在同 `pinBase` 复用 10s 观测，缺原现场重复查询次数证据 | 一般 | 不确定 | 无 | 第1次（未见同根复现） |
 | K083 | 未载 | 审查拦下 · 协调83 | 桌面把原生模块版本不兼容统报为无权。 | 读写投影与控制入口 | 闭源桌面覆盖了原命令错误。当前仓只能核对原生错误边界。 `packages/system-integrations/src/darwin/owner-port.ts:8`（原文缺失，定位到当前职责） | 一般 | 不确定 | 无 | 第1次（未见同根复现） |
 | K085 | 未载 | 审查拦下 · 协调85 | 守护环境的默认可执行路径不足以构建更新。 | 平台与安装 | 更新器依赖启动者提供工具路径，而服务启动环境不同。 `packages/system-integrations/native/macos/updater/Sources/RawDeskUpdater/main.swift:409`（原文缺失，定位到当前职责） | 中高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K086 | 未载 | 审查拦下 · 协调86 | GitHub 不可用却显示本机后台离线。 | 读写投影与控制入口 | 外部服务错误在审批边界被重写。 `apps/engine/src/execution/approval-commands.ts:106`（原文缺失，定位到当前职责） | 一般 | 不确定 | 无 | 第1次（未见同根复现） |
 | K088 | 未载 | 审查拦下 · 协调88 | 正式实例源码路径含空格时原生模块编译失败。 | 平台与安装 | node-gyp 参数未保持路径边界。 `scripts/package-macos.mjs:71` | 高 | 已修并进主线 | `packages/system-integrations/test/task-w7b/owner-proof-spaces.mjs` | 第1次（未见同根复现） |
 | K089a | 未载 | 审查拦下 · 协调89 | 候选构建失败后重复构建或老板不知道卡在哪。 | 等待与恢复 | 没有按更新号持久化失败终态。 `apps/supervisor/src/runtime/launcher.ts:87`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
-| K089b | 未载 | 审查拦下 · 协调89 | 合到功能分支也可能触发自更新。 | 消息与事务 | 受管合并未与默认分支身份绑定。 `packages/system-integrations/src/git/merge.ts:106`（原文缺失，定位到当前职责） | 很高 | 不确定 | 无 | 第1次（未见同根复现） |
+| K089b | 未载 | 审查拦下 · 协调89 | 合到功能分支也可能触发自更新。 | 消息与事务 | 受管合并未与默认分支身份绑定。 `packages/system-integrations/src/git/merge.ts:106`（原文缺失，定位到当前职责）（F07 复核：缺历史分支触发自更新证据） | 很高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K090 | 未载 | 审查拦下 · 协调90 | 首装后守护不会自动启动。 | 平台与安装 | 启动器落位、注册与服务环境没有接入首装。 `packages/system-integrations/native/macos/key-agent/install.sh:169`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K091a | 未载 | 审查拦下 · 协调91 | 开发实例停止时可能半停或遗留宿主。 | 等待与恢复 | 停止与在途启动、树库存回收顺序不完整。 `apps/supervisor/src/dev-instance.ts:84`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
-| K091b | 未载 | 审查拦下 · 协调91 | 首装可能未检查目标就开始修改，维护也漏建辅助程序。 | 授权与身份 | 预检、登记和维护没有同一实例入口顺序。 `packages/system-integrations/native/macos/key-agent/install.sh:94`（原文缺失，定位到当前职责） | 很高 | 不确定 | 无 | 第1次（未见同根复现） |
+| K091b | 未载 | 审查拦下 · 协调91 | 首装可能未检查目标就开始修改，维护也漏建辅助程序。 | 授权与身份 | 预检、登记和维护没有同一实例入口顺序。 `packages/system-integrations/native/macos/key-agent/install.sh:94`（原文缺失，定位到当前职责）（F07 复核：缺历史首装与重跑记录） | 很高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K091c | 未载 | 审查拦下 · 协调91 | 悬空链接或缺 bin 时服务安装失败。 | 平台与安装 | 启动工具类型、目录准备和链接处理缺项。 `apps/supervisor/src/launchd.ts:70`（原文缺失，定位到当前职责） | 中高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K092 | 未载 | 审查拦下 · 协调92 | 宿主变慢时公开打断也被堵住，老板读不到原树回执。 | 等待与恢复 | 控制经相同数据管道，独立控制与持久回执未接上。 `apps/engine/src/execution/round-control.ts:92`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K093 | 未载 | 审查拦下 · 协调93 | 打断会令 Claude 整个退出且没有轮末回报。 | 厂商协议 | 进程组信号取代了原调用的厂商控制帧。 `apps/tree-proxy/src/control.rs:290`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K094 | 未载 | 审查拦下 · 协调94 | 开发实例选中文目录时 Swift 首装失败。 | 平台与安装 | 工具链临时目录跟随自选实例根。 `packages/system-integrations/native/macos/key-agent/install.sh:22`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
-| K095 | 未载 | 审查拦下 · 协调95 | 宿主写管道时一直占着连接槽，资源统计还重复采样。 | 性能与资源 | 写操作和连接锁的生存期耦合。 `apps/tree-proxy/src/control.rs:133`（原文缺失，定位到当前职责） | 一般 | 不确定 | 无 | 第1次（未见同根复现） |
+| K095 | 未载 | 审查拦下 · 协调95 | 宿主写管道时一直占着连接槽，资源统计还重复采样。 | 性能与资源 | 写操作和连接锁的生存期耦合。 `apps/tree-proxy/src/control.rs:133`（原文缺失，定位到当前职责）。F11 核对 `control.rs` 分片未完成不占 stdin 锁、执行 action 仍持连接槽读锁，缺正常负载阻塞实测证据 | 一般 | 不确定 | 无 | 第1次（未见同根复现） |
 | K096a | 未载 | 审查拦下 · 协调96 | PID 被复用后实例永久停不掉。 | 等待与恢复 | 把历史进程号当成当前仍持有的进程身份。 `apps/supervisor/src/dev-instance.ts:37`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K096b | 未载 | 审查拦下 · 协调96 | 停止服务时仍能启动代理，进程在实例退出后留下。 | 等待与恢复 | 先盘点再等待正在启动的服务退出。 `apps/supervisor/src/dev-instance.ts:381`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K103 | 未载 | 审查拦下 · 协调103 | 旧处理器接纳上层新增范围参数却仍按旧业务写入。 | 版本与契约兼容 | 发信、派单等路径未识别或拒绝新增语义。 `packages/command-runtime/src/assignment-commands.ts:50` | 很高 | 已修并进主线 | `apps/engine/test/stage-2/task-1/legacy-ownership.test.ts` | 第1次（未见同根复现） |
@@ -164,7 +166,7 @@
 | K180e | 2026-12-04 | 审查拦下 · 协调180 | 登录失效探测结果被丢掉。 | 岗位任命与登录 | 恢复接收条件只看正常在途而排除失败轮。 `apps/engine/src/execution/account-recovery.ts:179` | 高 | 已修并进主线 | `apps/engine/test/stage-2/task-23/account-recovery.test.ts` | 第1次（未见同根复现） |
 | K181 | 2026-12-04 | 审查拦下 · 协调181 | 盲评查询会露出被隐藏子项的请求号。 | 授权与身份 | 主活动过滤未同时应用到请求视图。 `packages/sqlite-store/src/role-activity-read.ts:54` | 中高 | 已修并进主线 | 无 | 第1次（未见同根复现） |
 | K182 | 2026-12-04 | 审查拦下 · 协调182 | 重放旧 429 会复活旧窗口、倒退时间或解开未到期冷却。 | 岗位任命与登录 | 合并条件未单调对待重复/同毫秒观测。 `packages/domains/occupancy/src/account-status.ts:22` | 高 | 已修并进主线 | `apps/engine/test/stage-2/task-23/account-recovery.test.ts` | 同一登录观测覆盖较新额度 · 第2次 |
-| K183 | 2026-12-04 | 审查拦下 · 协调183 | 兼容测试能留下模拟代理进程。 | 测试与门槛 | 测试结束没有按身份回收后台进程。 `scripts/test-compat.mjs:168` | 一般 | 已修并进主线 | `scripts/test-compat.mjs` | 夹具结束未按本次进程树回收 · 第1次 |
+| K183 | 2026-12-04 | 审查拦下 · 协调183 | 兼容测试能留下模拟代理进程。 | 测试与门槛 | 测试结束没有按身份回收后台进程。 `scripts/test-compat.mjs:168` | 一般 | 已修并进主线 | 原 `scripts/test-compat.mjs` 已随 del2（`573bb36`）删除；回收验证保留于 `apps/supervisor/test/stage-2/task-wire/teardown-proof.mjs` | 夹具结束未按本次进程树回收 · 第1次 |
 | K185 | 2026-12-04 | 审查拦下 · 协调185 | 群聊未被点名者也会被叫醒。 | 消息与事务 | 轮界把群成员资格当作唤醒条件。 `packages/domains/conversations/src/members.ts:59` | 高 | 已修并进主线 | `apps/engine/test/stage-2/task-13/group-mail.test.ts` | 第1次（未见同根复现） |
 | K185b | 2026-12-04 | 审查拦下 · 协调185 | 驱动能力变动需要在守护端改按厂商名分派的代码。 | 模块耦合 | 守护另写厂商条件，驱动声明没有贯穿调用者。协调190再次要求撤掉。 `apps/supervisor/src/driver-declaration.ts:35` | 架构警报 | 已修并进主线 | `apps/driver-host/test/stage-3/fxa/declaration.test.ts` | 厂商选择写在宿主而非驱动声明 · 第1次 |
 | K187a | 2026-12-04 | 审查拦下 · 协调187 | 已被取代的轮界还出现在当前状态里。 | 读写投影与控制入口 | 只读列表未过滤失效记录。 `apps/engine/src/execution/version-schedule.ts:64` | 一般 | 已修并进主线 | `apps/supervisor/test/stage-2/task-28/session-version.slice.test.ts` | 第1次（未见同根复现） |
@@ -245,7 +247,7 @@
 | K226i | 2026-12-05 | 审查拦下 · 协调226 | 容量和能力查询在生产入口都没有接线。 | 模块耦合 | 声明、运行库存和查询各自构造。 `apps/supervisor/src/host-capacity.ts:38` | 架构警报 | 已修并进主线 | 无 | 第1次（未见同根复现） |
 | K226j | 2026-12-05 | 审查拦下 · 协调226 | 只打断一个任务却广播到整棵树。 | 授权与身份 | 目标选择没有按原子项和持有者缩小。 `apps/engine/src/execution/work-commands.ts:200` | 很高 | 已修并进主线 | `apps/engine/test/stage-2/task-wire/recycle-reports.test.ts` | 第1次（未见同根复现） |
 | K228 | 2026-12-05 | 审查拦下 · 协调228 | 已关闭的 Codex 请求仍被当作活请求。 | 厂商协议 | 按 prior 存在判断可续用，未验 closed。 `packages/driver-codex/src/app-server.ts:238` | 高 | 已修并进主线 | `packages/driver-codex/test/stage-2/task-9/codex.test.ts` | 第1次（未见同根复现） |
-| K229 | 2026-12-05 | 审查拦下 · 协调229 | 单包运行三处测试找不到预设。 | 测试与门槛 | 相对仓根 cwd 寻址。 `apps/engine/test/stage-2/task-i3/company-start.test.ts:30` | 一般 | 已修并进主线 | `apps/engine/test/stage-2/task-i3/company-start.test.ts` | 第1次（未见同根复现） |
+| K229 | 2026-12-05 | 审查拦下 · 协调229 | 单包运行三处测试找不到预设。 | 测试与门槛 | 相对仓根 cwd 寻址。 `apps/engine/test/stage-2/task-i3/company-start.test.ts:30` | 一般 | 已修并进主线 | `apps/engine/test/stage-2/task-i3/world-start.test.ts` | 第1次（未见同根复现） |
 | K230 | 2026-12-05 | 审查拦下 · 协调230 | 压力清理错误覆盖真实失败。 | 测试与门槛 | 收尾诊断替换主错误。 `apps/supervisor/test/stage-2/pressure-matrix.ts:492` | 一般 | 已修并进主线 | 无 | 第1次（未见同根复现） |
 | K234a | 2026-12-05 | 审查拦下 · 协调234/236，Stage-3 蓝图审查 | 受保护的应用数据和私密目录未列入工作区拒绝目标。 | 授权与身份 | 初稿漏设既定隐私刹车的边界。 `packages/system-integrations/src/files/guard.ts:116` | 很高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-13/git-protected-target.test.ts` | 第1次（未见同根复现） |
 | K234b | 2026-12-05 | 审查拦下 · 协调234/236，Stage-3 蓝图审查 | 持钥服务和无世界库执行机的撤权路线未定齐。 | 授权与身份 | 早期方案把设备配对与世界写事务绑定。 `packages/system-integrations/src/native-owner/service.ts:41` | 很高 | 已修并进主线 | `apps/cli/test/stage-3/fxb/owner-service.test.ts` | 第1次（未见同根复现） |
@@ -289,7 +291,7 @@
 | K260 | 2026-12-05 | 审查拦下 · 协调260 | 已设计的浏览身份授权在旧入口被拒。 | 授权与身份 | 读写只认识业务凭据一种类型。 `packages/command-runtime/src/owner-authorize.ts:332` | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-15/peer-grants.test.ts` | 第1次（未见同根复现） |
 | K261a | 2026-12-05 | 审查拦下 · 协调261 | Windows 受管 Git/gh 不能按目标程序格式启动。 | 平台与安装 | 包装器查找与环境沿用 POSIX。 `packages/system-integrations/src/git/resolve.ts:55` | 中高 | 已修并进主线 | `packages/system-integrations/test/stage-3/task-2t/managed-tools.test.ts` | 第1次（未见同根复现） |
 | K261b | 2026-12-05 | 审查拦下 · 协调261 | Windows 子进程和开发实例停止链不能正常工作。 | 平台与安装 | 子进程缺必需系统环境，停止路径仍使用旧平台做法。 `apps/supervisor/src/dev-instance.ts:84` | 高 | 已修并进主线 | 无 | 启动子进程时裁掉 Windows 必需环境 · 第1次 |
-| K263a | 2026-12-05 | 审查拦下 · 协调263 | 首次配对未建连接时返回无效快照。 | 读写投影与控制入口 | 把缺连接代次当成正式观测，见返工 57a7eed。 `apps/engine/src/runtime/device-routes.ts:19` | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3/company-writer.test.ts` | 第1次（未见同根复现） |
+| K263a | 2026-12-05 | 审查拦下 · 协调263 | 首次配对未建连接时返回无效快照。 | 读写投影与控制入口 | 把缺连接代次当成正式观测，见返工 57a7eed。 `apps/engine/src/runtime/device-routes.ts:19` | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3/world-writer.test.ts` | 第1次（未见同根复现） |
 | K263b | 2026-12-05 | 审查拦下 · 协调263 | 迟到的探测或 pong 可复活已断开/撤权代次。 | 授权与身份 | 发布观测前未再核对当前可信代次。 `apps/supervisor/src/pairing.ts:98` | 很高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3/channel.test.ts` | 第1次（未见同根复现） |
 | K263c | 2026-12-05 | 审查拦下 · 协调263 | 执行机可被当成调用者所在世界来寻址。 | 授权与身份 | 端点模式未参与目的地身份比较。 `apps/supervisor/src/pairing.ts:36` | 很高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3/channel.test.ts` | 第1次（未见同根复现） |
 | K263d | 2026-12-05 | 审查拦下 · 协调263 | 服务端操作到期或失败时收不到原请求错误。 | 等待与恢复 | RPC 终态没有把 deadline、内部错误与原号绑定。 `packages/device-transport/src/lan.ts:63` | 高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3/channel.test.ts` | 第1次（未见同根复现） |
@@ -394,7 +396,7 @@
 
 | 编号 | 发现日期 | 来源及出处 | 现象 | 类别 | 根因及主线位置 | 严重度 | 状态 | 回归测试 | 是否复发 |
 |---|---|---|---|---|---|---|---|---|---|
-| H362 | 2026-12-06 | 审查拦下 · 协调324/355/362/363/368/372/377/382/384/386/389 | 同一条派单修复三次合入都撞到其他已交付功能。 | 模块耦合 | 入口、开轮和大夹具要在同一文件登记多个业务，按 issue 分线会反复写同一物理位置。三次冲突已解，结构问题仍在。 `apps/engine/src/main.ts:82` | 架构警报 | 未修 | 无 | 第1次（未见同根复现） |
+| H362 | 2026-12-06 | 审查拦下 · 协调324/355/362/363/368/372/377/382/384/386/389 | 同一条派单修复三次合入都撞到其他已交付功能。 | 模块耦合 | 入口、开轮和大夹具要在同一文件登记多个业务，按 issue 分线会反复写同一物理位置。三次冲突已解，结构问题仍在。 `apps/engine/src/main.ts:82`。F01（`e8a1140`）已拆开 `server.ts` / `world-runtime.ts` / `mail-routes.ts` / `round-admission.ts` / `round-preparation.ts` / `pending-recovery.ts`，F02（`2fa6f7f`）切断 `organization→harness` 反向引用 | 架构警报 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-01/round-recovery.test.ts`、`apps/engine/test/slice-3f-01/world-runtime.slice.test.ts`、`packages/contracts/test/stage-3/task-3f-02/dependencies.test.ts` | 第1次（未见同根复现） |
 | Hdocs | 2026-12-06 | 审查拦下 · 整体审查§6、协调330、提交 fda0c35 | 架构定稿与阶段已交付的八处接口语义脱节。 | 模块耦合 | 服务托管、端口、撤信、工作区版本、远程开轮、远程请求、文件交货、证据联读未随实现同步。后由调度方同期修订。 `docs/architecture/stages/Stage-3.md:20` | 中高 | 已修并进主线 | 无 | 第1次（未见同根复现） |
 | R-s3-19-01 | 2026-12-06 | 审查拦下 · s3-19  §1 | 同块第二个 agy 权限答复能早于请求登记。 | 厂商协议 | 关闭权限时同步应答，打乱同一调用的事件顺序。 `apps/driver-host/src/vendor-session.ts:137` | 中高 | 已修并进主线 | `apps/driver-host/test/stage-3/fxc/permission-order.test.ts` | 第1次（未见同根复现） |
 | R-s3-19-02 | 2026-12-06 | 审查拦下 · s3-19  §2 | 对端工具方法接受非字符串值。 | 版本与契约兼容 | 校验先强转再比较。 `packages/system-integrations/src/git/managed-tools.ts:83` | 中高 | 已修并进主线 | `packages/system-integrations/test/stage-3/fxc/managed-method.test.ts` | 第1次（未见同根复现） |
@@ -423,7 +425,7 @@
 | R-s3-fxb-r1-08 | 2026-12-06 | 审查拦下 · s3-fxb r1 §8 | Mac 签包清单漏验原生本人模块。 | 平台与安装 | 原生组件列表未跟随新产物。 `packages/system-integrations/native/macos/updater/Sources/RawDeskUpdater/BuildSigning.swift:392` | 中高 | 已修并进主线 | `apps/supervisor/test/stage-3/fxb/mac-signing.slice.test.ts` | 第1次（未见同根复现） |
 | R-s3-fxc-r1-01 | 2026-12-06 | 审查拦下 · s3-fxc r1 §1 | Windows 采样测试能在没有分段时取第一段并崩溃。 | 测试与门槛 | 异步采集未等到生产者实际发布完整分段。 `apps/tree-proxy/src/control.rs:698` | 中高 | 已修并进主线 | 无 | 第1次（未见同根复现） |
 | R-s3-fxc-r1-02 | 2026-12-06 | 审查拦下 · s3-fxc r1 §2 | Windows 采集夹具用错 node.exe。 | 测试与门槛 | 可执行文件隐含依赖 PATH。 `apps/tree-proxy/src/control.rs:661` | 一般 | 已修并进主线 | 无 | 第1次（未见同根复现） |
-| R-s3-fxc-r1-03 | 2026-12-06 | 审查拦下 · s3-fxc r1 §3 | 兼容探针在 Windows 复制悬空链接时报找不到目标。 | 平台与安装 | 复制沿用了错误的解引用语义。 `scripts/test-compat.mjs:89` | 中高 | 已修并进主线 | `scripts/test-compat.mjs` | 第1次（未见同根复现） |
+| R-s3-fxc-r1-03 | 2026-12-06 | 审查拦下 · s3-fxc r1 §3 | 兼容探针在 Windows 复制悬空链接时报找不到目标。 | 平台与安装 | 复制沿用了错误的解引用语义。 `scripts/test-compat.mjs:89` | 中高 | 已修并进主线 | 原 `scripts/test-compat.mjs` 已随 del2（`573bb36`）删除；Windows 原生边界保留于 `packages/system-integrations/test/stage-3/fxc/ports.test.ts` | 第1次（未见同根复现） |
 | R-s3-fxc-r1-04 | 2026-12-06 | 审查拦下 · s3-fxc r1 §4 | Windows 根相对路径会被当成绝对工作树。 | 平台与安装 | 路径核验未要求盘符或共享根。 `packages/system-integrations/src/git/worktree.ts:41` | 中高 | 已修并进主线 | `packages/system-integrations/test/stage-3/fxc/worktree.test.ts` | 第1次（未见同根复现） |
 | R-s3-fxd-01 | 2026-12-06 | 审查拦下 · s3-fxd  §1 | 未来声明工作区 v2 的读者会被误当成旧读者。 | 版本与契约兼容 | 协商只认版本精确等于 1。 `apps/supervisor/src/workspace-transport.ts:26` | 中高 | 已修并进主线 | `apps/supervisor/test/stage-3/fxd/legacy-revision.test.ts` | 第1次（未见同根复现） |
 | R-s3-fxd-02 | 2026-12-06 | 审查拦下 · s3-fxd  §2 | 历史 Mac 专用证明在 Windows 被当成应跑且可跑。 | 测试与门槛 | 阶段选择器及旧夹具缺平台条件。 `apps/supervisor/test/stage-2/task-4/workspace.test.ts:18` | 中高 | 已修并进主线 | `apps/supervisor/test/stage-2/task-4/workspace.test.ts` | 第1次（未见同根复现） |
@@ -467,9 +469,9 @@
 | 编号 | 发现日期 | 来源及出处 | 现象 | 类别 | 根因及主线位置 | 严重度 | 状态 | 回归测试 | 是否复发 |
 |---|---|---|---|---|---|---|---|---|---|
 | R-i10-r1-01 | 2026-12-06 | 审查拦下 · i10 r1 §1 | 老板提问和岗间提问可能混进同一筛选。 | 测试与门槛 | 原证明只走正例，没有走两种发起者的实际过滤。 `packages/command-runtime/src/inbox-commands.ts:365` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i10/system-messages.test.ts` | 第1次（未见同根复现） |
-| R-i10-r1-02 | 2026-12-06 | 审查拦下 · i10 r1 §2 | 绑定或清预算时本应撤掉提醒，却把整笔写入打成版本冲突。 | 消息与事务 | 015 触发器和领域函数在同一事务更新同一条目的旧版本。 `packages/domains/owner-inbox/src/system-messages.ts:44` | 高 | 已修并进主线 | `packages/sqlite-store/test/stage-3/task-i10/reminder-migration.test.ts` | 第1次（未见同根复现） |
-| R-i10-r1-03 | 2026-12-06 | 审查拦下 · i10 r1 §3 | 旧额度告警恢复后仍挂起。 | 读写投影与控制入口 | 迁移把旧四元组中的字段按新元组位置读。 `packages/sqlite-store/migrations/015-system-messages.sql:7` | 一般 | 已修并进主线 | `packages/sqlite-store/test/stage-3/task-i10/reminder-migration.test.ts` | 第1次（未见同根复现） |
-| R-i10-r1-04 | 2026-12-06 | 审查拦下 · i10 r1 §4 | 首次观测到账号已恢复时旧提醒未撤。 | 读写投影与控制入口 | 恢复触发器只覆盖 UPDATE。 `packages/sqlite-store/migrations/015-system-messages.sql:78` | 一般 | 已修并进主线 | `packages/sqlite-store/test/stage-3/task-i10/reminder-migration.test.ts` | 第1次（未见同根复现） |
+| R-i10-r1-02 | 2026-12-06 | 审查拦下 · i10 r1 §2 | 绑定或清预算时本应撤掉提醒，却把整笔写入打成版本冲突。 | 消息与事务 | 015 触发器和领域函数在同一事务更新同一条目的旧版本。 `packages/domains/owner-inbox/src/system-messages.ts:44` | 高 | 已修并进主线 | 原 `reminder-migration.test.ts` 已随 del2（`573bb36`）删除；触发器与同事务撤提醒分别由 `packages/sqlite-store/test/stage-3/task-del2/schema-ddl.test.ts` 与 `apps/engine/test/stage-3/task-3f-04/appointments.test.ts`（`U11`）覆盖 | 第1次（未见同根复现） |
+| R-i10-r1-03 | 2026-12-06 | 审查拦下 · i10 r1 §3 | 旧额度告警恢复后仍挂起。 | 读写投影与控制入口 | 迁移把旧四元组中的字段按新元组位置读。 `packages/sqlite-store/migrations/015-system-messages.sql:7` | 一般 | 已修并进主线 | 原 `reminder-migration.test.ts` 已随 del2（`573bb36`）删除；触发器与回退预算一致性由 `packages/sqlite-store/test/stage-3/task-del2/schema-ddl.test.ts` 覆盖 | 第1次（未见同根复现） |
+| R-i10-r1-04 | 2026-12-06 | 审查拦下 · i10 r1 §4 | 首次观测到账号已恢复时旧提醒未撤。 | 读写投影与控制入口 | 恢复触发器只覆盖 UPDATE。 `packages/sqlite-store/migrations/015-system-messages.sql:78` | 一般 | 已修并进主线 | 原 `reminder-migration.test.ts` 已随 del2（`573bb36`）删除；通知与系统消息分流由 `apps/engine/test/stage-3/task-i10/system-messages.test.ts` 覆盖 | 第1次（未见同根复现） |
 | R-i10-r1-05 | 2026-12-06 | 审查拦下 · i10 r1 §5 | 查询能用的范围参数交给订阅就被拒。 | 读写投影与控制入口 | 列表与订阅各自定义了过滤形状。 `packages/contracts/schema/owner.json:525` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i10/system-messages.test.ts` | 第1次（未见同根复现） |
 | R-i13-r1-01 | 2026-12-06 | 审查拦下 · i13 r1 §1 | Windows/Linux 取消本人登记与客户端的既有返回约定不一致。 | 版本与契约兼容 | 原生服务与调用说明各自解释取消。 `packages/system-integrations/src/native-owner/service.ts:74` | 中高 | 已修并进主线 | `packages/system-integrations/test/stage-3/slice-i13/review.slice.test.ts` | 第1次（未见同根复现） |
 | R-i13-r1-02 | 2026-12-06 | 审查拦下 · i13 r1 §2 | 单项清预算的确认框丢失目标，所签目标与请求可能不符。 | 授权与身份 | 确认渲染和目标号校验未取同一份挑战。 `packages/system-integrations/native/macos/key-agent/Sources/RawDeskKeyAgent/Services.swift:76` | 很高 | 已修并进主线 | `packages/system-integrations/test/stage-3/slice-i13/review.slice.test.ts` | 第1次（未见同根复现） |
@@ -505,8 +507,8 @@
 | R-i17-r1-05 | 2026-12-06 | 审查拦下 · i17 r1 §5 | 不可用的 agy 仍成为可选档案，单改余额时列表不更新。 | 岗位任命与登录 | 发布条件与变更比较未覆盖主体及余额。 `apps/supervisor/src/agent-inventory.ts:31`。首审定位 `f708ea5:apps/supervisor/src/agent-inventory.ts:31` 已核合入 1eada77。 | 中高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-i7/discovery.test.ts` | 第1次（未见同根复现） |
 | R-i17-r1-06 | 2026-12-06 | 审查拦下 · i17 r1 §6 | 大小写等价目录、登录别名和旧绑定再写导致查询不一致。 | 岗位任命与登录 | 目录比较、缓存冷读与 016 投影按不同身份去重。 `packages/driver-claude/src/sdk.ts:137`。首审定位 `f708ea5:packages/contracts/src/agent-profile.ts:12` 已核合入 1eada77。 | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-i17/agents.test.ts`、`apps/engine/test/stage-3/task-i17/inheritance.test.ts`、`packages/driver-claude/test/stage-2/task-8/sdk-launch.slice.test.ts` | Windows 同一登录目录按原字符串比较 · 第1次 |
 | R-i17-r1-07 | 2026-12-06 | 审查拦下 · i17 r1 §7 | 显式登录、冷发现、远程选择及已锚定身份变化未走生产分支。 | 测试与门槛 | 仅以单一发现与登录样例作证明。 `apps/engine/src/execution/agent-commands.ts:88`。首审定位 `f708ea5:apps/engine/src/execution/agent-commands.ts:175` 已核合入 1eada77。 | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i17/agents.test.ts`、`apps/engine/test/stage-3/task-i17/inheritance.test.ts`、`apps/supervisor/test/stage-3/task-i7/discovery.test.ts` | 第1次（未见同根复现） |
-| R-i17-r2-01 | 2026-12-06 | 审查拦下 · i17 末审 §1、协调391 | 活轮上报较新可用状态后，登录徽标会暂时消失。 | 岗位任命与登录 | 列表把登录标志系在本次冷扫描是否被采纳。新的同主体官方读数覆盖扫描后，旧分支只返回空值。F04。 `184d375:apps/engine/src/execution/agent-commands.ts:161` | 一般 | 未修 | 无 | 第1次（未见同根复现） |
-| R-i17-r2-02 | 2026-12-06 | 审查拦下 · i17 末审 §2、协调391 | Windows 默认登录可能把大小写或尾斜杠不同的同一目录识别成两个登录。 | 岗位任命与登录 | 旧手写配置与本机查找目录直接按字符串比对。首审修过同类路径比较，此处仍走旧入口。F04。 `184d375:apps/engine/src/execution/account-config.ts:120` | 中高 | 未修 | 无 | Windows 同一登录目录按原字符串比较 · 第2次 |
+| R-i17-r2-01 | 2026-12-06 | 审查拦下 · i17 末审 §1、协调391 | 活轮上报较新可用状态后，登录徽标会暂时消失。 | 岗位任命与登录 | 列表把登录标志系在本次冷扫描是否被采纳。新的同主体官方读数覆盖扫描后，旧分支只返回空值。F04。 `184d375:apps/engine/src/execution/agent-commands.ts:161`。F04（`43412ff`）已统一 `agents.list` 保留官方同主体登录与较新额度来源 | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-04/login.test.ts` | 第1次（未见同根复现） |
+| R-i17-r2-02 | 2026-12-06 | 审查拦下 · i17 末审 §2、协调391 | Windows 默认登录可能把大小写或尾斜杠不同的同一目录识别成两个登录。 | 岗位任命与登录 | 旧手写配置与本机查找目录直接按字符串比对。首审修过同类路径比较，此处仍走旧入口。F04。 `184d375:apps/engine/src/execution/account-config.ts:120`。F04（`43412ff`）修复自动发现/手写路径比较；`del1`（`9508d0d`）后续移除根 `execution.json` 旧分支及对应旧测试 | 中高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3f-04/inventory.test.ts`、`apps/supervisor/test/stage-3/task-3f-04/account-probe.test.ts` | Windows 同一登录目录按原字符串比较 · 第2次 |
 | R-i7-r1-01 | 2026-12-06 | 审查拦下 · i7 r1 §1 | 关闭守护后查找仍在跑，无库执行机也扫描。 | 平台与安装 | 本机发现的启停没有绑到宿主模式与生命周期。 `apps/supervisor/src/main.ts:63` | 中高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-i7/executor.test.ts` | 第1次（未见同根复现） |
 | R-i7-r1-02 | 2026-12-06 | 审查拦下 · i7 r1 §2 | 三平台查找用例在真实 Windows 不能通过。 | 平台与安装 | 夹具按运行测试的宿主拼路径，忽略目标系统。 `apps/supervisor/src/agent-discovery.ts:6` | 中高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-i7/discovery.test.ts` | 第1次（未见同根复现） |
 | R-i7-r1-03 | 2026-12-06 | 审查拦下 · i7 r1 §3 | 每个线程永久轮询配置，别的线程却可能没刷新。 | 性能与资源 | 250 ms 观察器未释放，发布与消费未共用变更通知。 `apps/engine/src/execution/account-config.ts:58` | 一般 | 已修并进主线 | `apps/engine/test/slice-i7/profile-refresh.slice.test.ts` | 第1次（未见同根复现） |
@@ -534,11 +536,85 @@
 | R-iorg-r1-02 | 2026-12-06 | 审查拦下 · iorg r1 §2 | 应为对象却传入标量时，返回不相干字段提示。 | 读写投影与控制入口 | 诊断先走分支再判对象类型。 `apps/engine/src/mcp/tool-schema.ts:180` | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-iorg/validation.test.ts` | 第1次（未见同根复现） |
 | R-iorg-r1-03 | 2026-12-06 | 审查拦下 · iorg r1 §3 | 建业务说明未交代业务号与新节点号应相同。 | 读写投影与控制入口 | 工具样例遗漏调用者必须满足的关系。 `apps/engine/src/mcp/tool-schema.ts:100` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-iorg/organization.test.ts` | 第1次（未见同根复现） |
 
+### 12 月 6 日 · Stage-3F 首日审查（i18、F03、F01、F10、F02、i19、F09、F06）
+
+| 编号 | 发现日期 | 来源及出处 | 现象 | 类别 | 根因及主线位置 | 严重度 | 状态 | 回归测试 | 是否复发 |
+|---|---|---|---|---|---|---|---|---|---|
+| R-i18-r1-01 | 2026-12-06 | 审查拦下 · i18 r1 §1 | 多收件人非群直接传话不唤醒任何收件人且 `groupId` 漏校验。 | 消息与事务 | `requestsWake` 只放行成员数<=2 或单收件人且 `server` 未按实际唤醒名单校验。`packages/domains/conversations/src/members.ts:61`、`apps/engine/src/runtime/mail-routes.ts:68` 已核合入 `08800c4`。 | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-i18/relay.test.ts` | 第1次（未见同根复现） |
+| R-i18-r1-02 | 2026-12-06 | 审查拦下 · i18 r1 §2 | 轮视图将 `inbox.reply` / `returnForRework` 等显式发信误标为本轮最终汇报且新分支零覆盖。 | 读写投影与控制入口 | `readRoundActivity` 把 `sentLetter` 窄限 `method=conversation.send`。 `apps/engine/src/execution/round-activity.ts:384` 已核合入 `08800c4`。 | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-i18/relay.test.ts`、`apps/supervisor/test/slice-ichain/chain.test.ts` | 第1次（未见同根复现） |
+| R-i18-r1-03 | 2026-12-06 | 审查拦下 · i18 r1 §3 | 交接材料沿 `supplements` 扩展修订时漏跳过迁入 `finalEvidence` 的本轮回复。 | 读写投影与控制入口 | `handoff-material.ts:383` 仍只检查旧域 `execution.mailSource`。已核合入 `08800c4`。 | 一般 | 已修并进主线 | `apps/engine/test/stage-2/task-24/handoff.test.ts` | 第1次（未见同根复现） |
+| R-i18-r1-04 | 2026-12-06 | 审查拦下 · i18 r1 §4 | `devices.json` 与 `round.json` 契约说明残留单收件人与回复投回会话旧描述。 | 版本与契约兼容 | schema 文案未随 #18 语义同步刷新。 `packages/contracts/schema/devices.json:49`、`round.json:54` 已核合入 `08800c4`。 | 一般 | 已修并进主线 | 无（`pnpm gen:contracts --check` 已核） | 第1次（未见同根复现） |
+| R-3f-03-r1-01 | 2026-12-06 | 审查拦下 · F03 r1 §1.1 | `U10.json` 登记用例只测 `inbox.ask`，未写系统提醒、测不到分流。 | 测试与门槛 | 选取前置问句用例未覆 `system.messages` 分流。 `fixtures/field-regressions/U10.json:10` 已核合入 `595139e`。 | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-i10/system-messages.test.ts` | 第1次（未见同根复现） |
+| R-3f-03-r1-02 | 2026-12-06 | 审查拦下 · F03 r1 §1.2 | `U11` 原指旧用例缺邻岗邻范围不误撤提示，回复用例数未随新增同步。 | 测试与门槛 | F03 改写边界补入 `b.coverage` 提示并交 F04 独立 B 用例闭环。 `fixtures/field-regressions/U11.json:11` 已核合入 `595139e`。 | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-04/appointments.test.ts` | 第1次（未见同根复现） |
+| R-3f-03-r1-03 | 2026-12-06 | 审查拦下 · F03 r1 §2.1 | 在共享机双进程流水线把墙钟分段预算做成无条件硬抛错会误杀核心包任务。 | 测试与门槛 | `runB` 将墙钟分段超限直接阻断合入。 `scripts/test.mjs:145` 改为 `console.warn` 告警、只保留快测 15 秒独占硬判，已核合入 `595139e`。 | 高 | 已修并进主线 | `scripts/test/stage-3/task-3f-03/field.test.ts` | 第1次（未见同根复现） |
+| R-3f-03-r1-04 | 2026-12-06 | 审查拦下 · F03 r1 §2.2 | `selectProjects` 漏将 F11 `test-3f-performance.mjs` 纳入 `gateScripts`，将重演全仓扇出。 | 测试与门槛 | `gateScripts` 缺少冻结的 `performanceScript`。 `scripts/test-common.mjs:29` 已核合入 `595139e`。 | 中高 | 已修并进主线 | `scripts/test/stage-3/task-3f-03/field.test.ts` | 第1次（未见同根复现） |
+| R-3f-03-r1-05 | 2026-12-06 | 审查拦下 · F03 r1 §2.3 | 跨平台 `spec.moduleId` 查找未归一斜杠且 `branchOwner` 未将大写 `I` 分支转小写。 | 平台与安装 | 未统一经相对 POSIX 路径索引与大小写归一。 `scripts/test.mjs:100`、`scripts/test-field-regressions.mjs:22` 已核合入 `595139e`。 | 一般 | 已修并进主线 | `scripts/test/stage-3/task-3f-03/field.test.ts`、`scripts/test/slice-3f-03/gate.slice.test.ts` | 第1次（未见同根复现） |
+| R-3f-03-r1-06 | 2026-12-06 | 审查拦下 · F03 r1 §2.4 | 快测自动临时 JSON 通过后未删且捕获异常重复拼接 `U03/U14 ` 前缀。 | 测试与门槛 | 缺自动路径与显式 `--output` 区分及单前缀判断。 `scripts/test-field-regressions.mjs:225,233` 已核合入 `595139e`。 | 一般 | 已修并进主线 | `scripts/test/slice-3f-03/gate.slice.test.ts` | 第1次（未见同根复现） |
+| R-3f-01-r1-01 | 2026-12-06 | 审查拦下 · F01 r1 §1.1 | 投递适配器恢复测试缺对 `devices.peerSendState === 'confirmed'` 的直接断言。 | 测试与门槛 | 只查 `intent(id)` 未直查发件状态落盘。 `apps/engine/test/stage-3/task-3f-01/mail-recovery.test.ts:89` 已核合入 `e8a1140`。 | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-01/mail-recovery.test.ts` | 第1次（未见同根复现） |
+| R-3f-01-r1-02 | 2026-12-06 | 审查拦下 · F01 r1 §2.1 | 冻结端口 `PendingRecovery` `unknown` 分支缺可选原因/证据，`lookup` 缺 `signal`。 | 等待与恢复 | F05/F07 消费端需要区分离线/未知与传递取消信号。 `apps/engine/src/execution/pending-recovery.ts:15` 已核合入 `e8a1140`。 | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-01/round-recovery.test.ts`、`mail-recovery.test.ts` | 第1次（未见同根复现） |
+| R-3f-01-r1-03 | 2026-12-06 | 审查拦下 · F01 r1 §2.2 | `world-runtime.ts`、`mail-routes.ts` 末尾写线程函数使轻量 `server.ts` 静态拉入写线程闭包。 | 模块耦合 | 只在写线程调用的函数放在主线程/路由文件末尾。 `apps/engine/src/runtime/writer-commands.ts`、`writer-config.ts` 已核合入 `e8a1140`。 | 一般 | 已修并进主线 | `apps/engine/test/slice-3f-01/world-runtime.slice.test.ts` | 第1次（未见同根复现） |
+| R-3f-10-r1-01 | 2026-12-06 | 审查拦下 · F10 r1 §2.1 | `sampleDeliveryTiming` `timing` 分支直接返回、漏断言守护 `errors` 为空会吞异步错。 | 测试与门槛 | `mailbox-proof.ts:486` 提前 `return` 跳过错误集检查。 `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts:506` 已核合入 `f3d75da`。 | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/slice-3f-10/delivery-timing.slice.test.ts` | 第1次（未见同根复现） |
+| R-3f-10-r1-02 | 2026-12-06 | 审查拦下 · F10 r1 §2.2 | `sampleDeliveryTiming` 写死当前源码树路径不利 `confirm` 独立对比候选与健康参照目录。 | 测试与门槛 | 未参数化 `artifactRoot` 动态加载产物目录与代理路径。 `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts:33` 已核合入 `f3d75da`。 | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/slice-3f-10/delivery-timing.slice.test.ts` | 第1次（未见同根复现） |
+| R-3f-10-r1-03 | 2026-12-06 | 审查拦下 · F10 r1 §4.1 | `deliverySample` 缺单侧标记与重复/缺号/溢出/倒序抛错分支的直接覆盖。 | 测试与门槛 | `mailbox-platform.test.ts` 首轮只测了正常路径。 `apps/supervisor/test/stage-3/task-3f-10/mailbox-platform.test.ts:24` 已核合入 `f3d75da`。 | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3f-10/mailbox-platform.test.ts` | 第1次（未见同根复现） |
+| R-3f-10-r1-04 | 2026-12-06 | 审查拦下 · F10 r1 §4.2 | Codex 样本 README 易让读者误以为仓库内 `vendor.cjs` 默认返回 `completed`。 | 测试与门槛 | 文档说明未区分默认打断返回与回归负例临时覆写。 `fixtures/provider-streams/codex/README.md:20` 已核合入 `f3d75da`。 | 一般 | 已修并进主线 | 无（文本核对） | 第1次（未见同根复现） |
+| R-3f-02-r1-01 | 2026-12-06 | 审查拦下 · F02 r1 §4、协调410 | `evidence.test.ts` 漏覆盖 `loginObservationFor` 遇 `loginRequired` 拦截分支。 | 测试与门槛 | 冻结契约边界单测缺少该否定断言。由 F04 按协调 410 在 `packages/contracts/test/stage-3/task-3f-02/evidence.test.ts:70` 顺手补齐并合入 `43412ff`。 | 一般 | 已修并进主线 | `packages/contracts/test/stage-3/task-3f-02/evidence.test.ts` | 第1次（未见同根复现） |
+| R-i19-r1-01 | 2026-12-06 | 审查拦下 · i19 r1 §2.1 | 对话及 `inbox.read` 套用老板待办收件人过滤，致岗位间问题/材料卡对可信老板不可见及 `ACCESS_DENIED`。 | 授权与身份 | 把「是不是 Agent 卡（`agentCard`）」与「是否进老板待办（`belongsInInbox`）」混为一层过滤。 `packages/command-runtime/src/inbox-commands.ts:365`、`apps/engine/src/runtime/world-views.ts:142` 已核合入 `cbab3fa`。 | 很高 | 已修并进主线 | `apps/engine/test/stage-3/task-i19/organization-notice.test.ts` | 第1次（未见同根复现） |
+| R-3f-09-r1-01 | 2026-12-06 | 审查拦下 · F09 r1 §1 | `U06a` B/D 仅测单句自检而未覆 `build()` 完整首装序列，恢复 `0bb12f6` `pnpm test` 仍通过。 | 测试与门槛 | 未把 `build()` 的构建、打包、兼容序列抽为 `stagePackage` 并整段断言。 `RawDeskUpdater/main.swift:389` 已核合入 `4ad2bf5`。 | 高 | 已修并进主线 | `packages/system-integrations/native/macos/updater/Tests/RawDeskUpdaterTests/ArtifactDigestTests.swift`、`install.slice.test.ts` | 第1次（未见同根复现） |
+| R-3f-09-r1-02 | 2026-12-06 | 审查拦下 · F09 r1 §2 | `U01`、`U06a`、`U06c` 在 B 门槛用 `it.runIf(...)` 平台跳过，导致 Windows/Linux 跑 B 必败及冷树缺 `xctest`。 | 测试与门槛 | `fixtures` 与 `test-field-regressions.mjs` 缺适用平台声明，`test.mjs` 缺 `fixture` 触发 `buildTestFixtures`。 `scripts/test-field-regressions.mjs:86`、`scripts/test.mjs:81` 已核合入 `4ad2bf5`。 | 高 | 已修并进主线 | `scripts/test/stage-3/task-3f-03/field.test.ts` | 第1次（未见同根复现） |
+| R-3f-09-r1-03 | 2026-12-06 | 审查拦下 · F09 r1 §3 | `RawDeskUpdater` macOS 首装续做分支先 `seal(builds[0])` 再验签且未用 `publishedEnvelope` 拒符号链接。 | 平台与安装 | 首装续装路径顺序与目标封装路径不一致。 `RawDeskUpdater/main.swift:550`（`resumeFirstMacVersion`）已核合入 `4ad2bf5`。 | 中高 | 已修并进主线 | `ArtifactDigestTests.swift`（`testResumeMacValidatesBeforeSealing`） | 第1次（未见同根复现） |
+| R-3f-09-r1-04 | 2026-12-06 | 审查拦下 · F09 r1 §4 | `validateDesktopStyleInputs` 缺盘符相对拦截、用 `startsWith` 且 `package-macos.mjs` 顶层强拉 `@electron/fuses`。 | 平台与安装 | 跨平台路径检查不完整且纯边界函数与打包副作用耦在同一文件。 `scripts/desktop-style-inputs.mjs` 已核合入 `4ad2bf5`。 | 一般 | 已修并进主线 | `packages/system-integrations/test/stage-3/task-3f-09/field.test.ts` | 第1次（未见同根复现） |
+| R-3f-09-r1-05 | 2026-12-06 | 审查拦下 · F09 r1 §5 | `install.slice.test.ts` 向受控源码写 `RawDeskInstance.swift`、泄漏 `target/swift-updater` 且耗时 23.5s 贴近 24s 超时。 | 测试与门槛 | `packageMac` 直接操作仓库目录而非隔离临时目录。 `scripts/package-macos.mjs:45` 已核合入 `4ad2bf5`。 | 高 | 已修并进主线 | `packages/system-integrations/test/slice-3f-09/install.slice.test.ts` | 第1次（未见同根复现） |
+| R-3f-09-r1-06 | 2026-12-06 | 审查拦下 · F09 r1 §6 | `U07b` 预期由被测实现自算，且 `macDesktopInputs`/越界拒绝/架构拒错三条新分支零执行。 | 测试与门槛 | 用例断言复用实现输出及边界分支缺测试覆盖。 `packages/system-integrations/test/stage-3/task-3f-09/field.test.ts:61` 已核合入 `4ad2bf5`。 | 中高 | 已修并进主线 | `packages/system-integrations/test/stage-3/task-3f-09/field.test.ts` | 第1次（未见同根复现） |
+| R-3f-09-r2-01 | 2026-12-06 | 审查拦下 · F09 r2 §1 | 将 `packageMac` 移入 `Toolchain` 隔离 `HOME` 后丢失 pnpm 存储/缓存与 `COREPACK_HOME`，导致常规 C/D 必败并联网。 | 测试与门槛 | 子进程清环境后未透传本地离线存储路径与 `COREPACK_ENABLE_NETWORK=0`。 `packages/system-integrations/test/slice-3f-09/install.slice.test.ts:32` 已核合入 `4ad2bf5`。 | 高 | 已修并进主线 | `packages/system-integrations/test/slice-3f-09/install.slice.test.ts` | 第1次（未见同根复现） |
+| R-3f-09-r2-02 | 2026-12-06 | 审查拦下 · F09 r2 §2 | `U01` B 用例未顺带调用 `testResumeMacValidatesBeforeSealing` 守护 macOS 续封顺序。 | 测试与门槛 | B 用例仅跑发布目录测试。 `packages/system-integrations/test/stage-3/task-3f-09/field.test.ts:33` 已核合入 `4ad2bf5`。 | 一般 | 已修并进主线 | `packages/system-integrations/test/stage-3/task-3f-09/field.test.ts` | 第1次（未见同根复现） |
+| R-3f-06-r1-01 | 2026-12-06 | 审查拦下 · F06 r1 §2.1-2.3、协调413 | BLOCKED 漏盘点 `session-handoff.ts`、`session.ts`/`child-observations.ts` 与 `vendor-adapter.ts` `initialize()` 三处必经窄写窗。 | 版本与契约兼容 | 常驻第 2 轮复制检查点与 Codex/agy 初始化观测未透传 `resumeEvidence` 相关字段，经协调 413 一次放行。 `apps/driver-host/src/session.ts:223`、`vendor-adapter.ts:200`、`session-handoff.ts:15` 已核合入 `333d22a`。 | 高 | 已修并进主线 | `apps/supervisor/test/slice-3f-06/claude.slice.test.ts`、`apps/driver-host/test/stage-3/task-3f-06/agy.test.ts` | 第1次（未见同根复现） |
+| R-3f-06-r2-01 | 2026-12-06 | 审查拦下 · F06 r2 §2.1 | Claude 在 `claudeOpened`（用 `init.model`）与 `prepareResume`（回退 `launch.model`）计算不同 `executionDigest`，模型别名时必拒接续并丢元数据。 | 版本与契约兼容 | 初始化与重连可观测集不一致却共同参与不可变摘要。 `packages/driver-claude/src/capabilities.ts:52,84` 统一按 `launch.model` 计算，已核合入 `333d22a`。 | 很高 | 已修并进主线 | `packages/driver-claude/test/stage-3/task-3f-06/semantics.test.ts`、`apps/supervisor/test/slice-3f-06/claude.slice.test.ts` | 第1次（未见同根复现） |
+| R-3f-06-r2-02 | 2026-12-06 | 审查拦下 · F06 r2 §2.2 | `claudeLaunchSemantics` 漏剔 `--append-system-prompt` 且对 `--k=v` 写法和开关顺序敏感。 | 版本与契约兼容 | 非执行开关和参数写法/排列进入不可变摘要，重复命中 `R-i16-r1-01`/`R-i17-r1-01` 同根。 `packages/driver-claude/src/capabilities.ts:26` 已核合入 `333d22a`。 | 高 | 已修并进主线 | `packages/driver-claude/test/stage-3/task-3f-06/semantics.test.ts` | Claude 非执行语义开关进入原摘要 · 第3次 |
+| R-3f-06-r2-03 | 2026-12-06 | 审查拦下 · F06 r2 §2.3 | `agyResumeEvidence` 对 `configOptions` 使用 `localeCompare` 排序存在跨区域不确定性。 | 平台与安装 | 未按与 `canonicalJson` 一致的码位序排序。 `packages/driver-agy/src/capabilities.ts:63` 已核合入 `333d22a`。 | 一般 | 已修并进主线 | `packages/driver-agy/test/stage-3/task-3f-06/semantics.test.ts` | 第1次（未见同根复现） |
+| R-3f-06-r2-04 | 2026-12-06 | 审查拦下 · F06 r2 §4.1-4.2 | `display` 切片未造旧摘要分歧、`version-resume` 非重连拒绝零执行及 agy 初始化/元数据断言待补。 | 测试与门槛 | 夹具双代旧摘要未实质分歧且新分支缺少直击单测。 `apps/supervisor/test/stage-3/task-3f-06/prepare.test.ts`、`slice-3f-06/mailbox-chain.ts`、`driver-host/test/stage-3/task-3f-06/agy.test.ts` 已核合入 `333d22a`。 | 中高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3f-06/prepare.test.ts`、`apps/driver-host/test/stage-3/task-3f-06/agy.test.ts` | 第1次（未见同根复现） |
+
+### 12 月 7 日 · Stage-3F 审查（F04、F11、F05、F07、del2、del1、F08）
+
+| 编号 | 发现日期 | 来源及出处 | 现象 | 类别 | 根因及主线位置 | 严重度 | 状态 | 回归测试 | 是否复发 |
+|---|---|---|---|---|---|---|---|---|---|
+| R-3f-04-r1-01 | 2026-12-07 | 审查拦下 · F04 r1 §1 | Claude 限流/耗尽与 Codex 点继续被 `observeAccountStatus` 用历史 `priorQuota` 覆回停机态，致 Stage-2 切片失败并永久卡死。 | 岗位任命与登录 | `unknown` 探测与老板显式继续/冷却到期复用同一被动阈值覆写分支。 `packages/domains/occupancy/src/account-status.ts:78`、`apps/engine/src/execution/account-recovery.ts:561` 已核合入 `43412ff`。 | 极高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-04/login.test.ts`、`apps/supervisor/test/stage-2/task-wire/mailbox-accounts.slice.test.ts` | 第1次（未见同根复现） |
+| R-3f-04-r1-02 | 2026-12-07 | 审查拦下 · F04 r1 §2 | `applyAccountBalance` 收到常规额度恢复且无 `credits` 的更新快照后不再清除陈旧 `credits`。 | 岗位任命与登录 | 直接展开保留 `...row` 而未跟踪余额清除时间戳与完整快照。 `apps/engine/src/execution/account-recovery.ts:347` 已核合入 `43412ff`。 | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-04/login.test.ts`、`apps/supervisor/test/stage-2/task-wire/mailbox-accounts.slice.test.ts` | 第1次（未见同根复现） |
+| R-3f-04-r1-03 | 2026-12-07 | 审查拦下 · F04 r1 §3 | `worldAgentProfiles` 与 `agents.list` 把 `source: 'unavailable'` 残缺绑定计入有效放置与刷新归属。 | 岗位任命与登录 | 仅检查 `appointed.selection` / `appointment.binding` 非空而未核对 `source`。 `apps/engine/src/execution/agent-commands.ts:43,200` 已核合入 `43412ff`。 | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-04/login.test.ts` | 第1次（未见同根复现） |
+| R-3f-04-r1-04 | 2026-12-07 | 审查拦下 · F04 r1 §4 | Windows 自动发现档案在某次扫描暂缺后重扫遇大小写或尾斜杠变体时会新建重复 `local-agent-*` 键。 | 岗位任命与登录 | `agent-inventory` 只查上轮 `localAgents` 未回查已存 `discovered` 档案，再次命中 `R-i17-r1-06`/`R-i17-r2-02` 同根。 `apps/supervisor/src/agent-inventory.ts:43` 已核合入 `43412ff`。 | 中高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3f-04/inventory.test.ts` | Windows 同一登录目录按原字符串比较 · 第3次 |
+| R-3f-04-r1-05 | 2026-12-07 | 审查拦下 · F04 r1 §5 | `captureAccountSample` 对省略 `authenticated` 字段的旧探测样本口径与 `recheckAccountWake` 不一致。 | 岗位任命与登录 | `captureAccountSample` 未在核实同主体后回退 `observed.authenticated ?? true`。 `apps/engine/src/execution/account-recovery.ts:484` 已核合入 `43412ff`。 | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-04/login.test.ts` | 第1次（未见同根复现） |
+| R-3f-04-r1-06 | 2026-12-07 | 审查拦下 · F04 r1 §6 | `probeHostAccount` 对 Stage-1 根手写档案仍硬比对 `String(account.version)` 而非 `accountConfigVersion`。 | 岗位任命与登录 | 与 `account-config.ts` 修订字段口径脱节。 `apps/supervisor/src/account-probe.ts:40` 已核合入 `43412ff`（相关根旧分支后交 `del1`/`del3` 收口）。 | 中高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3f-04/account-probe.test.ts` | 第1次（未见同根复现） |
+| R-3f-11-r2-01 | 2026-12-07 | 审查拦下 · F11 r2 §1.1 | `runPerformance` 与 `identify` 的本地证明留在 `/tmp`，未进入仓库 B 测试。 | 测试与门槛 | `performance.test.ts` 未直接执行测速调度主入口与产物识别逻辑。 `apps/supervisor/test/stage-3/task-3f-11/performance.test.ts:84` 已核合入 `f280e38`。 | 中高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3f-11/performance.test.ts` | 第1次（未见同根复现） |
+| R-3f-11-r2-02 | 2026-12-07 | 审查拦下 · F11 r2 §2.1 | `identify()` 在 Windows 上未先归一相对路径分隔符，致入口文件重复哈希、排序失真及盘符尾斜杠 `ENOENT`。 | 平台与安装 | `files` 与 `entries` 在 `Set`/`.sort()` 后才替换反斜杠及使用 `slice(length+1)`。 `scripts/test-3f-performance.mjs:19` 已核合入 `f280e38`。 | 高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3f-11/performance.test.ts` | 第1次（未见同根复现） |
+| R-3f-11-r2-03 | 2026-12-07 | 审查拦下 · F11 r2 §2.2 | `summarizeBatch()` 对缺失数组字段与 `-Infinity` 未先守卫，畸形输入抛出原生 `TypeError`。 | 测试与门槛 | 在判别数组与 `Number.isFinite(startedMs)` 前直接调用 `.map`/比较。 `scripts/test-3f-performance.mjs:60` 已核合入 `f280e38`。 | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3f-11/performance.test.ts` | 第1次（未见同根复现） |
+| R-3f-11-r2-04 | 2026-12-07 | 审查拦下 · F11 r2 §2.3 | `performance-receive.cjs` 命中首条创建命令后未卸载已绑定的 `line` 监听。 | 测试与门槛 | 仅恢复 `readline.createInterface` 未清理现有 reader 监听器。 `apps/supervisor/test/stage-3/slice-i14/performance-receive.cjs:7` 已核合入 `f280e38`。 | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3f-11/performance.test.ts` | 第1次（未见同根复现） |
+| R-3f-11-r2-05 | 2026-12-07 | 审查拦下 · F11 r2 §3.1 | `identify()` 包含未约定、无文档及无测试的 `performance-artifact.json` 分支。 | 测试与门槛 | 首版自添约定外归档形态，经审查删去。 `scripts/test-3f-performance.mjs:32` 已核合入 `f280e38`。 | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3f-11/performance.test.ts` | 第1次（未见同根复现） |
+| R-3f-11-r2-06 | 2026-12-07 | 审查拦下 · F11 r2 §4.1 | `performance.slice.test.ts` 在常规 `pnpm test` 默认跑 3 批并靠绝对墙钟硬判，超 30s 且负载下必挂 C。 | 测试与门槛 | 把独立时隙三批阈值强塞入并行整仓切片。 `apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts:26` 改默认 1 批，已核合入 `f280e38`。 | 高 | 已修并进主线 | `apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts` | 第1次（未见同根复现） |
+| R-3f-05-r1-01 | 2026-12-07 | 审查拦下 · F05 r1 §1、协调418 | `final-reader.ts` 在读 Worker 退出后永久缓存失效 client，`final-reader.slice.test.ts` 失败且阻塞 K214 读端恢复。 | 等待与恢复 | `startWorldThread` 屏蔽 `Worker` 退出事件使 `finalReaders` 不摘除失效实例，裁决 418 放行窄写窗。 `apps/engine/src/runtime/final-reader.ts:70` 已核合入 `ea29b4d`。 | 高 | 已修并进主线 | `apps/engine/test/slice-3f-05/final-reader.slice.test.ts` | 第1次（未见同根复现） |
+| R-3f-05-r1-02 | 2026-12-07 | 审查拦下 · F05 r1 §2 | `final-collection.ts` 遇技术读错后若期间未有新来源提交，归档循环永久停机不再恢复。 | 等待与恢复 | `collect()` `.catch` 仅看当前扫描 `source.aborted` 未设退避重试定时器。 `apps/engine/src/runtime/final-collection.ts:124` 已核合入 `ea29b4d`。 | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-05/archive.test.ts` | 第1次（未见同根复现） |
+| R-3f-05-r1-03 | 2026-12-07 | 审查拦下 · F05 r1 §3 | `schedule.ts` `configured` 漏查 `execution.pendingAccountRecheck`，账号恢复 `available` 后若首探消失则原岗永久卡死。 | 等待与恢复 | 仅检查停机状态行导致探测失败后无 `polling` 续核。 `apps/engine/src/execution/schedule.ts:296` 已核合入 `ea29b4d`。 | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-05/account-probe.test.ts` | 第1次（未见同根复现） |
+| R-3f-05-r1-04 | 2026-12-07 | 审查拦下 · F05 r1 §5、协调418 | `dispatch.markUnconfirmed` 自身未拦 `terminated` 终态，`open-round.ts:398` 迟到断连可复活已放弃轮。 | 等待与恢复 | 只靠调用方各自守卫，核心函数缺 `attempt.state === 'terminated'` 拦截，裁决 418 放行。 `apps/engine/src/execution/dispatch.ts:210` 已核合入 `ea29b4d`。 | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-05/host-exit.test.ts` | 第1次（未见同根复现） |
+| R-3f-05-r2-01 | 2026-12-07 | 审查拦下 · F05 r2 §三.1 | 返工回应 r1 建议时往待删除的 `sessionBoundaryId` 版本交接机制新增守卫和专测，违反首发前删除口径。 | 版本与契约兼容 | 未及时按 2026-12-07 新规剥离待删机制的增量保护。 `apps/engine/src/execution/wake.ts:70` 等已按 r2 撤回并合入 `ea29b4d`。 | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-05/wait-receipt.test.ts` | 第1次（未见同根复现） |
+| R-3f-07-r1-01 | 2026-12-07 | 审查拦下 · F07 r1 §2 | `decideApproval` 用 `worldCommit('approvals.findReceipt', ...)` 误开写事务，交接窗 `WRITE_CONFLICT` 且撤权令牌绕过拒绝审计。 | 授权与身份 | 查询已有回执误走写事务与放置鉴权早抛。 `apps/engine/src/execution/approval-commands.ts:216` 改为预编译只读 SQL 并统一经 `executeApprovalOwnerChange` 审计，已核合入 `6fd7476`。 | 很高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-07/approval.test.ts` | 第1次（未见同根复现） |
+| R-3f-07-r1-02 | 2026-12-07 | 审查拦下 · F07 r1 §3 | 新增了 `supportsLookup=false` 旧版对端与 `legacy sender` 跨版本互通测试，违反首发前无新旧版本口径。 | 版本与契约兼容 | 测试用例额外构造已明确放弃的邻版兼容场景。 `apps/engine/test/stage-3/task-3f-07/peer-mail.test.ts`、`fxa/mail.test.ts` 已按 r1 删改并合入 `6fd7476`。 | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-07/peer-mail.test.ts`、`apps/engine/test/stage-3/fxa/mail.test.ts` | 第1次（未见同根复现） |
+| R-3f-07-r1-03 | 2026-12-07 | 审查拦下 · F07 r1 §4,5,7、协调422 | `task-9/peer-mail.test.ts` 导入编译产物、`peerManagedTool` 错 `consumptionId` 缺负测及三处写窗/老测试改写待登记放行。 | 测试与门槛 | 跨包导入已构建 `target` 且写面例外未完成协调与回复登记。协调 422 放行、`peer-mail.test.ts:47`、`approval.test.ts:122` 已核合入 `6fd7476`。 | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-9/peer-mail.test.ts`、`task-3f-07/approval.test.ts` | 第1次（未见同根复现） |
+| R-3f-del2-r1-01 | 2026-12-07 | 审查拦下 · del2 r1 §三.1、协调423 | `limits.ts` 仍留 `windowResetAtMs` 与 `isPriorWindow` `cycle===undefined` 旧回退分支及调用点。 | 版本与契约兼容 | 为已删无 `cycle` 预留保留的兼容分支。 `packages/domains/budget/src/limits.ts:57,92-102`、`reserve.ts:186,245`、`settle.ts:64,116` 已并入并行 `del3` 清理。 | 一般 | 未修 | 无（`del3-待并入.md` #1，交 `del3` 清理中） | 第1次（未见同根复现） |
+| R-3f-del2-r1-02 | 2026-12-07 | 审查拦下 · del2 r1 §三.2、协调423 | `world.sql` `inbox_time_update` 触发器仍留 `json_remove(..., '$.legacyResolved')`。 | 版本与契约兼容 | `del1` 已删 `inbox-commands` 读端，DDL 触发器清理并入并行 `del3`。 `packages/sqlite-store/migrations/world.sql:725` | 一般 | 未修 | `packages/sqlite-store/test/stage-3/task-del2/schema-ddl.test.ts`（`del3-待并入.md` #2，交 `del3` 清理中） | 第1次（未见同根复现） |
+| R-3f-del2-r1-03 | 2026-12-07 | 审查拦下 · del2 r1 §三.3,§四.1 | `world-db.ts:47` 旧库拒收文案夹带 `schema version` 及 `install.slice.test.ts:43` 残留已废弃 `pnpm` 键。 | 读写投影与控制入口 | 老板错误文案含英文内部术语与测试夹具余留字段。由调度提交 `7737f9b` 并入 `573bb36`。 | 一般 | 已修并进主线 | `packages/sqlite-store/test/stage-3/task-del2/schema-ddl.test.ts`、`packages/system-integrations/test/slice-3f-09/install.slice.test.ts` | 第1次（未见同根复现） |
+| R-3f-del1-r1-01 | 2026-12-07 | 审查拦下 · del1 r1 §1 | 误删覆跨世界 `worldId` 零写入拒绝、`world` 范围 `WRITE_CONFLICT` 与 `budget.read` 的唯一端到端测试 `legacy-ownership.test.ts`。 | 测试与门槛 | 误判测试只测旧形状而整文件删除。 `apps/engine/test/stage-2/task-1/legacy-ownership.test.ts` 已按 r2 原样恢复并合入 `9508d0d`。 | 高 | 已修并进主线 | `apps/engine/test/stage-2/task-1/legacy-ownership.test.ts` | 第1次（未见同根复现） |
+| R-3f-del1-r1-02 | 2026-12-07 | 审查拦下 · del1 r1 §3,4,5 | `admit-round.ts` 保留 `?? prices?.(...)` 旧价格回退、`occupancy-commands.ts:68` 留死代码及 3 处测试导入/命名残留。 | 版本与契约兼容 | 清理不彻底。 `packages/command-runtime/src/admit-round.ts:32`、`occupancy-commands.ts:68` 等已按 r2 清理合入 `9508d0d`（`U17` 及 F05 项交 `del3`）。 | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-16/placement.test.ts`、`apps/supervisor/test/stage-3/task-3f-04/account-probe.test.ts` | 第1次（未见同根复现） |
+| R-3f-08-r1-01 | 2026-12-07 | 审查拦下 · F08 r1 §1 | 同事务提交多段发言时前段推进 `speechWatermark` 致当前段草稿永不清，且 `roundClosure` 按字符串 `id` 排序。 | 读写投影与控制入口 | 循环内提前更新 `speechWatermark` 且 SQL 未按写入 `rowid` 排序。 `apps/engine/src/runtime/round-updates.ts:69,171` 已核合入 `4eecf60`。 | 高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-08/field.test.ts` | 第1次（未见同根复现） |
+| R-3f-08-r1-02 | 2026-12-07 | 审查拦下 · F08 r1 §2 | 前段提交时 `committed()` 删 `draft.published` 而非直接发布新段，致订阅端先推 `draftCleared: true` 闪烁。 | 读写投影与控制入口 | 新段仍在 35ms 节流时清空已发布草稿并连发双通知。 `apps/engine/src/runtime/round-updates.ts:95,189` 已核合入 `4eecf60`。 | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-08/field.test.ts` | 第1次（未见同根复现） |
+| R-3f-08-r1-03 | 2026-12-07 | 审查拦下 · F08 r1 §3 | Claude `streamDrafts` 在重试流和带 `msg.error` 的 `assistant` 帧下泄漏或重复产出正式发言。 | 厂商协议 | 收到新 `message_start` 未清旧 `streamDrafts` 且 `assistant` 清草稿分支误设 `!msg.error` 条件。 `packages/driver-claude/src/events.ts:210,235` 已核合入 `4eecf60`。 | 高 | 已修并进主线 | `apps/driver-host/test/stage-3/task-3f-08/field.test.ts` | 第1次（未见同根复现） |
+| R-3f-08-r1-04 | 2026-12-07 | 审查拦下 · F08 r1 §4,5 | Codex `turn/completed` 刷出残余草稿与 `driver.terminal` 共用 `header.requestId`，且迟到通知遗留空 `speechDrafts` Map。 | 厂商协议 | `turnObservations` 未派生独立 `requestId` 且无条件 `set` 空 Map。 `packages/driver-codex/src/events.ts:164`、`app-server.ts:252` 已核合入 `4eecf60`。 | 高 | 已修并进主线 | `apps/driver-host/test/stage-3/task-3f-08/field.test.ts` | 第1次（未见同根复现） |
+| R-3f-08-r1-05 | 2026-12-07 | 审查拦下 · F08 r1 §6,7,8,9 | D 读侧切片缺 Engine 重启与 `U07d`/`U08`/`U09`/`U15`、`stream.ts`/`field.test.ts` 断言未证实及 `proof.red` 未查史。 | 测试与门槛 | 首轮切片仅单进程空跑且多处测试过松。 `apps/engine/test/slice-3f-08/views.slice.test.ts`、`stream.ts`、`field.test.ts` 已在 `4eecf60` 补齐。 | 高 | 已修并进主线 | `apps/engine/test/slice-3f-08/views.slice.test.ts`、`apps/supervisor/test/slice-i16/stream.ts` | 第1次（未见同根复现） |
+| R-3f-08-r2-01 | 2026-12-07 | 审查拦下 · F08 r2 §二.1、协调447/448 | `RoundUpdates.committed()` 的 `superseded` 分支未在外层拦截 `commitSequence <= draft.speechWatermark` 迟到提交。 | 读写投影与控制入口 | `beforeWatermark` 只在内层 `else` 判断，同文本或迟到通知在窄竞态可误 `shift()` 或提前换段。`F08b`（`9fe2e9d`）将 `commitSequence > draft.speechWatermark` 移至外层统一拦截迟到提交。 `apps/engine/src/runtime/round-updates.ts:170` 已核合入 `9fe2e9d`。 | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-08/field.test.ts`（两条迟到 `speechBodies` 单测） | 第1次（未见同根复现） |
+| R-3f-08-r2-02 | 2026-12-07 | 审查拦下 · F08 r2 §二.2、协调447/448 | D 层切片 `client.subscribe(...)[Symbol.asyncIterator]()` 惰性建连致 `activity.subscribe` 走提交后首读追平而非在线广播唤醒。 | 测试与门槛 | 写入前未先消费首帧导致订阅尚未停在等待点。`F08b`（`9fe2e9d`）于写入前消费 `roleSnapshot`/初始事件并先挂 `next()` 确保在线唤醒。 `apps/engine/test/slice-3f-08/views.slice.test.ts:144-147`、`apps/supervisor/test/slice-i16/stream.ts:147-160` 已核合入 `9fe2e9d`。 | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-08/field.test.ts`、`apps/engine/test/slice-3f-08/views.slice.test.ts`、`apps/supervisor/test/slice-i16/stream.ts` | 第1次（未见同根复现） |
+
 ## 门槛
 
 | 编号 | 发现日期 | 来源及出处 | 现象 | 类别 | 根因及主线位置 | 严重度 | 状态 | 回归测试 | 是否复发 |
 |---|---|---|---|---|---|---|---|---|---|
-| K014 | 未载 | 门槛 · 协调14 | 选目录窗口被结束却登记了默认下载目录。 | 消息与事务 | 桌面选择退出缺取消分支。开源仓不含该桌面实现。 闭源桌面 shell.ts／chooseWorkspace（f9093e7 无此文件） | 很高 | 不确定 | 无 | 第1次（未见同根复现） |
+| K014 | 未载 | 门槛 · 协调14 | 选目录窗口被结束却登记了默认下载目录。 | 消息与事务 | 桌面选择退出缺取消分支。开源仓不含该桌面实现。 闭源桌面 shell.ts／chooseWorkspace（f9093e7 无此文件）（F07 复核：缺取消时闭源原回执及产品仓复测） | 很高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K015 | 未载 | 门槛 · 协调15 | 早期桌面分发包保留默认 Electron 开关。 | 平台与安装 | 打包路径没有落已定 fuse 配置。 `scripts/package-macos.mjs:80`（原文缺失，定位到当前职责） | 中高 | 不确定 | 无 | 第1次（未见同根复现） |
 | K050 | 未载 | 门槛 · 协调50 | 使用默认官方目录的 Claude 误当未登录。 | 岗位任命与登录 | 总设配置目录且运行环境缺用户名。 `packages/driver-claude/src/sdk.ts:137` | 高 | 已修并进主线 | `packages/driver-claude/test/slice-2/login-env.test.ts` | 第1次（未见同根复现） |
 | K051 | 未载 | 门槛 · 协调51 | 失败终态不带规范错误时原轮一直进行中。 | 等待与恢复 | 校验失败未转待核对，预留与对外状态没有出口。 `apps/engine/src/execution/ingest.ts:69`（原文缺失，定位到当前职责） | 高 | 不确定 | 无 | 第1次（未见同根复现） |
@@ -564,25 +640,34 @@
 | K225 | 2026-12-05 | 门槛 · 协调225 | 首装续做实际成功却被判失败。 | 测试与门槛 | 卸载 launchd 后立即断言，没等系统完成。 现有安装边界 `apps/supervisor/src/launchd.ts:1`，原验收脚本在任务目录 | 一般 | 已修并进主线 | 无 | 第1次（未见同根复现） |
 | G307 | 2026-12-05 | 门槛 · 协调307 | 审查进程已经完成，监视器仍空等一到两小时。 | 测试与门槛 | 流水线只观察启动之后出现的新文件，错过已有结果。 外部流水线监视脚本（f9093e7 无该脚本及行号。协调307已更正） | 一般 | 已修并进主线 | 无 | 第1次（未见同根复现） |
 | G19a | 2026-12-05 | 门槛 · 协调316、s3-19 回复「门槛修复」、f54e589 | 老板打断一个远端岗位的审批后，别的岗位也被唤醒。 | 读写投影与控制入口 | 打断沿用广播决定的回调。按原操作号查执行机、只通知对应控制器后，另一岗位的通知数为零。 `apps/engine/src/execution/work-commands.ts:175` | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-19/remote-approval.test.ts` | 第1次（未见同根复现） |
-| G315 | 2026-12-05 | 门槛 · 协调315、整体审查§5 | 一轮门槛结束时仍有四个测试进程。 | 测试与门槛 | 记录仅确认清理，未锁定哪一次启动缺少回收。 生产夹具边界 `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts:114`，四个进程的创建点未保存 | 一般 | 不确定 | 无 | 第1次（未见同根复现） |
+| G315 | 2026-12-05 | 门槛 · 协调315、整体审查§5 | 一轮门槛结束时仍有四个测试进程。 | 测试与门槛 | 记录仅确认清理，未锁定哪一次启动缺少回收。 生产夹具边界 `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts:114`，四个进程的创建点未保存 | 一般 | 不确定 | 无 | 未锁定启动源的门槛残留进程 · 第1次 |
 | G22 | 2026-12-06 | 门槛 · 22 回复「门槛修复」 | 合入后的 23 个原有分配和版本用例找不到清单锁程序。 | 平台与安装 | Unix 查找也被改成只看空的临时版本目录。修正后审查另抓到相反方向的候选目录边界。 `apps/supervisor/src/inventory.ts:99` | 高 | 已修并进主线 | `apps/supervisor/test/stage-2/task-28/session-version.slice.test.ts` | 第1次（未见同根复现） |
 | G335 | 2026-12-06 | 门槛 · 协调335、337，fxc 回复 | Windows 交叉编译测试目标报四个编译错。 | 测试与门槛 | 压力证明仍用了 Unix 的进程及文件接口，四条诊断属于同一目标。 `apps/tree-proxy/src/control.rs:632` | 中高 | 已修并进主线 | 无 | 第1次（未见同根复现） |
 | G338 | 2026-12-06 | 门槛 · 误报04:41、协调338 | 清理脚本把并行任务刚启动 21 秒的代理当孤儿清了。 | 测试与门槛 | 清理没有区分本次试验的子进程和其他仍运行的任务。误报首条原记为来源待查，协调338已更正。 外部流水线 flow.sh（f9093e7 无此文件），仓内夹具边界 `apps/supervisor/test/stage-2/task-wire/mailbox-proof.ts:114` | 一般 | 已修并进主线 | 无 | 第1次（未见同根复现） |
-| G344 | 2026-12-06 | 门槛 · 协调344、i10 回复 | 复放原消费在并行编译时超过五秒，单跑两次通过。 | 测试与门槛 | 测试以固定步长保护等待实际消费，在当时的并发负载下不能区分慢和错。 `apps/engine/test/stage-3/slice-8/remote-replay.slice.test.ts:174` | 一般 | 未修 | `apps/engine/test/stage-3/slice-8/remote-replay.slice.test.ts` | 第1次（未见同根复现） |
+| G344 | 2026-12-06 | 门槛 · 协调344、i10 回复 | 复放原消费在并行编译时超过五秒，单跑两次通过。 | 测试与门槛 | 测试以固定步长保护等待实际消费，在当时的并发负载下不能区分慢和错。 `apps/engine/test/stage-3/slice-8/remote-replay.slice.test.ts:174`。F10（`f3d75da`）按 `(requestId, connectionGeneration, engineLaunchId)` 过滤事件并用里程碑进展续时 | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-3f-10/replay-progress.test.ts`、`apps/engine/test/stage-3/slice-8/remote-replay.slice.test.ts` | 第1次（未见同根复现） |
 | G19b | 2026-12-06 | 门槛 · s3-19 回复「本轮整仓门槛修复」、协调324～326 | 断线和重启两条老用例在发布已提交水位时抛错。 | 测试与门槛 | 测试用类型断言省掉正式写线程的通知通道。接真实通道并核对发布水位后，两条原用例通过。 `apps/engine/test/stage-3/task-20/abandon.test.ts:75` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-20/abandon.test.ts` | 第1次（未见同根复现） |
 | Gchain | 2026-12-06 | 门槛 · ichain 回复「门槛修复」 | 派单已走岗位专属会话，旧证明仍在老板会话找轮末回复。 | 测试与门槛 | 用固定抽样会话代替原单的实际会话。按原消息号复核岗位和专属会话，旧的轮末不唤醒约定继续通过。 `apps/engine/test/s4fix/terminal-reply.test.ts:149` | 一般 | 已修并进主线 | `apps/engine/test/s4fix/terminal-reply.test.ts` | 第1次（未见同根复现） |
-| Gfault | 2026-12-06 | 门槛 · 误报17:13、协调373 | 不同合入轮中，数据库故障重放超五秒，单跑约 2.9 秒。 | 测试与门槛 | 200 轮真实 SQLite 故障重放在 B 常跑集与其他重任务争用。单文件接近预算。 `packages/sqlite-store/test/task-2/fault-replay.test.ts:25` | 一般 | 未修 | `packages/sqlite-store/test/task-2/fault-replay.test.ts` | 200 轮 SQLite 重放在短门槛争用 · 第1次 |
-| Gfault2 | 2026-12-06 | 门槛 · 误报17:31、协调383 | i14 合入时同一故障重放再次超时。 | 测试与门槛 | 与上一轮相同的 200 轮 SQLite 重放仍在常跑集。 `packages/sqlite-store/test/task-2/fault-replay.test.ts:25` | 一般 | 未修 | `packages/sqlite-store/test/task-2/fault-replay.test.ts` | 200 轮 SQLite 重放在短门槛争用 · 第2次 |
+| Gfault | 2026-12-06 | 门槛 · 误报17:13、协调373 | 不同合入轮中，数据库故障重放超五秒，单跑约 2.9 秒。 | 测试与门槛 | 200 轮真实 SQLite 故障重放在 B 常跑集与其他重任务争用。单文件接近预算。 `packages/sqlite-store/test/task-2/fault-replay.test.ts:25`。F10（`f3d75da`）改为每连接复用一次 `writer` 避开 255 次重复编译触发器，单跑降为 1.56 s（保留 200 步在 B；高并发下见 `G3f-fault-load`） | 一般 | 已修并进主线 | `packages/sqlite-store/test/task-2/fault-replay.test.ts` | 200 轮 SQLite 重放在短门槛争用 · 第1次 |
+| Gfault2 | 2026-12-06 | 门槛 · 误报17:31、协调383 | i14 合入时同一故障重放再次超时。 | 测试与门槛 | 与上一轮相同的 200 轮 SQLite 重放仍在常跑集。 `packages/sqlite-store/test/task-2/fault-replay.test.ts:25`。F10（`f3d75da`）同根优化收口（单跑 1.56 s） | 一般 | 已修并进主线 | `packages/sqlite-store/test/task-2/fault-replay.test.ts` | 200 轮 SQLite 重放在短门槛争用 · 第2次 |
 | Gfxa | 2026-12-06 | 门槛 · fxa 回复「门槛修复」 | 撤设备后门槛的读取函数报类型错。 | 测试与门槛 | 动态加载真实引擎的两处夹具继续按旧参数位置传入写者。 `apps/engine/src/runtime/device-routes.ts:16` | 中高 | 已修并进主线 | `apps/supervisor/test/stage-3/slice-7/remote-native-permission.slice.test.ts` | 第1次（未见同根复现） |
-| Ggit1 | 2026-12-06 | 门槛 · 误报08:12 汇总、协调354 | 首批合入中真实 Git 用例超过五秒，单跑能过。 | 测试与门槛 | 三份用例建仓、启动 Git 及搬文件，与短门槛争用处理器和磁盘。 `apps/supervisor/test/stage-3/task-13/git-transfer.test.ts:9` | 一般 | 未修 | `apps/supervisor/test/stage-3/task-13/git-transfer.test.ts`、`apps/supervisor/test/stage-3/task-13/git-clean-update.test.ts`、`apps/engine/test/stage-3/task-13/workspaces.test.ts` | 实际 Git 移交被归入短文件门槛 · 第1次 |
-| Ggit2 | 2026-12-06 | 门槛 · 误报08:12 汇总、协调356 | i9 合入时原三个 Git 文件再次超时。 | 测试与门槛 | 原三份实进程证明仍在短门槛。负载单跑复核未消除其复发条件。 `apps/supervisor/test/stage-3/task-13/git-clean-update.test.ts:7` | 一般 | 未修 | `apps/supervisor/test/stage-3/task-13/git-transfer.test.ts`、`apps/supervisor/test/stage-3/task-13/git-clean-update.test.ts`、`apps/engine/test/stage-3/task-13/workspaces.test.ts` | 实际 Git 移交被归入短文件门槛 · 第2次 |
-| Ggit3 | 2026-12-06 | 门槛 · 协调360 | i7 合入时同三个 Git 测试第三次超时。 | 测试与门槛 | 已有分层问题在下一轮流水线仍然存在。 `apps/engine/test/stage-3/task-13/workspaces.test.ts:36` | 一般 | 未修 | `apps/supervisor/test/stage-3/task-13/git-transfer.test.ts`、`apps/supervisor/test/stage-3/task-13/git-clean-update.test.ts`、`apps/engine/test/stage-3/task-13/workspaces.test.ts` | 实际 Git 移交被归入短文件门槛 · 第3次 |
-| Ggit4 | 2026-12-06 | 门槛 · 误报17:31、协调383 | i14 合入时两个原 Git 文件再度超时。 | 测试与门槛 | 移交与干净更新仍按短文件运行。这轮工作区文件没有报错。 `apps/supervisor/test/stage-3/task-13/git-transfer.test.ts:9` | 一般 | 未修 | `apps/supervisor/test/stage-3/task-13/git-transfer.test.ts`、`apps/supervisor/test/stage-3/task-13/git-clean-update.test.ts` | 实际 Git 移交被归入短文件门槛 · 第4次 |
+| Ggit1 | 2026-12-06 | 门槛 · 误报08:12 汇总、协调354 | 首批合入中真实 Git 用例超过五秒，单跑能过。 | 测试与门槛 | 三份用例建仓、启动 Git 及搬文件，与短门槛争用处理器和磁盘。 `apps/supervisor/test/stage-3/task-13/git-transfer.test.ts:9`。F10（`f3d75da`）将真实 Git 建仓与移交进程移入 D 切片，B 仅保留无子进程短断言 | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/slice-3f-10/git-transfer.slice.test.ts`、`apps/supervisor/test/stage-3/slice-3f-10/git-clean-update.slice.test.ts`、`apps/engine/test/stage-3/slice-3f-10/workspaces.slice.test.ts` | 实际 Git 移交被归入短文件门槛 · 第1次 |
+| Ggit2 | 2026-12-06 | 门槛 · 误报08:12 汇总、协调356 | i9 合入时原三个 Git 文件再次超时。 | 测试与门槛 | 原三份实进程证明仍在短门槛。负载单跑复核未消除其复发条件。 `apps/supervisor/test/stage-3/task-13/git-clean-update.test.ts:7`。F10（`f3d75da`）同根迁入 D 切片 | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/slice-3f-10/git-transfer.slice.test.ts`、`apps/supervisor/test/stage-3/slice-3f-10/git-clean-update.slice.test.ts`、`apps/engine/test/stage-3/slice-3f-10/workspaces.slice.test.ts` | 实际 Git 移交被归入短文件门槛 · 第2次 |
+| Ggit3 | 2026-12-06 | 门槛 · 协调360 | i7 合入时同三个 Git 测试第三次超时。 | 测试与门槛 | 已有分层问题在下一轮流水线仍然存在。 `apps/engine/test/stage-3/task-13/workspaces.test.ts:36`。F10（`f3d75da`）同根迁入 D 切片 | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/slice-3f-10/git-transfer.slice.test.ts`、`apps/supervisor/test/stage-3/slice-3f-10/git-clean-update.slice.test.ts`、`apps/engine/test/stage-3/slice-3f-10/workspaces.slice.test.ts` | 实际 Git 移交被归入短文件门槛 · 第3次 |
+| Ggit4 | 2026-12-06 | 门槛 · 误报17:31、协调383 | i14 合入时两个原 Git 文件再度超时。 | 测试与门槛 | 移交与干净更新仍按短文件运行。这轮工作区文件没有报错。 `apps/supervisor/test/stage-3/task-13/git-transfer.test.ts:9`。F10（`f3d75da`）同根迁入 D 切片 | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/slice-3f-10/git-transfer.slice.test.ts`、`apps/supervisor/test/stage-3/slice-3f-10/git-clean-update.slice.test.ts` | 实际 Git 移交被归入短文件门槛 · 第4次 |
 | Gi10 | 2026-12-06 | 门槛 · i10 回复「门槛修复」 | 岗位发给老板的凭据授权卡，按号能读，列表和推送却没有。 | 读写投影与控制入口 | 取启动信的老板身份当作另一条命令生成的授权卡作者。 `packages/command-runtime/src/inbox-commands.ts:365` | 中高 | 已修并进主线 | `apps/engine/test/stage-3/task-15/peer-grants.test.ts` | 第1次（未见同根复现） |
 | Gi17a | 2026-12-06 | 门槛 · 协调389、i17 回复「门槛修复」 | 检查收件箱种类的老测试遇到循环内的简写属性时，无法认出实际写入的两种提醒。 | 测试与门槛 | 源码检查器按字面量收集种类，漏解析循环使用处的简写属性。主线已补解析并保留动态字符串拒绝与全集严格相等。 `packages/contracts/test/stage-2/task-i45/inbox-kinds.test.ts:9` 已核合入 1eada77。 | 一般 | 已修并进主线 | `packages/contracts/test/stage-2/task-i45/inbox-kinds.test.ts` | 第1次（未见同根复现） |
 | Gi17b | 2026-12-06 | 门槛 · i17 回复「门槛修复」 | 远端 agy 断线和旧宿主的测试都报草稿接收器不可用。 | 测试与门槛 | 远端测试夹具装了轮写者，却漏接正式入口已有的草稿读取与提交序号。 `apps/engine/test/stage-3/task-17/company.ts:61` 已核合入 1eada77。 | 中高 | 已修并进主线 | `apps/supervisor/test/stage-3/slice-7/remote-native-permission.slice.test.ts` | 第1次（未见同根复现） |
-| Greg | 2026-12-06 | 门槛 · 门槛入口核对、协调348 | 改了不相干的包时，已有人用出的问题可以一条都没跑却显示本次门槛通过。 | 测试与门槛 | B 有 13 个固定文件，其他回归按包选测。未建立从每个现场编号到必跑断言的清单。 `scripts/test.mjs:89` | 中高 | 未修 | 无 | 第1次（未见同根复现） |
-| Gspeed | 2026-12-06 | 门槛 · 协调361/384/387/388、i14/ichain 回复 | 组织改动越过首屏速度目标，常规按改动的门槛仍可通过。 | 测试与门槛 | 两项测速已有 Slice，B 选测排除了该后缀，也没有另外强制运行测速。 `scripts/test.mjs:90` | 一般 | 未修 | `apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts` | 第1次（未见同根复现） |
+| Greg | 2026-12-06 | 门槛 · 门槛入口核对、协调348 | 改了不相干的包时，已有人用出的问题可以一条都没跑却显示本次门槛通过。 | 测试与门槛 | B 有 13 个固定文件，其他回归按包选测。未建立从每个现场编号到必跑断言的清单。 `scripts/test.mjs:89`。F03（`595139e`）建立逐号 `fixtures/field-regressions/U*.json`、B 强制执行、选测与零断言报错；F12 补齐全清单红绿证明校验 | 中高 | 已修并进主线 | `scripts/test/stage-3/task-3f-03/field.test.ts`、`scripts/test/slice-3f-03/gate.slice.test.ts` | 第1次（未见同根复现） |
+| Gspeed | 2026-12-06 | 门槛 · 协调361/384/387/388、i14/ichain 回复 | 组织改动越过首屏速度目标，常规按改动的门槛仍可通过。 | 测试与门槛 | 两项测速已有 Slice，B 选测排除了该后缀，也没有另外强制运行测速。 `scripts/test.mjs:90`。F03（`595139e`）与 F11（`f280e38`）将 U03/U14 纳入每次 B 独立时隙快测及 D 三批/confirm 复核 | 一般 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3f-11/performance.test.ts`、`apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts` | 第1次（未见同根复现） |
+| G3f-i19-b1 | 2026-12-06 | 门槛 · i19 回复 | `i19` 首轮整仓门槛挂在 3 个改语义的 Stage-2 组织/收件箱旧测试，另 1 条 i17 模拟登录探测并发偶发不可用。 | 测试与门槛 | 旧断言预期非老板组织改名进 open/对话，随授权按 #19 同步替换并单跑复核 i17 用例通过。 `apps/engine/test/stage-2/task-2/organization.test.ts` 已核合入 `cbab3fa`。 | 一般 | 已修并进主线 | `apps/engine/test/stage-2/task-2/organization.test.ts`、`apps/engine/test/stage-3/task-i19/organization-notice.test.ts` | 第1次（未见同根复现） |
+| G3f-f11-b1 | 2026-12-07 | 门槛 · F11 回复、协调416/417 | `F11` 两轮门槛在共享机正常并发负载（`loadavg 4–15`）下因健康波动区间（0–13ms）及单批冷超 300ms 退出 2。 | 性能与资源 | 以空闲机波动区间在共享机复用且缺「性能待复核」并行 `confirm` 出口；协调 416/417 改为同负载交替相对比较。 `scripts/test-3f-performance.mjs`、`scripts/test-field-regressions.mjs` 已核合入 `f280e38`。 | 中高 | 已修并进主线 | `apps/supervisor/test/stage-3/task-3f-11/performance.test.ts`、`scripts/test/stage-3/task-3f-03/field.test.ts` | 第1次（未见同根复现） |
+| G3f-f06-s1 | 2026-12-07 | 门槛 · 误报00:25 | `F06` 合入前两路并发全切片（68 组）有 5 组 6 项在负载下超时/竞态，同一提交单路串行重跑 5/5（10/10）全过（满并发 40/68 作废）。 | 测试与门槛 | 多进程真实切片两路并发下抢占参考机 CPU 与磁盘，单跑全过属负载误报。 `apps/supervisor/test/slice-3f-06/claude.slice.test.ts` 等（`333d22a`） | 一般 | 已修并进主线 | `apps/supervisor/test/slice-3f-06/claude.slice.test.ts` 等 5 份切片单路全过 | 第1次（未见同根复现） |
+| G3f-f05-orphan | 2026-12-07 | 门槛 · 误报01:43/01:50/03:40/04:07 | Stage-3F 多轮门槛（`f05` 3、`f04g` 1、`del1` 3+2）结束后各遗留未名测试进程，均已清、来源待查。 | 测试与门槛 | 流水线仅记录清进程数，未锁定具体泄漏用例，再现 `G315` 同类记录缺口。外部流水线清场记录（`误报.md:9,10,14,15`） | 一般 | 不确定 | 无（待锁定启动测试用例） | 未锁定启动源的门槛残留进程 · 第2次 |
+| G3f-alloc | 2026-12-07 | 门槛 · 误报03:19、协调427/448 | `F07` 合入前 B 门槛中 `allocation.test.ts` 两路并发 5004ms 超 5s 预算（单跑 3/3 需 4.4–6.1s 本身超预算）。 | 测试与门槛 | 单文件内模拟多轮过载重分配重复拷贝二进制致接近并超出 5 秒单文件上限。`F08b`（`9fe2e9d`）改用 symlink（win32 用 link/copyFile 回退）压降至 2 秒内。 `apps/supervisor/test/stage-2/task-22/allocation-fixture.ts:22-32` 已核合入 `9fe2e9d`。 | 一般 | 已修并进主线 | `apps/supervisor/test/stage-2/task-22/allocation.test.ts` | 第1次（未见同根复现） |
+| G3f-f07-s1 | 2026-12-07 | 门槛 · 误报02:30/03:28/05:25、协调424/431 | `F05`/`F07`/`F08` 合入前两路并发全切片出现多组负载超时（`del2` 快测冷 344ms 在负载 11 下经 `confirm` 通过），同一提交单路重跑全过。 | 测试与门槛 | 并行负载下多进程切片与全套编译/检验争用 CPU，单跑复核通过（`误报.md:11,13,16`）。 | 一般 | 已修并进主线 | `apps/supervisor/test/slice-3f-06/roundtrip.slice.test.ts` 等单路全过 | 第1次（未见同根复现） |
+| G3f-del1-b1 | 2026-12-07 | 门槛 · 协调426/430 | `del1` 首轮 B 因删旧格式导致 `U17` 选中 0，且流动 `build/int2` 致 `U19a 被降级` 时间差误报。 | 测试与门槛 | 作者误改 `U17` 用例后回补（转 `del3`）；调度 `flow.sh` 改为开跑钉住 `INT2` 提交。 `9508d0d` | 一般 | 已修并进主线 | `apps/engine/test/stage-3/task-i17/agents.test.ts` | 第1次（未见同根复现） |
+| G3f-fault-load | 2026-12-07 | 门槛 · F12 开工实测（`loadavg=7.12`） | `F10`（`f3d75da`）将 `fault-replay` 压降至 1.56s 后，F12 开工 B 门槛并行跑常跑集下 `fault-replay.test.ts` 再次 5066ms 超 5s 预算（单跑 1632ms 过）。 | 测试与门槛 | 200 步真实 SQLite 故障重放虽已减掉重复触发器编译，仍在 `loadavg>7` 并行常跑集贴近 5 秒默认超时，产生修后再现。 `packages/sqlite-store/test/task-2/fault-replay.test.ts` | 一般 | 未修 | `packages/sqlite-store/test/task-2/fault-replay.test.ts`（单跑 1.63s 过，待移切片或放宽并行争用） | 200 轮 SQLite 重放在短门槛争用 · 第3次（修后负载再现） |
+
 
 
 ## 按发现日统计新增记录
@@ -592,33 +677,34 @@
 | 未载 | 0 | 66 | 17 | 83 | 0 | 83 |
 | 12-04 | 9 | 71 | 6 | 86 | 4 | 82 |
 | 12-05 | 4 | 156 | 4 | 164 | 4 | 160 |
-| 12-06 | 16 | 134 | 18 | 168 | 15 | 152 |
-| 合计 | 29 | 427 | 45 | 501 | 23 | 477 |
+| 12-06 | 18 | 166 | 19 | 203 | 16 | 186 |
+| 12-07 | 0 | 32 | 7 | 39 | 3 | 36 |
+| 合计 | 31 | 491 | 53 | 575 | 27 | 547 |
 
-本表统计当日首次登记的各条记录，再次出现按轮统计。首次辨认的根因项扣除所有重复入口，包括同轮另一入口。未载行不摊到三天。不能据单日总数断言现场故障在增加或下降。
+本表统计当日首次登记的各条记录，再次出现按轮统计（同轮多入口不重复计入同根再现轮次，但在计算首次辨认根因项时扣除所有非首次入口）。`12-06` 真实使用为原 16 项加桌面 #18（`U21`）、#19（`U22`）共 18 项；`12-07` 新增 Stage-3F 审查 32 项（其中 4 项按协调 423/448 交并行 `del3`/`F08b`，标为 `未修`）与门槛 7 项，新增真实使用漏出为 0。
 
 ## 按根因类别统计复发
 
 | 根因类别 | 真实使用 | 审查拦下 | 门槛 | 全部记录 | 同根第 2 次及以后（按轮） |
 |---|---|---|---|---|---|
-| 等待与恢复 | 0 | 51 | 3 | 54 | 4 |
-| 岗位任命与登录 | 5 | 20 | 1 | 26 | 5 |
-| 版本与契约兼容 | 0 | 23 | 2 | 25 | 1 |
-| 模块耦合 | 0 | 18 | 0 | 18 | 1 |
-| 测试与门槛 | 1 | 68 | 24 | 93 | 10 |
-| 读写投影与控制入口 | 11 | 62 | 10 | 83 | 0 |
-| 平台与安装 | 6 | 55 | 2 | 63 | 1 |
-| 授权与身份 | 0 | 56 | 0 | 56 | 0 |
-| 消息与事务 | 2 | 38 | 1 | 41 | 0 |
-| 厂商协议 | 2 | 23 | 1 | 26 | 1 |
-| 性能与资源 | 2 | 13 | 1 | 16 | 0 |
-| 合计 | 29 | 427 | 45 | 501 | 23 |
+| 等待与恢复 | 0 | 56 | 3 | 59 | 4 |
+| 岗位任命与登录 | 5 | 26 | 1 | 32 | 6 |
+| 版本与契约兼容 | 0 | 32 | 2 | 34 | 2 |
+| 模块耦合 | 0 | 19 | 0 | 19 | 1 |
+| 测试与门槛 | 1 | 95 | 31 | 127 | 12 |
+| 读写投影与控制入口 | 12 | 68 | 10 | 90 | 0 |
+| 平台与安装 | 6 | 60 | 2 | 68 | 1 |
+| 授权与身份 | 0 | 58 | 0 | 58 | 0 |
+| 消息与事务 | 3 | 39 | 1 | 43 | 0 |
+| 厂商协议 | 2 | 25 | 1 | 28 | 1 |
+| 性能与资源 | 2 | 13 | 2 | 17 | 0 |
+| 合计 | 31 | 491 | 53 | 575 | 27 |
 
 下列为具有同一因果条件且在不同发现轮次再现的全部分组。箭头代表发现顺序，斜线分开同一轮的多个入口。多条意见仅因属于同一类别，不能增加此数。
 
 | 同一根因 | 按发生轮次核对 |
 |---|---|
-| Windows 同一登录目录按原字符串比较 | R-i17-r1-06 → R-i17-r2-02 |
+| Windows 同一登录目录按原字符串比较 | R-i17-r1-06 → R-i17-r2-02 → R-3f-04-r1-04 |
 | 同一登录观测覆盖较新额度 | K180d → K182 |
 | 在世界写队列等待跨机往返 | K275a → K292 → R-s3-19-0049-05 |
 | 归档一律要求本地收件来源 | K273 → K278b |
@@ -627,30 +713,93 @@
 | 建岗没有继承创建者任命 | K226h → U20 |
 | 开轮类入口只在工作范围查任命 | U19b → R-ichain-r1-02 / R-ichain-r1-04 |
 | 无参任命查询另写回查条件 | R-ichain-r1-01 → R-ichain-r2-02 |
-| Claude 非执行语义开关进入原摘要 | R-i16-r1-01 → R-i17-r1-01 |
+| Claude 非执行语义开关进入原摘要 | R-i16-r1-01 → R-i17-r1-01 → R-3f-06-r2-02 |
 | 证明只交外部脚本 | K108 → K283a |
 | 夹具结束未按本次进程树回收 | K183 → K208b → K211c → R-s3-sl35-r1-03 |
 | 启动子进程时裁掉 Windows 必需环境 | K261b → R-s3-overall-14 → R-s3-fxd-r1-03 → R-s3-fxe-02 |
 | 原信永久错误按链路重试 | R-s3-overall-05 → R-s3-fxa-r2-02 |
 | 实际 Git 移交被归入短文件门槛 | Ggit1 → Ggit2 → Ggit3 → Ggit4 |
-| 200 轮 SQLite 重放在短门槛争用 | Gfault → Gfault2 |
+| 200 轮 SQLite 重放在短门槛争用 | Gfault → Gfault2 → G3f-fault-load |
+| 未锁定启动源的门槛残留进程 | G315 → G3f-f05-orphan |
 
 ## 严重度与修复状态
 
 | 严重度 | 真实使用 | 审查拦下 | 门槛 | 合计 |
 |---|---|---|---|---|
-| 一般 | 15 | 111 | 27 | 153 |
-| 中高 | 7 | 139 | 10 | 156 |
-| 高 | 7 | 98 | 6 | 111 |
-| 很高 | 0 | 61 | 1 | 62 |
-| 极高 | 0 | 5 | 0 | 5 |
+| 一般 | 15 | 139 | 34 | 188 |
+| 中高 | 7 | 151 | 11 | 169 |
+| 高 | 9 | 118 | 6 | 133 |
+| 很高 | 0 | 64 | 1 | 65 |
+| 极高 | 0 | 6 | 0 | 6 |
 | 架构警报 | 0 | 13 | 1 | 14 |
 
 | 截面状态 | 真实使用 | 审查拦下 | 门槛 | 合计 |
 |---|---|---|---|---|
-| 已修并进主线 | 27 | 385 | 21 | 433 |
+| 已修并进主线 | 29 | 453 | 36 | 518 |
 | 在修 | 0 | 0 | 0 | 0 |
-| 未修 | 0 | 3 | 9 | 12 |
-| 不确定 | 2 | 39 | 15 | 56 |
+| 未修 | 0 | 2 | 1 | 3 |
+| 不确定 | 2 | 36 | 16 | 54 |
 
-同根重现包含未修的门槛重复告警、并行候选重犯和相邻入口重犯。对线上同版本同入口「修好后再坏」的次数，现有记录没有足够完整的逐原场景成功序列，记为未知。真实功能与架构判断、修复归属、证据和每日维护见[阶段蓝图第 6、9、10 节](Stage-3F.md)。
+全账本 575 条记录核对说明：（1）**已修并进主线 518 条**（含原 12 条未修已并入 `4eecf60`、3 条原不确定 `K048a`/`K056`/`K057` 由 F05/F01 实证闭环、`U21`/`U22`、Stage-3F 前序 56 条审查与 4 条门槛，以及已并入 `build/int2 9fe2e9d` 的 `F08b` 3 项：`R-3f-08-r2-01`、`R-3f-08-r2-02`、`G3f-alloc`）；（2）**仍开未修 3 条**（`R-3f-del2-r1-01`、`R-3f-del2-r1-02` 交并行 `del3`；`G3f-fault-load` 为 F12 并发实测下 `fault-replay.test.ts` 再次 5s 超时，单跑 1.76s 过）；（3）**不确定 54 条**（`U07f`/`U07g` 开源边界已入 B，闭源桌面待验保留 `externalProductPending`；`G3f-f05-orphan` 为未锁定启动源的清场残留；其余 51 条为早期历史缺原文/缺闭源组件，逐条保留具体缺证理由）。真实功能与架构判断、修复归属、证据和每日维护见[阶段蓝图第 6、9、10 节](Stage-3F.md)。
+
+## 每日趋势与来源对照（F12 收口）
+
+### 按本地发现日与来源区分首次、重复、修后再现与仍开
+
+| 发现日 | 来源 | 新增记录数 | 首次辨认根因 | 同根重复（按轮） | 确认修后再现（同入口修后复发） | 仍开（未修 / 不确定） |
+|---|---|---:|---:|---:|---:|---:|
+| 未载 | 审查拦下 | 66 | 66 | 0 | 0 | 0 未修 / 35 不确定 |
+| 未载 | 门槛 | 17 | 17 | 0 | 0 | 0 未修 / 13 不确定 |
+| 12-04 | 真实使用 | 9 | 9 | 0 | 0 | 0 未修 / 0 不确定 |
+| 12-04 | 审查拦下 | 71 | 68 | 3 | 0 | 0 未修 / 0 不确定 |
+| 12-04 | 门槛 | 6 | 5 | 1 | 0 | 0 未修 / 1 不确定 |
+| 12-05 | 真实使用 | 4 | 4 | 0 | 0 | 0 未修 / 0 不确定 |
+| 12-05 | 审查拦下 | 156 | 152 | 4 | 0 | 0 未修 / 0 不确定 |
+| 12-05 | 门槛 | 4 | 4 | 0 | 0 | 0 未修 / 1 不确定 |
+| 12-06 | 真实使用 | 18 | 17 | 1 | 0 | 0 未修 / 2 不确定 |
+| 12-06 | 审查拦下 | 166 | 154 | 11（+ 同轮另一入口 1） | 0 | 0 未修 / 1 不确定 |
+| 12-06 | 门槛 | 19 | 15 | 4 | 0 | 0 未修 / 0 不确定 |
+| 12-07 | 审查拦下 | 32 | 31 | 1 | 0 | 2 未修 / 0 不确定 |
+| 12-07 | 门槛 | 7 | 5 | 2 | 1 | 1 未修 / 1 不确定 |
+| 合计 | 全部来源 | 575 | 547 | 27 | 1（仅门槛并发超时，真实使用 0） | 3 未修 / 54 不确定 |
+
+> **修后再现（Post-Fix Recurrence）边界说明**：真实使用与功能口径 `0` 次——#18（`U21`）和 #19（`U22`）为 `12-06` 新提出的独立功能诉求，非先前同入口修后坏；`U11`、`U19b`、`U07c` 等均在 Stage-3F 补全独立 B/D 断言后持续绿灯。唯一录得「修好合入后同一测试入口在同条件再报失败」的是 `G3f-fault-load`（`packages/sqlite-store/test/task-2/fault-replay.test.ts` 于 `f3d75da` 优化到 1.56s 并关闭 `Gfault`/`Gfault2` 后，在 `12-07` F12 开工高负载 `loadavg=7.12` 并行常跑集再次 `5066ms` 超 Vitest 5s 预算；单跑 1.76s 过）。
+
+### 审查量与现场漏出趋势（含各期运行与任务分母）
+
+| 时段 | 记录到的任务数与 Neon 审查轮次（分别统计；无法确证的运行总数写「未载」） | 审查拦下项 | 门槛项 | 真实使用新漏出 | 审查强度与漏出说明 |
+|---|---|---|---|---|---|
+| 未载（协调 1～124） | 任务数：未载；审查轮次：未载；运行总数：未载 | 66 | 17 | 0 | 早期接线与协议审查，原文部分缺失。 |
+| 12-04（协调 180～235） | 任务数：未载；审查轮次：未载；运行总数：未载 | 71 | 6 | 9 | Stage-2 压力/首装改造；对应原现场 #1～#6 拆为 `U01`～`U06c`。 |
+| 12-05（协调 236～319） | 任务数：未载；审查轮次：未载；运行总数：未载 | 156 | 4 | 4 | Stage-3 并行施工期（s3-19/21/22/sl35 等）；对应 `U07a`、`U07b`、`U08`（新功能）、`U09`。 |
+| 12-06（本地 PT 日：Stage-3 收尾 + `world`/`sfix` + Stage-3F 首日） | 核 `/tmp/rawdesk-build/task-*/审查-neon*.md` 去重计 **30 项任务、61 轮 Neon 审查**：Stage-3 收尾目录 20 任务 41 轮 + `world`/`sfix` 2 任务 4 轮 + Stage-3F 首日 8 任务（`i18` 2、`F03` 2、`F01` 2、`F10` 2、`F02` 1、`i19` 2、`F09` 3、`F06` 当日 2；计入跨零点归 12-07 的 `F06 r3` 共 17 轮）当日 16 轮；全量门槛/流水线运行总数：**未载** | 166（Stage-3 收尾 134 + Stage-3F 首日 32） | 19（原 18 + `G3f-i19-b1`） | 18（原 16 + #18 `U21` + #19 `U22`） | Stage-3 收尾暴露 #7 跟进、#10～#20 与 #18/#19；`12-06` 晚启动 Stage-3F 首日 8 任务，32 项审查拦下全部修净后合入。 |
+| 12-07（本地 PT 日：Stage-3F 后半段与收尾，截至 `9fe2e9d`） | 核 `/tmp/rawdesk-build/task-*/审查-neon*.md` 去重计 **13 个任务目录、19 轮 Neon 审查**：已合入 8 任务（`F04` 2、`F11` 2、`F05` 2、`F07` 2、`del2` 1、`del1` 2、`F08` 2〔`0449`/`r1` 同文去重〕、`F08b` 1）共 14 轮 + 首日跨日 `F06 r3` 1 轮 + `F12` 当前去重 1 轮（`0614`/`r1` 同文）+ `f04g-{carbon,hydrogen,neon}` 3 项对照审查共 3 轮；全量门槛运行总数：**未载** | 32 | 7 | **0** | 严格审查拦下 32 项（28 项当轮修净，2 项 `R-3f-08-r2` 已随 `F08b` `9fe2e9d` 修净合入，2 项 `R-3f-del2` 转并行 `del3`）；新增现场漏出为 **0**，说明 Stage-3F 收口未引入新现场回归，但真实桌面/真账号 F 联验仍待进行。 |
+
+## 核心四场景逐家实测台账（F 阶段待验 vs B/D 受控验证）
+
+按 `附注.md` 第 5 条，严禁动用本机已登录账号跑任何真实会话；下表严格区分「真实账号与桌面原现场（F）」与「模拟厂商/受控协议（B/D）」：
+
+| 核心场景 | Claude Code | Codex | agy | B/D 受控验证（`9fe2e9d`）与 F 阶段实测前置缺口 |
+|---|---|---|---|---|
+| 1. RAW 建业务 | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | B/D 受控已过：`task-iorg/organization.test.ts`、`task-3f-08/field.test.ts`（`U18`）、`views.slice.test.ts`、`slice-ichain/chain.test.ts`。F 需老板在真实桌面选中 RAW 后下达建立「Skill实验室」并核权与版本。 |
+| 2. RAW→PM→Worker→PM→RAW→老板 | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | B/D 受控已过：`task-3f-07/field.test.ts`（`U19a`）、`task-3f-04/appointments.test.ts`（`U19b`）、`task-i18/relay.test.ts`（`U21`）、`slice-ichain/chain.test.ts`、`slice-3f-07/paired-chain.slice.test.ts`。F 需真实派单回交、范围与原号去重、#18 分流及三家真开轮。 |
+| 3. 边说边推、插话和打断 | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | B/D 受控已过：`task-3f-08/field.test.ts`（`U12`/`U16`）、`slice-i16/{claude,codex,agy}.slice.test.ts`、`views.slice.test.ts`、`U03`/`U14`（冷 253.14ms / 热 P50 65.18ms）。F 需真账号测量引擎至真实 CLI 入队 `≤100 ms`、桌面首字绘制与各厂商真实回显/打断。 |
+| 4. 选 Agent、重新登录及接续 | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | **未测（待老板在场实测）**（0/0） | B/D 受控已过：`task-3f-04/{appointments,login}.test.ts`（`U07a`/`U11`/`U17`）、`slice-i17/agents.slice.test.ts`、`slice-3f-06/{claude,display,downgrade,resume,reviewer,roundtrip}.slice.test.ts`、`install.slice.test.ts`。F 需老板在真实桌面走三家官方登录（含 Codex 独立 `CODEX_HOME`）、额度恢复、macOS 26.3 / Touch ID 与闭源桌面端 `U07f`/`U07g`。 |
+
+## Stage-3F 尚未关闭与并行收口项汇总
+
+1. **并行 `del3` 在途项**：
+   - `U17`（`fixtures/field-regressions/U17.json` & `apps/engine/test/stage-3/task-i17/agents.test.ts:172`）：当前仍钉根 `execution.json` 旧格式（`del1` 保留），**del3 改写中**；
+   - `R-3f-del2-r1-01`（`packages/domains/budget/src/limits.ts:57,92-102`、`reserve.ts:186,245`、`settle.ts:64,116` `windowResetAtMs` 与 `cycle===undefined` 回退）；
+   - `R-3f-del2-r1-02`（`packages/sqlite-store/migrations/world.sql:725` `inbox_time_update` 触发器 `$.legacyResolved`）及 `del3-待并入.md` 其馀 3 项（`inbox_legacy_account_reminders`、F05 阻塞项 `A1a`/`A2`/`A4`/`A9`、跨版本 `version-host`/`version-resume` 删净）。
+2. **随当前基线 `build/int2 9fe2e9d`（`F08b`）新关闭项**（原 F12 初稿标为 `未修`，现已合入主线）：
+   - `R-3f-08-r2-01`（`apps/engine/src/runtime/round-updates.ts:170`）：`F08b`（`9fe2e9d`）将 `commitSequence > draft.speechWatermark` 移到外层并补充两条迟到提交单测，已转 `已修并进主线`；
+   - `R-3f-08-r2-02`（`apps/engine/test/slice-3f-08/views.slice.test.ts:144-147`、`apps/supervisor/test/slice-i16/stream.ts:147-160`）：`F08b`（`9fe2e9d`）在写入前消费初始快照并预挂 `next()` 确保在线唤醒，已转 `已修并进主线`；
+   - `G3f-alloc`（`apps/supervisor/test/stage-2/task-22/allocation-fixture.ts:22-32`）：`F08b`（`9fe2e9d`）改用 symlink（win32 用硬链接/复制回退）将 `allocation.test.ts` 压至 5 秒预算内，已转 `已修并进主线`。
+3. **本次 F12 观察到的门槛并发波动与待查项**：
+   - `G3f-fault-load`（`packages/sqlite-store/test/task-2/fault-replay.test.ts`：`f3d75da` 单跑已降至 1.56s，F12 开工高负载 `loadavg=7.12` 并行 `common` 时报 `5066ms` 超时，单独重跑 `1.76s` 通过）；
+   - `G3f-f05-orphan`（Stage-3F 四次门槛清场共 9 个未锁定启动测试用例的残留进程，类似早期 `G315`）。
+4. **外部产品与 F 原现场待验项**：
+   - `U07f` / `U07g`：开源边界已在 B 强制通过（`4eecf60` / `4ad2bf5`），只读核查 `~/rawdesk`（`main` `a3e4b1d`，`apps/desktop` 末次提交 `6af0c97`）及 `~/rawdesk-oss` 桌面分支（`origin/desktop-base-ui` `d7c1922`、本机未推补丁 `local/desktop-test` `3f4bd4c`）均缺少锁定产品提交、固定用例及通过回证，维持 `externalProductPending`；
+   - 全部 31 项 U 编号的 `f`（老板原现场：macOS 26.3 首装权限与 Touch ID、Windows/Linux 原生实机、Claude/Codex/agy 真实账号与桌面首字绘制、闭源桌面映射）均为 `待原现场核验`（核心四场景 F 均 0/0 `未测（待老板在场实测）`）；
+   - 其馀 51 条历史 `不确定` 记录均因早期坐标/原文缺失或闭源组件无法逆向重放而保留 `不确定` 与具体缺证理由。

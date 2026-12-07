@@ -10,7 +10,7 @@
     "name": "U03"
   },
   "assertion": "新增，快测一冷，验证真实五读均完成且总耗时 ≤300 ms。",
-  "d": "测速，每批新世界对照五种返回和分段时刻。",
+  "d": "测速（apps/supervisor/test/stage-3/slice-i14/performance.slice.test.ts），每批新世界对照五种返回和分段时刻。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
@@ -19,7 +19,7 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "c1fa5ab 同一创建及五读在其原夹具实测 376.35 ms。f3d75da 的独立构建恢复同一 organization→harness 反引后，B 快测 392.71 ms，退出 2。",
-    "green": "4ad2bf5 已构建产物 e0890062518c（F11 施工工作树），引擎收到创建至五个首次查询全部返回 258.95 ms，持久化创建回执与引擎接收号一致。",
+    "green": "F11 主线合入 f280e38（原 i14 628763e；候选 4ad2bf5+F11 实测冷 258.95 ms / 4eecf60 收口基线快测中位 253.14 ms <= 300 ms）：持久化创建回执与引擎接收号一致，三批切片与 confirm 口径冻结在 4eecf60 通过。",
     "capture": "apps/supervisor/test/stage-3/slice-i14/performance-quick.json"
   }
 }

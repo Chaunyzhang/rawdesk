@@ -11,11 +11,15 @@
     "coverage": "世界派单经过正式开轮许可；核对默认查询的业务任命、显式世界查询、原世界工作区和授权。"
   },
   "assertion": "已有，世界来信给业务岗，开轮实际命中业务范围任命。",
-  "d": "派单，在世界级发信后观察业务 PM 领单并开轮。",
+  "d": "派单与登录（apps/supervisor/test/slice-ichain/chain.test.ts、apps/engine/test/slice-i17/agents.slice.test.ts），在世界级发信后观察业务 PM 领单并开轮。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
     "required": "原世界派单号、业务任命和 PM 领单开轮记录。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "f9093e7~1（628763e）：世界级派单给仅在业务内任命的 PM 时，开轮只在来信 world 范围查找任命并报 missing 长期 queued（注：早于 184d375 company→world 改名）。",
+    "green": "原修 f9093e7（ichain），43412ff（F04）写入独立 B 用例 task-3f-04/appointments.test.ts（U19b 016 world mail）、ea29b4d（F05）接通恢复与 9508d0d（del1）更新夹具，在 4eecf60 通过。"
+  }
 }
