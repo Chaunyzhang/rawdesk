@@ -1,14 +1,16 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { BroadcastChannel } from 'node:worker_threads';
+import { fileURLToPath } from 'node:url';
+import { MessageChannel, Worker } from 'node:worker_threads';
 import { describe, expect, it } from 'vitest';
 import { issueSessionToken, sessionDigest } from '@rawdesk/command-runtime/session-caller';
 import { platformLayout, type ActivityEvent, type ConversationUpdate, type TargetAddress, type WireCommandEnvelope } from '@rawdesk/contracts/base';
+import type { DeliveryStatus } from '@rawdesk/contracts/intervention';
+import type { AssignmentView } from '@rawdesk/contracts/work';
+import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
 import { assignOccupant } from '@rawdesk/occupancy/attempt';
 import { worldAddressFor } from '@rawdesk/organization/preset';
-import { engineAt, socketDirectory } from '@rawdesk/device-transport/local';
 import { snapshotReader, startWorldReader } from '@rawdesk/sqlite-store/read-worker';
 import { openWorldDatabase } from '@rawdesk/sqlite-store/world-db';
 import { worldTransactions } from '@rawdesk/sqlite-store/writer';
@@ -23,7 +25,6 @@ import { startEngine } from '../../src/server.js';
 describe('Stage-3G read/write separation end-to-end slice', () => {
   it('preserves firstWrite, permissions, watermarks, worker snapshots, and activity/conversation subscriptions across split modules', async () => {
     const tempBase = mkdtempSync(join(tmpdir(), 'rawdesk-slice-3g01-'));
-    const sockParent = mkdtempSync('/tmp/rd3g-');
     const instanceId = 'inst-3g01-slice';
     const root = join(tempBase, instanceId);
     const workspaceRoot = join(tempBase, 'workspace');
@@ -33,8 +34,9 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
 
     mkdirSync(root, { recursive: true });
     mkdirSync(workspaceRoot, { recursive: true });
-    const endpoint = { instanceId, instanceRoot: root, serviceRoot: sockParent };
-    mkdirSync(socketDirectory(endpoint), { recursive: true });
+    const endpoint = { instanceId, instanceRoot: root };
+    const sockets = socketDirectory(endpoint);
+    mkdirSync(sockets, { recursive: true });
     writeFileSync(join(root, 'local-identity.json'), JSON.stringify({ instance, key: 'a'.repeat(64) }));
 
     const enrollment = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT + maxControlIdBytes + 65);
@@ -55,40 +57,96 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
       launch: 'launch-3g01-1',
       buildId: 'test',
       build: { buildId: 'test', artifactDigest: '1'.repeat(64) },
-      presets: join(process.cwd(), 'presets'),
+      presets: fileURLToPath(new URL('../../../../presets', import.meta.url)),
       previous: [],
     };
-    const entry = new URL(pathToFileURL(join(process.cwd(), 'apps/engine/target/src/main.js')).href);
+    const entry = new URL('../../target/src/main.js', import.meta.url);
 
     let engine: Awaited<ReturnType<typeof startEngine>> | undefined;
     let finalReaders: ReturnType<typeof createFinalReaders> | undefined;
     let worldReader: ReturnType<typeof startWorldReader> | undefined;
     let db: ReturnType<typeof openWorldDatabase> | undefined;
-    let channel: BroadcastChannel | undefined;
     let actIter: AsyncIterator<unknown> | undefined;
     let convIter: AsyncIterator<unknown> | undefined;
 
+    const releaseFirstWriter = Promise.withResolvers<void>();
+
     try {
+      const requestedFirstWriter = Promise.withResolvers<void>();
+      const readsEntered = Promise.withResolvers<void>();
+      const seenReads = new Set<string>();
+      const gatedMethods = ['conversation.read', 'activity.query', 'conversation.deliveryStatus'] as const;
+      let readerStarts = 0;
+
       const control1 = controls(options, enrollment);
       control1.load();
-      finalReaders = createFinalReaders(entry);
+      finalReaders = createFinalReaders(entry, undefined, () => { readerStarts++; return undefined; });
+      const groups1 = engineOperationGroups(privateWriterGroup, { operations: cliMethods, validate: cliWire }).map(group => ({
+        operations: group.operations,
+        validate(wire: unknown) {
+          const method = (wire as WireCommandEnvelope)?.method;
+          if ((gatedMethods as readonly string[]).includes(method)) {
+            seenReads.add(method);
+            if (seenReads.size === gatedMethods.length) readsEntered.resolve();
+          }
+          return group.validate(wire);
+        },
+      }));
       engine = await startEngine(options, {
         baseGroup: false,
         writerEntry: entry,
         writerData: { options, enrollment },
-        groups: engineOperationGroups(privateWriterGroup, { operations: cliMethods, validate: cliWire }),
+        groups: groups1,
         worldReader: id => finalReaders!.worldReader(options, id),
         readers: worldReaders(options, control1, finalReaders),
+        firstWorld: {
+          prewarm() {},
+          async close() {},
+          take(binding) {
+            const { port1, port2 } = new MessageChannel();
+            const worker = new Worker(entry, { workerData: { worldBinding: port2 }, transferList: [port2] });
+            void releaseFirstWriter.promise.then(() => {
+              port1.postMessage(binding, binding.readerPort ? [binding.readerPort] : []);
+              port1.close();
+            });
+            requestedFirstWriter.resolve();
+            return worker;
+          },
+        },
       });
 
       const client1 = engineAt(endpoint, options.launch);
       const createPromise = client1.command(createCmd);
-      const [createdReceipt, firstConv] = await Promise.all([
-        createPromise,
-        client1.query({ protocolMajor: 1, commandId: 'first-conv', method: 'conversation.read', target: role('ceo'), params: {} }),
+      await Promise.race([
+        requestedFirstWriter.promise,
+        createPromise.then(() => { throw new Error('Create returned before binding first writer'); }),
       ]);
+
+      const readsPromise = Promise.all([
+        client1.query({ protocolMajor: 1, commandId: 'first-conv', method: 'conversation.read', target: role('ceo'), params: {} }),
+        client1.query({ protocolMajor: 1, commandId: 'first-act', method: 'activity.query', target: world, params: {} }),
+        client1.query({
+          protocolMajor: 1, commandId: 'first-deliv', method: 'conversation.deliveryStatus', target: role('ceo'),
+          params: { conversationId: 'owner/ceo' },
+        }),
+      ]);
+      try {
+        await Promise.race([
+          readsEntered.promise,
+          readsPromise.then(() => { throw new Error('Reads returned before first write'); }),
+        ]);
+        expect(readerStarts).toBe(0);
+      } finally {
+        releaseFirstWriter.resolve();
+      }
+
+      const createdReceipt = await createPromise;
+      const [firstConv, firstAct, firstDeliv] = await readsPromise;
       expect(createdReceipt.status).toBe('applied');
       expect((firstConv as { position: { watermark: number } }).position.watermark).toBeGreaterThanOrEqual(createdReceipt.commitSequence);
+      expect((firstAct as { position: { watermark: number } }).position.watermark).toBeGreaterThanOrEqual(createdReceipt.commitSequence);
+      expect((firstDeliv as DeliveryStatus<'wire'>).position.watermark).toBeGreaterThanOrEqual(createdReceipt.commitSequence);
+      expect(readerStarts).toBe(1);
 
       await engine.close();
       await finalReaders.closeFinalReaders();
@@ -188,7 +246,7 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
         put(tx, { domain: 'assignments.delivery', id: 'deliv-1' }, {
           assignmentId, deliveryId: 'deliv-1', commandId: 'deliv-cmd',
           sender: { role: role('pm'), sessionId: 'sess-pm', occupancyGeneration: 1 },
-          mail: { role: role('ceo'), conversationId: 'direct/["ceo","pm"]', messageId: 'm-plain' },
+          mail: { role: role('ceo'), conversationId: 'direct/["ceo","pm"]', messageId: 'm-disp' },
           artifacts: [artRef],
         });
         put(tx, { domain: 'conversations.correction', id: 'm-group' }, {
@@ -266,57 +324,111 @@ describe('Stage-3G read/write separation end-to-end slice', () => {
           params: { secret: tokens[r]!.secret, command: { protocolMajor: 1, commandId, method, target, params } },
         });
 
-      const convPm = await qRole('pm', 'conversation.read', role('pm'), { conversationId: 'jury' }, 'q-pm') as { blindReplies?: unknown[]; messages: { messageId: string }[] };
-      const convLeader = await qRole('leader', 'conversation.read', role('leader'), { conversationId: 'jury' }, 'q-leader') as { blindReplies?: unknown[]; messages: { messageId: string }[] };
-      const convOutsider = await qRole('worker', 'conversation.read', role('worker'), { conversationId: 'jury' }, 'q-worker') as { blindReplies?: unknown[]; messages: { messageId: string }[] };
+      const convPm = await qRole('pm', 'conversation.read', role('pm'), { conversationId: 'jury' }, 'q-pm') as {
+        blindReplies?: unknown[]; messages: { messageId: string; commitSequence: number }[];
+      };
+      const convLeader = await qRole('leader', 'conversation.read', role('leader'), { conversationId: 'jury' }, 'q-leader') as {
+        blindReplies?: unknown[]; messages: { messageId: string; commitSequence: number }[];
+      };
+      const convOutsider = await qRole('worker', 'conversation.read', role('worker'), { conversationId: 'jury' }, 'q-worker') as {
+        blindReplies?: unknown[]; messages: { messageId: string }[];
+      };
       expect(convPm.blindReplies?.length).toBe(2);
       expect(convLeader.blindReplies).toBeUndefined();
-      expect(convLeader.messages.some(m => m.messageId === 'm-reveal')).toBe(true);
+      const revealMessage = convLeader.messages.find(m => m.messageId === 'm-reveal');
+      expect(revealMessage).toBeDefined();
       expect(convOutsider.messages).toEqual([]);
+
+      const delivPm = await qRole('pm', 'conversation.deliveryStatus', role('pm'), { conversationId: 'jury' }, 'q-deliv-pm') as DeliveryStatus<'wire'>;
+      const delivPmCmd = await qRole('pm', 'conversation.deliveryStatus', role('pm'), { commandId: 'send-group' }, 'q-deliv-pm-cmd') as DeliveryStatus<'wire'>;
+      const delivCeo = await qRole('ceo', 'conversation.deliveryStatus', role('ceo'), { conversationId: 'jury' }, 'q-deliv-ceo') as DeliveryStatus<'wire'>;
+      const delivPmDisp = await qRole('pm', 'conversation.deliveryStatus', role('pm'), { commandId: 'disp-1' }, 'q-deliv-disp-pm') as DeliveryStatus<'wire'>;
+      const delivLeaderDisp = await qRole('leader', 'conversation.deliveryStatus', role('pm'), { commandId: 'disp-1' }, 'q-deliv-disp-leader') as DeliveryStatus<'wire'>;
+      expect(delivPm.messages.map(m => m.message.messageId)).toEqual(['m-group']);
+      expect(delivPm.corrections.map(c => c.message.messageId)).toEqual(['m-group']);
+      expect(delivPm.position.watermark).toBeGreaterThanOrEqual(snapDelivery.watermark);
+      expect(delivPmCmd.messages).toEqual(delivPm.messages);
+      expect(delivPmCmd.corrections).toEqual(delivPm.corrections);
+      expect(delivCeo.messages).toEqual([]);
+      expect(delivCeo.corrections).toEqual([]);
+      expect(delivPmDisp.messages.map(m => m.message.messageId)).toEqual(['m-disp']);
+      expect(delivLeaderDisp.messages).toEqual([]);
+
+      const assnPm = await qRole('pm', 'assignments.read', world, { assignmentId }, 'q-assn-pm') as AssignmentView<'wire'>;
+      const assnLeader = await qRole('leader', 'assignments.read', world, { assignmentId }, 'q-assn-leader') as AssignmentView<'wire'>;
+      expect(assnPm.assignment.assignmentId).toBe(assignmentId);
+      expect(assnPm.state?.status).toBe('claimed');
+      expect(assnPm.deliveries.length).toBe(1);
+      expect(assnPm.deliveries[0]!.message?.messageId).toBe('m-disp');
+      expect(assnPm.deliveries[0]!.artifacts[0]!.ref.artifactId).toBe('art-1');
+      expect(assnLeader.assignment.assignmentId).toBe(assignmentId);
+      expect(assnLeader.deliveries.length).toBe(1);
+      expect(assnLeader.deliveries[0]!.message).toBeUndefined();
 
       const actOwner = await client3.query({ protocolMajor: 1, commandId: 'q-act-o', method: 'activity.query', target: world, params: {} }) as {
         position: { watermark: number }; events: ActivityEvent[];
       };
       expect(actOwner.events.length).toBeGreaterThan(0);
 
+      // Start both streams from an earlier sequence and drain their initial batches so both server loops are parked on live wakeups.
+      const primeAfter = revealMessage!.commitSequence - 1;
       const actStream = client3.subscribe({
-        protocolMajor: 1, commandId: 'sub-act', method: 'activity.subscribe', target: world, params: { afterSequence: actOwner.position.watermark },
+        protocolMajor: 1, commandId: 'sub-act', method: 'activity.subscribe', target: world, params: { afterSequence: primeAfter },
       });
       actIter = actStream[Symbol.asyncIterator]();
 
       const convStream = client3.subscribe({
         protocolMajor: 1, commandId: 'sub-conv', method: 'conversation.subscribe', target: role('leader'),
-        params: { conversationId: 'jury', afterSequence: actOwner.position.watermark },
+        params: { conversationId: 'jury', afterSequence: primeAfter },
       });
       convIter = convStream[Symbol.asyncIterator]();
 
-      channel = new BroadcastChannel(options3.launch + '/' + world.worldId);
-      channel.postMessage({ kind: 'speechDraft', roleId: 'ceo', conversationId: 'jury' });
+      const convPrime = await convIter.next();
+      expect(convPrime.done).toBe(false);
+      expect((convPrime.value as ConversationUpdate<'wire'>).messages.some(m => m.messageId === 'm-reveal')).toBe(true);
+
+      let sawRevealEvent = false;
+      const snapshotRoles = new Set<string>();
+      while (!sawRevealEvent || snapshotRoles.size < 4) {
+        const next = await actIter.next();
+        expect(next.done).toBe(false);
+        const ev = next.value as ActivityEvent;
+        if (ev.commandId === 'send-reveal') sawRevealEvent = true;
+        if (ev.kind === 'activity.roleSnapshot' && 'roleId' in ev.target) snapshotRoles.add(ev.target.roleId);
+      }
+
+      const pendingAct = (async () => {
+        const liveEvents: ActivityEvent[] = [];
+        while (!liveEvents.some(e => e.commandId === 'send-follow')) {
+          const next = await actIter!.next();
+          if (next.done) break;
+          liveEvents.push(next.value as ActivityEvent);
+        }
+        return liveEvents;
+      })();
+      const pendingConv = convIter.next();
+      void pendingAct.catch(() => {});
+      void pendingConv.catch(() => {});
 
       await cmdRole('ceo', 'conversation.send', world, { kind: 'post', conversationId: 'jury', messageId: 'm-follow', body: '实时订阅验证' }, 'send-follow');
 
-      const seenActivity: ActivityEvent[] = [];
-      while (!seenActivity.some(e => e.commandId === 'send-follow')) {
-        const next = await actIter.next();
-        expect(next.done).toBe(false);
-        seenActivity.push(next.value as ActivityEvent);
-      }
-      expect(seenActivity.some(e => e.commandId === 'send-follow' && e.commitSequence > actOwner.position.watermark)).toBe(true);
+      const liveActivity = await pendingAct;
+      expect(liveActivity.some(e => e.commandId === 'send-follow' && e.commitSequence > actOwner.position.watermark)).toBe(true);
 
-      const convNext = await convIter.next();
+      const convNext = await pendingConv;
       expect(convNext.done).toBe(false);
       const convUpdate = convNext.value as ConversationUpdate<'wire'>;
       expect(convUpdate.messages.some(m => m.messageId === 'm-follow')).toBe(true);
       expect(convUpdate.commitSequence).toBeGreaterThan(actOwner.position.watermark);
     } finally {
+      releaseFirstWriter.resolve();
       try { await actIter?.return?.(); } catch {}
       try { await convIter?.return?.(); } catch {}
-      try { channel?.close(); } catch {}
       try { await engine?.close(); } catch {}
       try { await finalReaders?.closeFinalReaders(); } catch {}
       try { await worldReader?.close(); } catch {}
       try { db?.close(); } catch {}
-      rmSync(sockParent, { recursive: true, force: true });
+      rmSync(sockets, { recursive: true, force: true });
       rmSync(tempBase, { recursive: true, force: true });
     }
   }, 25000);

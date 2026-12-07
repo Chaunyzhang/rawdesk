@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BroadcastChannel } from 'node:worker_threads';
 import { afterEach, describe, expect, it } from 'vitest';
 import { assignmentHandlers } from '@rawdesk/command-runtime/assignment-commands';
 import { execute, type CommandHandler } from '@rawdesk/command-runtime/execute';
@@ -255,5 +257,129 @@ describe('Task-G01 read/write separation unit proofs', () => {
     expect(juryView.messages.length).toBe(1);
     expect(juryView.blindReplies?.length).toBe(2);
     expect(defaultView.messages.length).toBeGreaterThan(juryView.messages.length);
+
+    const delivViewPm = worldViews.readWorldView(db, tx, {
+      request: { protocolMajor: 1, commandId: 'wv-deliv-pm', method: 'conversation.deliveryStatus', target: role('pm'), params: { conversationId: 'jury' } },
+      caller: callers.pm!, trustedOwner: false,
+    }) as ReturnType<typeof groupRead.readGroupDeliveryStatus>;
+    const directDelivPm = groupRead.readGroupDeliveryStatus(db, pmViewer, role('pm'), { conversationId: 'jury' });
+    expect(delivViewPm.messages.map(m => m.message.messageId)).toEqual(['m-group']);
+    expect(delivViewPm.corrections.map(c => c.message.messageId)).toEqual(['m-group']);
+    expect({ ...delivViewPm, position: { ...delivViewPm.position, snapshotId: '' } }).toEqual({
+      ...directDelivPm,
+      position: { ...directDelivPm.position, snapshotId: '' },
+    });
+
+    const delivViewCeo = worldViews.readWorldView(db, tx, {
+      request: { protocolMajor: 1, commandId: 'wv-deliv-ceo', method: 'conversation.deliveryStatus', target: role('ceo'), params: { conversationId: 'jury' } },
+      caller: callers.ceo!, trustedOwner: false,
+    }) as ReturnType<typeof groupRead.readGroupDeliveryStatus>;
+    expect(delivViewCeo.messages).toEqual([]);
+    expect(delivViewCeo.corrections).toEqual([]);
+
+    const delivPmDisp = worldViews.readWorldView(db, tx, {
+      request: { protocolMajor: 1, commandId: 'wv-deliv-pm-disp', method: 'conversation.deliveryStatus', target: role('pm'), params: { commandId: 'disp-1' } },
+      caller: callers.pm!, trustedOwner: false,
+    }) as ReturnType<typeof groupRead.readGroupDeliveryStatus>;
+    const delivLeaderDisp = worldViews.readWorldView(db, tx, {
+      request: { protocolMajor: 1, commandId: 'wv-deliv-leader-disp', method: 'conversation.deliveryStatus', target: role('pm'), params: { commandId: 'disp-1' } },
+      caller: callers.leader!, trustedOwner: false,
+    }) as ReturnType<typeof groupRead.readGroupDeliveryStatus>;
+    expect(delivPmDisp.messages.map(m => m.message.messageId)).toEqual(['m-disp']);
+    expect(delivLeaderDisp.messages).toEqual([]);
+  });
+
+  it('wakes activityReaders only on matching roundChanged broadcasts and ignores speechDraft', async () => {
+    const instance = { deviceId: 'dev-3g01', instanceId: 'inst-3g01' };
+    const world = { ...instance, worldId: 'w-act-' + randomUUID() };
+    const ceo = { ...world, roleId: 'ceo' };
+    const pm = { ...world, roleId: 'pm' };
+    const owner = { source: instance, principal: 'owner' as const, subjectId: 'owner', sourceGeneration: 1 };
+    const launch = 'g01-act-' + randomUUID();
+    const channel = new BroadcastChannel(launch + '/' + world.worldId);
+    let calls = 0;
+    const eventPm = { eventId: 'e-pm', kind: 'round.test', commandId: 'c-pm', commitSequence: 5, target: pm, data: {} };
+    const readers = activityPage.activityReaders({ instance, launch } as never, { localOwner: () => true } as never, (() => ({
+      request({ after, request }: { after?: number; request: { commandId: string } }) {
+        calls++;
+        if (request.commandId === 'act-q') return { position: { watermark: 5 }, events: [eventPm] };
+        if (calls === 1) return { position: { watermark: 4 }, events: [] };
+        return { position: { watermark: 5 }, events: (after ?? 0) < 5 ? [eventPm] : [] };
+      },
+    })) as never);
+
+    const sub = readers['activity.subscribe']!({
+      protocolMajor: 1, method: 'activity.subscribe', commandId: 'act-pm', target: world,
+      params: { afterSequence: 3, roleId: pm.roleId },
+    }, {
+      caller: owner, signal: new AbortController().signal, world: () => ({ get changed() { return new AbortController().signal; } }),
+    } as never)[Symbol.asyncIterator]();
+
+    try {
+      const next = sub.next();
+      await Promise.resolve();
+      expect(calls).toBe(1);
+
+      // speechDraft and another role's roundChanged must both be ignored without issuing a second finalReader request.
+      channel.postMessage({ kind: 'speechDraft', roleId: pm.roleId });
+      channel.postMessage({ kind: 'roundChanged', roleId: ceo.roleId });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(calls).toBe(1);
+
+      channel.postMessage({ kind: 'roundChanged', roleId: pm.roleId });
+      await expect(next).resolves.toMatchObject({ done: false, value: eventPm });
+      expect(calls).toBe(2);
+    } finally {
+      await sub.return?.();
+      channel.close();
+    }
+
+    // Omitting roleId wakes activity.subscribe on any role's roundChanged while still ignoring speechDraft.
+    const allChannel = new BroadcastChannel(launch + '/' + world.worldId);
+    let allCalls = 0;
+    const eventAll = { eventId: 'e-all', kind: 'round.test', commandId: 'c-all', commitSequence: 7, target: ceo, data: {} };
+    const worldReaderMap = worldReaders({ instance, launch } as never, { localOwner: () => true } as never, {
+      finalReader: () => ({
+        request({ after, request }: { after?: number; request: { commandId: string } }) {
+          allCalls++;
+          if (request.commandId === 'act-q') return { position: { watermark: 7 }, events: [eventAll] };
+          if (allCalls === 1) return { position: { watermark: 5 }, events: [] };
+          return { position: { watermark: 7 }, events: (after ?? 0) < 7 ? [eventAll] : [] };
+        },
+      }),
+    } as never);
+
+    const queryResult = await worldReaderMap['activity.query']!({
+      protocolMajor: 1, method: 'activity.query', commandId: 'act-q', target: world, params: {},
+    }, {
+      caller: owner, signal: new AbortController().signal, world: () => ({ get changed() { return new AbortController().signal; } }),
+    } as never)[Symbol.asyncIterator]().next();
+    expect(queryResult.value).toMatchObject({ events: [eventAll] });
+    expect(allCalls).toBe(1);
+
+    allCalls = 0;
+    const allSub = worldReaderMap['activity.subscribe']!({
+      protocolMajor: 1, method: 'activity.subscribe', commandId: 'act-all', target: world,
+      params: { afterSequence: 5 },
+    }, {
+      caller: owner, signal: new AbortController().signal, world: () => ({ get changed() { return new AbortController().signal; } }),
+    } as never)[Symbol.asyncIterator]();
+
+    try {
+      const nextAny = allSub.next();
+      await Promise.resolve();
+      expect(allCalls).toBe(1);
+
+      allChannel.postMessage({ kind: 'speechDraft', roleId: ceo.roleId });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(allCalls).toBe(1);
+
+      allChannel.postMessage({ kind: 'roundChanged', roleId: ceo.roleId });
+      await expect(nextAny).resolves.toMatchObject({ done: false, value: eventAll });
+      expect(allCalls).toBe(2);
+    } finally {
+      await allSub.return?.();
+      allChannel.close();
+    }
   });
 });
