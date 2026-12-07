@@ -1,6 +1,6 @@
 import { readExecutionScope, type ActivityEvent, type CompanyAddress, type RoleAddress } from '@rawdesk/contracts/base';
 import type { AccountingSnapshot, ConsumptionDetail, PublishedPriceTable, ReadAccountingParams, UsageEvidence } from '@rawdesk/contracts/accounting';
-import type { OwnerDecision } from '@rawdesk/contracts/owner';
+import type { BudgetLimitEdit, SettingDecision } from '@rawdesk/contracts/owner';
 import type { BudgetLimit, BudgetPosting, BudgetSnapshot, LedgerBalance, LedgerScope, UsageBasis, WindowReading } from '@rawdesk/contracts/round';
 import type { AccountBudgetState, StoredReservation } from './reserve.js';
 
@@ -82,7 +82,7 @@ function ledgerState(scope: LedgerScope, stored: Row | undefined, limitRow: Row 
     value.retiredWindowReserved = Math.min(Math.max(0, value.reserved - current), value.retiredWindowReserved);
     value.reserved -= value.retiredWindowReserved;
   }
-  if (rule) value.limit = rule.limit;
+  if (rule?.limit !== undefined) value.limit = rule.limit;
   else delete value.limit;
   if (scope.kind === 'accountCredits') value.creditsEnabled = rule?.creditsEnabled ?? false;
   return { id: ledgerId(scope), version: stored?.version ?? 0, value };
@@ -291,11 +291,13 @@ export function limitTarget(scope: LedgerScope) {
   return { targetId: limitTargetId(scope), row: { domain: 'budget.limit', id: ledgerId(scope) } };
 }
 
-// The command runtime consumes the verified owner challenge in this same transaction.
-export function setLimit(tx: BudgetReader, request: BudgetLimit, decision: OwnerDecision): BudgetChanges {
-  const { scope, limit } = request;
-  quantity(limit);
-  if ((scope.kind === 'accountWindow' && limit > 10000) ||
+// The command runtime checks the registered desktop or consumes a presence challenge in this transaction.
+export function setLimit(tx: BudgetReader, request: BudgetLimitEdit, decision: SettingDecision): BudgetChanges {
+  const { scope } = request;
+  const limit = request.limit === 'unlimited' ? null : request.limit;
+  if (limit !== null) quantity(limit);
+  if ((limit === null && (scope.kind === 'accountCredits' || scope.kind === 'accountMoney')) ||
+      (scope.kind === 'accountWindow' && limit !== null && limit > 10000) ||
       (scope.kind === 'company' && scope.scopeId !== tx.company.companyId)) {
     throw new RangeError('Invalid limit for this budget scope');
   }
@@ -303,16 +305,18 @@ export function setLimit(tx: BudgetReader, request: BudgetLimit, decision: Owner
   const version = ledger.value.limitVersion;
   if (decision.operation !== 'budget.setLimit' || decision.targetId !== limitTargetId(scope) ||
       decision.targetVersion !== version) throw budgetConflict('budget.limit.authorization');
-  ledger.value.limit = limit;
+  const previousLimit = ledger.value.limit ?? null;
+  if (limit === null) delete ledger.value.limit;
+  else ledger.value.limit = limit;
   ledger.value.limitVersion = version + 1;
   ledger.value.limitChangedAt = tx.commitSequence;
   const level = thresholdLevel(ledger.value);
   if (!level) delete ledger.value.notified;
   else if (ledger.value.notified && ledger.value.notified > level) ledger.value.notified = level;
-  const changes: BudgetChanges = { rows: [rowChange('budget.limit', ledger.id, version, request)], events: [{
-    eventId: JSON.stringify(['budget.limitChanged', decision.decisionId]), kind: 'budget.limitChanged',
+  const changes: BudgetChanges = { rows: [rowChange('budget.limit', ledger.id, version, limit === null ? { scope } : request)], events: [{
+    eventId: JSON.stringify(['budget.limitChanged', decision.decisionId, ledger.id, version + 1]), kind: 'budget.limitChanged',
     target: tx.company, commandId: decision.commandId, causeId: decision.decisionId,
-    data: { scope, limit, version: version + 1, ...(scope.kind === 'accountCredits' && { creditsEnabled: request.creditsEnabled ?? false }) },
+    data: { scope, previousLimit, limit, version: version + 1, ...(scope.kind === 'accountCredits' && { creditsEnabled: request.creditsEnabled ?? false }) },
   }] };
   saveLedger(changes, ledger);
   return changes;

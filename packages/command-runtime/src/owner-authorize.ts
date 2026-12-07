@@ -4,9 +4,12 @@ import type {
   CompanyAddress, ErrorCode, FailedReceipt, InstanceAddress, Receipt, RequestEnvelope, WireCommandEnvelope,
 } from '@rawdesk/contracts/base';
 import type { CompanyPairParams, CompanyUnpairParams } from '@rawdesk/contracts/devices';
+import { canonicalJson } from '@rawdesk/contracts/base';
+import { desktopEnrollmentBytes, ownerOperationBytes, sameSettingsTarget, settingsChallengeRequest, type DesktopBudgetAuth } from '@rawdesk/contracts/owner';
+import { getValidator as ownerSchema } from '@rawdesk/contracts/owner/validate';
 import { getValidator as deviceSchema } from '@rawdesk/contracts/devices/validate';
 import type {
-  ChallengeRequest, ListGrantsParams, LocalOwnerControl, OwnerAudit, OwnerChallenge, OwnerChangeReceipt, OwnerDecision, SetResourceGrantParams, SignedProof,
+  ChallengeRequest, ListGrantsParams, LocalOwnerControl, OwnerAudit, OwnerChallenge, OwnerChangeReceipt, OwnerDecision, SettingDecision, SettingsChange, SetResourceGrantParams, SignedProof,
 } from '@rawdesk/contracts/owner';
 import { changeCompanyTrust, trustRef, type companyPairings } from '@rawdesk/privacy/device-trust';
 import { resolveGrantItems } from '@rawdesk/owner-inbox/item';
@@ -27,17 +30,9 @@ export interface OwnerTarget {
   row: RowRef;
 }
 
-// Wire values are JSON. Serializing sorted entries directly also orders integer-looking
-// property names by UTF-16 code units, which rebuilding an ordinary JS object would undo.
-export function canonicalOwnerJSON(value: unknown): string {
-  if (Array.isArray(value)) return '[' + value.map(canonicalOwnerJSON).join(',') + ']';
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  const object = value as Record<string, unknown>;
-  const fields = Object.keys(object).sort().filter(key => object[key] !== undefined);
-  return '{' + fields.map(key => JSON.stringify(key) + ':' + canonicalOwnerJSON(object[key])).join(',') + '}';
-}
+export const canonicalOwnerJSON = canonicalJson;
 
-class OwnerDenial extends Error {
+export class OwnerDenial extends Error {
   constructor(readonly code: ErrorCode, readonly location: string) { super(location); }
 }
 
@@ -53,11 +48,14 @@ function failed(commandId: string, code: ErrorCode, location: string): FailedRec
 }
 
 export function challengeRequest(command: WireCommandEnvelope, targetId: string): ChallengeRequest {
-  const { method, target, expectedVersion, params: { proof: _proof, ...params } } = command;
+  const { method, target, expectedVersion } = command;
+  const bytes = ownerOperationBytes(command);
+  const operationDigest = createHash('sha256').update(bytes).digest('hex');
+  if (method === 'owner.applySettings' && target.companyId && expectedVersion === undefined)
+    return settingsChallengeRequest({ ...target, companyId: target.companyId }, bytes, operationDigest);
   if (expectedVersion === undefined || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) {
     throw new OwnerDenial('INVALID_ARGUMENT', 'expectedVersion');
   }
-  const operationDigest = createHash('sha256').update(canonicalOwnerJSON({ method, target, params, expectedVersion })).digest('hex');
   return { operation: method, operationDigest, targetId, targetVersion: expectedVersion };
 }
 
@@ -83,7 +81,7 @@ function insert(domain: string, id: string, value: Record<string, unknown>) {
 
 function auditRow(
   command: WireCommandEnvelope, caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined,
-  targetRef: string, authorizationVersion: number, decision?: OwnerDecision,
+  targetRef: string, authorizationVersion: number, decision?: Pick<OwnerDecision, 'decisionId'>,
 ) {
   const audit: OwnerAudit = {
     auditId: randomUUID(), commandId: command.commandId, identityKind: caller.principal, subjectId: caller.subjectId,
@@ -97,28 +95,31 @@ function auditRow(
 // idempotency and row conflicts. A denial commits only its audit in the same company writer.
 function ownerWriter(
   writer: TransactionPort, control: RegisteredOwnerControl | undefined,
-  auditTarget: () => { targetId: string; row?: RowRef }, validate?: () => void,
+  auditTarget: () => { targetId: string; row?: RowRef }, validate?: () => void, localOnly = false,
 ): TransactionPort {
   return {
     commit<Result extends Record<string, unknown>>(
       command: WireCommandEnvelope, caller: AuthenticatedCaller, run: (tx: WriteTransaction) => Receipt<Result>,
     ): Receipt<Result> {
-      const { proof, ...params } = command.params ?? {};
+      const { proof, desktop, ...params } = command.params ?? {};
       // The normal company receipt retains the semantic command. Its digest was calculated
-      // over the actual wire command by execute(); the signature stays out of storage.
-      const record = proof === undefined ? command : { ...command, params };
+      // over the actual wire command by execute(); presence proofs and private credentials stay out of storage.
+      const record = proof === undefined && desktop === undefined ? command : { ...command, params };
       return writer.commit<Result>(record, caller, tx => {
         let receipt: Receipt<Result>;
         try {
-          requireControl(tx.company, command, caller, control);
+          if (localOnly) {
+            if (caller.principal !== 'owner' || !sameInstance(caller.source, tx.company) ||
+                !isDeepStrictEqual(command.target, tx.company)) throw new OwnerDenial('ACCESS_DENIED', 'owner.control');
+          } else requireControl(tx.company, command, caller, control);
           validate?.();
-          if (proof && (proof as SignedProof).challenge?.controlId !== control.controlId) {
+          if (proof && (proof as SignedProof).challenge?.controlId !== control?.controlId) {
             throw new OwnerDenial('ACCESS_DENIED', 'owner.challenge.binding');
           }
           receipt = run(tx);
           // A second registered control on the same device can share the ordinary
           // owner identity, even when asking for an already-issued challenge.
-          if (command.method === 'owner.challenge' && 'result' in receipt && receipt.result.controlId !== control.controlId) {
+          if (command.method === 'owner.challenge' && 'result' in receipt && receipt.result.controlId !== control?.controlId) {
             throw new OwnerDenial('ACCESS_DENIED', 'owner.control');
           }
         } catch (error) {
@@ -151,9 +152,28 @@ export function issueOwnerChallenge(
           !Number.isSafeInteger(targetVersion) || targetVersion < 0) {
         throw new OwnerDenial('INVALID_ARGUMENT', 'owner.challenge.request');
       }
+      const { settingsBytes } = command.params;
+      const batch = operation === 'owner.applySettings';
+      if (batch) {
+        if (typeof settingsBytes !== 'string' || createHash('sha256').update(settingsBytes).digest('hex') !== operationDigest ||
+            targetId !== 'owner.settings:' + tx.company.companyId || targetVersion !== 0)
+          throw new OwnerDenial('INVALID_ARGUMENT', 'owner.challenge.settings');
+        let details;
+        try { details = JSON.parse(settingsBytes); } catch { throw new OwnerDenial('INVALID_ARGUMENT', 'owner.challenge.settings'); }
+        if (Array.isArray(details?.params?.changes)) {
+          const index = details.params.changes.findIndex((item: unknown) => !ownerSchema('#/definitions/SettingsChange')(item) ||
+            !sameSettingsTarget(item as SettingsChange, tx.company.companyId));
+          if (index >= 0) throw new OwnerDenial('INVALID_ARGUMENT', 'params.changes[' + index + ']');
+        }
+        if (!details || details.method !== operation || !isDeepStrictEqual(details.target, tx.company) ||
+            !details.params || Object.keys(details.params).length !== 1 || !ownerSchema('#/definitions/ApplySettingsParams')(details.params) ||
+            ownerOperationBytes({ method: operation, target: tx.company, params: details.params }) !== settingsBytes)
+          throw new OwnerDenial('INVALID_ARGUMENT', 'owner.challenge.settings');
+      } else if (settingsBytes !== undefined) throw new OwnerDenial('INVALID_ARGUMENT', 'owner.challenge.settings');
       const challenge: OwnerChallenge = {
+        ...(batch && { kind: 'settings' as const }),
         challengeId: randomBytes(32).toString('base64url'), controlId: control!.controlId, company: tx.company,
-        request: { operation, operationDigest, targetId, targetVersion }, expiresAtMs: now() + 60_000,
+        request: { operation, operationDigest, targetId, targetVersion, ...(batch && { settingsBytes }) }, expiresAtMs: now() + 60_000,
       };
       return {
         status: 'applied', result: challenge, changes: { rows: [insert('owner.challenge', challenge.challengeId, challenge)] },
@@ -164,7 +184,7 @@ export function issueOwnerChallenge(
 
 export function ownerAuthorization(
   command: WireCommandEnvelope, caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined,
-  target: OwnerTarget, now = Date.now,
+  target: { targetId: string; row?: RowRef }, now = Date.now,
 ): OwnerAuthorizationPort {
   return {
     consume(tx, peer, expected, proof) {
@@ -190,7 +210,7 @@ export function ownerAuthorization(
       if (!isDeepStrictEqual(expected, challenge.request) || !isDeepStrictEqual(expected, challengeRequest(command, target.targetId))) {
         throw new OwnerDenial('ACCESS_DENIED', 'owner.challenge.operation');
       }
-      if ((tx.readRow(target.row)?.version ?? 0) !== expected.targetVersion) {
+      if (target.row && (tx.readRow(target.row)?.version ?? 0) !== expected.targetVersion) {
         throw new OwnerDenial('WRITE_CONFLICT', 'expectedVersion');
       }
       const signature = Buffer.from(proof.signature, 'base64');
@@ -199,7 +219,8 @@ export function ownerAuthorization(
         throw new OwnerDenial('ACCESS_DENIED', 'owner.proof.signature');
       }
       const decision: OwnerDecision = {
-        ...expected, decisionId, challengeId: challenge.challengeId, commandId: command.commandId,
+        operation: expected.operation, operationDigest: expected.operationDigest, targetId: expected.targetId,
+        targetVersion: expected.targetVersion, decisionId, challengeId: challenge.challengeId, commandId: command.commandId,
         controlId: control.controlId, decidedAtMs,
       };
       return { decision, changes: { rows: [
@@ -208,6 +229,63 @@ export function ownerAuthorization(
       ] } };
     },
   };
+}
+
+function verifyDesktop(command: WireCommandEnvelope, control: RegisteredOwnerControl | undefined) {
+  const auth = command.params.desktop as DesktopBudgetAuth | undefined;
+  if (!control || !ownerSchema('#/definitions/DesktopBudgetAuth')(auth)) throw new OwnerDenial('ACCESS_DENIED', 'owner.desktop');
+  const { credential, endorsement } = auth!;
+  const digest = createHash('sha256').update(Buffer.from(credential, 'hex')).digest('hex');
+  const signature = Buffer.from(endorsement, 'base64');
+  if (signature.toString('base64') !== endorsement ||
+      !verify('sha256', Buffer.from(desktopEnrollmentBytes(control.controlId, digest)), control.publicKey, signature))
+    throw new OwnerDenial('ACCESS_DENIED', 'owner.desktop');
+}
+
+export type SettingsAuthority = 'presence' | 'desktop' | 'local';
+export type { SettingDecision } from '@rawdesk/contracts/owner';
+
+export function settingsWrite<Result extends Record<string, unknown>>(
+  writer: TransactionPort, command: WireCommandEnvelope, caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined,
+  target: { targetId: string; row?: RowRef }, authority: SettingsAuthority,
+  apply: (tx: TransactionReader, decisionId: string) => { result: Result; changes: DomainChanges }, now = Date.now, missingProof?: string,
+) {
+  const audited = ownerWriter(writer, control, () => target, () => {
+    if (missingProof && authority === 'presence' && !command.params.proof) throw new OwnerDenial('ACCESS_DENIED', missingProof);
+    if (authority === 'desktop') verifyDesktop(command, control);
+  }, authority === 'local');
+  return execute<Result>(audited, command, caller, {
+    ...(target.row && { versionedRow: () => target.row! }),
+    decide(tx) {
+      let decisionId: string;
+      let rows: NonNullable<DomainChanges['rows']> = [];
+      if (authority === 'presence') {
+        const expected = challengeRequest(command, target.targetId);
+        const authorized = ownerAuthorization(command, caller, control, target, now)
+          .consume(tx, control!, expected, command.params.proof as SignedProof);
+        decisionId = authorized.decision.decisionId;
+        rows = authorized.changes.rows!;
+      } else {
+        decisionId = randomUUID();
+        if (authority === 'desktop') {
+          rows = [insert('owner.desktopAuthorization', decisionId, { decisionId, controlId: control!.controlId,
+            commandId: command.commandId, operation: command.method, targetId: target.targetId }),
+            auditRow(command, caller, control, target.targetId, command.expectedVersion ?? 0, { decisionId })];
+        }
+      }
+      try {
+        const business = apply(tx, decisionId);
+        return { status: 'applied', result: business.result, changes: {
+          ...business.changes, rows: [...rows, ...business.changes.rows ?? []],
+        } };
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && typeof error.code === 'string' && Object.hasOwn(domainRetry, error.code))
+          return failed(command.commandId, error.code as ErrorCode,
+            'location' in error && typeof error.location === 'string' ? error.location : command.method);
+        throw error;
+      }
+    },
+  });
 }
 
 // The owning domain supplies the actual target row and its conditional changes.
@@ -251,6 +329,11 @@ function applyOwnerChange(writer: TransactionPort, command: WireCommandEnvelope,
   });
 }
 
+export function grantChanges(tx: TransactionReader, grant: SetResourceGrantParams['grant'], decision: SettingDecision) {
+  return { rows: [...setGrant(tx, grant, decision).rows,
+    ...resolveGrantItems(tx, grant, tx.readRow(grantRef(grant))?.value.granted === true)] };
+}
+
 export function executeSetGrant(
   writer: TransactionPort, command: RequestEnvelope<'privacy.setGrant', CompanyAddress, SetResourceGrantParams>,
   caller: AuthenticatedCaller, control: RegisteredOwnerControl | undefined, now = Date.now,
@@ -263,9 +346,7 @@ export function executeSetGrant(
     () => {
       if (!validGrant(grant)) throw new OwnerDenial('INVALID_ARGUMENT', 'params.grant');
     });
-  return applyOwnerChange(audited, command, caller, control, target, (tx, decision) => ({
-    rows: [...setGrant(tx, grant, decision).rows, ...resolveGrantItems(tx, grant, tx.readRow(grantRef(grant))?.value.granted === true)],
-  }), now);
+  return applyOwnerChange(audited, command, caller, control, target, (tx, decision) => grantChanges(tx, grant, decision), now);
 }
 
 type CompanyTrustCommand = (

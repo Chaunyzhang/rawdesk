@@ -8,7 +8,7 @@ private func nonempty(_ value: Any?) throws -> String {
     guard let text = value as? String, !text.isEmpty else { throw Failure("INVALID_ARGUMENT") }
     return text
 }
-private func integer(_ value: Any?) throws -> Int64 {
+func integer(_ value: Any?) throws -> Int64 {
     guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue >= 0,
           n.doubleValue <= 9_007_199_254_740_991, n.doubleValue == Double(n.int64Value) else { throw Failure("INVALID_ARGUMENT") }
     return n.int64Value
@@ -74,18 +74,6 @@ private func cliSummary(_ packet: Object, request: Object, issuer: Object) throw
         var lines = [try nonempty(binding["operation"]), try displayJSON(boundTarget)]
         if method == "approvals.reject" { lines.append("驳回原因 " + (try nonempty(params["reason"]))) }
         return lines.joined(separator: "\n")
-    case "budget.setLimit":
-        guard let limit = params["limit"] as? Object, let scope = limit["scope"] as? Object else { throw Failure("INVALID_ARGUMENT") }
-        let amount = NSDecimalNumber(value: try integer(limit["limit"]))
-        let percent = scope["kind"] as? String == "accountWindow"
-        let unit = percent ? "%" : try nonempty(scope["currency"])
-        var summary = "上限 " + amount.dividing(by: percent ? 100 : 1_000_000).stringValue + " " + unit + "\n" + (try displayJSON(scope))
-        if scope["kind"] as? String == "accountCredits" {
-            let enabled = limit["creditsEnabled"] ?? false
-            guard let flag = enabled as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { throw Failure("INVALID_ARGUMENT") }
-            summary = (flag.boolValue ? "允许动用 credits：开启" : "允许动用 credits：关闭") + "\n" + summary
-        }
-        return summary
     case "privacy.setGrant", "approvals.setRules":
         return try displayJSON(params)
     default: throw Failure("INVALID_ARGUMENT")
@@ -111,7 +99,9 @@ func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instan
     let challenge = try object(data)
     guard let request = challenge["request"] as? Object else { throw Failure("INVALID_ARGUMENT") }
     let device = challenge["kind"] as? String == "device"
-    try check(device ? challenge["company"] == nil : challenge["kind"] == nil && challenge["device"] == nil, "INVALID_ARGUMENT")
+    let settings = request["operation"] as? String == "owner.applySettings"
+    try check(device ? challenge["company"] == nil : challenge["device"] == nil &&
+              (settings ? challenge["kind"] as? String == "settings" : challenge["kind"] == nil), "INVALID_ARGUMENT")
     let issuer = try address(challenge[device ? "device" : "company"], company: !device)
     try check(issuer["instanceId"] as? String == instanceId, "INSTANCE_MISMATCH")
     try check(challenge["controlId"] as? String == control, "OWNER_KEY_UNAVAILABLE")
@@ -125,12 +115,20 @@ func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instan
     }
     let version = try integer(request["targetVersion"]), expiry = try integer(challenge["expiresAtMs"])
     var reason = "确认 \(operation)，目标 \(target)，版本 \(version)（实例 \(instanceId)）"
-    if let cliPacket {
-        reason += "\n" + (try cliSummary(cliPacket, request: request, issuer: issuer))
-        reason += "\n" + (try displayJSON(issuer))
+    if settings || (cliPacket != nil && operation == "budget.setLimit") {
+        let details: String
+        if let cliPacket {
+            details = try nonempty(cliPacket["details"])
+        } else {
+            try check(shown == request["operationDigest"] as? String, "OWNER_DIGEST_MISMATCH")
+            details = try nonempty(request["settingsBytes"])
+        }
+        reason = try settingsPrompt(data, details: details)
+    } else if let cliPacket {
+        reason += "\n" + (try cliSummary(cliPacket, request: request, issuer: issuer)) + "\n" + (try displayJSON(issuer))
     } else {
         try check(shown != nil && validHex(shown!, count: 64) && request["operationDigest"] as? String == shown, "OWNER_DIGEST_MISMATCH")
-        // Only the details-bearing protocol can display the signed amount and switch.
+        // Only the details-bearing protocol can display the signed credits switch.
         if operation == "budget.setLimit" && target.hasPrefix("budget.limit:accountCredits:") { throw Failure("PROTOCOL_UNSUPPORTED") }
     }
     func fresh() throws { try check(Date().timeIntervalSince1970 * 1000 < Double(expiry), "OWNER_CHALLENGE_EXPIRED") }
@@ -140,20 +138,43 @@ func confirmedChallenge(_ data: Data, shown: String?, cliPacket: Object?, instan
     return try signature(data)
 }
 
+// v2 is shared by the developer desktop and CLI. Delegation on that protocol
+// is confined to development instances and explicitly confirmed by the owner.
+func enrollOwner(_ data: Data, instanceId: String, cli: Bool, presence: (String) throws -> Void,
+                 registeredPoint: () throws -> Data, signature: (Data) throws -> Data) throws -> Data {
+    let desktop = String(decoding: data, as: UTF8.self)
+    let reason: String
+    if desktop.isEmpty {
+        reason = "为 RawDesk 实例 \(instanceId) 登记本人控制端"
+    } else {
+        guard validHex(desktop, count: 64), !cli || instanceId.hasPrefix("dev-") else { throw Failure("INVALID_ARGUMENT") }
+        reason = try desktopEnrollmentPrompt(instanceId)
+    }
+    try presence(reason)
+    let pub = try registeredPoint(), id = controlID(pub)
+    var record = ["controlId": id, "publicKey": pub.base64EncodedString()]
+    if !desktop.isEmpty {
+        let bytes = Data(("RawDesk/desktop-budget/v1\n" + id + "\n" + desktop).utf8)
+        record["endorsement"] = try signature(bytes).base64EncodedString()
+    }
+    return try json(record)
+}
+
 func ownerResponse(_ op: String, data: Data, digest shown: String?, vault: Vault, hash: String, cli: Bool = false) throws -> Data {
     let instance = vault.instance
     if op == "enroll" {
         return try withInstallationLock(instance, nonblocking: true) { _ in
-            try confirm("为 RawDesk 实例 \(instance.id) 登记本人控制端", instance: instance)
-            var key = try vault.key(.control)
-            if key == nil {
-                try check(try vault.record("control") == nil && !exists(instance.directory.appendingPathComponent("owner-control.json")), "OWNER_KEY_UNAVAILABLE")
-                key = try vault.createKey(.control, hash: hash)
-            }
-            let original = try vault.record("control")
-            let pub = try vault.publicPoint(.control, registered: original)
-            if original == nil { try vault.store(pub, as: "control") }
-            return try json(["controlId": controlID(pub), "publicKey": pub.base64EncodedString()])
+            try enrollOwner(data, instanceId: instance.id, cli: cli, presence: { try confirm($0, instance: instance) },
+                            registeredPoint: {
+                let original = try vault.record("control")
+                if try vault.key(.control) == nil {
+                    try check(original == nil && !exists(instance.directory.appendingPathComponent("owner-control.json")), "OWNER_KEY_UNAVAILABLE")
+                    _ = try vault.createKey(.control, hash: hash)
+                }
+                let pub = try vault.publicPoint(.control, registered: original)
+                if original == nil { try vault.store(pub, as: "control") }
+                return pub
+            }, signature: { try sign($0, with: vault.requireKey(.control)) })
         }
     }
     guard op == "confirm" else { throw Failure("INVALID_ARGUMENT") }

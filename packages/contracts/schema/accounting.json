@@ -30,7 +30,7 @@
         "properties": {
           "method": {"const": "budget.setLimit"},
           "target": {"$ref": "base.json#/definitions/CompanyAddress"},
-          "params": {"$ref": "#/definitions/SetAccountingLimitParams"}
+          "params": {"$ref": "#/definitions/SaveAccountingLimitParams"}
         },
         "required": ["expectedVersion"],
         "x-result": {"$ref": "owner.json#/definitions/OwnerChangeReceipt"}
@@ -100,6 +100,15 @@
       },
       "dependencies": {"includeAccountLimits": ["accountRef"]},
       "allOf": [{"$ref": "base.json#/definitions/ScopeOwnership"}]
+    },
+    "SaveAccountingLimitParams": {
+      "x-legacy": "SetAccountingLimitParams",
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "limit": {"$ref": "owner.json#/definitions/BudgetLimitEdit"},
+        "proof": {"$ref": "owner.json#/definitions/SignedProof"}, "desktop": {"$ref": "owner.json#/definitions/DesktopBudgetAuth"}
+      },
+      "required": ["limit"], "oneOf": [{"required": ["proof"]}, {"required": ["desktop"]}]
     },
     "SetAccountingLimitParams": {
       "type": "object", "additionalProperties": false,

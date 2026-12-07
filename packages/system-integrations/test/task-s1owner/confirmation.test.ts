@@ -13,9 +13,9 @@ it.runIf(process.platform === 'darwin')('checks both digests and shows only boun
   const target = { instanceId: 'test', companyId: 'C', deviceId: 'D' };
   const binding = canonicalJson({ actionId: 'action', operation: 'merge', target: {
     pullRequest: { repository: 'org/repo', number: 42 }, targetBranch: 'release', headSha: 'a'.repeat(40) } });
-  const change = (method: string, params: Record<string, unknown>) => {
+  const change = (method: string, params: Record<string, unknown>, targetId = 'row') => {
     const details = canonicalJson({ target, method, params, expectedVersion: 3 });
-    const request = { operation: method, targetId: 'row', targetVersion: 3, operationDigest: hash(details) };
+    const request = { operation: method, targetId, targetVersion: 3, operationDigest: hash(details) };
     const challenge = canonicalJson({ company: target, controlId: 'owner', challengeId: 'nonce', expiresAtMs: Number.MAX_SAFE_INTEGER, request });
     return { challenge, packet: { details, binding } };
   };
@@ -35,7 +35,7 @@ it.runIf(process.platform === 'darwin')('checks both digests and shows only boun
   const v1 = verify({ challenge: approval.challenge, shown: hash(approval.packet.details) });
   expect(v1.bytes).toBe(result.bytes);
   expect(v1.prompt).toBe('确认 approvals.reject，目标 row，版本 3（实例 test）');
-  expect(verify(change('budget.setLimit', { limit: { scope: { kind: 'company', currency: 'USD' }, limit: 1250000 } })).prompt).toContain('1.25 USD');
+  expect(verify(change('budget.setLimit', { limit: { scope: { kind: 'company', scopeId: 'C', currency: 'USD' }, limit: 1250000 } }, 'budget.limit:company:C')).prompt).toContain('1.25 USD');
   expect(verify(change('privacy.setGrant', { grant: { credentialRef: 'sales-key', granted: false } })).prompt).toContain('sales-key');
   expect(verify(change('approvals.setRules', { rules: [{ operation: 'deploy' }] })).prompt).toContain('deploy');
 });
