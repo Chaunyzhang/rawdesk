@@ -20,7 +20,7 @@ export interface DraftInput {
   reconnect?: boolean; peer?: PeerLink; launch?: Launch;
 }
 export type DraftSink = (input: DraftInput) => Promise<unknown>;
-export type RoundNotice = { round: RoundRef; clear: boolean };
+export type RoundNotice = { round: RoundRef; clear: boolean; terminal?: boolean; speechBodies?: string[] };
 export type RoundCommit = { changes: RoundNotice[]; commitSequence: number; committedAtMs: number };
 type Signal = { kind: 'roundChanged' | 'speechDraft'; roleId: string };
 const domains = ['execution.finalEvidence', 'execution.mailSource', 'execution.toolProgress', 'memory.original'];
@@ -32,15 +32,24 @@ export function collectRoundNotice(changed: Map<string, RoundNotice>, { ref, nex
   const round = (attempt ? (value.binding as { round?: RoundRef })?.round : value.round) as RoundRef | undefined;
   if (!round) return;
   const activity = value.activity as { kind: string; parentToolCallId?: string } | undefined;
-  const clear = attempt ? !!value.terminalSourceId || !['inRound', 'starting', 'waitingOwner'].includes(String(value.state)) :
-    ref.domain === 'execution.finalEvidence' && activity?.kind === 'speech' && !activity.parentToolCallId;
-  changed.set(round.attemptId, { round, clear: clear || changed.get(round.attemptId)?.clear === true });
+  const terminal = attempt && (!!value.terminalSourceId || !['inRound', 'starting', 'waitingOwner'].includes(String(value.state)));
+  const speech = ref.domain === 'execution.finalEvidence' && activity?.kind === 'speech' && !activity.parentToolCallId;
+  const clear = attempt ? terminal : speech;
+  const prior = changed.get(round.attemptId);
+  const bodies = [...(prior?.speechBodies ?? []), ...(speech && typeof value.body === 'string' ? [value.body] : [])];
+  changed.set(round.attemptId, {
+    round,
+    clear: clear || prior?.clear === true,
+    ...((terminal || prior?.terminal) && { terminal: true }),
+    ...(bodies.length && { speechBodies: bodies }),
+  });
 }
 
 type LiveDraft = {
   round: RoundRef; segmentId: string; text: string; sequence: number; firstDeltaAtMs: number;
-  baseWatermark: number; causeId: string; holder: AuthenticatedRoundLink['peer'];
-  published?: { value: SpeechDraft; firstDeltaAtMs: number; baseWatermark: number }; timer?: NodeJS.Timeout;
+  baseWatermark: number; speechWatermark: number; superseded: string[];
+  causeId: string; holder: AuthenticatedRoundLink['peer'];
+  publishedSegmentId?: string; published?: { value: SpeechDraft; firstDeltaAtMs: number; baseWatermark: number }; timer?: NodeJS.Timeout;
 };
 
 function snapshot(draft: LiveDraft) {
@@ -50,12 +59,21 @@ function snapshot(draft: LiveDraft) {
 
 // Use the same read transaction as the mailbox, even if the writer's wake-up
 // has not arrived. A completed paragraph also ends its draft in a running turn.
-function closedSince(db: DatabaseSync, attemptId: string, after: number) {
-  return !!db.prepare(`SELECT 1 FROM current_rows WHERE domain='occupancy.attempt' AND id=?
-    AND (value_json->>'$.terminalSourceId' IS NOT NULL OR value_json->>'$.state' NOT IN ('starting','inRound','waitingOwner'))
-    UNION ALL SELECT 1 FROM current_rows WHERE domain='execution.finalEvidence' AND commit_sequence>?
-      AND value_json->>'$.round.attemptId'=? AND value_json->>'$.activity.kind'='speech'
-      AND value_json->>'$.activity.parentToolCallId' IS NULL LIMIT 1`).get(attemptId, after, attemptId);
+function roundClosure(db: DatabaseSync, attemptId: string, after: number, superseded: readonly string[]): 'open' | 'superseded' | 'closed' {
+  const terminal = db.prepare(`SELECT 1 FROM current_rows WHERE domain='occupancy.attempt' AND id=?
+    AND (value_json->>'$.terminalSourceId' IS NOT NULL OR value_json->>'$.state' NOT IN ('starting','inRound','waitingOwner')) LIMIT 1`).get(attemptId);
+  if (terminal) return 'closed';
+  const rows = db.prepare(`SELECT value_json->>'$.body' AS body FROM current_rows
+    WHERE domain='execution.finalEvidence' AND commit_sequence>? AND value_json->>'$.round.attemptId'=?
+      AND value_json->>'$.activity.kind'='speech' AND value_json->>'$.activity.parentToolCallId' IS NULL
+    ORDER BY commit_sequence,rowid`).all(after, attemptId);
+  if (!rows.length) return 'open';
+  const pending = [...superseded];
+  for (const row of rows) {
+    if (!pending.length || pending[0] !== row.body) return 'closed';
+    pending.shift();
+  }
+  return 'superseded';
 }
 
 // One instance in the world's shared read worker, including when there are no subscribers.
@@ -74,13 +92,14 @@ export class RoundUpdates {
     if (last?.attemptId === draft.round.attemptId) delete last.publishedAt;
   }
 
-  private publish(draft: LiveDraft) {
+  private publish(draft: LiveDraft, emit = true) {
     const roleId = draft.round.role.roleId;
     clearTimeout(draft.timer);
     delete draft.timer;
     this.lastDelta.get(roleId)!.publishedAt = Date.now();
+    draft.publishedSegmentId = draft.segmentId;
     draft.published = snapshot(draft);
-    this.notify({ kind: 'speechDraft', roleId });
+    if (emit) this.notify({ kind: 'speechDraft', roleId });
     return draft.published;
   }
 
@@ -117,9 +136,15 @@ export class RoundUpdates {
     let draft = this.drafts.get(roleId);
     if (!draft || !equal(draft.round, round) || draft.segmentId !== report.segmentId) {
       clearTimeout(draft?.timer);
+      const prior = draft?.round.attemptId === attemptId ? draft : undefined;
+      const superseded = prior ? [...prior.superseded, prior.text] : [];
+      const speechWatermark = prior ? prior.speechWatermark : tx.commitSequence;
       draft = { round, segmentId: report.segmentId, text: '', sequence: report.sequence, firstDeltaAtMs: report.observedAtMs,
-        baseWatermark: tx.commitSequence, causeId: intent.causeId, holder: tx.world,
-        ...(draft?.round.attemptId === attemptId && draft.published && { published: draft.published }) };
+        baseWatermark: tx.commitSequence, speechWatermark, superseded, causeId: intent.causeId, holder: tx.world,
+        ...(prior?.published && {
+          published: prior.published,
+          ...(prior.publishedSegmentId && { publishedSegmentId: prior.publishedSegmentId }),
+        }) };
       this.drafts.set(roleId, draft);
     }
     draft.text += report.delta;
@@ -131,12 +156,41 @@ export class RoundUpdates {
   }
 
   committed({ changes, commitSequence, committedAtMs }: RoundCommit) {
-    for (const { round, clear } of changes) {
+    for (const { round, clear, terminal, speechBodies } of changes) {
       const roleId = round.role.roleId;
       if (commitSequence >= (this.lastCommit.get(roleId)?.commitSequence ?? 0))
         this.lastCommit.set(roleId, { commitSequence, committedAtMs });
       const draft = this.drafts.get(roleId);
-      if (clear && draft?.round.attemptId === round.attemptId && commitSequence > draft.baseWatermark) this.clear(draft);
+      if (!clear || draft?.round.attemptId !== round.attemptId) {
+        this.notify({ kind: 'roundChanged', roleId });
+        continue;
+      }
+      if (terminal) {
+        if (commitSequence > draft.baseWatermark) this.clear(draft);
+      } else if (commitSequence > draft.speechWatermark) {
+        if (draft.superseded.length && speechBodies?.length) {
+          let cleared = false;
+          for (const body of speechBodies) {
+            if (draft.superseded.length && draft.superseded[0] === body) {
+              draft.superseded.shift();
+            } else {
+              this.clear(draft);
+              cleared = true;
+              break;
+            }
+          }
+          if (cleared) {
+            this.notify({ kind: 'roundChanged', roleId });
+            continue;
+          }
+          draft.speechWatermark = commitSequence;
+          if (draft.publishedSegmentId && draft.publishedSegmentId !== draft.segmentId) {
+            this.publish(draft, false);
+          }
+        } else {
+          this.clear(draft);
+        }
+      }
       this.notify({ kind: 'roundChanged', roleId });
     }
   }
@@ -145,12 +199,13 @@ export class RoundUpdates {
     const draft = this.drafts.get(role.roleId);
     let visible: LiveDraft['published'];
     if (draft && equal(draft.round.role, role)) {
-      if (closedSince(db, draft.round.attemptId, draft.baseWatermark)) this.clear(draft);
+      const closure = roundClosure(db, draft.round.attemptId, draft.speechWatermark, draft.superseded);
+      if (closure === 'closed') this.clear(draft);
       else if (canReadMailSource(db, viewer, { holder: draft.holder, sourceId: draft.causeId })) {
         visible = subscription ? draft.published : snapshot(draft);
         // A new segment can be waiting for the throttle while its predecessor
         // becomes durable. Replace the old displayed text in this same snapshot.
-        if (visible && visible.baseWatermark < draft.baseWatermark && closedSince(db, draft.round.attemptId, visible.baseWatermark))
+        if (visible && draft.publishedSegmentId !== draft.segmentId && closure === 'superseded')
           visible = this.publish(draft);
       }
     }

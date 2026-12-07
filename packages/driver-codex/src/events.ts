@@ -17,7 +17,7 @@ function count(value: unknown): number {
   return value;
 }
 export type Evidence = { header: FrameHeader; sourceRef: string; sequence: number; observedAtMs: number };
-export type TurnBinding = { target: VendorRoundRef; consumptionId: string; model?: string };
+export type TurnBinding = { target: VendorRoundRef; consumptionId: string; model?: string; speechDrafts?: Map<string, string> };
 
 type Totals = { totalTokens: number; inputTokens: number; cachedInputTokens: number; outputTokens: number;
   cacheWriteInputTokens?: number; reasoningOutputTokens?: number };
@@ -158,6 +158,15 @@ export function turnObservations(method: string, p: Fields, binding: TurnBinding
   if (method === 'turn/completed' && turn) {
     const state = turn.status;
     if (state !== 'completed' && state !== 'interrupted' && state !== 'failed') throw Error('Unexpected Codex terminal status');
+    const reports: SessionObservation[] = [];
+    if (binding.speechDrafts?.size) {
+      for (const [itemId, body] of binding.speechDrafts) {
+        if (body) reports.push({ kind: 'driver.activity', target,
+          header: { ...header, requestId: JSON.stringify([header.requestId, 'driver.activity', itemId]) },
+          sourceRef: sourceRef + '/speech/' + itemId, activity: { kind: 'speech' }, body });
+      }
+      binding.speechDrafts.clear();
+    }
     const report: RoundTerminal = { kind: 'driver.terminal', header, sourceRef, state, target, activityVersion: 1 };
     const final = Array.isArray(turn.items) && turn.items.findLast(i => i.type === 'agentMessage' && i.phase === 'final_answer');
     if (final && typeof final.text === 'string') report.finalText = final.text;
@@ -167,13 +176,15 @@ export function turnObservations(method: string, p: Fields, binding: TurnBinding
         : e.codexErrorInfo === 'usageLimitExceeded' ? 'ACCOUNT_QUOTA_EXHAUSTED' : 'VENDOR_ERROR',
         evidenceLevel: 'direct', vendorReason: typeof e.message === 'string' && e.message ? e.message : JSON.stringify(e) };
     }
-    return [report];
+    reports.push(report);
+    return reports;
   }
   if (method === 'item/started' || method === 'item/completed') {
     const item = fields(p.item);
     const completed = method === 'item/completed';
     const detail = activity(item, completed);
     if (detail.kind === 'speech' && (!completed || typeof item.text !== 'string' || !item.text)) return [];
+    if (detail.kind === 'speech') binding.speechDrafts?.delete(string(item.id));
     if (completed && detail.kind === 'toolResult') {
       return [{ kind: 'driver.toolResult', target, header, sourceRef, activity: { ...detail,
         vendorResult: JSON.stringify(item), isError: item.status === 'failed' || item.status === 'declined' },
@@ -183,8 +194,11 @@ export function turnObservations(method: string, p: Fields, binding: TurnBinding
     return [{ kind: 'driver.activity', target, header, sourceRef, activity: detail, body }];
   }
   if (typeof p.itemId === 'string' && typeof p.delta === 'string' && p.delta) {
-    if (method === 'item/agentMessage/delta') return [{ kind: 'driver.speechDraft', target, header,
-      segmentId: p.itemId, delta: p.delta, sequence: evidence.sequence, observedAtMs: evidence.observedAtMs }];
+    if (method === 'item/agentMessage/delta') {
+      binding.speechDrafts?.set(p.itemId, (binding.speechDrafts.get(p.itemId) ?? '') + p.delta);
+      return [{ kind: 'driver.speechDraft', target, header,
+        segmentId: p.itemId, delta: p.delta, sequence: evidence.sequence, observedAtMs: evidence.observedAtMs }];
+    }
     if (method === 'item/commandExecution/outputDelta') return [{ kind: 'driver.toolProgress', target, header,
       reading: { toolCallId: p.itemId, sourceSequence: evidence.sequence, body: p.delta } }];
   }

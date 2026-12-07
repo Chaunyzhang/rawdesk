@@ -29,7 +29,12 @@ function fieldIssue(issue: Issue) {
 function reject(command: WireCommandEnvelope, { path, hint }: ReturnType<typeof fieldIssue>): never {
   if (command?.method === 'organization.create') {
     if (path === '/expectedVersion') hint = '建业务或岗位时，expectedVersion 必须是 0。';
-    if (path === '/params/kind') hint = 'kind 只能是 node 或 role，建业务用 node。';
+    if (path === '/params/kind') {
+      const params = object(command.params) ? command.params : undefined;
+      hint = params?.kind === 'node' && Object.hasOwn(params, 'selection')
+        ? '只有 kind="role" 才允许传 selection，建业务（kind="node"）不要传 selection。'
+        : 'kind 只能是 node 或 role，建业务用 node。';
+    }
     if (path === '/params/displayName') hint = '用 displayName 填写业务或岗位的名称（非空字符串）。';
   }
   if (command?.method === 'assignments.dispatch' || command?.method === 'conversation.send') {

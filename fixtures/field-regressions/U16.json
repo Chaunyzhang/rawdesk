@@ -3,9 +3,12 @@
   "source": "真实使用 · #16",
   "operation": "让 Agent 分段回答，在轮中查看首段、插话并打断。",
   "observed": "长回答要等整段生成才出现。",
-  "status": "pendingOwner",
+  "status": "enforced",
   "owner": "F08",
-  "b": null,
+  "b": {
+    "path": "apps/engine/test/stage-3/task-3f-08/field.test.ts",
+    "name": "U16 streams same-round incremental drafts before terminal, survives fast multi-segment commits of identical text and retains spoken content after interrupt"
+  },
   "assertion": "新增，对同轮两段增量逐次核草稿，首段先于终态，打断后保留已说内容。",
   "d": "厂商，三家流式输出、中途打断及重新订阅。",
   "f": {
@@ -13,5 +16,9 @@
     "evidence": null,
     "required": "三家原轮首段、首字绘制、终态、插话/打断及已说内容。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "6fd7476（初修前）及 e4cd7c2（Neon r1 复审前）实测失败：(1) 6fd7476 下 round-updates.ts 两段同文切换清空草稿（expected undefined to deeply equal { text: '同文' }）、activity.subscribe 未唤醒超时（5000ms）及 Claude/Codex 流式打断丢失已说正文（expected ['driver.terminal'] to deeply equal ['driver.activity','driver.terminal']）；(2) e4cd7c2 上 r1 新增回归全部实测红测失败：committed() 后定时器前立即订阅 read() 返回 undefined 误闪 draftCleared、同事务 speechBodies ['第一段','第二段'] 未清当前草稿、roundClosure 按 id 序错排 '/block/10' 早于 '/block/2'、Claude 重试流泄漏与带 error assistant 重发、Codex 刷出 activity 复用 terminal.header.requestId。",
+    "green": "e4cd7c2 + Task-F08 返工交付工作树：修复 round-updates.ts、readers.ts、driver-claude 与 driver-codex 后，全部具名 B 层用例、Engine 停启切片及三家 D 层切片通过。"
+  }
 }
