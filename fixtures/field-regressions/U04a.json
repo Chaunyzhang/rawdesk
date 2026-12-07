@@ -16,11 +16,15 @@
     ]
   },
   "assertion": "已有，组织摘要给出变动和明细引用，正文没有展开内部记录。",
-  "d": "读侧，经正式接口建业务，读到摘要并可打开原修订。",
+  "d": "读侧（apps/engine/test/slice-3f-08/views.slice.test.ts），经正式接口建业务，读到摘要并可打开原修订。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
     "required": "老板看到的摘要、可打开的对应修订号。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "62e994e~1（e71093d）：organization-commands 与收件投影把大段内部字段直接序列给老板看，缺简短中文摘要与修订关联（注：当时使用 company 契约，早于 184d375 world 改名与 cbab3fa #19 通知统一）。",
+    "green": "原修 62e994e，cbab3fa（i19）保持系统通知摘要、4eecf60（F08）D 切片 views.slice.test.ts 验证 1200 字提示词修订仅输出 <160 字摘要且 revisions.read 可读原修订；B 用例 organization.test.ts #4 在 4eecf60 通过。"
+  }
 }

@@ -56,11 +56,15 @@ export function inspectCatalog(rows, previous, owner, log = console.log, host = 
     else if (old.b && !row.b) errors.push(old.id + ' 已登记的断言缺失');
     else if (old.status === 'externalProductPending' && row.status === 'pendingOwner') errors.push(old.id + ' 产品待验被移除');
   }
+  const seenCases = new Map();
+  const closed = owner === 'F12' || (previous.length > 0 && previous.every(entry => entry.status !== 'pendingOwner'));
+  if (closed && !byId.has('U22')) errors.push('U22 条目缺失');
   for (const row of rows) {
     const { id, owner: responsible, status, b } = row;
     const fail = message => errors.push(id + ' ' + message);
     if (![row.operation, row.observed, row.source, row.assertion, row.d, row.applicableFrom, row.f?.status, responsible].every(nonempty)
       || !Object.hasOwn(row.f ?? {}, 'evidence') || !Object.hasOwn(initial, status)) fail('登记字段缺失或状态无效');
+    if (closed && !nonempty(row.f?.required)) fail('缺 F 核验要求');
     if (status === 'pendingOwner') {
       if (b !== null) fail('pendingOwner 的 B 定位应为空，认领时随断言升态');
       log(id + ' pendingOwner ' + responsible + ' · ' + row.assertion);
@@ -82,6 +86,11 @@ export function inspectCatalog(rows, previous, owner, log = console.log, host = 
         if (b.path !== performanceScript || b.name !== id) fail('快测条目须登记共享脚本及本编号');
       } else if (!/^(apps|packages)\/[\w./-]+\/test\/[\w./-]+\.test\.tsx?$/.test(b.path) ||
         b.path.split('/').includes('..') || /\.(slice|stage)\.test\./.test(b.path) || b.path === dispatchSlice) fail('不是 B 层入口 ' + b.path);
+      if (closed && nonempty(b?.path) && nonempty(b?.name)) {
+        const key = b.path + '\0' + b.name;
+        if (seenCases.has(key)) fail('B 断言与 ' + seenCases.get(key) + ' 重复');
+        else seenCases.set(key, id);
+      }
     }
     if (row.platforms !== undefined && (!b || performanceId(id) || !Array.isArray(row.platforms) ||
       row.platforms.length === 0 || new Set(row.platforms).size !== row.platforms.length ||
@@ -90,18 +99,26 @@ export function inspectCatalog(rows, previous, owner, log = console.log, host = 
     }
     if (b?.fixture !== undefined && (b.fixture !== 'macos-updater-xctest' ||
       row.platforms?.length !== 1 || row.platforms[0] !== 'darwin')) fail('B 原生夹具与适用平台不符');
-    if ((status === 'enforced' && old?.status !== 'enforced') || (b && old?.status === 'externalProductPending' && !old.b)) {
+    if ((status === 'enforced' && old?.status !== 'enforced') || (b && old?.status === 'externalProductPending' && !old.b) ||
+      (closed && (status === 'enforced' || (status === 'externalProductPending' && b)))) {
       if (![row.proof?.red, row.proof?.green].every(nonempty)) fail('缺旧版红、新版绿的版本和证据');
     }
   }
   const speeds = rows.filter(row => performanceId(row.id) && row.status === 'enforced');
-  if (speeds.length === 1) errors.push('U03/U14 共用快测，必须同时启用');
+  if (speeds.length === 1 || (closed && speeds.length !== 2)) errors.push('U03/U14 共用快测，必须同时启用');
   if (errors.length) throw Error([...new Set(errors)].join('\n'));
   const fields = rows.filter(row => row.b && row.status !== 'pendingOwner' && !performanceId(row.id)).filter(row => {
     if (!row.platforms || row.platforms.includes(host)) return true;
     log(row.id + ' B 不适用于 ' + host + ' · 登记平台 ' + row.platforms.join(', '));
     return false;
   });
+  if (closed) {
+    const counts = { enforced: 0, pendingOwner: 0, externalProductPending: 0 };
+    for (const row of rows) counts[row.status]++;
+    log('现场清单收口统计 enforced=' + counts.enforced + ' pendingOwner=' + counts.pendingOwner +
+      ' externalProductPending=' + counts.externalProductPending + ' · ' + host + ' 实选B=' + fields.length +
+      (speeds.length === 2 ? '+2(U03,U14)' : ''));
+  }
   return { fields, quick: speeds.length === 2 };
 }
 

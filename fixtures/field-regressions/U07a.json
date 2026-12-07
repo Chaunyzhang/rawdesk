@@ -10,11 +10,15 @@
     "name": "reads a discovered Agent, registers and binds it, and prepares a real round from the cached profile"
   },
   "assertion": "已有，用已发现档案绑定 RAW，第一封信开轮取得对应 Agent。",
-  "d": "登录，实际发现、选择、发送首信并验证所开岗位。",
+  "d": "登录（apps/supervisor/test/slice-i7/discovery.slice.test.ts、apps/engine/test/slice-i17/agents.slice.test.ts），实际发现、选择、发送首信并验证所开岗位。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
     "required": "桌面发现、选择 RAW 的 Agent、首信与实际开轮号。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "941f6d9~1（8a90fc8）：缺少本机 Agent 自动扫描、cached profile 与 agents.list/bindings 公开读口，RAW 未能选配或绑定已发现档案（注：早于 1eada77 i17 及 184d375 world 改名）。",
+    "green": "原修 941f6d9（i7），1eada77（i17）迁为 Agent 选配模型，43412ff（F04）与 9508d0d（del1）按现行 {accounts, localAgents} 格式验证；B 用例 task-i7/agents.test.ts 与 D 切片在 4eecf60 通过。"
+  }
 }

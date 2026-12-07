@@ -11,11 +11,15 @@
     "coverage": "在真实 SQLite 核对同一提交内的任命和提醒版本，其他岗位、原因和工作范围的提醒仍开着。"
   },
   "assertion": "已有，岗位已有可用任命时只撤同原因同范围的旧提醒。",
-  "d": "登录，恢复原任命后刷新并核相邻岗位提醒仍在。",
+  "d": "登录（apps/engine/test/slice-i17/agents.slice.test.ts、apps/supervisor/test/stage-2/task-wire/mailbox-accounts.slice.test.ts），恢复原任命后刷新并核相邻岗位提醒仍在。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
     "required": "原岗位恢复任命的回执、原提醒及相邻岗位的提醒状态。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "4cd2b1f~1（941f6d9）：选配可用 Agent 后未在同一提交撤销同岗位同原因同范围的 execution.accountMissing 提醒；184d375 时由多条用例混测，缺不误撤相邻岗位/原因/范围提醒的独立断言。",
+    "green": "原修 4cd2b1f（i10），43412ff（F04）新增独立 B 用例 task-3f-04/appointments.test.ts（U11 同提交版本号从 1→2 并保留相邻岗位、causes 与 scopes 为 open），经 573bb36/9508d0d 在 4eecf60 通过。"
+  }
 }

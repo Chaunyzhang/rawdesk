@@ -10,7 +10,7 @@
     "name": "U02 omits desktop inputs in an open-source checkout"
   },
   "assertion": "新增，开源单仓输入产生的打包计划不含未安装的桌面清单路径。",
-  "d": "安装，实际无桌面组件的包能生成并被安装器接受。",
+  "d": "安装（packages/system-integrations/test/slice-3f-09/install.slice.test.ts），实际无桌面组件的包能生成并被安装器接受。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "208a530 的上一版桌面假设。恢复无条件生成桌面路径，用空开源布局复现失败，见 Task-F09 U02-red.log。",
-    "green": "2fa6f7f 上的 F09 交付工作树。同一具名回归通过，见 Task-F09 field-green.log。"
+    "green": "F09 主线合入 4ad2bf5（原修复 208a530）：同一 B 断言覆空开源布局与含 apps/desktop/src/main.ts 布局，并随 install.slice.test.ts 在 4eecf60 通过。"
   }
 }
