@@ -1,5 +1,6 @@
 import { agentReaders } from '../execution/agent-commands.js';
 import { measureChildStop } from '../execution/host-control.js';
+import type { InboxSnapshot, SystemMessagePage } from '@rawdesk/contracts/owner';
 import type { PeerRoute } from '../execution/peer-placement.js';
 import { readPeerArtifact, type peerArtifactAccess } from '../execution/peer-artifacts.js';
 import type { ReadPeerArtifactParams } from '@rawdesk/contracts/work';
@@ -231,9 +232,14 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
     try {
       while (!context.signal.aborted) {
         const wake = AbortSignal.any([context.signal, company.changed, committed.signal]);
-        const page = await projection(wire, context, after) as ConversationSnapshot<'wire'> | ActivitySnapshot;
+        const page = await projection(wire, context, after) as ConversationSnapshot<'wire'> | ActivitySnapshot | InboxSnapshot<'wire'> | SystemMessagePage;
         after = Math.max(after, page.position.watermark);
         if ('events' in page) yield* page.events;
+        else if ('items' in page) {
+          if (page.items.length) yield { items: page.items, commitSequence: after };
+        } else if (!('deliveries' in page)) {
+          if (page.messages.length) yield { messages: page.messages, commitSequence: after };
+        }
         else {
           const { position, ...changes } = page;
           if (changes.messages.length || changes.deliveries.length || changes.blindReplies?.length || changes.itemIds?.length)
@@ -290,6 +296,7 @@ export function companyReaders(options: Start, control: ReturnType<typeof contro
       });
     },
     'occupancy.status': view, 'conversation.read': view, 'conversation.deliveryStatus': view, 'activity.query': view,
+    'system.messages': view, 'system.subscribe': subscribe, 'inbox.subscribe': subscribe,
     'inbox.list': view, 'inbox.read': view, 'notifications.status': view,
     'revisions.read': view, 'revisions.list': view, 'organization.readAvatar': view,
     'conversation.list': view, 'conversation.members': view,

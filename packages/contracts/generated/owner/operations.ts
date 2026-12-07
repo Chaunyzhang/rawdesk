@@ -59,7 +59,7 @@ export const operations = {
     "mcp": null
   },
   "inbox.list": {
-    "description": "List visible business items. Only a trusted owner connection may also see owner-private items.",
+    "description": "List visible Agent cards. Only a trusted owner connection may also see owner-private items.",
     "kind": "query",
     "owner": "owner-inbox",
     "callers": [
@@ -93,6 +93,60 @@ export const operations = {
       "read"
     ],
     "mcp": "inbox_read"
+  },
+  "system.messages": {
+    "description": "Page through visible system messages by cursor.",
+    "kind": "query",
+    "owner": "owner-inbox",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/ListInboxParams",
+    "result": "#/definitions/SystemMessagePage",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "system",
+      "messages"
+    ],
+    "mcp": "system_messages"
+  },
+  "system.subscribe": {
+    "description": "Follow committed changes after the snapshot watermark.",
+    "kind": "subscription",
+    "owner": "owner-inbox",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/SubscribeSystemParams",
+    "result": "#/definitions/SystemMessageUpdate",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "system",
+      "subscribe"
+    ],
+    "mcp": "system_subscribe"
+  },
+  "inbox.subscribe": {
+    "description": "Follow committed changes after the snapshot watermark.",
+    "kind": "subscription",
+    "owner": "owner-inbox",
+    "callers": [
+      "owner",
+      "role"
+    ],
+    "target": "base.json#/definitions/CompanyAddress",
+    "params": "#/definitions/SubscribeSystemParams",
+    "result": "#/definitions/InboxUpdate",
+    "error": "base.json#/definitions/CommandError",
+    "cli": [
+      "inbox",
+      "subscribe"
+    ],
+    "mcp": "inbox_subscribe"
   }
 } as const;
 
@@ -126,5 +180,20 @@ export interface OperationTypes<View extends "legacy" | "wire" = "legacy"> {
     target: import("../base/types.js").CompanyAddress;
     params: import("./types.js").ReadInboxParams;
     result: import("./types.js").InboxItem<View>;
+  };
+  "system.messages": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").ListInboxParams<View>;
+    result: import("./types.js").SystemMessagePage;
+  };
+  "system.subscribe": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").SubscribeSystemParams<View>;
+    result: import("./types.js").SystemMessageUpdate;
+  };
+  "inbox.subscribe": {
+    target: import("../base/types.js").CompanyAddress;
+    params: import("./types.js").SubscribeSystemParams<View>;
+    result: import("./types.js").InboxUpdate<View>;
   };
 }

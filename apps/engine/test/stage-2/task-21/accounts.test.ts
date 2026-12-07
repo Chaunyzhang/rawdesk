@@ -202,6 +202,12 @@ it('preserves mailbox and budget reads when no config exists and files one notic
       expect(f.write(tx => tx.readRow(deliveryRef(id, role.roleId)))?.value.status).toBe('pending');
     }
     expect(f.db.prepare("SELECT count(*) AS total FROM current_rows WHERE domain='owner-inbox.item'").get()?.total).toBe(1);
+    const id = JSON.stringify(['execution.accountMissing', scope.businessId, role.roleId]);
+    const { accountRef } = outcome(f.register('register-for-missing', registration('profile')));
+    expect(f.bind('stale', { accountRef }, 1).status).toBe('failed');
+    expect(f.write(tx => tx.readRow({ domain: 'owner-inbox.item', id }))?.value.status).toBe('open');
+    expect(f.bind('bind', { accountRef }, 0).status).toBe('applied');
+    expect(f.write(tx => tx.readRow({ domain: 'owner-inbox.item', id }))?.value.status).toBe('resolved');
     const budget = readBudget(company, 'USD', { businessId: scope.businessId }, { watermark: watermark(f.db), rows: [] });
     expect(budget).toMatchObject({ business: { used: 0 }, company: { used: 0 }, accountWindows: [] });
   });
@@ -286,7 +292,7 @@ it('keeps the upgraded company-scope preset role on the original account and fil
       expect(resolveAccountConfig(tx, newRole, companyScope, legacy).source).toBe('missing');
       const notice = missingAccountNotice(tx, newRole, companyScope);
       expect(notice.rows[0]?.next.value).toMatchObject({ companyId: company.companyId, scope: 'company',
-        visibility: 'company', body: '未配置执行账号', sourceRole: newRole });
+        visibility: 'company', body: '这个岗位 还没连上 Agent，暂时不能开始工作。', sourceRole: newRole });
       expect(notice.rows[0]?.next.value).not.toHaveProperty('businessId');
       tx.apply(notice);
       expect(missingAccountNotice(tx, newRole, companyScope).rows).toEqual([]);

@@ -8,6 +8,7 @@ import type { OriginalSource, RoundAttempt } from '@rawdesk/contracts/round';
 import { rejectRound, settleRound } from '@rawdesk/command-runtime/admit-round';
 import type { WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort, type DriverReport } from '@rawdesk/command-runtime/round-ports';
+import { agentName, failureBody, organizationName, openReminder } from '@rawdesk/owner-inbox/system-messages';
 import { record } from '@rawdesk/owner-inbox/item';
 import { observeProviderRequest, observeProviderSession, publicForm, closeProviderRequests } from './provider-requests.js';
 import { advanceMailPosition, attemptRef, deliveryRef, inputRef, intentRef, put, refreshWake, requeueUnsentMail, terminalMail, type MailIntent } from './wake.js';
@@ -75,14 +76,16 @@ export function resolveInvalidReport(tx: WriteTransaction, id: string, body?: st
 
 function notifyFailure(tx: WriteTransaction, intent: MailIntent, permit: D.RoundPermit<'wire'>, failure: D.TerminalFailure, sourceRef: string) {
   const { binding } = permit;
-  const label = '账号 ' + binding.accountRef;
-  const bodies = { ACCOUNT_LOGIN_REQUIRED: label + ' 需要在官方程序中重新登录。',
-    ACCOUNT_QUOTA_EXHAUSTED: label + ' 的额度已用完。', VENDOR_ERROR: '厂商执行失败。' };
+  const { role, attemptId } = intent.round;
   const kind = 'execution.' + failure.code;
-  const itemId = JSON.stringify([kind, intent.round.attemptId]);
-  tx.apply(record(tx, { itemId, kind, sourceId: sourceRef, body: bodies[failure.code] + '厂商回报：' + failure.vendorReason,
-    sourceRole: intent.round.role, conversationId: intent.conversationId, ...readExecutionScope(intent.round.role.companyId, binding),
-    status: 'open', visibility: 'owner' }));
+  const itemId = failure.code === 'VENDOR_ERROR' ? JSON.stringify([kind, attemptId]) :
+    JSON.stringify([kind, 'account', binding.accountRef]);
+  const driverId = intent.launchProfile?.account?.registration.driverId;
+  const body = failureBody(kind, organizationName(tx, 'role', role.roleId) ?? '这个岗位', agentName(tx, binding.accountRef, driverId));
+  const item = { itemId, kind, sourceId: sourceRef, body, sourceRole: role, conversationId: intent.conversationId,
+    ...readExecutionScope(role.companyId, binding), status: 'open' as const, visibility: 'owner' as const };
+  const details = { ...failure, attemptId, accountRef: binding.accountRef };
+  tx.apply(failure.code === 'VENDOR_ERROR' ? record(tx, { ...item, details }) : openReminder(tx, item, details));
 }
 
 // A repeated reference must still resolve to the directory the holder previously
