@@ -1,0 +1,20 @@
+{
+  "id": "U07a",
+  "source": "真实使用 · #7",
+  "operation": "发现本机 Agent，绑定 RAW，给 RAW 发第一封信。",
+  "observed": "给 RAW 的第一封信一直排队，老板无从指定或查看本机 Agent。",
+  "status": "enforced",
+  "owner": "F04",
+  "b": {
+    "path": "apps/engine/test/stage-3/task-i7/agents.test.ts",
+    "name": "reads a discovered Agent, registers and binds it, and prepares a real round from the cached profile"
+  },
+  "assertion": "已有，用已发现档案绑定 RAW，第一封信开轮取得对应 Agent。",
+  "d": "登录，实际发现、选择、发送首信并验证所开岗位。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "桌面发现、选择 RAW 的 Agent、首信与实际开轮号。"
+  },
+  "applicableFrom": "184d375"
+}

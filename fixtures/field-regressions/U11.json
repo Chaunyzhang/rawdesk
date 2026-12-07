@@ -1,0 +1,21 @@
+{
+  "id": "U11",
+  "source": "真实使用 · #11",
+  "operation": "为先前缺 Agent 的岗位补上可用任命，再查看原提醒。",
+  "observed": "岗位已经能开轮，旧的缺 Agent 提醒仍说无法开工。",
+  "status": "enforced",
+  "owner": "F04",
+  "b": {
+    "path": "apps/engine/test/stage-3/task-i10/system-messages.test.ts",
+    "name": "commits an effective binding and clears its reminder (reminder first)",
+    "coverage": "用例写入一条缺 Agent 提醒，核对任命生效后该提醒被撤销。请 F04 核对相邻岗位及相邻范围的提醒仍保留，可对照 task-ichain/appointments.test.ts 的开轮用例。"
+  },
+  "assertion": "已有，岗位已有可用任命时只撤同原因同范围的旧提醒。",
+  "d": "登录，恢复原任命后刷新并核相邻岗位提醒仍在。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "原岗位恢复任命的回执、原提醒及相邻岗位的提醒状态。"
+  },
+  "applicableFrom": "184d375"
+}

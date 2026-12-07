@@ -1,0 +1,20 @@
+{
+  "id": "U09",
+  "source": "真实使用 · #9",
+  "operation": "重开群聊窗口，读取当前成员版本并修改成员。",
+  "observed": "窗口重开后列不出群或读取成员版本，老板无法改成员。",
+  "status": "enforced",
+  "owner": "F08",
+  "b": {
+    "path": "apps/engine/test/stage-3/task-i9/groups.test.ts",
+    "name": "reads the current group and message times with the caller’s blind visibility"
+  },
+  "assertion": "已有，重开读到群成员版本，用该版本能成功修改成员。",
+  "d": "读侧，重连后按公开版本增减成员并收到变更。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "群号、重开所见的成员版本以及修改成员回执。"
+  },
+  "applicableFrom": "184d375"
+}

@@ -1,0 +1,23 @@
+{
+  "id": "U07g",
+  "source": "真实使用 · 桌面 #7 跟进、协调353/379",
+  "operation": "生成开发桌面资源、打包后打开界面。",
+  "observed": "开发桌面打包前缺少生成的界面设计变量。",
+  "status": "externalProductPending",
+  "owner": "F09",
+  "b": null,
+  "assertion": "新增公开边界，检查产品交付的组件清单具备声明的样式输入。",
+  "d": "产品，锁定产品版本完成资源生成和打包，启动后核样式。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "产品仓锁定提交、样式生成与打包用例和桌面启动结果。"
+  },
+  "applicableFrom": "184d375",
+  "product": {
+    "owner": "rawdesk-desktop 产品维护者",
+    "revision": null,
+    "caseName": null,
+    "result": null
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "id": "U04a",
+  "source": "真实使用 · #4",
+  "operation": "在组织里改岗位名称和关系，打开变更摘要和明细。",
+  "observed": "一次组织变更给老板看三千字内部字段。",
+  "status": "enforced",
+  "owner": "F08",
+  "b": {
+    "path": "apps/engine/test/stage-2/task-2/organization.test.ts",
+    "name": "4. summarizes owner changes in a resolved item and links to the complete revisions",
+    "nodeAssertMethods": [
+      "equal",
+      "deepEqual",
+      "ok",
+      "match"
+    ]
+  },
+  "assertion": "已有，组织摘要给出变动和明细引用，正文没有展开内部记录。",
+  "d": "读侧，经正式接口建业务，读到摘要并可打开原修订。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "老板看到的摘要、可打开的对应修订号。"
+  },
+  "applicableFrom": "184d375"
+}

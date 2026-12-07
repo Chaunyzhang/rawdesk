@@ -1,0 +1,17 @@
+{
+  "id": "U06b",
+  "source": "真实使用 · #6",
+  "operation": "在慢机回收岗位进程，再从信箱收信。",
+  "observed": "同一机器偶发回收或信箱用例墙钟超时。",
+  "status": "pendingOwner",
+  "owner": "F10",
+  "b": null,
+  "assertion": "新增，进展事件推进回收，只有对应代次的回收回执才可完成。",
+  "d": "回收，换代后原信只读一次，退出时按 PID 清理。",
+  "f": {
+    "status": "待原现场核验",
+    "evidence": null,
+    "required": "原机器回收代次、进展、PID 与接回后的信箱。"
+  },
+  "applicableFrom": "184d375"
+}
