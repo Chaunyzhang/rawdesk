@@ -138,8 +138,8 @@ export function readWorldView(db: DatabaseSync, tx: Pick<TransactionReader, 'wor
   if (['inbox.list', 'inbox.subscribe', 'system.messages', 'system.subscribe'].includes(method))
     return inboxPage(db, world, request, inboxViews(tx, [], viewer, canRead), after);
   if (method === 'inbox.read') {
-    const items = inboxViews(tx, itemRows(0, String(params.itemId)), viewer, canRead);
-    const item = items.read(String(params.itemId));
+    const [row] = itemRows(0, String(params.itemId));
+    const item = row && inboxViews(tx, [], viewer, canRead).card(row);
     if (!item) throw localFailure('ACCESS_DENIED', commandId);
     return item;
   }

@@ -362,32 +362,37 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], vi
     const item = items.find(item => item.itemId === itemId);
     return item && visible(item);
   };
-  function agentOrigin(item: InboxItem<'wire'>) {
+  function agentCard(item: InboxItem<'wire'>) {
     if (!agentItem(item)) return false;
-    if (viewer.author.kind === 'owner' && item.recipient?.kind === 'role') return false;
     // A grant decision links to the mail that started the round. Its sender
     // authored the card only when the same command created both records.
     if (!item.recipient || !item.origin || !item.receipt) return true;
     const mail = mailById(tx, item.origin.messageId);
     return mail?.commandId !== item.receipt.commandId || mail.sender.kind === 'role';
   }
+  function belongsInInbox(item: InboxItem<'wire'>) {
+    return agentCard(item) && !(viewer.author.kind === 'owner' && item.recipient?.kind === 'role');
+  }
+  function card(item: InboxItem<'wire'>) {
+    return agentCard(item) ? visible(item) : undefined;
+  }
   function list(params: ListInboxParams = {}) {
     if (params.worldId !== undefined && params.worldId !== tx.world.worldId) fail('INVALID_ARGUMENT', 'params.worldId');
     if (params.cursor !== undefined) fail('INVALID_ARGUMENT', 'params.cursor');
-    return items.filter(item =>
+    return items.filter(item => belongsInInbox(item) &&
       (params.scope === undefined || params.scope === (item.scope ?? (item.businessId === undefined ? 'world' : 'business'))) &&
       (params.businessId === undefined || params.businessId === item.businessId)).flatMap(item => visible(item) ?? []);
   }
   return {
-    read, list: (params?: ListInboxParams) => list(params).filter(agentOrigin),
-    agent(item: InboxItem<'wire'>) { return agentOrigin(item) ? visible(item) : undefined; },
+    read, list, card,
+    agent(item: InboxItem<'wire'>) { return belongsInInbox(item) ? visible(item) : undefined; },
     system(item: InboxItem<'wire'>, eventData?: Record<string, unknown>) {
       if (agentItem(item)) return;
       const projected = visible(item);
       return projected && systemMessage(tx, projected, eventData);
     },
     inConversation(conversationId: string) {
-      return list().filter(item => item.conversationId === conversationId ||
+      return items.flatMap(item => card(item) ?? []).filter(item => item.conversationId === conversationId ||
         item.responses?.some(response => response.mail.conversationId === conversationId));
     },
     notificationStatus: () => notificationStatus(tx),
@@ -395,7 +400,7 @@ export function inboxViews(tx: ReadRows, items: readonly InboxItem<'wire'>[], vi
       if (memberKey(intent.target) !== memberKey(viewer.author)) return;
       const item = read(intent.itemId);
       const { settings } = notificationStatus(tx);
-      if (item && agentOrigin(item) && (settings.enabled || settings.sound)) return { intent, item, settings };
+      if (item && belongsInInbox(item) && (settings.enabled || settings.sound)) return { intent, item, settings };
     },
   };
 }
