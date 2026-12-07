@@ -10,11 +10,15 @@
     "name": "copies the avatar, preserves it across old settings saves, and supports clearing and revision reads"
   },
   "assertion": "已有，岗位头像保留资产引用及版本，重读返回相同内容。",
-  "d": "读侧，从正式入口换头像，重开后按引用读回。",
+  "d": "读侧（apps/engine/test/slice-3f-08/views.slice.test.ts），从正式入口换头像，重开后按引用读回。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
     "required": "头像资产引用、保存和恢复的修订、重开后的显示。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "287affd~1（bb605cb）：无 role-avatars 持久化存储、organization.update 头像字段与 organization.readAvatar 读口，桌面无法保存和恢复岗位头像（注：早于 184d375 world 改名）。",
+    "green": "原修 287affd（i9），4eecf60（F08）D 切片 views.slice.test.ts 实测 PNG 上传、停启 Engine 后按持久化 ref 原字节读回一致；B 用例 task-i9/avatars.test.ts 在 4eecf60 通过。"
+  }
 }

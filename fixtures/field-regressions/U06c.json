@@ -10,7 +10,7 @@
     "name": "U06c resumes the original bootstrap even after current was selected"
   },
   "assertion": "新增，用半安装状态重算同一实例的步骤，缺项继续、已完成项复用。",
-  "d": "安装，中断后以同一实例目录重跑正式安装器。",
+  "d": "安装（packages/system-integrations/test/slice-3f-09/install.slice.test.ts），中断后以同一实例目录重跑正式安装器。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
@@ -19,7 +19,7 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "2fa6f7f 旧续装条件。在同一实例已有 current 且仍留引导器时返回无需续装，见 Task-F09 U06c-red.log。",
-    "green": "2fa6f7f 上的 F09 交付工作树。同一具名回归通过，见 Task-F09 field-green.log。"
+    "green": "F09 主线合入 4ad2bf5（原修复 7fa5aba）：同一 B 断言与 D 切片 install.slice.test.ts 验证带 current 半安装实例继续完成引导步骤在 4eecf60 通过。"
   },
   "platforms": [
     "darwin"

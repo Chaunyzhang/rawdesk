@@ -11,7 +11,7 @@
     "fixture": "macos-updater-xctest"
   },
   "assertion": "新增，正式首装计划只调用兼容自检，整仓研发测试调用数为零。",
-  "d": "安装，记录更新器实际子进程参数并完成首装。",
+  "d": "安装（packages/system-integrations/test/slice-3f-09/install.slice.test.ts），记录更新器实际子进程参数并完成首装。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
@@ -20,7 +20,7 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "1c35ad4 上的 F09 第二轮候选，在正式 stagePackage 的 pnpm build 与 package-macos.mjs 之间原样恢复 0bb12f6 删除的 pnpm test。B 与 D 同时红，见 Task-F09 r2-U06a-red-*.log。",
-    "green": "移除历史命令后，完整首装子进程序列在同一 B 与 D 用例通过，见 Task-F09 r2-green.log。"
+    "green": "F09 主线合入 4ad2bf5（原修复 0bb12f6）：移除测试调用后完整首装子进程序列在同一 B 与 D 用例在 4eecf60 通过。"
   },
   "platforms": [
     "darwin"

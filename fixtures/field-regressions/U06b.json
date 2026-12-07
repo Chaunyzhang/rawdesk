@@ -10,7 +10,7 @@
     "name": "U06b completes recycle only on the replacement carrier and original adopt request"
   },
   "assertion": "新增，进展事件推进回收，只有对应代次的回收回执才可完成。",
-  "d": "回收，换代后原信只读一次，退出时按 PID 清理。",
+  "d": "回收（apps/supervisor/test/stage-2/task-wire/mailbox-recycle.slice.test.ts、apps/supervisor/test/stage-3/slice-3f-10/delivery-timing.slice.test.ts），换代后原信只读一次，退出时按 PID 清理。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
@@ -19,6 +19,6 @@
   "applicableFrom": "184d375",
   "proof": {
     "red": "7fa5aba 的 SharedTreePeer 和 hostRequest 原实现，同一 field.test.ts 在换代后收到 still waiting on old generation，1 failed。",
-    "green": "e8a1140 + F10，pnpm exec vitest run apps/supervisor/test/stage-3/task-3f-10/field.test.ts，1 passed。旧宿主退出前只接受新连接上本次 adoptLive 的 adopted 回执。"
+    "green": "F10 主线合入 f3d75da（在 4eecf60 验证）：pnpm exec vitest run apps/supervisor/test/stage-3/task-3f-10/field.test.ts 通过，旧宿主退出前只接受新连接上本次 adoptLive 的 adopted 回执，D 切片换代原信仅消费一次并按 PID 清理。"
   }
 }

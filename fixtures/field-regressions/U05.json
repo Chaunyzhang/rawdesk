@@ -10,11 +10,15 @@
     "name": "reads legacy inbox rows and timestamps changes even when written in the old row format"
   },
   "assertion": "已有，收件项创建时间在重读后保持首次提交时间。",
-  "d": "读侧，建项后重启并核相同创建时间。",
+  "d": "读侧（apps/engine/test/slice-3f-08/views.slice.test.ts），建项后重启并核相同创建时间。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
     "required": "收件项号、首次创建时间及关闭再打开后的显示值。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "62e994e~1（e71093d）：owner-inbox 尚未持久化 createdAtMs/updatedAtMs 触发器与投影字段，重开收件项无法显示初次提交时间（注：早于 184d375 改名）。",
+    "green": "原修 62e994e，573bb36（del2）将触发器合入 world.sql 并保留现状测试、4eecf60（F08）D 切片核停启 Engine 后 createdAtMs 不变；B 用例 inbox-time.test.ts（含 close + openRuntimeDatabase 重开）在 4eecf60 通过。"
+  }
 }

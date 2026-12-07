@@ -10,11 +10,15 @@
     "name": "projects legacy rows through separate feeds, including private messages and reminder clearance at the next watermark"
   },
   "assertion": "已有，系统提醒与 Agent 发起的待办按来源分类。",
-  "d": "读侧，依次产生系统提醒、岗位待办，列表和推送各归其位。",
+  "d": "读侧（apps/engine/test/slice-3f-08/views.slice.test.ts），依次产生系统提醒、岗位待办，列表和推送各归其位。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
     "required": "系统提醒及岗位发起卡各自的来源和所在列表。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "4cd2b1f~1（941f6d9）：系统提醒与通知混入老板 inbox.list 待办，且 F03 r1 原指用例未测系统消息分流；595139e（F03 r2）改指 projects legacy rows through separate feeds（早期代码早于 184d375 world 改名）。",
+    "green": "原修 4cd2b1f（i10）、cbab3fa（i19）及 4eecf60（F08）D 切片与 Gi10 分流：系统消息进 system.messages/subscribe，老板直发与非老板卡不进老板待办，B 用例 system-messages.test.ts 在 4eecf60 通过。"
+  }
 }

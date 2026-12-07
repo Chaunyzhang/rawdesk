@@ -16,11 +16,15 @@
     ]
   },
   "assertion": "已有，老板自己的组织变更已解决，待办不增加。",
-  "d": "读侧，办理变更后重开，核待办和已办列表。",
+  "d": "读侧（apps/engine/test/slice-3f-08/views.slice.test.ts），办理变更后重开，核待办和已办列表。",
   "f": {
     "status": "待原现场核验",
     "evidence": null,
     "required": "老板建世界前后待办列表及原组织项终态。"
   },
-  "applicableFrom": "184d375"
+  "applicableFrom": "184d375",
+  "proof": {
+    "red": "62e994e~1（e71093d）：老板创建或修改组织生成 status=\"open\" 待办项，导致 RAW 显示在等老板办事（注：早于 184d375 company→world 改名）。",
+    "green": "原修 62e994e、cbab3fa（i19）收敛全部组织变更为 resolved 系统通知，4eecf60（F08）D 切片核重启前后 inbox.list 为空；B 用例 organization.test.ts #1 在 4eecf60 通过。"
+  }
 }
