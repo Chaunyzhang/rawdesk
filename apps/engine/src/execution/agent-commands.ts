@@ -2,6 +2,7 @@ import { BroadcastChannel } from 'node:worker_threads';
 import type { DatabaseSync } from 'node:sqlite';
 import { watermark } from '@rawdesk/sqlite-store/company-db';
 import { discoveryObservation, observeDiscoveredLogin } from './account-recovery.js';
+import { isDeepStrictEqual } from 'node:util';
 import { execute } from '@rawdesk/command-runtime/execute';
 import { checkHarnessCaller, type HarnessRequest } from '@rawdesk/command-runtime/harness-ports';
 import { workScope } from '@rawdesk/command-runtime/assignment-commands';
@@ -19,7 +20,9 @@ import type { CompanySnapshot } from '@rawdesk/sqlite-store/read-worker';
 import type { EngineAssembly } from '../server.js';
 import type { Start } from '../runtime/writer-config.js';
 import type { Commit } from '../runtime/writer-commands.js';
-import { installedAgent, discoveredLogin, refreshExecutionConfig, defaultLogin, explicitProfile, legacyLogin, readLegacyExecutionConfig, resolveAccountConfig, watchRoundProfiles } from './account-config.js';
+import { installedAgent, discoveredLogin, refreshExecutionConfig, defaultLogin, explicitProfile, legacyLogin, readLegacyExecutionConfig, watchRoundProfiles } from './account-config.js';
+import { roleAgent } from './role-agent.js';
+import { nextMailSelection } from './wake.js';
 import { broker, BrokerNotConnected } from './broker.js';
 
 export function companyAgentProfiles(options: Start, db: DatabaseSync, commit: Commit,
@@ -32,10 +35,20 @@ export function companyAgentProfiles(options: Start, db: DatabaseSync, commit: C
     try {
       const before = watermark(db);
       commit('agents.refreshLogins', tx => {
-        const placements = new Map<string, AccountBinding>();
+        const placements = new Map<string, Pick<AccountBinding, 'role' | 'scope'>>();
+        const roles = new Map<string, AccountBinding['role']>();
         for (const row of bindings.iterate()) {
           const binding = JSON.parse(String(row.value_json)) as AccountBinding;
           placements.set(binding.selection.accountRef, binding);
+          roles.set(binding.role.roleId, binding.role);
+        }
+        // An appointment can serve mail outside its home business. Use the same
+        // role and work scope as prepareRound when attributing that login's notice.
+        for (const role of roles.values()) {
+          const mail = nextMailSelection(db, tx, role);
+          if (!mail) continue;
+          const agent = roleAgent(tx, role, mail.scope, readLegacyExecutionConfig(root), true);
+          if (agent.source === 'explicit') placements.set(agent.account.accountRef, { role, scope: mail.scope });
         }
         for (const { id } of accounts.all()) {
           const login = readRegisteredAccount(tx, String(id));
@@ -101,15 +114,19 @@ export function roleAgentBindings(root: string, company: CompanyAddress, page: C
     const { current } = occupancyOf(tx, role, false);
     const scope = requestedScope ? readExecutionScope(company.companyId, requestedScope) :
       current?.sessionId && (current.scope || current.businessId) ? readExecutionScope(company.companyId, current) : workScope(tx, {}, role);
-    const effective = resolveAccountConfig(tx, role, scope, legacy);
+    let effective = roleAgent(tx, role, scope, legacy);
+    if (!requestedScope && !('binding' in effective) && !('inherited' in effective)) {
+      const home = workScope(tx, {}, role);
+      if (!isDeepStrictEqual(scope, home)) effective = roleAgent(tx, role, home, legacy);
+    }
     const binding = 'binding' in effective ? effective.binding : undefined;
     const selection = binding?.selection ?? (effective.source === 'legacy' ? effective.selection : undefined);
-    const saved = agentView && readAgentBinding(tx, role, binding?.scope ?? scope);
+    const saved = agentView && readAgentBinding(tx, role, effective.selectionScope);
     const registered = 'account' in effective ? effective.account.registration : undefined;
     const agent = saved ? saved.agent : registered ? { driverId: registered.driverId, execution: registered.execution } :
       effective.source === 'legacy' ? { driverId: 'claude', execution: effective.execution } : undefined;
     const model = saved ? saved.model : selection?.model;
-    roles.push({ ...(agentView && agent && { agent, ...(model !== undefined && { model }) }), role, scope, displayName: info.values.displayName ?? '未命名岗位', source: effective.source,
+    roles.push({ ...(agentView && agent && { agent, ...(model !== undefined && { model }) }), role, scope: effective.selectionScope, displayName: info.values.displayName ?? '未命名岗位', source: effective.source,
       ...(!agentView && selection && { selection }), bindingVersion: binding?.version ?? 0,
       occupancyGeneration: current?.sessionId ? Number(current.occupancyGeneration) : 0 });
   }

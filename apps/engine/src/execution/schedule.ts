@@ -16,7 +16,8 @@ import { watermark } from '@rawdesk/sqlite-store/company-db';
 import { recheckWait } from '@rawdesk/command-runtime/wait-commands';
 import type { Commit, WriterState } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { explicitProfile, resolveAccountConfig } from './account-config.js';
+import { explicitProfile } from './account-config.js';
+import { roleAgent } from './role-agent.js';
 import { broker, BrokerNotConnected } from './broker.js';
 import { waitServices } from './company-commands.js';
 import { executionConfig } from './round-config.js';
@@ -196,7 +197,7 @@ export function mailSchedule(deps: {
             const root = options.endpoint.instanceRoot;
             const local = executionConfig(root);
             const scope = { scope: 'business' as const, companyId: company.companyId, businessId: target.businessId };
-            const account = resolveAccountConfig(tx, registration.role, scope, local);
+            const account = roleAgent(tx, registration.role, scope, local);
             if (account.source === 'explicit' && (account.account.registration.execution.deviceId !== target.execution.deviceId ||
                 account.account.registration.execution.instanceId !== target.execution.instanceId)) return;
             const profile = account.source === 'explicit'

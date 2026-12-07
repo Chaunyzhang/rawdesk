@@ -18,11 +18,12 @@ import type { RoundAttempt } from '@rawdesk/contracts/round';
 import type { TransactionReader, WriteTransaction } from '@rawdesk/command-runtime/ports';
 import { checkInboundHeader, type AuthenticatedRoundLink, type BudgetPort } from '@rawdesk/command-runtime/round-ports';
 import { accountIsStopped, accountStatusRef, observeAccountStatus, readAccountStatus } from '@rawdesk/occupancy/account-status';
-import { readAccountBinding, readRegisteredAccount, registerAccount, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
+import { readRegisteredAccount, registerAccount, type AccountIdentityEvidence } from '@rawdesk/occupancy/accounts';
 import { placementRef } from '@rawdesk/occupancy/attempt';
 import { occupancyOf } from '@rawdesk/occupancy/close-worker';
 import { agentName, clearReminder, failureBody, openReminder, organizationName } from '@rawdesk/owner-inbox/system-messages';
 import { mailWakeupRef } from '@rawdesk/wakeups/mail';
+import { roleAgent } from './role-agent.js';
 import { sameVendorRound } from './ingest.js';
 import { confirmedProviderHost, observeProviderSession, witnessedProviderSession } from './provider-requests.js';
 import { sessionResources } from './subagent-reports.js';
@@ -132,7 +133,7 @@ export function observeDiscoveredLogin(tx: WriteTransaction, root: string, accou
       const originalScope = readExecutionScope(tx.company.companyId, attempt.binding);
       const current = occupancyOf(tx, round.role, false).current;
       if (current?.sessionId === round.sessionId && current.accountRef === accountRef && current.occupancyGeneration === round.occupancyGeneration &&
-          readAccountBinding(tx, round.role, originalScope)?.selection.accountRef === accountRef) {
+          recoveryAgent(tx, round.role, originalScope)?.binding.selection.accountRef === accountRef) {
         const ref = accountRecheckRef(round.role, round.sessionId, originalScope, accountRef);
         if (!tx.readRow(ref)?.value.pending) put(tx, ref, { pending: true });
       }
@@ -226,6 +227,7 @@ export function recordDriverAccountState(tx: WriteTransaction, link: Authenticat
 type RecheckTarget = {
   account: RegisteredAccount;
   bindingVersion: number;
+  bindingScope: ExecutionScope;
   occupancyGeneration: number;
   sessionId: string;
   session?: VendorRoundRef;
@@ -258,19 +260,24 @@ export function latestVendorRound(db: DatabaseSync, role: RoleAddress, sessionId
   }
 }
 
+function recoveryAgent(tx: TransactionReader, role: RoleAddress, scope: ExecutionScope) {
+  const agent = roleAgent(tx, role, scope, undefined, true);
+  if (agent.source === 'legacy' || agent.source === 'missing') return;
+  if (equal(agent.binding.role, role) && equal(agent.binding.scope, agent.selectionScope)) return agent;
+}
+
 function recheckTarget(db: DatabaseSync, tx: TransactionReader, role: RoleAddress, scope: ExecutionScope): RecheckTarget | undefined {
   if (role.companyId !== tx.company.companyId || scope.companyId !== role.companyId ||
       role.deviceId !== tx.company.deviceId || role.instanceId !== tx.company.instanceId) return;
   if (tx.readRow(placementRef(role))?.value.state === 'pendingHandoff') return;
-  const binding = readAccountBinding(tx, role, scope);
-  if (!binding || !equal(binding.role, role) || !equal(binding.scope, scope)) return;
-  const registered = readRegisteredAccount(tx, binding.selection.accountRef);
+  const agent = recoveryAgent(tx, role, scope);
+  if (agent?.source !== 'explicit') return;
   const { current } = occupancyOf(tx, role, false);
-  if (!registered || registered.suspectedIdentitySourceRef || !current || !equal(current.role, role) ||
+  if (!current || !equal(current.role, role) ||
       typeof current.sessionId !== 'string' || typeof current.occupancyGeneration !== 'number' ||
-      current.accountRef !== registered.account.accountRef) return;
+      current.accountRef !== agent.account.accountRef) return;
   const session = latestVendorRound(db, role, current.sessionId, current.occupancyGeneration);
-  return { account: registered.account, bindingVersion: binding.version,
+  return { account: agent.account, bindingVersion: agent.binding.version, bindingScope: agent.selectionScope,
     sessionId: current.sessionId, occupancyGeneration: current.occupancyGeneration, ...(session && { session }) };
 }
 
@@ -447,7 +454,7 @@ export async function recheckAccountWake(db: DatabaseSync, request: WakeRequest 
 export function publicAccountRecovery(db: DatabaseSync, tx: TransactionReader, request: HarnessRequest<'occupancy.recoveryStatus'>) {
   const { target: role, params } = request;
   const nowMs = Date.now();
-  const bound = (scope: ExecutionScope) => readAccountBinding(tx, role, scope)?.selection.accountRef;
+  const bound = (scope: ExecutionScope) => recoveryAgent(tx, role, scope)?.binding.selection.accountRef;
   const { current } = occupancyOf(tx, role, false);
   const mail = nextMailSelection(db, tx, role);
   const mailAccount = mail && bound(mail.scope);
@@ -472,8 +479,8 @@ export function readAccountRecovery(db: DatabaseSync, tx: TransactionReader, rol
   const wake = occurrence && 'scope' in occurrence ? occurrence :
     occurrence ? occurrenceSelection(db, tx, role, occurrence) : nextMailSelection(db, tx, role);
   const marker = tx.readRow(mailWakeupRef(role))?.value;
-  const binding = readAccountBinding(tx, role, scope);
-  const pendingWakeId = equal(binding?.role, role) && binding?.selection.accountRef === accountRef && equal(wake?.scope, scope)
+  const binding = recoveryAgent(tx, role, scope)?.binding;
+  const pendingWakeId = binding?.selection.accountRef === accountRef && equal(wake?.scope, scope)
     ? occurrence?.id ?? (typeof marker?.messageId === 'string' ? marker.messageId : undefined) : undefined;
   const { current, attempt } = occupancyOf(tx, role);
   const sameHolder = current?.accountRef === accountRef && equal(current.role, role);

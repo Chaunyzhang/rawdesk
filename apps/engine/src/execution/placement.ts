@@ -21,7 +21,8 @@ import type { LiveControl } from './round-control.js';
 import type { IdleRound } from './prepare-round.js';
 import type { Commit } from '../runtime/writer-commands.js';
 import type { Start } from '../runtime/writer-config.js';
-import { explicitProfile, refreshExecutionConfig, selectLocalLogin, legacyAccountSelection, readLegacyExecutionConfig, type LegacyExecutionConfig } from './account-config.js';
+import { explicitProfile, refreshExecutionConfig, selectLocalLogin, readLegacyExecutionConfig, type LegacyExecutionConfig } from './account-config.js';
+import { roleAgent } from './role-agent.js';
 import { placementExecution, supervisorPlacementRelease } from './handoff-worker.js';
 
 export function companyPlacement({ db, writer, commit, options, peer, closeWorker, committed, schedule, toolDescriptions, liveControls, idle, profilesChanged }: {
@@ -66,7 +67,10 @@ export function companyPlacement({ db, writer, commit, options, peer, closeWorke
   const services: Parameters<typeof placementExecution>[3] & Pick<AccountCommandPorts, 'agentLogin'> = {
     agentLogin, closeWorker,
     identityEvidence: (tx, id) => tx.readRow({ domain: 'execution.accountIdentityEvidence', id })?.value as AccountIdentityEvidence | undefined,
-    legacySelection: (tx, role, scope) => legacyAccountSelection(tx, role, scope, readLegacyExecutionConfig(root)),
+    legacySelection(tx, role, scope) {
+      const agent = roleAgent(tx, role, scope, readLegacyExecutionConfig(root), true);
+      return agent.source === 'legacy' ? agent.selection : undefined;
+    },
     resolveTarget(tx, target) {
       const { account, selection, deviceId, instanceId, workspace } = target;
       const execution = instanceId && deviceId ? { deviceId, instanceId } : account?.registration.execution ?? options.instance;

@@ -244,17 +244,7 @@
       },
       "required": ["accountRef", "registration", "version"]
     },
-    "HarnessSelection": {
-      "description": "An omitted model preserves the previous selection, null selects the official default, and a string explicitly selects a model.",
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "accountRef": {"type": "string", "minLength": 1},
-        "driverId": {"type": "string", "minLength": 1},
-        "model": {"type": ["string", "null"], "minLength": 1}
-      },
-      "required": ["accountRef"]
-    },
+    "HarnessSelection": {"$ref": "base.json#/definitions/HarnessSelection"},
     "StartOccupancyParams": {
       "type": "object",
       "additionalProperties": false,

@@ -6,6 +6,20 @@ use std::collections::HashMap;
 pub type ScopeOwnership = HashMap<String, Option<serde_json::Value>>;
 pub type OptionalScopeOwnership = Option<serde_json::Value>;
 
+/// An omitted model preserves the previous selection, null selects the official default, and
+/// a string explicitly selects a model.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HarnessSelection {
+    pub account_ref: String,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver_id: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
 /// A workspace is selected separately. Company work omits businessId, business work
 /// identifies both owners.
 ///

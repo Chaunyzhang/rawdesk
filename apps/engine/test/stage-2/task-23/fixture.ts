@@ -16,14 +16,14 @@ import { account, type fixture, host } from '../task-4/fixture.js';
 type Fixture = ReturnType<typeof fixture>;
 
 export function seat(f: Fixture, role: RoleAddress, scope: ExecutionScope, workspace: WorkspaceRef,
-  { configRef = role.roleId, verifyIdentity = true } = {}) {
+  { configRef = role.roleId, verifyIdentity = true, bindingScope = scope } = {}) {
   const registration = { execution: host, driverId: 'codex', authMode: 'subscription' as const, configRef };
   const identity = { registration, subjectId: 'subject/' + configRef, sourceRef: 'verified/' + configRef };
   const registered = f.write(tx => {
     const result = registerAccount(tx, { ...registration, ...(verifyIdentity && { identityEvidenceRef: identity.sourceRef }) },
       verifyIdentity ? identity : undefined);
     tx.apply(result.changes);
-    tx.apply(accountBindingChange({ role, scope, occupancyGeneration: 0, version: 1,
+    tx.apply(accountBindingChange({ role, scope: bindingScope, occupancyGeneration: 0, version: 1,
       selection: { accountRef: result.result.accountRef, driverId: registration.driverId } }));
     return result.result;
   });
